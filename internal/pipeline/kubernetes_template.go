@@ -26,7 +26,7 @@ func (s *Service) validateKubernetesTemplateConfiguration(ctx context.Context, d
 		s.logger.WarnContext(ctx, "Kubernetes 模板修改缺少操作者范围", "operation", "kubernetes_template_config_authorization", "err", ErrKubernetesTemplatePermission)
 		return ErrKubernetesTemplatePermission
 	}
-	fresh, err := access.FreshProjectPermissions(db, ctx, scope.UserID, scope.ProjectID)
+	fresh, err := access.FreshApplicationExecutionPermissions(db, ctx, scope.UserID, access.ApplicationExecutionAccessFromContext(ctx))
 	if err != nil || !fresh.Permissions["kubernetes.workload.update"] || (networkChanged && !fresh.Permissions["kubernetes.network.update"]) {
 		if err == nil {
 			err = access.ErrAccessDelegationDenied

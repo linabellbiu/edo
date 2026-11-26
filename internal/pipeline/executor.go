@@ -94,6 +94,7 @@ func (s *Service) executeDeployTask(ctx context.Context, payload DeployTaskPaylo
 		return s.failDeploymentExecution(ctx, taskFailureState(payload.PipelineRunID, jobID, payload.WorkflowNodeID, model.PipelineRunRunning),
 			deploymentLoadFailureMessage(err), err)
 	}
+	ctx = withRunApplicationExecutionAccess(ctx, prepared.run)
 	ctx = withPipelineNodeLog(ctx, prepared.node.ID, prepared.node.Name)
 	ctx = withExecutionDiagnosticRedactions(ctx, func() []string { return composeExecutionLogRedactions(prepared) })
 	failureState := failureStateForRun(prepared.run)
@@ -402,9 +403,15 @@ func (s *Service) loadArtifactDeploymentExecution(ctx context.Context, payload D
 	if run.Status != model.PipelineRunRunning || run.CurrentNodeID != payload.WorkflowNodeID {
 		return nil, ErrInvalidWorkflowTransition
 	}
+	ctx = withRunApplicationExecutionAccess(ctx, run)
 	snapshot, err := parseWorkflowSnapshot(&run)
 	if err != nil {
 		return nil, err
+	}
+	if run.AccessProjectID != "" || run.ApplicationProjectAssignmentID != "" {
+		if err := s.requirePipelineExecutionPermission(ctx, run, *snapshot); err != nil {
+			return nil, err
+		}
 	}
 	node, found := workflowFindNode(snapshot.Source, snapshot.Stages, payload.WorkflowNodeID)
 	if !found || node.Type != model.WorkflowNodeDeploy || node.Config.DeploymentPlanID == "" {

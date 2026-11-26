@@ -95,7 +95,7 @@ func (h pipelineHandler) deleteDeliveryVariable(c *gin.Context) {
 }
 
 func (h pipelineHandler) listPipelineNodeRuns(c *gin.Context) {
-	items, err := h.service.ListNodeRuns(c.Request.Context(), c.Param("id"))
+	items, err := h.service.ListNodeRuns(pipelineRequestContext(c), c.Param("id"))
 	if err != nil {
 		h.writeError(c, "pipeline_node_runs_list", err)
 		return
@@ -104,7 +104,7 @@ func (h pipelineHandler) listPipelineNodeRuns(c *gin.Context) {
 }
 
 func (h pipelineHandler) listPipelineCheckReports(c *gin.Context) {
-	items, err := h.service.ListCheckReports(c.Request.Context(), c.Param("id"))
+	items, err := h.service.ListCheckReports(pipelineRequestContext(c), c.Param("id"))
 	if err != nil {
 		h.writeError(c, "pipeline_reports_list", err)
 		return
@@ -203,7 +203,7 @@ func (h pipelineHandler) listPolicyReviewers(c *gin.Context) {
 	c.JSON(200, gin.H{"reviewers": items})
 }
 func (h pipelineHandler) listDatabaseMigrations(c *gin.Context) {
-	items, err := h.service.DatabaseMigrations(c.Request.Context(), c.Param("id"))
+	items, err := h.service.DatabaseMigrations(pipelineRequestContext(c), c.Param("id"))
 	if err != nil {
 		h.writeDeliveryError(c, "database_migration_list", err)
 		return
@@ -211,7 +211,7 @@ func (h pipelineHandler) listDatabaseMigrations(c *gin.Context) {
 	c.JSON(200, gin.H{"migrations": items})
 }
 func (h pipelineHandler) listCheckDeliveries(c *gin.Context) {
-	items, err := h.service.CheckDeliveries(c.Request.Context(), c.Param("id"))
+	items, err := h.service.CheckDeliveries(pipelineRequestContext(c), c.Param("id"))
 	if err != nil {
 		h.writeError(c, "repository_check_list", err)
 		return

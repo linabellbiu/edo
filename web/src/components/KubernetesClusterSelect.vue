@@ -6,7 +6,7 @@ import ClusterConnectionBadge from '@/components/ClusterConnectionBadge.vue'
 interface ClusterOption { value: string; label: string; disabled?: boolean }
 interface ConnectionOption extends ClusterOption { name: string; cluster: ConnectionCluster; connection?: ClusterConnection }
 defineOptions({ inheritAttrs: false })
-const props = defineProps<{ clusters: ConnectionCluster[]; options?: ClusterOption[]; value?: string; disabled?: boolean; placeholder?: string }>()
+const props = defineProps<{ clusters: ConnectionCluster[]; options?: ClusterOption[]; value?: string; disabled?: boolean; placeholder?: string; readConnectionStatus?: boolean }>()
 const emit = defineEmits<{ 'update:value': [value: string]; change: [value: string] }>()
 const search = ref('')
 const selected = computed(() => props.clusters.find(cluster => cluster.id === props.value))
@@ -16,7 +16,7 @@ const probeClusters = computed(() => {
   if (selected.value && !candidates.some(cluster => cluster.id === selected.value?.id)) candidates.push(selected.value)
   return candidates
 })
-const { statuses, error, pending, refresh } = useClusterConnections(() => probeClusters.value)
+const { statuses, error, pending, refresh } = useClusterConnections(() => probeClusters.value, () => props.readConnectionStatus !== false)
 const selectedConnection = computed(() => props.value ? statuses.value[props.value] : undefined)
 const options = computed(() => {
   const candidates = props.options || props.clusters.filter(cluster => cluster.is_active || cluster.id === props.value).map(cluster => ({ value: cluster.id, label: cluster.name, disabled: !cluster.is_active }))

@@ -25,11 +25,12 @@ import (
 const maxSelection = 100
 
 var (
-	ErrInvalid      = errors.New("请选择有效的资源和目标项目")
-	ErrNotFound     = errors.New("待移动的资源或项目不存在")
-	ErrConflict     = errors.New("资源仍有依赖、正在使用或与目标项目的资源冲突，请重新预览")
-	ErrConfirmation = errors.New("移动范围已变化，请重新预览并确认")
-	ErrForbidden    = errors.New("需要同时拥有源项目和目标项目的资源移动权限")
+	ErrApplicationAssignmentRequired = errors.New("应用请使用分配项目，无需迁移关联资源")
+	ErrInvalid                       = errors.New("请选择有效的资源和目标项目")
+	ErrNotFound                      = errors.New("待移动的资源或项目不存在")
+	ErrConflict                      = errors.New("资源仍有依赖、正在使用或与目标项目的资源冲突，请重新预览")
+	ErrConfirmation                  = errors.New("移动范围已变化，请重新预览并确认")
+	ErrForbidden                     = errors.New("需要同时拥有源项目和目标项目的资源移动权限")
 )
 
 type Resource struct {
@@ -99,6 +100,9 @@ func (s *Service) Catalog(ctx context.Context, source string) (Catalog, error) {
 		return result, ErrInvalid
 	}
 	for _, kind := range kinds() {
+		if kind == "application" {
+			continue
+		}
 		d := definitions[kind]
 		result.Kinds = append(result.Kinds, Kind{Kind: kind, Label: d.label})
 		var rows []rootRow
@@ -175,6 +179,11 @@ func (s *Service) run(ctx context.Context, source string, input Input, commit bo
 }
 
 func validateInput(source string, input Input) error {
+	for _, resource := range input.Resources {
+		if resource.Kind == "application" {
+			return ErrApplicationAssignmentRequired
+		}
+	}
 	if len(input.Resources) < 1 || len(input.Resources) > maxSelection || source == input.TargetProjectID {
 		return ErrInvalid
 	}

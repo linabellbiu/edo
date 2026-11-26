@@ -2,6 +2,7 @@
 import { variableReference, validTagReference } from '@/utils/variableReference'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import client from '@/api/client'
+import { useApplicationOperationResources } from '@/composables/useApplicationOperationResources'
 import DeploymentConfigurationFields from '@/components/DeploymentConfigurationFields.vue'
 import { apiErrorMessage } from '@/api/resources'
 import { useAuthStore } from '@/stores/auth'
@@ -12,8 +13,10 @@ const props = defineProps<{ reportValidation?:boolean; node: WorkflowNode; build
 const emit = defineEmits<{ change: [config: Partial<WorkflowNodeConfig>]; 'validation-change':[issues:string[]] }>()
 const auth = useAuthStore(), kind = ref(''), yaml = ref(''), error = ref(''), environmentID=ref('')
 const deploymentPlan = ref<DeploymentCommandPlan>()
+const operationResources = useApplicationOperationResources()
+const assignedPlan = computed(() => operationResources?.rows('deployment_plans', props.applicationID).find(item => item.id === props.node.config.deployment_plan_id))
 let request = 0, controller: AbortController | undefined
-function identity() { return JSON.stringify([props.node.config.deployment_plan_id,props.node.config.inline_deployment_plan, props.plan, auth.user?.id, auth.user?.project_id, auth.user?.permissions, auth.user?.is_superuser]) }
+function identity() { return JSON.stringify([props.applicationID,assignedPlan.value,props.node.config.deployment_plan_id,props.node.config.inline_deployment_plan, props.plan, auth.user?.id, auth.user?.project_id, auth.user?.permissions, auth.user?.is_superuser]) }
 watch(identity, async () => {
  const revision = ++request, plan = props.node.config.deployment_plan_id, project = auth.user?.project_id
  controller?.abort(); controller = new AbortController(); const signal = controller.signal
@@ -26,6 +29,8 @@ watch(identity, async () => {
   return
  }
  if (!plan || !project || !auth.canAny(['deployment_plan.read'])) return
+ if (operationResources?.restricts(props.applicationID) && !assignedPlan.value) return
+ if (assignedPlan.value) { const selected = assignedPlan.value as DeploymentCommandPlan; deploymentPlan.value = selected; environmentID.value = selected.deployment_target?.environment_id || ''; kind.value = selected.kind; yaml.value = selected.compose_yaml || ''; return }
  try {
   const { data } = await client.get('/deployment-plans', { signal, headers: { 'X-EDO-Project-ID': project } })
   if (signal.aborted || revision !== request) return

@@ -38,6 +38,7 @@ const (
 
 	PermissionAuditRead           = "audit.read"
 	PermissionProjectResourceMove = "project.resource.move"
+	PermissionApplicationAssign   = "application.assign"
 
 	PermissionIdentityRead   = "identity.read"
 	PermissionIdentityCreate = "identity.create"

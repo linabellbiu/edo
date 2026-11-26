@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"edo/internal/access"
 	"edo/internal/cicd"
 	"edo/internal/configfile"
 	"edo/internal/deployment"
@@ -136,7 +137,7 @@ type imageRegistryResponse struct {
 }
 
 func (h pipelineHandler) listApplications(c *gin.Context) {
-	applications, err := h.service.ListApplications(c.Request.Context())
+	applications, err := h.service.ListAccessibleApplications(c.Request.Context())
 	if err != nil {
 		h.writeError(c, "application_list", err)
 		return
@@ -151,7 +152,7 @@ func (h pipelineHandler) createApplication(c *gin.Context) {
 		return
 	}
 	actor, _ := currentUser(c)
-	application, err := h.service.CreateApplication(c.Request.Context(), actor.ID, toApplicationInput(request))
+	application, err := h.service.CreateApplication(pipelineRequestContext(c), actor.ID, toApplicationInput(request))
 	if err != nil {
 		h.writeError(c, "application_create", err)
 		return
@@ -166,7 +167,12 @@ func (h pipelineHandler) updateApplication(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "invalid_application", pipeline.ErrInvalidApplication.Error())
 		return
 	}
-	application, err := h.service.UpdateApplication(c.Request.Context(), c.Param("id"), toApplicationInput(request))
+	if resource, assigned := assignedApplication(c); assigned && (request.RepositoryID != resource.RepositoryID || request.WorkflowTemplateID != "") {
+		h.logger.WarnContext(c.Request.Context(), "共享应用不能替换原项目仓库或模板关联", "operation", "shared_application_binding_update", "application_id", resource.ApplicationID, "access_project_id", resource.AccessProjectID)
+		writeError(c, http.StatusForbidden, "application_owner_required", "请在应用所属项目修改仓库和模板关联")
+		return
+	}
+	application, err := h.service.UpdateApplication(pipelineRequestContext(c), c.Param("id"), toApplicationInput(request))
 	if err != nil {
 		h.writeError(c, "application_update", err)
 		return
@@ -180,7 +186,7 @@ func (h pipelineHandler) setApplicationStatus(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "invalid_application_status", "应用状态格式无效")
 		return
 	}
-	if err := h.service.SetApplicationActive(c.Request.Context(), c.Param("id"), *request.Active); err != nil {
+	if err := h.service.SetApplicationActive(pipelineRequestContext(c), c.Param("id"), *request.Active); err != nil {
 		h.writeError(c, "application_status", err)
 		return
 	}
@@ -189,7 +195,7 @@ func (h pipelineHandler) setApplicationStatus(c *gin.Context) {
 
 func (h pipelineHandler) deleteApplication(c *gin.Context) {
 	id := c.Param("id")
-	if err := h.service.DeleteApplication(c.Request.Context(), id); err != nil {
+	if err := h.service.DeleteApplication(pipelineRequestContext(c), id); err != nil {
 		h.writeError(c, "application_delete", err)
 		return
 	}
@@ -198,7 +204,7 @@ func (h pipelineHandler) deleteApplication(c *gin.Context) {
 }
 
 func (h pipelineHandler) syncApplication(c *gin.Context) {
-	application, run, err := h.service.SyncApplication(c.Request.Context(), c.Param("id"), "manual_sync")
+	application, run, err := h.service.SyncApplication(pipelineRequestContext(c), c.Param("id"), "manual_sync")
 	if err != nil {
 		h.writeError(c, "application_sync", err)
 		return
@@ -207,7 +213,7 @@ func (h pipelineHandler) syncApplication(c *gin.Context) {
 }
 
 func (h pipelineHandler) listApplicationRefs(c *gin.Context) {
-	refs, err := h.service.ListWorkflowRefs(c.Request.Context(), c.Param("id"), c.Param("workflow_id"))
+	refs, err := h.service.ListWorkflowRefs(pipelineRequestContext(c), c.Param("id"), c.Param("workflow_id"))
 	if err != nil {
 		h.writeError(c, "application_refs", err)
 		return
@@ -217,7 +223,7 @@ func (h pipelineHandler) listApplicationRefs(c *gin.Context) {
 
 func (h pipelineHandler) prepareRun(c *gin.Context) {
 	actor, _ := currentUser(c)
-	run, err := h.service.PrepareWorkflowRun(c.Request.Context(), c.Param("id"), c.Param("workflow_id"), actor.ID)
+	run, err := h.service.PrepareWorkflowRun(pipelineRequestContext(c), c.Param("id"), c.Param("workflow_id"), actor.ID)
 	if err != nil && !errors.Is(err, pipeline.ErrPipelineIncomplete) {
 		h.writeError(c, "pipeline_prepare", err)
 		return
@@ -235,7 +241,7 @@ func (h pipelineHandler) prepareRun(c *gin.Context) {
 }
 
 func (h pipelineHandler) listWorkflows(c *gin.Context) {
-	workflows, err := h.service.ListApplicationWorkflows(c.Request.Context(), c.Param("id"))
+	workflows, err := h.service.ListApplicationWorkflows(pipelineRequestContext(c), c.Param("id"))
 	if err != nil {
 		h.writeError(c, "workflow_list", err)
 		return
@@ -250,7 +256,12 @@ func (h pipelineHandler) createWorkflow(c *gin.Context) {
 		return
 	}
 	actor, _ := currentUser(c)
-	result, err := h.service.CreateApplicationWorkflow(c.Request.Context(), c.Param("id"), actor.ID, pipeline.WorkflowCreateInput{
+	if _, shared := assignedApplication(c); shared && request.WorkflowTemplateID != "" {
+		h.logger.WarnContext(c.Request.Context(), "共享应用不能新增所属项目模板关联", "operation", "shared_workflow_template_binding", "application_id", c.Param("id"))
+		writeError(c, http.StatusForbidden, "application_owner_required", "请在应用所属项目配置模板关联")
+		return
+	}
+	result, err := h.service.CreateApplicationWorkflow(pipelineRequestContext(c), c.Param("id"), actor.ID, pipeline.WorkflowCreateInput{
 		Name: request.Name, WorkflowTemplateID: request.WorkflowTemplateID, PresetKey: request.PresetKey,
 	})
 	if err != nil {
@@ -262,7 +273,7 @@ func (h pipelineHandler) createWorkflow(c *gin.Context) {
 }
 
 func (h pipelineHandler) getWorkflow(c *gin.Context) {
-	result, err := h.service.GetApplicationWorkflow(c.Request.Context(), c.Param("id"), c.Param("workflow_id"))
+	result, err := h.service.GetApplicationWorkflow(pipelineRequestContext(c), c.Param("id"), c.Param("workflow_id"))
 	if err != nil {
 		h.writeError(c, "workflow_get", err)
 		return
@@ -276,7 +287,13 @@ func (h pipelineHandler) validateWorkflow(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "invalid_workflow", pipeline.ErrInvalidWorkflow.Error())
 		return
 	}
-	result, err := h.service.ValidateApplicationWorkflow(c.Request.Context(), c.Param("id"), c.Param("workflow_id"), toWorkflowInput(request))
+	if _, shared := assignedApplication(c); shared {
+		if err := h.service.ValidateAssignedWorkflowResources(pipelineRequestContext(c), c.Param("id"), request.Source, request.Stages); err != nil {
+			h.writeError(c, "shared_workflow_validate_resources", err)
+			return
+		}
+	}
+	result, err := h.service.ValidateApplicationWorkflow(pipelineRequestContext(c), c.Param("id"), c.Param("workflow_id"), toWorkflowInput(request))
 	if err != nil {
 		h.writeError(c, "workflow_validate", err)
 		return
@@ -291,7 +308,7 @@ func (h pipelineHandler) saveWorkflow(c *gin.Context) {
 		return
 	}
 	actor, _ := currentUser(c)
-	result, err := h.service.SaveApplicationWorkflow(c.Request.Context(), c.Param("id"), c.Param("workflow_id"), actor.ID, toWorkflowInput(request))
+	result, err := h.service.SaveApplicationWorkflow(pipelineRequestContext(c), c.Param("id"), c.Param("workflow_id"), actor.ID, toWorkflowInput(request))
 	if errors.Is(err, pipeline.ErrInvalidWorkflow) && result != nil {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{
 			"code": "invalid_workflow", "message": err.Error(), "workflow": result.Workflow,
@@ -311,7 +328,7 @@ func (h pipelineHandler) saveWorkflow(c *gin.Context) {
 }
 
 func (h pipelineHandler) deleteWorkflow(c *gin.Context) {
-	if err := h.service.DeleteApplicationWorkflow(c.Request.Context(), c.Param("id"), c.Param("workflow_id")); err != nil {
+	if err := h.service.DeleteApplicationWorkflow(pipelineRequestContext(c), c.Param("id"), c.Param("workflow_id")); err != nil {
 		h.writeError(c, "workflow_delete", err)
 		return
 	}
@@ -320,7 +337,7 @@ func (h pipelineHandler) deleteWorkflow(c *gin.Context) {
 }
 
 func (h pipelineHandler) listWorkflowTemplates(c *gin.Context) {
-	templates, err := h.service.ListWorkflowTemplates(c.Request.Context())
+	templates, err := h.service.ListWorkflowTemplates(pipelineRequestContext(c))
 	if err != nil {
 		h.writeError(c, "workflow_template_list", err)
 		return
@@ -333,7 +350,7 @@ func (h pipelineHandler) listWorkflowPresets(c *gin.Context) {
 }
 
 func (h pipelineHandler) listWorkflowRuntimeVersions(c *gin.Context) {
-	versions, err := h.service.ListWorkflowRuntimeVersions(c.Request.Context(), c.Query("language"))
+	versions, err := h.service.ListWorkflowRuntimeVersions(pipelineRequestContext(c), c.Query("language"))
 	if err != nil {
 		h.writeError(c, "workflow_runtime_list", err)
 		return
@@ -347,7 +364,7 @@ func (h pipelineHandler) prepareWorkflowRuntimeVersion(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "invalid_workflow_runtime", pipeline.ErrInvalidWorkflowRuntime.Error())
 		return
 	}
-	runtime, err := h.service.StartPrepareWorkflowRuntimeVersion(c.Request.Context(), request.Language, request.Version)
+	runtime, err := h.service.StartPrepareWorkflowRuntimeVersion(pipelineRequestContext(c), request.Language, request.Version)
 	if err != nil {
 		h.writeError(c, "workflow_runtime_prepare", err)
 		return
@@ -366,7 +383,7 @@ func (h pipelineHandler) createWorkflowTemplateFromPreset(c *gin.Context) {
 		return
 	}
 	actor, _ := currentUser(c)
-	result, err := h.service.CreateWorkflowTemplateFromPreset(c.Request.Context(), actor.ID, request.PresetKey, request.RuntimeVersion)
+	result, err := h.service.CreateWorkflowTemplateFromPreset(pipelineRequestContext(c), actor.ID, request.PresetKey, request.RuntimeVersion)
 	if err != nil {
 		h.writeError(c, "workflow_template_preset_create", err)
 		return
@@ -376,7 +393,7 @@ func (h pipelineHandler) createWorkflowTemplateFromPreset(c *gin.Context) {
 }
 
 func (h pipelineHandler) getWorkflowTemplate(c *gin.Context) {
-	result, err := h.service.GetWorkflowTemplate(c.Request.Context(), c.Param("id"))
+	result, err := h.service.GetWorkflowTemplate(pipelineRequestContext(c), c.Param("id"))
 	if err != nil {
 		h.writeError(c, "workflow_template_get", err)
 		return
@@ -390,7 +407,7 @@ func (h pipelineHandler) validateWorkflowTemplate(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "invalid_workflow_template", pipeline.ErrInvalidWorkflow.Error())
 		return
 	}
-	result, err := h.service.ValidateWorkflowTemplate(c.Request.Context(), toWorkflowTemplateInput(request))
+	result, err := h.service.ValidateWorkflowTemplate(pipelineRequestContext(c), toWorkflowTemplateInput(request))
 	if err != nil {
 		h.writeError(c, "workflow_template_validate", err)
 		return
@@ -405,7 +422,7 @@ func (h pipelineHandler) createWorkflowTemplate(c *gin.Context) {
 		return
 	}
 	actor, _ := currentUser(c)
-	result, err := h.service.CreateWorkflowTemplate(c.Request.Context(), actor.ID, toWorkflowTemplateInput(request))
+	result, err := h.service.CreateWorkflowTemplate(pipelineRequestContext(c), actor.ID, toWorkflowTemplateInput(request))
 	if errors.Is(err, pipeline.ErrInvalidWorkflow) && result != nil {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"code": "invalid_workflow_template", "message": err.Error(), "workflow_template": result.WorkflowTemplate, "valid": false, "issues": result.Issues, "request_id": requestIDFrom(c)})
 		return
@@ -425,7 +442,7 @@ func (h pipelineHandler) saveWorkflowTemplate(c *gin.Context) {
 		return
 	}
 	actor, _ := currentUser(c)
-	result, err := h.service.SaveWorkflowTemplate(c.Request.Context(), c.Param("id"), actor.ID, toWorkflowTemplateInput(request))
+	result, err := h.service.SaveWorkflowTemplate(pipelineRequestContext(c), c.Param("id"), actor.ID, toWorkflowTemplateInput(request))
 	if errors.Is(err, pipeline.ErrInvalidWorkflow) && result != nil {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"code": "invalid_workflow_template", "message": err.Error(), "workflow_template": result.WorkflowTemplate, "valid": false, "issues": result.Issues, "request_id": requestIDFrom(c)})
 		return
@@ -442,7 +459,7 @@ func (h pipelineHandler) saveWorkflowTemplate(c *gin.Context) {
 }
 
 func (h pipelineHandler) deleteWorkflowTemplate(c *gin.Context) {
-	if err := h.service.DeleteWorkflowTemplate(c.Request.Context(), c.Param("id")); err != nil {
+	if err := h.service.DeleteWorkflowTemplate(pipelineRequestContext(c), c.Param("id")); err != nil {
 		h.writeError(c, "workflow_template_delete", err)
 		return
 	}
@@ -452,7 +469,7 @@ func (h pipelineHandler) deleteWorkflowTemplate(c *gin.Context) {
 
 func (h pipelineHandler) advanceRun(c *gin.Context) {
 	actor, _ := currentUser(c)
-	run, err := h.service.AdvanceRun(c.Request.Context(), c.Param("id"), actor.ID, "")
+	run, err := h.service.AdvanceRun(pipelineRequestContext(c), c.Param("id"), actor.ID, "")
 	if err != nil {
 		h.writeError(c, "workflow_run_advance", err)
 		return
@@ -470,7 +487,7 @@ func (h pipelineHandler) executeRun(c *gin.Context) {
 	}
 	actor, _ := currentUser(c)
 	run, err := h.service.ExecuteRunSelection(
-		c.Request.Context(), c.Param("id"), actor.ID, request.Ref, request.CommitSHA,
+		pipelineRequestContext(c), c.Param("id"), actor.ID, request.Ref, request.CommitSHA,
 		request.SourceNodeID, request.ArtifactID,
 	)
 	if err != nil {
@@ -482,7 +499,7 @@ func (h pipelineHandler) executeRun(c *gin.Context) {
 }
 
 func (h pipelineHandler) listRetryRunOptions(c *gin.Context) {
-	options, err := h.service.ListRetryRunOptions(c.Request.Context(), c.Param("id"))
+	options, err := h.service.ListRetryRunOptions(pipelineRequestContext(c), c.Param("id"))
 	if err != nil {
 		h.writeError(c, "workflow_run_retry_options", err)
 		return
@@ -500,7 +517,7 @@ func (h pipelineHandler) retryRun(c *gin.Context) {
 		}
 	}
 	actor, _ := currentUser(c)
-	run, err := h.service.RetryRunWithArtifacts(c.Request.Context(), c.Param("id"), actor.ID, request.ArtifactIDs)
+	run, err := h.service.RetryRunWithArtifacts(pipelineRequestContext(c), c.Param("id"), actor.ID, request.ArtifactIDs)
 	if err != nil {
 		h.writeError(c, "workflow_run_retry", err)
 		return
@@ -511,7 +528,7 @@ func (h pipelineHandler) retryRun(c *gin.Context) {
 
 func (h pipelineHandler) approveRun(c *gin.Context) {
 	actor, _ := currentUser(c)
-	run, err := h.service.ApproveRun(c.Request.Context(), c.Param("id"), actor.ID)
+	run, err := h.service.ApproveRun(pipelineRequestContext(c), c.Param("id"), actor.ID)
 	if err != nil {
 		h.writeError(c, "workflow_run_approve", err)
 		return
@@ -520,7 +537,7 @@ func (h pipelineHandler) approveRun(c *gin.Context) {
 }
 
 func (h pipelineHandler) listBuildPlans(c *gin.Context) {
-	plans, err := h.service.ListBuildPlans(c.Request.Context())
+	plans, err := h.service.ListBuildPlans(pipelineRequestContext(c))
 	if err != nil {
 		h.writeError(c, "build_plan_list", err)
 		return
@@ -536,7 +553,7 @@ func (h pipelineHandler) createBuildPlan(c *gin.Context) {
 		return
 	}
 	actor, _ := currentUser(c)
-	plan, err := h.service.CreateBuildPlan(c.Request.Context(), actor.ID, pipeline.BuildPlanInput{
+	plan, err := h.service.CreateBuildPlan(pipelineRequestContext(c), actor.ID, pipeline.BuildPlanInput{
 		Name: request.Name, Kind: request.Kind, Description: request.Description, Script: request.Script,
 		DockerfilePath: request.DockerfilePath, ContextPath: request.ContextPath,
 		WorkingDirectory: request.WorkingDirectory, ArtifactPath: request.ArtifactPath, RuntimeImage: request.RuntimeImage,
@@ -559,7 +576,7 @@ func (h pipelineHandler) updateBuildPlan(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "invalid_build_plan", pipeline.ErrInvalidBuildPlan.Error())
 		return
 	}
-	plan, err := h.service.UpdateBuildPlan(c.Request.Context(), c.Param("id"), pipeline.BuildPlanInput{
+	plan, err := h.service.UpdateBuildPlan(pipelineRequestContext(c), c.Param("id"), pipeline.BuildPlanInput{
 		Name: request.Name, Kind: request.Kind, Description: request.Description, Script: request.Script,
 		DockerfilePath: request.DockerfilePath, ContextPath: request.ContextPath,
 		WorkingDirectory: request.WorkingDirectory, ArtifactPath: request.ArtifactPath, RuntimeImage: request.RuntimeImage,
@@ -580,7 +597,7 @@ func (h pipelineHandler) setBuildPlanStatus(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "invalid_build_plan_status", "构建方案状态格式无效")
 		return
 	}
-	if err := h.service.SetBuildPlanActive(c.Request.Context(), c.Param("id"), *request.Active); err != nil {
+	if err := h.service.SetBuildPlanActive(pipelineRequestContext(c), c.Param("id"), *request.Active); err != nil {
 		h.writeError(c, "build_plan_status", err)
 		return
 	}
@@ -588,7 +605,7 @@ func (h pipelineHandler) setBuildPlanStatus(c *gin.Context) {
 }
 
 func (h pipelineHandler) deleteBuildPlan(c *gin.Context) {
-	if err := h.service.DeleteBuildPlan(c.Request.Context(), c.Param("id")); err != nil {
+	if err := h.service.DeleteBuildPlan(pipelineRequestContext(c), c.Param("id")); err != nil {
 		h.writeError(c, "build_plan_delete", err)
 		return
 	}
@@ -596,7 +613,7 @@ func (h pipelineHandler) deleteBuildPlan(c *gin.Context) {
 }
 
 func (h pipelineHandler) listRegistries(c *gin.Context) {
-	registries, err := h.service.ListRegistries(c.Request.Context())
+	registries, err := h.service.ListRegistries(pipelineRequestContext(c))
 	if err != nil {
 		h.writeError(c, "image_registry_list", err)
 		return
@@ -615,7 +632,7 @@ func (h pipelineHandler) createRegistry(c *gin.Context) {
 		return
 	}
 	actor, _ := currentUser(c)
-	registry, err := h.service.CreateRegistry(c.Request.Context(), actor.ID, toRegistryInput(request))
+	registry, err := h.service.CreateRegistry(pipelineRequestContext(c), actor.ID, toRegistryInput(request))
 	if err != nil {
 		h.writeError(c, "image_registry_create", err)
 		return
@@ -630,7 +647,7 @@ func (h pipelineHandler) testRegistry(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "invalid_image_registry", pipeline.ErrInvalidRegistry.Error())
 		return
 	}
-	if err := h.service.TestRegistry(c.Request.Context(), toRegistryInput(request)); err != nil {
+	if err := h.service.TestRegistry(pipelineRequestContext(c), toRegistryInput(request)); err != nil {
 		h.writeError(c, "image_registry_test", err)
 		return
 	}
@@ -638,7 +655,7 @@ func (h pipelineHandler) testRegistry(c *gin.Context) {
 }
 
 func (h pipelineHandler) listDeploymentPlans(c *gin.Context) {
-	plans, err := h.service.ListDeploymentPlans(c.Request.Context())
+	plans, err := h.service.ListDeploymentPlans(pipelineRequestContext(c))
 	if err != nil {
 		h.writeError(c, "deployment_plan_list", err)
 		return
@@ -659,7 +676,7 @@ func (h pipelineHandler) createDeploymentPlan(c *gin.Context) {
 		value := toDeploymentTargetInput(*request.DeploymentTarget)
 		target = &value
 	}
-	plan, err := h.service.CreateDeploymentPlan(c.Request.Context(), actor.ID, pipeline.DeploymentPlanInput{
+	plan, err := h.service.CreateDeploymentPlan(pipelineRequestContext(c), actor.ID, pipeline.DeploymentPlanInput{
 		Name: request.Name, Kind: request.Kind, DeploymentTarget: target, Reusable: request.Reusable,
 		Description: request.Description, Script: request.Script,
 		ComposeYAML: request.ComposeYAML,
@@ -685,7 +702,7 @@ func (h pipelineHandler) updateDeploymentPlan(c *gin.Context) {
 		value := toDeploymentTargetInput(*request.DeploymentTarget)
 		target = &value
 	}
-	plan, err := h.service.UpdateDeploymentPlan(c.Request.Context(), c.Param("id"), pipeline.DeploymentPlanInput{
+	plan, err := h.service.UpdateDeploymentPlan(pipelineRequestContext(c), c.Param("id"), pipeline.DeploymentPlanInput{
 		Name: request.Name, Kind: request.Kind, DeploymentTarget: target, Reusable: request.Reusable,
 		Description: request.Description, Script: request.Script,
 		ComposeYAML: request.ComposeYAML,
@@ -706,7 +723,7 @@ func (h pipelineHandler) setDeploymentPlanStatus(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "invalid_deployment_plan_status", "部署方案状态格式无效")
 		return
 	}
-	if err := h.service.SetDeploymentPlanActive(c.Request.Context(), c.Param("id"), *request.Active); err != nil {
+	if err := h.service.SetDeploymentPlanActive(pipelineRequestContext(c), c.Param("id"), *request.Active); err != nil {
 		h.writeError(c, "deployment_plan_status", err)
 		return
 	}
@@ -715,7 +732,7 @@ func (h pipelineHandler) setDeploymentPlanStatus(c *gin.Context) {
 }
 
 func (h pipelineHandler) deleteDeploymentPlan(c *gin.Context) {
-	if err := h.service.DeleteDeploymentPlan(c.Request.Context(), c.Param("id")); err != nil {
+	if err := h.service.DeleteDeploymentPlan(pipelineRequestContext(c), c.Param("id")); err != nil {
 		h.writeError(c, "deployment_plan_delete", err)
 		return
 	}
@@ -724,7 +741,7 @@ func (h pipelineHandler) deleteDeploymentPlan(c *gin.Context) {
 }
 
 func (h pipelineHandler) latestWorkflowRuns(c *gin.Context) {
-	runs, err := h.service.LatestWorkflowRuns(c.Request.Context())
+	runs, err := h.service.LatestAccessibleWorkflowRuns(c.Request.Context())
 	if err != nil {
 		h.writeError(c, "latest_workflow_runs", err)
 		return
@@ -771,7 +788,7 @@ func (h pipelineHandler) listRuns(c *gin.Context) {
 			*field.value = &parsed
 		}
 	}
-	result, err := h.service.QueryRuns(c.Request.Context(), options)
+	result, err := h.service.QueryAccessibleRuns(c.Request.Context(), options)
 	if err != nil {
 		if errors.Is(err, pipeline.ErrInvalidRunQuery) {
 			invalid("query", err)
@@ -784,7 +801,7 @@ func (h pipelineHandler) listRuns(c *gin.Context) {
 }
 
 func (h pipelineHandler) getRun(c *gin.Context) {
-	run, err := h.service.FindRunView(c.Request.Context(), c.Param("id"))
+	run, err := h.service.FindRunView(pipelineRequestContext(c), c.Param("id"))
 	if err != nil {
 		h.writeError(c, "pipeline_run_get", err)
 		return
@@ -795,6 +812,8 @@ func (h pipelineHandler) getRun(c *gin.Context) {
 func (h pipelineHandler) writeError(c *gin.Context, operation string, err error) {
 	h.logger.Warn("持续交付操作失败", "operation", operation, "request_id", requestIDFrom(c), "resource_id", c.Param("id"), "err", err)
 	switch {
+	case errors.Is(err, pipeline.ErrAssignedApplicationResource), errors.Is(err, access.ErrAccessDelegationDenied):
+		writeError(c, http.StatusForbidden, "application_resource_denied", "当前项目无权使用此应用资源，请检查项目权限及应用关联")
 	case errors.Is(err, cicd.ErrExecutionAuthorization):
 		writeError(c, http.StatusForbidden, "delivery_execution_denied", cicd.ErrExecutionAuthorization.Error())
 	case errors.Is(err, cicd.ErrVariableUnavailable), errors.Is(err, cicd.ErrInvalidVariable), errors.Is(err, cicd.ErrInvalidDatabase), errors.Is(err, cicd.ErrInvalidCheck), errors.Is(err, cicd.ErrInvalidCache), errors.Is(err, cicd.ErrInvalidReport):

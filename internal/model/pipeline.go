@@ -224,6 +224,10 @@ func (ApplicationRepositoryObservation) TableName() string {
 }
 
 type Application struct {
+	AccessProjectID     string                  `gorm:"-" json:"access_project_id,omitempty"`
+	OwnerProjectID      string                  `gorm:"-" json:"owner_project_id,omitempty"`
+	IsShared            bool                    `gorm:"-" json:"is_shared"`
+	AssignmentRevision  uint64                  `gorm:"not null;default:0" json:"-"`
 	RowID               uint64                  `gorm:"column:id;primaryKey;autoIncrement" json:"row_id"`
 	ID                  string                  `gorm:"column:uuid;type:varchar(36);not null;uniqueIndex" json:"id"`
 	Name                string                  `gorm:"type:varchar(128);not null;uniqueIndex:ux_applications_department_name,priority:2;uniqueIndex:ux_applications_project_name,priority:2" json:"name"`
@@ -313,11 +317,15 @@ type PipelineRunSelectedArtifact struct {
 }
 
 type PipelineRun struct {
-	RowID                      uint64                        `gorm:"column:id;primaryKey;autoIncrement" json:"row_id"`
-	ID                         string                        `gorm:"column:uuid;type:varchar(36);not null;uniqueIndex" json:"id"`
-	DepartmentID               string                        `gorm:"type:varchar(36);not null;default:'00000000-0000-0000-0000-000000000001';index" json:"department_id"`
-	ProjectID                  string                        `gorm:"type:varchar(36);not null;default:'';index" json:"project_id"`
-	ApplicationID              string                        `gorm:"type:varchar(36);not null;index" json:"application_id"`
+	RowID         uint64 `gorm:"column:id;primaryKey;autoIncrement" json:"row_id"`
+	ID            string `gorm:"column:uuid;type:varchar(36);not null;uniqueIndex" json:"id"`
+	DepartmentID  string `gorm:"type:varchar(36);not null;default:'00000000-0000-0000-0000-000000000001';index" json:"department_id"`
+	ProjectID     string `gorm:"type:varchar(36);not null;default:'';index" json:"project_id"`
+	ApplicationID string `gorm:"type:varchar(36);not null;index" json:"application_id"`
+
+	AccessProjectID                string `gorm:"type:varchar(36);not null;default:'';index" json:"-"`
+	ApplicationProjectAssignmentID string `gorm:"type:varchar(36);not null;default:'';index" json:"-"`
+
 	ReleasePlanExecutionID     string                        `gorm:"type:varchar(36);not null;default:'';index" json:"release_plan_execution_id,omitempty"`
 	ReleasePlanExecutionItemID string                        `gorm:"type:varchar(36);not null;default:'';index" json:"release_plan_execution_item_id,omitempty"`
 	ReleasePlanID              string                        `gorm:"-" json:"release_plan_id,omitempty"`

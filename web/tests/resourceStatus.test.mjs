@@ -14,11 +14,12 @@ async function harness({ section = 'applications', patch, remove, get } = {}) {
   const requests = [], confirmations = [], notifications = [], unmounts = []
   const auth = vue.reactive({ authorizationReady: true, user: { id: 'operator', project_id: 'project-a', department_id: 'department-a', permissions: [...codes] }, canAny(required) { return this.authorizationReady && required.some(code => this.user?.permissions.includes(code)) } })
   const storage = { project: 'project-a' }, window = new EventTarget()
-  const rows = { applications: [{ id: 'app-a', name: '应用甲', repository_id: 'repo-a', is_active: true, workflows: [] }], repositories: [{ id: 'repo-a', name: '仓库甲', is_active: true }], build_plans: [{ id: 'build-a', name: '构建甲', kind: 'dockerfile', is_active: true }], image_registries: [{ id: 'registry-a', name: '镜像仓库甲', provider: 'generic', endpoint: 'https://registry.example', namespace: 'demo' }] }
+  const rows = { applications: [{ id: 'app-a', name: '应用甲', project_id: 'project-a', access_project_id: 'project-a', repository_id: 'repo-a', is_active: true, workflows: [] }], repositories: [{ id: 'repo-a', name: '仓库甲', is_active: true }], build_plans: [{ id: 'build-a', name: '构建甲', kind: 'dockerfile', is_active: true }], image_registries: [{ id: 'registry-a', name: '镜像仓库甲', provider: 'generic', endpoint: 'https://registry.example', namespace: 'demo' }] }
   const client = {
     async get(path, options) { requests.push({ method: 'get', path, options }); return await get?.(path, options) || { data: path === '/applications' ? { applications: structuredClone(rows.applications) } : path === '/repositories' ? { repositories: structuredClone(rows.repositories) } : path === '/build-plans' ? { build_plans: structuredClone(rows.build_plans) } : path === '/image-registries' ? { image_registries: structuredClone(rows.image_registries) } : {} } },
     async patch(path, body, options) { requests.push({ method: 'patch', path, body, options }); if (patch) return patch(path, body, options); rows[section][0].is_active = body.active; return { status: 204 } },
     async delete(path, options) { requests.push({ method: 'delete', path, options }); if (remove) await remove(path, options); const [, key, id] = path.split('/'); if (rows[key]) rows[key] = rows[key].filter(row => row.id !== decodeURIComponent(id)); return { status: 204 } },
+    async put(path, body, options) { requests.push({ method: 'put', path, body: structuredClone(body), options }); return { data: {} } },
   }
   const Modal = { confirm(config) { const dialog = { ...config, destroyed: false, destroy() { this.destroyed = true }, update(value) { Object.assign(this, value) } }; confirmations.push(dialog); return dialog } }
   const component = loadFrontend('../src/views/DevOpsView.vue', {
@@ -40,47 +41,74 @@ async function harness({ section = 'applications', patch, remove, get } = {}) {
 const writes = h => h.requests.filter(item => item.method === 'patch')
 const submit = dialog => { dialog.onOk(() => { dialog.destroyed = true; dialog.afterClose?.() }); return settle() }
 
-test('应用行移动使用独立权限并预填当前应用，切换页面或撤权关闭旧弹窗', async t => {
+test('分配项目使用独立权限和所属项目，切换页面或撤权关闭旧弹窗', async t => {
   const h = await harness(); t.after(h.stop)
-  h.state.openApplicationTransfer(h.state.applications.value[0])
-  assert.equal(h.state.applicationTransferOpen.value, false)
-  h.auth.user.permissions = ['application.read', 'project.resource.move']; await settle()
-  await h.state.refresh()
+  h.state.openApplicationAssignment(h.state.applications.value[0])
+  assert.equal(h.state.applicationAssignmentOpen.value, false)
+  h.auth.user.permissions = ['application.read', 'application.assign']; await settle(); await h.state.refresh()
   assert.equal(h.state.canUpdate.value, false); assert.equal(h.state.canDelete.value, false)
-  assert.equal(h.state.canMoveApplication.value, true)
-  h.state.openApplicationTransfer({ id: 'stale-app', name: '不在当前列表' })
-  assert.equal(h.state.applicationTransferOpen.value, false)
-  h.state.openApplicationTransfer(h.state.applications.value[0])
-  assert.equal(h.state.applicationTransferOpen.value, true)
-  assert.deepEqual(h.state.applicationTransferResources.value, [{ kind: 'application', id: 'app-a' }])
-  h.props.section = 'repositories'; await settle()
-  assert.equal(h.state.applicationTransferOpen.value, false)
+  assert.equal(h.state.canAssignApplications.value, true)
+  assert.equal(h.state.applicationColumns.value.some(column => column.key === 'actions'), true)
+  h.state.openApplicationAssignment({ id: 'stale-app', project_id: 'project-a', name: '不在当前列表' })
+  assert.equal(h.state.applicationAssignmentOpen.value, false)
+  h.state.openApplicationAssignment(h.state.applications.value[0])
+  assert.equal(h.state.applicationAssignmentOpen.value, true); assert.equal(h.state.applicationAssignmentID.value, 'app-a')
+  h.props.section = 'repositories'; await settle(); assert.equal(h.state.applicationAssignmentOpen.value, false)
   h.props.section = 'applications'; await settle(); await h.state.refresh()
-  h.state.openApplicationTransfer(h.state.applications.value[0])
-  assert.equal(h.state.applicationTransferOpen.value, true)
+  h.state.openApplicationAssignment(h.state.applications.value[0]); assert.equal(h.state.applicationAssignmentOpen.value, true)
   h.auth.user.permissions = ['application.read']; await settle()
-  assert.equal(h.state.applicationTransferOpen.value, false)
-  assert.equal(h.state.canMoveApplication.value, false)
+  assert.equal(h.state.applicationAssignmentOpen.value, false); assert.equal(h.state.canAssignApplications.value, false)
 })
 
-test('移动应用成功后清理准确来源行，移动前的迟到读取不能恢复已移动应用', async t => {
+test('分配后保留来源应用和关联数据，仅刷新展示，旧读取及其他范围回执不能覆盖当前状态', async t => {
   const old = deferred(); let deferOld = false
   const h = await harness({ get: async path => path === '/applications' && deferOld ? old.promise : undefined }); t.after(h.stop)
-  h.auth.user.permissions = ['application.read', 'project.resource.move']; await settle(); await h.state.refresh()
-  h.state.openApplicationTransfer(h.state.applications.value[0])
-  deferOld = true
-  const pending = h.state.resourceReaders.applications()
-  const request = h.requests.at(-1)
-  deferOld = false; h.rows.applications = []
-  h.state.applicationMoved({ source_project_id: 'project-b', target_project_id: 'project-a', resources: [{ kind: 'application', id: 'app-a' }] })
-  assert.equal(h.state.applicationTransferOpen.value, true, '其他来源的回执不能更改当前列表')
-  h.state.applicationMoved({ source_project_id: 'project-a', target_project_id: 'project-b', resources: [{ kind: 'application', id: 'app-a' }] })
-  assert.equal(request.options.signal.aborted, true)
-  assert.equal(h.state.applicationTransferOpen.value, false)
-  assert.deepEqual(h.state.applications.value, [])
-  old.resolve({ data: { applications: [{ id: 'app-a', name: '旧列表中的应用' }] } })
-  await pending; await settle()
-  assert.deepEqual(h.state.applications.value, [])
+  h.auth.user.permissions = [...codes, 'application.assign', 'pipeline_run.read', 'deployment.read']; await settle(); await h.state.refresh()
+  h.state.openApplicationAssignment(h.state.applications.value[0])
+  const app = h.state.applications.value, repositories = h.state.repositories.value, builds = h.state.buildPlans.value
+  h.state.runs.value = [{ id: 'run-a', application_id: 'app-a' }]; h.state.deployments.value = [{ id: 'deploy-a', application_id: 'app-a' }]
+  const runs = h.state.runs.value, deployments = h.state.deployments.value
+  deferOld = true; const pending = h.state.resourceReaders.applications(), request = h.requests.at(-1); deferOld = false
+  h.state.applicationProjectsAssigned({ application_id: 'app-a', access_project_id: 'other-project' })
+  assert.equal(h.state.applicationAssignmentOpen.value, true)
+  h.state.applicationProjectsAssigned({ application_id: 'app-a', access_project_id: 'project-a' })
+  assert.equal(request.options.signal.aborted, true); assert.equal(h.state.applicationAssignmentOpen.value, false)
+  assert.equal(h.state.applications.value, app); assert.equal(h.state.repositories.value, repositories); assert.equal(h.state.buildPlans.value, builds)
+  assert.equal(h.state.runs.value, runs); assert.equal(h.state.deployments.value, deployments)
+  old.resolve({ data: { applications: [{ id: 'app-a', name: '过期应用名称' }] } }); await pending; await settle()
+  assert.equal(h.state.applications.value[0].name, '应用甲')
+})
+
+test('被分配的应用仍在列表中展示，但访问项目不能再次转授', async t => {
+  const h = await harness(); t.after(h.stop)
+  h.auth.user.permissions = ['application.read', 'application.assign']; await settle()
+  h.rows.applications = [{ id: 'shared-app', project_id: 'owner-project', access_project_id: 'project-a', name: '共享应用', workflows: [], is_active: true }]
+  await h.state.refresh()
+  assert.equal(h.state.applicationCards.value[0].application.id, 'shared-app')
+  assert.equal(h.state.canAssignApplication(h.state.applications.value[0]), false)
+  assert.equal(h.state.applicationColumns.value.some(column => column.key === 'actions'), false)
+  h.state.openApplicationAssignment(h.state.applications.value[0]); assert.equal(h.state.applicationAssignmentOpen.value, false)
+  h.auth.user.permissions = ['application.read', 'application.delete']; await settle(); await h.state.refresh()
+  assert.equal(h.state.canDeleteApplication(h.state.applications.value[0]), false)
+  assert.equal(h.state.applicationColumns.value.some(column => column.key === 'actions'), false)
+  h.state.confirmDeleteApplication(h.state.applications.value[0]); assert.equal(h.confirmations.length, 0)
+})
+
+test('共享应用编辑回显原仓库，不从当前目录替换关联，仍可独立修改名称和说明', async t => {
+  const h = await harness(); t.after(h.stop)
+  h.rows.applications = [{ id: 'shared-app', project_id: 'owner-project', access_project_id: 'project-a', name: 'shared_app', repository_id: 'owner-repo', repository: { id: 'owner-repo', name: '原应用仓库' }, workflows: [], is_active: true }]
+  h.auth.user.permissions = ['application.read', 'application.update', 'repository.read', 'repository.create']; await settle(); await h.state.refresh()
+  h.state.edit(h.state.applications.value[0])
+  assert.equal(h.state.sharedApplicationEditing.value, true)
+  assert.deepEqual(h.state.repositoryOptions.value.map(item => [item.value, item.label]), [['owner-repo', '原应用仓库']])
+  h.state.createApplicationRepository(); assert.equal(h.state.creatingApplicationRepository.value, false)
+  h.state.openWorkflowPicker(); assert.equal(h.state.workflowPickerOpen.value, false)
+  h.state.appForm.repository_id = 'repo-a'; await h.state.save()
+  assert.equal(h.requests.some(item => item.method === 'put'), false)
+  h.state.appForm.repository_id = 'owner-repo'; h.state.appForm.name = 'renamed_app'; h.state.appForm.description = '更新说明'; await h.state.save()
+  const saved = h.requests.find(item => item.method === 'put')
+  assert.equal(saved.path, '/applications/shared-app'); assert.equal(saved.body.repository_id, 'owner-repo'); assert.equal(saved.body.name, 'renamed_app'); assert.equal(saved.body.description, '更新说明')
+  assert.equal(saved.options.headers['X-EDO-Project-ID'], 'project-a')
 })
 
 test('删除应用使用独立权限和当前项目，失败可重试，成功后移除对应应用', async t => {
@@ -89,6 +117,7 @@ test('删除应用使用独立权限和当前项目，失败可重试，成功�
   h.auth.user.permissions = ['application.read', 'application.update']; await settle()
   h.state.confirmDeleteApplication(h.state.applications.value[0]); assert.equal(h.confirmations.length, 0)
   h.auth.user.permissions = ['application.read', 'application.delete']; await settle()
+  assert.equal(h.state.applicationColumns.value.some(column => column.key === 'actions'), true)
   h.state.confirmDeleteApplication(h.state.applications.value[0]); assert.equal(h.confirmations.length, 1)
   const dialog = h.confirmations[0]
   assert.equal(dialog.okType, 'danger'); assert.match(dialog.title, /应用甲/)

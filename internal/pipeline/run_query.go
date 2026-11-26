@@ -41,9 +41,9 @@ type RunQueryResult struct {
 // LatestWorkflowRuns 给应用列表返回各流水线最近一次执行，其他流水线的运行数量不影响结果。
 func (s *Service) LatestWorkflowRuns(ctx context.Context) ([]model.PipelineRun, error) {
 	db := s.db.WithContext(ctx)
-	latest := db.Model(&model.PipelineRun{}).Select("MAX(id)").Group("project_id, department_id, application_id, workflow_id")
+	latest := visibleApplicationRows(ctx, db.Model(&model.PipelineRun{}), "pipeline_runs", "pipeline_runs.application_id").Select("MAX(id)").Group("project_id, department_id, application_id, workflow_id")
 	var runs []model.PipelineRun
-	err := pipelineRunQuery(db).Where("id IN (?)", latest).Order("id DESC").Find(&runs).Error
+	err := pipelineRunQuery(visibleApplicationRows(ctx, db, "pipeline_runs", "pipeline_runs.application_id")).Where("id IN (?)", latest).Order("id DESC").Find(&runs).Error
 	if err == nil {
 		err = s.enrichPipelineRuns(ctx, runs)
 	}
@@ -108,7 +108,7 @@ func (s *Service) QueryRuns(ctx context.Context, options RunQueryOptions) (RunQu
 		return RunQueryResult{}, ErrInvalidRunQuery
 	}
 
-	query := s.db.WithContext(ctx).Model(&model.PipelineRun{})
+	query := visibleApplicationRows(ctx, s.db.WithContext(ctx).Model(&model.PipelineRun{}), "pipeline_runs", "pipeline_runs.application_id")
 	if options.ApplicationID != "" {
 		query = query.Where("application_id = ?", options.ApplicationID)
 	}

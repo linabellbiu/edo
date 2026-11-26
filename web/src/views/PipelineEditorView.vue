@@ -12,6 +12,7 @@ import {
 } from 'lucide-vue-next'
 
 import client from '@/api/client'
+import { provideApplicationOperationResources, mergeApplicationResourceOptions } from '@/composables/useApplicationOperationResources'
 import { deploymentExecution, clearTaskDeploymentExecution } from '@/utils/deploymentExecution'
 import PipelineTaskControls from '@/components/PipelineTaskControls.vue'
 import { dockerTargetError, dockerBuildPlatformError } from '@/utils/buildTarget'
@@ -51,6 +52,9 @@ type DeploymentPlanKind = 'script' | 'kubernetes' | 'compose' | 'compose_stack' 
 type TaskGroup = '构建' | '测试' | '扫描' | '发布' | '部署' | '工具'
 
 interface ApplicationRecord {
+  project_id?: string
+  owner_project_id?: string
+  access_project_id?: string
   id: string
   name: string
   description?: string
@@ -73,7 +77,7 @@ interface NotificationChannel {
   id: string
   name: string
   type: 'webhook'
-  has_token: boolean
+  has_token?: boolean
   is_active: boolean
 }
 
@@ -130,24 +134,28 @@ const router = useRouter()
 const auth = useAuthStore()
 const applications = ref<ApplicationRecord[]>([])
 const templates = ref<Workflow[]>([])
-const buildPlans = ref<PipelineBuildPlan[]>([])
+const projectBuildPlans = ref<PipelineBuildPlan[]>([])
 const inlineBuildDrafts=new Map<string,Partial<WorkflowNodeConfig>>()
 const libraryBuildDrafts=new Map<string,string>()
 const buildSourceDrafts=new Map<string,'inline'|'plan'>()
 const changingBuildPlanNodeID=ref('')
 const buildFieldErrors=reactive<Record<string,string>>({})
 const deploymentValidationIssues=reactive<Record<string,string[]>>({})
-const deploymentPlans = ref<DeploymentPlan[]>([])
+const projectDeploymentPlans = ref<DeploymentPlan[]>([])
 const inlineDeploymentOpen=ref(false),inlineDeploymentNodeID=ref('')
 const inlineDeploymentDrafts = new Map<string, { plan: WorkflowDeploymentPlan; composeSource?: WorkflowNodeConfig['compose_source'] }>()
 const libraryDeploymentDrafts=new Map<string,string>()
 const libraryDeploymentOverrides=new Map<string,WorkflowDeploymentOverride|undefined>()
 const changingDeploymentPlanNodeID=ref('')
-const notificationChannels = ref<NotificationChannel[]>([])
+const projectNotificationChannels = ref<NotificationChannel[]>([])
 const builtinVariables = ref<BuiltinVariableDefinition[]>([])
 const builtinVariableLoading = ref(false)
 const builtinVariableError = ref('')
 const applicationID = ref(String(route.query.application || ''))
+const operationResources = provideApplicationOperationResources(() => applicationID.value, () => { const app = applications.value.find(item => item.id === applicationID.value); return app?.owner_project_id || app?.project_id || '' })
+const buildPlans = computed(() => mergeApplicationResourceOptions<PipelineBuildPlan>(projectBuildPlans.value, operationResources.rows('build_plans'), operationResources.restricts()))
+const notificationChannels = computed(() => mergeApplicationResourceOptions<NotificationChannel>(projectNotificationChannels.value, operationResources.rows('notification_channels'), operationResources.restricts()))
+const deploymentPlans = computed(() => mergeApplicationResourceOptions<DeploymentPlan>(projectDeploymentPlans.value, operationResources.rows('deployment_plans'), operationResources.restricts()))
 const workflowID = ref(String(route.query.workflow || ''))
 const templateID = ref(String(route.query.template || ''))
 const workflow = ref<Workflow | null>(null)
@@ -221,7 +229,7 @@ function failedScope(cause:unknown, scope:EditorScope) {
 function resetScope(reload=true) {
   scopeRevision++;graphRevision++;resourceRequests.clear();Object.values(resourceStates).forEach(state=>{state.loading=false;state.ready=false;state.error='' });scopeController.abort();scopeController=new AbortController();loadedContext.value=''
   window.clearTimeout(autoSaveTimer);destroySortables();stageRemovalDialog?.destroy();stageRemovalDialog=undefined;discardResolve?.(false);discardResolve=undefined;discardDialog?.destroy();discardDialog=undefined
-  applications.value=[];templates.value=[];buildPlans.value=[];deploymentPlans.value=[];notificationChannels.value=[];builtinVariables.value=[];workflow.value=null;sources.value=[];stages.value=[];issues.value=[]
+  applications.value=[];templates.value=[];projectBuildPlans.value=[];projectDeploymentPlans.value=[];projectNotificationChannels.value=[];builtinVariables.value=[];workflow.value=null;sources.value=[];stages.value=[];issues.value=[]
   selectedNodeID.value='';selectedStageID.value='';libraryStageID.value='';panelMode.value='closed';propertyTab.value='common';presetOpen.value=false;presetContext='';saveConfirmOpen.value=false;saveConfirmSubmitting.value=false
   deploymentShortcutTaskID.value='';deploymentShortcutName.value='';deploymentShortcutChoice.value=''
   notificationChannelModalOpen.value=false;notificationChannelSubmitting.value=false;notificationChannelForm.name='';notificationChannelForm.endpoint='';notificationChannelForm.token='';notificationChannelForm.title=defaultNotificationTitle;notificationChannelForm.message=defaultNotificationMessage;notificationChannelForm.allow_http=false
@@ -237,27 +245,27 @@ const canCreate = computed(() => scopeCan('workflow.create'))
 const canUpdate = computed(() => scopeCan('workflow.update'))
 const canExecute = computed(() => scopeCan('workflow.execute'))
 const canEdit = computed(() => canUpdate.value && (!saving.value || autoSaving.value))
-const canCreateBuildPlan = computed(() => scopeCan('build_plan.create'))
+const canCreateBuildPlan = computed(() => scopeCan('build_plan.create') && !operationResources.restricts())
 const canReadBuildPlan = computed(() => scopeCan('build_plan.read'))
 const selectedLibraryBuildPlan = computed(()=>canReadBuildPlan.value&&selectedNode.value?.type==='build'&&buildSource(selectedNode.value)==='plan'?buildPlans.value.find(plan=>plan.id===selectedNode.value?.config.build_plan_id):undefined)
 const selectedBuildPlan=computed(()=>selectedNode.value?.config.inline_build||selectedLibraryBuildPlan.value)
 const selectedBuildTarget=computed(()=>selectedNode.value?.config.target_stage??selectedBuildPlan.value?.target_stage??'')
 const selectedBuildPlatform=computed(()=>selectedNode.value?.config.build_platform||selectedBuildPlan.value?.platform||'linux/amd64')
-const canModifyBuildPlan=computed(()=>!!selectedLibraryBuildPlan.value&&scopeCan('build_plan.update'))
+const canModifyBuildPlan=computed(()=>!!selectedLibraryBuildPlan.value&&scopeCan('build_plan.update')&&!operationResources.rows('build_plans').some(plan=>plan.id===selectedLibraryBuildPlan.value?.id))
 const selectedBuildPlanOptions=computed(()=>{
  const options=canReadBuildPlan.value?buildPlanOptions.value:[]
  const id=selectedNode.value?.config.build_plan_id
  return id&&!options.some(option=>option.value===id)?[{value:id,label:selectedLibraryBuildPlan.value?.name||(canReadBuildPlan.value?resourceReferenceLabel('buildPlans','原构建方案不可用'):'无权查看原构建方案'),detail:'',disabled:true},...options]:options
 })
-const canCreateDeploymentPlan = computed(() => scopeCan('deployment_plan.create'))
+const canCreateDeploymentPlan = computed(() => scopeCan('deployment_plan.create') && !operationResources.restricts())
 const canReadDeploymentPlan = computed(() => scopeCan('deployment_plan.read'))
 const selectedLibraryDeploymentPlan = computed(() => canReadDeploymentPlan.value && selectedNode.value?.type==='deploy' && deploymentSource(selectedNode.value)==='plan'
   ? stageSourcePlan(selectedNode.value) : undefined)
 function stageSourcePlan(node:WorkflowNode){const source=deploymentPlans.value.find(plan=>plan.id===node.config.deployment_plan_id);return source&&node.config.deployment_override?.plan_snapshot?{...source,...node.config.deployment_override.plan_snapshot}:source}
-const canModifyDeploymentPlan = computed(() => Boolean(selectedLibraryDeploymentPlan.value) && scopeCan('deployment_plan.update'))
+const canModifyDeploymentPlan = computed(() => Boolean(selectedLibraryDeploymentPlan.value) && scopeCan('deployment_plan.update') && !operationResources.rows('deployment_plans').some(plan=>plan.id===selectedLibraryDeploymentPlan.value?.id))
 const canReadNotificationChannels = computed(() => scopeAllowed() && auth.canAny(['notification.read']))
-const canCreateNotificationChannels = computed(() => scopeCan('notification.create'))
-const canTestNotificationChannels = computed(() => scopeCan('notification.execute'))
+const canCreateNotificationChannels = computed(() => scopeCan('notification.create') && !operationResources.restricts())
+const canTestNotificationChannels = computed(() => scopeCan('notification.execute') && !operationResources.restricts())
 const publicMode = computed(() => !applicationID.value)
 // 运行记录固定当前应用与流水线身份，在新标签页打开，避免离开编辑器丢失未保存草稿。
 const canReadPipelineRecords = computed(() => !publicMode.value && auth.canAny(['pipeline_run.read']))
@@ -266,7 +274,10 @@ const pipelineRecordsHref = computed(() => canReadPipelineRecords.value && appli
   : '')
 const editorApplication = computed<ApplicationRecord | null>(() => {
   if (publicMode.value) return { id: 'public-template', name: '流水线' }
-  return applications.value.find(item => item.id === applicationID.value) || null
+  const app = applications.value.find(item => item.id === applicationID.value)
+  if (!app) return null
+  const repository = operationResources.rows('repositories').find(item => item.id === app.repository_id)
+  return repository ? { ...app, repository } : app
 })
 const selectedTemplateID = computed(() => publicMode.value
   ? templateID.value
@@ -522,9 +533,10 @@ async function loadBuiltinVariableCatalog(scope = captureScope()) {
   } finally { if(currentScope(scope))builtinVariableLoading.value = false }
 }
 
+function resourceChoicesReady(key: EditorResource) { return resourceStates[key].ready || ['buildPlans', 'deploymentPlans'].includes(key) && Boolean(operationResources.snapshot.value) }
 function resourceReferenceLabel(key: EditorResource, missing: string) {
   const state = resourceStates[key]
-  return state.loading ? `正在加载${resourceLabels[key]}…` : state.error ? `${resourceLabels[key]}加载失败` : missing
+  return state.loading || ['buildPlans', 'deploymentPlans'].includes(key) && operationResources.loading.value ? `正在加载${resourceLabels[key]}…` : state.error ? `${resourceLabels[key]}加载失败` : missing
 }
 
 async function loadEditorResource(key: EditorResource, scope = captureScope()): Promise<void> {
@@ -548,7 +560,7 @@ async function loadEditorResource(key: EditorResource, scope = captureScope()): 
             const grouped = new Map<string, ApplicationRecord>()
             for (const item of data.workflows || []) {
               if (item.kind !== 'application' || !item.application_id) continue
-              const app = grouped.get(item.application_id) || { id: item.application_id, name: item.application_name || '关联应用', workflows: [] }
+              const app = grouped.get(item.application_id) || { id: item.application_id, project_id: item.project_id, name: item.application_name || '关联应用', workflows: [] }
               app.workflows!.push(item)
               grouped.set(app.id, app)
             }
@@ -566,19 +578,19 @@ async function loadEditorResource(key: EditorResource, scope = captureScope()): 
         case 'buildPlans': {
           if (!auth.canAny(['build_plan.read'])) break
           const { data } = await client.get<{ build_plans: PipelineBuildPlan[] }>('/build-plans', options)
-          if (currentScope(scope)) buildPlans.value = data.build_plans || []
+          if (currentScope(scope)) projectBuildPlans.value = data.build_plans || []
           break
         }
         case 'deploymentPlans': {
           if (!auth.canAny(['deployment_plan.read'])) break
           const { data } = await client.get<{ deployment_plans: DeploymentPlan[] }>('/deployment-plans', options)
-          if (currentScope(scope)) deploymentPlans.value = data.deployment_plans || []
+          if (currentScope(scope)) projectDeploymentPlans.value = data.deployment_plans || []
           break
         }
         case 'notifications': {
           if (!canReadNotificationChannels.value) break
           const { data } = await client.get<{ channels: NotificationChannel[] }>('/notification-channels', options)
-          if (currentScope(scope)) notificationChannels.value = data.channels || []
+          if (currentScope(scope)) projectNotificationChannels.value = data.channels || []
           break
         }
       }
@@ -1153,7 +1165,7 @@ async function createNotificationChannel() {
     },scopeOptions(scope))
     if(!currentScope(scope)||!canCreateNotificationChannels.value)return
     notificationChannelForm.token=''
-    notificationChannels.value = [...notificationChannels.value, result.data.channel]
+    projectNotificationChannels.value = [...projectNotificationChannels.value, result.data.channel]
     notificationChannelModalOpen.value = false
     if (selectedTask.value && selectedTask.value.id===taskID && canEdit.value && (selectedTask.value.config.notifications?.length || 0) < 10) {
       appendNotificationRule(result.data.channel.id, { title, message: content })
@@ -1169,7 +1181,7 @@ async function createNotificationChannel() {
 }
 
 async function testNotificationChannel(channelID: string) {
-  if (!channelID||!scopeCan('notification.execute')||!notificationChannels.value.some(item=>item.id===channelID&&item.is_active)) return
+  if (!channelID||!canTestNotificationChannels.value||!notificationChannels.value.some(item=>item.id===channelID&&item.is_active)) return
   const scope=captureScope()
   try {
     await client.post(`/notification-channels/${encodeURIComponent(channelID)}/test`,undefined,scopeOptions(scope))
@@ -2026,6 +2038,7 @@ onBeforeRouteLeave(async () => {
             </div>
           </header>
           <div class="panel-property-body">
+          <div v-if="operationResources?.applicable.value" class="operation-resources-status" aria-live="polite"><span v-if="operationResources.loading.value">正在读取应用引用资源…</span><template v-else-if="operationResources.error.value"><span role="alert">{{ operationResources.error.value }}</span><a-button type="link" size="small" @click="operationResources.reload">重试</a-button></template><span v-else-if="operationResources.restricts()">资源关联由所属项目管理</span></div>
           <section v-if="selectedTaskIssues.length" class="task-config-issues" role="alert" aria-label="当前任务配置异常">
             <div><CircleAlert :size="16" aria-hidden="true" /><strong>任务配置异常</strong></div>
             <ul><li v-for="issue in selectedTaskIssues" :key="issue.message">{{ issue.message }}</li></ul>
@@ -2074,7 +2087,7 @@ onBeforeRouteLeave(async () => {
               <a-form-item label="配置来源"><a-radio-group :value="buildSource(selectedNode)" :disabled="!canEdit" @update:value="changeBuildSource($event)"><a-radio-button value="inline">当前任务配置</a-radio-button><a-radio-button value="plan">选择构建方案</a-radio-button></a-radio-group></a-form-item>
               <template v-if="buildSource(selectedNode)==='plan'">
                 <a-form-item label="构建方案" required>
-                  <div class="resource-picker"><a-select :value="selectedNode.config.build_plan_id" :loading="resourceStates.buildPlans.loading" :disabled="!canEdit||!canReadBuildPlan||!resourceStates.buildPlans.ready||!!selectedNode.config.build_plan_id&&changingBuildPlanNodeID!==selectedNode.id" :options="selectedBuildPlanOptions" placeholder="选择构建方案" @update:value="changeLibraryBuildPlan(String($event||''))"/>
+                  <div class="resource-picker"><a-select :value="selectedNode.config.build_plan_id" :loading="resourceStates.buildPlans.loading" :disabled="!canEdit||!canReadBuildPlan||!resourceChoicesReady('buildPlans')||!!selectedNode.config.build_plan_id&&changingBuildPlanNodeID!==selectedNode.id" :options="selectedBuildPlanOptions" placeholder="选择构建方案" @update:value="changeLibraryBuildPlan(String($event||''))"/>
                     <a-button v-if="selectedNode.config.build_plan_id&&canEdit&&canReadBuildPlan" type="link" @click="unlockBuildPlanSelection">更换</a-button>
                     <a-button v-if="canModifyBuildPlan" type="link" :href="resourceViewHref('/build-plans','plan',selectedLibraryBuildPlan!.id)+'&amp;edit=1'" aria-label="修改构建方案" @click.prevent="modifyLinkedBuildPlan">修改</a-button>
                     <a-button v-if="canCreateBuildPlan" :disabled="!canEdit" class="resource-create" aria-label="创建构建方案" @click="createBuildPlan"><Plus :size="16"/></a-button>
@@ -2105,7 +2118,7 @@ onBeforeRouteLeave(async () => {
             <template v-else-if="selectedNode.type === 'deploy'">
               <h3 class="task-section-heading"><Layers3 :size="15" aria-hidden="true" />任务信息</h3>
               <a-form-item label="配置来源"><a-radio-group :value="deploymentSource(selectedNode)" :disabled="!canEdit" :options="[{value:'inline',label:'自定义方案'},{value:'plan',label:'选择部署方案'}]" @update:value="changeDeploymentSource($event)"/></a-form-item>
-              <a-form-item v-if="deploymentSource(selectedNode)==='plan'"><template #label><span class="linked-deployment-label">部署方案<a-button v-if="selectedNode.config.deployment_plan_id" type="link" size="small" :disabled="!canEdit||!canReadDeploymentPlan" @click="unlockDeploymentPlanSelection">更换方案</a-button><a-button v-if="canCreateDeploymentPlan" type="link" size="small" :disabled="!canEdit" @click="createDeploymentPlan">新建方案</a-button><a v-if="canModifyDeploymentPlan" :href="'/deployment-plans?plan='+encodeURIComponent(selectedLibraryDeploymentPlan?.id||'')+'&amp;edit=1'" aria-label="修改通用部署方案" @click.prevent="modifyLinkedDeploymentPlan">修改方案</a></span></template><a-select :value="selectedNode.config.deployment_plan_id||undefined" :options="deploymentPlanOptions(selectedNode.id)" :loading="resourceStates.deploymentPlans.loading" show-search option-filter-prop="label" :disabled="!canEdit||!canReadDeploymentPlan||!resourceStates.deploymentPlans.ready||Boolean(selectedNode.config.deployment_plan_id&&changingDeploymentPlanNodeID!==selectedNode.id)" placeholder="选择通用部署方案" @update:value="changeLibraryDeploymentPlan(String($event))"/></a-form-item>
+              <a-form-item v-if="deploymentSource(selectedNode)==='plan'"><template #label><span class="linked-deployment-label">部署方案<a-button v-if="selectedNode.config.deployment_plan_id" type="link" size="small" :disabled="!canEdit||!canReadDeploymentPlan" @click="unlockDeploymentPlanSelection">更换方案</a-button><a-button v-if="canCreateDeploymentPlan" type="link" size="small" :disabled="!canEdit" @click="createDeploymentPlan">新建方案</a-button><a v-if="canModifyDeploymentPlan" :href="'/deployment-plans?plan='+encodeURIComponent(selectedLibraryDeploymentPlan?.id||'')+'&amp;edit=1'" aria-label="修改通用部署方案" @click.prevent="modifyLinkedDeploymentPlan">修改方案</a></span></template><a-select :value="selectedNode.config.deployment_plan_id||undefined" :options="deploymentPlanOptions(selectedNode.id)" :loading="resourceStates.deploymentPlans.loading" show-search option-filter-prop="label" :disabled="!canEdit||!canReadDeploymentPlan||!resourceChoicesReady('deploymentPlans')||Boolean(selectedNode.config.deployment_plan_id&&changingDeploymentPlanNodeID!==selectedNode.id)" placeholder="选择通用部署方案" @update:value="changeLibraryDeploymentPlan(String($event))"/></a-form-item>
 
               <PipelineDeployFields @invalid="deploymentFieldError" @validation-change="deploymentValidationChanged" v-if="selectedNode.config.inline_deployment_plan&&['script','compose_stack','kubernetes'].includes(selectedNode.config.inline_deployment_plan.kind)" :key="selectedNode.id" :node="selectedNode" :disabled="!canUpdate" :applicationID="applicationID" :applicationName="editorApplication?.name" :branch="sources[0]?.config.branch" :build-nodes="priorBuildTasks(selectedNode.id)" :build-task-labels="priorBuildTaskLabels(selectedNode.id)" :build-plans="buildPlans" :basic-info-target="deploymentBasicInfo" @change="updateSelectedNode({},$event)"/>
               <template v-else-if="selectedNode.config.inline_deployment_plan">
@@ -2295,6 +2308,7 @@ onBeforeRouteLeave(async () => {
 </template>
 
 <style scoped>
+.operation-resources-status{display:flex;align-items:center;gap:8px;min-height:28px;font-size:12px;color:var(--edo-muted);overflow-wrap:anywhere}.operation-resources-status>[role="alert"]{color:var(--edo-button-danger-text)}
 .linked-deployment-label{display:inline-flex;align-items:center;gap:8px}.linked-deployment-label>a{color:var(--edo-primary);text-decoration:none}.linked-deployment-label>a:hover{text-decoration:underline}.linked-deployment-label>a:focus-visible{outline:2px solid var(--edo-primary);outline-offset:3px}
 
 .pipeline-editor-page { --pipeline-issue-color: #b42332; display: flex; height: calc(100dvh - 124px); min-height: 0; flex-direction: column; overflow: hidden; }

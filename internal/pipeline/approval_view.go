@@ -78,7 +78,11 @@ func (s *Service) FindRunView(ctx context.Context, id string) (*RunView, error) 
 		approval.Reason = ErrWorkflowSelfApproval.Error()
 		return view, nil
 	}
-	authorization, err := access.FreshProjectPermissions(s.db, ctx, scope.UserID, run.ProjectID)
+	grant := access.ApplicationExecutionAccessFromContext(ctx)
+	if grant != (access.ApplicationExecutionAccess{}) && grant.ApplicationID != run.ApplicationID {
+		return failure(access.ErrAccessDelegationDenied)
+	}
+	authorization, err := access.FreshApplicationExecutionPermissions(s.db, ctx, scope.UserID, grant)
 	if errors.Is(err, access.ErrAccessDelegationDenied) {
 		approval.Reason = "当前账户没有该项目的审核权限"
 		return view, nil

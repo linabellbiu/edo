@@ -13,7 +13,7 @@ async function harness(t, { section = 'build-plans', pending, transport, permiss
   const storage = { project: 'project-a' }, window = new EventTarget()
   const auth = vue.reactive({ authorizationReady: true, user: { id: 'operator', department_id: 'department-a', project_id: 'project-a', permissions: [...permissions] }, canAny(required) { return this.authorizationReady && required.some(code => this.user?.permissions.includes(code)) } })
   const records = {
-    applications: [{ id: 'app-a', name: 'app_a', repository_id: 'repo-a', is_active: true, workflows: [] }],
+    applications: [{ id: 'app-a', project_id: 'project-a', name: 'app_a', repository_id: 'repo-a', is_active: true, workflows: [] }],
     repositories: [{ id: 'repo-a', name: '仓库甲', provider: 'generic', clone_url: 'https://git.example/test.git', default_branch: 'main', auth_type: 'none', is_active: true }],
     build_plans: [{ id: 'plan-a', name: '构建方案', kind: 'dockerfile', dockerfile_path: 'Dockerfile', context_path: '.', timeout_seconds: 1800, config_version: 1, is_active: true }],
   }

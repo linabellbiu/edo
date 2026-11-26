@@ -30,8 +30,8 @@ import ComposeContainerControlModal from '@/components/ComposeContainerControlMo
 import GitCredentialDrawer from '@/components/GitCredentialDrawer.vue'
 import PageToolbar from '@/components/PageToolbar.vue'
 import ResourceLoadStatus from '@/components/ResourceLoadStatus.vue'
-import ProjectResourceTransferModal from '@/components/ProjectResourceTransferModal.vue'
-import type { ProjectTransferPlan, ProjectTransferResourceRef } from '@/types/projectResourceTransfer'
+import ApplicationProjectAssignmentModal from '@/components/ApplicationProjectAssignmentModal.vue'
+import type { ApplicationProjectAssignmentResult } from '@/types/applicationProjectAssignment'
 import PipelineLogDrawer from '@/components/PipelineLogDrawer.vue'
 import PipelineTaskHistory from '@/components/PipelineTaskHistory.vue'
 import PipelineRunProgress from '@/components/PipelineRunProgress.vue'
@@ -75,7 +75,7 @@ interface Registry extends ResourceRecord{id:string;name:string;provider:Registr
 interface Artifact extends ResourceRecord{id:string;application_id:string;build_run_id:string;pipeline_run_id?:string;kind:'oci_image'|'file_bundle';status:'available'|'expired'|'corrupt';name:string;original_name?:string;media_type?:string;digest:string;size_bytes:number;storage_kind:'local_file'|'registry'|'docker_daemon';image_ref?:string;created_at:string;updated_at:string}
 interface ApplicationWorkflow extends PipelineWorkflow{workflow_template?:{id:string;name:string}}
 interface WorkflowTemplate extends PipelineWorkflow{description?:string}
-interface Application extends ResourceRecord{id:string;name:string;description:string;repository_id:string;poll_interval_seconds:number;last_observed_commit?:string;sync_status:string;sync_message?:string;last_checked_at?:string;is_active:boolean;repository?:Repository;workflows:ApplicationWorkflow[]}
+interface Application extends ResourceRecord{id:string;name:string;project_id?:string;owner_project_id?:string;access_project_id?:string;description:string;repository_id:string;poll_interval_seconds:number;last_observed_commit?:string;sync_status:string;sync_message?:string;last_checked_at?:string;is_active:boolean;repository?:Repository;workflows:ApplicationWorkflow[]}
 interface Run extends ResourceRecord,PipelineRunProgressRecord{retry_allowed?:boolean;approval?:PipelineRunApproval;row_id?:number;id:string;application_id:string;workflow_id?:string;deployment_id?:string;release_plan_id?:string;release_plan_execution_id?:string;release_plan_execution_item_id?:string;retry_of_id?:string;artifact_id?:string;selected_artifact?:{id:string;name:string;kind:'oci_image'|'file_bundle';digest:string};selected_artifacts?:Array<{id:string;name:string;kind:'oci_image'|'file_bundle';digest:string}>;trigger:string;ref:string;commit_sha:string;commit_message?:string;status:string;stage:string;message?:string;created_at:string;updated_at?:string;application?:Application;environment?:string;current_node_id?:string;current_node_name?:string;created_by?:string;image?:string;execution_graph?:PipelineExecutionGraph}
 interface DeploymentTarget extends ResourceRecord{id:string;platform:string;environment_id:string;host_ids?:string[]|null;host_id:string;runtime_id:string;namespace?:string;workload_name?:string;container_name?:string}
 interface DeploymentPlan extends ResourceRecord{id:string;kind?:string;service_name?:string;deployment_target_id:string;deployment_target?:DeploymentTarget}
@@ -198,33 +198,22 @@ const canCreate=computed(()=>props.section==='repositories'?auth.canAny(['reposi
 const canUpdate=computed(()=>props.section==='repositories'?auth.canAny(['repository.update']):auth.canAny([`${sectionPermission.value}.update`]))
 const canDelete=computed(()=>props.section==='repositories'?auth.canAny(['repository.delete']):auth.canAny([`${sectionPermission.value}.delete`]))
 const canExecute=computed(()=>props.section==='repositories'?auth.canAny(['repository.execute']):auth.canAny([`${sectionPermission.value}.execute`]))
-const canMoveApplication=computed(()=>props.section==='applications'&&auth.authorizationReady&&auth.canAny(['project.resource.move'])&&resourceFormIdentityReady())
-const applicationTransferOpen=ref(false),applicationTransferResources=ref<ProjectTransferResourceRef[]>([])
-let applicationTransferScope=''
-function openApplicationTransfer(application:Application){
- if(!canMoveApplication.value||resourceMutationID.value||resourceLoadedScope!==resourceScopeKey()||!applications.value.some(item=>item.id===application.id))return
- applicationTransferScope=resourceScopeKey()
- applicationTransferResources.value=[{kind:'application',id:application.id}]
- applicationTransferOpen.value=true
+const canAssignApplications=computed(()=>props.section==='applications'&&auth.authorizationReady&&auth.canAny(['application.assign'])&&resourceFormIdentityReady())
+const applicationAssignmentOpen=ref(false),applicationAssignmentID=ref('')
+let applicationAssignmentScope=''
+function ownsApplication(application:Application){return (application.owner_project_id||application.project_id)===planExecutionSelectedProject.value&&(!application.access_project_id||application.access_project_id===planExecutionSelectedProject.value)}
+function canAssignApplication(application:Application){return canAssignApplications.value&&ownsApplication(application)}
+function canDeleteApplication(application:Application){return canDelete.value&&ownsApplication(application)}
+function openApplicationAssignment(application:Application){
+ if(!canAssignApplication(application)||resourceMutationID.value||resourceLoadedScope!==resourceScopeKey()||!applications.value.some(item=>item.id===application.id))return
+ applicationAssignmentScope=resourceScopeKey();applicationAssignmentID.value=application.id;applicationAssignmentOpen.value=true
 }
-function closeApplicationTransfer(){applicationTransferOpen.value=false;applicationTransferResources.value=[];applicationTransferScope=''}
-function applicationMoved(plan:ProjectTransferPlan){
- if(applicationTransferScope!==resourceScopeKey()||plan.source_project_id!==planExecutionSelectedProject.value||!canMoveApplication.value)return
- // 先使移动前的读取失效，防止迟到响应把已移走的应用重新放回来源列表。
+function closeApplicationAssignment(){applicationAssignmentOpen.value=false;applicationAssignmentID.value='';applicationAssignmentScope=''}
+function applicationProjectsAssigned(result:ApplicationProjectAssignmentResult){
+ if(applicationAssignmentScope!==resourceScopeKey()||result.access_project_id!==planExecutionSelectedProject.value||result.application_id!==applicationAssignmentID.value||!canAssignApplications.value)return
+ // 分配只更新项目访问关系；保留同一应用、流水线及运行实例，刷新授权后的实际列表。
  cancelResourceReads();resourceRefreshRevision++;resourceLoadingScope='';loading.value=false
- const moved=new Set(plan.resources.map(item=>JSON.stringify([item.kind,item.id])))
- const retained=<T extends {id:string}>(kind:string,items:T[])=>items.filter(item=>!moved.has(JSON.stringify([kind,item.id])))
- applications.value=retained('application',applications.value)
- repositories.value=retained('repository',repositories.value)
- buildPlans.value=retained('build_plan',buildPlans.value)
- registries.value=retained('image_registry',registries.value)
- releasePlans.value=retained('release_plan',releasePlans.value)
- deploymentPlans.value=retained('deployment_plan',deploymentPlans.value)
- workflowTemplates.value=retained('workflow_template',workflowTemplates.value)
- runs.value=runs.value.filter(item=>!moved.has(JSON.stringify(['application',item.application_id])))
- deployments.value=deployments.value.filter(item=>!moved.has(JSON.stringify(['application',item.application_id])))
- closeApplicationTransfer()
- void refresh()
+ closeApplicationAssignment();void refresh()
 }
 const canSaveCurrent=computed(()=>creatingApplicationRepository.value?auth.canAny(['repository.create']):editingID.value?canUpdate.value:canCreate.value)
 const resourceFormIdentity=computed(()=>JSON.stringify([auth.user?.id,auth.user?.department_id,auth.user?.project_id,planExecutionSelectedProject.value,props.section]))
@@ -425,11 +414,12 @@ watch(()=>releasePlanResources.open,open=>{if(!open){releasePlanResourcesControl
 onBeforeUnmount(()=>{for(const controller of runDeploymentRequests.values())controller.abort();runDeploymentRequests.clear();releasePlanResourcesController?.abort();releasePlanResourcesController=null})
 const activeRows=computed<ResourceRecord[]>(()=>props.section==='applications'?applications.value:props.section==='repositories'?repositories.value:props.section==='image-registries'?registries.value:[])
 const editingApplication=computed(()=>applications.value.find(item=>item.id===editingID.value))
+const sharedApplicationEditing=computed(()=>Boolean(editingApplication.value&&!ownsApplication(editingApplication.value)))
 const availableWorkflowTemplates=computed(()=>{
  const associatedIDs=new Set((editingApplication.value?.workflows||[]).map(item=>item.workflow_template_id).filter(Boolean))
  return workflowTemplates.value.filter(item=>item.is_active&&!associatedIDs.has(item.id))
 })
-const repositoryOptions=computed(()=>repositories.value.filter(item=>item.is_active).map(item=>({
+const repositoryOptions=computed(()=>sharedApplicationEditing.value&&editingApplication.value?.repository_id?[{value:editingApplication.value.repository_id,label:editingApplication.value.repository?.name||editingApplication.value.repository_id,details:[]}]:repositories.value.filter(item=>item.is_active).map(item=>({
  value:item.id,label:item.name,details:[`默认分支：${item.default_branch||'未设置'}`],
 })))
 const cloneCredentialOptions=computed(()=>credentials.value
@@ -570,7 +560,7 @@ const applicationColumns=computed(()=>[
  {key:'sync',title:t('applicationCard.codeStatus'),width:125},
  {key:'resources',title:t('applicationWorkspace.columns.resources'),width:285},
  {key:'actions',title:t('applicationWorkspace.columns.actions'),width:165,fixed:'right' as const,align:'right' as const},
-].filter(column=>column.key!=='actions'||canExecute.value||canUpdate.value))
+].filter(column=>column.key!=='actions'||canExecute.value||canUpdate.value||applications.value.some(item=>canDeleteApplication(item)||canAssignApplication(item))))
 const applicationWorkflowColumns=computed(()=>[
  {key:'name',title:t('applicationCard.workflow'),width:300},
  {key:'enabled',title:t('applicationWorkspace.columns.status'),width:75},
@@ -1465,6 +1455,7 @@ function create(){
  formOpen.value=true
 }
 function createApplicationRepository(){
+ if(sharedApplicationEditing.value)return
  if(saving.value||!auth.canAny(['repository.create']))return
  // 只切换仓库子表单，应用草稿和编辑中的应用 ID 保持不变。
  Object.assign(repoForm,{name:'',provider:'github',clone_url:'',default_branch:'main',auth_type:'none',username:'',credential_id:'',api_credential_id:'',allow_insecure_http:false})
@@ -1528,6 +1519,7 @@ async function save(){
   if(section==='applications'){
    if(!validApplicationName(appForm.name)){message.error('应用名必须以小写英文字母开头，只能使用小写英文字母和单个下划线');return}
    if(!appForm.repository_id){message.error('请选择代码仓库');return}
+   if(sharedApplicationEditing.value&&(appForm.repository_id!==editingApplication.value?.repository_id||selectedWorkflowTemplateID.value)){message.error('资源关联由所属项目管理');return}
    endpoint=editingID.value?`/applications/${editingID.value}`:'/applications'
    payload=editingID.value?{name:appForm.name,description:appForm.description,repository_id:appForm.repository_id,poll_interval_seconds:appForm.poll_interval_seconds}:{...appForm,workflow_template_id:appForm.workflow_template_id||'',empty_workflow:!appForm.workflow_template_id}
    pendingWorkflowTemplateID=editingID.value?selectedWorkflowTemplateID.value:''
@@ -1595,7 +1587,7 @@ async function save(){
 }
 
 function openWorkflowPicker(){
- if(saving.value||testing.value||!editingID.value||!formOpen.value||!canUseResourceForm())return
+ if(saving.value||testing.value||!editingID.value||!formOpen.value||!canUseResourceForm()||sharedApplicationEditing.value)return
  workflowPickerOpen.value=true
 }
 function cancelWorkflowPicker(){
@@ -1758,7 +1750,7 @@ function confirmDeleteApplication(application:Application){
  if(props.section!=='applications'||resourceStatusDialog||resourceMutationID.value)return
  const scope=resourceScopeKey(),projectID=planExecutionSelectedProject.value,id=application.id
  const authorized=()=>!planExecutionDisposed&&props.section==='applications'&&scope===resourceScopeKey()&&Boolean(projectID)&&auth.user?.project_id===projectID&&auth.canAny(['application.delete'])
- const selectable=()=>resourceLoadedScope===scope&&applications.value.some(item=>item.id===id)
+ const selectable=()=>resourceLoadedScope===scope&&applications.value.some(item=>item.id===id&&canDeleteApplication(item))
  if(!authorized()||!selectable())return
  const release=()=>{if(resourceStatusDialog===dialog)resourceStatusDialog=undefined}
  const dialog=asyncConfirm({
@@ -2482,7 +2474,7 @@ watch(()=>visibleApprovalRuns().map(run=>`${run.id}:${run.current_node_id}`).joi
 watch(approvalScope,()=>{for(const controller of runApprovalRequests.values())controller.abort();runApprovalRequests.clear();runApprovals.value={};runApprovalLoading.value={};runApprovalErrors.value={};void refreshRunApprovals()})
 watch(planExecutionScopeIdentity,resetPlanExecutionScope,{flush:'sync'})
 watch(planExecutionScopeIdentity,resetResourceStatus,{flush:'sync'})
-watch(planExecutionScopeIdentity,closeApplicationTransfer,{flush:'sync'})
+watch(planExecutionScopeIdentity,closeApplicationAssignment,{flush:'sync'})
 watch(()=>JSON.stringify([resourceScopeKey(),auth.authorizationState,applicationDrawerOpen.value,applicationDrawerID.value,applicationDetailTab(applicationDrawerID.value),expandedDeployments.value,[...currentDeploymentIDs.value],composeStream.value,composeStream.value&&deploymentRuntimeStates.value[composeStream.value.deploymentID]?.services?.map(service=>service.containers?.map(container=>container.id))]),syncComposeContainerContext,{flush:'sync'})
 watch([planExecutionScopeIdentity,()=>auth.authorizationReady],refreshAuthorizedResourceScope,{flush:'post'})
 watch(()=>props.section,connectDeliveryEvents)
@@ -2540,13 +2532,13 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
         <button type="button" :class="{'is-selected':applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='deployments'}" :aria-label="t('applicationCard.deploymentInstances')+'：'+card.application.name" :aria-expanded="applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='deployments'" :aria-controls="applicationDetailsOpen(card.application.id)?`application-details-${card.application.id}`:undefined" @click="toggleApplicationDetails(card,'deployments')"><Boxes :size="14"/>{{ t('applicationWorkspace.instances') }}<span v-if="canReadDeployments" class="apps-count">{{ card.countReady?card.deploymentInstances.length:'—' }}</span></button>
         <button v-if="auth.canAny(['delivery_variable.read'])" type="button" :class="{'is-selected':applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='environment'}" :aria-label="t('applicationWorkspace.environmentConfiguration')+'：'+card.application.name" :aria-expanded="applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='environment'" :aria-controls="applicationDetailsOpen(card.application.id)?`application-details-${card.application.id}`:undefined" @click="toggleApplicationDetails(card,'environment')"><Settings2 :size="14" aria-hidden="true"/>{{ t('applicationWorkspace.environmentVariables') }}</button>
       </div>
-      <ResourceRowActions v-else-if="column.key==='actions'" :more="canUpdate||canDelete||canMoveApplication" :loading="resourceMutationID===card.application.id">
+      <ResourceRowActions v-else-if="column.key==='actions'" :more="canUpdate||canDeleteApplication(card.application)||canAssignApplication(card.application)" :loading="resourceMutationID===card.application.id">
         <a-button v-if="canExecute" size="small" :loading="checkingApplicationIDs[card.application.id]" :disabled="card.sync.live" @click="checkApplicationUpdates(card.application)">{{ t('applicationCard.checkUpdates') }}</a-button>
         <template #more>
           <a-menu-item v-if="canUpdate" @click="edit(card.application)">{{ t('applicationCard.modify') }}</a-menu-item>
           <a-menu-item v-if="canUpdate" :disabled="Boolean(resourceMutationID)" @click="confirmResourceStatus(card.application)"><Power :size="14" aria-hidden="true"/>{{ t(card.application.is_active?'delivery.disable':'delivery.enable') }}</a-menu-item>
-          <a-menu-item v-if="canMoveApplication" :disabled="Boolean(resourceMutationID)" @click="openApplicationTransfer(card.application)"><FolderInput :size="14" aria-hidden="true"/>{{ t('projectTransfer.title') }}</a-menu-item>
-          <a-menu-item v-if="canDelete" danger :disabled="Boolean(resourceMutationID)" @click="confirmDeleteApplication(card.application)"><Trash2 :size="14" aria-hidden="true"/>{{ t('applicationCard.delete') }}</a-menu-item>
+          <a-menu-item v-if="canAssignApplication(card.application)" :disabled="Boolean(resourceMutationID)" @click="openApplicationAssignment(card.application)"><FolderInput :size="14" aria-hidden="true"/>{{ t('applicationAssignment.title') }}</a-menu-item>
+          <a-menu-item v-if="canDeleteApplication(card.application)" danger :disabled="Boolean(resourceMutationID)" @click="confirmDeleteApplication(card.application)"><Trash2 :size="14" aria-hidden="true"/>{{ t('applicationCard.delete') }}</a-menu-item>
         </template>
       </ResourceRowActions>
     </template>
@@ -2898,12 +2890,12 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
   <div class="form-grid">
    <a-form-item label="应用名称" required><a-input v-model:value="appForm.name" :maxlength="128" placeholder="例如 order_service"/><small class="field-hint">应用名同时作为镜像仓库名；以小写英文字母开头，仅使用小写英文字母和单个下划线。</small></a-form-item>
    <a-form-item label="说明"><a-input v-model:value="appForm.description"/></a-form-item>
-   <a-form-item class="span2" label="代码仓库" required>
+   <a-form-item class="span2" label="代码仓库" required :extra="sharedApplicationEditing?'资源关联由所属项目管理':undefined">
     <div class="resource-picker">
-     <a-select v-model:value="appForm.repository_id" show-search option-filter-prop="label" :options="repositoryOptions">
+     <a-select v-model:value="appForm.repository_id" :disabled="sharedApplicationEditing" show-search option-filter-prop="label" :options="repositoryOptions">
       <template #option="{label,details}"><span class="resource-option"><strong>{{ label }}</strong><small v-for="detail in details" :key="detail">{{ detail }}</small></span></template>
      </a-select>
-     <a-button v-if="auth.canAny(['repository.create'])" class="resource-create" :aria-label="t('applicationForm.createRepository')" :title="t('applicationForm.createRepository')" @click="createApplicationRepository"><Plus :size="16"/></a-button>
+     <a-button v-if="!sharedApplicationEditing&&auth.canAny(['repository.create'])" class="resource-create" :aria-label="t('applicationForm.createRepository')" :title="t('applicationForm.createRepository')" @click="createApplicationRepository"><Plus :size="16"/></a-button>
     </div>
    </a-form-item>
   </div>
@@ -2911,7 +2903,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
  <section class="application-form-section application-workflow-association" :aria-label="editingID?'已关联流水线':'关联流水线'">
   <header>
    <div><strong class="workflow-association-heading">{{ editingID?'已关联流水线':'关联流水线' }}<span v-if="editingID&&editingApplication?.workflows" class="workflow-association-count">{{editingApplication.workflows.length}} 条</span></strong></div>
-   <a-button v-if="editingID&&!workflowPickerOpen&&!selectedWorkflowTemplateID" type="link" size="small" :disabled="saving||testing" @click="openWorkflowPicker"><Plus :size="15"/>添加流水线</a-button>
+   <a-button v-if="editingID&&!sharedApplicationEditing&&!workflowPickerOpen&&!selectedWorkflowTemplateID" type="link" size="small" :disabled="saving||testing" @click="openWorkflowPicker"><Plus :size="15"/>添加流水线</a-button>
   </header>
   <template v-if="editingID">
    <div v-if="editingApplication?.workflows?.length" class="workflow-association-list">
@@ -3162,7 +3154,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 <ComposeContainerControlModal v-model:open="containerControlDialog.open" :deploymentID="containerControlDialog.deploymentID" :containerID="containerControlDialog.containerID" :action="containerControlDialog.action" @completed="containerControlCompleted"/>
 <ContainerLogDrawer :source-deployment-i-d="composeStream?.deploymentID" v-model:open="containerLogs.open" :title="containerLogs.title" :path="containerLogs.path"/>
 <TerminalDrawer :source-deployment-i-d="composeStream?.deploymentID" v-model:open="terminal.open" :title="terminal.title" :path="terminal.path"/>
-<ProjectResourceTransferModal v-if="applicationTransferOpen" v-model:open="applicationTransferOpen" :initial-resources="applicationTransferResources" application-only @completed="applicationMoved" />
+<ApplicationProjectAssignmentModal v-if="applicationAssignmentOpen" v-model:open="applicationAssignmentOpen" :applicationID="applicationAssignmentID" @completed="applicationProjectsAssigned" />
 </section></template>
 
 <style scoped>

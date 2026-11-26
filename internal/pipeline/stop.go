@@ -7,6 +7,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"edo/internal/cicd"
 	"edo/internal/model"
 )
 
@@ -43,6 +44,9 @@ func (s *Service) stopRun(ctx context.Context, runID, actorID string) (*model.Pi
 	changed := false
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.First(&run, "uuid = ?", runID).Error; err != nil {
+			return err
+		}
+		if err := s.checkRunApplicationRequest(ctx, tx, run, actorID, "pipeline_run.execute"); err != nil {
 			return err
 		}
 		if run.Status == model.PipelineRunCanceled || run.Stage == stoppingStage {
@@ -94,7 +98,7 @@ func (s *Service) stopRun(ctx context.Context, runID, actorID string) (*model.Pi
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrPipelineRunNotFound
 		}
-		if errors.Is(err, ErrPipelineStopState) {
+		if errors.Is(err, ErrPipelineStopState) || errors.Is(err, cicd.ErrExecutionAuthorization) {
 			return nil, err
 		}
 		return nil, ErrPipelineStopFailed

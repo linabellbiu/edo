@@ -24,7 +24,15 @@ func (h pipelineHandler) checkDeploymentScript(c *gin.Context) {
 }
 
 func (h pipelineHandler) deploymentRegistryOptions(c *gin.Context) {
-	options, err := h.service.DeploymentRegistryOptions(c.Request.Context(), c.Param("id"), c.Query("image"))
+	registryID := c.Param("registryID")
+	if registryID == "" {
+		registryID = c.Param("id")
+	}
+	if err := h.validateSharedApplicationResourceInputs(c, map[string][]string{"image_registry": {registryID}}); err != nil {
+		h.writeError(c, "deployment_registry_options", err)
+		return
+	}
+	options, err := h.service.DeploymentRegistryOptions(pipelineRequestContext(c), registryID, c.Query("image"))
 	if err != nil {
 		h.writeError(c, "deployment_registry_options", err)
 		return

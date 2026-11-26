@@ -1,0 +1,224 @@
+package pipeline
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+
+	"gorm.io/gorm"
+
+	"edo/internal/access"
+	"edo/internal/database"
+	"edo/internal/model"
+)
+
+// ApplicationResourceAccess 由准确应用编号与当前项目的有效分配共同解析，不能来自客户端声明。
+type ApplicationResourceAccess struct {
+	ApplicationID, OwnerProjectID, OwnerDepartmentID, RepositoryID string
+	AccessProjectID, AssignmentID                                  string
+}
+
+func (a ApplicationResourceAccess) DataContext(ctx context.Context) context.Context {
+	if a.AssignmentID == "" {
+		return ctx
+	}
+	scope, _ := database.DepartmentScopeFromContext(ctx)
+	owner := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: scope.UserID, ProjectID: a.OwnerProjectID, DepartmentID: a.OwnerDepartmentID})
+	return access.WithApplicationExecutionAccess(owner, access.ApplicationExecutionAccess{ProjectID: a.AccessProjectID, AssignmentID: a.AssignmentID, ApplicationID: a.ApplicationID})
+}
+
+func (s *Service) ResolveApplicationResourceAccess(ctx context.Context, applicationID string) (ApplicationResourceAccess, error) {
+	scope, ok := database.DepartmentScopeFromContext(ctx)
+	if !ok || scope.ProjectID == "" {
+		return ApplicationResourceAccess{}, ErrApplicationNotFound
+	}
+	neutral := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: scope.UserID, AllDepartments: true})
+	var app model.Application
+	if err := s.db.WithContext(neutral).Select("uuid", "project_id", "department_id", "repository_id").First(&app, "uuid = ?", applicationID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ApplicationResourceAccess{}, ErrApplicationNotFound
+		}
+		return ApplicationResourceAccess{}, err
+	}
+	result := ApplicationResourceAccess{ApplicationID: app.ID, OwnerProjectID: app.ProjectID, OwnerDepartmentID: app.DepartmentID, RepositoryID: app.RepositoryID, AccessProjectID: scope.ProjectID}
+	if app.ProjectID == scope.ProjectID && app.DepartmentID == scope.DepartmentID {
+		return result, nil
+	}
+	var assignment model.ApplicationProjectAssignment
+	err := s.db.WithContext(neutral).Where("application_id = ? AND target_project_id = ?", app.ID, scope.ProjectID).First(&assignment).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ApplicationResourceAccess{}, ErrApplicationNotFound
+		}
+		return ApplicationResourceAccess{}, err
+	}
+	result.AssignmentID = assignment.ID
+	if !s.CheckApplicationResourceAccess(ctx, result, "application.read") {
+		return ApplicationResourceAccess{}, ErrApplicationNotFound
+	}
+	return result, nil
+}
+
+func (s *Service) ResolveRunResourceAccess(ctx context.Context, runID string) (ApplicationResourceAccess, error) {
+	scope, _ := database.DepartmentScopeFromContext(ctx)
+	neutral := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: scope.UserID, AllDepartments: true})
+	var run model.PipelineRun
+	if err := s.db.WithContext(neutral).Select("application_id", "project_id", "department_id").First(&run, "uuid = ?", runID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ApplicationResourceAccess{}, ErrPipelineRunNotFound
+		}
+		return ApplicationResourceAccess{}, err
+	}
+	// 归档应用的原项目仍能读历史；共享项目必须继续核对未删除应用的有效分配。
+	if run.ProjectID == scope.ProjectID && run.DepartmentID == scope.DepartmentID {
+		return ApplicationResourceAccess{ApplicationID: run.ApplicationID, OwnerProjectID: run.ProjectID, OwnerDepartmentID: run.DepartmentID, AccessProjectID: scope.ProjectID}, nil
+	}
+	result, err := s.ResolveApplicationResourceAccess(ctx, run.ApplicationID)
+	if errors.Is(err, ErrApplicationNotFound) {
+		err = ErrPipelineRunNotFound
+	}
+	return result, err
+}
+
+func (s *Service) CheckApplicationResourceAccess(ctx context.Context, resource ApplicationResourceAccess, permission string) bool {
+	if resource.AssignmentID == "" {
+		return true
+	}
+	scope, _ := database.DepartmentScopeFromContext(ctx)
+	owner := resource.DataContext(ctx)
+	grant := access.ApplicationExecutionAccessFromContext(owner)
+	current, err := access.FreshApplicationExecutionPermissions(s.db, owner, scope.UserID, grant)
+	if err != nil {
+		logger := s.logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+		logger.WarnContext(ctx, "应用分配访问复核失败", "operation", "application_assignment_access", "application_id", resource.ApplicationID, "access_project_id", resource.AccessProjectID, "user_id", scope.UserID, "err", err)
+		return false
+	}
+	return current.Permissions["application.read"] && current.Permissions[permission]
+}
+
+type applicationVisibilityKey struct{}
+type applicationVisibility struct {
+	projectID, departmentID string
+	permissions             map[string]bool
+}
+
+// applicationReadContext 只用于已鉴权的应用入口；通用目录和后台采集仍使用原项目范围。
+func (s *Service) applicationReadContext(ctx context.Context, permission string) (context.Context, error) {
+	scope, ok := database.DepartmentScopeFromContext(ctx)
+	if !ok || scope.ProjectID == "" || scope.UserID == "" {
+		return nil, access.ErrAccessDelegationDenied
+	}
+	current, err := access.FreshProjectPermissions(s.db, ctx, scope.UserID, scope.ProjectID)
+	if err != nil || !current.Permissions[permission] {
+		if err == nil {
+			err = access.ErrAccessDelegationDenied
+		}
+		logger := s.logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+		logger.WarnContext(ctx, "读取分配应用的权限复核失败", "operation", "application_visibility", "project_id", scope.ProjectID, "user_id", scope.UserID, "err", err)
+		return nil, err
+	}
+	visible := applicationVisibility{scope.ProjectID, scope.DepartmentID, current.Permissions}
+	ctx = context.WithValue(ctx, applicationVisibilityKey{}, visible)
+	return database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: scope.UserID, AllDepartments: true}), nil
+}
+
+// visibleApplicationRows 对根查询应用一个批量 EXISTS；预加载仅由已选应用或运行的准确编号派生。
+func visibleApplicationRows(ctx context.Context, query *gorm.DB, table, applicationColumn string) *gorm.DB {
+	visible, enabled := ctx.Value(applicationVisibilityKey{}).(applicationVisibility)
+	if !enabled {
+		return query
+	}
+	owner := "(" + table + ".project_id = ? AND " + table + ".department_id = ?)"
+	if !visible.permissions["application.read"] {
+		return query.Where(owner, visible.projectID, visible.departmentID)
+	}
+	shared := applicationColumn + ` IN (
+		SELECT app.uuid FROM applications app
+		JOIN application_project_assignments assignment ON assignment.application_id = app.uuid
+		JOIN projects owner_project ON owner_project.uuid = app.project_id AND owner_project.department_id = app.department_id
+		JOIN projects target ON target.uuid = assignment.target_project_id
+		WHERE assignment.target_project_id = ? AND target.department_id = ?
+		AND target.is_active = ? AND owner_project.is_active = ? AND app.deleted_at IS NULL)`
+	return query.Where("("+owner+" OR "+shared+")", visible.projectID, visible.departmentID, visible.projectID, visible.departmentID, true, true)
+}
+
+func decorateVisibleApplication(ctx context.Context, app *model.Application) {
+	visible, enabled := ctx.Value(applicationVisibilityKey{}).(applicationVisibility)
+	if !enabled || app == nil {
+		return
+	}
+	app.OwnerProjectID, app.AccessProjectID = app.ProjectID, visible.projectID
+	app.IsShared = app.ProjectID != visible.projectID
+	if !app.IsShared {
+		return
+	}
+	// 分配的是应用操作，不附带原项目仓库的凭据管理入口或内部连接配置。
+	repository := app.Repository
+	app.Repository = model.GitRepository{ID: repository.ID, Name: repository.Name, Provider: repository.Provider, DefaultBranch: repository.DefaultBranch, IsActive: repository.IsActive, ProjectID: repository.ProjectID, DepartmentID: repository.DepartmentID}
+	if !visible.permissions["workflow.read"] {
+		for i := range app.Workflows {
+			workflow := &app.Workflows[i]
+			workflow.Stages = nil
+			workflow.Source.Config = model.WorkflowNodeConfig{}
+			workflow.WorkflowTemplate = nil
+		}
+	}
+}
+
+func (s *Service) ResolveArtifactResourceAccess(ctx context.Context, artifactID string) (ApplicationResourceAccess, error) {
+	scope, _ := database.DepartmentScopeFromContext(ctx)
+	neutral := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: scope.UserID, AllDepartments: true})
+	var item model.Artifact
+	if err := s.db.WithContext(neutral).Select("application_id", "project_id", "department_id").First(&item, "uuid = ?", artifactID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ApplicationResourceAccess{}, ErrApplicationNotFound
+		}
+		return ApplicationResourceAccess{}, err
+	}
+	if item.ProjectID == scope.ProjectID && item.DepartmentID == scope.DepartmentID {
+		return ApplicationResourceAccess{ApplicationID: item.ApplicationID, OwnerProjectID: item.ProjectID, OwnerDepartmentID: item.DepartmentID, AccessProjectID: scope.ProjectID}, nil
+	}
+	resource, err := s.ResolveApplicationResourceAccess(ctx, item.ApplicationID)
+	if err == nil && (resource.OwnerProjectID != item.ProjectID || resource.OwnerDepartmentID != item.DepartmentID) {
+		err = ErrApplicationNotFound
+	}
+	return resource, err
+}
+
+func (s *Service) ListAccessibleApplications(ctx context.Context) ([]model.Application, error) {
+	reader, err := s.applicationReadContext(ctx, "application.read")
+	if err != nil {
+		return nil, err
+	}
+	return s.ListApplications(reader)
+}
+
+func (s *Service) QueryAccessibleRuns(ctx context.Context, options RunQueryOptions) (RunQueryResult, error) {
+	reader, err := s.applicationReadContext(ctx, "pipeline_run.read")
+	if err != nil {
+		return RunQueryResult{}, err
+	}
+	result, err := s.QueryRuns(reader, options)
+	for i := range result.Runs {
+		decorateVisibleApplication(reader, &result.Runs[i].Application)
+	}
+	return result, err
+}
+
+func (s *Service) LatestAccessibleWorkflowRuns(ctx context.Context) ([]model.PipelineRun, error) {
+	reader, err := s.applicationReadContext(ctx, "pipeline_run.read")
+	if err != nil {
+		return nil, err
+	}
+	runs, err := s.LatestWorkflowRuns(reader)
+	for i := range runs {
+		decorateVisibleApplication(reader, &runs[i].Application)
+	}
+	return runs, err
+}

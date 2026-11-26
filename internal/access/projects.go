@@ -341,6 +341,10 @@ func (s *Service) DeleteProject(ctx context.Context, user *model.User, id string
 		return err
 	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var locked model.Project
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&locked, "uuid = ?", id).Error; err != nil {
+			return err
+		}
 		for _, table := range []string{"applications", "git_repositories", "build_plans", "image_registries", "deployment_plans", "release_plans", "release_workflow_templates", "hosts", "environments", "docker_endpoints", "kubernetes_clusters", "dns_provider_accounts", "notification_channels", "scheduled_tasks", "monitor_rules", "pipeline_runs", "artifacts", "jobs", "outbox_events", "release_workflows", "build_runs", "deployment_targets", "deployment_records", "release_plan_executions", "notifications"} {
 			var count int64
 			if err := tx.Table(table).Where("project_id = ?", id).Count(&count).Error; err != nil {
@@ -349,6 +353,13 @@ func (s *Service) DeleteProject(ctx context.Context, user *model.User, id string
 			if count > 0 {
 				return ErrProjectInUse
 			}
+		}
+		var assignments int64
+		if err := tx.Model(&model.ApplicationProjectAssignment{}).Where("target_project_id = ?", id).Count(&assignments).Error; err != nil {
+			return fmt.Errorf("检查项目应用分配失败: %w", err)
+		}
+		if assignments > 0 {
+			return ErrProjectInUse
 		}
 		var activeAssistant int64
 		if err := tx.Model(&model.AssistantConversation{}).Where("project_id = ? AND lease_until > ?", id, time.Now().UTC()).Count(&activeAssistant).Error; err != nil {

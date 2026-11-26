@@ -85,11 +85,13 @@ func (s *Service) resolveRecordVariableSetForActors(ctx context.Context, record 
 		s.logger.Error("发布变量运行引用不存在", "operation", "deployment_variable_bindings", "record_id", record.ID, "run_id", run.ID, "node_id", record.WorkflowNodeID, "err", denied)
 		return nil, nil, denied
 	}
+	var grant access.ApplicationExecutionAccess
 	if len(actors) == 0 {
 		actors = []string{snapshot.AuthorityID, record.RequestedBy}
+		grant = access.RunApplicationExecutionAccess(run)
 	}
 	for _, id := range actors {
-		authorization, err := access.FreshProjectPermissions(s.db, ctx, id, run.ProjectID)
+		authorization, err := access.FreshApplicationExecutionPermissions(s.db, ctx, id, grant)
 		if err != nil || !authorization.Permissions["delivery_variable.execute"] {
 			s.logger.Error("发布变量使用授权已失效", "operation", "deployment_variable_authorization", "record_id", record.ID, "project_id", run.ProjectID, "actor_id", id, "err", err)
 			return nil, nil, denied

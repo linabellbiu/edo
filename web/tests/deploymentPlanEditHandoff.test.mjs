@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as vue from 'vue'
+import { loadFrontend } from './acceptanceHarness.mjs'
 import { Drawer } from 'ant-design-vue'
 import { renderToString } from '@vue/server-renderer'
 
@@ -50,6 +51,7 @@ async function harness(initialPermissions = ['deployment_plan.read', 'deployment
     throw Error('此交接测试不得执行写请求')
   }
   const modules = {
+    '@/composables/useApplicationOperationResources': loadFrontend('../src/composables/useApplicationOperationResources.ts', {vue:{...vue,inject:()=>undefined}}),
     vue, 'vue-i18n': i18n,
     'vue-router': { useRoute: () => vue.reactive({ query: {} }), useRouter: () => ({ replace: () => Promise.resolve(), resolve: () => ({ href: '/resource' }) }) },
     'ant-design-vue': { message: { error: value => errors.push(value), success() {} } },

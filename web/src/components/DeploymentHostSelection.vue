@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import {computed,ref,watch} from 'vue'
 import {hostGroupTree} from '@/utils/hostGroups'
-import type {InfrastructureHost} from '@/api/infrastructure'
+import type {InfrastructureHostOption} from '@/api/infrastructure'
 
 type Group={id:string;name:string;parent_id?:string}
 type Choice={groupID:string;hostIDs:string[]}
 type TreeNode={key:string;value:string;title:string;search:string;groupID:string;hostID?:string;address?:string;unavailableReason?:string;disabled?:boolean;missing?:boolean;checkable?:boolean;selectable?:boolean;children?:TreeNode[]}
-const props=defineProps<{modelValue?:string[]|null;legacyHostID?:string;groupID?:string;groups?:Group[];hostOptions?:Record<string,InfrastructureHost[]>;allHosts?:InfrastructureHost[];hostIssues?:Record<string,string>;hosts:InfrastructureHost[];ready:boolean;disabled?:boolean;groupOnly?:boolean}>()
+const props=defineProps<{modelValue?:string[]|null;legacyHostID?:string;groupID?:string;groups?:Group[];hostOptions?:Record<string,InfrastructureHostOption[]>;allHosts?:InfrastructureHostOption[];hostIssues?:Record<string,string>;hosts:InfrastructureHostOption[];ready:boolean;disabled?:boolean;groupOnly?:boolean}>()
 const emit=defineEmits<{'update:modelValue':[value:string[]];change:[value:Choice];'validation-change':[error:string]}>()
 const selected=computed(()=>props.modelValue??(props.legacyHostID?[props.legacyHostID]:props.hosts.map(host=>host.id)))
 const available=computed(()=>props.allHosts??[...new Map([...Object.values(props.hostOptions||{}).flat(),...props.hosts].map(host=>[host.id,host])).values()])
@@ -22,7 +22,7 @@ const treeData=computed(()=>{
  const groups=(props.groups||[]).filter(group=>group.id!=='edo-local-environment')
  if(props.groupOnly&&props.groupID&&!groups.some(group=>group.id===props.groupID))groups.push({id:props.groupID,name:'原主机组不可用'})
  const listed=new Set<string>()
- function hostNode(host:InfrastructureHost,groupID:string,title:string):TreeNode {
+ function hostNode(host:InfrastructureHostOption,groupID:string,title:string):TreeNode {
   listed.add(host.id)
   const address=host.mode==='local'?'EDO 本地运行环境':[host.address,host.ssh_port].filter(Boolean).join(':')
   const unavailableReason=props.hostIssues?.[host.id]

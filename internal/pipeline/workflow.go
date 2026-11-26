@@ -17,6 +17,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"edo/internal/access"
 	"edo/internal/cicd"
 	"edo/internal/configfile"
 	projectdatabase "edo/internal/database"
@@ -256,6 +257,9 @@ func (s *Service) CreateApplicationWorkflow(
 	input.Name = strings.TrimSpace(input.Name)
 	input.WorkflowTemplateID = strings.TrimSpace(input.WorkflowTemplateID)
 	input.PresetKey = strings.ToLower(strings.TrimSpace(input.PresetKey))
+	if access.ApplicationExecutionAccessFromContext(ctx) != (access.ApplicationExecutionAccess{}) && input.WorkflowTemplateID != "" {
+		return nil, s.workflowMutationError(ctx, "shared_workflow_template_binding", applicationID, "", ErrAssignedApplicationResource)
+	}
 	if input.Name != "" && !validResourceName(input.Name) {
 		return nil, ErrInvalidWorkflow
 	}
@@ -280,6 +284,9 @@ func (s *Service) CreateApplicationWorkflow(
 
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockWorkflowApplication(tx, application.ID); err != nil {
+			return err
+		}
+		if err := s.authorizeAssignedApplicationMutation(ctx, tx, application.ID, actorID, "workflow.create"); err != nil {
 			return err
 		}
 		if input.Name != "" {
@@ -400,6 +407,10 @@ func (s *Service) SaveWorkflow(ctx context.Context, applicationID, actorID strin
 }
 
 func (s *Service) SaveApplicationWorkflow(ctx context.Context, applicationID, workflowID, actorID string, input WorkflowInput) (*WorkflowResult, error) {
+	shared := access.ApplicationExecutionAccessFromContext(ctx) != (access.ApplicationExecutionAccess{})
+	if shared && strings.TrimSpace(input.ReusableDeploymentPlanName) != "" {
+		return nil, s.workflowMutationError(ctx, "shared_workflow_reusable_plan", applicationID, workflowID, ErrAssignedApplicationResource)
+	}
 	application, err := s.FindApplication(ctx, applicationID)
 	if err != nil {
 		return nil, err
@@ -418,6 +429,11 @@ func (s *Service) SaveApplicationWorkflow(ctx context.Context, applicationID, wo
 		return nil, err
 	}
 	retainWorkflowPlanSnapshots(input.Stages, workflow.Stages)
+	if shared {
+		if err := s.ValidateAssignedWorkflowResources(ctx, application.ID, input.Source, input.Stages); err != nil {
+			return nil, s.workflowMutationError(ctx, "shared_workflow_resources", applicationID, workflowID, err)
+		}
+	}
 
 	if err := s.freezeWorkflowPlanDefaults(ctx, s.db, workflowSaveStages(input)); err != nil {
 		return nil, err
@@ -453,6 +469,9 @@ func (s *Service) SaveApplicationWorkflow(ctx context.Context, applicationID, wo
 		if err := lockWorkflowApplication(tx, application.ID); err != nil {
 			return err
 		}
+		if err := s.authorizeAssignedApplicationMutation(ctx, tx, application.ID, actorID, "workflow.update"); err != nil {
+			return err
+		}
 		var existing model.ReleaseWorkflow
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&existing, "uuid = ? AND application_id = ?", workflow.ID, application.ID).Error
 		if err != nil {
@@ -465,6 +484,16 @@ func (s *Service) SaveApplicationWorkflow(ctx context.Context, applicationID, wo
 			return ErrWorkflowRevisionConflict
 		}
 		retainWorkflowPlanSnapshots(input.Stages, existing.Stages)
+		if shared {
+			// 只复用资源验证所需依赖，所有 SQL 留在持有应用写锁的事务内。
+			validator := &Service{db: tx, logger: s.logger}
+			if s.docker != nil {
+				validator.docker = s.docker.WithTransaction(tx)
+			}
+			if err := validator.ValidateAssignedWorkflowResources(ctx, application.ID, input.Source, input.Stages); err != nil {
+				return err
+			}
+		}
 		if err := s.validateWorkflowNetworkChanges(ctx, tx, existing.Stages, input.Stages); err != nil {
 			return err
 		}
@@ -515,27 +544,39 @@ func (s *Service) DeleteApplicationWorkflow(ctx context.Context, applicationID, 
 	if err != nil {
 		return err
 	}
-	var running int64
-	if err := s.db.WithContext(ctx).Model(&model.PipelineRun{}).
-		Where("workflow_id = ? AND status IN ?", workflow.ID, []model.PipelineRunStatus{
-			model.PipelineRunDetected, model.PipelineRunReady, model.PipelineRunBlocked,
-			model.PipelineRunAwaitingApproval, model.PipelineRunRunning,
-		}).Count(&running).Error; err != nil {
-		if s.logger != nil {
-			s.logger.Error("检查流水线执行状态失败", "operation", "application_workflow_delete_check", "application_id", applicationID, "workflow_id", workflowID, "err", err)
+	scope, _ := projectdatabase.DepartmentScopeFromContext(ctx)
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockWorkflowApplication(tx, workflow.ApplicationID); err != nil {
+			return err
 		}
-		return errors.New("删除流水线失败")
-	}
-	if running > 0 {
-		return ErrWorkflowInUse
-	}
-	if err := s.db.WithContext(ctx).Delete(workflow).Error; err != nil {
-		if s.logger != nil {
-			s.logger.Error("删除应用流水线失败", "operation", "application_workflow_delete", "application_id", applicationID, "workflow_id", workflowID, "err", err)
+		if err := s.authorizeAssignedApplicationMutation(ctx, tx, workflow.ApplicationID, scope.UserID, "workflow.delete"); err != nil {
+			return err
 		}
-		return errors.New("删除流水线失败")
+		var running int64
+		if err := tx.Model(&model.PipelineRun{}).
+			Where("workflow_id = ? AND status IN ?", workflow.ID, []model.PipelineRunStatus{
+				model.PipelineRunDetected, model.PipelineRunReady, model.PipelineRunBlocked,
+				model.PipelineRunAwaitingApproval, model.PipelineRunRunning,
+			}).Count(&running).Error; err != nil {
+			return fmt.Errorf("检查流水线执行状态失败: %w", err)
+		}
+		if running > 0 {
+			return ErrWorkflowInUse
+		}
+		result := tx.Delete(workflow, "application_id = ?", workflow.ApplicationID)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrWorkflowNotFound
+		}
+		return nil
+	})
+	if err == nil || errors.Is(err, ErrWorkflowNotFound) || errors.Is(err, ErrApplicationNotFound) || errors.Is(err, ErrWorkflowInUse) || errors.Is(err, cicd.ErrExecutionAuthorization) {
+		return err
 	}
-	return nil
+	s.logger.ErrorContext(ctx, "删除应用流水线失败", "operation", "application_workflow_delete", "application_id", applicationID, "workflow_id", workflowID, "err", err)
+	return errors.New("删除流水线失败")
 }
 
 func (s *Service) ensureWorkflow(ctx context.Context, application *model.Application) (*model.ReleaseWorkflow, error) {
@@ -1632,9 +1673,6 @@ func (s *Service) newStageResolvedWorkflowRunWithDatabase(
 	} else {
 		variableContext = projectdatabase.WithDepartmentScope(ctx, projectdatabase.DepartmentScope{ProjectID: application.ProjectID, DepartmentID: application.DepartmentID})
 	}
-	if err := s.expandDeploymentHostsForRun(variableContext, database, &resolved, taskFailures); err != nil {
-		return nil, err
-	}
 	delivery := cicd.New(database, s.secrets, s.logger)
 	variableBindings := make(map[string][]model.DeliveryVariableBinding)
 	configurationBindings := make(map[string][]model.DeploymentConfigBinding)
@@ -1649,6 +1687,13 @@ func (s *Service) newStageResolvedWorkflowRunWithDatabase(
 	authorityScope, _ := projectdatabase.DepartmentScopeFromContext(variableContext)
 	authorityScope.UserID = authorityID
 	variableContext = projectdatabase.WithDepartmentScope(variableContext, authorityScope)
+	grant := access.ApplicationExecutionAccessFromContext(ctx)
+	if err := s.checkApplicationExecutionGrant(variableContext, database, application.ID, authorityID, "pipeline_run.execute", grant); err != nil {
+		return nil, err
+	}
+	if err := s.expandDeploymentHostsForRun(variableContext, database, &resolved, taskFailures); err != nil {
+		return nil, err
+	}
 	buildPlans := make(map[string]workflowBuildPlanSnapshot)
 	deploymentPlans := make(map[string]workflowDeploymentPlanSnapshot)
 	deploymentTargets := make(map[string]workflowDeploymentTargetSnapshot)
@@ -2045,6 +2090,7 @@ func (s *Service) newStageResolvedWorkflowRunWithDatabase(
 	if err != nil {
 		return nil, err
 	}
+	run.AccessProjectID, run.ApplicationProjectAssignmentID = grant.ProjectID, grant.AssignmentID
 	outputs := map[string]string{}
 	for i := range resolved.Stages {
 		for j := range resolved.Stages[i].Tasks {
@@ -2451,9 +2497,11 @@ func retryRunFingerprint(run *model.PipelineRun) (string, error) {
 		item.CreatedAt, item.UpdatedAt = time.Time{}, time.Time{}
 	}
 	data, err := json.Marshal(struct {
-		Run      model.PipelineRun `json:"run"`
-		Snapshot string            `json:"snapshot"`
-	}{Run: stable, Snapshot: stable.WorkflowSnapshot})
+		Run             model.PipelineRun `json:"run"`
+		Snapshot        string            `json:"snapshot"`
+		AccessProjectID string            `json:"access_project_id,omitempty"`
+		AssignmentID    string            `json:"application_project_assignment_id,omitempty"`
+	}{Run: stable, Snapshot: stable.WorkflowSnapshot, AccessProjectID: stable.AccessProjectID, AssignmentID: stable.ApplicationProjectAssignmentID})
 	if err != nil {
 		return "", fmt.Errorf("生成流水线重试指纹失败: %w", err)
 	}
@@ -2468,6 +2516,9 @@ func (s *Service) retryRun(ctx context.Context, runID, actorID string, artifactI
 			return nil, ErrPipelineRunNotFound
 		}
 		return nil, fmt.Errorf("读取待重新执行的流水线运行失败: %w", err)
+	}
+	if err := s.checkRunApplicationRequest(ctx, s.db, failed, actorID, "pipeline_run.execute"); err != nil {
+		return nil, err
 	}
 	if failed.Status != model.PipelineRunFailed && failed.Status != model.PipelineRunSucceeded {
 		return nil, ErrPipelineRunNotRetryable
@@ -2598,6 +2649,9 @@ func (s *Service) retryRun(ctx context.Context, runID, actorID string, artifactI
 		if err := lockWorkflowApplication(tx, run.ApplicationID); err != nil {
 			return err
 		}
+		if err := s.bindApplicationExecutionGrant(ctx, tx, run, actorID); err != nil {
+			return err
+		}
 		if err := tx.Create(run).Error; err != nil {
 			return err
 		}
@@ -2633,6 +2687,9 @@ func (s *Service) AdvanceRun(ctx context.Context, runID, actorID, targetNodeID s
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrInvalidWorkflowTransition
 		}
+		return nil, err
+	}
+	if err := s.checkRunApplicationContinuation(ctx, s.db, run, actorID); err != nil {
 		return nil, err
 	}
 	if err := s.ensureReleasePlanRunAdvanceAllowed(ctx, &run); err != nil {
@@ -2917,6 +2974,12 @@ func (s *Service) ApproveRun(ctx context.Context, runID, actorID string) (*model
 		if err := tx.First(&run, "uuid = ?", runID).Error; err != nil {
 			return ErrInvalidWorkflowTransition
 		}
+		if err := s.checkRunApplicationRequest(ctx, tx, run, actorID, access.PermissionDeploymentReview); err != nil {
+			return err
+		}
+		if err := s.checkFrozenApplicationExecutionGrant(ctx, tx, run); err != nil {
+			return err
+		}
 		snapshot, err := parseWorkflowSnapshot(&run)
 		if err != nil {
 			return err
@@ -2974,7 +3037,7 @@ func (s *Service) ApproveRun(ctx context.Context, runID, actorID string) (*model
 	if run.Status == model.PipelineRunAwaitingApproval {
 		return s.FindRun(ctx, run.ID)
 	}
-	advanceContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	advanceContext, cancel := context.WithTimeout(context.WithoutCancel(access.WithApplicationExecutionAccess(ctx, access.ApplicationExecutionAccess{})), 10*time.Second)
 	defer cancel()
 	advanced, err := s.AdvanceRun(advanceContext, run.ID, actorID, "")
 	if err == nil {

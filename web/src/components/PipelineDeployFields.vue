@@ -2,9 +2,10 @@
 import {computed,nextTick,onBeforeUnmount,ref,useId,watch} from 'vue'
 import {PlusCircle,MinusCircle} from 'lucide-vue-next'
 import client from '@/api/client'
+import { useApplicationOperationResources, mergeApplicationResourceOptions } from '@/composables/useApplicationOperationResources'
 import {apiErrorMessage} from '@/api/resources'
 import {useAuthStore} from '@/stores/auth'
-import {listEnvironments,listHosts,environmentIDsOf,type InfrastructureHost,type InfrastructureEnvironment,type InfrastructureCluster} from '@/api/infrastructure'
+import {listEnvironments,listHosts,environmentIDsOf,type InfrastructureHost,type InfrastructureHostOption,type InfrastructureEnvironment,type InfrastructureCluster} from '@/api/infrastructure'
 import DeploymentConfigurationFields from '@/components/DeploymentConfigurationFields.vue'
 import DeploymentExecutionFields from '@/components/DeploymentExecutionFields.vue'
 import KubernetesDeploymentTemplateFields from '@/components/KubernetesDeploymentTemplateFields.vue'
@@ -19,9 +20,15 @@ import {readKubeYaml} from '@/utils/kubernetesYaml'
 import type {WorkflowNode,WorkflowNodeConfig,WorkflowDeploymentPlan,DeploymentExecutionConfig,PipelineBuildPlan} from '@/types/pipeline'
 const props=defineProps<{node:WorkflowNode;disabled:boolean;applicationID?:string;applicationName?:string;branch?:string;buildNodes:WorkflowNode[];buildPlans?:PipelineBuildPlan[];buildTaskLabels?:Record<string,string>;basicInfoTarget?:HTMLElement}>()
 const emit=defineEmits<{change:[patch:Partial<WorkflowNodeConfig>];invalid:[error:string];'validation-change':[nodeID:string,issues:string[]]}>()
-const auth=useAuthStore(),environments=ref<InfrastructureEnvironment[]>([]),configs=ref<Array<{id:string;name:string}>>([]),clusters=ref<InfrastructureCluster[]>([]),error=ref(''),services=ref<string[]>([]),serviceError=ref(''),serviceLoading=ref(false),repoPreviewCommit=ref('')
-const allHosts=ref<InfrastructureHost[]>([])
-const registryHost=ref<HTMLElement>(),groupsReady=ref(false)
+const auth=useAuthStore(),projectEnvironments=ref<InfrastructureEnvironment[]>([]),projectConfigs=ref<Array<{id:string;name:string}>>([]),projectClusters=ref<InfrastructureCluster[]>([]),error=ref(''),services=ref<string[]>([]),serviceError=ref(''),serviceLoading=ref(false),repoPreviewCommit=ref('')
+const projectHosts=ref<InfrastructureHost[]>([])
+const operationResources=useApplicationOperationResources()
+const allHosts=computed(()=>mergeApplicationResourceOptions<InfrastructureHostOption>(projectHosts.value,operationResources?.rows('hosts',props.applicationID),operationResources?.restricts(props.applicationID)))
+const environments=computed(()=>mergeApplicationResourceOptions<Omit<InfrastructureEnvironment,'hosts'>&{hosts:InfrastructureHostOption[]}>(projectEnvironments.value,operationResources?.rows('environments',props.applicationID),operationResources?.restricts(props.applicationID)))
+const clusters=computed(()=>mergeApplicationResourceOptions<Pick<InfrastructureCluster,'id'|'name'|'default_namespace'|'is_active'|'k3d'>>(projectClusters.value,operationResources?.rows('clusters',props.applicationID),operationResources?.restricts(props.applicationID)))
+const configs=computed(()=>mergeApplicationResourceOptions(projectConfigs.value,operationResources?.rows('delivery_variables',props.applicationID).filter(item=>item.is_active&&item.kind==='config_yaml'&&!item.is_secret&&(!item.application_id||item.application_id===props.applicationID)),operationResources?.restricts(props.applicationID)))
+const registryHost=ref<HTMLElement>(),projectGroupsReady=ref(false)
+const groupsReady=computed(()=>operationResources?.restricts(props.applicationID)?Boolean(operationResources.snapshot.value)&&!operationResources.loading.value:projectGroupsReady.value)
 const hostValidationError=ref(''),kubernetesFieldError=ref('')
 const executionFieldIssues=ref<string[]>([])
 const serviceValidationError=ref('')
@@ -86,14 +93,15 @@ const clusterOptions=computed(()=>{
 })
 let controller:AbortController|undefined,previewController:AbortController|undefined,timer:ReturnType<typeof setTimeout>|undefined
 const identity=()=>JSON.stringify([auth.user?.id,auth.user?.project_id,auth.user?.permissions,localStorage.getItem('edo.project')])
-const targetIdentity=()=>JSON.stringify([identity(),props.node.id,plan.value?.kind])
+const targetIdentity=()=>JSON.stringify([identity(),props.applicationID,props.node.id,plan.value?.kind,operationResources?.restricts(props.applicationID)])
 watch([targetIdentity, () => props.node.config.deployment_plan_id, () => props.disabled], () => {
  targetNamesEditing.value = false
 }, { flush: 'sync' })
 watch(targetIdentity,async()=>{
  controller?.abort();previewController?.abort();controller=new AbortController()
  const current=targetIdentity(),signal=controller.signal,isKubernetes=plan.value?.kind==='kubernetes'
- environments.value=[];allHosts.value=[];configs.value=[];clusters.value=[];error.value='';groupsReady.value=false
+ projectEnvironments.value=[];projectHosts.value=[];projectConfigs.value=[];projectClusters.value=[];error.value='';projectGroupsReady.value=false
+ if(operationResources?.restricts(props.applicationID))return
  const results=await Promise.allSettled([
   isKubernetes?Promise.resolve([]):listEnvironments(signal),
   isKubernetes?Promise.resolve([]):listHosts(signal),
@@ -103,13 +111,13 @@ watch(targetIdentity,async()=>{
  if(signal.aborted||current!==targetIdentity())return
  for(const [i,result] of results.entries()){
   if(result.status==='rejected'){error.value=[error.value,apiErrorMessage(result.reason)].filter(Boolean).join('；');continue}
-  if(i===0)environments.value=result.value as InfrastructureEnvironment[]
-  if(i===1)allHosts.value=result.value as InfrastructureHost[]
-  if(i===2)configs.value=(result.value as {data:{variables:Array<{id:string;name:string;kind:string;is_active:boolean;is_secret?:boolean;project_id?:string;application_id?:string;environment_id?:string}>}}).data.variables.filter(v=>v.is_active&&v.kind==='config_yaml'&&!v.is_secret&&(!v.project_id||v.project_id===auth.user?.project_id)&&(!v.application_id||!props.applicationID||v.application_id===props.applicationID))
-  if(i===3)clusters.value=(result.value as {data:{clusters:InfrastructureCluster[]}}).data.clusters||[]
+  if(i===0)projectEnvironments.value=result.value as InfrastructureEnvironment[]
+  if(i===1)projectHosts.value=result.value as InfrastructureHost[]
+  if(i===2)projectConfigs.value=(result.value as {data:{variables:Array<{id:string;name:string;kind:string;is_active:boolean;is_secret?:boolean;project_id?:string;application_id?:string;environment_id?:string}>}}).data.variables.filter(v=>v.is_active&&v.kind==='config_yaml'&&!v.is_secret&&(!v.project_id||v.project_id===auth.user?.project_id)&&(!v.application_id||!props.applicationID||v.application_id===props.applicationID))
+  if(i===3)projectClusters.value=(result.value as {data:{clusters:InfrastructureCluster[]}}).data.clusters||[]
  }
  if(isKubernetes&&!auth.canAny(['cluster.read']))error.value='需要集群查看权限才能选择 Kubernetes 部署目标'
- groupsReady.value=results[0]?.status==='fulfilled'&&results[1]?.status==='fulfilled'
+ projectGroupsReady.value=results[0]?.status==='fulfilled'&&results[1]?.status==='fulfilled'
 },{immediate:true})
 function change(patch:Partial<WorkflowNodeConfig>){if(!props.disabled)emit('change',patch)}
 function update(patch:Partial<WorkflowDeploymentPlan>){if(plan.value)change({inline_deployment_plan:{...plan.value,...patch,name:props.node.name}})}
@@ -231,7 +239,7 @@ function binding(index:number,patch:Partial<{name:string;restart_script:string;r
      <a-form-item label="集群" required>
       <KubernetesClusterSelect
        :value="plan.deployment_target?.runtime_id" :disabled="disabled||!auth.canAny(['cluster.read'])"
-       :clusters="clusters" :options="clusterOptions"
+       :clusters="clusters" :options="clusterOptions" :read-connection-status="!operationResources?.restricts(applicationID)"
        @update:value="target({runtime_id:$event,environment_id:'',host_ids:undefined,host_id:undefined})"
       />
      </a-form-item>

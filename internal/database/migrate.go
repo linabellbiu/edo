@@ -433,6 +433,19 @@ var migrations = []migration{
 		}
 		return addIndexes(tx, &model.RepositoryCheckDelivery{}, []string{"RepositoryID"})
 	}},
+	{version: "202611260085", up: func(tx *gorm.DB) error {
+		if err := tx.AutoMigrate(&model.ApplicationProjectAssignment{}); err != nil {
+			return err
+		}
+		if err := addColumns(tx, &model.Application{}, []string{"AssignmentRevision"}); err != nil {
+			return err
+		}
+		fields := []string{"AccessProjectID", "ApplicationProjectAssignmentID"}
+		if err := addColumns(tx, &model.PipelineRun{}, fields); err != nil {
+			return err
+		}
+		return addIndexes(tx, &model.PipelineRun{}, fields)
+	}},
 }
 
 // 移除入站 Webhook 的专用授权，避免旧权限导致角色列表校验失败。

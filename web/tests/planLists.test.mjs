@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { parse, compileScript } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as vue from 'vue'
+import { loadFrontend } from './acceptanceHarness.mjs'
 
 const i18n = { useI18n: () => ({ t: key => key, locale: vue.ref('zh-CN') }) }
 function loadModule(source, modules) {
@@ -79,6 +80,7 @@ function componentHarness(t, path, props, extraModules = {}) {
     vue: { ...vue, onMounted() {} },
     'vue-i18n': i18n,
     '@/utils/resourceList': resourceList,
+    '@/composables/useApplicationOperationResources': loadFrontend('../src/composables/useApplicationOperationResources.ts', {vue:{...vue,inject:()=>undefined}}),
     ...extraModules,
   }).default
   const scope = vue.effectScope()

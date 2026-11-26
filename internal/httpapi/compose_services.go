@@ -13,7 +13,23 @@ func (h pipelineHandler) composeServices(c *gin.Context) {
 		h.writeError(c, "compose_services", pipeline.ErrComposeSource)
 		return
 	}
-	result, err := h.service.PreviewComposeServices(c.Request.Context(), c.Param("id"), request)
+	references := map[string][]string{"environment": {request.EnvironmentID}}
+	if request.Source != nil {
+		if request.Source.Kind == "configuration" {
+			references["delivery_variable"] = []string{request.Source.ConfigurationID}
+		} else if request.Source.Kind == "repository" {
+			if value, ok := c.Get(applicationResourceAccessKey); ok {
+				if resource, shared := value.(pipeline.ApplicationResourceAccess); shared {
+					references["repository"] = []string{resource.RepositoryID}
+				}
+			}
+		}
+	}
+	if err := h.validateSharedApplicationResourceInputs(c, references); err != nil {
+		h.writeError(c, "compose_services", err)
+		return
+	}
+	result, err := h.service.PreviewComposeServices(pipelineRequestContext(c), c.Param("id"), request)
 	if err != nil {
 		h.writeError(c, "compose_services", err)
 		return
@@ -30,7 +46,15 @@ func (h pipelineHandler) detectComposeFile(c *gin.Context) {
 		h.writeError(c, "compose_file_detect", pipeline.ErrComposeSource)
 		return
 	}
-	result, err := h.service.DetectRepositoryComposeFile(c.Request.Context(), c.Param("id"), request.Ref)
+	if value, ok := c.Get(applicationResourceAccessKey); ok {
+		if resource, shared := value.(pipeline.ApplicationResourceAccess); shared {
+			if err := h.validateSharedApplicationResourceInputs(c, map[string][]string{"repository": {resource.RepositoryID}}); err != nil {
+				h.writeError(c, "compose_file_detect", err)
+				return
+			}
+		}
+	}
+	result, err := h.service.DetectRepositoryComposeFile(pipelineRequestContext(c), c.Param("id"), request.Ref)
 	if err != nil {
 		h.writeError(c, "compose_file_detect", err)
 		return

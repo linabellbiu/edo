@@ -15,14 +15,15 @@ const cluster = { id: 'standalone-cluster', name: '独立验收集群', is_activ
 const target = { id: 'target', platform: 'kubernetes', environment_id: 'env', runtime_id: cluster.id, namespace: 'acceptance', workload_name: 'api', container_name: 'api', rollout_timeout: 600 }
 const plan = { id: 'plan', name: 'K8s 验收部署', kind: 'kubernetes', deployment_target_id: target.id, deployment_target: target, timeout_seconds: 600 }
 
-function harness(t, denied = [], props = {}, query = {}) {
-  const requests = [], errors = [],events=[],replacements=[]
+function harness(t, denied = [], props = {}, query = {}, operationResources) {
+  const requests = [], errors = [],events=[],replacements=[],infrastructureReads=[]
   const route=vue.reactive({query:{...query}})
   props=vue.reactive(props)
   const permissions = (props.inline?['workflow.read','workflow.update','cluster.read','deployment.read']:['deployment_plan.read', 'deployment_plan.create', 'deployment_plan.update', 'cluster.read', 'cluster.execute', 'deployment.read']).filter(permission => !denied.includes(permission))
   const auth = vue.reactive({ loaded: true, user: { id: 'test-user', department_id: 'test-department', project_id: 'test-project', permissions }, canAny: codes => codes.some(code => auth.user.permissions.includes(code)) })
   let state
   const modules = {
+    '@/composables/useApplicationOperationResources': loadFrontend('../src/composables/useApplicationOperationResources.ts', {vue:{...vue,inject:()=>operationResources}}),
  '@/utils/kubernetesDeployment': loadFrontend('../src/utils/kubernetesDeployment.ts'),
     vue: { ...vue, onMounted() {}, onBeforeUnmount() {} },
     'vue-i18n': { useI18n: () => ({ t: key => key, locale: vue.ref('zh-CN') }) },
@@ -35,8 +36,8 @@ function harness(t, denied = [], props = {}, query = {}) {
     '@/api/resources': { apiErrorMessage: () => '请求失败' },
     '@/api/infrastructure': {
       environmentIDsOf: host => host.environment_ids || [],
-      listEnvironments: async () => state.environments.value,
-      listHosts: async () => state.hosts.value,
+      listEnvironments: async () => {infrastructureReads.push('environments');return state.environments.value},
+      listHosts: async () => {infrastructureReads.push('hosts');return state.hosts.value},
     },
     '@/api/client': { __esModule: true, default: {
       get: async path => {if(props.inline)requests.push({method:'GET',path});return { data: { deployment_plans: state.plans.value, clusters: state.clusters.value, endpoints: state.docker.value } }},
@@ -63,12 +64,31 @@ function harness(t, denied = [], props = {}, query = {}) {
   const scope = vue.effectScope()
   t.after(() => scope.stop())
   state = scope.run(() => module.exports.default.setup(props, { expose() {},emit:(name,value)=>events.push({name,value}) }))
-  state.environments.value = [{ id: 'env', name: '测试环境', is_active: true }, { id: 'other-env', name: '另一环境', is_active: true }]
-  state.clusters.value = [{ ...cluster }]
-  return { state, requests, errors,props,events,permissions,auth,route,replacements }
+  state.projectEnvironments.value = [{ id: 'env', name: '测试环境', is_active: true }, { id: 'other-env', name: '另一环境', is_active: true }]
+  state.projectClusters.value = [{ ...cluster }]
+  return { state, requests, errors,props,events,permissions,auth,route,replacements,infrastructureReads }
 }
 
 const settle=async()=>{await vue.nextTick();await new Promise(resolve=>setImmediate(resolve));await vue.nextTick()}
+test('共享应用内联部署只回显精确引用，目录挂起不阻塞打开且不会读取目标项目设施或检查连接',async t=>{
+ const host={id:'owner-host',name:'原部署主机',mode:'ssh',is_active:true,environment_ids:['owner-env'],capabilities:[{kind:'docker',status:'ready',runtime_id:'owner-docker'}]}
+ const snapshot=vue.ref(),resources={loading:vue.ref(true),error:vue.ref(''),restricts:id=>id==='shared-app',rows:(key,id)=>id==='shared-app'?(snapshot.value?.[key]||[]):[],reload:async()=>{}}
+ const inlineValue={name:'共享应用部署',kind:'docker',timeout_seconds:600,execution_config:{deployment_registry_id:'owner-registry'},deployment_target:{platform:'docker',environment_id:'owner-env',host_id:'owner-host',runtime_id:'owner-docker'}}
+ const h=harness(t,[],{inline:true,inlineOpen:false,applicationID:'shared-app',inlineValue},{},resources)
+ h.auth.user.permissions.push('cluster.execute')
+ h.state.projectHosts.value=[{...host,id:'target-unrelated-host'}];h.state.projectDocker.value=[{id:'target-unrelated-docker',name:'目标项目运行时',is_active:true}]
+ h.props.inlineOpen=true;await settle()
+ assert.equal(h.state.formOpen.value,true);assert.equal(h.state.form.runtime_id,'owner-docker');assert.equal(h.state.targetOptionsPending.value,true)
+ assert.deepEqual(h.state.hosts.value,[]);assert.deepEqual(h.requests,[]);assert.deepEqual(h.infrastructureReads,[])
+ snapshot.value={hosts:[host],environments:[{id:'owner-env',name:'原环境',is_active:true,hosts:[host]}],docker_endpoints:[{id:'owner-docker',name:'原 Docker 运行时',is_active:true}],clusters:[]};resources.loading.value=false;await settle()
+ assert.deepEqual(h.state.hosts.value.map(item=>item.id),['owner-host']);assert.deepEqual(h.state.docker.value.map(item=>item.id),['owner-docker']);assert.equal(h.state.executionTargetError.value,'')
+ assert.equal(h.state.canTestInfrastructure.value,false);await h.state.testConnection();assert.deepEqual(h.requests,[])
+ h.state.form.timeout_seconds=720;await h.state.save()
+ const saved=h.events.find(event=>event.name==='save-inline')?.value
+ assert.equal(saved.timeout_seconds,720);assert.equal(saved.deployment_target.host_id,'owner-host');assert.equal(saved.deployment_target.runtime_id,'owner-docker')
+ assert.deepEqual(h.errors,[]);assert.deepEqual(h.requests,[]);assert.deepEqual(h.infrastructureReads,[])
+})
+
 test('修改链接在数据加载后精确打开指定方案，只消费编辑参数且不执行写入',async t=>{
  const h=harness(t,[],{}, {plan:'chosen',edit:'1',keep:'value'})
  h.state.plans.value=[plan,{...plan,id:'chosen',name:'准确方案',timeout_seconds:900}]
@@ -94,8 +114,8 @@ test('只定位链接不打开编辑；无权限、无目标和范围变化不�
 
 test('流水线内创建方案只提交给流水线，不读取或写入方案库，也不要求方案库创建权限',async t=>{
  const h=harness(t,[],{inline:true,inlineOpen:false,inlineKinds:['docker','compose']})
- h.state.hosts.value=[{id:'docker-host',name:'测试主机',mode:'ssh',is_active:true,environment_ids:['env'],capabilities:[{kind:'docker',status:'ready',runtime_id:'docker-runtime'}]}]
- h.state.docker.value=[{id:'docker-runtime',host_id:'docker-host',is_active:true}]
+ h.state.projectHosts.value=[{id:'docker-host',name:'测试主机',mode:'ssh',is_active:true,environment_ids:['env'],capabilities:[{kind:'docker',status:'ready',runtime_id:'docker-runtime'}]}]
+ h.state.projectDocker.value=[{id:'docker-runtime',host_id:'docker-host',is_active:true}]
  h.props.inlineOpen=true;await vue.nextTick();await new Promise(resolve=>setImmediate(resolve));await vue.nextTick()
  assert.equal(h.state.formOpen.value,true);assert.equal(h.state.form.reusable,false)
  h.state.changeEnvironment('env');h.state.form.name='当前流水线方案'
@@ -149,7 +169,7 @@ test('创建固定 K8s 方案及切换环境不依赖环境主机，也不丢失
 
 test('K8s 连接检查直接使用所选集群；旧主机关联与多个环境主机均不产生歧义', async t => {
   const { state, requests, errors } = harness(t)
-  state.hosts.value = ['first', 'second'].map(id => ({ id, is_active: true, environment_ids: ['env'], capabilities: [] }))
+  state.projectHosts.value = ['first', 'second'].map(id => ({ id, is_active: true, environment_ids: ['env'], capabilities: [] }))
   state.edit({ ...plan, deployment_target: { ...target, host_id: 'old-host' } })
   assert.equal(state.form.host_id, '')
   assert.equal(state.executionTargetError.value, '')
@@ -160,7 +180,7 @@ test('K8s 连接检查直接使用所选集群；旧主机关联与多个环境�
 
 test('停用或不可读集群仍明确阻止保存和检查，不把 UUID 当成有效名称', async t => {
   const disabled = harness(t)
-  disabled.state.clusters.value = [{ ...cluster, is_active: false }]
+  disabled.state.projectClusters.value = [{ ...cluster, is_active: false }]
   disabled.state.edit(plan)
   const option = disabled.state.kubernetesRuntimeOptions.value.find(item => item.value === cluster.id)
   assert.equal(option.label, cluster.name)
@@ -178,8 +198,8 @@ test('停用或不可读集群仍明确阻止保存和检查，不把 UUID 当�
 
 test('未指定主机的旧 Docker、Compose 和脚本配置继续唯一解析已就绪主机', t => {
   const { state } = harness(t)
-  state.docker.value = [{ id: 'docker-first', is_active: true }, { id: 'docker-second', is_active: true }]
-  state.hosts.value = ['first', 'second'].map(id => ({
+  state.projectDocker.value = [{ id: 'docker-first', is_active: true }, { id: 'docker-second', is_active: true }]
+  state.projectHosts.value = ['first', 'second'].map(id => ({
     id, is_active: true, mode: 'ssh', environment_ids: ['env'],
     capabilities: [{ kind: 'docker', status: 'ready', runtime_id: `docker-${id}` }, { kind: 'ssh', status: 'ready' }],
   }))
@@ -191,7 +211,7 @@ test('未指定主机的旧 Docker、Compose 和脚本配置继续唯一解析�
     assert.equal(state.form.host_id, '')
     assert.match(state.executionTargetError.value, /多台/)
   }
-  state.hosts.value = state.hosts.value.slice(0, 1)
+  state.projectHosts.value = state.hosts.value.slice(0, 1)
   state.form.kind = 'docker'
   state.reconcileExecutionTarget()
   assert.equal(state.form.host_id, 'first')
@@ -201,11 +221,11 @@ test('未指定主机的旧 Docker、Compose 和脚本配置继续唯一解析�
 
 function dockerHostHarness(t) {
   const result = harness(t)
-  result.state.hosts.value = [{
+  result.state.projectHosts.value = [{
     id: 'docker-host', name: '测试主机', mode: 'ssh', is_active: true, environment_ids: ['env'],
     capabilities: [{ kind: 'docker', status: 'ready', runtime_id: 'docker-runtime' }, { kind: 'ssh', status: 'ready' }],
   }]
-  result.state.docker.value = [{ id: 'docker-runtime', host_id: 'docker-host', is_active: true }]
+  result.state.projectDocker.value = [{ id: 'docker-runtime', host_id: 'docker-host', is_active: true }]
   return result
 }
 
@@ -350,7 +370,7 @@ test('Docker 和两种 compose 方案保存前必须有显式仓库，上游显�
 test('未分组主机可以检查连接和保存，主机移组后不改变保存的 UUID',async t=>{
  const h=harness(t)
  const host={id:'ungrouped',name:'未分组执行主机',mode:'ssh',is_active:true,environment_ids:[],capabilities:[{kind:'ssh',status:'ready'}]}
- h.state.hosts.value=[host]
+ h.state.projectHosts.value=[host]
  h.state.create()
  Object.assign(h.state.form,{kind:'script',reusable:false,name:'未分组部署',script:'printf test',environment_id:'',host_ids:[host.id],host_id:host.id,timeout_seconds:600})
  h.state.reconcileExecutionTarget()

@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"edo/internal/access"
 	"edo/internal/model"
 	"edo/internal/repository"
 )
@@ -121,12 +122,20 @@ func (s *Service) ExecuteRunSelection(ctx context.Context, runID, actorID, ref, 
 	if run.ReleasePlanExecutionID != "" || run.ReleasePlanExecutionItemID != "" {
 		return nil, ErrPipelineRunAwaitingReleasePlan
 	}
+	if err := s.checkRunApplicationContinuation(ctx, s.db, run, actorID); err != nil {
+		return nil, err
+	}
 	ref, commitSHA, artifactID = strings.TrimSpace(ref), strings.TrimSpace(commitSHA), strings.TrimSpace(artifactID)
 	if run.Status != model.PipelineRunBlocked {
 		if ref != "" || commitSHA != "" || artifactID != "" {
 			return nil, ErrInvalidWorkflowTransition
 		}
 		return s.AdvanceRun(ctx, run.ID, actorID, "")
+	}
+	if grant := access.RunApplicationExecutionAccess(run); grant != (access.ApplicationExecutionAccess{}) &&
+		(access.ApplicationExecutionAccessFromContext(ctx) != grant || actorID != run.CreatedBy) {
+		s.logger.WarnContext(ctx, "跨项目运行必须在发起项目中选择版本", "operation", "application_run_manual_scope", "pipeline_run_id", run.ID, "actor_id", actorID, "err", ErrInvalidWorkflowTransition)
+		return nil, ErrInvalidWorkflowTransition
 	}
 	application, err := s.FindApplication(ctx, run.ApplicationID)
 	if err != nil {
@@ -181,11 +190,11 @@ func (s *Service) ExecuteRunSelection(ctx context.Context, runID, actorID, ref, 
 		if run.CommitSHA != "" {
 			return nil, ErrPipelineIncomplete
 		}
-		return s.saveBlockedManualSelection(ctx, &run, application, workflow, ref, commitSHA, commitMessage, sourceNodeID, pipelineExecutionIncompleteMessageForWorkflow(application, workflow))
+		return s.saveBlockedManualSelection(ctx, &run, application, workflow, actorID, ref, commitSHA, commitMessage, sourceNodeID, pipelineExecutionIncompleteMessageForWorkflow(application, workflow))
 	}
 	if workflow == nil || !workflow.IsActive {
 		if run.CommitSHA == "" {
-			return s.saveBlockedManualSelection(ctx, &run, application, workflow, ref, commitSHA, commitMessage, sourceNodeID, "已选择代码版本；应用流水线尚未启用")
+			return s.saveBlockedManualSelection(ctx, &run, application, workflow, actorID, ref, commitSHA, commitMessage, sourceNodeID, "已选择代码版本；应用流水线尚未启用")
 		}
 		return nil, ErrWorkflowNotActive
 	}
@@ -227,6 +236,9 @@ func (s *Service) ExecuteRunSelection(ctx context.Context, runID, actorID, ref, 
 		}
 	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := s.checkRunApplicationContinuation(ctx, tx, run, actorID); err != nil {
+			return err
+		}
 		result := tx.Model(&model.PipelineRun{}).
 			Where("uuid = ? AND status = ? AND commit_sha = ?", run.ID, model.PipelineRunBlocked, run.CommitSHA).
 			Updates(map[string]any{
@@ -720,7 +732,7 @@ func (s *Service) saveBlockedManualSelection(
 	run *model.PipelineRun,
 	application *model.Application,
 	workflow *model.ReleaseWorkflow,
-	ref, commitSHA, commitMessage, sourceNodeID, message string,
+	actorID, ref, commitSHA, commitMessage, sourceNodeID, message string,
 ) (*model.PipelineRun, error) {
 	now := time.Now().UTC()
 	workflowID := ""
@@ -736,6 +748,9 @@ func (s *Service) saveBlockedManualSelection(
 		components[i].Status = model.PipelineRunRepositoryPending
 	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := s.checkRunApplicationContinuation(ctx, tx, *run, actorID); err != nil {
+			return err
+		}
 		result := tx.Model(&model.PipelineRun{}).
 			Where("uuid = ? AND status = ? AND commit_sha = ?", run.ID, model.PipelineRunBlocked, "").
 			Updates(map[string]any{

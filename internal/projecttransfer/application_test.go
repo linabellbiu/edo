@@ -13,7 +13,7 @@ import (
 	"edo/internal/testutil"
 )
 
-func TestApplicationPreviewDetectsFullBundleAndSharedConsumers(t *testing.T) {
+func TestLegacyApplicationTransferPreservesSharedDependenciesAndReleaseHistory(t *testing.T) {
 	db := testutil.NewDatabase(t)
 	svc := New(db, nil)
 	source, target := database.DefaultProjectID(database.DefaultDepartmentID), uuid.NewString()
@@ -39,41 +39,8 @@ func TestApplicationPreviewDetectsFullBundleAndSharedConsumers(t *testing.T) {
 	ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{ProjectID: source, DepartmentID: database.DefaultDepartmentID, UserID: uuid.NewString()})
 	input := Input{TargetProjectID: target, Resources: []Resource{{Kind: "application", ID: app.ID}}, IncludeDependencies: true,
 		Authorize: func(*gorm.DB) error { return nil }, Audit: func(*gorm.DB, Plan) error { return nil }}
-	preview, err := svc.Preview(ctx, source, input)
-	if err != nil || len(preview.Blockers) != 0 || len(preview.Resources) != 7 || preview.Confirmation == "" {
-		t.Fatalf("预览应自动列出完整应用关联: %+v err=%v", preview, err)
-	}
-	for _, item := range preview.Resources {
-		if item.Automatic != (item.Kind != "application") {
-			t.Fatalf("关联资源应明确标注自动检测: %+v", item)
-		}
-	}
-	var stored model.Application
-	if err := db.First(&stored, "uuid = ?", app.ID).Error; err != nil || stored.ProjectID != source {
-		t.Fatalf("预览不得移动应用: %v", err)
-	}
-	input.Confirmation = preview.Confirmation
 	other := model.Application{ID: uuid.NewString(), ProjectID: source, Name: "共享仓库的其他应用", RepositoryID: repo.ID}
 	if err := db.Create(&other).Error; err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.Move(ctx, source, input); !errors.Is(err, ErrConflict) {
-		t.Fatalf("确认前新增共享引用不能让其他应用断开仓库: %v", err)
-	}
-	blocked, err := svc.Preview(ctx, source, input)
-	if err != nil || blocked.Confirmation != "" {
-		t.Fatalf("存在共享引用不能生成执行确认: %v", err)
-	}
-	found := false
-	for _, blocker := range blocked.Blockers {
-		if blocker.ID == other.ID && blocker.Name == other.Name {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("应列出具体的共享应用: %+v", blocked.Blockers)
-	}
-	if err := db.Unscoped().Delete(&other).Error; err != nil {
 		t.Fatal(err)
 	}
 	execution := model.ReleasePlanExecution{ID: uuid.NewString(), ProjectID: source, ReleasePlanID: plan.ID, RequestID: "mixed-history", Status: model.ReleasePlanExecutionSucceeded}
@@ -85,17 +52,27 @@ func TestApplicationPreviewDetectsFullBundleAndSharedConsumers(t *testing.T) {
 	if err := db.Create(&item).Error; err != nil {
 		t.Fatal(err)
 	}
-	blocked, err = svc.Preview(ctx, source, input)
-	if err != nil || blocked.Confirmation != "" {
-		t.Fatalf("混合应用历史不能直接迁移: %v", err)
+	preview, err := svc.Preview(ctx, source, input)
+	if !errors.Is(err, ErrApplicationAssignmentRequired) || preview.Confirmation != "" || len(preview.Resources) != 0 {
+		t.Fatalf("请求自动检测关联资源仍生成旧迁移计划: %+v %v", preview, err)
 	}
-	found = false
-	for _, blocker := range blocked.Blockers {
-		if blocker.ID == plan.ID {
-			found = true
+	input.Confirmation = "旧客户端缓存的关联资源确认"
+	if _, err := svc.Move(ctx, source, input); !errors.Is(err, ErrApplicationAssignmentRequired) {
+		t.Fatalf("旧确认仍能迁移共享依赖或发布历史: %v", err)
+	}
+	for table, id := range map[string]string{"git_repositories": repo.ID, "image_registries": registry.ID, "build_plans": build.ID, "applications": app.ID,
+		"release_workflows": wf.ID, "delivery_variables": variable.ID, "release_plans": plan.ID, "release_plan_executions": execution.ID} {
+		var project string
+		if err := db.Table(table).Where("uuid = ?", id).Pluck("project_id", &project).Error; err != nil || project != source {
+			t.Fatalf("%s 未保留原项目: project=%s err=%v", table, project, err)
 		}
 	}
-	if !found {
-		t.Fatalf("应列出混合历史的发布计划: %+v", blocked.Blockers)
+	var shared model.Application
+	if err := db.First(&shared, "uuid = ?", other.ID).Error; err != nil || shared.ProjectID != source || shared.RepositoryID != repo.ID {
+		t.Fatalf("其他应用未保留原仓库绑定: %v", err)
+	}
+	var originalItem model.ReleasePlanExecutionItem
+	if err := db.First(&originalItem, "uuid = ?", item.ID).Error; err != nil || originalItem.ReleasePlanExecutionID != execution.ID || originalItem.ApplicationID != item.ApplicationID || originalItem.PipelineRunID != item.PipelineRunID {
+		t.Fatalf("发布历史的原执行、应用或流水线关联被改变: %v", err)
 	}
 }

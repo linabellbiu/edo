@@ -7,6 +7,9 @@ import (
 
 	"gorm.io/gorm"
 
+	"edo/internal/access"
+	"edo/internal/cicd"
+	"edo/internal/database"
 	"edo/internal/model"
 )
 
@@ -17,6 +20,11 @@ var (
 )
 
 func (s *Service) DeleteApplication(ctx context.Context, id string) error {
+	if grant := access.ApplicationExecutionAccessFromContext(ctx); grant != (access.ApplicationExecutionAccess{}) {
+		s.logger.WarnContext(ctx, "删除应用原件须由所属项目执行", "operation", "application_delete_owner", "application_id", id, "access_project_id", grant.ProjectID, "err", cicd.ErrExecutionAuthorization)
+		return cicd.ErrExecutionAuthorization
+	}
+	var assignedProjects []model.Project
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockWorkflowApplication(tx, id); err != nil {
 			return err
@@ -43,6 +51,14 @@ func (s *Service) DeleteApplication(ctx context.Context, id string) error {
 			return ErrApplicationInUse
 		}
 		// 软删除应用与所属流水线，保留运行快照、产物和部署记录。
+		scope, _ := database.DepartmentScopeFromContext(ctx)
+		neutral := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: scope.UserID, AllDepartments: true})
+		if err := tx.WithContext(neutral).Select("uuid", "department_id").Where("uuid IN (?)", tx.Model(&model.ApplicationProjectAssignment{}).Select("target_project_id").Where("application_id = ?", id)).Find(&assignedProjects).Error; err != nil {
+			return fmt.Errorf("读取被删除应用的分配目标: %w", err)
+		}
+		if err := tx.Where("application_id = ?", id).Delete(&model.ApplicationProjectAssignment{}).Error; err != nil {
+			return fmt.Errorf("撤销被删除应用的项目分配: %w", err)
+		}
 		if err := tx.Where("application_id = ?", id).Delete(&model.ReleaseWorkflow{}).Error; err != nil {
 			return fmt.Errorf("删除应用所属流水线: %w", err)
 		}
@@ -51,6 +67,11 @@ func (s *Service) DeleteApplication(ctx context.Context, id string) error {
 	switch {
 	case err == nil:
 		s.realtime.Changed(ctx, "applications", id)
+		for _, project := range assignedProjects {
+			scope, _ := database.DepartmentScopeFromContext(ctx)
+			scope.ProjectID, scope.DepartmentID = project.ID, project.DepartmentID
+			s.realtime.Changed(database.WithDepartmentScope(ctx, scope), "applications", "")
+		}
 		return nil
 	case errors.Is(err, ErrApplicationNotFound), errors.Is(err, ErrApplicationRunning), errors.Is(err, ErrApplicationInUse):
 		s.logger.WarnContext(ctx, "拒绝删除应用", "operation", "application_delete", "application_id", id, "err", err)

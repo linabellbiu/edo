@@ -132,13 +132,21 @@ func (b *Bus) publishChanged(ctx context.Context, resource, id string) {
 	scope, _ := database.DepartmentScopeFromContext(ctx)
 	departmentID := scope.DepartmentID
 	projectID := scope.ProjectID
+	applicationID := ""
 	if projectID == "" && departmentID != "" {
 		projectID = database.DefaultProjectID(departmentID)
 	}
 	if id != "" {
 		// 软删除后仍从原资源读取冻结的部门，不能按管理员当前部门推断。
-		var row struct{ DepartmentID, ProjectID string }
-		if err := b.db.WithContext(ctx).Unscoped().Model(record).Select("department_id", "project_id").Where("uuid = ?", id).Take(&row).Error; err != nil {
+		var row struct{ DepartmentID, ProjectID, ApplicationID string }
+		columns := "department_id, project_id"
+		switch resource {
+		case "applications", "application_sync":
+			columns += ", uuid AS application_id"
+		case "pipeline_runs", "deployments":
+			columns += ", application_id"
+		}
+		if err := b.db.WithContext(ctx).Unscoped().Model(record).Select(columns).Where("uuid = ?", id).Take(&row).Error; err != nil {
 			if err != gorm.ErrRecordNotFound {
 				b.logger.Warn("读取实时通知归属失败", "operation", "realtime_scope", "resource", resource, "resource_id", id, "err", err)
 			}
@@ -146,6 +154,7 @@ func (b *Bus) publishChanged(ctx context.Context, resource, id string) {
 		}
 		departmentID = row.DepartmentID
 		projectID = row.ProjectID
+		applicationID = row.ApplicationID
 	}
 	if departmentID == "" {
 		return
@@ -153,6 +162,12 @@ func (b *Bus) publishChanged(ctx context.Context, resource, id string) {
 	pipe := b.client.Pipeline()
 	if projectID != "" {
 		pipe.Publish(ctx, b.prefix+"project:"+projectID, resource)
+	}
+	// 共享通知仅失效此应用的访问项目，不把原项目其他应用或配置正文广播出去。
+	for _, targetProjectID := range b.applicationAccessProjects(ctx, applicationID, departmentID, projectID) {
+		if targetProjectID != projectID {
+			pipe.Publish(ctx, b.prefix+"project:"+targetProjectID, resource)
+		}
 	}
 	pipe.Publish(ctx, b.prefix+"department:"+departmentID, resource)
 	pipe.Publish(ctx, b.prefix+"administrators", resource)
@@ -162,6 +177,28 @@ func (b *Bus) publishChanged(ctx context.Context, resource, id string) {
 	if resource == "pipeline_runs" && id != "" {
 		b.publishLogs(ctx, id)
 	}
+}
+
+func (b *Bus) applicationAccessProjects(ctx context.Context, applicationID, departmentID, projectID string) []string {
+	if applicationID == "" || projectID == "" || b.db == nil {
+		return nil
+	}
+	// 额外目录查询在原异步队列中有独立短期限，失败不消耗原项目通知的全部发送期限。
+	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	neutral := database.WithDepartmentScope(ctx, database.DepartmentScope{AllDepartments: true})
+	var targets []string
+	err := b.db.WithContext(neutral).Table("application_project_assignments AS assignment").
+		Joins("JOIN applications AS app ON app.uuid = assignment.application_id").
+		Joins("JOIN projects AS target ON target.uuid = assignment.target_project_id").
+		Where("assignment.application_id = ? AND app.project_id = ? AND app.department_id = ?", applicationID, projectID, departmentID).
+		Where("app.deleted_at IS NULL AND target.is_active = ?", true).
+		Distinct().Pluck("target.uuid", &targets).Error
+	if err != nil {
+		b.logger.WarnContext(ctx, "读取应用访问项目通知范围失败", "operation", "realtime_application_access", "application_id", applicationID, "owner_project_id", projectID, "err", err)
+		return nil
+	}
+	return targets
 }
 
 func (b *Bus) LogsChanged(ctx context.Context, runID string) {

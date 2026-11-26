@@ -1,7 +1,7 @@
 import type {InfrastructureHost} from '@/api/infrastructure'
 
 // 候选列表展示不可用原因；是否可保存及执行仍由原目标校验决定。
-export function deploymentHostUnavailableReason(host:InfrastructureHost,kind:string,requireExecution=false):string {
+export function deploymentHostUnavailableReason(host:Pick<InfrastructureHost,'is_active'|'mode'|'capabilities'>,kind:string,requireExecution=false):string {
  if(!host.is_active)return '主机已停用'
  if(requireExecution||kind==='script'||kind==='compose_stack'){
   const capability=host.capabilities.find(item=>item.kind===(host.mode==='local'?'local_exec':'ssh'))

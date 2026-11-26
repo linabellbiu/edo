@@ -8,10 +8,11 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 
 import client from '@/api/client'
+import { useApplicationOperationResources, mergeApplicationResourceOptions } from '@/composables/useApplicationOperationResources'
 import DeploymentFieldHelp from '@/components/DeploymentFieldHelp.vue'
 import DeploymentExecutionFields from '@/components/DeploymentExecutionFields.vue'
 import DeploymentScriptEditor from '@/components/DeploymentScriptEditor.vue'
-import { environmentIDsOf, listEnvironments, listHosts, type InfrastructureEnvironment, type InfrastructureHost } from '@/api/infrastructure'
+import { environmentIDsOf, listEnvironments, listHosts, type InfrastructureEnvironment, type InfrastructureHost, type InfrastructureHostOption } from '@/api/infrastructure'
 import DeploymentHostSelection from '@/components/DeploymentHostSelection.vue'
 import {deploymentHostUnavailableReason} from '@/utils/deploymentHostAvailability'
 import { savedDeploymentRegistry } from '@/utils/deploymentExecution'
@@ -155,10 +156,16 @@ const { t: targetT } = useI18n({ messages: { 'zh-CN': { deploymentTarget: deploy
 const route = useRoute()
 const router = useRouter()
 const plans = ref<DeploymentPlan[]>([])
-const hosts = ref<InfrastructureHost[]>([])
-const environments = ref<InfrastructureEnvironment[]>([])
-const docker = ref<Runtime[]>([])
-const clusters = ref<Runtime[]>([])
+const projectHosts = ref<InfrastructureHost[]>([])
+const projectEnvironments = ref<InfrastructureEnvironment[]>([])
+const projectDocker = ref<Runtime[]>([])
+const projectClusters = ref<Runtime[]>([])
+const operationResources = useApplicationOperationResources()
+const assignedApplication = computed(() => Boolean(props.inline && operationResources?.restricts(props.applicationID)))
+const hosts = computed(() => mergeApplicationResourceOptions<InfrastructureHostOption>(projectHosts.value, assignedApplication.value ? operationResources?.rows('hosts', props.applicationID) : [], assignedApplication.value))
+const environments = computed(() => mergeApplicationResourceOptions<Omit<InfrastructureEnvironment,'hosts'> & {hosts:InfrastructureHostOption[]}>(projectEnvironments.value, assignedApplication.value ? operationResources?.rows('environments', props.applicationID) : [], assignedApplication.value))
+const docker = computed(() => mergeApplicationResourceOptions<Runtime>(projectDocker.value, assignedApplication.value ? operationResources?.rows('docker_endpoints', props.applicationID) : [], assignedApplication.value))
+const clusters = computed(() => mergeApplicationResourceOptions<Runtime>(projectClusters.value, assignedApplication.value ? operationResources?.rows('clusters', props.applicationID) : [], assignedApplication.value))
 const { detailOpen, selected: detailPlan, openDetails } = useResourceList(() => plans.value)
 const selectedPlanID = ref('')
 const pageState = reactive({ current: 1, pageSize: 10 })
@@ -237,7 +244,7 @@ function scopeKey() { return JSON.stringify([planScope.value, typeof localStorag
 function syncProject() { selectedProject.value = typeof localStorage === 'undefined' ? '' : localStorage.getItem('edo.project') || '' }
 function resetMutation() { cancelResourceReads(); mutationDialog?.destroy(); mutationDialog = undefined; mutatingID.value = ''; refreshRevision++; loading.value = false }
 watch([planScope, () => auth.authorizationReady], () => {
-  resetMutation(); plans.value = []; hosts.value = []; environments.value = []; docker.value = []; clusters.value = []
+  resetMutation(); plans.value = []; projectHosts.value = []; projectEnvironments.value = []; projectDocker.value = []; projectClusters.value = []
   if (!disposed && selectedProject.value && auth.user?.project_id === selectedProject.value && auth.canAny([props.inline?'workflow.update':'deployment_plan.read'])) void refresh()
 }, { flush: 'sync' })
 const composeFileInput = ref<HTMLInputElement>()
@@ -306,10 +313,10 @@ const platform = computed<Platform>(() => planPlatform(form.kind))
 const canReadHosts = computed(() => auth.canAny(['cluster.read', 'deployment.read']))
 const canReadEnvironments = computed(() => auth.canAny(['deployment.read']))
 const canReadRuntimes = computed(() => auth.canAny(['cluster.read']))
-const canTestInfrastructure = computed(() => auth.canAny(['cluster.execute']))
+const canTestInfrastructure = computed(() => auth.canAny(['cluster.execute']) && !assignedApplication.value)
 const targetResourceKeys=computed<PlanResource[]>(()=>form.reusable?[]:form.kind==='kubernetes'?['clusters']:['hosts','environments',...(['docker','compose'].includes(form.kind)?['docker' as const]:[])])
-const targetOptionsPending=computed(()=>targetResourceKeys.value.some(key=>resourcePending.value[key]))
-const targetOptionsFailed=computed(()=>targetResourceKeys.value.some(key=>resourceErrors.value[key]))
+const targetOptionsPending=computed(()=>assignedApplication.value ? Boolean(operationResources?.loading.value) : targetResourceKeys.value.some(key=>resourcePending.value[key]))
+const targetOptionsFailed=computed(()=>assignedApplication.value ? Boolean(operationResources?.error.value) : targetResourceKeys.value.some(key=>resourceErrors.value[key]))
 
 const environmentByID = computed(() => new Map(environments.value.map(item => [item.id, item])))
 const hostByID = computed(() => new Map(hosts.value.map(item => [item.id, item])))
@@ -348,11 +355,11 @@ function planPlatform(kind: PlanKind): Platform {
   return 'docker'
 }
 
-function readyCapability(host: InfrastructureHost, kind: 'ssh' | 'docker' | 'kubernetes' | 'local_exec') {
+function readyCapability(host: InfrastructureHostOption, kind: 'ssh' | 'docker' | 'kubernetes' | 'local_exec') {
   return host.capabilities.find(capability => capability.kind === kind && capability.status === 'ready')
 }
 
-function hostSupportsKind(host: InfrastructureHost, kind: PlanKind) {
+function hostSupportsKind(host: InfrastructureHostOption, kind: PlanKind) {
   if (kind === 'compose_stack') return Boolean(readyCapability(host, host.mode === 'local' ? 'local_exec' : 'ssh') && readyCapability(host, 'docker')?.runtime_id)
   if (kind === 'script') return Boolean(readyCapability(host, host.mode === 'local' ? 'local_exec' : 'ssh'))
   if (kind === 'docker' || kind === 'compose') {
@@ -436,7 +443,7 @@ function destinationAddress(plan: DeploymentPlan) {
   const target = targetOf(plan)
   if (!target) return t('deploymentList.noLocation')
   const host = hostByID.value.get(target.host_id)
-  if (host) return host.mode === 'local' ? t('deploymentList.localExecution') : `${host.address}:${host.ssh_port}`
+  if (host) return host.mode === 'local' ? t('deploymentList.localExecution') : [host.address,host.ssh_port].filter(Boolean).join(':') || t('deploymentList.locationUnavailable')
   const runtime = runtimeOf(plan)
   if (runtime?.local) return t('deploymentList.localExecution')
   return runtime?.api_server || runtime?.host || t('deploymentList.locationUnavailable')
@@ -494,7 +501,7 @@ function reset() {
 }
 
 function readPlanResource(key:PlanResource):Promise<void>{
-  if(disposed)return Promise.resolve()
+  if(disposed || assignedApplication.value && key !== 'plans')return Promise.resolve()
   const scope=scopeKey(),previous=resourceRequests.get(key)
   if(previous?.scope===scope){previous.again=true;return previous.promise}
   previous?.controller.abort()
@@ -508,10 +515,10 @@ function readPlanResource(key:PlanResource):Promise<void>{
     try{
       switch(key){
         case 'plans':{const data=props.inline?await Promise.resolve([]):(await client.get<{deployment_plans:DeploymentPlan[]}>('/deployment-plans',options)).data.deployment_plans;if(current()){plans.value=data||[];loadedPlanScope.value=scope}break}
-        case 'hosts':{const data=await listHosts(controller.signal);if(current())hosts.value=data;break}
-        case 'environments':{const data=await listEnvironments(controller.signal);if(current())environments.value=data;break}
-        case 'docker':{const data=(await client.get<{endpoints:Runtime[]}>('/docker/endpoints',options)).data.endpoints;if(current())docker.value=data||[];break}
-        case 'clusters':{const data=(await client.get<{clusters:Runtime[]}>('/kubernetes/clusters',options)).data.clusters;if(current())clusters.value=data||[];break}
+        case 'hosts':{const data=await listHosts(controller.signal);if(current())projectHosts.value=data;break}
+        case 'environments':{const data=await listEnvironments(controller.signal);if(current())projectEnvironments.value=data;break}
+        case 'docker':{const data=(await client.get<{endpoints:Runtime[]}>('/docker/endpoints',options)).data.endpoints;if(current())projectDocker.value=data||[];break}
+        case 'clusters':{const data=(await client.get<{clusters:Runtime[]}>('/kubernetes/clusters',options)).data.clusters;if(current())projectClusters.value=data||[];break}
       }
     }catch(error){if(current())resourceErrors.value[key]=apiErrorMessage(error)}
     finally{const request=resourceRequests.get(key);if(request?.controller===controller){const again=current()&&request.again;resourceRequests.delete(key);delete resourcePending.value[key];if(again)void readPlanResource(key)}}
@@ -907,6 +914,7 @@ function savedTargetMatchesForm(plan: DeploymentPlan) {
 }
 
 async function testConnection() {
+  if (!canTestInfrastructure.value) return
   reconcileExecutionTarget()
   const validationMessage = executionTargetError.value
       ? executionTargetError.value
@@ -1156,6 +1164,7 @@ onBeforeUnmount(() => { disposed = true; resetMutation(); reset(); window.remove
 
     <a-drawer v-model:open="formOpen" :title="inline?'流水线自定义部署方案':editingID ? '编辑部署方案' : '新建部署方案'" width="min(720px, 100vw)">
       <a-form layout="vertical" class="deployment-form">
+        <div v-if="assignedApplication" class="assigned-resource-status" aria-live="polite"><template v-if="operationResources?.error.value"><span role="alert">{{operationResources.error.value}}</span><a-button size="small" type="link" @click="operationResources.reload">重试</a-button></template><span v-else>资源关联由所属项目管理</span></div>
         <template v-for="key in targetResourceKeys" :key="key"><a-alert v-if="resourceErrors[key]" class="resource-load-error" type="error" show-icon :message="`${resourceLabels[key]}：${resourceErrors[key]}`"><template #action><a-button size="small" :loading="resourcePending[key]" @click="readPlanResource(key)">重试</a-button></template></a-alert></template>
         <p v-if="targetOptionsPending" class="target-loading" role="status">正在读取执行目标…</p>
         <div class="form-section">
@@ -1167,7 +1176,7 @@ onBeforeUnmount(() => { disposed = true; resetMutation(); reset(); window.remove
         </div>
 
         <div v-if="!form.reusable&&form.kind!=='kubernetes'" class="host-target-section">
-          <DeploymentHostSelection :groupID="form.environment_id" :groups="environments.filter(group=>group.is_active)" :model-value="form.host_ids" :legacyHostID="legacySelectionID" :hosts="executionHosts" :all-hosts="hosts" :host-options="deploymentHostOptions" :host-issues="deploymentHostIssues" :ready="!resourcePending.hosts&&!resourcePending.environments&&!resourceErrors.hosts&&!resourceErrors.environments" :disabled="saving||!canReadEnvironments||!canReadHosts" @change="selectDeploymentTarget" @update:model-value="form.host_ids=$event;reconcileExecutionTarget()">
+          <DeploymentHostSelection :groupID="form.environment_id" :groups="environments.filter(group=>group.is_active)" :model-value="form.host_ids" :legacyHostID="legacySelectionID" :hosts="executionHosts" :all-hosts="hosts" :host-options="deploymentHostOptions" :host-issues="deploymentHostIssues" :ready="assignedApplication ? Boolean(operationResources?.snapshot.value) && !targetOptionsPending && !targetOptionsFailed : !resourcePending.hosts&&!resourcePending.environments&&!resourceErrors.hosts&&!resourceErrors.environments" :disabled="saving||!canReadEnvironments||!canReadHosts" @change="selectDeploymentTarget" @update:model-value="form.host_ids=$event;reconcileExecutionTarget()">
             <template #extra><a-button v-if="auth.canAny(['deployment.create'])" aria-label="创建主机组" title="创建主机组" @click="router.push('/hosts?create_group=1')"><Plus :size="15" /></a-button></template>
           </DeploymentHostSelection>
           <div v-if="!canReadEnvironments" class="permission-note">需要发布记录查看权限才能选择执行主机组。</div>
@@ -1200,8 +1209,8 @@ onBeforeUnmount(() => { disposed = true; resetMutation(); reset(); window.remove
             <div class="form-grid">
               <a-form-item v-if="!form.reusable && platform === 'kubernetes'" class="span-2" label="Kubernetes 集群" required>
                 <div :class="{ 'resource-select': auth.canAny(['cluster.create']) }">
-                  <KubernetesClusterSelect :value="form.runtime_id" :disabled="!canReadRuntimes" :clusters="clusters" :options="kubernetesRuntimeOptions" :placeholder="targetT('deploymentTarget.clusterPlaceholder')" @change="changeKubernetesRuntime">
-                    <template #option-action="{ value }"><a class="managed-resource-option-view" :href="resourceViewHref('/hosts', { view: 'clusters', cluster: String(value) })" target="_blank" rel="noopener noreferrer" @mousedown.stop @click.stop>查看</a></template>
+                  <KubernetesClusterSelect :value="form.runtime_id" :disabled="!canReadRuntimes" :clusters="clusters" :options="kubernetesRuntimeOptions" :read-connection-status="!assignedApplication" :placeholder="targetT('deploymentTarget.clusterPlaceholder')" @change="changeKubernetesRuntime">
+                    <template v-if="!assignedApplication" #option-action="{ value }"><a class="managed-resource-option-view" :href="resourceViewHref('/hosts', { view: 'clusters', cluster: String(value) })" target="_blank" rel="noopener noreferrer" @mousedown.stop @click.stop>查看</a></template>
                   </KubernetesClusterSelect>
                   <a-button
                     v-if="auth.canAny(['cluster.create'])"
@@ -1341,6 +1350,7 @@ onBeforeUnmount(() => { disposed = true; resetMutation(); reset(); window.remove
 </template>
 
 <style scoped>
+.assigned-resource-status{display:flex;align-items:center;gap:8px;min-height:28px;font-size:12px;color:var(--edo-muted);overflow-wrap:anywhere}
 .resource-load-error{margin-bottom:12px}.target-loading{color:var(--edo-muted);font-size:12px}
 .host-target-section{margin:0 0 12px}.deployment-form :deep(.ant-form-item){margin-bottom:12px}.deployment-form :deep(.deployment-execution-fields .ant-form-item){margin-bottom:0}.deployment-form :deep(.ant-form-item-label){padding-bottom:4px}.deployment-kind{display:flex;align-items:center;white-space:nowrap;gap:7px;font-size:12px}.deployment-kind :deep(svg){width:18px;height:18px;flex:0 0 18px}
 .deployment-plan-list :deep(.plan-table-row){cursor:default}

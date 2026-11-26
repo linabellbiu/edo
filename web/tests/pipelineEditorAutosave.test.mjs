@@ -43,9 +43,11 @@ function harness(t, { active = false, publicMode = false, routeGuards = false, c
     '@/api/resources': { apiErrorMessage: error => error.response?.data?.message || '保存失败' },
   }
   const fakeWindow = {
+    addEventListener() {}, removeEventListener() {},
     setTimeout: (callback, delay = 0) => { const id = ++timerID; timers.set(id, { callback, due: now + delay }); return id },
     clearTimeout: id => timers.delete(id),
   }
+  modules['@/composables/useApplicationOperationResources'] = loadFrontend('../src/composables/useApplicationOperationResources.ts', {...modules, vue:{...modules.vue,provide(){},inject:()=>undefined}}, {window:fakeWindow,localStorage:{getItem:()=>storage.project}})
   const module = { exports: {} }
   new Function('require','module','exports','window','localStorage','crypto',output)(name=>modules[name]||{},module,module.exports,fakeWindow,{getItem:key=>key==='edo.project'?storage.project:null},crypto)
   const scope = vue.effectScope()
@@ -56,7 +58,7 @@ function harness(t, { active = false, publicMode = false, routeGuards = false, c
     source: { id: 'source', type: 'trigger', name: '代码源', config: { branch: 'main', events: ['manual'] } },
     stages: [{ id: 'build-stage', name: '构建', tasks: [{ id: 'build', type: 'shell', name: '检查', config: { script: 'echo ok', environment_variables: { MODE: 'test' } } }] }],
   }
-  state.applications.value = [{ id: 'api', name: 'api', workflows: [initial] }]
+  state.applications.value = [{ id: 'api', project_id: 'project-a', name: 'api', workflows: [initial] }]
   state.templates.value = [initial]
   state.loadGraph(initial, [])
   state.loading.value = false
@@ -187,7 +189,7 @@ test('选择无固定目标的 Compose 方案时套用文件来源和参数，�
   const task = h.state.createTaskNode('deploy', h.state.taskDefinitions.find(item => item.id === 'compose-deploy'))
   h.state.stages.value[0].tasks.push(task)
   h.state.selectNode(task.id)
-  h.state.deploymentPlans.value = [{
+  h.state.projectDeploymentPlans.value = [{
     id: 'compose-shortcut', name: '仓库 Compose', kind: 'compose_stack', is_active: true, timeout_seconds: 300,
     execution_config: {
       compose_source: { kind: 'repository', path: 'deploy/compose.yaml' },
@@ -731,7 +733,7 @@ test('自动保存不会使编辑区域 inert，应用新建提示与后续发�
 
 test('镜像任务由后台生成版本，库方案与内联切换保留已有名称及历史 Tag', async t => {
   const h = harness(t, { active: true, permissions: ['workflow.read', 'workflow.update', 'build_plan.read'] })
-  h.state.buildPlans.value = [{ id: 'image-plan', name: '镜像方案', kind: 'dockerfile', is_active: true }]
+  h.state.projectBuildPlans.value = [{ id: 'image-plan', name: '镜像方案', kind: 'dockerfile', is_active: true }]
   const image = h.state.createTaskNode('build', h.state.taskDefinitions.find(item => item.id === 'image-build'))
   assert.equal(image.config.image_tag, undefined)
   assert.equal(h.state.createTaskNode('build').config.image_tag, undefined)
@@ -761,7 +763,7 @@ test('镜像任务由后台生成版本，库方案与内联切换保留已有�
 
 test('首次选择镜像方案或切换构建类型不在前端写入版本，只读不写入配置', async t => {
   const h = harness(t, { active: true, permissions: ['workflow.read', 'workflow.update', 'build_plan.read'] })
-  h.state.buildPlans.value = [{ id: 'image-plan', name: '镜像方案', kind: 'dockerfile', is_active: true }]
+  h.state.projectBuildPlans.value = [{ id: 'image-plan', name: '镜像方案', kind: 'dockerfile', is_active: true }]
   h.state.stages.value[0].tasks = [{ id: 'build', type: 'build', name: '构建', config: {} }]
   h.state.selectNode('build')
   h.state.changeBuildSource('plan')
@@ -772,7 +774,7 @@ test('首次选择镜像方案或切换构建类型不在前端写入版本，�
   h.state.updateSelectedNode({}, { inline_build: { ...h.state.selectedNode.value.config.inline_build, kind: 'dockerfile' } })
   assert.equal(h.state.selectedNode.value.config.image_tag, undefined)
   const readonly = harness(t, { permissions: ['workflow.read', 'build_plan.read'] })
-  readonly.state.buildPlans.value = h.state.buildPlans.value
+  readonly.state.projectBuildPlans.value = h.state.buildPlans.value
   readonly.state.stages.value[0].tasks[0] = { id: 'readonly', type: 'build', name: '镜像', config: { build_plan_id: 'image-plan' } }
   readonly.state.selectNode('readonly')
   readonly.state.requestSave()
@@ -783,7 +785,7 @@ test('首次选择镜像方案或切换构建类型不在前端写入版本，�
 
 test('移除 Tag 输入后，打开已有镜像构建不清空保存的镜像名称或版本', t => {
   const h = harness(t, { permissions: ['workflow.read', 'workflow.update', 'build_plan.read'] })
-  h.state.buildPlans.value = [{ id: 'image-plan', kind: 'dockerfile', is_active: true }]
+  h.state.projectBuildPlans.value = [{ id: 'image-plan', kind: 'dockerfile', is_active: true }]
   h.state.stages.value[0].tasks[0] = { id: 'build', type: 'build', name: '镜像', config: { build_plan_id: 'image-plan', image_name: 'custom/api', image_tag: 'saved-version' } }
   h.state.selectNode('build')
   assert.equal(h.state.selectedNode.value.config.image_name, 'custom/api')
@@ -809,7 +811,7 @@ test('上游镜像标签按实际阶段与任务位置区分近似名称，不�
 test('通用K8s方案保留关联，切换自定义及不同方案分别恢复本阶段覆盖草稿',t=>{
  const h=harness(t,{active:true,permissions:['workflow.read','workflow.update','build_plan.read','deployment_plan.read']})
  const settings={template:'web',replicas:1,cpu_request:'200m',cpu_limit:'1',memory_request:'300Mi',memory_limit:'1Gi',node_port:false,ports:[]}
- h.state.deploymentPlans.value=[{id:'one',name:'通用一',kind:'kubernetes',is_active:true,execution_config:{kubernetes:settings},timeout_seconds:600},{id:'two',name:'通用二',kind:'kubernetes',is_active:true,execution_config:{kubernetes:settings},timeout_seconds:600}]
+ h.state.projectDeploymentPlans.value=[{id:'one',name:'通用一',kind:'kubernetes',is_active:true,execution_config:{kubernetes:settings},timeout_seconds:600},{id:'two',name:'通用二',kind:'kubernetes',is_active:true,execution_config:{kubernetes:settings},timeout_seconds:600}]
  h.state.stages.value=[{id:'build',name:'构建',tasks:[{id:'image',name:'镜像',type:'build',config:{inline_build:{kind:'dockerfile',image_registry_id:'registry'}}}]},{id:'deploy-stage',name:'部署',tasks:[{id:'deploy',name:'部署',type:'deploy',config:{deployment_plan_id:'one',deployment_override:{kubernetes:{replicas:2},deployment_target:{platform:'kubernetes',environment_id:'',runtime_id:'cluster',namespace:'app',workload_name:'api',container_name:'api'}}}}]}]
  h.state.selectNode('deploy');assert.equal(h.state.selectedLibraryDeploymentPlan.value.id,'one')
  h.state.changeDeploymentSource('inline')
@@ -823,7 +825,7 @@ test('通用K8s方案保留关联，切换自定义及不同方案分别恢复�
 
 test('Kubernetes仓库部署无前序构建也可选择通用方案和配置集群',t=>{
  const h=harness(t,{active:true,permissions:['workflow.read','workflow.update','deployment_plan.read']})
- h.state.deploymentPlans.value=[{id:'registry-plan',name:'仓库镜像方案',kind:'kubernetes',is_active:true,timeout_seconds:600,execution_config:{deployment_registry_id:'registry',deployment_input_version:1,deployment_inputs:[{kind:'registry',registry_id:'registry',image:'api',tag:'v1'}]}}]
+ h.state.projectDeploymentPlans.value=[{id:'registry-plan',name:'仓库镜像方案',kind:'kubernetes',is_active:true,timeout_seconds:600,execution_config:{deployment_registry_id:'registry',deployment_input_version:1,deployment_inputs:[{kind:'registry',registry_id:'registry',image:'api',tag:'v1'}]}}]
  h.state.stages.value=[{id:'deploy-stage',name:'部署',tasks:[{id:'deploy',name:'部署',type:'deploy',config:{}}]}]
  assert.ok(h.state.deploymentPlanOptions('deploy').some(option=>option.value==='registry-plan'&&!option.disabled))
  assert.ok(h.state.inlineDeploymentKinds('deploy').includes('kubernetes'))
@@ -832,7 +834,7 @@ test('Kubernetes仓库部署无前序构建也可选择通用方案和配置集�
 test('同一部署方案更新后旧任务保持原参数，新任务选用新参数',t=>{
  const h=harness(t,{active:true,permissions:['workflow.read','workflow.update','deployment_plan.read']})
  const plan={id:'shared-pin',name:'初始方案',kind:'kubernetes',is_active:true,timeout_seconds:600,execution_config:{kubernetes:{template:'web',replicas:1,cpu_request:'200m',cpu_limit:'1',memory_request:'300Mi',memory_limit:'1Gi',service_type:'ClusterIP',node_port:false,ports:[]}}}
- h.state.deploymentPlans.value=[plan]
+ h.state.projectDeploymentPlans.value=[plan]
  h.state.stages.value=[{id:'deploy-stage',name:'部署',tasks:[{id:'a',name:'第一部署',type:'deploy',config:{deployment_source:'plan'}},{id:'b',name:'第二部署',type:'deploy',config:{deployment_source:'plan'}}]}]
  h.state.selectNode('a');h.state.changeLibraryDeploymentPlan('shared-pin')
  const updated=h.state.deploymentPlans.value[0];updated.name='新版方案';updated.execution_config.kubernetes.cpu_request='400m';updated.timeout_seconds=1200

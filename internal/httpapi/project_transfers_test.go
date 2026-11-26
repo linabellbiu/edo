@@ -187,7 +187,7 @@ func TestProjectResourceTransferCatalogHonorsExplicitDeny(t *testing.T) {
 	}
 }
 
-func TestProjectResourceTransferAdminCanMoveApplicationAcrossDepartments(t *testing.T) {
+func TestProjectResourceTransferAdminCannotMigrateApplicationAcrossDepartments(t *testing.T) {
 	f, admin, source, repositoryID, roleID := projectTransferHTTPFixture(t)
 	departmentID := createDepartmentForHTTPTest(t, f.router, admin, "移动隔离部门")
 	targetID := database.DefaultProjectID(departmentID)
@@ -217,8 +217,10 @@ func TestProjectResourceTransferAdminCanMoveApplicationAcrossDepartments(t *test
 		DepartmentName string `json:"department_name"`
 	}
 	var directory struct {
-		Source   projectView   `json:"source_project"`
-		Projects []projectView `json:"projects"`
+		Source    projectView            `json:"source_project"`
+		Projects  []projectView          `json:"projects"`
+		Kinds     []projecttransfer.Kind `json:"kinds"`
+		Resources []projecttransfer.Item `json:"resources"`
 	}
 	if err := json.Unmarshal(catalog.Body.Bytes(), &directory); err != nil || catalog.Code != http.StatusOK || directory.Source.ID != source || directory.Source.Name == "" || directory.Source.DepartmentName == "" {
 		t.Fatalf("移动目录缺少准确来源项目：%d %s err=%v", catalog.Code, catalog.Body.String(), err)
@@ -235,41 +237,38 @@ func TestProjectResourceTransferAdminCanMoveApplicationAcrossDepartments(t *test
 	if !found {
 		t.Fatalf("管理员的移动目录缺少其他部门的有效项目：%s", catalog.Body.String())
 	}
-	preview := deliveryVariableProjectRequest(t, f, admin, http.MethodPost, "/project-resource-transfers/preview", source, input)
-	var plan projecttransfer.Plan
-	if err := json.Unmarshal(preview.Body.Bytes(), &plan); err != nil || preview.Code != http.StatusOK || plan.Confirmation == "" || len(plan.Blockers) != 0 || len(plan.Resources) != 3 {
-		t.Fatalf("跨部门应用移动预览失败：%d %s err=%v", preview.Code, preview.Body.String(), err)
+	for _, kind := range directory.Kinds {
+		if kind.Kind == "application" {
+			t.Fatal("已有分配项目的应用仍作为迁移分类返回")
+		}
 	}
-	if plan.SourceDepartmentID != f.admin.DepartmentID || plan.TargetDepartmentID != departmentID {
-		t.Fatalf("预览未冻结两端真实部门：%+v", plan)
+	for _, resource := range directory.Resources {
+		if resource.ID == applicationID || resource.Kind == "application" {
+			t.Fatal("已有分配项目的应用仍作为可迁移资源返回")
+		}
+	}
+	input["confirmation"] = "旧客户端缓存的应用确认"
+	for _, path := range []string{"/project-resource-transfers/preview", "/project-resource-transfers"} {
+		response := deliveryVariableProjectRequest(t, f, admin, http.MethodPost, path, source, input)
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "application_assignment_required") {
+			t.Fatalf("管理员仍可从旧接口发起应用迁移：%d %s", response.Code, response.Body.String())
+		}
 	}
 	var application model.Application
 	if err := f.db.First(&application, "uuid = ?", applicationID).Error; err != nil || application.ProjectID != source || application.DepartmentID != f.admin.DepartmentID {
-		t.Fatalf("预览不能修改应用归属：%v", err)
-	}
-	input["confirmation"] = plan.Confirmation
-	response := deliveryVariableProjectRequest(t, f, admin, http.MethodPost, "/project-resource-transfers", source, input)
-	if response.Code != http.StatusOK {
-		t.Fatalf("管理员确认后跨部门移动失败：%d %s", response.Code, response.Body.String())
-	}
-	if err := f.db.First(&application, "uuid = ?", applicationID).Error; err != nil || application.ProjectID != targetID || application.DepartmentID != departmentID {
-		t.Fatalf("应用未进入准确目标项目及部门：%+v err=%v", application, err)
+		t.Fatalf("应用未保留两个原归属字段：%v", err)
 	}
 	var repository model.GitRepository
-	if err := f.db.First(&repository, "uuid = ?", repositoryID).Error; err != nil || repository.ProjectID != targetID || repository.DepartmentID != departmentID {
-		t.Fatalf("关联仓库未进入准确目标项目及部门：%+v err=%v", repository, err)
+	if err := f.db.First(&repository, "uuid = ?", repositoryID).Error; err != nil || repository.ProjectID != source || repository.DepartmentID != f.admin.DepartmentID {
+		t.Fatalf("关联仓库未保留原项目及部门：%+v err=%v", repository, err)
 	}
 	var workflow model.ReleaseWorkflow
-	if err := f.db.First(&workflow, "application_id = ?", applicationID).Error; err != nil || workflow.ProjectID != targetID || workflow.DepartmentID != departmentID {
-		t.Fatalf("关联流水线未进入准确目标项目及部门：%+v err=%v", workflow, err)
+	if err := f.db.First(&workflow, "application_id = ?", applicationID).Error; err != nil || workflow.ProjectID != source || workflow.DepartmentID != f.admin.DepartmentID {
+		t.Fatalf("关联流水线未保留原项目及部门：%+v err=%v", workflow, err)
 	}
-	var entry model.AuditLog
-	if err := f.db.Where("action = ? AND result = ?", access.PermissionProjectResourceMove, model.AuditSucceeded).Take(&entry).Error; err != nil {
-		t.Fatal(err)
-	}
-	var metadata map[string]any
-	if err := json.Unmarshal(entry.Metadata, &metadata); err != nil || metadata["source_department_id"] != f.admin.DepartmentID || metadata["target_department_id"] != departmentID || entry.DepartmentID != f.admin.DepartmentID {
-		t.Fatalf("跨部门移动审计应保留来源归属及两端部门：%+v err=%v", entry, err)
+	var auditCount int64
+	if err := f.db.Model(&model.AuditLog{}).Where("action = ? AND result = ?", access.PermissionProjectResourceMove, model.AuditSucceeded).Count(&auditCount).Error; err != nil || auditCount != 0 {
+		t.Fatalf("拒绝跨部门应用迁移后仍写入成功审计：count=%d err=%v", auditCount, err)
 	}
 }
 
@@ -297,7 +296,7 @@ func TestProjectResourceTransferCrossDepartmentRechecksAdminAndTargetScope(t *te
 	}
 }
 
-func TestProjectResourceTransferApplicationDetectsDependenciesBeforeConfirmation(t *testing.T) {
+func TestProjectResourceTransferRejectsStaleApplicationDependencyConfirmation(t *testing.T) {
 	f, admin, source, repositoryID, _ := projectTransferHTTPFixture(t)
 	applicationID := createApplicationForDepartmentTest(t, f.router, admin, "transfer_application", repositoryID)
 	var workflow model.ReleaseWorkflow
@@ -324,44 +323,16 @@ func TestProjectResourceTransferApplicationDetectsDependenciesBeforeConfirmation
 			t.Fatalf("关联流水线的项目归属不正确：got=%s want=%s err=%v", currentWorkflow.ProjectID, want, err)
 		}
 	}
-	preview := deliveryVariableProjectRequest(t, f, f.cookie, http.MethodPost, "/project-resource-transfers/preview", source, input)
-	var plan projecttransfer.Plan
-	if err := json.Unmarshal(preview.Body.Bytes(), &plan); err != nil || preview.Code != http.StatusOK || plan.Confirmation == "" || len(plan.Blockers) != 0 {
-		t.Fatalf("应用关联资源预览失败：%d %s err=%v", preview.Code, preview.Body.String(), err)
-	}
-	if len(plan.Resources) != 3 {
-		t.Fatalf("预览应列出应用和自动检测到的仓库、流水线：%+v", plan.Resources)
-	}
-	for _, item := range plan.Resources {
-		switch item.Kind {
-		case "application":
-			if item.ID != applicationID || item.Automatic {
-				t.Fatalf("用户选择的应用应保留原始身份：%+v", item)
+	for _, confirmation := range []string{"", "旧客户端缓存的关联资源确认"} {
+		input["confirmation"] = confirmation
+		for _, path := range []string{"/project-resource-transfers/preview", "/project-resource-transfers"} {
+			response := deliveryVariableProjectRequest(t, f, f.cookie, http.MethodPost, path, source, input)
+			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "application_assignment_required") {
+				t.Fatalf("旧应用关联资源接口仍可继续确认：path=%s status=%d body=%s", path, response.Code, response.Body.String())
 			}
-		case "repository":
-			if item.ID != repositoryID || !item.Automatic {
-				t.Fatalf("关联仓库应标记为自动检测：%+v", item)
-			}
-		case "workflow":
-			if item.ID != workflow.ID || !item.Automatic {
-				t.Fatalf("关联流水线应标记为自动检测：%+v", item)
-			}
-		default:
-			t.Fatalf("预览包含无关资源：%+v", item)
+			assertProject(source)
 		}
 	}
-	assertProject(source)
-	missingConfirmation := deliveryVariableProjectRequest(t, f, f.cookie, http.MethodPost, "/project-resource-transfers", source, input)
-	if missingConfirmation.Code != http.StatusConflict || !strings.Contains(missingConfirmation.Body.String(), "project_transfer_confirmation") {
-		t.Fatalf("未确认关联资源范围时不能移动：%d %s", missingConfirmation.Code, missingConfirmation.Body.String())
-	}
-	assertProject(source)
-	input["confirmation"] = plan.Confirmation
-	response := deliveryVariableProjectRequest(t, f, f.cookie, http.MethodPost, "/project-resource-transfers", source, input)
-	if response.Code != http.StatusOK {
-		t.Fatalf("确认后移动应用及关联仓库失败：%d %s", response.Code, response.Body.String())
-	}
-	assertProject(f.project.ID)
 }
 
 func TestProjectResourceTransferDependencyDetectionRequiresSingleApplication(t *testing.T) {

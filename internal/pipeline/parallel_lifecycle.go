@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"edo/internal/cicd"
 	"edo/internal/model"
 )
 
@@ -188,6 +189,9 @@ func (s *Service) stopParallelRun(ctx context.Context, runID, actorID string) (*
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&run, "uuid = ?", runID).Error; err != nil {
 			return err
 		}
+		if err := s.checkRunApplicationRequest(ctx, tx, run, actorID, "pipeline_run.execute"); err != nil {
+			return err
+		}
 		if run.Stage == stoppingStage || run.Status == model.PipelineRunCanceled {
 			return nil
 		}
@@ -221,6 +225,9 @@ func (s *Service) stopParallelRun(ctx context.Context, runID, actorID string) (*
 	})
 	if err != nil {
 		s.logger.Error("停止并行流水线失败", "operation", "pipeline_parallel_stop", "pipeline_run_id", runID, "actor_id", actorID, "err", err)
+		if errors.Is(err, cicd.ErrExecutionAuthorization) {
+			return nil, err
+		}
 		return nil, ErrPipelineStopFailed
 	}
 	for _, jobID := range jobIDs {

@@ -220,6 +220,8 @@ func (h projectTransferHandler) fail(c *gin.Context, operation, targetID string,
 	scope, _ := database.DepartmentScopeFromContext(c.Request.Context())
 	h.logger.Warn("项目资源移动失败", "operation", operation, "request_id", requestIDFrom(c), "source_project_id", scope.ProjectID, "target_project_id", targetID, "err", err)
 	switch {
+	case errors.Is(err, projecttransfer.ErrApplicationAssignmentRequired):
+		writeError(c, http.StatusBadRequest, "application_assignment_required", projecttransfer.ErrApplicationAssignmentRequired.Error())
 	case errors.Is(err, projecttransfer.ErrInvalid):
 		writeError(c, http.StatusBadRequest, "invalid_project_transfer", projecttransfer.ErrInvalid.Error())
 	case errors.Is(err, projecttransfer.ErrNotFound):

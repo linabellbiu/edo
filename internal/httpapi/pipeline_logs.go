@@ -31,7 +31,7 @@ func (h pipelineHandler) listRunLogs(c *gin.Context) {
 		return
 	}
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "200"))
-	logs, status, err := h.service.ListNodeRunLogs(c.Request.Context(), c.Param("id"), c.Query("node_id"), afterID, limit)
+	logs, status, err := h.service.ListNodeRunLogs(pipelineRequestContext(c), c.Param("id"), c.Query("node_id"), afterID, limit)
 	if err != nil {
 		h.logger.Error("读取流水线执行日志失败", "operation", "pipeline_log_list", "request_id", requestIDFrom(c), "pipeline_run_id", c.Param("id"), "node_id", c.Query("node_id"), "err", err)
 		if errors.Is(err, pipeline.ErrPipelineLogNodeNotFound) {
@@ -58,7 +58,7 @@ func (h pipelineHandler) listExecutionLogs(c *gin.Context) {
 	if limit < 1 || limit > 500 {
 		limit = 100
 	}
-	logs, err := h.service.ListExecutionLogs(c.Request.Context(), pipeline.ExecutionLogFilter{
+	logs, err := h.service.ListExecutionLogs(pipelineRequestContext(c), pipeline.ExecutionLogFilter{
 		BeforeID: beforeID,
 		Limit:    limit,
 		Level:    c.Query("level"),
@@ -88,7 +88,7 @@ func (h pipelineHandler) streamRunLogs(c *gin.Context) {
 		return
 	}
 	// 在握手和订阅前检查运行归属，不能先建立跨部门日志通道。
-	if _, _, err := h.service.ListNodeRunLogs(c.Request.Context(), c.Param("id"), c.Query("node_id"), afterID, 1); err != nil {
+	if _, _, err := h.service.ListNodeRunLogs(pipelineRequestContext(c), c.Param("id"), c.Query("node_id"), afterID, 1); err != nil {
 		h.logger.Warn("检查流水线日志访问失败", "operation", "pipeline_log_access", "pipeline_run_id", c.Param("id"), "node_id", c.Query("node_id"), "err", err)
 		if errors.Is(err, pipeline.ErrPipelineLogNodeNotFound) {
 			writeError(c, http.StatusNotFound, "pipeline_log_node_not_found", pipeline.ErrPipelineLogNodeNotFound.Error())
@@ -129,6 +129,14 @@ func (h pipelineHandler) streamRunLogs(c *gin.Context) {
 	if h.streamAuth != nil {
 		authorized = h.streamAuth(c)
 	}
+	if value, exists := c.Get(applicationResourceAccessKey); exists {
+		if resource, ok := value.(pipeline.ApplicationResourceAccess); ok {
+			original := authorized
+			authorized = func() bool {
+				return original() && h.service.CheckApplicationResourceAccess(c.Request.Context(), resource, "pipeline_run.read")
+			}
+		}
+	}
 	write := func(event pipelineLogEvent) error {
 		// 查询期间也可能注销或撤权，发送任何正文与状态前都要重新检查。
 		if !authorized() {
@@ -154,7 +162,7 @@ func (h pipelineHandler) streamRunLogs(c *gin.Context) {
 			closeSocketPolicy(connection)
 			return
 		}
-		logs, status, readErr := h.service.ListNodeRunLogs(c.Request.Context(), c.Param("id"), c.Query("node_id"), afterID, 200)
+		logs, status, readErr := h.service.ListNodeRunLogs(pipelineRequestContext(c), c.Param("id"), c.Query("node_id"), afterID, 200)
 		if readErr != nil {
 			h.logger.Error("推送流水线执行日志失败", "operation", "pipeline_log_stream", "request_id", requestIDFrom(c), "pipeline_run_id", c.Param("id"), "node_id", c.Query("node_id"), "err", readErr)
 			_ = write(pipelineLogEvent{Type: "error", Message: "读取流水线日志失败，请稍后重试"})

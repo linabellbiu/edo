@@ -41,7 +41,7 @@ func realtimeMutation(bus *realtime.Bus) gin.HandlerFunc {
 			return
 		}
 		resource := strings.ReplaceAll(parts[0], "-", "_")
-		bus.Changed(c.Request.Context(), resource, c.Param("id"))
+		bus.Changed(pipelineRequestContext(c), resource, c.Param("id"))
 	}
 }
 
@@ -73,6 +73,8 @@ func requestAuthorization(deps Dependencies, c *gin.Context, permissions ...stri
 	return func(requestContext context.Context) error {
 		ctx, cancel := context.WithTimeout(requestContext, 3*time.Second)
 		defer cancel()
+		// 数据读取可使用应用原归属，持续鉴权始终固定为最初的访问项目。
+		ctx = database.WithDepartmentScope(ctx, initialScope)
 		session, err := deps.Sessions.Get(ctx, token)
 		if errors.Is(err, auth.ErrSessionNotFound) {
 			err = errRequestAuthorizationDenied

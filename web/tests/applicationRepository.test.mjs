@@ -239,7 +239,7 @@ test('仓库新建、编辑及应用内建表单共用的抽屉宽度不得超�
 
 test('应用已关联流水线与添加草稿分离，取消添加不改动现有关联',()=>{
  const {state,requests}=formHarness()
- const app={id:'app',name:'orders',repository_id:'repo',poll_interval_seconds:60,workflows:[{id:'flow',name:'已有发布',is_active:true}]}
+ const app={id:'app',project_id:'project-a',name:'orders',repository_id:'repo',poll_interval_seconds:60,workflows:[{id:'flow',name:'已有发布',is_active:true}]}
  state.applications.value=[app];state.edit(app)
  assert.equal(state.workflowPickerOpen.value,false)
  assert.equal(state.selectedWorkflowTemplateID.value,'')
@@ -252,7 +252,7 @@ test('应用已关联流水线与添加草稿分离，取消添加不改动现�
 
 test('重新编辑应用时不带入另一应用的添加面板和待选流水线',()=>{
  const {state,requests}=formHarness()
- const app={id:'app',name:'orders',repository_id:'repo',workflows:[]},next={...app,id:'another',name:'another'}
+ const app={id:'app',project_id:'project-a',name:'orders',repository_id:'repo',workflows:[]},next={...app,id:'another',name:'another'}
  state.applications.value=[app,next];state.edit(app);state.openWorkflowPicker();state.selectedWorkflowTemplateID.value='shared'
  state.edit(next)
  assert.equal(state.workflowPickerOpen.value,false);assert.equal(state.selectedWorkflowTemplateID.value,'')

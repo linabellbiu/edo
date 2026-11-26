@@ -11,7 +11,7 @@ import (
 )
 
 func (h pipelineHandler) deliveryDefaults(c *gin.Context) {
-	items, err := h.service.GetDeliveryDefaults(c.Request.Context())
+	items, err := h.service.GetDeliveryDefaults(pipelineRequestContext(c))
 	if err != nil {
 		h.deliveryError(c, "delivery_defaults_read", err)
 		return
@@ -28,7 +28,7 @@ func (h pipelineHandler) saveDeliveryDefault(c *gin.Context) {
 		return
 	}
 	actor, _ := currentUser(c)
-	if err := h.service.SetDeliveryDefault(c.Request.Context(), actor.ID, model.DeploymentPlanKind(c.Param("kind")), input); err != nil {
+	if err := h.service.SetDeliveryDefault(pipelineRequestContext(c), actor.ID, model.DeploymentPlanKind(c.Param("kind")), input); err != nil {
 		h.deliveryError(c, "delivery_defaults_save", err)
 		return
 	}
@@ -53,7 +53,7 @@ func (h pipelineHandler) createDeliveryWorkflow(c *gin.Context) {
 		return
 	}
 	actor, _ := currentUser(c)
-	result, err := h.service.CreateDeliveryWorkflow(c.Request.Context(), c.Param("id"), actor.ID, pipeline.DeliveryWorkflowInput{Kind: input.Kind, Name: input.Name, BuildPlanID: input.BuildPlanID, WorkflowTemplateID: input.WorkflowTemplateID, DeploymentPlanID: input.DeploymentPlanID, Target: toDeploymentTargetInput(input.Target), ExpectedDefaultVersion: input.ExpectedDefaultVersion})
+	result, err := h.service.CreateDeliveryWorkflow(pipelineRequestContext(c), c.Param("id"), actor.ID, pipeline.DeliveryWorkflowInput{Kind: input.Kind, Name: input.Name, BuildPlanID: input.BuildPlanID, WorkflowTemplateID: input.WorkflowTemplateID, DeploymentPlanID: input.DeploymentPlanID, Target: toDeploymentTargetInput(input.Target), ExpectedDefaultVersion: input.ExpectedDefaultVersion})
 	if err != nil {
 		h.deliveryError(c, "delivery_workflow_create", err)
 		return
@@ -93,7 +93,7 @@ func (h pipelineHandler) createComposeDeliveryWorkflow(c *gin.Context) {
 	}
 	input.ComposeDeliveryInput.Target = toDeploymentTargetInput(input.Target)
 	actor, _ := currentUser(c)
-	result, err := h.service.CreateComposeDeliveryWorkflow(c.Request.Context(), c.Param("id"), actor.ID, input.ComposeDeliveryInput)
+	result, err := h.service.CreateComposeDeliveryWorkflow(pipelineRequestContext(c), c.Param("id"), actor.ID, input.ComposeDeliveryInput)
 	if err != nil {
 		h.deliveryError(c, "compose_delivery_create", err)
 		return

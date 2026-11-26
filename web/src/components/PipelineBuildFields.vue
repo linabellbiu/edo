@@ -2,13 +2,16 @@
 import {computed,onBeforeUnmount,reactive,ref,watch} from 'vue'
 import {PlusCircle,MinusCircle} from 'lucide-vue-next'
 import client from '@/api/client'
+import { useApplicationOperationResources, mergeApplicationResourceOptions } from '@/composables/useApplicationOperationResources'
 import {apiErrorMessage} from '@/api/resources'
 import {useAuthStore} from '@/stores/auth'
 import BuildPlanFields from '@/components/BuildPlanFields.vue'
 import type {WorkflowNode,WorkflowNodeConfig,PipelineBuildPlan} from '@/types/pipeline'
 const props=defineProps<{node:WorkflowNode;disabled:boolean;buildPlan?:PipelineBuildPlan}>()
 const emit=defineEmits<{change:[patch:Partial<WorkflowNodeConfig>];invalid:[error:string]}>()
-const auth=useAuthStore(),registries=ref<Array<{id:string;name:string}>>([]),error=ref('')
+const auth=useAuthStore(),projectRegistries=ref<Array<{id:string;name:string}>>([]),error=ref('')
+const operationResources=useApplicationOperationResources()
+const registries=computed(()=>mergeApplicationResourceOptions(projectRegistries.value,operationResources?.rows('image_registries').filter(item=>item.is_active),operationResources?.restricts()))
 const plan=computed(()=>props.buildPlan||props.node.config.inline_build)
 const buildArgsText=ref(''),environmentText=ref(''),textErrors=reactive({dockerfile:'',script:''}),imageDestination=ref<'local'|'registry'>('registry'),saveArtifact=ref(false)
 watch(()=>props.buildPlan||props.node.id,()=>{buildArgsText.value=formatVariables(plan.value?.build_args);environmentText.value=formatVariables(plan.value?.environment_variables);imageDestination.value=plan.value?.image_registry_id?'registry':props.buildPlan?'local':'registry';saveArtifact.value=!!plan.value?.artifact_path;textErrors.dockerfile='';textErrors.script='';emit('invalid','')},{immediate:true})
@@ -34,8 +37,8 @@ function destination(value:'local'|'registry'){if(props.disabled||props.buildPla
 function artifact(value:boolean){if(props.disabled||props.buildPlan)return;saveArtifact.value=value;if(!value)update({artifact_path:''})}
 const outputs=computed(()=>props.node.config.build_outputs||[])
 let controller:AbortController|undefined
-const scope=()=>JSON.stringify([auth.user?.id,auth.user?.project_id,auth.user?.permissions,localStorage.getItem('edo.project')])
-watch(scope,async()=>{controller?.abort();controller=new AbortController();const current=scope(),signal=controller.signal;registries.value=[];error.value='';if(!auth.canAny(['image_registry.read']))return;try{const {data}=await client.get('/image-registries',{signal});if(!signal.aborted&&current===scope())registries.value=data.image_registries.filter((v:{is_active:boolean;project_id:string})=>v.is_active&&v.project_id===auth.user?.project_id)}catch(e){if(!signal.aborted&&current===scope())error.value=apiErrorMessage(e)}},{immediate:true})
+const scope=()=>JSON.stringify([auth.user?.id,auth.user?.project_id,auth.user?.permissions,operationResources?.restricts(),localStorage.getItem('edo.project')])
+watch(scope,async()=>{controller?.abort();controller=new AbortController();const current=scope(),signal=controller.signal;projectRegistries.value=[];error.value='';if(!auth.canAny(['image_registry.read'])||operationResources?.restricts())return;try{const {data}=await client.get('/image-registries',{signal});if(!signal.aborted&&current===scope())projectRegistries.value=data.image_registries.filter((v:{is_active:boolean;project_id:string})=>v.is_active&&v.project_id===auth.user?.project_id)}catch(e){if(!signal.aborted&&current===scope())error.value=apiErrorMessage(e)}},{immediate:true})
 onBeforeUnmount(()=>controller?.abort())
 function change(patch:Partial<WorkflowNodeConfig>){if(!props.disabled&&!props.buildPlan)emit('change',patch)}
 function update(patch:Partial<PipelineBuildPlan>){if(plan.value)change({inline_build:{...plan.value,...patch},...(patch.runtime_image!==undefined?{runtime_image:patch.runtime_image,toolchain_language:undefined,toolchain_version:undefined}:{})})}

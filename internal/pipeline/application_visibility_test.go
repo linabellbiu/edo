@@ -1,0 +1,106 @@
+package pipeline
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"testing"
+
+	"gorm.io/gorm"
+
+	"edo/internal/database"
+	"edo/internal/model"
+	"edo/internal/testutil"
+)
+
+func TestSharedApplicationVisibilityPagesOwnedAndAssignedRunsTogether(t *testing.T) {
+	db := testutil.NewDatabase(t)
+	service := NewService(db, nil, nil)
+	department := model.Department{ID: "visibility-target-department", Name: "目标部门", IsActive: true}
+	target := model.Project{ID: "visibility-target-project", DepartmentID: department.ID, Name: "目标项目", IsActive: true}
+	actor := model.User{ID: "visibility-target-member", Username: "visibility_target_member", DepartmentID: department.ID, IsActive: true}
+	role := model.Role{ID: "visibility-target-role", Name: "visibility_target_role", DisplayName: "协作查看"}
+	for _, row := range []any{&department, &target, &actor, &role,
+		&model.ProjectMember{ProjectID: target.ID, UserID: actor.ID, RoleID: role.ID},
+		&model.RolePermission{RoleID: role.ID, Permission: "application.read"},
+		&model.RolePermission{RoleID: role.ID, Permission: "pipeline_run.read"},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	ownerProject := database.DefaultProjectID(database.DefaultDepartmentID)
+	ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{UserID: actor.ID, DepartmentID: department.ID, ProjectID: target.ID})
+	addRun := func(label, projectID, departmentID string, assigned bool) string {
+		t.Helper()
+		repo := model.GitRepository{ID: "repository-" + label, Name: "repository-" + label, ProjectID: projectID, DepartmentID: departmentID}
+		app := model.Application{ID: "application-" + label, Name: "application-" + label, RepositoryID: repo.ID, ProjectID: projectID, DepartmentID: departmentID, IsActive: true}
+		run := model.PipelineRun{ID: "run-" + label, ApplicationID: app.ID, WorkflowID: "workflow-" + label, ProjectID: projectID, DepartmentID: departmentID, Status: model.PipelineRunSucceeded}
+		for _, row := range []any{&repo, &app, &run} {
+			if err := db.Create(row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if assigned {
+			relation := model.ApplicationProjectAssignment{ID: "assignment-" + label, ApplicationID: app.ID, TargetProjectID: target.ID, CreatedBy: "owner"}
+			if err := db.Create(&relation).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		return run.ID
+	}
+
+	first := addRun("assigned-one", ownerProject, database.DefaultDepartmentID, true)
+	_ = addRun("hidden-one", ownerProject, database.DefaultDepartmentID, false)
+	second := addRun("owned-one", target.ID, department.ID, false)
+	third := addRun("assigned-two", ownerProject, database.DefaultDepartmentID, true)
+	_ = addRun("hidden-two", ownerProject, database.DefaultDepartmentID, false)
+	fourth := addRun("owned-two", target.ID, department.ID, false)
+	for page, want := range [][]string{{fourth, third}, {second, first}, {}} {
+		result, err := service.QueryAccessibleRuns(ctx, RunQueryOptions{Page: page + 1, PageSize: 2, StatusGroup: "finished"})
+		ids := make([]string, 0, len(result.Runs))
+		for _, row := range result.Runs {
+			ids = append(ids, row.ID)
+			if row.ProjectID != row.Application.ProjectID || row.Application.AccessProjectID != target.ID || row.Application.IsShared != (row.ProjectID != target.ID) {
+				t.Fatalf("分页结果改写真实项目或访问身份: %+v", row)
+			}
+		}
+		if err != nil || result.Total != 4 || result.Page != page+1 || !slices.Equal(ids, want) {
+			t.Fatalf("分页必须在合并可见范围后计算: page=%d total=%d got=%v want=%v err=%v", page+1, result.Total, ids, want, err)
+		}
+	}
+	if result, err := service.QueryAccessibleRuns(ctx, RunQueryOptions{ApplicationID: "application-hidden-two"}); err != nil || result.Total != 0 || len(result.Runs) != 0 {
+		t.Fatalf("通过筛选参数可读取未分配的运行: %v", err)
+	}
+	if latest, err := service.LatestAccessibleWorkflowRuns(ctx); err != nil || len(latest) != 4 {
+		t.Fatalf("各流水线最新状态应覆盖准确的可见应用: count=%d err=%v", len(latest), err)
+	}
+
+	var queries int
+	const callback = "test:count_shared_application_queries"
+	if err := db.Callback().Query().After("gorm:query").Register(callback, func(_ *gorm.DB) { queries++ }); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(callback) })
+	queryCounts := func(want int) (applications, runs int) {
+		t.Helper()
+		queries = 0
+		if rows, err := service.ListAccessibleApplications(ctx); err != nil || len(rows) != want {
+			t.Fatalf("应用可见列表数量错误: got=%d want=%d err=%v", len(rows), want, err)
+		}
+		applications = queries
+		queries = 0
+		if result, err := service.QueryAccessibleRuns(ctx, RunQueryOptions{PageSize: 50}); err != nil || result.Total != int64(want) || len(result.Runs) != want {
+			t.Fatalf("运行可见列表数量错误: got=%d want=%d err=%v", result.Total, want, err)
+		}
+		return applications, queries
+	}
+	fewAppQueries, fewRunQueries := queryCounts(4)
+	for index := range 12 {
+		_ = addRun(fmt.Sprintf("assigned-extra-%d", index), ownerProject, database.DefaultDepartmentID, true)
+	}
+	manyAppQueries, manyRunQueries := queryCounts(16)
+	if manyAppQueries != fewAppQueries || manyRunQueries != fewRunQueries {
+		t.Fatalf("查询次数随分配应用数增长: applications=%d/%d runs=%d/%d", fewAppQueries, manyAppQueries, fewRunQueries, manyRunQueries)
+	}
+}

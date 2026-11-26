@@ -19,16 +19,17 @@ import (
 const multipartArtifactOverhead = int64(1024 * 1024)
 
 type artifactHandler struct {
-	service             *artifactmanager.Service
-	logger              *slog.Logger
-	uploadAuthorization func(*gin.Context) func(context.Context) error
+	service               *artifactmanager.Service
+	logger                *slog.Logger
+	uploadAuthorization   func(*gin.Context) func(context.Context) error
+	downloadAuthorization func(*gin.Context) func(context.Context) error
 }
 
 func (h artifactHandler) list(c *gin.Context) {
 	if !h.available(c) {
 		return
 	}
-	items, err := h.service.ListByApplication(c.Request.Context(), c.Param("id"))
+	items, err := h.service.ListByApplication(pipelineRequestContext(c), c.Param("id"))
 	if err != nil {
 		h.writeError(c, "artifact_list", err)
 		return
@@ -40,7 +41,7 @@ func (h artifactHandler) listBuildPlan(c *gin.Context) {
 	if !h.available(c) {
 		return
 	}
-	items, err := h.service.ListByBuildPlan(c.Request.Context(), c.Param("id"), c.Query("application_id"))
+	items, err := h.service.ListByBuildPlan(pipelineRequestContext(c), c.Param("id"), c.Query("application_id"))
 	if err != nil {
 		h.writeError(c, "artifact_list_build_plan", err)
 		return
@@ -92,9 +93,9 @@ func (h artifactHandler) uploadFile(c *gin.Context, buildPlanID, applicationID s
 		var item *model.Artifact
 		var uploadErr error
 		if buildPlanID == "" {
-			item, uploadErr = h.service.Upload(c.Request.Context(), applicationID, actor.ID, part.FileName(), part.Header.Get("Content-Type"), part)
+			item, uploadErr = h.service.Upload(pipelineRequestContext(c), applicationID, actor.ID, part.FileName(), part.Header.Get("Content-Type"), part)
 		} else {
-			item, uploadErr = h.service.UploadForBuildPlan(c.Request.Context(), buildPlanID, applicationID, actor.ID, part.FileName(), part.Header.Get("Content-Type"), part)
+			item, uploadErr = h.service.UploadForBuildPlan(pipelineRequestContext(c), buildPlanID, applicationID, actor.ID, part.FileName(), part.Header.Get("Content-Type"), part)
 		}
 		if uploadErr != nil {
 			// 失败时不再排空 multipart，避免撤权后继续等待客户端传完整个文件。
@@ -177,7 +178,7 @@ func (h artifactHandler) get(c *gin.Context) {
 	if !h.available(c) {
 		return
 	}
-	item, err := h.service.Find(c.Request.Context(), c.Param("id"))
+	item, err := h.service.Find(pipelineRequestContext(c), c.Param("id"))
 	if err != nil {
 		h.writeError(c, "artifact_get", err)
 		return
@@ -189,12 +190,18 @@ func (h artifactHandler) download(c *gin.Context) {
 	if !h.available(c) {
 		return
 	}
-	item, file, err := h.service.OpenDownload(c.Request.Context(), c.Param("id"))
+	item, file, err := h.service.OpenDownload(pipelineRequestContext(c), c.Param("id"))
 	if err != nil {
 		h.writeError(c, "artifact_download", err)
 		return
 	}
 	defer file.Close()
+	reader, cleanup, err := h.authorizedDownload(c, file)
+	if err != nil {
+		h.writeError(c, "artifact_download_authorization", err)
+		return
+	}
+	defer cleanup()
 	contentType := item.MediaType
 	if contentType == "" {
 		contentType = "application/octet-stream"
@@ -203,7 +210,7 @@ func (h artifactHandler) download(c *gin.Context) {
 	if disposition == "" {
 		disposition = "attachment"
 	}
-	c.DataFromReader(http.StatusOK, item.SizeBytes, contentType, file, map[string]string{
+	c.DataFromReader(http.StatusOK, item.SizeBytes, contentType, reader, map[string]string{
 		"Content-Disposition": disposition,
 		"Digest":              item.Digest,
 	})

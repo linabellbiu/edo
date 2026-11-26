@@ -10,6 +10,7 @@ import (
 
 	"edo/internal/access"
 	"edo/internal/account"
+	"edo/internal/applicationassignment"
 	artifactmanager "edo/internal/artifact"
 	"edo/internal/assistant"
 	"edo/internal/audit"
@@ -42,46 +43,47 @@ import (
 )
 
 type Dependencies struct {
-	Environment      string
-	Database         *sql.DB
-	Redis            Pinger
-	NATS             Pinger
-	Logger           *slog.Logger
-	RuntimeLogs      *logging.RuntimeController
-	Version          string
-	TrustedProxies   []string
-	AuthConfig       config.Auth
-	Accounts         *account.Service
-	Login            *account.LoginService
-	LoginLimiter     *auth.LoginRateLimiter
-	Sessions         *auth.SessionStore
-	Access           *access.Service
-	Audits           *audit.Service
-	Identities       *identity.Service
-	Repositories     *repository.Service
-	ProjectTransfers *projecttransfer.Service
-	Pipelines        *pipeline.Service
-	SQLChanges       *sqlchange.Service
-	Realtime         *realtime.Bus
-	Artifacts        *artifactmanager.Service
-	Docker           *dockerengine.Service
-	Kubernetes       *kube.Service
-	K3s              *k3s.Service
-	Hosts            *hostmanager.Service
-	Environments     *environmentmanager.Service
-	Deployments      *deployment.Service
-	Departments      *department.Service
-	Terminal         *terminal.Service
-	Configurations   *configuration.Service
-	Credentials      *credential.Service
-	DNS              *dnsmanager.Service
-	Notifications    *notification.Service
-	Monitors         *monitor.Service
-	Scheduler        *scheduler.Service
-	Tasks            *task.Service
-	SystemMetrics    *systemmetrics.Service
-	LogRetention     *logretention.Service
-	Assistant        *assistant.Service
+	Environment            string
+	Database               *sql.DB
+	Redis                  Pinger
+	NATS                   Pinger
+	Logger                 *slog.Logger
+	RuntimeLogs            *logging.RuntimeController
+	Version                string
+	TrustedProxies         []string
+	AuthConfig             config.Auth
+	Accounts               *account.Service
+	Login                  *account.LoginService
+	LoginLimiter           *auth.LoginRateLimiter
+	Sessions               *auth.SessionStore
+	Access                 *access.Service
+	Audits                 *audit.Service
+	Identities             *identity.Service
+	Repositories           *repository.Service
+	ProjectTransfers       *projecttransfer.Service
+	ApplicationAssignments *applicationassignment.Service
+	Pipelines              *pipeline.Service
+	SQLChanges             *sqlchange.Service
+	Realtime               *realtime.Bus
+	Artifacts              *artifactmanager.Service
+	Docker                 *dockerengine.Service
+	Kubernetes             *kube.Service
+	K3s                    *k3s.Service
+	Hosts                  *hostmanager.Service
+	Environments           *environmentmanager.Service
+	Deployments            *deployment.Service
+	Departments            *department.Service
+	Terminal               *terminal.Service
+	Configurations         *configuration.Service
+	Credentials            *credential.Service
+	DNS                    *dnsmanager.Service
+	Notifications          *notification.Service
+	Monitors               *monitor.Service
+	Scheduler              *scheduler.Service
+	Tasks                  *task.Service
+	SystemMetrics          *systemmetrics.Service
+	LogRetention           *logretention.Service
+	Assistant              *assistant.Service
 }
 
 type errorResponse struct {
@@ -139,6 +141,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	protected.PUT("/organization", auditAction(deps.Audits, deps.Logger, "organization.update", "organization"), requirePermission(deps.Access, deps.Logger, "organization.update"), projectAPI.saveOrganization)
 	protected.Use(realtimeMutation(deps.Realtime))
 	registerProjectTransferRoutes(protected, deps)
+	registerApplicationAssignmentRoutes(protected, deps)
 	registerK3sRoutes(protected, deps)
 	registerKubernetesRBACRoutes(protected, deps)
 	registerAssistantRoutes(protected, deps)
@@ -231,102 +234,106 @@ func NewRouter(deps Dependencies) *gin.Engine {
 
 	pipelineAPI := pipelineHandler{service: deps.Pipelines, logger: deps.Logger, realtime: deps.Realtime, streamAuth: func(c *gin.Context) func() bool { return streamAuthorization(deps, c, "pipeline_run.read") }}
 	artifactAPI := artifactHandler{service: deps.Artifacts, logger: deps.Logger, uploadAuthorization: func(c *gin.Context) func(context.Context) error {
-		return requestAuthorization(deps, c, "artifact.create")
+		return applicationRequestAuthorization(deps, c, "artifact.create")
+	}, downloadAuthorization: func(c *gin.Context) func(context.Context) error {
+		return applicationRequestAuthorization(deps, c, "artifact.read")
 	}}
-	protected.GET("/applications", requirePermission(deps.Access, deps.Logger, "application.read"), pipelineAPI.listApplications)
-	protected.GET("/delivery-defaults", requirePermission(deps.Access, deps.Logger, "workflow.read"), requirePermission(deps.Access, deps.Logger, "deployment_plan.read"), pipelineAPI.deliveryDefaults)
-	protected.PUT("/delivery-defaults/:kind", auditAction(deps.Audits, deps.Logger, "delivery.defaults.update", "delivery_default"), requirePermission(deps.Access, deps.Logger, "workflow.update"), requirePermission(deps.Access, deps.Logger, "deployment_plan.update"), pipelineAPI.saveDeliveryDefault)
-	protected.POST("/applications/:id/delivery-workflows", auditAction(deps.Audits, deps.Logger, "delivery.workflow.create", "release_workflow"), requirePermission(deps.Access, deps.Logger, "application.update"), requirePermission(deps.Access, deps.Logger, "workflow.create"), requirePermission(deps.Access, deps.Logger, "deployment_plan.create"), requirePermission(deps.Access, deps.Logger, "deployment_plan.read"), requirePermission(deps.Access, deps.Logger, "build_plan.read"), requirePermission(deps.Access, deps.Logger, "cluster.read"), requirePermission(deps.Access, deps.Logger, "workflow.read"), requirePermission(deps.Access, deps.Logger, "deployment.read"), pipelineAPI.createDeliveryWorkflow)
-	protected.POST("/applications/:id/compose-delivery-workflows", auditAction(deps.Audits, deps.Logger, "delivery.compose.workflow.create", "release_workflow"), requirePermission(deps.Access, deps.Logger, "application.update"), requirePermission(deps.Access, deps.Logger, "workflow.create"), requirePermission(deps.Access, deps.Logger, "deployment_plan.create"), requirePermission(deps.Access, deps.Logger, "deployment_plan.read"), requirePermission(deps.Access, deps.Logger, "build_plan.read"), requirePermission(deps.Access, deps.Logger, "cluster.read"), requirePermission(deps.Access, deps.Logger, "workflow.read"), requirePermission(deps.Access, deps.Logger, "deployment.read"), pipelineAPI.createComposeDeliveryWorkflow)
-	protected.POST("/applications", auditAction(deps.Audits, deps.Logger, "application.create", "application"), requirePermission(deps.Access, deps.Logger, "application.create"), pipelineAPI.createApplication)
-	protected.PUT("/applications/:id", auditAction(deps.Audits, deps.Logger, "application.update", "application"), requirePermission(deps.Access, deps.Logger, "application.update"), pipelineAPI.updateApplication)
-	protected.PATCH("/applications/:id/status", auditAction(deps.Audits, deps.Logger, "application.status.update", "application"), requirePermission(deps.Access, deps.Logger, "application.update"), pipelineAPI.setApplicationStatus)
-	protected.DELETE("/applications/:id", auditAction(deps.Audits, deps.Logger, "application.delete", "application"), requirePermission(deps.Access, deps.Logger, "application.delete"), pipelineAPI.deleteApplication)
-	protected.POST("/applications/:id/sync", auditAction(deps.Audits, deps.Logger, "application.sync", "application"), requirePermission(deps.Access, deps.Logger, "application.execute"), pipelineAPI.syncApplication)
-	protected.GET("/applications/:id/artifacts", requirePermission(deps.Access, deps.Logger, "artifact.read"), artifactAPI.list)
-	protected.POST("/applications/:id/artifacts/upload", auditAction(deps.Audits, deps.Logger, "artifact.upload", "artifact"), requirePermission(deps.Access, deps.Logger, "artifact.create"), artifactAPI.upload)
-	protected.POST("/workflows/compose-services", requirePermission(deps.Access, deps.Logger, "workflow.read"), pipelineAPI.composeServices)
-	protected.POST("/applications/:id/compose-file", requirePermission(deps.Access, deps.Logger, "workflow.read"), requirePermission(deps.Access, deps.Logger, "repository.read"), pipelineAPI.detectComposeFile)
-	protected.POST("/applications/:id/compose-services", requirePermission(deps.Access, deps.Logger, "workflow.read"), pipelineAPI.composeServices)
-	protected.GET("/applications/:id/workflows", requirePermission(deps.Access, deps.Logger, "workflow.read"), pipelineAPI.listWorkflows)
-	protected.POST("/applications/:id/workflows", auditAction(deps.Audits, deps.Logger, "workflow.create", "release_workflow"), requirePermission(deps.Access, deps.Logger, "workflow.create"), pipelineAPI.createWorkflow)
-	protected.GET("/applications/:id/workflows/:workflow_id", requirePermission(deps.Access, deps.Logger, "workflow.read"), pipelineAPI.getWorkflow)
-	protected.POST("/applications/:id/workflows/:workflow_id/validate", requirePermission(deps.Access, deps.Logger, "workflow.read"), pipelineAPI.validateWorkflow)
-	protected.PUT("/applications/:id/workflows/:workflow_id", auditAction(deps.Audits, deps.Logger, "workflow.update", "release_workflow"), requirePermission(deps.Access, deps.Logger, "workflow.update"), pipelineAPI.saveWorkflow)
-	protected.DELETE("/applications/:id/workflows/:workflow_id", auditAction(deps.Audits, deps.Logger, "workflow.delete", "release_workflow"), requirePermission(deps.Access, deps.Logger, "workflow.delete"), pipelineAPI.deleteWorkflow)
-	protected.GET("/applications/:id/workflows/:workflow_id/repository-refs", requirePermission(deps.Access, deps.Logger, "workflow.read"), pipelineAPI.listApplicationRefs)
-	protected.POST("/applications/:id/workflows/:workflow_id/pipeline-runs", auditAction(deps.Audits, deps.Logger, "pipeline.prepare", "pipeline_run"), requirePermission(deps.Access, deps.Logger, "pipeline_run.execute"), pipelineAPI.prepareRun)
-	protected.GET("/workflows", requirePermission(deps.Access, deps.Logger, "workflow.read"), pipelineAPI.listWorkflowCatalog)
-	protected.GET("/workflow-templates", requirePermission(deps.Access, deps.Logger, "workflow.read"), pipelineAPI.listWorkflowTemplates)
-	protected.GET("/workflow-presets", requirePermission(deps.Access, deps.Logger, "workflow.read"), pipelineAPI.listWorkflowPresets)
-	protected.GET("/workflow-runtime-versions", requirePermission(deps.Access, deps.Logger, "workflow.read"), pipelineAPI.listWorkflowRuntimeVersions)
-	protected.POST("/workflow-runtime-versions/prepare", auditAction(deps.Audits, deps.Logger, "workflow_runtime.prepare", "workflow_runtime"), requirePermission(deps.Access, deps.Logger, "workflow.execute"), pipelineAPI.prepareWorkflowRuntimeVersion)
-	protected.POST("/workflow-templates", auditAction(deps.Audits, deps.Logger, "workflow_template.create", "release_workflow_template"), requirePermission(deps.Access, deps.Logger, "workflow.create"), pipelineAPI.createWorkflowTemplate)
-	protected.POST("/workflow-templates/from-preset", auditAction(deps.Audits, deps.Logger, "workflow_template.create_from_preset", "release_workflow_template"), requirePermission(deps.Access, deps.Logger, "workflow.create"), pipelineAPI.createWorkflowTemplateFromPreset)
-	protected.POST("/workflow-templates/validate", requirePermission(deps.Access, deps.Logger, "workflow.read"), pipelineAPI.validateWorkflowTemplate)
-	protected.GET("/workflow-templates/:id", requirePermission(deps.Access, deps.Logger, "workflow.read"), pipelineAPI.getWorkflowTemplate)
-	protected.PUT("/workflow-templates/:id", auditAction(deps.Audits, deps.Logger, "workflow_template.update", "release_workflow_template"), requirePermission(deps.Access, deps.Logger, "workflow.update"), pipelineAPI.saveWorkflowTemplate)
-	protected.DELETE("/workflow-templates/:id", auditAction(deps.Audits, deps.Logger, "workflow_template.delete", "release_workflow_template"), requirePermission(deps.Access, deps.Logger, "workflow.delete"), pipelineAPI.deleteWorkflowTemplate)
-	protected.GET("/build-plans", requirePermission(deps.Access, deps.Logger, "build_plan.read"), pipelineAPI.listBuildPlans)
-	protected.POST("/build-plans", auditAction(deps.Audits, deps.Logger, "build_plan.create", "build_plan"), requirePermission(deps.Access, deps.Logger, "build_plan.create"), pipelineAPI.createBuildPlan)
+	protected.GET("/applications", requirePermission(deps.Access, deps.Logger, "application.read"), sharedApplicationAccess(deps), pipelineAPI.listApplications)
+	protected.GET("/applications/:id/operation-resources", requirePermission(deps.Access, deps.Logger, "application.read"), sharedApplicationAccess(deps), pipelineAPI.applicationOperationResources)
+	protected.GET("/applications/:id/image-registries/:registryID/deployment-options", requirePermission(deps.Access, deps.Logger, "image_registry.read"), requirePermission(deps.Access, deps.Logger, "image_registry.execute"), sharedApplicationAccess(deps), pipelineAPI.deploymentRegistryOptions)
+	protected.GET("/delivery-defaults", requirePermission(deps.Access, deps.Logger, "workflow.read"), requirePermission(deps.Access, deps.Logger, "deployment_plan.read"), sharedApplicationAccess(deps), pipelineAPI.deliveryDefaults)
+	protected.PUT("/delivery-defaults/:kind", auditAction(deps.Audits, deps.Logger, "delivery.defaults.update", "delivery_default"), requirePermission(deps.Access, deps.Logger, "workflow.update"), requirePermission(deps.Access, deps.Logger, "deployment_plan.update"), sharedApplicationAccess(deps), pipelineAPI.saveDeliveryDefault)
+	protected.POST("/applications/:id/delivery-workflows", auditAction(deps.Audits, deps.Logger, "delivery.workflow.create", "release_workflow"), requirePermission(deps.Access, deps.Logger, "application.update"), requirePermission(deps.Access, deps.Logger, "workflow.create"), requirePermission(deps.Access, deps.Logger, "deployment_plan.create"), requirePermission(deps.Access, deps.Logger, "deployment_plan.read"), requirePermission(deps.Access, deps.Logger, "build_plan.read"), requirePermission(deps.Access, deps.Logger, "cluster.read"), requirePermission(deps.Access, deps.Logger, "workflow.read"), requirePermission(deps.Access, deps.Logger, "deployment.read"), sharedApplicationAccess(deps), pipelineAPI.createDeliveryWorkflow)
+	protected.POST("/applications/:id/compose-delivery-workflows", auditAction(deps.Audits, deps.Logger, "delivery.compose.workflow.create", "release_workflow"), requirePermission(deps.Access, deps.Logger, "application.update"), requirePermission(deps.Access, deps.Logger, "workflow.create"), requirePermission(deps.Access, deps.Logger, "deployment_plan.create"), requirePermission(deps.Access, deps.Logger, "deployment_plan.read"), requirePermission(deps.Access, deps.Logger, "build_plan.read"), requirePermission(deps.Access, deps.Logger, "cluster.read"), requirePermission(deps.Access, deps.Logger, "workflow.read"), requirePermission(deps.Access, deps.Logger, "deployment.read"), sharedApplicationAccess(deps), pipelineAPI.createComposeDeliveryWorkflow)
+	protected.POST("/applications", auditAction(deps.Audits, deps.Logger, "application.create", "application"), requirePermission(deps.Access, deps.Logger, "application.create"), sharedApplicationAccess(deps), pipelineAPI.createApplication)
+	protected.PUT("/applications/:id", auditAction(deps.Audits, deps.Logger, "application.update", "application"), requirePermission(deps.Access, deps.Logger, "application.update"), sharedApplicationAccess(deps), pipelineAPI.updateApplication)
+	protected.PATCH("/applications/:id/status", auditAction(deps.Audits, deps.Logger, "application.status.update", "application"), requirePermission(deps.Access, deps.Logger, "application.update"), sharedApplicationAccess(deps), pipelineAPI.setApplicationStatus)
+	protected.DELETE("/applications/:id", auditAction(deps.Audits, deps.Logger, "application.delete", "application"), requirePermission(deps.Access, deps.Logger, "application.delete"), sharedApplicationAccess(deps), pipelineAPI.deleteApplication)
+	protected.POST("/applications/:id/sync", auditAction(deps.Audits, deps.Logger, "application.sync", "application"), requirePermission(deps.Access, deps.Logger, "application.execute"), sharedApplicationAccess(deps), pipelineAPI.syncApplication)
+	protected.GET("/applications/:id/artifacts", requirePermission(deps.Access, deps.Logger, "artifact.read"), sharedApplicationAccess(deps), artifactAPI.list)
+	protected.POST("/applications/:id/artifacts/upload", auditAction(deps.Audits, deps.Logger, "artifact.upload", "artifact"), requirePermission(deps.Access, deps.Logger, "artifact.create"), sharedApplicationAccess(deps), artifactAPI.upload)
+	protected.POST("/workflows/compose-services", requirePermission(deps.Access, deps.Logger, "workflow.read"), sharedApplicationAccess(deps), pipelineAPI.composeServices)
+	protected.POST("/applications/:id/compose-file", requirePermission(deps.Access, deps.Logger, "workflow.read"), requirePermission(deps.Access, deps.Logger, "repository.read"), sharedApplicationAccess(deps), pipelineAPI.detectComposeFile)
+	protected.POST("/applications/:id/compose-services", requirePermission(deps.Access, deps.Logger, "workflow.read"), sharedApplicationAccess(deps), pipelineAPI.composeServices)
+	protected.GET("/applications/:id/workflows", requirePermission(deps.Access, deps.Logger, "workflow.read"), sharedApplicationAccess(deps), pipelineAPI.listWorkflows)
+	protected.POST("/applications/:id/workflows", auditAction(deps.Audits, deps.Logger, "workflow.create", "release_workflow"), requirePermission(deps.Access, deps.Logger, "workflow.create"), sharedApplicationAccess(deps), pipelineAPI.createWorkflow)
+	protected.GET("/applications/:id/workflows/:workflow_id", requirePermission(deps.Access, deps.Logger, "workflow.read"), sharedApplicationAccess(deps), pipelineAPI.getWorkflow)
+	protected.POST("/applications/:id/workflows/:workflow_id/validate", requirePermission(deps.Access, deps.Logger, "workflow.read"), sharedApplicationAccess(deps), pipelineAPI.validateWorkflow)
+	protected.PUT("/applications/:id/workflows/:workflow_id", auditAction(deps.Audits, deps.Logger, "workflow.update", "release_workflow"), requirePermission(deps.Access, deps.Logger, "workflow.update"), sharedApplicationAccess(deps), pipelineAPI.saveWorkflow)
+	protected.DELETE("/applications/:id/workflows/:workflow_id", auditAction(deps.Audits, deps.Logger, "workflow.delete", "release_workflow"), requirePermission(deps.Access, deps.Logger, "workflow.delete"), sharedApplicationAccess(deps), pipelineAPI.deleteWorkflow)
+	protected.GET("/applications/:id/workflows/:workflow_id/repository-refs", requirePermission(deps.Access, deps.Logger, "workflow.read"), sharedApplicationAccess(deps), pipelineAPI.listApplicationRefs)
+	protected.POST("/applications/:id/workflows/:workflow_id/pipeline-runs", auditAction(deps.Audits, deps.Logger, "pipeline.prepare", "pipeline_run"), requirePermission(deps.Access, deps.Logger, "pipeline_run.execute"), sharedApplicationAccess(deps), pipelineAPI.prepareRun)
+	protected.GET("/workflows", requirePermission(deps.Access, deps.Logger, "workflow.read"), sharedApplicationAccess(deps), pipelineAPI.listWorkflowCatalog)
+	protected.GET("/workflow-templates", requirePermission(deps.Access, deps.Logger, "workflow.read"), sharedApplicationAccess(deps), pipelineAPI.listWorkflowTemplates)
+	protected.GET("/workflow-presets", requirePermission(deps.Access, deps.Logger, "workflow.read"), sharedApplicationAccess(deps), pipelineAPI.listWorkflowPresets)
+	protected.GET("/workflow-runtime-versions", requirePermission(deps.Access, deps.Logger, "workflow.read"), sharedApplicationAccess(deps), pipelineAPI.listWorkflowRuntimeVersions)
+	protected.POST("/workflow-runtime-versions/prepare", auditAction(deps.Audits, deps.Logger, "workflow_runtime.prepare", "workflow_runtime"), requirePermission(deps.Access, deps.Logger, "workflow.execute"), sharedApplicationAccess(deps), pipelineAPI.prepareWorkflowRuntimeVersion)
+	protected.POST("/workflow-templates", auditAction(deps.Audits, deps.Logger, "workflow_template.create", "release_workflow_template"), requirePermission(deps.Access, deps.Logger, "workflow.create"), sharedApplicationAccess(deps), pipelineAPI.createWorkflowTemplate)
+	protected.POST("/workflow-templates/from-preset", auditAction(deps.Audits, deps.Logger, "workflow_template.create_from_preset", "release_workflow_template"), requirePermission(deps.Access, deps.Logger, "workflow.create"), sharedApplicationAccess(deps), pipelineAPI.createWorkflowTemplateFromPreset)
+	protected.POST("/workflow-templates/validate", requirePermission(deps.Access, deps.Logger, "workflow.read"), sharedApplicationAccess(deps), pipelineAPI.validateWorkflowTemplate)
+	protected.GET("/workflow-templates/:id", requirePermission(deps.Access, deps.Logger, "workflow.read"), sharedApplicationAccess(deps), pipelineAPI.getWorkflowTemplate)
+	protected.PUT("/workflow-templates/:id", auditAction(deps.Audits, deps.Logger, "workflow_template.update", "release_workflow_template"), requirePermission(deps.Access, deps.Logger, "workflow.update"), sharedApplicationAccess(deps), pipelineAPI.saveWorkflowTemplate)
+	protected.DELETE("/workflow-templates/:id", auditAction(deps.Audits, deps.Logger, "workflow_template.delete", "release_workflow_template"), requirePermission(deps.Access, deps.Logger, "workflow.delete"), sharedApplicationAccess(deps), pipelineAPI.deleteWorkflowTemplate)
+	protected.GET("/build-plans", requirePermission(deps.Access, deps.Logger, "build_plan.read"), sharedApplicationAccess(deps), pipelineAPI.listBuildPlans)
+	protected.POST("/build-plans", auditAction(deps.Audits, deps.Logger, "build_plan.create", "build_plan"), requirePermission(deps.Access, deps.Logger, "build_plan.create"), sharedApplicationAccess(deps), pipelineAPI.createBuildPlan)
 	protected.GET("/build-plans/:id/artifacts", requirePermission(deps.Access, deps.Logger, "artifact.read"), artifactAPI.listBuildPlan)
 	protected.POST("/build-plans/:id/applications/:application_id/artifacts/upload", auditAction(deps.Audits, deps.Logger, "artifact.upload", "artifact"), requirePermission(deps.Access, deps.Logger, "artifact.create"), artifactAPI.uploadBuildPlan)
-	protected.PUT("/build-plans/:id", auditAction(deps.Audits, deps.Logger, "build_plan.update", "build_plan"), requirePermission(deps.Access, deps.Logger, "build_plan.update"), pipelineAPI.updateBuildPlan)
-	protected.PATCH("/build-plans/:id/status", auditAction(deps.Audits, deps.Logger, "build_plan.status.update", "build_plan"), requirePermission(deps.Access, deps.Logger, "build_plan.update"), pipelineAPI.setBuildPlanStatus)
-	protected.DELETE("/build-plans/:id", auditAction(deps.Audits, deps.Logger, "build_plan.delete", "build_plan"), requirePermission(deps.Access, deps.Logger, "build_plan.delete"), pipelineAPI.deleteBuildPlan)
-	protected.GET("/artifacts/:id", requirePermission(deps.Access, deps.Logger, "artifact.read"), artifactAPI.get)
-	protected.GET("/artifacts/:id/download", requirePermission(deps.Access, deps.Logger, "artifact.read"), artifactAPI.download)
-	protected.POST("/workflows/deployment-script/check", requirePermission(deps.Access, deps.Logger, "workflow.update"), pipelineAPI.checkDeploymentScript)
-	protected.GET("/image-registries", requirePermission(deps.Access, deps.Logger, "image_registry.read"), pipelineAPI.listRegistries)
-	protected.POST("/image-registries", auditAction(deps.Audits, deps.Logger, "image_registry.create", "image_registry"), requirePermission(deps.Access, deps.Logger, "image_registry.create"), pipelineAPI.createRegistry)
-	protected.GET("/image-registries/:id/deployment-options", requirePermission(deps.Access, deps.Logger, "image_registry.read"), requirePermission(deps.Access, deps.Logger, "image_registry.execute"), pipelineAPI.deploymentRegistryOptions)
-	protected.POST("/image-registries/test", auditAction(deps.Audits, deps.Logger, "image_registry.test", "image_registry"), requirePermission(deps.Access, deps.Logger, "image_registry.execute"), pipelineAPI.testRegistry)
-	protected.POST("/deployment-plans/script/check", requireAnyPermission(deps.Access, deps.Logger, "deployment_plan.create", "deployment_plan.update"), pipelineAPI.checkDeploymentScript)
-	protected.GET("/deployment-plans", requirePermission(deps.Access, deps.Logger, "deployment_plan.read"), pipelineAPI.listDeploymentPlans)
-	protected.POST("/deployment-plans", auditAction(deps.Audits, deps.Logger, "deployment_plan.create", "deployment_plan"), requirePermission(deps.Access, deps.Logger, "deployment_plan.create"), pipelineAPI.createDeploymentPlan)
-	protected.PUT("/deployment-plans/:id", auditAction(deps.Audits, deps.Logger, "deployment_plan.update", "deployment_plan"), requirePermission(deps.Access, deps.Logger, "deployment_plan.update"), pipelineAPI.updateDeploymentPlan)
-	protected.PATCH("/deployment-plans/:id/status", auditAction(deps.Audits, deps.Logger, "deployment_plan.status.update", "deployment_plan"), requirePermission(deps.Access, deps.Logger, "deployment_plan.update"), pipelineAPI.setDeploymentPlanStatus)
-	protected.DELETE("/deployment-plans/:id", auditAction(deps.Audits, deps.Logger, "deployment_plan.delete", "deployment_plan"), requirePermission(deps.Access, deps.Logger, "deployment_plan.delete"), pipelineAPI.deleteDeploymentPlan)
-	protected.GET("/release-plans", requirePermission(deps.Access, deps.Logger, "release_plan.read"), pipelineAPI.listReleasePlans)
-	protected.POST("/release-plans", auditAction(deps.Audits, deps.Logger, "release_plan.create", "release_plan"), requirePermission(deps.Access, deps.Logger, "release_plan.create"), pipelineAPI.createReleasePlan)
-	protected.GET("/release-plans/:id", requirePermission(deps.Access, deps.Logger, "release_plan.read"), pipelineAPI.getReleasePlan)
-	protected.PUT("/release-plans/:id", auditAction(deps.Audits, deps.Logger, "release_plan.update", "release_plan"), requirePermission(deps.Access, deps.Logger, "release_plan.update"), pipelineAPI.updateReleasePlan)
-	protected.PUT("/release-plans/:id/configuration", auditAction(deps.Audits, deps.Logger, "release_plan.configuration.update", "release_plan"), requirePermission(deps.Access, deps.Logger, "release_plan.update"), pipelineAPI.saveReleasePlanConfiguration)
-	protected.PATCH("/release-plans/:id/status", auditAction(deps.Audits, deps.Logger, "release_plan.status.update", "release_plan"), requirePermission(deps.Access, deps.Logger, "release_plan.update"), pipelineAPI.setReleasePlanStatus)
-	protected.DELETE("/release-plans/:id", auditAction(deps.Audits, deps.Logger, "release_plan.delete", "release_plan"), requirePermission(deps.Access, deps.Logger, "release_plan.delete"), pipelineAPI.deleteReleasePlan)
-	protected.POST("/release-plans/:id/executions", auditAction(deps.Audits, deps.Logger, "release_plan.execute", "release_plan_execution"), requirePermission(deps.Access, deps.Logger, "release_plan.execute"), pipelineAPI.createReleasePlanExecution)
-	protected.PUT("/release-plans/:id/groups/:group_id", auditAction(deps.Audits, deps.Logger, "release_group.update", "release_plan"), requirePermission(deps.Access, deps.Logger, "release_plan.update"), pipelineAPI.updateReleaseGroup)
-	protected.GET("/pipeline-runs", requirePermission(deps.Access, deps.Logger, "pipeline_run.read"), pipelineAPI.listRuns)
-	protected.GET("/pipeline-runs/latest-by-workflow", requirePermission(deps.Access, deps.Logger, "pipeline_run.read"), pipelineAPI.latestWorkflowRuns)
-	protected.GET("/pipeline-runs/:id", requirePermission(deps.Access, deps.Logger, "pipeline_run.read"), pipelineAPI.getRun)
-	protected.GET("/pipeline-runs/:id/tasks", requirePermission(deps.Access, deps.Logger, "pipeline_run.read"), pipelineAPI.listPipelineNodeRuns)
-	protected.GET("/pipeline-runs/:id/check-deliveries", requirePermission(deps.Access, deps.Logger, "pipeline_run.read"), pipelineAPI.listCheckDeliveries)
-	protected.GET("/pipeline-runs/:id/check-reports", requirePermission(deps.Access, deps.Logger, "pipeline_run.read"), pipelineAPI.listPipelineCheckReports)
-	protected.GET("/application-databases/:id/migrations", requirePermission(deps.Access, deps.Logger, "application_database.read"), pipelineAPI.listDatabaseMigrations)
-	protected.GET("/application-databases", requirePermission(deps.Access, deps.Logger, "application_database.read"), pipelineAPI.listApplicationDatabases)
-	protected.POST("/application-databases/test", auditAction(deps.Audits, deps.Logger, "application_database.test", "application_database"), requirePermission(deps.Access, deps.Logger, "application_database.create"), pipelineAPI.saveApplicationDatabase)
-	protected.POST("/application-databases/:id/test", auditAction(deps.Audits, deps.Logger, "application_database.test", "application_database"), requirePermission(deps.Access, deps.Logger, "application_database.update"), pipelineAPI.saveApplicationDatabase)
-	protected.POST("/application-databases", auditAction(deps.Audits, deps.Logger, "application_database.create", "application_database"), requirePermission(deps.Access, deps.Logger, "application_database.create"), pipelineAPI.saveApplicationDatabase)
-	protected.PUT("/application-databases/:id", auditAction(deps.Audits, deps.Logger, "application_database.update", "application_database"), requirePermission(deps.Access, deps.Logger, "application_database.update"), pipelineAPI.saveApplicationDatabase)
-	protected.DELETE("/application-databases/:id", auditAction(deps.Audits, deps.Logger, "application_database.delete", "application_database"), requirePermission(deps.Access, deps.Logger, "application_database.delete"), pipelineAPI.deleteApplicationDatabase)
-	protected.GET("/environment-policies/reviewers", requirePermission(deps.Access, deps.Logger, "environment_policy.read"), pipelineAPI.listPolicyReviewers)
-	protected.GET("/environment-policies", requirePermission(deps.Access, deps.Logger, "environment_policy.read"), pipelineAPI.listEnvironmentPolicies)
-	protected.PUT("/environment-policies/:id", auditAction(deps.Audits, deps.Logger, "environment_policy.update", "environment_policy"), requirePermission(deps.Access, deps.Logger, "environment_policy.update"), pipelineAPI.saveEnvironmentPolicy)
-	protected.GET("/delivery-variables", requirePermission(deps.Access, deps.Logger, "delivery_variable.read"), pipelineAPI.listDeliveryVariables)
-	protected.GET("/delivery-variables/:id/revisions", requirePermission(deps.Access, deps.Logger, "delivery_variable.read"), pipelineAPI.listDeliveryVariableRevisions)
-	protected.GET("/delivery-variables/:id/revisions/:version", requirePermission(deps.Access, deps.Logger, "delivery_variable.read"), pipelineAPI.readDeliveryVariableRevision)
-	protected.POST("/delivery-variables/:id/revisions/:version/reveal", auditAction(deps.Audits, deps.Logger, "delivery_variable.reveal", "delivery_variable"), requirePermission(deps.Access, deps.Logger, "delivery_variable.read"), requirePermission(deps.Access, deps.Logger, "delivery_variable.reveal"), pipelineAPI.revealDeliveryVariableRevision)
-	protected.POST("/delivery-variables", auditAction(deps.Audits, deps.Logger, "delivery_variable.create", "delivery_variable"), requirePermission(deps.Access, deps.Logger, "delivery_variable.create"), pipelineAPI.saveDeliveryVariable)
-	protected.PUT("/delivery-variables/:id", auditAction(deps.Audits, deps.Logger, "delivery_variable.update", "delivery_variable"), requirePermission(deps.Access, deps.Logger, "delivery_variable.update"), pipelineAPI.saveDeliveryVariable)
-	protected.DELETE("/delivery-variables/:id", auditAction(deps.Audits, deps.Logger, "delivery_variable.delete", "delivery_variable"), requirePermission(deps.Access, deps.Logger, "delivery_variable.delete"), pipelineAPI.deleteDeliveryVariable)
-	protected.GET("/pipeline-runs/:id/logs", requirePermission(deps.Access, deps.Logger, "pipeline_run.read"), pipelineAPI.listRunLogs)
-	protected.GET("/pipeline-runs/:id/logs/ws", requirePermission(deps.Access, deps.Logger, "pipeline_run.read"), pipelineAPI.streamRunLogs)
-	protected.POST("/pipeline-runs/:id/execute", auditAction(deps.Audits, deps.Logger, "workflow_run.execute", "pipeline_run"), requirePermission(deps.Access, deps.Logger, "pipeline_run.execute"), pipelineAPI.executeRun)
-	protected.POST("/pipeline-runs/:id/stop", auditAction(deps.Audits, deps.Logger, "workflow_run.stop", "pipeline_run"), requirePermission(deps.Access, deps.Logger, "pipeline_run.execute"), pipelineAPI.stopRun)
-	protected.GET("/pipeline-runs/:id/retry-options", requirePermission(deps.Access, deps.Logger, "pipeline_run.read"), pipelineAPI.listRetryRunOptions)
-	protected.POST("/pipeline-runs/:id/retry", auditAction(deps.Audits, deps.Logger, "workflow_run.retry", "pipeline_run"), requirePermission(deps.Access, deps.Logger, "pipeline_run.execute"), pipelineAPI.retryRun)
-	protected.POST("/pipeline-runs/:id/advance", auditAction(deps.Audits, deps.Logger, "workflow_run.advance", "pipeline_run"), requirePermission(deps.Access, deps.Logger, "pipeline_run.execute"), pipelineAPI.advanceRun)
-	protected.POST("/pipeline-runs/:id/approve", auditAction(deps.Audits, deps.Logger, "workflow_run.approve", "pipeline_run"), requirePermission(deps.Access, deps.Logger, access.PermissionDeploymentReview), pipelineAPI.approveRun)
+	protected.PUT("/build-plans/:id", auditAction(deps.Audits, deps.Logger, "build_plan.update", "build_plan"), requirePermission(deps.Access, deps.Logger, "build_plan.update"), sharedApplicationAccess(deps), pipelineAPI.updateBuildPlan)
+	protected.PATCH("/build-plans/:id/status", auditAction(deps.Audits, deps.Logger, "build_plan.status.update", "build_plan"), requirePermission(deps.Access, deps.Logger, "build_plan.update"), sharedApplicationAccess(deps), pipelineAPI.setBuildPlanStatus)
+	protected.DELETE("/build-plans/:id", auditAction(deps.Audits, deps.Logger, "build_plan.delete", "build_plan"), requirePermission(deps.Access, deps.Logger, "build_plan.delete"), sharedApplicationAccess(deps), pipelineAPI.deleteBuildPlan)
+	protected.GET("/artifacts/:id", requirePermission(deps.Access, deps.Logger, "artifact.read"), sharedApplicationAccess(deps), artifactAPI.get)
+	protected.GET("/artifacts/:id/download", requirePermission(deps.Access, deps.Logger, "artifact.read"), sharedApplicationAccess(deps), artifactAPI.download)
+	protected.POST("/workflows/deployment-script/check", requirePermission(deps.Access, deps.Logger, "workflow.update"), sharedApplicationAccess(deps), pipelineAPI.checkDeploymentScript)
+	protected.GET("/image-registries", requirePermission(deps.Access, deps.Logger, "image_registry.read"), sharedApplicationAccess(deps), pipelineAPI.listRegistries)
+	protected.POST("/image-registries", auditAction(deps.Audits, deps.Logger, "image_registry.create", "image_registry"), requirePermission(deps.Access, deps.Logger, "image_registry.create"), sharedApplicationAccess(deps), pipelineAPI.createRegistry)
+	protected.GET("/image-registries/:id/deployment-options", requirePermission(deps.Access, deps.Logger, "image_registry.read"), requirePermission(deps.Access, deps.Logger, "image_registry.execute"), sharedApplicationAccess(deps), pipelineAPI.deploymentRegistryOptions)
+	protected.POST("/image-registries/test", auditAction(deps.Audits, deps.Logger, "image_registry.test", "image_registry"), requirePermission(deps.Access, deps.Logger, "image_registry.execute"), sharedApplicationAccess(deps), pipelineAPI.testRegistry)
+	protected.POST("/deployment-plans/script/check", requireAnyPermission(deps.Access, deps.Logger, "deployment_plan.create", "deployment_plan.update"), sharedApplicationAccess(deps), pipelineAPI.checkDeploymentScript)
+	protected.GET("/deployment-plans", requirePermission(deps.Access, deps.Logger, "deployment_plan.read"), sharedApplicationAccess(deps), pipelineAPI.listDeploymentPlans)
+	protected.POST("/deployment-plans", auditAction(deps.Audits, deps.Logger, "deployment_plan.create", "deployment_plan"), requirePermission(deps.Access, deps.Logger, "deployment_plan.create"), sharedApplicationAccess(deps), pipelineAPI.createDeploymentPlan)
+	protected.PUT("/deployment-plans/:id", auditAction(deps.Audits, deps.Logger, "deployment_plan.update", "deployment_plan"), requirePermission(deps.Access, deps.Logger, "deployment_plan.update"), sharedApplicationAccess(deps), pipelineAPI.updateDeploymentPlan)
+	protected.PATCH("/deployment-plans/:id/status", auditAction(deps.Audits, deps.Logger, "deployment_plan.status.update", "deployment_plan"), requirePermission(deps.Access, deps.Logger, "deployment_plan.update"), sharedApplicationAccess(deps), pipelineAPI.setDeploymentPlanStatus)
+	protected.DELETE("/deployment-plans/:id", auditAction(deps.Audits, deps.Logger, "deployment_plan.delete", "deployment_plan"), requirePermission(deps.Access, deps.Logger, "deployment_plan.delete"), sharedApplicationAccess(deps), pipelineAPI.deleteDeploymentPlan)
+	protected.GET("/release-plans", requirePermission(deps.Access, deps.Logger, "release_plan.read"), sharedApplicationAccess(deps), pipelineAPI.listReleasePlans)
+	protected.POST("/release-plans", auditAction(deps.Audits, deps.Logger, "release_plan.create", "release_plan"), requirePermission(deps.Access, deps.Logger, "release_plan.create"), sharedApplicationAccess(deps), pipelineAPI.createReleasePlan)
+	protected.GET("/release-plans/:id", requirePermission(deps.Access, deps.Logger, "release_plan.read"), sharedApplicationAccess(deps), pipelineAPI.getReleasePlan)
+	protected.PUT("/release-plans/:id", auditAction(deps.Audits, deps.Logger, "release_plan.update", "release_plan"), requirePermission(deps.Access, deps.Logger, "release_plan.update"), sharedApplicationAccess(deps), pipelineAPI.updateReleasePlan)
+	protected.PUT("/release-plans/:id/configuration", auditAction(deps.Audits, deps.Logger, "release_plan.configuration.update", "release_plan"), requirePermission(deps.Access, deps.Logger, "release_plan.update"), sharedApplicationAccess(deps), pipelineAPI.saveReleasePlanConfiguration)
+	protected.PATCH("/release-plans/:id/status", auditAction(deps.Audits, deps.Logger, "release_plan.status.update", "release_plan"), requirePermission(deps.Access, deps.Logger, "release_plan.update"), sharedApplicationAccess(deps), pipelineAPI.setReleasePlanStatus)
+	protected.DELETE("/release-plans/:id", auditAction(deps.Audits, deps.Logger, "release_plan.delete", "release_plan"), requirePermission(deps.Access, deps.Logger, "release_plan.delete"), sharedApplicationAccess(deps), pipelineAPI.deleteReleasePlan)
+	protected.POST("/release-plans/:id/executions", auditAction(deps.Audits, deps.Logger, "release_plan.execute", "release_plan_execution"), requirePermission(deps.Access, deps.Logger, "release_plan.execute"), sharedApplicationAccess(deps), pipelineAPI.createReleasePlanExecution)
+	protected.PUT("/release-plans/:id/groups/:group_id", auditAction(deps.Audits, deps.Logger, "release_group.update", "release_plan"), requirePermission(deps.Access, deps.Logger, "release_plan.update"), sharedApplicationAccess(deps), pipelineAPI.updateReleaseGroup)
+	protected.GET("/pipeline-runs", requirePermission(deps.Access, deps.Logger, "pipeline_run.read"), sharedApplicationAccess(deps), pipelineAPI.listRuns)
+	protected.GET("/pipeline-runs/latest-by-workflow", requirePermission(deps.Access, deps.Logger, "pipeline_run.read"), sharedApplicationAccess(deps), pipelineAPI.latestWorkflowRuns)
+	protected.GET("/pipeline-runs/:id", requirePermission(deps.Access, deps.Logger, "pipeline_run.read"), sharedApplicationAccess(deps), pipelineAPI.getRun)
+	protected.GET("/pipeline-runs/:id/tasks", requirePermission(deps.Access, deps.Logger, "pipeline_run.read"), sharedApplicationAccess(deps), pipelineAPI.listPipelineNodeRuns)
+	protected.GET("/pipeline-runs/:id/check-deliveries", requirePermission(deps.Access, deps.Logger, "pipeline_run.read"), sharedApplicationAccess(deps), pipelineAPI.listCheckDeliveries)
+	protected.GET("/pipeline-runs/:id/check-reports", requirePermission(deps.Access, deps.Logger, "pipeline_run.read"), sharedApplicationAccess(deps), pipelineAPI.listPipelineCheckReports)
+	protected.GET("/application-databases/:id/migrations", requirePermission(deps.Access, deps.Logger, "application_database.read"), sharedApplicationAccess(deps), pipelineAPI.listDatabaseMigrations)
+	protected.GET("/application-databases", requirePermission(deps.Access, deps.Logger, "application_database.read"), sharedApplicationAccess(deps), pipelineAPI.listApplicationDatabases)
+	protected.POST("/application-databases/test", auditAction(deps.Audits, deps.Logger, "application_database.test", "application_database"), requirePermission(deps.Access, deps.Logger, "application_database.create"), sharedApplicationAccess(deps), pipelineAPI.saveApplicationDatabase)
+	protected.POST("/application-databases/:id/test", auditAction(deps.Audits, deps.Logger, "application_database.test", "application_database"), requirePermission(deps.Access, deps.Logger, "application_database.update"), sharedApplicationAccess(deps), pipelineAPI.saveApplicationDatabase)
+	protected.POST("/application-databases", auditAction(deps.Audits, deps.Logger, "application_database.create", "application_database"), requirePermission(deps.Access, deps.Logger, "application_database.create"), sharedApplicationAccess(deps), pipelineAPI.saveApplicationDatabase)
+	protected.PUT("/application-databases/:id", auditAction(deps.Audits, deps.Logger, "application_database.update", "application_database"), requirePermission(deps.Access, deps.Logger, "application_database.update"), sharedApplicationAccess(deps), pipelineAPI.saveApplicationDatabase)
+	protected.DELETE("/application-databases/:id", auditAction(deps.Audits, deps.Logger, "application_database.delete", "application_database"), requirePermission(deps.Access, deps.Logger, "application_database.delete"), sharedApplicationAccess(deps), pipelineAPI.deleteApplicationDatabase)
+	protected.GET("/environment-policies/reviewers", requirePermission(deps.Access, deps.Logger, "environment_policy.read"), sharedApplicationAccess(deps), pipelineAPI.listPolicyReviewers)
+	protected.GET("/environment-policies", requirePermission(deps.Access, deps.Logger, "environment_policy.read"), sharedApplicationAccess(deps), pipelineAPI.listEnvironmentPolicies)
+	protected.PUT("/environment-policies/:id", auditAction(deps.Audits, deps.Logger, "environment_policy.update", "environment_policy"), requirePermission(deps.Access, deps.Logger, "environment_policy.update"), sharedApplicationAccess(deps), pipelineAPI.saveEnvironmentPolicy)
+	protected.GET("/delivery-variables", requirePermission(deps.Access, deps.Logger, "delivery_variable.read"), sharedApplicationAccess(deps), pipelineAPI.listDeliveryVariables)
+	protected.GET("/delivery-variables/:id/revisions", requirePermission(deps.Access, deps.Logger, "delivery_variable.read"), sharedApplicationAccess(deps), pipelineAPI.listDeliveryVariableRevisions)
+	protected.GET("/delivery-variables/:id/revisions/:version", requirePermission(deps.Access, deps.Logger, "delivery_variable.read"), sharedApplicationAccess(deps), pipelineAPI.readDeliveryVariableRevision)
+	protected.POST("/delivery-variables/:id/revisions/:version/reveal", auditAction(deps.Audits, deps.Logger, "delivery_variable.reveal", "delivery_variable"), requirePermission(deps.Access, deps.Logger, "delivery_variable.read"), requirePermission(deps.Access, deps.Logger, "delivery_variable.reveal"), sharedApplicationAccess(deps), pipelineAPI.revealDeliveryVariableRevision)
+	protected.POST("/delivery-variables", auditAction(deps.Audits, deps.Logger, "delivery_variable.create", "delivery_variable"), requirePermission(deps.Access, deps.Logger, "delivery_variable.create"), sharedApplicationAccess(deps), pipelineAPI.saveDeliveryVariable)
+	protected.PUT("/delivery-variables/:id", auditAction(deps.Audits, deps.Logger, "delivery_variable.update", "delivery_variable"), requirePermission(deps.Access, deps.Logger, "delivery_variable.update"), sharedApplicationAccess(deps), pipelineAPI.saveDeliveryVariable)
+	protected.DELETE("/delivery-variables/:id", auditAction(deps.Audits, deps.Logger, "delivery_variable.delete", "delivery_variable"), requirePermission(deps.Access, deps.Logger, "delivery_variable.delete"), sharedApplicationAccess(deps), pipelineAPI.deleteDeliveryVariable)
+	protected.GET("/pipeline-runs/:id/logs", requirePermission(deps.Access, deps.Logger, "pipeline_run.read"), sharedApplicationAccess(deps), pipelineAPI.listRunLogs)
+	protected.GET("/pipeline-runs/:id/logs/ws", requirePermission(deps.Access, deps.Logger, "pipeline_run.read"), sharedApplicationAccess(deps), pipelineAPI.streamRunLogs)
+	protected.POST("/pipeline-runs/:id/execute", auditAction(deps.Audits, deps.Logger, "workflow_run.execute", "pipeline_run"), requirePermission(deps.Access, deps.Logger, "pipeline_run.execute"), sharedApplicationAccess(deps), pipelineAPI.executeRun)
+	protected.POST("/pipeline-runs/:id/stop", auditAction(deps.Audits, deps.Logger, "workflow_run.stop", "pipeline_run"), requirePermission(deps.Access, deps.Logger, "pipeline_run.execute"), sharedApplicationAccess(deps), pipelineAPI.stopRun)
+	protected.GET("/pipeline-runs/:id/retry-options", requirePermission(deps.Access, deps.Logger, "pipeline_run.read"), sharedApplicationAccess(deps), pipelineAPI.listRetryRunOptions)
+	protected.POST("/pipeline-runs/:id/retry", auditAction(deps.Audits, deps.Logger, "workflow_run.retry", "pipeline_run"), requirePermission(deps.Access, deps.Logger, "pipeline_run.execute"), sharedApplicationAccess(deps), pipelineAPI.retryRun)
+	protected.POST("/pipeline-runs/:id/advance", auditAction(deps.Audits, deps.Logger, "workflow_run.advance", "pipeline_run"), requirePermission(deps.Access, deps.Logger, "pipeline_run.execute"), sharedApplicationAccess(deps), pipelineAPI.advanceRun)
+	protected.POST("/pipeline-runs/:id/approve", auditAction(deps.Audits, deps.Logger, "workflow_run.approve", "pipeline_run"), requirePermission(deps.Access, deps.Logger, access.PermissionDeploymentReview), sharedApplicationAccess(deps), pipelineAPI.approveRun)
 
 	clusterAPI := clusterHandler{docker: deps.Docker, kube: deps.Kubernetes, access: deps.Access, logger: deps.Logger}
 	protected.GET("/docker/endpoints", requirePermission(deps.Access, deps.Logger, access.PermissionClusterRead), clusterAPI.listDockerEndpoints)
@@ -379,7 +386,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 
 	hostAPI := hostHandler{service: deps.Hosts, logger: deps.Logger}
 	protected.GET("/hosts", requireAnyPermission(deps.Access, deps.Logger, access.PermissionClusterRead, access.PermissionDeploymentRead), hostAPI.list)
-	protected.GET("/hosts/workflows", requireAnyPermission(deps.Access, deps.Logger, access.PermissionClusterRead, access.PermissionDeploymentRead), requirePermission(deps.Access, deps.Logger, "workflow.read"), pipelineAPI.listHostWorkflows)
+	protected.GET("/hosts/workflows", requireAnyPermission(deps.Access, deps.Logger, access.PermissionClusterRead, access.PermissionDeploymentRead), requirePermission(deps.Access, deps.Logger, "workflow.read"), sharedApplicationAccess(deps), pipelineAPI.listHostWorkflows)
 	protected.GET("/hosts/statuses", requireAnyPermission(deps.Access, deps.Logger, access.PermissionClusterRead, access.PermissionDeploymentRead), hostAPI.listStatuses)
 	protected.GET("/hosts/:id", requireAnyPermission(deps.Access, deps.Logger, access.PermissionClusterRead, access.PermissionDeploymentRead), hostAPI.get)
 	protected.GET("/hosts/:id/resources", requireAnyPermission(deps.Access, deps.Logger, access.PermissionClusterRead, access.PermissionDeploymentRead), hostAPI.resources)

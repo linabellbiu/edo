@@ -54,9 +54,13 @@ func (s *Service) requireDeliveryPermissionWithDatabase(ctx context.Context, db 
 		s.logger.Error("交付权限服务不可用", "operation", "delivery_permission", "project_id", scope.ProjectID, "actor_id", actorID, "permission", permission, "err", denied)
 		return denied
 	}
-	authorization, err := access.FreshProjectPermissions(db, ctx, actorID, scope.ProjectID)
-	if err != nil || !authorization.Permissions[permission] {
-		s.logger.Error("交付执行权限不足", "operation", "delivery_permission", "project_id", scope.ProjectID, "actor_id", actorID, "permission", permission, "err", err)
+	grant := access.ApplicationExecutionAccessFromContext(ctx)
+	authorization, err := access.FreshApplicationExecutionPermissions(db, ctx, actorID, grant)
+	if err != nil || !authorization.Permissions[permission] || grant != (access.ApplicationExecutionAccess{}) && !authorization.Permissions["pipeline_run.execute"] {
+		if err == nil {
+			err = denied
+		}
+		s.logger.Error("交付执行权限不足", "operation", "delivery_permission", "project_id", scope.ProjectID, "access_project_id", grant.ProjectID, "actor_id", actorID, "permission", permission, "err", err)
 		return denied
 	}
 	return nil
@@ -69,7 +73,11 @@ func (s *Service) requirePipelineExecutionPermission(ctx context.Context, run mo
 			"project_id", run.ProjectID, "department_id", run.DepartmentID, "actor_id", snapshot.AuthorityID, "err", cicd.ErrExecutionAuthorization)
 		return cicd.ErrExecutionAuthorization
 	}
-	return s.requireDeliveryPermission(ctx, snapshot.AuthorityID, "pipeline_run.execute")
+	if grant := access.RunApplicationExecutionAccess(run); grant != (access.ApplicationExecutionAccess{}) && snapshot.AuthorityID != run.CreatedBy {
+		s.logger.ErrorContext(ctx, "共享流水线授权人与发起人不一致", "operation", "pipeline_execution_actor", "pipeline_run_id", run.ID, "actor_id", snapshot.AuthorityID, "err", cicd.ErrExecutionAuthorization)
+		return cicd.ErrExecutionAuthorization
+	}
+	return s.requireDeliveryPermission(withRunApplicationExecutionAccess(ctx, run), snapshot.AuthorityID, "pipeline_run.execute")
 }
 
 func (s *Service) DatabaseMigrations(ctx context.Context, id string) ([]model.ApplicationDatabaseMigration, error) {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import client from '@/api/client'
+import { useApplicationOperationResources, mergeApplicationResourceOptions } from '@/composables/useApplicationOperationResources'
 import { apiErrorMessage } from '@/api/resources'
 import ComposeTaskFields from '@/components/ComposeTaskFields.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -9,24 +10,27 @@ import type { DeploymentCommandPlan } from '@/utils/deploymentCommandPreview'
 
 const props = defineProps<{ reportValidation?:boolean; modelValue: DeploymentExecutionConfig; plan: WorkflowDeploymentPlan; disabled?: boolean; editPermission?: string; applicationID?: string; applicationName?: string; buildNodes?: WorkflowNode[]; hideScript?: boolean; hideComposeSettings?:boolean; kubernetesRegistryOnly?:boolean; registryTarget?:HTMLElement; timeoutMin?:number }>()
 const emit = defineEmits<{ 'update:modelValue': [value: DeploymentExecutionConfig]; 'update:timeoutSeconds':[value:number]; 'validation-change':[issues:string[]] }>()
-const auth = useAuthStore(), variables = ref<Array<{name:string;is_secret:boolean}>>([]), builds = ref<PipelineBuildPlan[]>([]), error = ref('')
+const auth = useAuthStore(), projectVariables = ref<Array<{name:string;is_secret:boolean}>>([]), projectBuilds = ref<PipelineBuildPlan[]>([]), error = ref('')
+const operationResources = useApplicationOperationResources()
+const variables = computed(() => [...new Map([...(operationResources?.restricts(props.applicationID)?[]:projectVariables.value),...(operationResources?.rows('delivery_variables',props.applicationID)||[]).filter(item => !item.kind?.startsWith('config_') && (!item.usage || item.usage === 'deploy'))].map(item => [item.name,item])).values()])
+const builds = computed(() => mergeApplicationResourceOptions(projectBuilds.value, operationResources?.rows('build_plans',props.applicationID).filter(item => item.is_active), operationResources?.restricts(props.applicationID)))
 let controller: AbortController | undefined
 const permission = computed(() => props.editPermission || 'deployment_plan.update')
 const canEdit = computed(() => !props.disabled && auth.canAny([permission.value]) && Boolean(auth.user?.project_id) && auth.user?.project_id === localStorage.getItem('edo.project'))
-const identity = () => JSON.stringify([auth.user?.id, auth.user?.project_id, auth.user?.permissions, auth.user?.is_superuser, localStorage.getItem('edo.project')])
+const identity = () => JSON.stringify([auth.user?.id, auth.user?.project_id, auth.user?.permissions, auth.user?.is_superuser, props.applicationID, operationResources?.restricts(props.applicationID), localStorage.getItem('edo.project')])
 watch(() => JSON.stringify([identity(),props.plan.kind]), async () => {
   controller?.abort(); controller = new AbortController()
   const {signal} = controller, scope = identity(), project = auth.user?.project_id
-  variables.value = []; builds.value = []; error.value = ''
-  if (!project || localStorage.getItem('edo.project') !== project) return
+  projectVariables.value = []; projectBuilds.value = []; error.value = ''
+  if (!project || localStorage.getItem('edo.project') !== project || operationResources?.restricts(props.applicationID)) return
   const options = { signal, headers: { 'X-EDO-Project-ID': project } }
   const result = await Promise.allSettled([
     auth.canAny(['delivery_variable.read']) ? client.get('/delivery-variables', options) : Promise.resolve({data:{variables:[]}}),
     props.plan.kind!=='kubernetes'&&auth.canAny(['build_plan.read']) ? client.get('/build-plans', options) : Promise.resolve({data:{build_plans:[]}}),
   ])
   if (signal.aborted || scope !== identity()) return
-  if (result[0].status === 'fulfilled') variables.value = result[0].value.data.variables.filter((item:{project_id:string;kind?:string;usage?:string}) => item.project_id === project && !item.kind?.startsWith('config_') && (!item.usage || item.usage === 'deploy'))
-  if (result[1].status === 'fulfilled') builds.value = result[1].value.data.build_plans.filter((item:PipelineBuildPlan) => item.is_active)
+  if (result[0].status === 'fulfilled') projectVariables.value = result[0].value.data.variables.filter((item:{project_id:string;kind?:string;usage?:string}) => item.project_id === project && !item.kind?.startsWith('config_') && (!item.usage || item.usage === 'deploy'))
+  if (result[1].status === 'fulfilled') projectBuilds.value = result[1].value.data.build_plans.filter((item:PipelineBuildPlan) => item.is_active)
   error.value = result.filter(item => item.status === 'rejected').map(item => apiErrorMessage((item as PromiseRejectedResult).reason)).join('；')
 }, { immediate: true })
 onBeforeUnmount(() => controller?.abort())

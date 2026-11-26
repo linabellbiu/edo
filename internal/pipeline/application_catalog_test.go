@@ -1,0 +1,251 @@
+package pipeline
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+
+	"edo/internal/access"
+	"edo/internal/database"
+	"edo/internal/model"
+	"edo/internal/testutil"
+)
+
+type applicationCatalogFixture struct {
+	service    *Service
+	db         *gorm.DB
+	owner      context.Context
+	shared     context.Context
+	app        model.Application
+	assignment model.ApplicationProjectAssignment
+	role       string
+	repoID     string
+	workflow   model.ReleaseWorkflow
+}
+
+func newApplicationCatalogFixture(t *testing.T) *applicationCatalogFixture {
+	t.Helper()
+	service, db, _, repoID := newPipelineTestService(t)
+	testutil.CreateAdmin(t, db)
+	var admin model.User
+	if err := db.First(&admin, "username = ?", "admin").Error; err != nil {
+		t.Fatal(err)
+	}
+	permissions, err := access.NewService(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := permissions.CreateProject(t.Context(), &admin, "资源目录目标", "", admin.DepartmentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor, err := permissions.CreateUser(t.Context(), "catalog_operator", "目录操作者", "correct horse battery staple", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	role, err := permissions.CreateRole(t.Context(), access.RoleInput{Name: "application_catalog_role", DisplayName: "应用操作目录", Permissions: []string{"application.read", "workflow.read", "repository.read", "build_plan.read", "deployment_plan.read", "image_registry.read", "deployment.read", "cluster.read", "delivery_variable.read", "application_database.read", "notification.read"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := permissions.SetProjectMember(t.Context(), &admin, target.ID, actor.ID, role.ID); err != nil {
+		t.Fatal(err)
+	}
+	owner := database.WithDepartmentScope(t.Context(), database.DepartmentScope{UserID: admin.ID, DepartmentID: admin.DepartmentID, ProjectID: database.DefaultProjectID(admin.DepartmentID)})
+	app := model.Application{ID: uuid.NewString(), Name: "catalog_application", RepositoryID: repoID, ProjectID: database.DefaultProjectID(admin.DepartmentID), DepartmentID: admin.DepartmentID}
+	workflow := model.ReleaseWorkflow{ID: uuid.NewString(), ApplicationID: app.ID, Name: "应用目录流水线"}
+	assignment := model.ApplicationProjectAssignment{ID: uuid.NewString(), ApplicationID: app.ID, TargetProjectID: target.ID}
+	for _, row := range []any{&app, &workflow, &assignment} {
+		if err := db.WithContext(owner).Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	shared := access.WithApplicationExecutionAccess(database.WithDepartmentScope(t.Context(), database.DepartmentScope{UserID: actor.ID, DepartmentID: app.DepartmentID, ProjectID: app.ProjectID}), access.ApplicationExecutionAccess{ProjectID: target.ID, AssignmentID: assignment.ID, ApplicationID: app.ID})
+	service.ConfigureDeliveryAccess(permissions)
+	return &applicationCatalogFixture{service: service, db: db, owner: owner, shared: shared, app: app, assignment: assignment, role: role.ID, repoID: repoID, workflow: workflow}
+}
+func (f *applicationCatalogFixture) save(t *testing.T, c model.WorkflowNodeConfig) {
+	t.Helper()
+	f.workflow.Stages = []model.WorkflowStage{{ID: "deploy", Tasks: []model.WorkflowNode{{ID: "task", Type: model.WorkflowNodeDeploy, Config: c}}}}
+	if err := f.db.WithContext(f.owner).Model(&model.ReleaseWorkflow{}).Where("uuid = ?", f.workflow.ID).Select("stages").Updates(f.workflow).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+func (f *applicationCatalogFixture) put(t *testing.T, rows ...any) {
+	t.Helper()
+	for _, row := range rows {
+		if err := f.db.WithContext(f.owner).Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestApplicationOperationCatalogUsesExactReferencesAndSafeFields(t *testing.T) {
+	f := newApplicationCatalogFixture(t)
+	registry := model.ImageRegistry{ID: uuid.NewString(), Name: "关联仓库", Namespace: "team", Endpoint: "https://registry.example", Username: "hidden-login", CredentialCiphertext: "never-return-registry-secret"}
+	hiddenRegistry := model.ImageRegistry{ID: uuid.NewString(), Name: "无关仓库"}
+	build := model.BuildPlan{ID: uuid.NewString(), Name: "关联构建", Kind: model.BuildPlanDockerfile, ImageRegistryID: registry.ID}
+	hiddenBuild := model.BuildPlan{ID: uuid.NewString(), Name: "无关构建"}
+	cluster := model.KubernetesCluster{ID: uuid.NewString(), Name: "准确集群", KubeconfigCiphertext: "never-return-kubeconfig", DefaultNamespace: "apps"}
+	environment := model.Environment{ID: uuid.NewString(), Name: "准确环境"}
+	hiddenEnvironment := model.Environment{ID: uuid.NewString(), Name: "无关环境"}
+	target := model.DeploymentTarget{ID: uuid.NewString(), Name: "应用目标", Platform: model.DeploymentKubernetes, RuntimeID: cluster.ID, EnvironmentID: environment.ID}
+	variable := model.DeliveryVariable{ID: uuid.NewString(), Name: "SHARED_USED", Kind: "plain", Usage: "deploy", EnvironmentID: environment.ID, ScopeKey: uuid.NewString()}
+	appVariable := model.DeliveryVariable{ID: uuid.NewString(), Name: "APP_CONFIG", Kind: "config_yaml", Usage: "deploy", ApplicationID: f.app.ID, ScopeKey: uuid.NewString(), IsSecret: true, Version: 1}
+	hiddenVariable := model.DeliveryVariable{ID: uuid.NewString(), Name: "HIDDEN_GLOBAL", Kind: "plain", Usage: "deploy", ScopeKey: uuid.NewString()}
+	otherAppVariable := model.DeliveryVariable{ID: uuid.NewString(), Name: "SHARED_USED", Kind: "plain", Usage: "deploy", ApplicationID: uuid.NewString(), ScopeKey: uuid.NewString()}
+	wrongEnvironment := model.DeliveryVariable{ID: uuid.NewString(), Name: "SHARED_USED", Kind: "plain", Usage: "deploy", EnvironmentID: hiddenEnvironment.ID, ScopeKey: uuid.NewString()}
+	plan := model.DeploymentPlan{ID: uuid.NewString(), Name: "关联部署", Kind: model.DeploymentPlanKubernetes, DeploymentTargetID: target.ID, ExecutionConfig: &model.DeploymentExecutionConfig{ArtifactBuildPlanID: build.ID, VariableNames: []string{variable.Name}}}
+	f.put(t, &registry, &hiddenRegistry, &build, &hiddenBuild, &cluster, &environment, &hiddenEnvironment, &target, &variable, &appVariable, &hiddenVariable, &otherAppVariable, &wrongEnvironment, &plan)
+	f.put(t, &model.DeliveryVariableRevision{ID: uuid.NewString(), VariableID: appVariable.ID, Version: 1, Value: "never-return-variable-body", Ciphertext: "never-return-variable-ciphertext"})
+	f.save(t, model.WorkflowNodeConfig{DeploymentPlanID: plan.ID})
+	result, err := f.service.ListApplicationOperationResources(f.shared, f.app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.OwnerProjectID != f.app.ProjectID || result.AccessProjectID != f.assignment.TargetProjectID || len(result.Repositories) != 1 || len(result.Repositories[0]) != 4 || len(result.BuildPlans) != 1 || len(result.ImageRegistries) != 1 || len(result.DeploymentPlans) != 1 || len(result.Clusters) != 1 || len(result.Environments) != 1 || len(result.DeliveryVariables) != 2 {
+		t.Fatalf("目录未保留准确引用及安全仓库字段: %+v", result)
+	}
+	encoded, _ := json.Marshal(result)
+	for _, forbidden := range []string{hiddenRegistry.ID, hiddenBuild.ID, hiddenEnvironment.ID, hiddenVariable.ID, otherAppVariable.ID, wrongEnvironment.ID, "never-return-", "hidden-login", "clone_url", "credential_id"} {
+		if strings.Contains(string(encoded), forbidden) {
+			t.Fatalf("目录泄漏未关联资源或凭据: %s", forbidden)
+		}
+	}
+	allowed, err := f.service.AllowedApplicationResourceIDs(f.shared, f.app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !allowed["deployment_target"][target.ID] || !allowed["image_registry"][registry.ID] || !allowed["delivery_variable"][variable.ID] || allowed["delivery_variable"][wrongEnvironment.ID] {
+		t.Fatalf("引用集合错误: %+v", allowed)
+	}
+	if err := f.db.Where("role_id = ? AND permission IN ?", f.role, []string{"image_registry.read", "delivery_variable.read"}).Delete(&model.RolePermission{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	restricted, err := f.service.ListApplicationOperationResources(f.shared, f.app.ID)
+	if err != nil || len(restricted.ImageRegistries) != 0 || len(restricted.DeliveryVariables) != 0 || len(restricted.BuildPlans) != 1 {
+		t.Fatalf("未按目标当前权限独立裁剪目录: %+v %v", restricted, err)
+	}
+	if err := f.db.Delete(&model.ApplicationProjectAssignment{}, "uuid = ?", f.assignment.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.ListApplicationOperationResources(f.shared, f.app.ID); !errors.Is(err, access.ErrAccessDelegationDenied) {
+		t.Fatalf("撤销后仍能访问目录: %v", err)
+	}
+}
+
+func TestAssignedWorkflowResourcesRejectNestedUnassociatedReferences(t *testing.T) {
+	f := newApplicationCatalogFixture(t)
+	registry := model.ImageRegistry{ID: uuid.NewString(), Name: "关联镜像仓库"}
+	hidden := model.ImageRegistry{ID: uuid.NewString(), Name: "其他镜像仓库"}
+	selectedVar := model.DeliveryVariable{ID: uuid.NewString(), Name: "ALLOWED", Kind: "plain", Usage: "deploy", ScopeKey: uuid.NewString()}
+	hiddenVar := model.DeliveryVariable{ID: uuid.NewString(), Name: "HIDDEN", Kind: "plain", Usage: "deploy", ScopeKey: uuid.NewString()}
+	config := model.DeliveryVariable{ID: uuid.NewString(), Name: "配置文件", Kind: "config_yaml", Usage: "deploy", ScopeKey: uuid.NewString()}
+	f.put(t, &registry, &hidden, &selectedVar, &hiddenVar, &config)
+	f.save(t, model.WorkflowNodeConfig{DeploymentRegistryID: registry.ID, VariableNames: []string{selectedVar.Name}, ConfigurationFiles: []model.DeploymentConfigFile{{ID: config.ID, Path: "app.yaml"}}})
+	validate := func(c model.WorkflowNodeConfig) error {
+		return f.service.ValidateAssignedWorkflowResources(f.shared, f.app.ID, model.WorkflowNode{}, []model.WorkflowStage{{Tasks: []model.WorkflowNode{{Type: model.WorkflowNodeDeploy, Config: c}}}})
+	}
+	for _, c := range []model.WorkflowNodeConfig{
+		{InlineBuild: &model.BuildPlan{ImageRegistryID: registry.ID, Script: "user inline config"}},
+		{InlineDeploymentPlan: &model.WorkflowDeploymentPlan{ExecutionConfig: &model.DeploymentExecutionConfig{DeploymentRegistryID: registry.ID, ConfigurationFiles: []model.DeploymentConfigFile{{ID: config.ID, Path: "settings.yaml"}}}}},
+		{VariableNames: []string{selectedVar.Name}},
+	} {
+		if err := validate(c); err != nil {
+			t.Fatalf("已关联资源与新内联参数应可用: %v", err)
+		}
+	}
+	for _, c := range []model.WorkflowNodeConfig{
+		{InlineBuild: &model.BuildPlan{ImageRegistryID: hidden.ID}},
+		{InlineDeploymentPlan: &model.WorkflowDeploymentPlan{ExecutionConfig: &model.DeploymentExecutionConfig{DeploymentRegistryID: hidden.ID}}},
+		{DeploymentOverride: &model.WorkflowDeploymentOverride{DeploymentRegistryID: &hidden.ID}},
+		{DeploymentOverride: &model.WorkflowDeploymentOverride{PlanSnapshot: &model.WorkflowDeploymentPlanSnapshot{ExecutionConfig: &model.DeploymentExecutionConfig{ComposeSource: &model.WorkflowComposeSource{Kind: "configuration", ConfigurationID: hiddenVar.ID}}}}},
+		{ComposeSource: &model.WorkflowComposeSource{Kind: "configuration", ConfigurationID: hiddenVar.ID}},
+		{VariableNames: []string{hiddenVar.Name}},
+	} {
+		if err := validate(c); !errors.Is(err, ErrAssignedApplicationResource) {
+			t.Fatalf("不得从嵌套参数引入无关资源: %+v err=%v", c, err)
+		}
+	}
+	spoof := access.WithApplicationExecutionAccess(f.shared, access.ApplicationExecutionAccess{ProjectID: f.assignment.TargetProjectID, AssignmentID: f.assignment.ID, ApplicationID: uuid.NewString()})
+	if _, err := f.service.AllowedApplicationResourceIDs(spoof, f.app.ID); !errors.Is(err, access.ErrAccessDelegationDenied) {
+		t.Fatalf("另一应用的分配不得作为此应用能力: %v", err)
+	}
+}
+
+func TestApplicationOperationCatalogBatchesReferences(t *testing.T) {
+	f := newApplicationCatalogFixture(t)
+	count := atomic.Int32{}
+	if err := f.db.Callback().Query().After("gorm:query").Register("test:catalog-query-count", func(*gorm.DB) { count.Add(1) }); err != nil {
+		t.Fatal(err)
+	}
+	defer f.db.Callback().Query().Remove("test:catalog-query-count")
+	measure := func(n int) int32 {
+		plans := make([]model.BuildPlan, 0, n)
+		tasks := make([]model.WorkflowNode, 0, n)
+		for i := 0; i < n; i++ {
+			plan := model.BuildPlan{ID: uuid.NewString(), Name: fmt.Sprintf("plan-%d-%d", n, i), Kind: model.BuildPlanScript}
+			plans = append(plans, plan)
+			tasks = append(tasks, model.WorkflowNode{ID: plan.ID, Type: model.WorkflowNodeBuild, Config: model.WorkflowNodeConfig{BuildPlanID: plan.ID}})
+		}
+		f.put(t, &plans)
+		f.workflow.Stages = []model.WorkflowStage{{Tasks: tasks}}
+		if err := f.db.WithContext(f.owner).Model(&model.ReleaseWorkflow{}).Where("uuid = ?", f.workflow.ID).Select("stages").Updates(f.workflow).Error; err != nil {
+			t.Fatal(err)
+		}
+		count.Store(0)
+		result, err := f.service.ListApplicationOperationResources(f.shared, f.app.ID)
+		if err != nil || len(result.BuildPlans) != n {
+			t.Fatalf("批量目录读取失败: %v", err)
+		}
+		return count.Load()
+	}
+	one, many := measure(1), measure(40)
+	if many != one || many > 25 {
+		t.Fatalf("目录查询数不能随资源条数增长: one=%d many=%d", one, many)
+	}
+}
+
+func TestAssignedWorkflowVariableNameCannotReadUnassociatedEnvironmentOverride(t *testing.T) {
+	f := newApplicationCatalogFixture(t)
+	environment := model.Environment{ID: uuid.NewString(), Name: "应用另一目标环境"}
+	global := model.DeliveryVariable{ID: uuid.NewString(), Name: "SHARED_NAME", Kind: "plain", Usage: "build", ScopeKey: uuid.NewString()}
+	override := model.DeliveryVariable{ID: uuid.NewString(), Name: global.Name, Kind: "plain", Usage: "build", EnvironmentID: environment.ID, ScopeKey: uuid.NewString()}
+	f.put(t, &environment, &global, &override)
+	f.workflow.Stages = []model.WorkflowStage{{Tasks: []model.WorkflowNode{
+		{ID: "global", Type: model.WorkflowNodeBuild, Config: model.WorkflowNodeConfig{VariableNames: []string{global.Name}}},
+		{ID: "environment", Type: model.WorkflowNodeBuild, Config: model.WorkflowNodeConfig{VariableEnvironmentID: environment.ID}},
+	}}}
+	if err := f.db.WithContext(f.owner).Model(&model.ReleaseWorkflow{}).Where("uuid = ?", f.workflow.ID).Select("stages").Updates(f.workflow).Error; err != nil {
+		t.Fatal(err)
+	}
+	err := f.service.ValidateAssignedWorkflowResources(f.shared, f.app.ID, model.WorkflowNode{}, []model.WorkflowStage{{Tasks: []model.WorkflowNode{{Type: model.WorkflowNodeBuild, Config: model.WorkflowNodeConfig{VariableNames: []string{global.Name}, VariableEnvironmentID: environment.ID}}}}})
+	if !errors.Is(err, ErrAssignedApplicationResource) {
+		t.Fatalf("已关联全局变量不能授权未关联的同名环境覆盖: %v", err)
+	}
+}
+
+func TestApplicationOperationCatalogDockerEndpointHasOnlySelectorMetadata(t *testing.T) {
+	f := newApplicationCatalogFixture(t)
+	host := model.Host{ID: uuid.NewString(), Name: "应用部署主机", Mode: model.HostModeSSH}
+	endpoint := model.DockerEndpoint{ID: uuid.NewString(), Name: "应用 Docker", HostID: host.ID, Host: "tcp://private-host:2376", TLSCiphertext: "private-tls", SSHCredentialCiphertext: "private-ssh"}
+	hidden := model.DockerEndpoint{ID: uuid.NewString(), Name: "其他 Docker", Host: "tcp://other-host:2376"}
+	f.put(t, &host, &endpoint, &hidden)
+	f.save(t, model.WorkflowNodeConfig{InlineDeploymentPlan: &model.WorkflowDeploymentPlan{DeploymentTarget: &model.DeploymentTarget{Platform: model.DeploymentDocker, HostID: host.ID, RuntimeID: endpoint.ID}}})
+	result, err := f.service.ListApplicationOperationResources(f.shared, f.app.ID)
+	if err != nil || len(result.DockerEndpoints) != 1 || len(result.DockerEndpoints[0]) != 3 || result.DockerEndpoints[0]["id"] != endpoint.ID {
+		t.Fatalf("Docker 目录必须只包含准确目标及必要字段: %+v %v", result.DockerEndpoints, err)
+	}
+	encoded, _ := json.Marshal(result)
+	for _, forbidden := range []string{hidden.ID, "private-tls", "private-ssh", "tcp://"} {
+		if strings.Contains(string(encoded), forbidden) {
+			t.Fatalf("Docker 候选泄漏连接信息或无关目标: %s", forbidden)
+		}
+	}
+}

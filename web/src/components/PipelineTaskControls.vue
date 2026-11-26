@@ -1,37 +1,42 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import client from '@/api/client'
+import { useApplicationOperationResources, mergeApplicationResourceOptions } from '@/composables/useApplicationOperationResources'
 import ComposeTaskFields from '@/components/ComposeTaskFields.vue'
 import { apiErrorMessage } from '@/api/resources'
 import { useAuthStore } from '@/stores/auth'
 import type { WorkflowNode, WorkflowNodeConfig } from '@/types/pipeline'
 const props=defineProps<{node:WorkflowNode;disabled:boolean;buildNodes:WorkflowNode[];scriptBuild?:boolean;applicationID?:string;applicationName?:string}>()
 const emit=defineEmits<{change:[config:Partial<WorkflowNodeConfig>]}>()
-const auth=useAuthStore(),variables=ref<Array<{name:string;is_secret:boolean;usage?:string;kind?:string;auto_deploy?:boolean}>>([]),databases=ref<Array<{id:string;name:string}>>([]),environments=ref<Array<{id:string;name:string}>>([]),error=ref('')
+const auth=useAuthStore(),projectVariables=ref<Array<{name:string;is_secret:boolean;usage?:string;kind?:string;auto_deploy?:boolean}>>([]),projectDatabases=ref<Array<{id:string;name:string}>>([]),projectEnvironments=ref<Array<{id:string;name:string}>>([]),error=ref('')
+const operationResources=useApplicationOperationResources()
+const variables=computed(()=>[...new Map([...(operationResources?.restricts(props.applicationID)?[]:projectVariables.value),...(operationResources?.rows('delivery_variables',props.applicationID)||[])].map(item=>[item.name,item])).values()])
+const databases=computed(()=>mergeApplicationResourceOptions(projectDatabases.value,operationResources?.rows('databases',props.applicationID),operationResources?.restricts(props.applicationID)))
+const environments=computed(()=>mergeApplicationResourceOptions(projectEnvironments.value,operationResources?.rows('environments',props.applicationID),operationResources?.restricts(props.applicationID)))
 let revision=0,disposed=false
 let controller:AbortController|undefined
 const selectedProject=ref(readSelectedProject())
 function readSelectedProject(){return typeof localStorage==='undefined'?'':localStorage.getItem('edo.project')||''}
 function project(){const selected=readSelectedProject();return selected&&selected===auth.user?.project_id?selected:''}
-function context(){return JSON.stringify([auth.user?.id,auth.user?.department_id,auth.user?.project_id,auth.user?.is_superuser,[...(auth.user?.permissions||[])].sort(),readSelectedProject(),props.node.type])}
+function context(){return JSON.stringify([auth.user?.id,auth.user?.department_id,auth.user?.project_id,auth.user?.is_superuser,[...(auth.user?.permissions||[])].sort(),readSelectedProject(),props.applicationID,props.node.type,operationResources?.restricts(props.applicationID)])}
 const canEdit=computed(()=>!props.disabled&&!!selectedProject.value&&!!project()&&auth.canAny(['workflow.update']))
 function change(config:Partial<WorkflowNodeConfig>){if(!props.disabled&&project()&&auth.canAny(['workflow.update']))emit('change',config)}
 async function load(){
  const request=++revision,identity=context(),projectID=project();controller?.abort();controller=new AbortController();const signal=controller.signal
- variables.value=[];databases.value=[];environments.value=[];error.value=''
- if(!projectID||!auth.canAny(['workflow.read'])||props.node.type==='build')return
+ projectVariables.value=[];projectDatabases.value=[];projectEnvironments.value=[];error.value=''
+ if(!projectID||!auth.canAny(['workflow.read'])||props.node.type==='build'||operationResources?.restricts(props.applicationID))return
  const options={headers:{'X-EDO-Project-ID':projectID},signal}
  try{
   const [v,d,e]=await Promise.all([auth.canAny(['delivery_variable.read'])?client.get('/delivery-variables',options):Promise.resolve({data:{variables:[]}}),auth.canAny(['application_database.read'])?client.get('/application-databases',options):Promise.resolve({data:{databases:[]}}),auth.canAny(['deployment.read'])?client.get('/environments',options):Promise.resolve({data:{environments:[]}})])
   if(disposed||signal.aborted||request!==revision||identity!==context())return
-  variables.value=v.data.variables.filter((item:{project_id:string})=>item.project_id===projectID).map((item:{name:string;is_secret:boolean;usage?:string;kind?:string;auto_deploy?:boolean})=>({name:item.name,is_secret:item.is_secret,...(item.usage?{usage:item.usage}:{}),...(item.kind?{kind:item.kind}:{}),...(item.auto_deploy?{auto_deploy:true}:{})}))
-  databases.value=d.data.databases.filter((item:{project_id:string})=>item.project_id===projectID);environments.value=e.data.environments.filter((item:{project_id:string})=>item.project_id===projectID)
+  projectVariables.value=v.data.variables.filter((item:{project_id:string})=>item.project_id===projectID).map((item:{name:string;is_secret:boolean;usage?:string;kind?:string;auto_deploy?:boolean})=>({name:item.name,is_secret:item.is_secret,...(item.usage?{usage:item.usage}:{}),...(item.kind?{kind:item.kind}:{}),...(item.auto_deploy?{auto_deploy:true}:{})}))
+  projectDatabases.value=d.data.databases.filter((item:{project_id:string})=>item.project_id===projectID);projectEnvironments.value=e.data.environments.filter((item:{project_id:string})=>item.project_id===projectID)
  }catch(cause){if(!disposed&&!signal.aborted&&request===revision&&identity===context())error.value=apiErrorMessage(cause)}
 }
 function projectChanged(event:Event){if(event.type==='storage'&&(event as StorageEvent).key!==null&&(event as StorageEvent).key!=='edo.project')return;selectedProject.value=readSelectedProject();void load()}
 watch(context,()=>{selectedProject.value=readSelectedProject();void load()},{immediate:true,flush:'sync'})
 onMounted(()=>{window.addEventListener('storage',projectChanged);window.addEventListener('edo:projects-changed',projectChanged)})
-onBeforeUnmount(()=>{disposed=true;revision++;controller?.abort();variables.value=[];databases.value=[];environments.value=[];window.removeEventListener('storage',projectChanged);window.removeEventListener('edo:projects-changed',projectChanged)})
+onBeforeUnmount(()=>{disposed=true;revision++;controller?.abort();projectVariables.value=[];projectDatabases.value=[];projectEnvironments.value=[];window.removeEventListener('storage',projectChanged);window.removeEventListener('edo:projects-changed',projectChanged)})
 const variableOptions=computed(()=>{
  const available=variables.value.filter(item=>!item.kind?.startsWith('config_')&&(!item.usage||item.usage===(props.node.type==='deploy'?'deploy':'build'))&&(props.node.type!=='deploy'||!item.auto_deploy||props.node.config.variable_names?.includes(item.name)))
  return Array.from(new Set(available.map(v=>v.name))).map(name=>({value:name,label:name+(available.some(v=>v.name===name&&v.kind==='env_file')?' · env_file':available.some(v=>v.name===name&&v.kind==='env_text')?' · environment':'')+(available.some(v=>v.name===name&&v.is_secret)?' · 密钥':'')}))

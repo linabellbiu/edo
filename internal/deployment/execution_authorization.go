@@ -46,6 +46,7 @@ func (s *Service) executionAuthority(ctx context.Context, record *model.Deployme
 		return "", s.executionAuthorizationDenied(ctx, record, "deployment_execution_identity", record.RequestedBy, "", ErrExecutionAuthorization)
 	}
 	actorID, permission := record.RequestedBy, access.PermissionDeploymentExecute
+	var grant access.ApplicationExecutionAccess
 	if record.Operation == model.DeploymentRelease && record.PipelineRunID != "" {
 		if record.ApplicationID == "" || record.WorkflowNodeID == "" {
 			return "", s.executionAuthorizationDenied(ctx, record, "deployment_pipeline_identity", actorID, "pipeline_run.execute", ErrExecutionAuthorization)
@@ -65,10 +66,14 @@ func (s *Service) executionAuthority(ctx context.Context, record *model.Deployme
 		}
 		// 自动流水线的请求人可能是 system，只沿快照中已冻结的实际授权人执行。
 		actorID, permission = snapshot.AuthorityID, "pipeline_run.execute"
+		grant = access.RunApplicationExecutionAccess(run)
+		if grant != (access.ApplicationExecutionAccess{}) && actorID != run.CreatedBy {
+			return "", s.executionAuthorizationDenied(ctx, record, "deployment_shared_pipeline_actor", actorID, permission, ErrExecutionAuthorization)
+		}
 	} else if scope.UserID != "" && scope.UserID != record.RequestedBy {
 		return "", s.executionAuthorizationDenied(ctx, record, "deployment_execution_requester", actorID, permission, ErrExecutionAuthorization)
 	}
-	if err := s.requireCurrentActorPermission(ctx, record, actorID, permission); err != nil {
+	if err := s.requireActorPermission(ctx, record, actorID, permission, grant); err != nil {
 		return "", err
 	}
 	return actorID, nil
@@ -76,13 +81,17 @@ func (s *Service) executionAuthority(ctx context.Context, record *model.Deployme
 
 // requireCurrentActorPermission 复用冻结归属，以数据库中的当前身份和授权判定副作用执行权限。
 func (s *Service) requireCurrentActorPermission(ctx context.Context, record *model.DeploymentRecord, actorID, permission string) error {
+	return s.requireActorPermission(ctx, record, actorID, permission, access.ApplicationExecutionAccess{})
+}
+
+func (s *Service) requireActorPermission(ctx context.Context, record *model.DeploymentRecord, actorID, permission string, grant access.ApplicationExecutionAccess) error {
 	if err := s.requireExecutionScope(ctx, record); err != nil {
 		return err
 	}
 	if strings.TrimSpace(actorID) == "" {
 		return s.executionAuthorizationDenied(ctx, record, "deployment_execution_identity", actorID, permission, ErrExecutionAuthorization)
 	}
-	authorization, err := access.FreshProjectPermissions(s.db, ctx, actorID, record.ProjectID)
+	authorization, err := access.FreshApplicationExecutionPermissions(s.db, ctx, actorID, grant)
 	if err != nil || !authorization.Permissions[permission] {
 		return s.executionAuthorizationDenied(ctx, record, "deployment_execution_permission", actorID, permission, err)
 	}

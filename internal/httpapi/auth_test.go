@@ -19,6 +19,7 @@ import (
 
 	"edo/internal/access"
 	"edo/internal/account"
+	"edo/internal/applicationassignment"
 	artifactmanager "edo/internal/artifact"
 	"edo/internal/audit"
 	"edo/internal/auth"
@@ -216,12 +217,13 @@ func newAuthTestRouter(t *testing.T, configure ...func(*Dependencies, *gorm.DB))
 		Access:     accessService, Audits: auditService,
 		Departments: departmentService,
 		Credentials: credentialService, Repositories: repositoryService, Pipelines: pipelineService,
-		ProjectTransfers: projecttransfer.New(db, logger),
-		Realtime:         realtimeBus,
-		Artifacts:        artifactService,
-		Kubernetes:       kubernetesService,
-		Deployments:      deploymentService,
-		Configurations:   configurationService,
+		ProjectTransfers:       projecttransfer.New(db, logger),
+		ApplicationAssignments: applicationassignment.New(db, accessService, logger),
+		Realtime:               realtimeBus,
+		Artifacts:              artifactService,
+		Kubernetes:             kubernetesService,
+		Deployments:            deploymentService,
+		Configurations:         configurationService,
 	}
 	for _, option := range configure {
 		option(&deps, db)

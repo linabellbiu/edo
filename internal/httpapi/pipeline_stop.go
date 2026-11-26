@@ -11,7 +11,7 @@ import (
 
 func (h pipelineHandler) stopRun(c *gin.Context) {
 	user, _ := currentUser(c)
-	run, err := h.service.StopRun(c.Request.Context(), c.Param("id"), user.ID)
+	run, err := h.service.StopRun(pipelineRequestContext(c), c.Param("id"), user.ID)
 	if err != nil {
 		h.logger.Warn("流水线停止请求失败", "operation", "pipeline_stop_request", "request_id", requestIDFrom(c), "pipeline_run_id", c.Param("id"), "err", err)
 		switch {

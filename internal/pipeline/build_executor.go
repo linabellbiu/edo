@@ -75,6 +75,7 @@ func (s *Service) executeBuildTask(ctx context.Context, payload BuildTaskPayload
 			taskFailureState(payload.PipelineRunID, jobID, payload.WorkflowNodeID, model.PipelineRunRunning), false,
 			"构建任务配置不完整，请检查流水线和构建方案", err)
 	}
+	ctx = withRunApplicationExecutionAccess(ctx, prepared.run)
 	ctx = withPipelineNodeLog(ctx, prepared.node.ID, prepared.node.Name)
 	ctx = withExecutionDiagnosticRedactions(ctx, func() []string {
 		values := append([]string{}, prepared.diagnosticRedactions...)

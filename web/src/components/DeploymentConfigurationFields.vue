@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { MinusCircle, PlusCircle } from 'lucide-vue-next'
 import client from '@/api/client'
+import { useApplicationOperationResources, mergeApplicationResourceOptions } from '@/composables/useApplicationOperationResources'
 import { apiErrorMessage } from '@/api/resources'
 import { useAuthStore } from '@/stores/auth'
 import type { DeploymentInput, WorkflowNode, WorkflowNodeConfig } from '@/types/pipeline'
@@ -15,11 +16,15 @@ const emit = defineEmits<{ change: [config: Partial<WorkflowNodeConfig>]; 'valid
 const auth = useAuthStore()
 type Configuration = { id: string; name: string; kind: string; version: number; is_active: boolean; project_id: string; application_id?: string; environment_id?: string }
 type Registry = { id: string; name: string; namespace: string; project_id: string; is_active: boolean }
-const configurations = ref<Configuration[]>([]), registries = ref<Registry[]>([]), loading = ref(false), error = ref(''), loadedIdentity = ref('')
+const projectConfigurations = ref<Configuration[]>([]), projectRegistries = ref<Registry[]>([]), projectLoading = ref(false), error = ref(''), loadedIdentity = ref('')
+const operationResources = useApplicationOperationResources()
+const loading = computed(() => operationResources?.restricts(props.applicationID) ? operationResources.loading.value : projectLoading.value)
+const configurations = computed(() => mergeApplicationResourceOptions<Configuration>(projectConfigurations.value, operationResources?.rows('delivery_variables', props.applicationID).filter(item => item.kind.startsWith('config_') && item.is_active && (!item.application_id || item.application_id === props.applicationID) && (!item.environment_id || !props.environmentID || item.environment_id === props.environmentID)), operationResources?.restricts(props.applicationID)))
+const registries = computed(() => mergeApplicationResourceOptions<Registry>(projectRegistries.value, operationResources?.rows('image_registries', props.applicationID).filter(item => item.is_active), operationResources?.restricts(props.applicationID)))
 const optionsByRow = ref<Record<number, { images: string[]; tags: string[]; error: string; loading: boolean }>>({})
 let revision = 0, controller: AbortController | undefined
 const optionRequests = new Map<number, AbortController>()
-function identity() { return JSON.stringify([auth.user?.id, auth.user?.project_id, auth.user?.permissions, auth.user?.is_superuser, auth.authorizationState, props.applicationID, props.environmentID, props.deploymentPlan?.kind, localStorage.getItem('edo.project')]) }
+function identity() { return JSON.stringify([auth.user?.id, auth.user?.project_id, auth.user?.permissions, auth.user?.is_superuser, auth.authorizationState, props.applicationID, props.environmentID, props.deploymentPlan?.kind, operationResources?.restricts(props.applicationID), localStorage.getItem('edo.project')]) }
 const kubernetesImage = computed(() => props.deploymentPlan?.kind === 'kubernetes')
 const kubernetesRegistryOnly = computed(() => kubernetesImage.value&&props.registryOnly)
 const canRead = computed(() => !kubernetesImage.value && auth.authorizationState === 'ready' && auth.canAny(['delivery_variable.read']))
@@ -29,17 +34,18 @@ async function load() {
  const request = ++revision, scope = identity(), project = auth.user?.project_id
  controller?.abort(); controller = new AbortController(); const signal = controller.signal
  optionRequests.forEach(request => request.abort()); optionRequests.clear(); optionsByRow.value = {}
- configurations.value = []; registries.value = []; error.value = ''; loadedIdentity.value = ''; loading.value = false
+ projectConfigurations.value = []; projectRegistries.value = []; error.value = ''; loadedIdentity.value = ''; projectLoading.value = false
  if (!project || localStorage.getItem('edo.project') !== project) return
- loading.value = true
+ if (operationResources?.restricts(props.applicationID)) { loadedIdentity.value = scope; return }
+ projectLoading.value = true
  const options = { headers: { 'X-EDO-Project-ID': project }, signal }
  const results = await Promise.allSettled([canRead.value ? client.get('/delivery-variables', options) : Promise.resolve({ data: { variables: [] } }), canReadRegistry.value ? client.get('/image-registries', options) : Promise.resolve({ data: { image_registries: [] } })])
  if (signal.aborted || request !== revision || scope !== identity()) return
  const [configs, images] = results
- if (configs.status === 'fulfilled') configurations.value = configs.value.data.variables.filter((item: Configuration) => item.project_id === project && item.kind.startsWith('config_') && item.is_active && (!item.application_id || !props.applicationID || item.application_id === props.applicationID) && (!item.environment_id || !props.environmentID || item.environment_id === props.environmentID))
- if (images.status === 'fulfilled') registries.value = images.value.data.image_registries.filter((item: Registry) => item.project_id === project && item.is_active)
+ if (configs.status === 'fulfilled') projectConfigurations.value = configs.value.data.variables.filter((item: Configuration) => item.project_id === project && item.kind.startsWith('config_') && item.is_active && (!item.application_id || !props.applicationID || item.application_id === props.applicationID) && (!item.environment_id || !props.environmentID || item.environment_id === props.environmentID))
+ if (images.status === 'fulfilled') projectRegistries.value = images.value.data.image_registries.filter((item: Registry) => item.project_id === project && item.is_active)
  error.value = results.filter(item => item.status === 'rejected').map(item => apiErrorMessage((item as PromiseRejectedResult).reason)).join('；')
- loadedIdentity.value = scope; loading.value = false
+ loadedIdentity.value = scope; projectLoading.value = false
 }
 watch(identity, load, { immediate: true })
 function projectChanged() { void load() }
@@ -131,7 +137,9 @@ async function registryOptions(index: number, tags: boolean) {
  optionRequests.get(index)?.abort(); const controller = new AbortController(); optionRequests.set(index, controller); const scope = identity(), source = JSON.stringify(input)
  const state = optionsByRow.value[index] ||= { images: [], tags: [], error: '', loading: false }; state.loading = true; state.error = ''
  try {
-  const { data } = await client.get<{ options: string[] }>(`/image-registries/${encodeURIComponent(input.registry_id)}/deployment-options`, { params: tags ? { image: input.image } : {}, signal: controller.signal, headers: { 'X-EDO-Project-ID': auth.user!.project_id } })
+  const assigned = operationResources?.rows('image_registries', props.applicationID).some(item => item.id === input.registry_id)
+  const endpoint = assigned && props.applicationID ? `/applications/${encodeURIComponent(props.applicationID)}/image-registries/${encodeURIComponent(input.registry_id)}/deployment-options` : `/image-registries/${encodeURIComponent(input.registry_id)}/deployment-options`
+  const { data } = await client.get<{ options: string[] }>(endpoint, { params: tags ? { image: input.image } : {}, signal: controller.signal, headers: { 'X-EDO-Project-ID': auth.user!.project_id } })
   if (controller.signal.aborted || scope !== identity() || JSON.stringify(selected.value[index]) !== source) return
   if (tags) state.tags = data.options; else state.images = data.options
  } catch (cause) { if (!controller.signal.aborted && scope === identity()) state.error = tags ? apiErrorMessage(cause) : '此仓库无法列出镜像，请输入准确镜像名称后选择 Tag。' }

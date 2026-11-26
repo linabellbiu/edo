@@ -52,6 +52,8 @@ export interface InfrastructureHostStatus {
   capabilities: HostCapability[]
 }
 
+export type InfrastructureHostOption = Pick<InfrastructureHost, 'id' | 'name' | 'mode' | 'is_builtin' | 'is_active' | 'architecture' | 'environment_ids' | 'environment_id' | 'capabilities'> & Partial<Pick<InfrastructureHost, 'address' | 'ssh_port'>>
+
 export interface ClusterHost {
   id: string
   name: string
@@ -123,7 +125,7 @@ export function capabilityOf(host: InfrastructureHost, kind: HostCapabilityKind)
   return host.capabilities.find(capability => capability.kind === kind)
 }
 
-export function environmentIDsOf(host: InfrastructureHost) {
+export function environmentIDsOf(host: Pick<InfrastructureHost, 'environment_ids' | 'environment_id'>) {
   if (Array.isArray(host.environment_ids)) return [...new Set(host.environment_ids.filter(Boolean))]
   return host.environment_id ? [host.environment_id] : []
 }

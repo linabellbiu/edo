@@ -14,7 +14,7 @@ import (
 	"edo/internal/testutil"
 )
 
-func TestMoveApplicationIncludesWorkflowHistoryAndConfiguration(t *testing.T) {
+func TestMoveApplicationRejectsLegacyEntryAndPreservesHistoryAndConfiguration(t *testing.T) {
 	db := testutil.NewDatabase(t)
 	svc := New(db, nil)
 	source := database.DefaultProjectID(database.DefaultDepartmentID)
@@ -43,59 +43,32 @@ func TestMoveApplicationIncludesWorkflowHistoryAndConfiguration(t *testing.T) {
 		Authorize: func(*gorm.DB) error { authorizations++; return nil },
 		Audit:     func(*gorm.DB, Plan) error { audits++; return errors.New("audit unavailable") },
 	}
-	p, err := svc.Preview(ctx, source, input)
-	if err != nil {
-		t.Fatal(err)
+	for _, bundled := range []bool{false, true} {
+		if bundled {
+			input.Resources = append(input.Resources, Resource{Kind: "repository", ID: repo.ID})
+		}
+		preview, err := svc.Preview(ctx, source, input)
+		if !errors.Is(err, ErrApplicationAssignmentRequired) || preview.Confirmation != "" || len(preview.Resources) != 0 {
+			t.Fatalf("旧应用移动预览仍生成了可提交的计划: %+v %v", preview, err)
+		}
+		input.Confirmation = "旧客户端缓存的确认"
+		if _, err := svc.Move(ctx, source, input); !errors.Is(err, ErrApplicationAssignmentRequired) {
+			t.Fatalf("旧确认仍能提交应用或关联资源迁移: %v", err)
+		}
 	}
-	if len(p.Blockers) != 1 || p.Blockers[0].ID != repo.ID || p.Confirmation != "" {
-		t.Fatalf("必须明确提示未选仓库: %+v", p.Blockers)
-	}
-	input.Resources = append(input.Resources, Resource{Kind: "repository", ID: repo.ID})
-	p, err = svc.Preview(ctx, source, input)
-	if err != nil || len(p.Blockers) > 0 || len(p.Resources) != 4 || p.HistoryCount != 1 || p.Confirmation == "" {
-		t.Fatalf("预览未包含自动归属的流水线、配置和历史: %+v %v", p, err)
-	}
-	input.Confirmation = p.Confirmation
-	if err := db.Model(&run).Update("status", model.PipelineRunRunning).Error; err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.Move(ctx, source, input); !errors.Is(err, ErrConflict) {
-		t.Fatalf("已开始运行必须阻断: %v", err)
-	}
-	if err := db.Model(&run).Update("status", model.PipelineRunSucceeded).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Model(&repo).Update("name", "新仓库名").Error; err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.Move(ctx, source, input); !errors.Is(err, ErrConfirmation) {
-		t.Fatalf("仓库变化后旧预览必须作废: %v", err)
-	}
-	p, err = svc.Preview(ctx, source, input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	input.Confirmation = p.Confirmation
-	if _, err := svc.Move(ctx, source, input); err == nil || audits != 1 {
-		t.Fatalf("审计失败必须回滚: %v", err)
-	}
-	if err := db.First(&run, "uuid = ?", run.ID).Error; err != nil || run.ProjectID != source {
-		t.Fatalf("回滚后运行记录仍在原项目: %+v %v", run, err)
-	}
-	input.Audit = func(*gorm.DB, Plan) error { audits++; return nil }
-	if _, err := svc.Move(ctx, source, input); err != nil {
-		t.Fatal(err)
-	}
-	if audits != 2 || authorizations != 7 {
-		t.Fatalf("权限复核或审计次数不正确: %d %d", authorizations, audits)
+	if audits != 0 || authorizations != 0 {
+		t.Fatalf("旧应用迁移进入了执行事务: authorizations=%d audits=%d", authorizations, audits)
 	}
 	for table, id := range map[string]string{"applications": app.ID, "git_repositories": repo.ID, "release_workflows": wf.ID, "pipeline_runs": run.ID, "pipeline_node_runs": node.ID, "delivery_variables": variable.ID, "delivery_variable_revisions": revision.ID} {
 		var project string
-		if err := db.Table(table).Where("uuid = ?", id).Pluck("project_id", &project).Error; err != nil || project != target {
-			t.Fatalf("%s 归属=%s，期望 %s: %v", table, project, target, err)
+		if err := db.Table(table).Where("uuid = ?", id).Pluck("project_id", &project).Error; err != nil || project != source {
+			t.Fatalf("%s 未保留原项目: project=%s err=%v", table, project, err)
 		}
 	}
-	if err := db.First(&variable, "uuid = ?", variable.ID).Error; err != nil || variable.ScopeKey != model.DeliveryVariableScopeKey(target, app.ID, "", variable.Usage, variable.Name) {
-		t.Fatalf("变量作用域未随项目更新: %v", err)
+	if err := db.First(&variable, "uuid = ?", variable.ID).Error; err != nil || variable.ScopeKey != model.DeliveryVariableScopeKey(source, app.ID, "", variable.Usage, variable.Name) {
+		t.Fatalf("变量作用域被旧应用迁移改变: %v", err)
+	}
+	if err := db.First(&revision, "uuid = ?", revision.ID).Error; err != nil || revision.Version != 1 || revision.Value != "保留正文" {
+		t.Fatalf("变量历史版本或正文被旧应用迁移改变: %v", err)
 	}
 }

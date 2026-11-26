@@ -82,7 +82,7 @@ type releasePlanExecutionSelectionRequest struct {
 }
 
 func (h pipelineHandler) listReleasePlans(c *gin.Context) {
-	plans, err := h.service.ListReleasePlans(c.Request.Context())
+	plans, err := h.service.ListReleasePlans(pipelineRequestContext(c))
 	if err != nil {
 		h.writeError(c, "release_plan_list", err)
 		return
@@ -91,7 +91,7 @@ func (h pipelineHandler) listReleasePlans(c *gin.Context) {
 }
 
 func (h pipelineHandler) getReleasePlan(c *gin.Context) {
-	plan, err := h.service.FindReleasePlan(c.Request.Context(), c.Param("id"))
+	plan, err := h.service.FindReleasePlan(pipelineRequestContext(c), c.Param("id"))
 	if err != nil {
 		h.writeError(c, "release_plan_get", err)
 		return
@@ -121,7 +121,7 @@ func (h pipelineHandler) createReleasePlan(c *gin.Context) {
 		return
 	}
 	actor, _ := currentUser(c)
-	plan, err := h.service.CreateReleasePlan(c.Request.Context(), actor.ID, pipeline.ReleasePlanInput{
+	plan, err := h.service.CreateReleasePlan(pipelineRequestContext(c), actor.ID, pipeline.ReleasePlanInput{
 		Name: request.Name, Version: request.Version, Description: request.Description, Status: request.Status,
 		Groups: groups,
 	})
@@ -141,7 +141,7 @@ func (h pipelineHandler) updateReleasePlan(c *gin.Context) {
 		return
 	}
 	actor, _ := currentUser(c)
-	plan, err := h.service.UpdateReleasePlan(c.Request.Context(), c.Param("id"), actor.ID, pipeline.ReleasePlanInput{
+	plan, err := h.service.UpdateReleasePlan(pipelineRequestContext(c), c.Param("id"), actor.ID, pipeline.ReleasePlanInput{
 		Name: request.Name, Version: request.Version, Description: request.Description,
 	})
 	if err != nil {
@@ -160,7 +160,7 @@ func (h pipelineHandler) setReleasePlanStatus(c *gin.Context) {
 		return
 	}
 	actor, _ := currentUser(c)
-	plan, err := h.service.SetReleasePlanActive(c.Request.Context(), c.Param("id"), actor.ID, *request.Active)
+	plan, err := h.service.SetReleasePlanActive(pipelineRequestContext(c), c.Param("id"), actor.ID, *request.Active)
 	if err != nil {
 		h.writeError(c, "release_plan_status_update", err)
 		return
@@ -184,7 +184,7 @@ func (h pipelineHandler) saveReleasePlanConfiguration(c *gin.Context) {
 		})
 	}
 	actor, _ := currentUser(c)
-	plan, err := h.service.SaveReleasePlanConfiguration(c.Request.Context(), c.Param("id"), actor.ID, pipeline.ReleasePlanConfigurationInput{
+	plan, err := h.service.SaveReleasePlanConfiguration(pipelineRequestContext(c), c.Param("id"), actor.ID, pipeline.ReleasePlanConfigurationInput{
 		Description: request.Description, Groups: groups,
 	})
 	if err != nil {
@@ -196,7 +196,7 @@ func (h pipelineHandler) saveReleasePlanConfiguration(c *gin.Context) {
 }
 
 func (h pipelineHandler) deleteReleasePlan(c *gin.Context) {
-	if err := h.service.DeleteReleasePlan(c.Request.Context(), c.Param("id")); err != nil {
+	if err := h.service.DeleteReleasePlan(pipelineRequestContext(c), c.Param("id")); err != nil {
 		h.writeError(c, "release_plan_delete", err)
 		return
 	}
@@ -223,7 +223,7 @@ func (h pipelineHandler) createReleasePlanExecution(c *gin.Context) {
 		})
 	}
 	actor, _ := currentUser(c)
-	execution, err := h.service.CreateReleasePlanExecution(c.Request.Context(), c.Param("id"), actor.ID, pipeline.ReleasePlanExecutionInput{
+	execution, err := h.service.CreateReleasePlanExecution(pipelineRequestContext(c), c.Param("id"), actor.ID, pipeline.ReleasePlanExecutionInput{
 		RequestID: request.RequestID, ExpectedPlanUpdatedAt: request.ExpectedPlanUpdatedAt, Selections: selections,
 	})
 	if err != nil {
@@ -231,7 +231,7 @@ func (h pipelineHandler) createReleasePlanExecution(c *gin.Context) {
 		return
 	}
 	setAuditResourceID(c, execution.ID)
-	if reconciled, reconcileErr := h.service.ReconcileReleasePlanExecution(c.Request.Context(), execution.ID); reconcileErr == nil {
+	if reconciled, reconcileErr := h.service.ReconcileReleasePlanExecution(pipelineRequestContext(c), execution.ID); reconcileErr == nil {
 		execution = reconciled
 	} else {
 		h.logger.Error("发布计划已创建但首次推进失败", "operation", "release_plan_execution_reconcile", "request_id", requestIDFrom(c), "release_plan_execution_id", execution.ID, "err", reconcileErr)
@@ -264,9 +264,9 @@ func (h pipelineHandler) saveReleaseGroup(c *gin.Context, groupID string) {
 		err  error
 	)
 	if groupID == "" {
-		plan, err = h.service.CreateReleaseGroup(c.Request.Context(), c.Param("id"), input)
+		plan, err = h.service.CreateReleaseGroup(pipelineRequestContext(c), c.Param("id"), input)
 	} else {
-		plan, err = h.service.UpdateReleaseGroup(c.Request.Context(), c.Param("id"), groupID, input)
+		plan, err = h.service.UpdateReleaseGroup(pipelineRequestContext(c), c.Param("id"), groupID, input)
 	}
 	if err != nil {
 		h.writeError(c, "release_group_save", err)
@@ -292,7 +292,7 @@ func toReleaseApplicationInputs(requests []releaseApplicationRequest) []pipeline
 }
 
 func (h pipelineHandler) deleteReleaseGroup(c *gin.Context) {
-	plan, err := h.service.DeleteReleaseGroup(c.Request.Context(), c.Param("id"), c.Param("group_id"))
+	plan, err := h.service.DeleteReleaseGroup(pipelineRequestContext(c), c.Param("id"), c.Param("group_id"))
 	if err != nil {
 		h.writeError(c, "release_group_delete", err)
 		return

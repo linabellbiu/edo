@@ -20,7 +20,7 @@ async function harness({ codes = permissions, project = 'project-a', selected = 
     const request={method,path,body:method==='get'?undefined:JSON.parse(JSON.stringify(bodyOrOptions??null)),options:method==='get'?bodyOrOptions:options};requests.push(request)
     const handler={get,put,post}[method];if(handler){const value=await handler(request);if(value)return value}
     const projectID=request.options?.headers['X-EDO-Project-ID']||project,workflow=graph(projectID)
-    const data=path==='/workflows'?{workflows:[{...workflow,kind:'application',application_name:`应用 ${projectID}`}]}:path==='/settings/builtin-variables'?{variables:[{id:'builtin',kind:'environment',name:'EDO_COMMIT',scopes:['pipeline_script'],syntax:'$EDO_COMMIT',label:'提交'}]}:path==='/applications'?{applications:[{id:`app-${projectID}`,name:`应用 ${projectID}`,workflows:[workflow]}]}:path==='/workflow-templates'?{workflow_templates:[{...workflow,application_id:''}]}:path==='/build-plans'?{build_plans:[{id:`build-${projectID}`,name:'构建',is_active:true}]}:path==='/deployment-plans'?{deployment_plans:[{id:`deploy-${projectID}`,name:'部署',is_active:true}]}:path==='/notification-channels'?{channels:[{id:`channel-${projectID}`,name:'渠道',is_active:true,type:'webhook'}]}:path==='/delivery-variables'?{variables:[{project_id:projectID,name:`KEY_${projectID}`,is_secret:true,value:'不得保留'}]}:path==='/application-databases'?{databases:[{id:`db-${projectID}`,project_id:projectID,name:'数据库'}]}:path==='/environments'?{environments:[{id:`env-${projectID}`,project_id:projectID,name:'环境'}]}:{workflow,workflow_template:workflow,issues:[],valid:true}
+    const data=path==='/workflows'?{workflows:[{...workflow,kind:'application',application_name:`应用 ${projectID}`}]}:path==='/settings/builtin-variables'?{variables:[{id:'builtin',kind:'environment',name:'EDO_COMMIT',scopes:['pipeline_script'],syntax:'$EDO_COMMIT',label:'提交'}]}:path==='/applications'?{applications:[{id:`app-${projectID}`,project_id:projectID,name:`应用 ${projectID}`,workflows:[workflow]}]}:path==='/workflow-templates'?{workflow_templates:[{...workflow,application_id:''}]}:path==='/build-plans'?{build_plans:[{id:`build-${projectID}`,name:'构建',is_active:true}]}:path==='/deployment-plans'?{deployment_plans:[{id:`deploy-${projectID}`,name:'部署',is_active:true}]}:path==='/notification-channels'?{channels:[{id:`channel-${projectID}`,name:'渠道',is_active:true,type:'webhook'}]}:path==='/delivery-variables'?{variables:[{project_id:projectID,name:`KEY_${projectID}`,is_secret:true,value:'不得保留'}]}:path==='/application-databases'?{databases:[{id:`db-${projectID}`,project_id:projectID,name:'数据库'}]}:path==='/environments'?{environments:[{id:`env-${projectID}`,project_id:projectID,name:'环境'}]}:{workflow,workflow_template:workflow,issues:[],valid:true}
     return {data}
   }]))
   const props=vue.reactive({node:{id:'shell',type:'shell',name:'检查',config:{script:'echo ok'}},disabled:false,buildNodes:[]})
@@ -39,6 +39,21 @@ async function harness({ codes = permissions, project = 'project-a', selected = 
 }
 const writes=h=>h.requests.filter(item=>item.method!=='get')
 const changeProject=async(h,id)=>{h.storage.selected=id;h.window.dispatchEvent(new Event('edo:projects-changed'));h.auth.user.project_id=id;h.route.query={application:`app-${id}`,workflow:`flow-${id}`};h.state.resetScope?.();await settle()}
+
+test('共享引用目录挂起不阻塞应用图，目标项目目录不会混入候选，返回后只展示已关联项',async t=>{
+ const pending=deferred(),workflow=graph()
+ const h=await harness({get:request=>request.path==='/applications'?{data:{applications:[{id:'app-project-a',project_id:'owner-project',name:'共享应用',workflows:[workflow]}]}}:request.path==='/applications/app-project-a/operation-resources'?pending.promise:undefined});t.after(h.stop)
+ h.auth.authorizationState='ready';await settle()
+ assert.equal(h.state.workflow.value.id,'flow-project-a');assert.equal(h.state.loading.value,false)
+ assert.equal(h.state.projectBuildPlans.value.length,1);assert.deepEqual(h.state.buildPlans.value,[])
+ const request=h.requests.find(item=>item.path.endsWith('/operation-resources'))
+ assert.equal(request.options.headers['X-EDO-Project-ID'],'project-a')
+ const localPlans=h.state.projectBuildPlans.value
+ pending.resolve({data:{application_id:'app-project-a',owner_project_id:'owner-project',access_project_id:'project-a',build_plans:[{id:'owner-build',name:'原构建',is_active:true,kind:'dockerfile'}],deployment_plans:[],repositories:[],image_registries:[],delivery_variables:[],environments:[],clusters:[],databases:[],hosts:[],notification_channels:[]}});await settle()
+ assert.deepEqual(h.state.buildPlans.value.map(item=>item.id),['owner-build']);assert.equal(h.state.projectBuildPlans.value,localPlans)
+ assert.equal(h.auth.user.project_id,'project-a');assert.equal(h.state.canCreateBuildPlan.value,false);assert.equal(h.state.canCreateNotificationChannels.value,false);assert.equal(h.state.canTestNotificationChannels.value,false)
+ h.state.applicationID.value='other-app';await settle();assert.deepEqual(h.state.buildPlans.value,[])
+})
 
 test('部署来源在流水线自定义和选择已有方案之间切换，保留本次自定义草稿且不新建库记录',async t=>{
  const custom={name:'流水线自定义',kind:'docker',timeout_seconds:600,deployment_target:{platform:'docker',environment_id:'env-project-a'}}
@@ -311,7 +326,7 @@ test('脚本方案切回当前任务配置保留构建类型，往返与保存�
 test('原构建方案停用或无权查看时保留关联，不自动改成自定义或其他方案',async t=>{
  for(const canRead of [true,false]){
   const h=await linkedBuildHarness({codes:permissions.filter(code=>canRead||code!=='build_plan.read')});t.after(h.stop)
-  if(canRead)h.state.buildPlans.value=[{...linkedBuildPlan,is_active:false}]
+  if(canRead)h.state.projectBuildPlans.value=[{...linkedBuildPlan,is_active:false}]
   await settle()
   assert.equal(h.state.buildSource(h.state.selectedNode.value),'plan')
   assert.equal(h.state.selectedBuildPlanOptions.value[0].value,'shared-build')

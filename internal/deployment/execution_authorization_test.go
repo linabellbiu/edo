@@ -202,6 +202,48 @@ func TestPipelineDeploymentExecutionUsesFrozenAuthorityWithoutManualGrant(t *tes
 	}
 }
 
+func TestSharedPipelineDeploymentUsesCurrentAssignmentForItsOriginalRecord(t *testing.T) {
+	f := newKubernetesRollbackFixture(t, model.DeploymentQueued)
+	targetProject := uuid.NewString()
+	const actorID = "assigned-deployment-operator"
+	configureDeploymentAuthorizationTestActor(t, f.db, targetProject, f.source.DepartmentID, actorID, "application.read", "pipeline_run.execute")
+	assignment := model.ApplicationProjectAssignment{
+		ID: uuid.NewString(), ApplicationID: f.source.ApplicationID, TargetProjectID: targetProject, CreatedBy: "operator",
+	}
+	if err := f.db.Create(&assignment).Error; err != nil {
+		t.Fatal(err)
+	}
+	runUpdate := map[string]any{
+		"created_by": actorID, "workflow_snapshot": `{"authority_id":"assigned-deployment-operator"}`,
+		"access_project_id": targetProject, "application_project_assignment_id": assignment.ID,
+	}
+	if err := f.db.Model(&model.PipelineRun{}).Where("uuid = ?", f.source.PipelineRunID).Updates(runUpdate).Error; err != nil {
+		t.Fatal(err)
+	}
+	f.source.RequestedBy = actorID
+	if err := f.db.Model(&model.DeploymentRecord{}).Where("uuid = ?", f.source.ID).Update("requested_by", actorID).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx := deploymentExecutionTestContext(f.source.ProjectID)
+	if actor, err := f.service.executionAuthority(ctx, &f.source); err != nil || actor != actorID {
+		t.Fatalf("发布未沿用实际目标项目授权人: actor=%s err=%v", actor, err)
+	}
+	if err := f.db.Delete(&assignment).Error; err != nil {
+		t.Fatal(err)
+	}
+	assignment.RowID, assignment.ID = 0, uuid.NewString()
+	if err := f.db.Create(&assignment).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.Run(ctx, f.source.ID); !errors.Is(err, ErrExecutionAuthorization) || f.writes != 0 {
+		t.Fatalf("重新分配使旧发布恢复执行: writes=%d err=%v", f.writes, err)
+	}
+	var stored model.DeploymentRecord
+	if err := f.db.First(&stored, "uuid = ?", f.source.ID).Error; err != nil || stored.ProjectID != f.source.ProjectID || stored.Status != model.DeploymentFailed {
+		t.Fatalf("撤销失败未保存于准确的原项目发布记录: project=%s status=%s err=%v", stored.ProjectID, stored.Status, err)
+	}
+}
+
 func TestRollbackExecutionChecksCurrentRequesterAndAllowsAuthorizedRecovery(t *testing.T) {
 	for _, phase := range []string{"旧授权人失效仍可恢复", "创建前撤权", "排队后撤权"} {
 		t.Run(phase, func(t *testing.T) {
