@@ -46,11 +46,18 @@ test('DevOps 各工作区的唯一状态入口放在现有工具栏，不再循�
  const {descriptor}=parse(source),entries=[]
  function visit(node,parents=[]){if(node.type===1&&node.tag==='ResourceLoadStatus')entries.push({node,parents});for(const child of node.children||[])visit(child,[...parents,node])}
  visit(descriptor.template.ast)
- assert.equal(entries.length,5)
- for(const {node,parents} of entries){
+ const isOwnerEntry=({node})=>node.props.some(prop=>prop.type===7&&prop.name==='bind'&&prop.arg?.content==='errors'&&prop.exp?.content==='applicationOwnerErrors')
+ const toolbarEntries=entries.filter(entry=>!isOwnerEntry(entry)),ownerEntries=entries.filter(isOwnerEntry)
+ assert.equal(toolbarEntries.length,5)
+ for(const {node,parents} of toolbarEntries){
   assert.ok(!node.props.some(prop=>prop.type===7&&['if','show','for'].includes(prop.name)))
   assert.ok(parents.some(parent=>parent.type===1&&(parent.tag==='PageToolbar'||parent.props.some(prop=>prop.type===6&&prop.name==='class'&&prop.value?.content==='apps-filter-actions')||parent.props.some(prop=>prop.type===7&&prop.name==='slot'&&prop.arg?.content==='toolbar-status'))))
  }
+ assert.equal(ownerEntries.length,1)
+ const ownerEntry=ownerEntries[0]
+ assert.ok(ownerEntry.node.props.some(prop=>prop.type===7&&prop.name==='if'&&prop.exp?.content==='applicationOwnerEditing'))
+ assert.ok(ownerEntry.parents.some(parent=>parent.type===1&&parent.tag==='a-drawer'))
+ assert.ok(ownerEntry.parents.some(parent=>parent.type===1&&parent.tag==='header'))
  for(const file of ['BuildPlanWorkspace','ReleasePlanWorkspace']){
   const workspace=readFileSync(new URL(`../src/components/${file}.vue`,import.meta.url),'utf8')
   assert.match(workspace,/<PageToolbar>\s*<slot name="toolbar-status"\s*\/>/)

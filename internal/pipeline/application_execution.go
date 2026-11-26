@@ -44,6 +44,10 @@ func (s *Service) bindApplicationExecutionGrant(ctx context.Context, db *gorm.DB
 }
 
 func (s *Service) checkRunApplicationRequest(ctx context.Context, db *gorm.DB, run model.PipelineRun, actorID, permission string) error {
+	if err := authorizeApplicationSuperuser(ctx, db, run.ApplicationID, permission); err != nil {
+		s.logger.WarnContext(ctx, "超管流水线操作权限已失效", "operation", "application_superuser_run", "pipeline_run_id", run.ID, "actor_id", actorID, "err", err)
+		return cicd.ErrExecutionAuthorization
+	}
 	grant := access.ApplicationExecutionAccessFromContext(ctx)
 	scope, _ := database.DepartmentScopeFromContext(ctx)
 	if grant != (access.ApplicationExecutionAccess{}) &&
@@ -56,6 +60,10 @@ func (s *Service) checkRunApplicationRequest(ctx context.Context, db *gorm.DB, r
 
 // 执行已有运行时不得用另一个项目的分配或替换已撤销的关系重新授权。
 func (s *Service) checkRunApplicationContinuation(ctx context.Context, db *gorm.DB, run model.PipelineRun, actorID string) error {
+	if err := authorizeApplicationSuperuser(ctx, db, run.ApplicationID, "pipeline_run.execute"); err != nil {
+		s.logger.WarnContext(ctx, "超管流水线继续执行权限已失效", "operation", "application_superuser_continuation", "pipeline_run_id", run.ID, "actor_id", actorID, "err", err)
+		return cicd.ErrExecutionAuthorization
+	}
 	request := access.ApplicationExecutionAccessFromContext(ctx)
 	frozen := access.RunApplicationExecutionAccess(run)
 	scope, _ := database.DepartmentScopeFromContext(ctx)
@@ -77,6 +85,10 @@ func (s *Service) checkFrozenApplicationExecutionGrant(ctx context.Context, db *
 
 // 应用锁与分配变更共用同一行；写入前必须复核锁后仍有效的分配和目标项目角色。
 func (s *Service) authorizeAssignedApplicationMutation(ctx context.Context, tx *gorm.DB, applicationID, actorID, permission string) error {
+	if err := authorizeApplicationSuperuser(ctx, tx, applicationID, permission); err != nil {
+		s.logger.WarnContext(ctx, "超管应用修改权限已失效", "operation", "application_superuser_mutation", "application_id", applicationID, "actor_id", actorID, "err", err)
+		return cicd.ErrExecutionAuthorization
+	}
 	grant := access.ApplicationExecutionAccessFromContext(ctx)
 	if grant == (access.ApplicationExecutionAccess{}) {
 		return nil

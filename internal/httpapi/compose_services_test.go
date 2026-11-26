@@ -90,6 +90,7 @@ func TestDetectComposeFileHTTPMetadataAndAuthorization(t *testing.T) {
 	if err := f.db.Model(&model.PipelineRun{}).Count(&runsAfter).Error; err != nil || runsAfter != runsBefore {
 		t.Fatal("检测不应创建运行", err)
 	}
+	var permittedReader *http.Cookie
 	for _, tc := range []struct {
 		name        string
 		permissions []string
@@ -102,6 +103,9 @@ func TestDetectComposeFileHTTPMetadataAndAuthorization(t *testing.T) {
 		role := createRoleForHTTPTest(t, f.router, admin, tc.name, tc.permissions)
 		createUserForHTTPTest(t, f.router, admin, tc.name, database.DefaultDepartmentID, []string{role})
 		reader := loginForDepartmentTest(t, f.router, tc.name)
+		if tc.status == http.StatusOK {
+			permittedReader = reader
+		}
 		response = performJSONRequest(t, f.router, http.MethodPost, path, map[string]any{}, reader)
 		if response.Code != tc.status {
 			t.Fatalf("检测权限错误: %s %d %s", tc.name, response.Code, response.Body.String())
@@ -111,8 +115,8 @@ func TestDetectComposeFileHTTPMetadataAndAuthorization(t *testing.T) {
 	if err := f.db.Model(&model.Application{}).Where("uuid = ?", app.ID).Update("project_id", "foreign-project").Error; err != nil {
 		t.Fatal(err)
 	}
-	response = performJSONRequest(t, f.router, http.MethodPost, path, map[string]any{}, admin)
+	response = performJSONRequest(t, f.router, http.MethodPost, path, map[string]any{}, permittedReader)
 	if response.Code != http.StatusNotFound || checkout.calls != calls {
-		t.Fatalf("不得检测其他项目应用: %d %s", response.Code, response.Body.String())
+		t.Fatalf("普通成员不得检测其他项目的未分配应用: %d %s", response.Code, response.Body.String())
 	}
 }

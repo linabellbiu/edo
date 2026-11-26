@@ -92,7 +92,7 @@ func (s *Service) run(ctx context.Context, applicationID string, actor *model.Us
 	defer func() {
 		if err != nil {
 			s.logger.WarnContext(ctx, "应用项目分配未完成", "operation", "application_project_assignments", "application_id", applicationID,
-				"owner_project_id", scope.ProjectID, "actor_id", scope.UserID, "write", input != nil, "err", err)
+				"access_project_id", scope.ProjectID, "actor_id", scope.UserID, "write", input != nil, "err", err)
 		}
 	}()
 	if !scoped || actor == nil || scope.UserID != actor.ID || scope.ProjectID == "" || scope.DepartmentID == "" || s.access == nil {
@@ -112,7 +112,7 @@ func (s *Service) run(ctx context.Context, applicationID string, actor *model.Us
 		slices.Sort(input.ProjectIDs)
 		for index, id := range input.ProjectIDs {
 			parsed, parseErr := uuid.Parse(id)
-			if parseErr != nil || parsed.String() != id || id == scope.ProjectID || index > 0 && id == input.ProjectIDs[index-1] {
+			if parseErr != nil || parsed.String() != id || index > 0 && id == input.ProjectIDs[index-1] {
 				return result, change, ErrInvalid
 			}
 		}
@@ -122,22 +122,29 @@ func (s *Service) run(ctx context.Context, applicationID string, actor *model.Us
 		options = append(options, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		lookupContext := ctx
+		if actor.IsSuperuser {
+			// 旧身份仅扩大准确应用的定位范围，所有读取和写入仍须在下方复核数据库身份。
+			lookupContext = database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: actor.ID, AllDepartments: true})
+		}
+		lookup := tx.WithContext(lookupContext)
 		if input != nil {
-			// 只锁原项目的准确应用，SQLite 在读取关联前也必须取得写锁。
-			locked := tx.Model(&model.Application{}).Where("uuid = ? AND project_id = ? AND department_id = ?", applicationID, scope.ProjectID, scope.DepartmentID).
+			// 只锁准确应用，SQLite 在读取关联前也必须取得写锁。
+			locked := lookup.Model(&model.Application{}).Where("uuid = ?", applicationID).
 				UpdateColumn("assignment_revision", gorm.Expr("assignment_revision"))
 			if locked.Error != nil {
 				return locked.Error
 			}
 		}
 		var app model.Application
-		if err := tx.Where("uuid = ? AND project_id = ? AND department_id = ?", applicationID, scope.ProjectID, scope.DepartmentID).First(&app).Error; err != nil {
+		if err := lookup.Where("uuid = ?", applicationID).First(&app).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrNotFound
 			}
 			return err
 		}
-		current, err := access.FreshProjectPermissions(tx, ctx, actor.ID, app.ProjectID)
+		ownerContext := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: actor.ID, ProjectID: app.ProjectID, DepartmentID: app.DepartmentID})
+		current, err := access.FreshProjectPermissions(tx, ownerContext, actor.ID, app.ProjectID)
 		if err != nil {
 			if errors.Is(err, access.ErrAccessDelegationDenied) {
 				return ErrForbidden
@@ -147,13 +154,20 @@ func (s *Service) run(ctx context.Context, applicationID string, actor *model.Us
 		if current.User.AuthVersion != actor.AuthVersion || current.User.DepartmentID != actor.DepartmentID || current.User.IsSuperuser != actor.IsSuperuser || !current.Permissions[access.PermissionApplicationAssign] {
 			return ErrForbidden
 		}
-		allowed, err := s.access.HasPermission(ctx, &current.User, access.PermissionApplicationAssign)
+		if !current.User.IsSuperuser && (app.ProjectID != scope.ProjectID || app.DepartmentID != scope.DepartmentID) {
+			return ErrNotFound
+		}
+		if input != nil && slices.Contains(input.ProjectIDs, app.ProjectID) {
+			return ErrInvalid
+		}
+		allowed, err := s.access.HasPermission(ownerContext, &current.User, access.PermissionApplicationAssign)
 		if err != nil {
 			return err
 		}
 		if !allowed {
 			return ErrForbidden
 		}
+		tx = tx.WithContext(ownerContext)
 		var assignments []model.ApplicationProjectAssignment
 		query := tx.Where("application_id = ?", app.ID).Order("target_project_id")
 		if input != nil {
@@ -179,7 +193,7 @@ func (s *Service) run(ctx context.Context, applicationID string, actor *model.Us
 				}
 			}
 		}
-		result, err = s.snapshot(ctx, tx, app, current.User, assignments)
+		result, err = s.snapshot(ownerContext, tx, app, current.User, assignments)
 		if err != nil || input == nil {
 			return err
 		}
@@ -244,10 +258,10 @@ func (s *Service) run(ctx context.Context, applicationID string, actor *model.Us
 		for _, id := range append(slices.Clone(change.BeforeProjectIDs), change.AddedProjectIDs...) {
 			change.AffectedProjects = append(change.AffectedProjects, projects[id])
 		}
-		if err := input.Audit(tx, change); err != nil {
+		if err := input.Audit(tx.WithContext(ctx), change); err != nil {
 			return err
 		}
-		result, err = s.snapshot(ctx, tx, app, current.User, kept)
+		result, err = s.snapshot(ownerContext, tx, app, current.User, kept)
 		return err
 	}, options...)
 	return result, change, err

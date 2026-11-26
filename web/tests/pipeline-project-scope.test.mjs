@@ -8,10 +8,10 @@ const deferred = () => { let resolve, reject; const promise = new Promise((yes, 
 const permissions = ['workflow.read','workflow.update','workflow.create','workflow.execute','application.read','build_plan.read','deployment_plan.read','notification.read','notification.create','notification.execute','delivery_variable.read','application_database.read','deployment.read']
 const graph = (project = 'project-a', patch = {}) => ({ id: `flow-${project}`, project_id: project, application_id: `app-${project}`, schema_version: 1, name: `流水线 ${project}`, revision: 3, is_active: false, source: { id:'source', type:'trigger', name:'代码源', config:{branch:'main',events:['manual']} }, stages:[{id:'stage',name:'检查',tasks:[{id:'shell',type:'shell',name:'脚本',config:{script:'echo ok',environment_variables:{MODE:'test'}}}]}], ...patch })
 
-async function harness({ codes = permissions, project = 'project-a', selected = project, query, get, put, post, mount = true, task = false } = {}) {
+async function harness({ codes = permissions, superuser = false, project = 'project-a', selected = project, query, get, put, post, mount = true, task = false } = {}) {
   const requests=[],notifications=[],confirmations=[],mounted=[],unmounts=[],routeUpdates=[],routeLeaves=[],events=[],navigations=[],timers=new Map()
   let timerID=0,stopped=false
-  const auth=vue.reactive({user:{id:'operator-a',department_id:'department-a',project_id:project,is_superuser:false,permissions:[...codes]},canAny(required){return !!this.user&&(this.user.is_superuser||required.some(code=>this.user.permissions.includes(code)))}})
+  const auth=vue.reactive({...(superuser?{authorizationState:'ready'}:{}),user:{id:'operator-a',department_id:'department-a',project_id:project,is_superuser:superuser,permissions:[...codes]},canAny(required){return !!this.user&&(this.user.is_superuser||required.some(code=>this.user.permissions.includes(code)))}})
   const storage={selected},localStorage={getItem:key=>key==='edo.project'?storage.selected:null}
   const window=new EventTarget();window.setTimeout=callback=>{const id=++timerID;timers.set(id,callback);return id};window.clearTimeout=id=>timers.delete(id)
   const document={body:{classList:{add(){},remove(){},toggle(){}}}},route=vue.reactive({query:query||{application:'app-project-a',workflow:'flow-project-a'},fullPath:'/pipeline-plans/editor'})
@@ -53,6 +53,20 @@ test('共享引用目录挂起不阻塞应用图，目标项目目录不会混�
  assert.deepEqual(h.state.buildPlans.value.map(item=>item.id),['owner-build']);assert.equal(h.state.projectBuildPlans.value,localPlans)
  assert.equal(h.auth.user.project_id,'project-a');assert.equal(h.state.canCreateBuildPlan.value,false);assert.equal(h.state.canCreateNotificationChannels.value,false);assert.equal(h.state.canTestNotificationChannels.value,false)
  h.state.applicationID.value='other-app';await settle();assert.deepEqual(h.state.buildPlans.value,[])
+})
+
+test('超管编辑分配应用的流水线使用所属项目候选，任务保存保持当前访问项目',async t=>{
+ const workflow=graph(),h=await harness({superuser:true,codes:[],get:request=>request.path==='/applications'?{data:{applications:[{id:'app-project-a',project_id:'owner-project',owner_project_id:'owner-project',access_project_id:'project-a',name:'共享应用',workflows:[workflow]}]}}:request.path==='/applications/app-project-a/operation-resources'?{data:{application_id:'app-project-a',owner_project_id:'owner-project',access_project_id:'project-a',build_plans:[{id:'owner-build',name:'所属构建',kind:'dockerfile',is_active:true}],deployment_plans:[],repositories:[],image_registries:[],delivery_variables:[],environments:[],clusters:[],databases:[],hosts:[],notification_channels:[]}}:undefined});t.after(h.stop)
+ assert.equal(h.state.canUpdate.value,true);assert.equal(h.state.canEdit.value,true);assert.equal(h.state.canExecute.value,true)
+ assert.deepEqual(h.state.buildPlans.value.map(item=>item.id),['owner-build'])
+ assert.equal(h.state.projectBuildPlans.value[0].id,'build-project-a')
+ h.state.selectNode('shell');h.state.updateSelectedNode({name:'超管独立修改'})
+ await h.state.save(false)
+ const saved=writes(h).find(item=>item.method==='put')
+ assert.equal(saved.path,'/applications/app-project-a/workflows/flow-project-a')
+ assert.equal(saved.options.headers['X-EDO-Project-ID'],'project-a')
+ assert.equal(saved.body.stages[0].tasks[0].name,'超管独立修改')
+ assert.equal(h.auth.user.project_id,'project-a')
 })
 
 test('部署来源在流水线自定义和选择已有方案之间切换，保留本次自定义草稿且不新建库记录',async t=>{

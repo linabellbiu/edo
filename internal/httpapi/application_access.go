@@ -43,6 +43,12 @@ func sharedApplicationAccess(deps Dependencies) gin.HandlerFunc {
 			c.Abort()
 			return
 		}
+		if resource.Superuser && !deps.Pipelines.CheckApplicationResourceAccess(c.Request.Context(), resource, "application.read") {
+			deps.Logger.WarnContext(c.Request.Context(), "超级管理员应用访问已失效", "operation", "superuser_application_access", "request_id", requestIDFrom(c), "application_id", resource.ApplicationID, "access_project_id", resource.AccessProjectID, "err", errRequestAuthorizationDenied)
+			writeError(c, http.StatusForbidden, "permission_denied", "没有执行此操作的权限")
+			c.Abort()
+			return
+		}
 		if resource.AssignmentID != "" {
 			if strings.HasSuffix(path, "/delivery-workflows") || strings.HasSuffix(path, "/compose-delivery-workflows") {
 				deps.Logger.WarnContext(c.Request.Context(), "应用新增基础设施关联须由所属项目管理", "operation", "shared_application_infrastructure_binding", "application_id", resource.ApplicationID, "access_project_id", resource.AccessProjectID)
@@ -56,6 +62,8 @@ func sharedApplicationAccess(deps Dependencies) gin.HandlerFunc {
 				c.Abort()
 				return
 			}
+		}
+		if resource.AssignmentID != "" || resource.Superuser {
 			c.Set(applicationResourceAccessKey, resource)
 			setAuditMetadata(c, map[string]any{"application_id": resource.ApplicationID, "owner_project_id": resource.OwnerProjectID, "access_project_id": resource.AccessProjectID, "application_assignment_id": resource.AssignmentID})
 		}

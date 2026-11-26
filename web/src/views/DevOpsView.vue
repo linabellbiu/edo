@@ -202,8 +202,9 @@ const canAssignApplications=computed(()=>props.section==='applications'&&auth.au
 const applicationAssignmentOpen=ref(false),applicationAssignmentID=ref('')
 let applicationAssignmentScope=''
 function ownsApplication(application:Application){return (application.owner_project_id||application.project_id)===planExecutionSelectedProject.value&&(!application.access_project_id||application.access_project_id===planExecutionSelectedProject.value)}
-function canAssignApplication(application:Application){return canAssignApplications.value&&ownsApplication(application)}
-function canDeleteApplication(application:Application){return canDelete.value&&ownsApplication(application)}
+function managesApplication(application:Application){return Boolean(auth.user?.is_superuser||ownsApplication(application))&&(!application.access_project_id||application.access_project_id===planExecutionSelectedProject.value)}
+function canAssignApplication(application:Application){return canAssignApplications.value&&managesApplication(application)}
+function canDeleteApplication(application:Application){return canDelete.value&&managesApplication(application)}
 function openApplicationAssignment(application:Application){
  if(!canAssignApplication(application)||resourceMutationID.value||resourceLoadedScope!==resourceScopeKey()||!applications.value.some(item=>item.id===application.id))return
  applicationAssignmentScope=resourceScopeKey();applicationAssignmentID.value=application.id;applicationAssignmentOpen.value=true
@@ -216,7 +217,7 @@ function applicationProjectsAssigned(result:ApplicationProjectAssignmentResult){
  closeApplicationAssignment();void refresh()
 }
 const canSaveCurrent=computed(()=>creatingApplicationRepository.value?auth.canAny(['repository.create']):editingID.value?canUpdate.value:canCreate.value)
-const resourceFormIdentity=computed(()=>JSON.stringify([auth.user?.id,auth.user?.department_id,auth.user?.project_id,planExecutionSelectedProject.value,props.section]))
+const resourceFormIdentity=computed(()=>JSON.stringify([auth.user?.id,auth.user?.department_id,auth.user?.project_id,auth.user?.is_superuser,planExecutionSelectedProject.value,props.section]))
 const resourceFormReadPermission=computed(()=>props.section==='repositories'?'repository.read':`${sectionPermission.value}.read`)
 const resourceFormRequiredPermission=ref('')
 let resourceFormRevision=0,resourceFormRequest:AbortController|undefined
@@ -235,7 +236,7 @@ function resetResourceForm(){
 }
 function startResourceFormRequest(permission=''){
  const revision=++resourceFormRevision,identity=resourceFormIdentity.value,section=formSection.value,id=formEditingID.value
- const controller=new AbortController(),projectID=planExecutionSelectedProject.value
+ const controller=new AbortController(),projectID=creatingApplicationRepository.value&&applicationOwnerEditing.value?applicationOwnerProjectID.value:planExecutionSelectedProject.value
  resourceFormRequest=controller;resourceFormRequiredPermission.value=permission
  const current=()=>resourceFormRequest===controller&&resourceFormRevision===revision&&formOpen.value
   &&identity===resourceFormIdentity.value&&section===formSection.value&&id===formEditingID.value&&canUseResourceForm()
@@ -414,18 +415,50 @@ watch(()=>releasePlanResources.open,open=>{if(!open){releasePlanResourcesControl
 onBeforeUnmount(()=>{for(const controller of runDeploymentRequests.values())controller.abort();runDeploymentRequests.clear();releasePlanResourcesController?.abort();releasePlanResourcesController=null})
 const activeRows=computed<ResourceRecord[]>(()=>props.section==='applications'?applications.value:props.section==='repositories'?repositories.value:props.section==='image-registries'?registries.value:[])
 const editingApplication=computed(()=>applications.value.find(item=>item.id===editingID.value))
-const sharedApplicationEditing=computed(()=>Boolean(editingApplication.value&&!ownsApplication(editingApplication.value)))
+const sharedApplicationEditing=computed(()=>Boolean(editingApplication.value&&!managesApplication(editingApplication.value)))
+const applicationOwnerProjectID=computed(()=>editingApplication.value?.owner_project_id||editingApplication.value?.project_id||'')
+const applicationOwnerEditing=computed(()=>props.section==='applications'&&Boolean(auth.user?.is_superuser&&editingApplication.value&&applicationOwnerProjectID.value&&applicationOwnerProjectID.value!==planExecutionSelectedProject.value))
+const applicationOwnerRepositories=ref<Repository[]>([]),applicationOwnerWorkflows=ref<WorkflowTemplate[]>([]),applicationOwnerCredentials=ref<Credential[]>([])
+const applicationOwnerPending=ref<Record<string,boolean>>({}),applicationOwnerErrors=ref<Record<string,string>>({})
+let applicationOwnerController:AbortController|undefined,applicationOwnerRevision=0
+function applicationOwnerIdentity(){return JSON.stringify([resourceFormIdentity.value,auth.authorizationReady,[...(auth.user?.permissions||[])].sort(),editingID.value,applicationOwnerProjectID.value,formOpen.value,applicationOwnerEditing.value])}
+async function loadApplicationOwnerResources(){
+ applicationOwnerController?.abort();applicationOwnerController=undefined;const revision=++applicationOwnerRevision,identity=applicationOwnerIdentity()
+ applicationOwnerRepositories.value=[];applicationOwnerWorkflows.value=[];applicationOwnerCredentials.value=[];applicationOwnerPending.value={};applicationOwnerErrors.value={}
+ if(!formOpen.value||!applicationOwnerEditing.value||!auth.authorizationReady||!resourceFormIdentityReady())return
+ const controller=new AbortController();applicationOwnerController=controller
+ const current=()=>!controller.signal.aborted&&revision===applicationOwnerRevision&&identity===applicationOwnerIdentity()&&resourceFormIdentityReady()&&applicationOwnerEditing.value
+ const options={headers:{'X-EDO-Project-ID':applicationOwnerProjectID.value},signal:controller.signal}
+ async function read<T>(key:string,field:string,target:Ref<T[]>){
+  applicationOwnerPending.value[key]=true
+  try{const {data}=await client.get<Record<string,T[]>>('/'+key,options);if(current())target.value=data[field]||[]}
+  catch(error){if(current())applicationOwnerErrors.value[key]=apiErrorMessage(error)}
+  finally{if(current())delete applicationOwnerPending.value[key]}
+ }
+ await Promise.allSettled([
+  read('repositories','repositories',applicationOwnerRepositories),
+  read('workflow-templates','workflow_templates',applicationOwnerWorkflows),
+  read('git-credentials','credentials',applicationOwnerCredentials),
+ ])
+ if(!current())return
+ applicationOwnerController=undefined
+}
+watch(applicationOwnerIdentity,()=>{void loadApplicationOwnerResources()},{flush:'sync'})
+onBeforeUnmount(()=>{applicationOwnerRevision++;applicationOwnerController?.abort()})
+const applicationRepositories=computed(()=>applicationOwnerEditing.value?applicationOwnerRepositories.value:repositories.value)
+const applicationWorkflowTemplates=computed(()=>applicationOwnerEditing.value?applicationOwnerWorkflows.value:workflowTemplates.value)
+const repositoryCredentials=computed(()=>applicationOwnerEditing.value&&creatingApplicationRepository.value?applicationOwnerCredentials.value:credentials.value)
 const availableWorkflowTemplates=computed(()=>{
  const associatedIDs=new Set((editingApplication.value?.workflows||[]).map(item=>item.workflow_template_id).filter(Boolean))
- return workflowTemplates.value.filter(item=>item.is_active&&!associatedIDs.has(item.id))
+ return applicationWorkflowTemplates.value.filter(item=>item.is_active&&!associatedIDs.has(item.id))
 })
-const repositoryOptions=computed(()=>sharedApplicationEditing.value&&editingApplication.value?.repository_id?[{value:editingApplication.value.repository_id,label:editingApplication.value.repository?.name||editingApplication.value.repository_id,details:[]}]:repositories.value.filter(item=>item.is_active).map(item=>({
+const repositoryOptions=computed(()=>sharedApplicationEditing.value&&editingApplication.value?.repository_id?[{value:editingApplication.value.repository_id,label:editingApplication.value.repository?.name||editingApplication.value.repository_id,details:[]}]:applicationRepositories.value.filter(item=>item.is_active).map(item=>({
  value:item.id,label:item.name,details:[`默认分支：${item.default_branch||'未设置'}`],
 })))
-const cloneCredentialOptions=computed(()=>credentials.value
+const cloneCredentialOptions=computed(()=>repositoryCredentials.value
  .filter(item=>item.auth_type===repoForm.auth_type&&(item.provider===repoForm.provider||item.provider==='generic'||repoForm.provider==='generic'))
  .map(item=>({value:item.id,label:item.name,details:item.secret_hint?[`凭据提示：${item.secret_hint}`]:[]})))
-const apiCredentialOptions=computed(()=>credentials.value
+const apiCredentialOptions=computed(()=>repositoryCredentials.value
  .filter(item=>item.auth_type==='token'&&item.provider===repoForm.provider)
  .map(item=>({value:item.id,label:item.name,details:item.secret_hint?[`凭据提示：${item.secret_hint}`]:[]})))
 const manualSourceOptions=computed(()=>manualSources.value.map(item=>({
@@ -1474,7 +1507,8 @@ function createRepositoryCredential(target:'git'|'api'){
  Object.assign(credentialCreation,{open:true,target,provider:repoForm.provider,authType:target==='api'?'token':repoForm.auth_type})
 }
 function repositoryCredentialSaved(credential:Credential){
- credentials.value=[credential,...credentials.value.filter(item=>item.id!==credential.id)]
+ if(applicationOwnerEditing.value&&creatingApplicationRepository.value)applicationOwnerCredentials.value=[credential,...applicationOwnerCredentials.value.filter(item=>item.id!==credential.id)]
+ else credentials.value=[credential,...credentials.value.filter(item=>item.id!==credential.id)]
  // 保存过程中若仓库上下文已关闭或改变，只更新列表，不改写其他仓库草稿。
  if(!credentialCreation.open||formSection.value!=='repositories'||credential.provider!==repoForm.provider)return
  if(credentialCreation.target==='api'){
@@ -1570,7 +1604,8 @@ async function save(){
   const savedRepository=section==='repositories'?(response.data as {repository?:Repository}).repository:undefined
   let completionRevision=resourceFormRevision
   if(creatingApplicationRepository.value&&savedRepository){
-   repositories.value=[savedRepository,...repositories.value.filter(item=>item.id!==savedRepository.id)]
+   if(applicationOwnerEditing.value)applicationOwnerRepositories.value=[savedRepository,...applicationOwnerRepositories.value.filter(item=>item.id!==savedRepository.id)]
+   else repositories.value=[savedRepository,...repositories.value.filter(item=>item.id!==savedRepository.id)]
    appForm.repository_id=savedRepository.id
    creatingApplicationRepository.value=false
    message.success(t('applicationForm.repositoryCreated'))
@@ -2451,10 +2486,10 @@ watch(()=>registryForm.provider,(provider,previous)=>{
 })
 watch(()=>buildForm.kind,(kind)=>{if(kind==='dockerfile'){buildForm.dockerfile_path||='Dockerfile';buildForm.context_path||='.'}else{buildForm.working_directory||='.';buildForm.runtime_image||=DEFAULT_RUNTIME_IMAGE}})
 watch(()=>repoForm.provider,(provider)=>{
- if(repoForm.credential_id&&!credentials.value.some(item=>item.id===repoForm.credential_id&&item.auth_type===repoForm.auth_type&&(item.provider===provider||item.provider==='generic'||provider==='generic')))repoForm.credential_id=''
- if(repoForm.api_credential_id&&!credentials.value.some(item=>item.id===repoForm.api_credential_id&&item.auth_type==='token'&&item.provider===provider))repoForm.api_credential_id=''
+ if(repoForm.credential_id&&!repositoryCredentials.value.some(item=>item.id===repoForm.credential_id&&item.auth_type===repoForm.auth_type&&(item.provider===provider||item.provider==='generic'||provider==='generic')))repoForm.credential_id=''
+ if(repoForm.api_credential_id&&!repositoryCredentials.value.some(item=>item.id===repoForm.api_credential_id&&item.auth_type==='token'&&item.provider===provider))repoForm.api_credential_id=''
 })
-watch(()=>repoForm.auth_type,(authType)=>{if(authType==='none'||!credentials.value.some(item=>item.id===repoForm.credential_id&&item.auth_type===authType))repoForm.credential_id=''})
+watch(()=>repoForm.auth_type,(authType)=>{if(authType==='none'||!repositoryCredentials.value.some(item=>item.id===repoForm.credential_id&&item.auth_type===authType))repoForm.credential_id=''})
 watch(()=>buildPlans.value.map(item=>item.id).join(','),syncBuildPlanSelection)
 watch(()=>[route.query.plan,route.query.edit],()=>{syncBuildPlanSelection();consumeBuildEditRequest()})
 watch(()=>applications.value.map(item=>item.id).join(','),syncBuildPlanSelection)
@@ -2886,13 +2921,13 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 <a-drawer :open="formOpen" :title="creatingApplicationRepository?t('applicationForm.createRepository'):props.section==='applications'?(editingID?'编辑应用':'创建应用'):(editingID?'编辑配置':'新建配置')" width="min(700px, 100vw)" :closable="!saving&&!testing" :mask-closable="!saving&&!testing" :keyboard="!saving&&!testing" @close="closeForm"><a-form layout="vertical">
 <template v-if="formSection==='applications'">
  <section class="application-form-section">
-  <header><strong>应用信息</strong></header>
+  <header><strong>应用信息</strong><ResourceLoadStatus v-if="applicationOwnerEditing" :errors="applicationOwnerErrors" :pending="applicationOwnerPending" :labels="resourceLabels" @retry="loadApplicationOwnerResources" /></header>
   <div class="form-grid">
    <a-form-item label="应用名称" required><a-input v-model:value="appForm.name" :maxlength="128" placeholder="例如 order_service"/><small class="field-hint">应用名同时作为镜像仓库名；以小写英文字母开头，仅使用小写英文字母和单个下划线。</small></a-form-item>
    <a-form-item label="说明"><a-input v-model:value="appForm.description"/></a-form-item>
-   <a-form-item class="span2" label="代码仓库" required :extra="sharedApplicationEditing?'资源关联由所属项目管理':undefined">
+   <a-form-item class="span2" label="代码仓库" required :extra="sharedApplicationEditing?'资源关联由所属项目管理':undefined" :help="applicationOwnerErrors.repositories||undefined" :validate-status="applicationOwnerErrors.repositories?'error':undefined">
     <div class="resource-picker">
-     <a-select v-model:value="appForm.repository_id" :disabled="sharedApplicationEditing" show-search option-filter-prop="label" :options="repositoryOptions">
+     <a-select v-model:value="appForm.repository_id" :loading="applicationOwnerPending.repositories" :disabled="sharedApplicationEditing||applicationOwnerPending.repositories" show-search option-filter-prop="label" :options="repositoryOptions">
       <template #option="{label,details}"><span class="resource-option"><strong>{{ label }}</strong><small v-for="detail in details" :key="detail">{{ detail }}</small></span></template>
      </a-select>
      <a-button v-if="!sharedApplicationEditing&&auth.canAny(['repository.create'])" class="resource-create" :aria-label="t('applicationForm.createRepository')" :title="t('applicationForm.createRepository')" @click="createApplicationRepository"><Plus :size="16"/></a-button>
@@ -2921,8 +2956,8 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
    <a-alert v-else type="warning" show-icon message="流水线信息暂不可用，请刷新后重试"/>
    <div v-if="workflowPickerOpen||selectedWorkflowTemplateID" class="workflow-association-add">
     <header><strong>添加共用流水线</strong><a-tag v-if="selectedWorkflowTemplateID" color="processing">待保存</a-tag><a-button type="text" size="small" :disabled="saving||testing" @click="cancelWorkflowPicker">取消添加</a-button></header>
-    <a-form-item label="选择要添加的流水线">
-     <a-select v-model:value="selectedWorkflowTemplateID" allow-clear show-search option-filter-prop="label" :disabled="saving||testing||!availableWorkflowTemplates.length" :placeholder="availableWorkflowTemplates.length?'选择已启用的共用流水线':'没有可添加的已启用共用流水线'" :options="availableWorkflowTemplates.map(item=>({value:item.id,label:item.name}))"/>
+    <a-form-item label="选择要添加的流水线" :help="applicationOwnerErrors['workflow-templates']||undefined" :validate-status="applicationOwnerErrors['workflow-templates']?'error':undefined">
+     <a-select v-model:value="selectedWorkflowTemplateID" allow-clear show-search option-filter-prop="label" :loading="applicationOwnerPending['workflow-templates']" :disabled="saving||testing||applicationOwnerPending['workflow-templates']||!availableWorkflowTemplates.length" :placeholder="availableWorkflowTemplates.length?'选择已启用的共用流水线':'没有可添加的已启用共用流水线'" :options="availableWorkflowTemplates.map(item=>({value:item.id,label:item.name}))"/>
      <small v-if="selectedWorkflowTemplateID" class="field-hint">保存后添加为一条独立流水线。</small>
     </a-form-item>
    </div>
@@ -2988,7 +3023,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
  <a-alert v-if="registryTested" type="success" show-icon message="镜像仓库登录测试成功"/>
 </template>
 </a-form><template #footer><div class="drawer-actions"><a-button :disabled="saving||testing" @click="closeForm">{{ creatingApplicationRepository?t('applicationForm.backToApplication'):'取消' }}</a-button><a-button v-if="formSection==='repositories'&&auth.canAny(['repository.execute'])" :loading="testing" :disabled="saving" @click="testRepository">测试连接</a-button><a-button v-if="props.section==='image-registries'&&auth.canAny([`${sectionPermission}.execute`])" :loading="testing" @click="testRegistry">测试登录</a-button><a-button v-if="canSaveCurrent" type="primary" :loading="saving" :disabled="testing||(props.section==='image-registries'&&!registryTested)" @click="save">保存</a-button></div></template></a-drawer>
-<GitCredentialDrawer v-model:open="credentialCreation.open" :provider="credentialCreation.provider" :auth-type="credentialCreation.authType" lock-context @saved="repositoryCredentialSaved"/>
+<GitCredentialDrawer v-model:open="credentialCreation.open" :provider="credentialCreation.provider" :auth-type="credentialCreation.authType" :project-id="applicationOwnerEditing&&creatingApplicationRepository?applicationOwnerProjectID:undefined" lock-context @saved="repositoryCredentialSaved"/>
 <DeliveryWorkflowDrawer v-model:open="deliveryOpen" :application-id="deliveryApplicationID" :initial-kind="typeof route.query.delivery_kind==='string'?route.query.delivery_kind as DeliveryKind:undefined" :initial-cluster="typeof route.query.cluster==='string'?route.query.cluster:undefined" :initial-namespace="typeof route.query.namespace==='string'?route.query.namespace:undefined" :initial-workload="typeof route.query.workload==='string'?route.query.workload:undefined" :initial-container="typeof route.query.container==='string'?route.query.container:undefined" @created="deliveryCreated"/>
 <DeploymentRollbackModal v-model:open="rollbackDialog.open" :sourceID="rollbackDialog.sourceID" :records="deployments" :canExecute="canReadDeployments&&canControlDeployments" @accepted="acceptRollbackRecord" @completed="completeRollbackRecord"/>
 <a-modal v-model:open="manualPicker.open" :title="t('manualRun.title')" :confirm-loading="saving" :ok-button-props="{disabled:!manualPicker.applicationID||!manualPicker.workflowID}" :ok-text="t('manualRun.chooseVersion')" @ok="continueManualPicker" @cancel="resetManualFlow">

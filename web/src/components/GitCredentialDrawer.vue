@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 
@@ -14,6 +14,7 @@ const props = withDefaults(defineProps<{
   provider?: string
   authType?: GitCredential['auth_type']
   lockContext?: boolean
+  projectID?: string
 }>(), { provider: 'github', authType: 'token', lockContext: false })
 const emit = defineEmits<{
   'update:open': [open: boolean]
@@ -25,11 +26,16 @@ const submitting = ref(false)
 const formRef = ref<{ validate: () => Promise<void>; clearValidate: () => void }>()
 const form = reactive({ name: '', provider: 'github', auth_type: 'token' as GitCredential['auth_type'], username: '', secret: '' })
 const providerNames: Record<string, string> = { github: 'GitHub', gitlab: 'GitLab', gitea: 'Gitea', gitee: 'Gitee', generic: 'Git' }
-const canSave = computed(() => auth.canAny([props.credential ? 'credential.update' : 'credential.create']))
+const canSave = computed(() => auth.canAny([props.credential ? 'credential.update' : 'credential.create']) && (!props.projectID || auth.authorizationReady && auth.user?.is_superuser))
+let request: AbortController | undefined
+function identity() { return JSON.stringify([auth.user?.id, auth.user?.project_id, auth.user?.is_superuser, props.projectID, props.credential?.id]) }
+watch([identity, canSave], ([scope, allowed], [previousScope]) => { if (props.open && (scope !== previousScope || !allowed)) { request?.abort(); form.secret = ''; emit('update:open', false) } }, { flush: 'sync' })
+onBeforeUnmount(() => { request?.abort(); form.secret = '' })
 
 watch(() => props.open, open => {
   // 关闭时立即清除明文；重新打开只恢复元数据，不读取已保存的凭据内容。
   form.secret = ''
+  if (!open) request?.abort()
   if (open) {
     Object.assign(form, {
       name: props.credential?.name || '', provider: props.credential?.provider || props.provider,
@@ -47,21 +53,27 @@ function close() {
 
 async function submit() {
   if (submitting.value || !canSave.value || !formRef.value) return
+  const scope = identity(), controller = new AbortController()
+  request = controller
+  const current = () => !controller.signal.aborted && props.open && canSave.value && identity() === scope
   submitting.value = true
   try {
     try { await formRef.value.validate() } catch { return }
+    if (!current()) return
     const payload = { ...form, name: form.name.trim(), username: form.username.trim(), secret: form.secret || null }
+    const options = { signal: controller.signal, ...(props.projectID ? { headers: { 'X-EDO-Project-ID': props.projectID } } : {}) }
     const response = props.credential
-      ? await client.put<{ credential: GitCredential }>(`/git-credentials/${props.credential.id}`, payload)
-      : await client.post<{ credential: GitCredential }>('/git-credentials', payload)
+      ? await client.put<{ credential: GitCredential }>(`/git-credentials/${props.credential.id}`, payload, options)
+      : await client.post<{ credential: GitCredential }>('/git-credentials', payload, options)
+    if (!current()) return
     form.secret = ''
     message.success(t('gitCredential.saved'))
     emit('saved', response.data.credential)
     emit('update:open', false)
   } catch (error) {
-    message.error(apiErrorMessage(error))
+    if (current()) message.error(apiErrorMessage(error))
   } finally {
-    submitting.value = false
+    if (request === controller) { request = undefined; submitting.value = false }
   }
 }
 </script>

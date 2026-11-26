@@ -193,9 +193,89 @@ func TestAssignmentsRequireFreshOwnerAndTargetPermissions(t *testing.T) {
 	if _, err := f.service.Get(ctx, f.app.ID, user); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("原项目撤权后不能管理分配：%v", err)
 	}
-	foreignContext := database.WithDepartmentScope(t.Context(), database.DepartmentScope{UserID: f.admin.ID, DepartmentID: f.target.DepartmentID, ProjectID: f.target.ID, AllDepartments: true})
-	if _, err := f.service.Get(foreignContext, f.app.ID, f.admin); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("应用分配只能从真实原项目管理：%v", err)
+	foreignContext := database.WithDepartmentScope(t.Context(), database.DepartmentScope{UserID: user.ID, DepartmentID: f.target.DepartmentID, ProjectID: f.target.ID})
+	if _, err := f.service.Get(foreignContext, f.app.ID, user); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("普通用户只能从真实原项目管理应用分配：%v", err)
+	}
+}
+
+func TestSuperuserManagesAssignmentsFromAnotherProject(t *testing.T) {
+	f := newFixture(t)
+	department := model.Department{ID: uuid.NewString(), Name: "跨部门访问", IsActive: true}
+	if err := f.db.Create(&department).Error; err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := f.access.CreateProject(t.Context(), f.admin, "跨部门访问项目", "", department.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{UserID: f.admin.ID, ProjectID: foreign.ID, DepartmentID: department.ID})
+	before, err := f.service.Get(ctx, f.app.ID, f.admin)
+	if err != nil || before.Application.OwnerProject.ID != f.app.ProjectID {
+		t.Fatalf("超管在其他项目应能读取准确应用分配：%+v %v", before, err)
+	}
+	audits := 0
+	assigned, change, err := f.service.Set(ctx, f.app.ID, f.admin, Input{ProjectIDs: []string{foreign.ID, f.target.ID}, Revision: before.Revision,
+		Audit: func(tx *gorm.DB, change Change) error {
+			audits++
+			scope, _ := database.DepartmentScopeFromContext(tx.Statement.Context)
+			if scope.ProjectID != foreign.ID || scope.DepartmentID != department.ID || change.OwnerProject.ID != f.app.ProjectID {
+				t.Fatalf("审计应保留实际访问项目和应用原归属：scope=%+v change=%+v", scope, change)
+			}
+			return nil
+		}})
+	if err != nil || audits != 1 || len(assigned.AssignedProjectIDs) != 2 || change.OwnerProject.ID != f.app.ProjectID || !slices.Contains(assigned.AssignedProjectIDs, foreign.ID) {
+		t.Fatalf("超管应能保留或增加当前访问项目分配：%+v %+v %v", assigned, change, err)
+	}
+	if _, _, err := f.service.Set(ctx, f.app.ID, f.admin, Input{ProjectIDs: []string{f.app.ProjectID}, Revision: assigned.Revision, Audit: auditOK}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("原归属不能再次作为显式分配：%v", err)
+	}
+	if _, _, err := f.service.Set(ctx, f.app.ID, f.admin, Input{ProjectIDs: []string{}, Revision: before.Revision, Audit: auditOK}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("超管跨项目操作仍须检查分配版本：%v", err)
+	}
+	cleared, _, err := f.service.Set(ctx, f.app.ID, f.admin, Input{ProjectIDs: []string{}, Revision: assigned.Revision, Audit: auditOK})
+	if err != nil || len(cleared.AssignedProjectIDs) != 0 {
+		t.Fatalf("超管应能从当前项目撤销分配：%+v %v", cleared, err)
+	}
+	var stored model.Application
+	if err := f.db.First(&stored, "uuid = ?", f.app.ID).Error; err != nil || stored.ProjectID != f.app.ProjectID || stored.DepartmentID != f.app.DepartmentID {
+		t.Fatalf("超管操作不能迁移应用归属：%+v %v", stored, err)
+	}
+}
+
+func TestSuperuserAssignmentRechecksDatabaseIdentity(t *testing.T) {
+	for _, mutation := range []struct {
+		name   string
+		values map[string]any
+	}{
+		{"撤销超管", map[string]any{"is_superuser": false}},
+		{"停用账户", map[string]any{"is_active": false}},
+		{"身份版本变化", map[string]any{"auth_version": gorm.Expr("auth_version + 1")}},
+	} {
+		t.Run(mutation.name, func(t *testing.T) {
+			f := newFixture(t)
+			ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{UserID: f.admin.ID, ProjectID: f.target.ID, DepartmentID: f.target.DepartmentID})
+			before, err := f.service.Get(ctx, f.app.ID, f.admin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.db.Model(&model.User{}).Where("uuid = ?", f.admin.ID).Updates(mutation.values).Error; err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.service.Get(ctx, f.app.ID, f.admin); !errors.Is(err, ErrForbidden) {
+				t.Fatalf("旧超管身份不能继续读取分配：%v", err)
+			}
+			if _, _, err := f.service.Set(ctx, f.app.ID, f.admin, Input{ProjectIDs: []string{f.target.ID}, Revision: before.Revision, Audit: func(*gorm.DB, Change) error {
+				t.Fatal("旧超管身份不能进入审计提交")
+				return nil
+			}}); !errors.Is(err, ErrForbidden) {
+				t.Fatalf("旧超管身份不能继续修改分配：%v", err)
+			}
+			var count int64
+			if err := f.db.Model(&model.ApplicationProjectAssignment{}).Where("application_id = ?", f.app.ID).Count(&count).Error; err != nil || count != 0 {
+				t.Fatalf("失效身份不能留下分配写入：%d %v", count, err)
+			}
+		})
 	}
 }
 

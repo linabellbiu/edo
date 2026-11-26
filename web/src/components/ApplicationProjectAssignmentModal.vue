@@ -38,7 +38,8 @@ const visibleProjects = computed(() => {
 })
 function normalizedIDs(ids: string[], ownerID = snapshot.value?.application.owner_project.id) { return [...new Set(ids)].filter(id => Boolean(id) && id !== ownerID).sort() }
 const changed = computed(() => JSON.stringify(normalizedIDs(selectedProjectIDs.value)) !== JSON.stringify(normalizedIDs(snapshot.value?.assigned_project_ids || [])))
-const canSave = computed(() => allowed.value && Boolean(snapshot.value?.revision) && snapshot.value?.application.id === selectedApplicationID.value && snapshot.value?.application.owner_project.id === selectedProject() && changed.value && !loading.value && !applicationsLoading.value && !saving.value && !reloadRequired.value)
+function canManageOwner(ownerID?: string) { return Boolean(ownerID && (auth.user?.is_superuser || ownerID === selectedProject())) }
+const canSave = computed(() => allowed.value && Boolean(snapshot.value?.revision) && snapshot.value?.application.id === selectedApplicationID.value && canManageOwner(snapshot.value?.application.owner_project.id) && changed.value && !loading.value && !applicationsLoading.value && !saving.value && !reloadRequired.value)
 function current(requestEpoch: number, requestIdentity: string) { return !disposed && props.open && epoch === requestEpoch && openedIdentity === requestIdentity && identity() === requestIdentity && allowed.value }
 function popupContainer(node: HTMLElement) { return node.parentElement || node.ownerDocument.body }
 function reset() {
@@ -65,7 +66,7 @@ async function loadApplications() {
     const { data } = await client.get<{ applications: AssignableApplication[] }>('/applications', { headers: { 'X-EDO-Project-ID': selectedProject() }, signal: controller.signal })
     if (controller.signal.aborted || !current(requestEpoch, requestIdentity)) return
     const project = selectedProject()
-    applications.value = data.applications.filter(item => (item.owner_project_id || item.project_id) === project && (!item.access_project_id || item.access_project_id === project))
+    applications.value = data.applications.filter(item => canManageOwner(item.owner_project_id || item.project_id) && (!item.access_project_id || item.access_project_id === project))
   } catch (cause) { if (!controller.signal.aborted && current(requestEpoch, requestIdentity)) error.value = apiErrorMessage(cause) }
   finally { if (applicationsController === controller) { applicationsController = undefined; applicationsLoading.value = false } }
 }
@@ -76,20 +77,20 @@ async function loadAssignments() {
   try {
     const { data } = await client.get<ApplicationProjectAssignments>(`/applications/${encodeURIComponent(applicationID)}/project-assignments`, { headers: { 'X-EDO-Project-ID': selectedProject() }, signal: controller.signal })
     if (controller.signal.aborted || !current(requestEpoch, requestIdentity) || applicationID !== selectedApplicationID.value) return
-    if (data.application.id !== applicationID || data.application.owner_project.id !== selectedProject() || !data.revision) { snapshot.value = undefined; selectedProjectIDs.value = []; error.value = t('applicationAssignment.contextChanged'); return }
+    if (data.application.id !== applicationID || !canManageOwner(data.application.owner_project.id) || !data.revision) { snapshot.value = undefined; selectedProjectIDs.value = []; error.value = t('applicationAssignment.contextChanged'); return }
     snapshot.value = data; selectedProjectIDs.value = normalizedIDs(data.assigned_project_ids, data.application.owner_project.id); reloadRequired.value = false
   } catch (cause) { if (!controller.signal.aborted && current(requestEpoch, requestIdentity) && applicationID === selectedApplicationID.value) error.value = apiErrorMessage(cause) }
   finally { if (readController === controller) { readController = undefined; loading.value = false } }
 }
 async function save() {
   if (!canSave.value || !snapshot.value || !current(epoch, openedIdentity)) return
-  const requestEpoch = epoch, requestIdentity = openedIdentity, applicationID = selectedApplicationID.value, project = selectedProject(), controller = new AbortController()
+  const requestEpoch = epoch, requestIdentity = openedIdentity, applicationID = selectedApplicationID.value, project = selectedProject(), ownerID = snapshot.value.application.owner_project.id, controller = new AbortController()
   const payload: ApplicationProjectAssignmentInput = { project_ids: normalizedIDs(selectedProjectIDs.value), revision: snapshot.value.revision }
   saveController = controller; saving.value = true; error.value = ''
   try {
     const { data } = await client.put<ApplicationProjectAssignments>(`/applications/${encodeURIComponent(applicationID)}/project-assignments`, payload, { headers: { 'X-EDO-Project-ID': project }, signal: controller.signal })
     if (controller.signal.aborted || !current(requestEpoch, requestIdentity) || applicationID !== selectedApplicationID.value) return
-    if (data.application.id !== applicationID || data.application.owner_project.id !== project) { reloadRequired.value = true; error.value = t('applicationAssignment.contextChanged'); return }
+    if (data.application.id !== applicationID || data.application.owner_project.id !== ownerID || !canManageOwner(data.application.owner_project.id)) { reloadRequired.value = true; error.value = t('applicationAssignment.contextChanged'); return }
     message.success(t('applicationAssignment.saved')); emit('completed', { application_id: applicationID, access_project_id: project, assignments: data }); reset(); emit('update:open', false)
   } catch (cause) {
     if (!controller.signal.aborted && current(requestEpoch, requestIdentity)) { error.value = apiErrorMessage(cause); reloadRequired.value = isMutationAcknowledged(cause) || isAxiosError(cause) && cause.response?.status === 409 }

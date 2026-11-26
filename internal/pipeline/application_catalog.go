@@ -199,6 +199,9 @@ type applicationResourceSnapshot struct {
 }
 
 func (s *Service) applicationCatalogAuthorization(ctx context.Context, appID string) (*access.FreshProjectAuthorization, error) {
+	if err := authorizeApplicationSuperuser(ctx, s.db, appID, "application.read"); err != nil {
+		return nil, err
+	}
 	scope, _ := database.DepartmentScopeFromContext(ctx)
 	grant := access.ApplicationExecutionAccessFromContext(ctx)
 	if grant.ApplicationID != "" && grant.ApplicationID != appID {
@@ -245,6 +248,9 @@ func (s *Service) applicationResourceSnapshot(ctx context.Context, appID string)
 	db := s.db.WithContext(ctx)
 	if err := db.Select("uuid", "project_id", "department_id", "repository_id").Where("uuid = ? AND project_id = ? AND department_id = ?", appID, scope.ProjectID, scope.DepartmentID).First(&d.app).Error; err != nil {
 		return nil, err
+	}
+	if _, superuser := ctx.Value(applicationSuperuserKey{}).(ApplicationResourceAccess); superuser {
+		return s.applicationOwnerResourceSnapshot(ctx, d)
 	}
 	d.refs.ids.add("repository", d.app.RepositoryID)
 	var associations []model.ApplicationRepository
@@ -460,6 +466,56 @@ func (s *Service) applicationResourceSnapshot(ctx context.Context, appID string)
 	}
 	return d, nil
 }
+
+// 超管使用应用所属项目的完整候选；普通分配访问仍只读取应用已有关联。
+func (s *Service) applicationOwnerResourceSnapshot(ctx context.Context, d *applicationResourceSnapshot) (*applicationResourceSnapshot, error) {
+	db := s.db.WithContext(ctx)
+	for _, item := range []struct {
+		dst     any
+		columns string
+	}{
+		{&d.repositories, "uuid,name,provider,default_branch"},
+		{&d.builds, "*"}, {&d.plans, "*"}, {&d.targets, "*"},
+		{&d.registries, "uuid,name,provider,endpoint,namespace,is_active,project_id"},
+		{&d.environments, "*"},
+		{&d.clusters, "uuid,name,default_namespace,is_active"},
+		{&d.hosts, "uuid,name,mode,is_builtin,is_active,architecture"},
+		{&d.channels, "uuid,name,type,is_active"},
+	} {
+		if err := db.Select(item.columns).Order("name, uuid").Find(item.dst).Error; err != nil {
+			return nil, err
+		}
+	}
+	if err := db.Where("application_id IN ?", []string{"", d.app.ID}).Find(&d.variables).Error; err != nil {
+		return nil, err
+	}
+	if err := db.Select("uuid,name,driver,application_id,environment_id,is_active,project_id").Where("application_id = ?", d.app.ID).Find(&d.databases).Error; err != nil {
+		return nil, err
+	}
+	for _, environment := range d.environments {
+		d.allowed.add("environment", environment.ID)
+	}
+	hostIDs := make([]string, 0, len(d.hosts))
+	for _, host := range d.hosts {
+		hostIDs = append(hostIDs, host.ID)
+	}
+	if len(hostIDs) > 0 {
+		if err := db.Where("host_id IN ?", hostIDs).Find(&d.environmentHosts).Error; err != nil {
+			return nil, err
+		}
+		if err := db.Where("host_id IN ?", hostIDs).Find(&d.capabilities).Error; err != nil {
+			return nil, err
+		}
+	}
+	if s.docker != nil {
+		endpoints, err := s.docker.List(ctx)
+		if err != nil {
+			return nil, err
+		}
+		d.dockerEndpoints = endpoints
+	}
+	return d, nil
+}
 func (d *applicationResourceSnapshot) resolveVariableEnvironments() {
 	environments := map[string]string{}
 	for _, plan := range d.plans {
@@ -571,6 +627,9 @@ func (s *Service) ListApplicationOperationResources(ctx context.Context, appID s
 	result.AccessProjectID = d.app.ProjectID
 	if grant := access.ApplicationExecutionAccessFromContext(ctx); grant.ProjectID != "" {
 		result.AccessProjectID = grant.ProjectID
+	}
+	if resource, superuser := ctx.Value(applicationSuperuserKey{}).(ApplicationResourceAccess); superuser {
+		result.AccessProjectID = resource.AccessProjectID
 	}
 	p := auth.Permissions
 	if p["repository.read"] {

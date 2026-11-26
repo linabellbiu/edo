@@ -29,6 +29,10 @@ func (s *Service) DeleteApplication(ctx context.Context, id string) error {
 		if err := lockWorkflowApplication(tx, id); err != nil {
 			return err
 		}
+		scope, _ := database.DepartmentScopeFromContext(ctx)
+		if err := s.authorizeAssignedApplicationMutation(ctx, tx, id, scope.UserID, "application.delete"); err != nil {
+			return err
+		}
 		var running int64
 		if err := tx.Model(&model.PipelineRun{}).Where("application_id = ? AND status IN ?", id, []model.PipelineRunStatus{
 			model.PipelineRunDetected, model.PipelineRunReady, model.PipelineRunBlocked,
@@ -51,7 +55,6 @@ func (s *Service) DeleteApplication(ctx context.Context, id string) error {
 			return ErrApplicationInUse
 		}
 		// 软删除应用与所属流水线，保留运行快照、产物和部署记录。
-		scope, _ := database.DepartmentScopeFromContext(ctx)
 		neutral := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: scope.UserID, AllDepartments: true})
 		if err := tx.WithContext(neutral).Select("uuid", "department_id").Where("uuid IN (?)", tx.Model(&model.ApplicationProjectAssignment{}).Select("target_project_id").Where("application_id = ?", id)).Find(&assignedProjects).Error; err != nil {
 			return fmt.Errorf("读取被删除应用的分配目标: %w", err)

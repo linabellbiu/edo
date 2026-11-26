@@ -12,19 +12,48 @@ import (
 	"edo/internal/model"
 )
 
-// ApplicationResourceAccess 由准确应用编号与当前项目的有效分配共同解析，不能来自客户端声明。
+// ApplicationResourceAccess 由准确资源编号、有效超管身份或项目分配解析，不能来自客户端声明。
 type ApplicationResourceAccess struct {
 	ApplicationID, OwnerProjectID, OwnerDepartmentID, RepositoryID string
 	AccessProjectID, AssignmentID                                  string
+	Superuser                                                      bool
+	userID                                                         string
+	authVersion                                                    uint64
 }
 
 func (a ApplicationResourceAccess) DataContext(ctx context.Context) context.Context {
-	if a.AssignmentID == "" {
+	if a.AssignmentID == "" && !a.Superuser {
 		return ctx
 	}
 	scope, _ := database.DepartmentScopeFromContext(ctx)
 	owner := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: scope.UserID, ProjectID: a.OwnerProjectID, DepartmentID: a.OwnerDepartmentID})
+	if a.Superuser {
+		return context.WithValue(owner, applicationSuperuserKey{}, a)
+	}
 	return access.WithApplicationExecutionAccess(owner, access.ApplicationExecutionAccess{ProjectID: a.AccessProjectID, AssignmentID: a.AssignmentID, ApplicationID: a.ApplicationID})
+}
+
+type applicationSuperuserKey struct{}
+
+// 超管跨项目只切换准确应用的数据范围，写入和持续读取仍复核当前数据库身份。
+func authorizeApplicationSuperuser(ctx context.Context, db *gorm.DB, applicationID, permission string) error {
+	resource, exists := ctx.Value(applicationSuperuserKey{}).(ApplicationResourceAccess)
+	if !exists {
+		return nil
+	}
+	scope, _ := database.DepartmentScopeFromContext(ctx)
+	if !resource.Superuser || resource.ApplicationID != applicationID || resource.userID != scope.UserID ||
+		resource.OwnerProjectID != scope.ProjectID || resource.OwnerDepartmentID != scope.DepartmentID {
+		return access.ErrAccessDelegationDenied
+	}
+	current, err := access.FreshProjectPermissions(db, ctx, scope.UserID, scope.ProjectID)
+	if err != nil {
+		return err
+	}
+	if !current.User.IsSuperuser || current.User.AuthVersion != resource.authVersion || !current.Permissions[permission] {
+		return access.ErrAccessDelegationDenied
+	}
+	return nil
 }
 
 func (s *Service) ResolveApplicationResourceAccess(ctx context.Context, applicationID string) (ApplicationResourceAccess, error) {
@@ -44,8 +73,16 @@ func (s *Service) ResolveApplicationResourceAccess(ctx context.Context, applicat
 	if app.ProjectID == scope.ProjectID && app.DepartmentID == scope.DepartmentID {
 		return result, nil
 	}
+	current, err := access.FreshProjectPermissions(s.db, ctx, scope.UserID, scope.ProjectID)
+	if err != nil {
+		return ApplicationResourceAccess{}, err
+	}
+	if current.User.IsSuperuser {
+		result.Superuser, result.userID, result.authVersion = true, current.User.ID, current.User.AuthVersion
+		return result, nil
+	}
 	var assignment model.ApplicationProjectAssignment
-	err := s.db.WithContext(neutral).Where("application_id = ? AND target_project_id = ?", app.ID, scope.ProjectID).First(&assignment).Error
+	err = s.db.WithContext(neutral).Where("application_id = ? AND target_project_id = ?", app.ID, scope.ProjectID).First(&assignment).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ApplicationResourceAccess{}, ErrApplicationNotFound
@@ -73,6 +110,9 @@ func (s *Service) ResolveRunResourceAccess(ctx context.Context, runID string) (A
 	if run.ProjectID == scope.ProjectID && run.DepartmentID == scope.DepartmentID {
 		return ApplicationResourceAccess{ApplicationID: run.ApplicationID, OwnerProjectID: run.ProjectID, OwnerDepartmentID: run.DepartmentID, AccessProjectID: scope.ProjectID}, nil
 	}
+	if resource, admin, err := s.resolveApplicationSuperuser(ctx, ApplicationResourceAccess{ApplicationID: run.ApplicationID, OwnerProjectID: run.ProjectID, OwnerDepartmentID: run.DepartmentID, AccessProjectID: scope.ProjectID}); err != nil || admin {
+		return resource, err
+	}
 	result, err := s.ResolveApplicationResourceAccess(ctx, run.ApplicationID)
 	if errors.Is(err, ErrApplicationNotFound) {
 		err = ErrPipelineRunNotFound
@@ -80,7 +120,27 @@ func (s *Service) ResolveRunResourceAccess(ctx context.Context, runID string) (A
 	return result, err
 }
 
+func (s *Service) resolveApplicationSuperuser(ctx context.Context, resource ApplicationResourceAccess) (ApplicationResourceAccess, bool, error) {
+	scope, _ := database.DepartmentScopeFromContext(ctx)
+	current, err := access.FreshProjectPermissions(s.db, ctx, scope.UserID, scope.ProjectID)
+	if err != nil {
+		return ApplicationResourceAccess{}, false, err
+	}
+	if current.User.IsSuperuser {
+		resource.Superuser, resource.userID, resource.authVersion = true, current.User.ID, current.User.AuthVersion
+		return resource, true, nil
+	}
+	return resource, false, nil
+}
+
 func (s *Service) CheckApplicationResourceAccess(ctx context.Context, resource ApplicationResourceAccess, permission string) bool {
+	if resource.Superuser {
+		err := authorizeApplicationSuperuser(resource.DataContext(ctx), s.db, resource.ApplicationID, permission)
+		if err != nil {
+			s.logger.WarnContext(ctx, "超管应用跨项目权限复核失败", "operation", "application_superuser_access", "application_id", resource.ApplicationID, "access_project_id", resource.AccessProjectID, "err", err)
+		}
+		return err == nil
+	}
 	if resource.AssignmentID == "" {
 		return true
 	}
@@ -183,6 +243,9 @@ func (s *Service) ResolveArtifactResourceAccess(ctx context.Context, artifactID 
 	}
 	if item.ProjectID == scope.ProjectID && item.DepartmentID == scope.DepartmentID {
 		return ApplicationResourceAccess{ApplicationID: item.ApplicationID, OwnerProjectID: item.ProjectID, OwnerDepartmentID: item.DepartmentID, AccessProjectID: scope.ProjectID}, nil
+	}
+	if resource, admin, err := s.resolveApplicationSuperuser(ctx, ApplicationResourceAccess{ApplicationID: item.ApplicationID, OwnerProjectID: item.ProjectID, OwnerDepartmentID: item.DepartmentID, AccessProjectID: scope.ProjectID}); err != nil || admin {
+		return resource, err
 	}
 	resource, err := s.ResolveApplicationResourceAccess(ctx, item.ApplicationID)
 	if err == nil && (resource.OwnerProjectID != item.ProjectID || resource.OwnerDepartmentID != item.DepartmentID) {
