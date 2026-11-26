@@ -69,6 +69,31 @@ test('超管编辑分配应用的流水线使用所属项目候选，任务保�
  assert.equal(h.auth.user.project_id,'project-a')
 })
 
+test('所属项目取消方案关联后仍回显已有任务，仅限制普通用户的独立方案修改',async t=>{
+ for(const projectAssociated of [true,false])for(const superuser of [false,true]){
+  const workflow=graph('project-a',{stages:[{id:'stage',name:'构建部署',tasks:[{id:'build',type:'build',name:'构建',config:{build_plan_id:'retained-build'}},{id:'deploy',type:'deploy',name:'部署',config:{deployment_plan_id:'retained-deploy'}}]}]})
+  const h=await harness({superuser,codes:[...permissions,'build_plan.update','deployment_plan.update'],get:request=>{
+   if(request.path==='/build-plans')return{data:{build_plans:[]}}
+   if(request.path==='/deployment-plans')return{data:{deployment_plans:[]}}
+   if(request.path==='/applications/app-project-a/workflows/flow-project-a')return{data:{workflow,valid:true,issues:[]}}
+   if(request.path==='/applications/app-project-a/operation-resources')return{data:{application_id:'app-project-a',owner_project_id:'project-a',access_project_id:'project-a',build_plans:[{id:'retained-build',name:'已有构建方案',kind:'dockerfile',is_active:true,project_associated:projectAssociated}],deployment_plans:[{id:'retained-deploy',name:'已有部署方案',kind:'script',is_active:true,project_associated:projectAssociated}],repositories:[],image_registries:[],delivery_variables:[],environments:[],clusters:[],databases:[],hosts:[],notification_channels:[]}}
+  }});t.after(h.stop)
+  h.auth.authorizationState='ready';await settle()
+  assert.equal(h.state.operationResources.restricts(),false)
+  h.state.selectNode('build');assert.equal(h.state.selectedLibraryBuildPlan.value.name,'已有构建方案');assert.equal(h.state.selectedNode.value.config.build_plan_id,'retained-build');assert.equal(h.state.canModifyBuildPlan.value,superuser||projectAssociated)
+  h.state.selectNode('deploy');assert.equal(h.state.selectedLibraryDeploymentPlan.value.name,'已有部署方案');assert.equal(h.state.selectedNode.value.config.deployment_plan_id,'retained-deploy');assert.equal(h.state.canModifyDeploymentPlan.value,superuser||projectAssociated)
+  assert.equal(h.state.canSelectApplicationPlan('build_plans','retained-build'),superuser||projectAssociated)
+  assert.equal(h.state.canSelectApplicationPlan('deployment_plans','retained-deploy'),superuser||projectAssociated)
+  assert.equal(h.state.buildPlanOptions.value.find(item=>item.value==='retained-build').disabled,!superuser&&!projectAssociated)
+  assert.equal(h.state.deploymentPlanOptions('deploy').find(item=>item.value==='retained-deploy').disabled,!superuser&&!projectAssociated)
+  h.state.selectedNode.value.config.deployment_plan_id=undefined;h.state.selectedNode.value.config.deployment_source='plan';h.state.changeLibraryDeploymentPlan('retained-deploy')
+  if(!superuser&&!projectAssociated)assert.equal(h.state.selectedNode.value.config.deployment_plan_id,undefined,'移除项目关联的方案不能作为新任务关联')
+  h.state.selectNode('build');h.state.selectedNode.value.config.build_plan_id=undefined;h.state.selectedNode.value.config.build_source='plan';h.state.changeLibraryBuildPlan('retained-build')
+  if(!superuser&&!projectAssociated)assert.equal(h.state.selectedNode.value.config.build_plan_id,undefined)
+  assert.deepEqual(writes(h),[])
+ }
+})
+
 test('部署来源在流水线自定义和选择已有方案之间切换，保留本次自定义草稿且不新建库记录',async t=>{
  const custom={name:'流水线自定义',kind:'docker',timeout_seconds:600,deployment_target:{platform:'docker',environment_id:'env-project-a'}}
  const h=await harness();t.after(h.stop)

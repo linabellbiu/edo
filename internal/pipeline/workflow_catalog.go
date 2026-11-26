@@ -6,6 +6,7 @@ import (
 	"sort"
 	"time"
 
+	"edo/internal/database"
 	"edo/internal/model"
 )
 
@@ -43,7 +44,8 @@ func (s *Service) ListWorkflowCatalog(ctx context.Context) ([]WorkflowCatalogEnt
 		return fail(err)
 	}
 	var templates []model.ReleaseWorkflowTemplate
-	if err := s.db.WithContext(ctx).Order("id DESC").Find(&templates).Error; err != nil {
+	templateContext := database.WithProjectResourceVisibility(ctx, database.ProjectResourceVisibility{ProjectID: scope.ProjectID, Kind: "workflow_template", Table: "release_workflow_templates"})
+	if err := s.db.WithContext(templateContext).Order("id DESC").Find(&templates).Error; err != nil {
 		return fail(err)
 	}
 	var workflows []model.ReleaseWorkflow
@@ -51,7 +53,8 @@ func (s *Service) ListWorkflowCatalog(ctx context.Context) ([]WorkflowCatalogEnt
 		return fail(err)
 	}
 	var applications []model.Application
-	if err := s.db.WithContext(ctx).Select("uuid", "name").Find(&applications).Error; err != nil {
+	applicationContext := database.WithProjectResourceVisibility(ctx, database.ProjectResourceVisibility{ProjectID: scope.ProjectID, Kind: "application", Table: "applications"})
+	if err := s.db.WithContext(applicationContext).Select("uuid", "name").Find(&applications).Error; err != nil {
 		return fail(err)
 	}
 	names := map[string]string{}
@@ -60,6 +63,9 @@ func (s *Service) ListWorkflowCatalog(ctx context.Context) ([]WorkflowCatalogEnt
 	}
 	usage := map[string]map[string]bool{}
 	for _, flow := range workflows {
+		if _, visible := names[flow.ApplicationID]; !visible {
+			continue
+		}
 		if flow.WorkflowTemplateID != "" {
 			if usage[flow.WorkflowTemplateID] == nil {
 				usage[flow.WorkflowTemplateID] = map[string]bool{}
@@ -77,6 +83,9 @@ func (s *Service) ListWorkflowCatalog(ctx context.Context) ([]WorkflowCatalogEnt
 		})
 	}
 	for _, item := range workflows {
+		if _, visible := names[item.ApplicationID]; !visible {
+			continue
+		}
 		result = append(result, WorkflowCatalogEntry{
 			ID: item.ID, Kind: "application", ProjectID: item.ProjectID,
 			ApplicationID: item.ApplicationID, ApplicationName: names[item.ApplicationID],

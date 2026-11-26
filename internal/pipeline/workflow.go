@@ -260,6 +260,9 @@ func (s *Service) CreateApplicationWorkflow(
 	if access.ApplicationExecutionAccessFromContext(ctx) != (access.ApplicationExecutionAccess{}) && input.WorkflowTemplateID != "" {
 		return nil, s.workflowMutationError(ctx, "shared_workflow_template_binding", applicationID, "", ErrAssignedApplicationResource)
 	}
+	if err := s.ValidateApplicationProjectResourceInputs(ctx, applicationID, map[string][]string{"workflow_template": {input.WorkflowTemplateID}}); err != nil {
+		return nil, err
+	}
 	if input.Name != "" && !validResourceName(input.Name) {
 		return nil, ErrInvalidWorkflow
 	}
@@ -282,11 +285,28 @@ func (s *Service) CreateApplicationWorkflow(
 		return nil, err
 	}
 
+	if err := s.validateWorkflowProjectResourceInputs(ctx, applicationID, workflow.Source, workflow.Stages); err != nil {
+		return nil, err
+	}
+
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockWorkflowApplication(tx, application.ID); err != nil {
 			return err
 		}
 		if err := s.authorizeAssignedApplicationMutation(ctx, tx, application.ID, actorID, "workflow.create"); err != nil {
+			return err
+		}
+		if err := (&Service{db: tx, logger: s.logger}).ValidateApplicationProjectResourceInputs(ctx, applicationID, map[string][]string{"workflow_template": {input.WorkflowTemplateID}}); err != nil {
+			return err
+		}
+		if err := lockApplicationProjectReferences(ctx, tx); err != nil {
+			return err
+		}
+		validator := &Service{db: tx, logger: s.logger}
+		if s.docker != nil {
+			validator.docker = s.docker.WithTransaction(tx)
+		}
+		if err := validator.validateWorkflowProjectResourceInputs(ctx, applicationID, workflow.Source, workflow.Stages); err != nil {
 			return err
 		}
 		if input.Name != "" {
@@ -362,6 +382,9 @@ func (s *Service) ValidateWorkflow(ctx context.Context, applicationID string, in
 	if err := sanitizeWorkflowInput(&input); err != nil {
 		return nil, err
 	}
+	if err := s.validateWorkflowProjectResourceInputs(ctx, application.ID, input.Source, input.Stages); err != nil {
+		return nil, err
+	}
 	if err := s.freezeWorkflowPlanDefaults(ctx, s.db, input.Stages); err != nil {
 		return nil, err
 	}
@@ -382,6 +405,9 @@ func (s *Service) ValidateApplicationWorkflow(ctx context.Context, applicationID
 		return nil, err
 	}
 	if err := sanitizeWorkflowInput(&input); err != nil {
+		return nil, err
+	}
+	if err := s.validateWorkflowProjectResourceInputs(ctx, application.ID, input.Source, input.Stages); err != nil {
 		return nil, err
 	}
 	if err := s.freezeWorkflowPlanDefaults(ctx, s.db, input.Stages); err != nil {
@@ -429,6 +455,9 @@ func (s *Service) SaveApplicationWorkflow(ctx context.Context, applicationID, wo
 		return nil, err
 	}
 	retainWorkflowPlanSnapshots(input.Stages, workflow.Stages)
+	if err := s.validateWorkflowProjectResourceInputs(ctx, application.ID, input.Source, input.Stages); err != nil {
+		return nil, s.workflowMutationError(ctx, "workflow_project_resources", applicationID, workflowID, err)
+	}
 	if shared {
 		if err := s.ValidateAssignedWorkflowResources(ctx, application.ID, input.Source, input.Stages); err != nil {
 			return nil, s.workflowMutationError(ctx, "shared_workflow_resources", applicationID, workflowID, err)
@@ -472,6 +501,9 @@ func (s *Service) SaveApplicationWorkflow(ctx context.Context, applicationID, wo
 		if err := s.authorizeAssignedApplicationMutation(ctx, tx, application.ID, actorID, "workflow.update"); err != nil {
 			return err
 		}
+		if err := lockApplicationProjectReferences(ctx, tx); err != nil {
+			return err
+		}
 		var existing model.ReleaseWorkflow
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&existing, "uuid = ? AND application_id = ?", workflow.ID, application.ID).Error
 		if err != nil {
@@ -484,6 +516,13 @@ func (s *Service) SaveApplicationWorkflow(ctx context.Context, applicationID, wo
 			return ErrWorkflowRevisionConflict
 		}
 		retainWorkflowPlanSnapshots(input.Stages, existing.Stages)
+		validator := &Service{db: tx, logger: s.logger}
+		if s.docker != nil {
+			validator.docker = s.docker.WithTransaction(tx)
+		}
+		if err := validator.validateWorkflowProjectResourceInputs(ctx, application.ID, input.Source, input.Stages); err != nil {
+			return err
+		}
 		if shared {
 			// 只复用资源验证所需依赖，所有 SQL 留在持有应用写锁的事务内。
 			validator := &Service{db: tx, logger: s.logger}

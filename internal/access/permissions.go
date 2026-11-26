@@ -36,9 +36,11 @@ const (
 	PermissionDepartmentUpdate = "department.update"
 	PermissionDepartmentDelete = "department.delete"
 
-	PermissionAuditRead           = "audit.read"
-	PermissionProjectResourceMove = "project.resource.move"
-	PermissionApplicationAssign   = "application.assign"
+	PermissionAuditRead             = "audit.read"
+	PermissionProjectResourceMove   = "project.resource.move"
+	PermissionProjectResourceRead   = "project.resource.read"
+	PermissionProjectResourceAssign = "project.resource.assign"
+	PermissionApplicationAssign     = "application.assign"
 
 	PermissionIdentityRead   = "identity.read"
 	PermissionIdentityCreate = "identity.create"

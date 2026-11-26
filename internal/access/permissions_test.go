@@ -58,7 +58,7 @@ func TestPermissionCatalogContainsOnlyImplementedCapabilities(t *testing.T) {
 		PermissionSchedulerRead, PermissionSchedulerCreate, PermissionSchedulerUpdate,
 	}
 
-	want = append(want, "organization.read", "organization.update", "project.read", "project.create", "project.update", "project.delete", "project.member.update", PermissionProjectResourceMove,
+	want = append(want, "organization.read", "organization.update", "project.read", "project.create", "project.update", "project.delete", "project.member.update", PermissionProjectResourceMove, PermissionProjectResourceRead, PermissionProjectResourceAssign,
 		"application.read", "application.create", "application.update", "application.delete", "application.execute", PermissionApplicationAssign,
 		"workflow.read", "workflow.create", "workflow.update", "workflow.delete", "workflow.execute",
 		"build_plan.read", "build_plan.create", "build_plan.update", "build_plan.delete",

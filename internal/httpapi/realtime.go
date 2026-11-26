@@ -69,6 +69,7 @@ func requestAuthorization(deps Dependencies, c *gin.Context, permissions ...stri
 	}
 	identity := *initial
 	initialScope, _ := database.DepartmentScopeFromContext(c.Request.Context())
+	resourceProof, resourceScoped := projectResourceAssociation(c)
 	token, _ := c.Cookie(deps.AuthConfig.CookieName)
 	return func(requestContext context.Context) error {
 		ctx, cancel := context.WithTimeout(requestContext, 3*time.Second)
@@ -96,6 +97,11 @@ func requestAuthorization(deps Dependencies, c *gin.Context, permissions ...stri
 					err = scopeErr
 				} else if !project.IsActive {
 					err = errRequestAuthorizationDenied
+				}
+			}
+			if err == nil {
+				if resourceScoped {
+					err = currentProjectResourceAssociation(ctx, deps, user, resourceProof)
 				}
 			}
 			if err == nil {

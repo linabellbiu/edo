@@ -18,7 +18,7 @@ export function createApplicationOperationResources(applicationID: () => string,
   function identity() {
     return JSON.stringify([auth.user?.id, auth.user?.department_id, auth.user?.project_id, auth.user?.is_superuser, [...(auth.user?.permissions || [])].sort(), auth.authorizationState, project(), applicationID(), ownerProjectID(), projectRevision.value])
   }
-  function allowed() { return !disposed && auth.authorizationState === 'ready' && Boolean(applicationID() && project()) && auth.user?.project_id === project() && auth.canAny(['workflow.read']) && auth.canAny(['application.read']) && ownerProjectID() !== project() }
+  function allowed() { return !disposed && auth.authorizationState === 'ready' && Boolean(applicationID() && project()) && auth.user?.project_id === project() && auth.canAny(['workflow.read']) && auth.canAny(['application.read']) }
   const currentSnapshot = computed(() => allowed() && loadedIdentity.value === identity() ? snapshot.value : undefined)
   function restricts(expectedApplicationID?: string) {
     if (expectedApplicationID !== undefined && expectedApplicationID !== applicationID()) return Boolean(expectedApplicationID)

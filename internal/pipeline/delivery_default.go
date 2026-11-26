@@ -329,6 +329,13 @@ func (s *Service) CreateDeliveryWorkflow(ctx context.Context, applicationID, act
 		if input.Kind == model.DeploymentPlanCompose {
 			input.Target.WorkloadName = definition.Deployment.ServiceName
 		}
+		references := applicationProjectTargetReferences(input.Target)
+		references["build_plan"] = []string{input.BuildPlanID}
+		references["workflow_template"] = []string{templateID}
+		references["deployment_plan"] = []string{planID}
+		if err := service.ValidateApplicationProjectResourceInputs(ctx, applicationID, references); err != nil {
+			return err
+		}
 		plan, err := service.CreateDeploymentPlan(ctx, actorID, DeploymentPlanInput{
 			Name: input.Target.Name, Kind: input.Kind, Description: "应用独立部署配置，创建时使用所选默认方案的规则",
 			DeploymentTarget: &input.Target, Script: definition.Deployment.Script,
@@ -357,6 +364,9 @@ func (s *Service) CreateDeliveryWorkflow(ctx context.Context, applicationID, act
 			CreatedBy: actorID, UpdatedBy: actorID, CreatedAt: now, UpdatedAt: now,
 		}
 		if err := s.freezeWorkflowPlanDefaults(ctx, tx, workflow.Stages); err != nil {
+			return err
+		}
+		if err := service.validateWorkflowProjectResourceInputs(ctx, applicationID, workflow.Source, workflow.Stages); err != nil {
 			return err
 		}
 		// 默认方案是创建模板；生成的是可独立编辑的草稿，不自动绑定后续版本或触发发布。

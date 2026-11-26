@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"edo/internal/database"
 	"edo/internal/pipeline"
 )
 
@@ -63,7 +64,7 @@ func sharedApplicationAccess(deps Dependencies) gin.HandlerFunc {
 				return
 			}
 		}
-		if resource.AssignmentID != "" || resource.Superuser {
+		if resource.ApplicationID != "" {
 			c.Set(applicationResourceAccessKey, resource)
 			setAuditMetadata(c, map[string]any{"application_id": resource.ApplicationID, "owner_project_id": resource.OwnerProjectID, "access_project_id": resource.AccessProjectID, "application_assignment_id": resource.AssignmentID})
 		}
@@ -80,7 +81,7 @@ func assignedApplication(c *gin.Context) (pipeline.ApplicationResourceAccess, bo
 func pipelineRequestContext(c *gin.Context) context.Context {
 	resource, _ := c.Get(applicationResourceAccessKey)
 	if assigned, ok := resource.(pipeline.ApplicationResourceAccess); ok {
-		return assigned.DataContext(c.Request.Context())
+		return database.WithoutProjectResourceVisibility(assigned.DataContext(c.Request.Context()))
 	}
 	return c.Request.Context()
 }

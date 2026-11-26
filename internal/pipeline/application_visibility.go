@@ -71,6 +71,13 @@ func (s *Service) ResolveApplicationResourceAccess(ctx context.Context, applicat
 	}
 	result := ApplicationResourceAccess{ApplicationID: app.ID, OwnerProjectID: app.ProjectID, OwnerDepartmentID: app.DepartmentID, RepositoryID: app.RepositoryID, AccessProjectID: scope.ProjectID}
 	if app.ProjectID == scope.ProjectID && app.DepartmentID == scope.DepartmentID {
+		allowed, err := s.ownerApplicationAssociated(ctx, app.ID)
+		if err != nil {
+			return ApplicationResourceAccess{}, err
+		}
+		if !allowed {
+			return ApplicationResourceAccess{}, ErrApplicationNotFound
+		}
 		return result, nil
 	}
 	current, err := access.FreshProjectPermissions(s.db, ctx, scope.UserID, scope.ProjectID)
@@ -108,6 +115,13 @@ func (s *Service) ResolveRunResourceAccess(ctx context.Context, runID string) (A
 	}
 	// 归档应用的原项目仍能读历史；共享项目必须继续核对未删除应用的有效分配。
 	if run.ProjectID == scope.ProjectID && run.DepartmentID == scope.DepartmentID {
+		allowed, err := s.ownerApplicationAssociated(ctx, run.ApplicationID)
+		if err != nil {
+			return ApplicationResourceAccess{}, err
+		}
+		if !allowed {
+			return ApplicationResourceAccess{}, ErrPipelineRunNotFound
+		}
 		return ApplicationResourceAccess{ApplicationID: run.ApplicationID, OwnerProjectID: run.ProjectID, OwnerDepartmentID: run.DepartmentID, AccessProjectID: scope.ProjectID}, nil
 	}
 	if resource, admin, err := s.resolveApplicationSuperuser(ctx, ApplicationResourceAccess{ApplicationID: run.ApplicationID, OwnerProjectID: run.ProjectID, OwnerDepartmentID: run.DepartmentID, AccessProjectID: scope.ProjectID}); err != nil || admin {
@@ -142,7 +156,11 @@ func (s *Service) CheckApplicationResourceAccess(ctx context.Context, resource A
 		return err == nil
 	}
 	if resource.AssignmentID == "" {
-		return true
+		allowed, err := s.ownerApplicationAssociated(ctx, resource.ApplicationID)
+		if err != nil {
+			s.logger.WarnContext(ctx, "复核应用项目关联失败", "operation", "application_owner_association", "application_id", resource.ApplicationID, "project_id", resource.AccessProjectID, "err", err)
+		}
+		return err == nil && allowed
 	}
 	scope, _ := database.DepartmentScopeFromContext(ctx)
 	owner := resource.DataContext(ctx)
@@ -194,9 +212,9 @@ func visibleApplicationRows(ctx context.Context, query *gorm.DB, table, applicat
 	if !enabled {
 		return query
 	}
-	owner := "(" + table + ".project_id = ? AND " + table + ".department_id = ?)"
+	owner := "(" + table + ".project_id = ? AND " + table + ".department_id = ? AND NOT EXISTS (SELECT 1 FROM project_resource_exclusions removed WHERE removed.project_id = ? AND removed.resource_kind = 'application' AND removed.resource_id = " + applicationColumn + " AND removed.is_removed = ?))"
 	if !visible.permissions["application.read"] {
-		return query.Where(owner, visible.projectID, visible.departmentID)
+		return query.Where(owner, visible.projectID, visible.departmentID, visible.projectID, true)
 	}
 	shared := applicationColumn + ` IN (
 		SELECT app.uuid FROM applications app
@@ -205,7 +223,24 @@ func visibleApplicationRows(ctx context.Context, query *gorm.DB, table, applicat
 		JOIN projects target ON target.uuid = assignment.target_project_id
 		WHERE assignment.target_project_id = ? AND target.department_id = ?
 		AND target.is_active = ? AND owner_project.is_active = ? AND app.deleted_at IS NULL)`
-	return query.Where("("+owner+" OR "+shared+")", visible.projectID, visible.departmentID, visible.projectID, visible.departmentID, true, true)
+	return query.Where("("+owner+" OR "+shared+")", visible.projectID, visible.departmentID, visible.projectID, true, visible.projectID, visible.departmentID, true, true)
+}
+
+// 项目关联只控制用户入口，已获准的应用依赖读取和后台任务继续使用真实归属。
+func (s *Service) ownerApplicationAssociated(ctx context.Context, applicationID string) (bool, error) {
+	scope, _ := database.DepartmentScopeFromContext(ctx)
+	var count int64
+	if err := s.db.WithContext(ctx).Model(&model.ProjectResourceExclusion{}).Where("project_id = ? AND resource_kind = ? AND resource_id = ? AND is_removed = ?", scope.ProjectID, "application", applicationID, true).Count(&count).Error; err != nil {
+		return false, err
+	}
+	if count == 0 {
+		return true, nil
+	}
+	current, err := access.FreshProjectPermissions(s.db, ctx, scope.UserID, scope.ProjectID)
+	if err != nil {
+		return false, err
+	}
+	return current.User.IsSuperuser, nil
 }
 
 func decorateVisibleApplication(ctx context.Context, app *model.Application) {
@@ -242,6 +277,13 @@ func (s *Service) ResolveArtifactResourceAccess(ctx context.Context, artifactID 
 		return ApplicationResourceAccess{}, err
 	}
 	if item.ProjectID == scope.ProjectID && item.DepartmentID == scope.DepartmentID {
+		allowed, err := s.ownerApplicationAssociated(ctx, item.ApplicationID)
+		if err != nil {
+			return ApplicationResourceAccess{}, err
+		}
+		if !allowed {
+			return ApplicationResourceAccess{}, ErrApplicationNotFound
+		}
 		return ApplicationResourceAccess{ApplicationID: item.ApplicationID, OwnerProjectID: item.ProjectID, OwnerDepartmentID: item.DepartmentID, AccessProjectID: scope.ProjectID}, nil
 	}
 	if resource, admin, err := s.resolveApplicationSuperuser(ctx, ApplicationResourceAccess{ApplicationID: item.ApplicationID, OwnerProjectID: item.ProjectID, OwnerDepartmentID: item.DepartmentID, AccessProjectID: scope.ProjectID}); err != nil || admin {

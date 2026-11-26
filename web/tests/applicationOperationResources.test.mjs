@@ -45,10 +45,14 @@ test('共享应用目录只通过当前访问项目读取，引用仅对准确�
   assert.equal(merged.length, 2); assert.equal(merged[1].name, '已知名称'); assert.equal(local.length, 2)
 })
 
-test('所属项目不额外读取共享目录，无应用查看权限也不能借用该入口', async t => {
-  for (const options of [{ owner: 'target-project' }, { permissions: ['workflow.read', 'build_plan.read'] }]) {
-    const h = await harness(t, options); assert.deepEqual(h.requests, []); assert.deepEqual(h.context.rows('build_plans'), [])
-  }
+test('所属项目同样读取应用已授权引用，补回已取消独立关联资源，但不扩大项目候选隔离', async t => {
+  const h = await harness(t, { owner: 'target-project', get: async () => ({ data: { ...dataFor(), owner_project_id: 'target-project', build_plans: [{ ...dataFor().build_plans[0], project_associated: false }] } }) })
+  assert.equal(h.requests.length, 1); assert.equal(h.context.restricts(), false)
+  assert.equal(h.context.rows('build_plans')[0].project_associated, false)
+  const local = [{ id: 'local-plan', name: '仍关联方案' }]
+  const merged = h.api.mergeApplicationResourceOptions(local, h.context.rows('build_plans'), h.context.restricts())
+  assert.deepEqual(merged.map(item => item.id), ['local-plan', 'owner-build']); assert.equal(local.length, 1)
+  const denied = await harness(t, { permissions: ['workflow.read', 'build_plan.read'] }); assert.deepEqual(denied.requests, []); assert.deepEqual(denied.context.rows('build_plans'), [])
 })
 
 test('应用与访问项目身份必须匹配，错误响应不进入候选，也不会改变用户项目', async t => {
@@ -100,6 +104,25 @@ test('共享部署只展示精确应用引用，镜像选项走应用端点且�
   assert.equal(request.options.headers['X-EDO-Project-ID'], 'target-project')
   props.applicationID = 'other-app'; await settle()
   assert.deepEqual(state.configurations.value, []); assert.deepEqual(state.registries.value, [])
+})
+
+test('所属项目已移除镜像仓库的镜像和Tag继续经准确应用入口读取，取消后丢弃迟到结果',async t=>{
+ const h=await harness(t,{owner:'target-project',get:async()=>({data:{...dataFor(),owner_project_id:'target-project',image_registries:[{...dataFor().image_registries[0],project_id:'target-project',project_associated:false}]}})})
+ const requests=[],unmounts=[],pending=deferred(),props=vue.reactive({applicationID:'app-a',config:{deployment_input_version:1,deployment_registry_id:'owner-registry',deployment_inputs:[{kind:'registry',registry_id:'owner-registry',image:'api',tag:'v1'}]},disabled:false,deploymentPlan:{kind:'docker'}})
+ let delayed=false
+ const client={async get(path,options){requests.push({path,options});if(path.includes('/deployment-options'))return delayed?pending.promise:{data:{options:options.params.image?['v1','v2']:['api','web']}};return{data:path==='/image-registries'?{image_registries:[]}:{variables:[]}}}}
+ const component=loadFrontend('../src/components/DeploymentConfigurationFields.vue',{...h.modules,vue:{...vue,onMounted(){},onBeforeUnmount:fn=>unmounts.push(fn)},'@/api/client':{__esModule:true,default:client},'@/composables/useApplicationOperationResources':{...h.api,useApplicationOperationResources:()=>h.context}},h.globals).default
+ const state=h.scope.run(()=>component.setup(props,{expose(){},emit(){}}));t.after(()=>unmounts.forEach(fn=>fn()));await settle()
+ assert.equal(h.context.restricts('app-a'),false);assert.equal(state.registries.value[0].name,'原镜像仓库')
+ await state.registryOptions(0,false);await state.registryOptions(0,true)
+ const options=requests.filter(item=>item.path.includes('/deployment-options'))
+ assert.equal(options.length,2)
+ for(const request of options){assert.equal(request.path,'/applications/app-a/image-registries/owner-registry/deployment-options');assert.equal(request.options.headers['X-EDO-Project-ID'],'target-project')}
+ assert.deepEqual(options[0].options.params,{});assert.deepEqual(options[1].options.params,{image:'api'})
+ assert.deepEqual(state.optionsByRow.value[0].images,['api','web']);assert.deepEqual(state.optionsByRow.value[0].tags,['v1','v2'])
+ delayed=true;const operation=state.registryOptions(0,true),request=requests.at(-1);props.applicationID='other-app';await settle();assert.equal(request.options.signal.aborted,true)
+ pending.resolve({data:{options:['late-tag']}});await operation;await settle();assert.deepEqual(state.optionsByRow.value,{})
+ assert.equal(h.auth.user.project_id,'target-project')
 })
 
 test('共享集群选择关闭普通项目连接检测，保留已保存选择且未知状态不冒充连接失败', () => {

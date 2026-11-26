@@ -452,9 +452,14 @@ const availableWorkflowTemplates=computed(()=>{
  const associatedIDs=new Set((editingApplication.value?.workflows||[]).map(item=>item.workflow_template_id).filter(Boolean))
  return applicationWorkflowTemplates.value.filter(item=>item.is_active&&!associatedIDs.has(item.id))
 })
-const repositoryOptions=computed(()=>sharedApplicationEditing.value&&editingApplication.value?.repository_id?[{value:editingApplication.value.repository_id,label:editingApplication.value.repository?.name||editingApplication.value.repository_id,details:[]}]:applicationRepositories.value.filter(item=>item.is_active).map(item=>({
- value:item.id,label:item.name,details:[`默认分支：${item.default_branch||'未设置'}`],
-})))
+const repositoryOptions=computed(()=>{
+ const application=editingApplication.value
+ if(sharedApplicationEditing.value&&application?.repository_id)return [{value:application.repository_id,label:application.repository?.name||application.repository_id,details:[]}]
+ const options=applicationRepositories.value.filter(item=>item.is_active).map(item=>({value:item.id,label:item.name,details:[`默认分支：${item.default_branch||'未设置'}`],disabled:false}))
+ // 已保存的仓库引用继续回显；取消项目关联不清空应用配置，也不将其作为新增候选。
+ if(application?.repository_id&&!options.some(item=>item.value===application.repository_id))options.unshift({value:application.repository_id,label:application.repository?.name||application.repository_id,details:[],disabled:true})
+ return options
+})
 const cloneCredentialOptions=computed(()=>repositoryCredentials.value
  .filter(item=>item.auth_type===repoForm.auth_type&&(item.provider===repoForm.provider||item.provider==='generic'||repoForm.provider==='generic'))
  .map(item=>({value:item.id,label:item.name,details:item.secret_hint?[`凭据提示：${item.secret_hint}`]:[]})))

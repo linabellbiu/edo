@@ -32,6 +32,7 @@ import (
 	"edo/internal/monitor"
 	"edo/internal/notification"
 	"edo/internal/pipeline"
+	"edo/internal/projectresource"
 	"edo/internal/projecttransfer"
 	"edo/internal/realtime"
 	"edo/internal/repository"
@@ -61,6 +62,7 @@ type Dependencies struct {
 	Identities             *identity.Service
 	Repositories           *repository.Service
 	ProjectTransfers       *projecttransfer.Service
+	ProjectResources       *projectresource.Service
 	ApplicationAssignments *applicationassignment.Service
 	Pipelines              *pipeline.Service
 	SQLChanges             *sqlchange.Service
@@ -140,6 +142,8 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	protected.GET("/organization", requireAnyPermission(deps.Access, deps.Logger, "organization.read", "organization.update"), projectAPI.organization)
 	protected.PUT("/organization", auditAction(deps.Audits, deps.Logger, "organization.update", "organization"), requirePermission(deps.Access, deps.Logger, "organization.update"), projectAPI.saveOrganization)
 	protected.Use(realtimeMutation(deps.Realtime))
+	protected.Use(projectResourceAccess(deps))
+	registerProjectResourceRoutes(protected, deps)
 	registerProjectTransferRoutes(protected, deps)
 	registerApplicationAssignmentRoutes(protected, deps)
 	registerK3sRoutes(protected, deps)

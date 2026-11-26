@@ -114,5 +114,8 @@ func registerDepartmentScope(db *gorm.DB) error {
 	if err := db.Callback().Row().Before("gorm:row").Register("edo:department_row", filter); err != nil {
 		return fmt.Errorf("注册部门行查询范围失败: %w", err)
 	}
-	return registerProjectScope(db)
+	if err := registerProjectScope(db); err != nil {
+		return err
+	}
+	return registerProjectResourceVisibility(db)
 }

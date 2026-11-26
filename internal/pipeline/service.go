@@ -254,8 +254,20 @@ func (s *Service) CreateApplication(ctx context.Context, actorID string, input A
 		}
 	}
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := lockApplicationRepository(tx, input.RepositoryID); err != nil {
+		if err := lockApplicationRepository(tx.WithContext(database.WithoutProjectResourceVisibility(ctx)), input.RepositoryID); err != nil {
 			return err
+		}
+		if err := lockApplicationProjectReferences(ctx, tx); err != nil {
+			return err
+		}
+		validator := &Service{db: tx, logger: s.logger}
+		if err := validator.ValidateApplicationProjectResourceInputs(ctx, "", map[string][]string{"repository": {input.RepositoryID}, "workflow_template": {input.WorkflowTemplateID}}); err != nil {
+			return err
+		}
+		if workflow != nil {
+			if err := validator.validateWorkflowProjectResourceInputs(ctx, "", workflow.Source, workflow.Stages); err != nil {
+				return err
+			}
 		}
 		if err := tx.Create(application).Error; err != nil {
 			return err
@@ -285,6 +297,9 @@ func (s *Service) UpdateApplication(ctx context.Context, id string, input Applic
 	if shared && (strings.TrimSpace(input.RepositoryID) != existing.RepositoryID || strings.TrimSpace(input.WorkflowTemplateID) != "") {
 		s.logger.WarnContext(ctx, "共享应用不能变更仓库或模板关联", "operation", "shared_application_repository_update", "application_id", id, "err", ErrAssignedApplicationResource)
 		return nil, ErrAssignedApplicationResource
+	}
+	if err := s.ValidateApplicationProjectResourceInputs(ctx, id, map[string][]string{"repository": {strings.TrimSpace(input.RepositoryID)}, "workflow_template": {strings.TrimSpace(input.WorkflowTemplateID)}}); err != nil {
+		return nil, err
 	}
 	input, err = s.normalizeApplication(ctx, input)
 	if err != nil {
@@ -317,6 +332,12 @@ func (s *Service) UpdateApplication(ctx context.Context, id string, input Applic
 			updates["last_checked_at"] = nil
 		}
 		if err := lockApplicationRepository(tx, input.RepositoryID); err != nil {
+			return err
+		}
+		if err := lockApplicationProjectReferences(ctx, tx); err != nil {
+			return err
+		}
+		if err := (&Service{db: tx, logger: s.logger}).ValidateApplicationProjectResourceInputs(ctx, id, map[string][]string{"repository": {input.RepositoryID}, "workflow_template": {input.WorkflowTemplateID}}); err != nil {
 			return err
 		}
 		if err := tx.Model(&model.Application{}).Where("uuid = ?", id).Updates(updates).Error; err != nil {

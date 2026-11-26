@@ -251,7 +251,7 @@ const selectedLibraryBuildPlan = computed(()=>canReadBuildPlan.value&&selectedNo
 const selectedBuildPlan=computed(()=>selectedNode.value?.config.inline_build||selectedLibraryBuildPlan.value)
 const selectedBuildTarget=computed(()=>selectedNode.value?.config.target_stage??selectedBuildPlan.value?.target_stage??'')
 const selectedBuildPlatform=computed(()=>selectedNode.value?.config.build_platform||selectedBuildPlan.value?.platform||'linux/amd64')
-const canModifyBuildPlan=computed(()=>!!selectedLibraryBuildPlan.value&&scopeCan('build_plan.update')&&!operationResources.rows('build_plans').some(plan=>plan.id===selectedLibraryBuildPlan.value?.id))
+const canModifyBuildPlan=computed(()=>!!selectedLibraryBuildPlan.value&&scopeCan('build_plan.update')&&!operationResources.restricts()&&(auth.user?.is_superuser||operationResources.rows('build_plans').find(plan=>plan.id===selectedLibraryBuildPlan.value?.id)?.project_associated!==false))
 const selectedBuildPlanOptions=computed(()=>{
  const options=canReadBuildPlan.value?buildPlanOptions.value:[]
  const id=selectedNode.value?.config.build_plan_id
@@ -262,7 +262,7 @@ const canReadDeploymentPlan = computed(() => scopeCan('deployment_plan.read'))
 const selectedLibraryDeploymentPlan = computed(() => canReadDeploymentPlan.value && selectedNode.value?.type==='deploy' && deploymentSource(selectedNode.value)==='plan'
   ? stageSourcePlan(selectedNode.value) : undefined)
 function stageSourcePlan(node:WorkflowNode){const source=deploymentPlans.value.find(plan=>plan.id===node.config.deployment_plan_id);return source&&node.config.deployment_override?.plan_snapshot?{...source,...node.config.deployment_override.plan_snapshot}:source}
-const canModifyDeploymentPlan = computed(() => Boolean(selectedLibraryDeploymentPlan.value) && scopeCan('deployment_plan.update') && !operationResources.rows('deployment_plans').some(plan=>plan.id===selectedLibraryDeploymentPlan.value?.id))
+const canModifyDeploymentPlan = computed(() => Boolean(selectedLibraryDeploymentPlan.value) && scopeCan('deployment_plan.update') && !operationResources.restricts() && (auth.user?.is_superuser || operationResources.rows('deployment_plans').find(plan=>plan.id===selectedLibraryDeploymentPlan.value?.id)?.project_associated !== false))
 const canReadNotificationChannels = computed(() => scopeAllowed() && auth.canAny(['notification.read']))
 const canCreateNotificationChannels = computed(() => scopeCan('notification.create') && !operationResources.restricts())
 const canTestNotificationChannels = computed(() => scopeCan('notification.execute') && !operationResources.restricts())
@@ -323,11 +323,15 @@ const selectedStage = computed(() => selectedTask.value
   ? stages.value.find(stage => stage.tasks.some(task => task.id === selectedTask.value?.id)) || null
   : null)
 const selectedStageDraft = computed(() => stages.value.find(stage => stage.id === selectedStageID.value) || null)
+function canSelectApplicationPlan(key:'build_plans'|'deployment_plans',id:string){
+ return Boolean(auth.user?.is_superuser||operationResources.restricts()||operationResources.rows(key).find(plan=>plan.id===id)?.project_associated!==false)
+}
 const activeBuildPlans = computed(() => buildPlans.value.filter(item => item.is_active))
 const buildPlanOptions = computed(() => activeBuildPlans.value.map(item => ({
   value: item.id,
   label: item.name,
   detail: `制品类型：${item.kind === 'dockerfile' ? 'OCI 镜像' : '文件制品'}`,
+  disabled: !canSelectApplicationPlan('build_plans',item.id),
 })))
 const activeDeploymentPlans = computed(() => deploymentPlans.value.filter(item =>
   item.is_active && item.deployment_target?.is_active !== false))
@@ -1413,7 +1417,7 @@ function deploymentPlanOptions(taskID: string) {
     label: item.id===currentID?currentNode?.config.deployment_override?.plan_snapshot?.name||item.name:item.name,
     detail: !item.deployment_target_id && !item.deployment_target && item.kind !== 'kubernetes'
       ? `${deploymentKindNames[item.kind]} · 套用后选择执行目标` : `部署方式：${deploymentKindNames[item.kind]}`,
-    disabled: !selectableIDs.has(item.id),
+    disabled: !selectableIDs.has(item.id)||!canSelectApplicationPlan('deployment_plans',item.id),
   }))
   if(currentID&&!current)options.unshift({value:currentID,label:canReadDeploymentPlan.value?resourceReferenceLabel('deploymentPlans','原部署方案不可用'):'无权查看原部署方案',detail:'',disabled:true})
   return options
@@ -1519,7 +1523,7 @@ function changeLibraryBuildPlan(value:string){
  const node=selectedNode.value
  if(!node||node.type!=='build'||!canEdit.value||!canReadBuildPlan.value||buildSource(node)!=='plan'||node.config.build_plan_id===value)return
  if(node.config.build_plan_id&&changingBuildPlanNodeID.value!==node.id)return
- if(!activeBuildPlans.value.some(plan=>plan.id===value))return
+ if(!activeBuildPlans.value.some(plan=>plan.id===value)||!canSelectApplicationPlan('build_plans',value))return
  libraryBuildDrafts.set(node.id,value);changingBuildPlanNodeID.value=''
  updateSelectedNode({},{build_plan_id:value,inline_build:undefined})
 }
@@ -1562,7 +1566,7 @@ function changeLibraryDeploymentPlan(value:string){
   if(deploymentSource(node)!=='plan'||node.config.deployment_plan_id===value)return
   if(node.config.deployment_plan_id&&changingDeploymentPlanNodeID.value!==node.id)return
   const plan=activeDeploymentPlans.value.find(plan=>plan.id===value)
-  if(!plan||!compatibleDeploymentPlans(node.id).some(item=>item.id===value))return
+  if(!plan||!compatibleDeploymentPlans(node.id).some(item=>item.id===value)||!canSelectApplicationPlan('deployment_plans',value))return
   if (!plan.deployment_target_id && !plan.deployment_target && plan.kind !== 'kubernetes') {
     const { name, kind, description, script, compose_yaml, service_name, docker_config, timeout_seconds } = plan
     const { compose_source, ...execution_config } = cloneWorkflowValue(plan.execution_config || {})

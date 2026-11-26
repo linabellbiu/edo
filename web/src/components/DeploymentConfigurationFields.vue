@@ -137,8 +137,9 @@ async function registryOptions(index: number, tags: boolean) {
  optionRequests.get(index)?.abort(); const controller = new AbortController(); optionRequests.set(index, controller); const scope = identity(), source = JSON.stringify(input)
  const state = optionsByRow.value[index] ||= { images: [], tags: [], error: '', loading: false }; state.loading = true; state.error = ''
  try {
-  const assigned = operationResources?.rows('image_registries', props.applicationID).some(item => item.id === input.registry_id)
-  const endpoint = assigned && props.applicationID ? `/applications/${encodeURIComponent(props.applicationID)}/image-registries/${encodeURIComponent(input.registry_id)}/deployment-options` : `/image-registries/${encodeURIComponent(input.registry_id)}/deployment-options`
+  // 已取消独立项目关联的仓库仍可通过当前应用的准确引用读取镜像选项。
+  const applicationRegistry = operationResources?.rows('image_registries', props.applicationID).some(item => item.id === input.registry_id)
+  const endpoint = applicationRegistry && props.applicationID ? `/applications/${encodeURIComponent(props.applicationID)}/image-registries/${encodeURIComponent(input.registry_id)}/deployment-options` : `/image-registries/${encodeURIComponent(input.registry_id)}/deployment-options`
   const { data } = await client.get<{ options: string[] }>(endpoint, { params: tags ? { image: input.image } : {}, signal: controller.signal, headers: { 'X-EDO-Project-ID': auth.user!.project_id } })
   if (controller.signal.aborted || scope !== identity() || JSON.stringify(selected.value[index]) !== source) return
   if (tags) state.tags = data.options; else state.images = data.options

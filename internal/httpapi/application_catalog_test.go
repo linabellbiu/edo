@@ -61,10 +61,10 @@ func TestSharedApplicationOperationResourcesHTTPFiltersReferencesAndCurrentPermi
 		if result.ApplicationID != appID || result.OwnerProjectID != ownerProject || result.AccessProjectID != f.project.ID {
 			t.Fatalf("应用原归属和访问项目元数据错误: %+v", result)
 		}
-		if len(result.Repositories) != 1 || result.Repositories[0]["id"] != repositoryID || len(result.Repositories[0]) != 4 {
-			t.Fatalf("代码仓库候选必须只有准确应用仓库的四个安全字段: %+v", result.Repositories)
+		if len(result.Repositories) != 1 || result.Repositories[0]["id"] != repositoryID || len(result.Repositories[0]) != 5 || result.Repositories[0]["project_associated"] != false {
+			t.Fatalf("代码仓库候选只能包含准确应用仓库的安全字段及当前项目关联状态: %+v", result.Repositories)
 		}
-		for _, field := range []string{"id", "name", "provider", "default_branch"} {
+		for _, field := range []string{"id", "name", "provider", "default_branch", "project_associated"} {
 			if _, exists := result.Repositories[0][field]; !exists {
 				t.Fatalf("仓库候选缺少字段 %s", field)
 			}

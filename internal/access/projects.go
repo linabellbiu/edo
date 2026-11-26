@@ -377,6 +377,9 @@ func (s *Service) DeleteProject(ctx context.Context, user *model.User, id string
 		if err := tx.Where("project_id = ?", id).Delete(&model.ProjectMember{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("project_id = ?", id).Delete(&model.ProjectResourceExclusion{}).Error; err != nil {
+			return err
+		}
 		return tx.Delete(&model.Project{}, "uuid = ?", id).Error
 	})
 	if err == nil {

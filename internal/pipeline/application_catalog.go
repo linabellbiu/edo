@@ -716,5 +716,41 @@ func (s *Service) ListApplicationOperationResources(ctx context.Context, appID s
 			result.NotificationChannels = append(result.NotificationChannels, map[string]any{"id": r.ID, "name": r.Name, "type": r.Type, "is_active": r.IsActive})
 		}
 	}
+	if err := s.decorateApplicationOperationAssociations(ctx, &result); err != nil {
+		return result, err
+	}
 	return result, nil
+}
+
+// 补充独立项目入口状态；已授权应用仍可回显和使用原有引用。
+func (s *Service) decorateApplicationOperationAssociations(ctx context.Context, result *ApplicationOperationResources) error {
+	groups := map[string][]map[string]any{"repository": result.Repositories, "build_plan": result.BuildPlans, "image_registry": result.ImageRegistries, "deployment_plan": result.DeploymentPlans, "environment": result.Environments, "cluster": result.Clusters, "delivery_variable": result.DeliveryVariables, "application_database": result.Databases, "host": result.Hosts, "notification_channel": result.NotificationChannels, "docker_endpoint": result.DockerEndpoints}
+	ids := []string{}
+	for _, rows := range groups {
+		for _, row := range rows {
+			if id, ok := row["id"].(string); ok {
+				ids = append(ids, id)
+			}
+		}
+	}
+	removed := map[string]map[string]bool{}
+	if len(ids) > 0 && result.OwnerProjectID == result.AccessProjectID {
+		var exclusions []model.ProjectResourceExclusion
+		if err := s.db.WithContext(ctx).Select("resource_kind", "resource_id").Where("project_id = ? AND is_removed = ? AND resource_id IN ?", result.AccessProjectID, true, ids).Find(&exclusions).Error; err != nil {
+			return err
+		}
+		for _, item := range exclusions {
+			if removed[item.ResourceKind] == nil {
+				removed[item.ResourceKind] = map[string]bool{}
+			}
+			removed[item.ResourceKind][item.ResourceID] = true
+		}
+	}
+	for kind, rows := range groups {
+		for _, row := range rows {
+			id, _ := row["id"].(string)
+			row["project_associated"] = result.OwnerProjectID == result.AccessProjectID && !removed[kind][id]
+		}
+	}
+	return nil
 }

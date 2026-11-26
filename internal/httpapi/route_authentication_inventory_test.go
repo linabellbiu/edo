@@ -52,7 +52,7 @@ func inventoryAPIPath(t *testing.T, pattern, projectID string) string {
 			if strings.HasPrefix(pattern, "/api/v1/projects/") {
 				parts[index] = projectID
 			}
-		case ":user_id", ":workflow_id", ":application_id", ":group_id", ":endpoint_id", ":cluster_id", ":host_id", ":join", ":record_id", ":grant", ":registryID":
+		case ":user_id", ":workflow_id", ":application_id", ":group_id", ":endpoint_id", ":cluster_id", ":host_id", ":join", ":record_id", ":grant", ":registryID", ":resourceID":
 			parts[index] = "fae9f5e6-eaae-4092-9cf7-97a0f5e05510"
 		case ":resource":
 			parts[index] = "deployments"
@@ -71,6 +71,9 @@ func inventoryAPIPath(t *testing.T, pattern, projectID string) string {
 			parts[index] = strings.Repeat("a", 64)
 		case ":kind":
 			parts[index] = "docker"
+			if strings.HasPrefix(pattern, "/api/v1/projects/:id/resources/") {
+				parts[index] = "repository"
+			}
 		case ":version":
 			parts[index] = "1"
 		default:

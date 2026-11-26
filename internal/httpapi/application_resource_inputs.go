@@ -9,6 +9,13 @@ import (
 func (h pipelineHandler) validateSharedApplicationResourceInputs(c *gin.Context, references map[string][]string) error {
 	value, _ := c.Get(applicationResourceAccessKey)
 	resource, shared := value.(pipeline.ApplicationResourceAccess)
+	applicationID := resource.ApplicationID
+	if applicationID == "" {
+		applicationID = c.Param("id")
+	}
+	if err := h.service.ValidateApplicationProjectResourceInputs(pipelineRequestContext(c), applicationID, references); err != nil {
+		return err
+	}
 	if !shared || resource.AssignmentID == "" {
 		return nil
 	}

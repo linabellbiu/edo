@@ -109,7 +109,7 @@ func TestApplicationOperationCatalogUsesExactReferencesAndSafeFields(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.OwnerProjectID != f.app.ProjectID || result.AccessProjectID != f.assignment.TargetProjectID || len(result.Repositories) != 1 || len(result.Repositories[0]) != 4 || len(result.BuildPlans) != 1 || len(result.ImageRegistries) != 1 || len(result.DeploymentPlans) != 1 || len(result.Clusters) != 1 || len(result.Environments) != 1 || len(result.DeliveryVariables) != 2 {
+	if result.OwnerProjectID != f.app.ProjectID || result.AccessProjectID != f.assignment.TargetProjectID || len(result.Repositories) != 1 || len(result.Repositories[0]) != 5 || result.Repositories[0]["project_associated"] != false || len(result.BuildPlans) != 1 || len(result.ImageRegistries) != 1 || len(result.DeploymentPlans) != 1 || len(result.Clusters) != 1 || len(result.Environments) != 1 || len(result.DeliveryVariables) != 2 {
 		t.Fatalf("目录未保留准确引用及安全仓库字段: %+v", result)
 	}
 	encoded, _ := json.Marshal(result)
@@ -239,7 +239,7 @@ func TestApplicationOperationCatalogDockerEndpointHasOnlySelectorMetadata(t *tes
 	f.put(t, &host, &endpoint, &hidden)
 	f.save(t, model.WorkflowNodeConfig{InlineDeploymentPlan: &model.WorkflowDeploymentPlan{DeploymentTarget: &model.DeploymentTarget{Platform: model.DeploymentDocker, HostID: host.ID, RuntimeID: endpoint.ID}}})
 	result, err := f.service.ListApplicationOperationResources(f.shared, f.app.ID)
-	if err != nil || len(result.DockerEndpoints) != 1 || len(result.DockerEndpoints[0]) != 3 || result.DockerEndpoints[0]["id"] != endpoint.ID {
+	if err != nil || len(result.DockerEndpoints) != 1 || len(result.DockerEndpoints[0]) != 4 || result.DockerEndpoints[0]["project_associated"] != false || result.DockerEndpoints[0]["id"] != endpoint.ID {
 		t.Fatalf("Docker 目录必须只包含准确目标及必要字段: %+v %v", result.DockerEndpoints, err)
 	}
 	encoded, _ := json.Marshal(result)
@@ -248,4 +248,32 @@ func TestApplicationOperationCatalogDockerEndpointHasOnlySelectorMetadata(t *tes
 			t.Fatalf("Docker 候选泄漏连接信息或无关目标: %s", forbidden)
 		}
 	}
+}
+
+func TestApplicationOperationResourcesKeepRemovedOwnerReferences(t *testing.T) {
+	f := newApplicationCatalogFixture(t)
+	plan := model.BuildPlan{ID: uuid.NewString(), Name: "应用已有构建方案", Kind: model.BuildPlanScript}
+	f.put(t, &plan)
+	f.save(t, model.WorkflowNodeConfig{BuildPlanID: plan.ID})
+	exclusion := model.ProjectResourceExclusion{ID: uuid.NewString(), ProjectID: f.app.ProjectID, ResourceKind: "build_plan", ResourceID: plan.ID, IsRemoved: true}
+	if err := f.db.Create(&exclusion).Error; err != nil {
+		t.Fatal(err)
+	}
+	read := func(want bool) {
+		t.Helper()
+		result, err := f.service.ListApplicationOperationResources(f.owner, f.app.ID)
+		if err != nil || len(result.BuildPlans) != 1 || result.BuildPlans[0]["id"] != plan.ID || result.BuildPlans[0]["project_associated"] != want {
+			t.Fatalf("应用引用应保留并准确表达独立入口关联: %+v %v", result.BuildPlans, err)
+		}
+	}
+	read(false)
+	scoped := database.WithProjectResourceVisibility(f.owner, database.ProjectResourceVisibility{ProjectID: f.app.ProjectID, Kind: "build_plan", Table: "build_plans"})
+	plans, err := f.service.ListBuildPlans(scoped)
+	if err != nil || len(plans) != 0 {
+		t.Fatalf("应用已有引用不能恢复普通目录访问: %+v %v", plans, err)
+	}
+	if err := f.db.Model(&exclusion).Update("is_removed", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	read(true)
 }

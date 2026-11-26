@@ -122,9 +122,19 @@ func (s *Service) CreateComposeDeliveryWorkflow(ctx context.Context, application
 		if err := lockWorkflowApplication(tx, applicationID); err != nil {
 			return err
 		}
+		if err := lockApplicationProjectReferences(ctx, tx); err != nil {
+			return err
+		}
 		service := s.deliveryTransaction(tx)
 		app, err := service.FindApplication(ctx, applicationID)
 		if err != nil {
+			return err
+		}
+		references := applicationProjectTargetReferences(input.Target)
+		for _, binding := range input.Services {
+			references["build_plan"] = append(references["build_plan"], binding.BuildPlanID)
+		}
+		if err := service.ValidateApplicationProjectResourceInputs(ctx, applicationID, references); err != nil {
 			return err
 		}
 		name := input.Name
@@ -184,6 +194,9 @@ func (s *Service) CreateComposeDeliveryWorkflow(ctx context.Context, application
 		now := time.Now().UTC()
 		settings := &model.ComposeDeploymentSettings{EnvFile: input.EnvFile, TagVariable: input.TagVariable, UseSudo: input.UseSudo, HealthURL: input.HealthURL, AdoptExisting: input.AdoptExisting}
 		workflow := model.ReleaseWorkflow{ID: id, ApplicationID: app.ID, Name: name, SchemaVersion: model.WorkflowSchemaVersion, Revision: 1, IsActive: false, Source: model.WorkflowNode{ID: "source", Type: model.WorkflowNodeTrigger, Name: "代码源", Config: model.WorkflowNodeConfig{Branch: "*", Events: []string{"manual"}, TagPattern: defaultWorkflowTagPattern}}, Stages: []model.WorkflowStage{{ID: "images", Name: "构建与推送镜像", Tasks: nodes}, {ID: "deploy", Name: "部署", Tasks: []model.WorkflowNode{{ID: "deploy", Type: model.WorkflowNodeDeploy, Name: "Compose 部署", Config: model.WorkflowNodeConfig{DeploymentPlanID: plan.ID, ArtifactNodeID: dependencies[0], ArtifactNodeIDs: dependencies, ComposeImages: bindings, Compose: settings}}}}}, CreatedBy: actorID, UpdatedBy: actorID, CreatedAt: now, UpdatedAt: now}
+		if err := service.validateWorkflowProjectResourceInputs(ctx, applicationID, workflow.Source, workflow.Stages); err != nil {
+			return err
+		}
 		if err := tx.Create(&workflow).Error; err != nil {
 			return err
 		}

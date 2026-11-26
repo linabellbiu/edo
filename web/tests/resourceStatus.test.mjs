@@ -168,6 +168,17 @@ test('超管应用表单的所属项目目录独立回填，慢流水线目录�
   assert.deepEqual(h.state.applicationOwnerPending.value, {})
 })
 
+test('所属项目取消仓库独立关联后编辑应用仍回显真实原引用，保存不清空或替换仓库',async t=>{
+ const h=await harness();t.after(h.stop)
+ h.rows.repositories=[];h.rows.applications=[{id:'app-a',project_id:'project-a',access_project_id:'project-a',name:'own_app',repository_id:'removed-repo',repository:{id:'removed-repo',name:'已引用仓库'},workflows:[],is_active:true}]
+ await h.state.refresh();h.state.edit(h.state.applications.value[0]);await settle()
+ assert.equal(h.state.appForm.repository_id,'removed-repo')
+ assert.deepEqual(h.state.repositoryOptions.value.map(item=>[item.value,item.label,item.disabled]),[['removed-repo','已引用仓库',true]])
+ h.state.appForm.description='只修改说明';await h.state.save()
+ const saved=h.requests.find(item=>item.method==='put');assert.equal(saved.body.repository_id,'removed-repo');assert.equal(saved.body.description,'只修改说明')
+ assert.equal(saved.options.headers['X-EDO-Project-ID'],'project-a')
+})
+
 test('共享应用编辑回显原仓库，不从当前目录替换关联，仍可独立修改名称和说明', async t => {
   const h = await harness(); t.after(h.stop)
   h.rows.applications = [{ id: 'shared-app', project_id: 'owner-project', access_project_id: 'project-a', name: 'shared_app', repository_id: 'owner-repo', repository: { id: 'owner-repo', name: '原应用仓库' }, workflows: [], is_active: true }]

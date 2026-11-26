@@ -54,7 +54,7 @@ func (s *Service) workflowMutationError(ctx context.Context, operation, applicat
 		errors.Is(err, ErrInvalidDeploymentPlan) || errors.Is(err, ErrDeploymentPlanExists) ||
 		errors.Is(err, ErrDeploymentShortcutPermission) || errors.Is(err, ErrDeploymentShortcutUpstream) ||
 		errors.Is(err, ErrComposeSource) || errors.Is(err, ErrDeploymentInputs) || errors.Is(err, configfile.ErrParameters) ||
-		errors.Is(err, ErrAssignedApplicationResource) || errors.Is(err, access.ErrAccessDelegationDenied) || errors.Is(err, cicd.ErrExecutionAuthorization) {
+		errors.Is(err, ErrAssignedApplicationResource) || errors.Is(err, ErrApplicationProjectResourceRemoved) || errors.Is(err, ErrApplicationProjectResourceUnavailable) || errors.Is(err, access.ErrAccessDelegationDenied) || errors.Is(err, cicd.ErrExecutionAuthorization) {
 		if s.logger != nil {
 			s.logger.WarnContext(ctx, "应用流水线修改被拒绝", "operation", operation, "application_id", applicationID, "workflow_id", workflowID, "err", err)
 		}

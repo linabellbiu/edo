@@ -55,6 +55,7 @@ import (
 	"edo/internal/notification"
 	"edo/internal/outbox"
 	"edo/internal/pipeline"
+	"edo/internal/projectresource"
 	"edo/internal/projecttransfer"
 	"edo/internal/realtime"
 	"edo/internal/repository"
@@ -656,6 +657,7 @@ func runServer(ctx context.Context, cfg config.Config, logger *slog.Logger, runt
 		Repositories:           repositoryService,
 		Pipelines:              pipelineService,
 		ProjectTransfers:       projecttransfer.New(resources.Database, logger),
+		ProjectResources:       projectresource.New(resources.Database, accessService, logger),
 		ApplicationAssignments: applicationassignment.New(resources.Database, accessService, logger),
 		SQLChanges:             sqlChanges,
 		Realtime:               realtimeBus,

@@ -16,6 +16,7 @@ export interface ApplicationOperationVariable {
 }
 
 export interface ApplicationOperationRegistry {
+  project_associated?: boolean
   id: string
   name: string
   namespace: string
@@ -25,9 +26,9 @@ export interface ApplicationOperationRegistry {
 
 export interface ApplicationOperationCollections {
   repositories: Array<{ id: string; name: string; provider?: string; default_branch?: string }>
-  build_plans: PipelineBuildPlan[]
+  build_plans: Array<PipelineBuildPlan & { project_associated?: boolean }>
   image_registries: ApplicationOperationRegistry[]
-  deployment_plans: Array<WorkflowDeploymentPlan & { id: string; is_active: boolean }>
+  deployment_plans: Array<WorkflowDeploymentPlan & { id: string; is_active: boolean; project_associated?: boolean }>
   environments: Array<Omit<InfrastructureEnvironment, 'hosts'> & { hosts: InfrastructureHostOption[] }>
   clusters: Array<Pick<InfrastructureCluster, 'id' | 'name' | 'default_namespace' | 'is_active' | 'k3d'>>
   delivery_variables: ApplicationOperationVariable[]
