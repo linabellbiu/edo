@@ -401,7 +401,7 @@ onBeforeUnmount(() => {
       </div>
 
       <section ref="contentRegion" class="vben-content" :style="pausedContentHeight === undefined ? undefined : { minHeight: `${pausedContentHeight}px` }">
-        <a-alert v-if="!auth.authorizationReady" :type="auth.authorizationState === 'unavailable' ? 'warning' : 'info'" show-icon role="status" aria-live="polite" :message="auth.authorizationState === 'unavailable' ? '暂时无法核验权限，内容和操作已暂停。' : '正在重新核验权限…'">
+        <a-alert v-if="!auth.authorizationReady" :class="{ 'auth-checking-alert': auth.authorizationState === 'checking' }" :type="auth.authorizationState === 'unavailable' ? 'warning' : 'info'" show-icon role="status" aria-live="polite" :message="auth.authorizationState === 'unavailable' ? '暂时无法核验权限，内容和操作已暂停。' : '正在重新核验权限…'">
           <template v-if="auth.authorizationState === 'unavailable'" #action><a-button size="small" @click="auth.retryAuthorization">重试</a-button></template>
         </a-alert>
         <div v-show="auth.authorizationReady" :inert="!auth.authorizationReady">
@@ -428,6 +428,8 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.auth-checking-alert{animation:edo-checking-reveal 140ms ease 180ms both}
+@keyframes edo-checking-reveal{from{opacity:0}to{opacity:1}}
 @media(max-width:600px){
   .vben-header{gap:8px;padding:0 10px}
   .header-left{flex:1;min-width:0;gap:4px}

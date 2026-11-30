@@ -272,16 +272,32 @@ export const useAuthStore = defineStore('auth', () => {
       const epoch = ++socketEpoch
       closeSocket?.()
       if (disposed || !id) return
+      let initialResyncPending = true
       closeSocket = openLiveSocket({
         path: '/api/v1/auth/events/ws', protocol: 'edo-auth-v1',
         onState(state) {
           if (disposed || epoch !== socketEpoch) return
+          // 首次建连期间先保持 checking，待服务端首条 resync 核验完成后再一次性挂载业务页，
+          // 避免页面先渲染又被紧随其后的初始 resync 隐藏闪烁。
+          if (state === 'connecting' && initialResyncPending) {
+            if (authorizationState.value === 'ready') suspendAuthorization()
+            return
+          }
+          // 首次建连未收到 resync 就断线时，立即通过 REST 校准恢复，避免停留在 checking。
+          if (state === 'disconnected' && initialResyncPending) {
+            initialResyncPending = false
+            sync()
+            return
+          }
           // 实时通道只负责推送撤权事件，断线不代表权限失效；权威判定仍是服务端逐请求鉴权。
           // 因此断线时保留最近一次 REST 核验得到的权限快照，不让一次网络抖动把整站判为不可用。
           // 服务端确认订阅并复核会话后会紧接着发送 resync，由它统一发起核验。
           // 握手时再发一次会让初始 resync 作废同一轮在途请求。
           // 通知流被主动停止后不再有撤权推送，权限快照无法再被校准，标记为不可用直到手动重试。
-          if (state === 'stopped') authorizationState.value = 'unavailable'
+          if (state === 'stopped') {
+            initialResyncPending = false
+            authorizationState.value = 'unavailable'
+          }
         },
         onEvent(data) {
           if (disposed || epoch !== socketEpoch) return false
@@ -289,6 +305,7 @@ export const useAuthStore = defineStore('auth', () => {
           const type = (data as { type: unknown }).type
           if (type === 'heartbeat') return
           if (type !== 'resync' && type !== 'changed') return false
+          initialResyncPending = false
           suspendAuthorization()
           if (refresh?.subject === user.value && refresh.project === selectedProject() && refresh.revision === revision) return
           sync()

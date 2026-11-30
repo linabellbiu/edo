@@ -390,3 +390,35 @@ test('手动重试重建已停止的通知流，未知消息不恢复授权；�
     assert.equal(h.store.authorizationState.value, 'checking')
   } finally { stop() }
 })
+
+test('首次建连先保持checking待首条resync完成后进入ready，首连即断自动REST校准恢复', async () => {
+  const h = harness(), stop = h.store.startPermissionSync(), socket = h.sockets[0]
+  try {
+    socket.onState('connecting')
+    assert.equal(h.store.authorizationState.value, 'checking')
+    assert.equal(h.requests.length, 0)
+    socket.onState('connected')
+    assert.equal(h.store.authorizationState.value, 'checking')
+    assert.equal(h.requests.length, 0)
+    socket.onEvent({ type: 'resync' })
+    assert.equal(h.requests.length, 1)
+    h.requests[0].resolve(profile()); await tick()
+    assert.equal(h.store.authorizationState.value, 'ready')
+    // 首次建连完成后，后续重连的 connecting 不再重复挂起整页
+    socket.onState('disconnected')
+    assert.equal(h.store.authorizationState.value, 'ready')
+    socket.onState('connecting')
+    assert.equal(h.store.authorizationState.value, 'ready')
+  } finally { stop() }
+
+  // 首次建连直接失败断开时，不卡死在 checking，自动发起 REST 校准
+  const fallback = harness(), stopFallback = fallback.store.startPermissionSync(), firstSocket = fallback.sockets[0]
+  try {
+    firstSocket.onState('connecting')
+    assert.equal(fallback.store.authorizationState.value, 'checking')
+    firstSocket.onState('disconnected')
+    assert.equal(fallback.requests.length, 1)
+    fallback.requests[0].resolve(profile()); await tick()
+    assert.equal(fallback.store.authorizationState.value, 'ready')
+  } finally { stopFallback() }
+})
