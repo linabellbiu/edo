@@ -15,6 +15,7 @@ import PageToolbar from '@/components/PageToolbar.vue'
 import ResourceTable from '@/components/ResourceTable.vue'
 import ClusterRbacDrawer from '@/components/ClusterRbacDrawer.vue'
 import { useAuthStore } from '@/stores/auth'
+import { projectSelectOptions } from '@/utils/projectOptions'
 
 const {t}=useI18n()
 interface Permission {
@@ -89,7 +90,7 @@ const router = useRouter()
 const auth = useAuthStore()
 
 const users = ref<ManagedUser[]>([])
-const projects = ref<Array<{ id: string; name: string }>>([])
+const projects = ref<Array<{ id: string; name: string; department_name?: string }>>([])
 const roles = ref<Role[]>([])
 const permissions = ref<Permission[]>([])
 const audits = ref<AuditLog[]>([])
@@ -274,7 +275,7 @@ const delegableRoleOptions = computed(() => roles.value.map((item) => {
     disabled,
   }
 }))
-const projectOptions = computed(() => projects.value.map((item) => ({ value: item.id, label: item.name })))
+const projectOptions = computed(() => projectSelectOptions(projects.value))
 const roleMap = computed(() => new Map(roles.value.map((item) => [item.id, item])))
 const permissionScopes = computed(() => new Map(permissions.value.map((item) => [item.code, item.scope])))
 
@@ -418,7 +419,7 @@ async function refresh() {
         canLoadUsers ? loadAllUsers(current) : null,
         canLoadRoles ? client.get<{ roles: Role[] }>('/roles') : null,
         canLoadPermissions ? client.get<{ permissions: Permission[] }>('/permissions') : null,
-        canAssignProjects ? client.get<{ projects: Array<{ id: string; name: string }> }>('/projects?scope=assignable') : null,
+        canAssignProjects ? client.get<{ projects: Array<{ id: string; name: string; department_name?: string }> }>('/projects?scope=assignable') : null,
       ])
     if (!current()) return
     users.value = userResponse || []

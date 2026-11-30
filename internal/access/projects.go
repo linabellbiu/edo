@@ -33,24 +33,33 @@ func (s *Service) Projects(ctx context.Context, user *model.User) ([]model.Proje
 	if err := query.Order("is_default DESC, name ASC").Find(&result).Error; err != nil {
 		return nil, fmt.Errorf("查询项目空间失败: %w", err)
 	}
-	departmentIDs := make([]string, 0, len(result))
-	for _, project := range result {
-		departmentIDs = append(departmentIDs, project.DepartmentID)
-	}
-	if len(departmentIDs) > 0 {
-		var departments []model.Department
-		if err := s.db.WithContext(ctx).Select("uuid", "name").Where("uuid IN ?", departmentIDs).Find(&departments).Error; err != nil {
-			return nil, fmt.Errorf("读取项目所属部门失败: %w", err)
-		}
-		names := make(map[string]string, len(departments))
-		for _, department := range departments {
-			names[department.ID] = department.Name
-		}
-		for index := range result {
-			result[index].DepartmentName = names[result[index].DepartmentID]
-		}
+	if err := s.fillProjectDepartmentNames(ctx, result); err != nil {
+		return nil, err
 	}
 	return result, nil
+}
+
+// fillProjectDepartmentNames 补齐项目所属部门名称，供跨部门选择时区分同名项目。
+func (s *Service) fillProjectDepartmentNames(ctx context.Context, projects []model.Project) error {
+	departmentIDs := make([]string, 0, len(projects))
+	for _, project := range projects {
+		departmentIDs = append(departmentIDs, project.DepartmentID)
+	}
+	if len(departmentIDs) == 0 {
+		return nil
+	}
+	var departments []model.Department
+	if err := s.db.WithContext(ctx).Select("uuid", "name").Where("uuid IN ?", departmentIDs).Find(&departments).Error; err != nil {
+		return fmt.Errorf("读取项目所属部门失败: %w", err)
+	}
+	names := make(map[string]string, len(departments))
+	for _, department := range departments {
+		names[department.ID] = department.Name
+	}
+	for index := range projects {
+		projects[index].DepartmentName = names[projects[index].DepartmentID]
+	}
+	return nil
 }
 
 func (s *Service) ResolveProject(ctx context.Context, user *model.User, id string) (*model.Project, error) {

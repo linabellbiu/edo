@@ -35,6 +35,10 @@ func (s *Service) AssignableProjects(ctx context.Context, user *model.User) ([]m
 	if result == nil {
 		result = []model.Project{}
 	}
+	// 跨部门选择时同名项目（如各部的「默认项目」）需要用部门区分。
+	if err := s.fillProjectDepartmentNames(ctx, result); err != nil {
+		return nil, err
+	}
 	return result, nil
 }
 

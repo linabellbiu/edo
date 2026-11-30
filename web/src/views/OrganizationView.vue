@@ -6,6 +6,7 @@ import { useI18n } from 'vue-i18n'
 import client from '@/api/client'
 import { apiErrorMessage, isMutationAcknowledged, type ResourceRecord } from '@/api/resources'
 import { useAuthStore } from '@/stores/auth'
+import { projectSelectOptions } from '@/utils/projectOptions'
 
 interface Department extends ResourceRecord { id:string; parent_id:string; name:string; description:string; member_count:number; is_default:boolean; is_active?:boolean }
 interface DepartmentMember {
@@ -56,8 +57,8 @@ const accessForm=reactive({role_ids:[] as string[],project_ids:[] as string[],ef
 const accessPermissionQuery=ref(''),accessOnlyChanged=ref(false)
 const candidateUsers=ref<DepartmentMember[]>([]),candidatesLoading=ref(false),candidatesError=ref('')
 const roles=ref<RoleOption[]>([]),permissions=ref<PermissionCatalogItem[]>([]),rolesLoading=ref(false)
-const assignableProjects=ref<Array<{id:string;name:string}>>([]),projectsLoading=ref(false)
-const projectOptions=computed(()=>assignableProjects.value.map(item=>({value:item.id,label:item.name})))
+const assignableProjects=ref<Array<{id:string;name:string;department_name?:string}>>([]),projectsLoading=ref(false)
+const projectOptions=computed(()=>projectSelectOptions(assignableProjects.value))
 
 const canReadMembers=computed(()=>auth.canAny(['user.read','user.create','user.update','user.delete']))
 const canReadDepartments=computed(()=>auth.canAny(['department.read','department.create','department.update','department.delete']))
@@ -339,7 +340,7 @@ async function loadAssignableProjects(){
  if(projectsLoading.value||assignableProjects.value.length)return
  projectsLoading.value=true
  try{
-  const response=await client.get<{projects:Array<{id:string;name:string}>}>('/projects?scope=assignable')
+  const response=await client.get<{projects:Array<{id:string;name:string;department_name?:string}>}>('/projects?scope=assignable')
   assignableProjects.value=response.data.projects||[]
  }catch(error){
   message.error(apiErrorMessage(error))
