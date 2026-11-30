@@ -21,8 +21,8 @@ var (
 
 // syncRolePermissionsOrDisable 处理角色权限提交后的策略同步失败。
 // 角色是跨部门共享资源，因此安全停用必须绕过请求部门过滤，覆盖该角色的全部非超级管理员成员。
-func (s *Service) syncRolePermissionsOrDisable(ctx context.Context, roleID, operation string) error {
-	if err := s.syncPolicy(operation); err == nil {
+func (s *Service) syncRolePermissionsOrDisable(ctx context.Context, roleID, operation string, userIDs []string) error {
+	if err := s.syncPolicyAffecting(operation, userIDs); err == nil {
 		return nil
 	} else {
 		safeContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

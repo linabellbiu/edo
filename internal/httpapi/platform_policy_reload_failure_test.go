@@ -105,6 +105,8 @@ func TestPlatformBusinessAPIRejectsRevocationWhenRemoteWatcherReloadFails(t *tes
 		}
 		deps.Access = remote
 		notifications = deps.Sessions.Invalidations()
+		// 两个实例都按生产装配注入同一套身份通知：写入实例按受影响用户发失效信号。
+		writer.SetInvalidations(notifications)
 		remote.SetInvalidations(notifications)
 		deps.Logger = logger
 	})

@@ -111,9 +111,10 @@ func NewDistributedService(
 		OptionalUpdateCallback: func(string) {
 			if err := service.enforcer.LoadPolicy(); err != nil {
 				service.logger.Error("重新加载 Casbin 权限策略失败", "operation", "rbac_policy_reload", "err", err)
+				// 本实例策略可能仍是旧的，无法判断哪些身份受影响，只能让在线身份全部重读；
+				// 正常重载时不广播，受影响用户由发起变更的实例按身份通知。
+				service.invalidations.Load().PolicyChanged(context.Background())
 			}
-			// 只发布身份重读信号，不反发 Casbin watcher，防止跨实例通知循环。
-			service.invalidations.Load().PolicyChanged(context.Background())
 		},
 	})
 	if err != nil {
@@ -302,7 +303,7 @@ func (s *Service) createRole(
 		}
 		return nil, fmt.Errorf("创建角色失败: %w", err)
 	}
-	if err := s.syncPolicy("role_create"); err != nil {
+	if err := s.reloadPolicy("role_create"); err != nil {
 		s.logger.Error("角色已创建但权限策略同步失败", "operation", "role_create", "role_id", role.ID, "err", err)
 		return &RoleWithPermissions{Role: role, Permissions: input.Permissions}, ErrRoleCreatedSyncPending
 	}
@@ -365,7 +366,11 @@ func (s *Service) updateRole(
 	role.Description = input.Description
 	role.UpdatedAt = now
 	result := &RoleWithPermissions{Role: role, Permissions: input.Permissions}
-	if err := s.syncRolePermissionsOrDisable(ctx, role.ID, "role_update"); err != nil {
+	affected, err := s.roleUserIDs(ctx, role.ID)
+	if err != nil {
+		return result, err
+	}
+	if err := s.syncRolePermissionsOrDisable(ctx, role.ID, "role_update", affected); err != nil {
 		return result, err
 	}
 	return result, nil
@@ -463,7 +468,11 @@ func (s *Service) updateRolePermissions(
 	}
 	role.UpdatedAt = now
 	result := &RoleWithPermissions{Role: role, Permissions: permissions}
-	if err := s.syncRolePermissionsOrDisable(ctx, role.ID, "role_permissions_update"); err != nil {
+	affected, err := s.roleUserIDs(ctx, role.ID)
+	if err != nil {
+		return result, err
+	}
+	if err := s.syncRolePermissionsOrDisable(ctx, role.ID, "role_permissions_update", affected); err != nil {
 		return result, err
 	}
 	return result, nil
@@ -506,7 +515,7 @@ func (s *Service) DeleteRole(ctx context.Context, roleID string) error {
 	}); err != nil {
 		return err
 	}
-	if err := s.syncPolicy("role_delete"); err != nil {
+	if err := s.reloadPolicy("role_delete"); err != nil {
 		s.logger.Error("角色已删除但权限策略同步失败", "operation", "role_delete", "role_id", roleID, "err", err)
 		return ErrRoleDeletedSyncPending
 	}
@@ -552,7 +561,7 @@ func (s *Service) DeleteUser(ctx context.Context, userID string) error {
 	}); err != nil {
 		return err
 	}
-	return s.syncPolicy("user_delete")
+	return s.reloadPolicy("user_delete")
 }
 
 func (s *Service) SetUserRoles(ctx context.Context, userID string, roleIDs []string) error {
@@ -885,7 +894,7 @@ func (s *Service) createUserInDepartment(
 	if err != nil {
 		return nil, err
 	}
-	if err := s.syncPolicy("user_create"); err != nil {
+	if err := s.reloadPolicy("user_create"); err != nil {
 		s.logger.Error("用户已创建但权限策略同步失败", "operation", "user_create", "user_id", user.ID, "err", err)
 		return user, ErrUserCreatedSyncPending
 	}
@@ -1013,9 +1022,8 @@ func replacePermissions(tx *gorm.DB, roleID string, permissions []string, now ti
 	return tx.Create(&items).Error
 }
 
-func (s *Service) syncPolicy(operation string) error {
-	// 策略写入已提交；包括同步失败在内，都让在线身份重新执行真实权限检查。
-	defer s.invalidations.Load().PolicyChanged(context.Background())
+// reloadPolicy 重新加载 Casbin 策略并通知其他实例，不向在线身份发失效信号。
+func (s *Service) reloadPolicy(operation string) error {
 	if err := s.enforcer.LoadPolicy(); err != nil {
 		s.logger.Error("重新加载 Casbin 权限策略失败", "operation", operation, "err", err)
 		return ErrPolicySync
@@ -1027,6 +1035,34 @@ func (s *Service) syncPolicy(operation string) error {
 		}
 	}
 	return nil
+}
+
+// syncPolicy 在策略写入提交后广播所有在线身份重读；只用于全员都可能受影响的变更。
+func (s *Service) syncPolicy(operation string) error {
+	defer s.invalidations.Load().PolicyChanged(context.Background())
+	return s.reloadPolicy(operation)
+}
+
+// syncPolicyAffecting 只让受影响的用户重读权限快照。
+// 传入 nil 表示无法确定受影响身份、需要广播；传入空切片表示确实没有在线身份受影响。
+func (s *Service) syncPolicyAffecting(operation string, userIDs []string) error {
+	defer func() {
+		if userIDs == nil {
+			s.invalidations.Load().PolicyChanged(context.Background())
+			return
+		}
+		s.invalidations.Load().PolicyChangedFor(context.Background(), userIDs...)
+	}()
+	return s.reloadPolicy(operation)
+}
+
+// roleUserIDs 返回持有该角色的用户，用于只通知真正受影响的身份。
+func (s *Service) roleUserIDs(ctx context.Context, roleID string) ([]string, error) {
+	ids := make([]string, 0)
+	if err := s.db.WithContext(ctx).Model(&model.UserRole{}).Where("role_id = ?", roleID).Order("user_id ASC").Pluck("user_id", &ids).Error; err != nil {
+		return nil, fmt.Errorf("查询角色成员失败: %w", err)
+	}
+	return ids, nil
 }
 
 func uniqueSorted(values []string) []string {

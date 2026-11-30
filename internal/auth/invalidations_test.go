@@ -60,6 +60,8 @@ func TestInvalidationsAreScopedByPrefixDBUserAndSession(t *testing.T) {
 		{"用户", func() { bus.UserChanged(context.Background(), "user-a") }, []bool{true, true, false, false, false}},
 		{"会话", func() { bus.SessionChanged(context.Background(), token) }, []bool{true, false, false, false, false}},
 		{"策略", func() { bus.PolicyChanged(context.Background()) }, []bool{true, true, true, false, false}},
+		{"本人策略", func() { bus.PolicyChangedFor(context.Background(), "user-a", "user-b") }, []bool{true, true, true, false, false}},
+		{"不受影响用户", func() { bus.PolicyChangedFor(context.Background(), "user-z") }, []bool{false, false, false, false, false}},
 	} {
 		t.Run(candidate.name, func(t *testing.T) {
 			candidate.publish()
@@ -120,7 +122,8 @@ func TestInvalidationsPubSubReconnectsAfterHandshakeDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	acks := make(map[string]bool)
-	for len(acks) < 3 {
+	// 全局策略、本人策略、本人身份、本人会话四个频道。
+	for len(acks) < 4 {
 		select {
 		case event := <-stream:
 			if subscription, ok := event.(*redis.Subscription); ok && subscription.Kind == "subscribe" {
@@ -131,14 +134,21 @@ func TestInvalidationsPubSubReconnectsAfterHandshakeDeadline(t *testing.T) {
 		}
 	}
 	bus.SessionChanged(ctx, "synthetic-token")
-	select {
-	case event := <-stream:
-		message, ok := event.(*redis.Message)
-		if !ok || message.Payload != invalidationPayload {
-			t.Fatal("重连后未收到固定失效信号")
+wait:
+	for {
+		select {
+		case event := <-stream:
+			message, ok := event.(*redis.Message)
+			if !ok {
+				continue
+			}
+			if message.Payload != invalidationPayload {
+				t.Fatal("重连后未收到固定失效信号")
+			}
+			break wait
+		case <-ctx.Done():
+			t.Fatal("重连后通知丢失")
 		}
-	case <-ctx.Done():
-		t.Fatal("重连后通知丢失")
 	}
 }
 

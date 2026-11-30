@@ -46,14 +46,37 @@ func (i *Invalidations) policyChannel() string {
 	return i.channel("policy", "all")
 }
 
+func (i *Invalidations) policyUserChannel(userID string) string {
+	return i.channel("policy", userID)
+}
+
 func (i *Invalidations) sessionChannel(token string) string {
 	digest := sha256.Sum256([]byte(token))
 	return i.channel("session", hex.EncodeToString(digest[:]))
 }
 
+// PolicyChanged 广播给全部在线身份，只用于确实影响所有人的变更（如内置角色初始化）。
 func (i *Invalidations) PolicyChanged(ctx context.Context) {
 	if i != nil && i.client != nil {
 		i.publish(ctx, "policy", i.policyChannel())
+	}
+}
+
+// PolicyChangedFor 只通知受影响的用户重读权限快照，避免无关页面整页重载。
+func (i *Invalidations) PolicyChangedFor(ctx context.Context, userIDs ...string) {
+	if i == nil || i.client == nil {
+		return
+	}
+	seen := make(map[string]struct{}, len(userIDs))
+	for _, userID := range userIDs {
+		if userID == "" {
+			continue
+		}
+		if _, ok := seen[userID]; ok {
+			continue
+		}
+		seen[userID] = struct{}{}
+		i.publish(ctx, "policy_user", i.policyUserChannel(userID))
 	}
 }
 
@@ -85,7 +108,7 @@ func (i *Invalidations) Subscribe(ctx context.Context, userID, token string) (*r
 	}
 	subCtx, cancel := context.WithTimeout(ctx, invalidationTimeout)
 	defer cancel()
-	channels := []string{i.policyChannel(), i.channel("user", userID), i.sessionChannel(token)}
+	channels := []string{i.policyChannel(), i.policyUserChannel(userID), i.channel("user", userID), i.sessionChannel(token)}
 	pubsub := i.client.Subscribe(subCtx)
 	fail := func(err error) (*redis.PubSub, error) {
 		if closeErr := pubsub.Close(); closeErr != nil {

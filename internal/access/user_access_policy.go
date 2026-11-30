@@ -150,7 +150,7 @@ func effectivePermissionSetFromDB(tx *gorm.DB, userID string) (map[string]struct
 // syncUserAccessOrDisable 处理数据库提交后的策略同步失败。
 // 同步失败可能遗留已撤销的权限，因此停用账户并递增认证版本，使各实例拒绝旧会话。
 func (s *Service) syncUserAccessOrDisable(ctx context.Context, userID, operation string) error {
-	if err := s.syncPolicy(operation); err == nil {
+	if err := s.syncPolicyAffecting(operation, []string{userID}); err == nil {
 		return nil
 	} else {
 		safeContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

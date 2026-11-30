@@ -175,7 +175,7 @@ func (s *Service) UpdateProject(ctx context.Context, user *model.User, id, name,
 
 // projectMemberUserIDs 返回当前项目的成员，变更只通知这些用户重读权限。
 func (s *Service) projectMemberUserIDs(ctx context.Context, projectID string) ([]string, error) {
-	var ids []string
+	ids := make([]string, 0)
 	if err := s.db.WithContext(ctx).Model(&model.ProjectMember{}).Where("project_id = ?", projectID).Order("user_id ASC").Pluck("user_id", &ids).Error; err != nil {
 		return nil, fmt.Errorf("查询项目成员失败: %w", err)
 	}
@@ -435,6 +435,7 @@ func projectRoleTemplatePermission(code string) bool {
 
 func (s *Service) EnsureProjectRoles(ctx context.Context) error {
 	var roleID string
+	changed := false
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for _, preset := range []struct{ id, name, label string }{{ProjectOwnerRoleID, "edo_project_owner", "项目管理员"}, {"bbf0404f-7165-5119-8620-194a3fab6c02", "edo_project_viewer", "项目只读成员"}, {projectDeveloperRoleID, "edo_project_developer", "项目开发成员"}} {
 			roleID = preset.id
@@ -448,6 +449,7 @@ func (s *Service) EnsureProjectRoles(ctx context.Context) error {
 				if err := tx.Create(&role).Error; err != nil {
 					return err
 				}
+				changed = true
 			} else {
 				// 仅更新仍是内置历史原文的说明，保留管理员自定义过的文案。
 				if err := tx.Model(&model.Role{}).Where("uuid = ? AND description IN ?", preset.id, []string{legacyProjectRoleDescription, previousProjectRoleDescription}).Update("description", projectRoleDescription).Error; err != nil {
@@ -483,12 +485,17 @@ func (s *Service) EnsureProjectRoles(ctx context.Context) error {
 			if err := replacePermissions(tx, preset.id, permissions, now); err != nil {
 				return err
 			}
+			changed = true
 		}
 		return nil
 	})
 	if err != nil {
 		s.logger.Error("初始化项目角色失败", "operation", "project_role_bootstrap", "role_id", roleID, "err", err)
 		return err
+	}
+	// 内置角色已经就绪时不做任何策略重载，避免每次创建项目都通知全部在线身份。
+	if !changed {
+		return nil
 	}
 	return s.syncPolicy("project_role_bootstrap")
 }
