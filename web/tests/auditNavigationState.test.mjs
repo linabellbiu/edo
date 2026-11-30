@@ -11,7 +11,7 @@ const page=(prefix,count,next='')=>({audit_logs:records(prefix,count),has_more:B
 const pages=new Map([['',page('first',100,'201')],['201',page('second',100,'101')],['101',page('last',43)]])
 const storage=()=>{const values=new Map();return {values,getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,value),removeItem:key=>values.delete(key)}}
 async function settle(){for(let i=0;i<5;i++){await vue.nextTick();await new Promise(resolve=>setImmediate(resolve))}}
-function identity(){return vue.reactive({id:'operator-a',department_id:'department-a',project_id:'project-a',is_superuser:false,permissions:['audit.read','user.read']})}
+function identity(){return vue.reactive({id:'operator-a',department_id:'department-a',project_id:'project-a',is_superuser:false,permissions:['audit.read','role.read']})}
 
 async function navigation(t,{start='/access?view=audit',saved=storage(),actor=identity(),get,selectedProject}={}){
   const router=createRouter({history:createMemoryHistory(),routes:[{path:'/access',component:{}},{path:'/projects',component:{}}]})
@@ -103,14 +103,13 @@ test('授权checking同步清正文并取消旧响应，同权限恢复保持原
 test('检查期间真正撤权清理位置与编辑层，不以旧超级管理员绕过授权状态',async t=>{
   const h=await navigation(t,{actor:vue.reactive({...identity(),is_superuser:true})})
   await h.state.nextAuditPage();await settle()
-  h.state.userFormOpen.value=h.state.roleFormOpen.value=h.state.accessOpen.value=true
+  h.state.roleFormOpen.value=h.state.accessOpen.value=true
   h.state.removeRole({id:'role-a',display_name:'测试角色',permissions:[],in_use:false})
   assert.equal(h.confirmations.length,1)
   h.freshness.value='checking'
   assert.equal(h.state.canDelegatePermission('user.delete'),false)
   assert.equal(h.state.canManageRolePermissions({permissions:[]}),false)
   assert.equal(h.state.canManageUserAccess({id:'other',role_ids:[],permission_overrides:{allow:[]}}),false)
-  assert.equal(h.state.userFormOpen.value,false)
   assert.equal(h.state.roleFormOpen.value,false)
   assert.equal(h.state.accessOpen.value,false)
   assert.equal(h.confirmations.length,0)
@@ -141,11 +140,11 @@ function authLifecycle(saved,initial){
   return {store,respond:value=>{response=structuredClone(value);failure=undefined},fail:value=>{failure=value}}
 }
 
-test('实际审计SFC与官方Router：末页离开用户管理再正常后退保留页码、游标和按钮状态',async t=>{
+test('实际审计SFC与官方Router：末页离开角色管理再正常后退保留页码、游标和按钮状态',async t=>{
   const h=await navigation(t)
   await h.state.nextAuditPage();await settle();await h.state.nextAuditPage();await settle()
   assert.equal(h.state.auditPage.value,3);assert.equal(h.state.audits.value.length,43);assert.equal(h.state.auditHasMore.value,false)
-  await h.router.push('/access?view=users');await settle()
+  await h.router.push('/access?view=roles');await settle()
   assert.equal(h.state.audits.value.length,0);assert.deepEqual(h.state.auditCursorStack.value,[''])
   await h.navigate(()=>h.router.back())
   assert.equal(h.state.auditPage.value,3);assert.equal(h.state.audits.value.length,43)
@@ -219,30 +218,30 @@ test('真实Tabs历史与Router：position只replace当前步骤，分页不增�
   assert.equal(nav.store.tabs.value.filter(tab=>tab.key==='/access').length,1)
   assert.equal(nav.findNavigationItem(auditPath).label,'nav.audit')
   assert.equal(nav.store.tabs.value.at(-1).path,auditPath)
-  await h.router.push('/access?view=users');await settle()
+  await h.router.push('/access?view=roles');await settle()
   nav.visit(h.router.currentRoute.value,2,auditPath)
   assert.equal(h.route.query.audit_position,undefined)
   assert.equal(nav.store.history.value.length,2)
   await h.navigate(()=>nav.store.back(h.router,h.route.fullPath))
-  nav.visit(h.router.currentRoute.value,1,undefined,'/access?view=users')
+  nav.visit(h.router.currentRoute.value,1,undefined,'/access?view=roles')
   assert.equal(h.state.auditPage.value,3);assert.equal(h.state.audits.value.length,43)
   assert.equal(h.route.query.keep,'yes');assert.equal(nav.store.canGoBack(h.route.fullPath),false)
   await h.navigate(()=>h.router.forward())
-  assert.equal(h.route.query.view,'users');assert.equal(h.state.audits.value.length,0)
+  assert.equal(h.route.query.view,'roles');assert.equal(h.state.audits.value.length,0)
   await h.navigate(()=>h.router.back())
   assert.equal(h.state.auditPage.value,3)
   await h.state.refresh();await settle()
   assert.equal(h.state.auditPage.value,1);assert.equal(h.route.query.audit_position,undefined);assert.equal(h.route.query.keep,'yes');assert.equal(h.route.hash,'#audit-table')
-  nav.visit(h.router.currentRoute.value,1,undefined,'/access?view=users')
+  nav.visit(h.router.currentRoute.value,1,undefined,'/access?view=roles')
   assert.equal(nav.store.history.value.length,2)
 })
 
-test('用户/角色页不继承审计位置，包括深链进入与同组件切换',async t=>{
+test('角色页不继承审计位置，包括深链进入与同组件切换',async t=>{
   const h=await navigation(t)
   await h.state.nextAuditPage();await settle()
-  h.state.selectTab('users');await settle()
-  assert.equal(h.route.query.view,'users');assert.equal(h.route.query.audit_position,undefined)
-  const roleActor=identity();roleActor.permissions.push('role.read')
+  h.state.selectTab('roles');await settle()
+  assert.equal(h.route.query.view,'roles');assert.equal(h.route.query.audit_position,undefined)
+  const roleActor=identity()
   const roles=await navigation(t,{start:'/access?view=roles&audit_position=0123456789abcdef01234567&keep=yes',actor:roleActor})
   assert.equal(roles.route.query.view,'roles');assert.equal(roles.route.query.keep,'yes');assert.equal(roles.route.query.audit_position,undefined)
   assert.equal(roles.auditRequests().length,0)
@@ -285,7 +284,7 @@ test('等价profile新引用不清页，旧失败不能删除新位置，普通�
   h.profile.value={...h.profile.value,permissions:[...h.profile.value.permissions].reverse()};await settle()
   assert.equal(h.state.auditPage.value,2);assert.equal(h.route.query.audit_position,position)
   pending=deferred();const oldResponse=pending,old=h.state.nextAuditPage();await settle()
-  await h.router.push('/access?view=users');await settle();pending=undefined
+  await h.router.push('/access?view=roles');await settle();pending=undefined
   await h.navigate(()=>h.router.back())
   assert.equal(h.state.auditPage.value,2)
   // 已中止请求的迟到拒绝不得清掉重新鉴权获取的位置。
@@ -321,7 +320,7 @@ test('禁用或抛异常的会话存储不崩页，同组件RAM返回保留，�
   const h=await navigation(t,{saved})
   await h.state.nextAuditPage();await settle()
   const path=h.route.fullPath
-  await h.router.push('/access?view=users');await settle();await h.navigate(()=>h.router.back())
+  await h.router.push('/access?view=roles');await settle();await h.navigate(()=>h.router.back())
   assert.equal(h.state.auditPage.value,2)
   h.stop()
   const reloaded=await navigation(t,{saved,start:path})
@@ -357,7 +356,7 @@ test('19位游标保持原字符串；缓存边界40条、1000游标、256KiB不
 })
 
 test('损坏、过期、外来scope、未知或非法位置只重取首页，绝不携带外来游标',async t=>{
-  const id='0123456789abcdef01234567',scope=JSON.stringify(['operator-a','department-a','project-a',false,['audit.read','user.read']])
+  const id='0123456789abcdef01234567',scope=JSON.stringify(['operator-a','department-a','project-a',false,['audit.read','role.read']])
   const valid={scope,positions:[{position:id,cursors:['','201'],savedAt:Date.now()}]}
   const cases=[
     {raw:'not-json'},

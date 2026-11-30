@@ -109,6 +109,11 @@ test('侧栏全部叶子按精确有效权限过滤，无权限父级不会残�
   assert.ok(roleOnly.includes('/access?view=roles'))
   assert.ok(!roleOnly.includes('/access?view=users'))
   assert.ok(!roleOnly.includes('/access?view=audit'))
+  const userOnly=routeHarness(['user.read'])
+  assert.ok(visible(userOnly).map(item=>item.path).includes('/organization'))
+  assert.equal(await userOnly.guard('/organization'),true)
+  assert.deepEqual(await userOnly.guard('/access?view=users'),{path:'/organization',replace:true})
+  assert.equal(await userOnly.guard('/access?view=roles'),'/projects')
 })
 
 test('旧入口只重定向到现有界面，主机运行资源保留原查询上下文',()=>{

@@ -53,9 +53,13 @@ test('发布计划与运行记录使用精确 query 的导航标题，页签、�
   assert.deepEqual(h.tabs.history.value.map(item => [item.path, item.title]), visits)
 })
 
-test('同一路径的用户、角色与审计页分别回填当前导航标题', async () => {
+test('同一路径的角色与审计页分别回填当前导航标题，旧用户入口重定向到组织与部门', async () => {
   const h = harness()
-  for (const [view, title] of [['users', 'nav.users'], ['roles', 'nav.roles'], ['audit', 'nav.audit'], ['users', 'nav.users']]) {
+  const redirected = await h.visit('/access?view=users')
+  assert.equal(redirected.path, '/organization')
+  assert.equal(redirected.meta.title, 'workspace.organization')
+  assert.equal(h.document.title, 'EDO · 翻译:workspace.organization')
+  for (const [view, title] of [['roles', 'nav.roles'], ['audit', 'nav.audit'], ['roles', 'nav.roles']]) {
     const route = await h.visit(`/access?view=${view}`)
     assert.equal(route.meta.title, title, view)
     assert.equal(h.tabs.tabs.value.find(tab => tab.key === '/access')?.title, title, view)
@@ -70,7 +74,7 @@ test('从带 query 的页面返回默认入口时不会遗留上一分类标题'
   assert.equal((await h.visit('/release-plans')).meta.title, 'nav.releasePlans')
   assert.equal((await h.visit('/release-plans?view=unknown')).meta.title, 'nav.releasePlans')
   await h.visit('/access?view=audit')
-  assert.equal((await h.visit('/access')).meta.title, 'nav.users')
+  assert.equal((await h.visit('/access')).meta.title, 'nav.roles')
   assert.equal((await h.visit('/applications?application=exact-app')).meta.title, 'nav.applications')
 })
 

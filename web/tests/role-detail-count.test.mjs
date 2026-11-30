@@ -99,12 +99,7 @@ test('角色空权限和缺失权限在真实详情中与列表使用相同的0�
   })
 })
 
-test('局部角色计数插槽不改变用户和审计详情的通用数组展示', async t => {
-  const user = mount(t, 'users', { id: 'user-a', username: 'reader', nickname: '成员', is_superuser: false, is_active: true, role_ids: ['role-a', 'role-b'], effective_permissions: ['application.read', 'workflow.read'] })
-  const userFacts = await user.open()
-  assert.equal(userFacts['角色'], 'role-a、role-b')
-  assert.equal(userFacts['有效权限'], 'application.read、workflow.read')
-  assert.equal(Object.hasOwn(userFacts, '权限数量'), false)
+test('局部角色计数插槽不改变审计详情的通用数组展示', async t => {
   const audit = mount(t, 'audit', { id: 'audit-a', action: 'read', resource_type: 'test', resource_id: ['target-a', 'target-b'], result: 'success' })
   const auditFacts = await audit.open()
   assert.equal(auditFacts['资源 ID'], 'target-a、target-b')

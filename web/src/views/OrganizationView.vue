@@ -1,33 +1,91 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { Modal, message } from 'ant-design-vue'
-import { Plus, RefreshCw, Building2, FolderClosed, UserRound, UserPlus, MoreHorizontal, ChevronRight } from 'lucide-vue-next'
+import { Plus, RefreshCw, Building2, FolderClosed, UserRound, UserPlus, MoreHorizontal, ChevronRight, Search } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import client from '@/api/client'
 import { apiErrorMessage, isMutationAcknowledged, type ResourceRecord } from '@/api/resources'
 import { useAuthStore } from '@/stores/auth'
 
-interface Department extends ResourceRecord { id:string; parent_id:string; name:string; description:string; member_count:number; is_default:boolean }
-interface DepartmentMember { id:string; username:string; nickname:string; department_id:string; is_active:boolean; is_superuser?:boolean }
-interface RoleOption { id:string; display_name:string; permissions:string[] }
-interface PermissionCatalogItem { code:string; scope?:string }
+interface Department extends ResourceRecord { id:string; parent_id:string; name:string; description:string; member_count:number; is_default:boolean; is_active?:boolean }
+interface DepartmentMember {
+ id:string
+ username:string
+ nickname:string
+ department_id:string
+ department_name?:string
+ is_active:boolean
+ is_superuser?:boolean
+ role_ids?:string[]
+ role_names?:Record<string,string>
+ permission_overrides?:{ allow:string[]; deny:string[] }
+ effective_permissions?:string[]
+ last_login_at?:string
+}
+interface RoleOption { id:string; name?:string; display_name:string; permissions:string[] }
+interface PermissionCatalogItem {
+ code:string
+ scope?:'project'|'platform'
+ group?:string
+ resource?:string
+ resource_name?:string
+ action?:string
+ action_name?:string
+ name?:string
+ description?:string
+ dangerous?:boolean
+}
+interface PermissionResource { key:string; name:string; items:PermissionCatalogItem[] }
+interface PermissionGroup { name:string; resources:PermissionResource[] }
 interface OrganizationNode { key:string; title:string; department?:Department; children:OrganizationNode[] }
+
 const {t}=useI18n(),auth=useAuthStore()
 const company=reactive({name:'',description:''}), rows=ref<Department[]>([]), query=ref(''), loading=ref(false), saving=ref(false), companyOpen=ref(false), departmentOpen=ref(false), selected=ref<Department|null>(null)
 const companyForm=reactive({name:'',description:''})
 const members=ref<DepartmentMember[]>([]),membersLoading=ref(false),membersLoaded=ref(false),membersError=ref(''),memberQuery=ref(''),memberPage=ref(1)
-const addUserOpen=ref(false),createUserOpen=ref(false)
+const userStatus=ref<'all'|'active'|'inactive'>('all')
+const userRoleID=ref('')
+const addUserOpen=ref(false),createUserOpen=ref(false),userDepartmentOpen=ref(false),accessOpen=ref(false)
+const createUserSelectOpen=reactive({department:false,roles:false})
 const addUserForm=reactive({department_id:'',user_ids:[] as string[]})
 const createUserForm=reactive({username:'',nickname:'',password:'',department_id:'',role_ids:[] as string[]})
+const userDepartmentForm=reactive({department_id:''})
+const editingUser=ref<DepartmentMember|null>(null)
+const accessForm=reactive({role_ids:[] as string[],effects:{} as Record<string,'inherit'|'allow'|'deny'>})
+const accessPermissionQuery=ref(''),accessOnlyChanged=ref(false)
 const candidateUsers=ref<DepartmentMember[]>([]),candidatesLoading=ref(false),candidatesError=ref('')
-const roleItems=ref<RoleOption[]>([]),permissionCatalog=ref<PermissionCatalogItem[]>([]),rolesLoading=ref(false)
+const roles=ref<RoleOption[]>([]),permissions=ref<PermissionCatalogItem[]>([]),rolesLoading=ref(false)
+
 const canReadMembers=computed(()=>auth.canAny(['user.read','user.create','user.update','user.delete']))
 const canReadDepartments=computed(()=>auth.canAny(['department.read','department.create','department.update','department.delete']))
-const memberDirectoryAllowed=computed(()=>canReadMembers.value&&canReadDepartments.value)
+const canLoadDepartments=computed(()=>auth.canAny(['department.read','department.create','department.update','department.delete','user.create','user.update']))
+const memberDirectoryAllowed=computed(()=>canReadMembers.value)
 const authorizationAvailable=()=>auth.authorizationState!=='checking'&&auth.authorizationState!=='unavailable'
+function changeCreateUserSelectOpen(field:'department'|'roles',open:boolean){
+ createUserSelectOpen[field]=Boolean(open&&createUserOpen.value&&authorizationAvailable()&&(field!=='department'||auth.user?.is_superuser))
+}
+function createUserSelectKeydown(field:'department'|'roles',event:KeyboardEvent){
+ if(event.key==='Escape'&&createUserSelectOpen[field]){
+  event.stopPropagation()
+  event.preventDefault()
+  createUserSelectOpen[field]=false
+ }
+}
+watch([createUserOpen,()=>auth.user?.is_superuser],([open,superuser])=>{
+ if(!open)createUserSelectOpen.department=createUserSelectOpen.roles=false
+ else if(!superuser)createUserSelectOpen.department=false
+},{flush:'sync'})
 const canCreateUser=computed(()=>authorizationAvailable()&&auth.canAny(['user.create']))
+const canUpdateUser=computed(()=>authorizationAvailable()&&auth.canAny(['user.update']))
+const canDeleteUser=computed(()=>authorizationAvailable()&&auth.canAny(['user.delete']))
 const canAddUser=computed(()=>authorizationAvailable()&&Boolean(auth.user?.is_superuser)&&auth.canAny(['user.update'])&&canReadMembers.value)
-const canReadRoles=computed(()=>authorizationAvailable()&&auth.canAny(['role.read']))
+const knownCanReadRoles=computed(()=>Boolean(auth.user?.is_superuser||['role.read','role.create','role.update','role.delete','user.create','user.update'].some(code=>auth.permissions.has(code))))
+const canReadRoles=computed(()=>authorizationAvailable()&&auth.canAny(['role.read','role.create','role.update','role.delete','user.create','user.update']))
+const canReadPermissions=computed(()=>authorizationAvailable()&&auth.canAny(['role.read','role.create','role.update','role.delete','user.update']))
+
+function canDelegatePermission(code:string){
+ return authorizationAvailable()&&Boolean(auth.user?.is_superuser||auth.permissions.has(code))
+}
 function canCreateUserInDepartment(department?:Department|null){
  if(!canCreateUser.value)return false
  if(auth.user?.is_superuser)return department?true:rows.value.length>0
@@ -38,20 +96,53 @@ function canCreateUserInDepartment(department?:Department|null){
 function canAddUserToDepartment(department?:Department|null){
  return canAddUser.value&&(department?true:rows.value.length>0)
 }
-const departmentOptions=computed(()=>rows.value.map(row=>({value:row.id,label:row.name})))
+function canManageUserAccess(item:DepartmentMember){
+ if(!authorizationAvailable()||!auth.canAny(['user.update'])||item.is_superuser||item.id===auth.user?.id)return false
+ if(auth.user?.is_superuser)return true
+ const roleByID=new Map(roles.value.map(role=>[role.id,role]))
+ const roleOK=(item.role_ids||[]).every(id=>{
+  const role=roleByID.get(id)
+  return Boolean(role&&role.permissions.every(permission=>canDelegatePermission(permission)))
+ })
+ const allowOK=(item.permission_overrides?.allow||[]).every(permission=>canDelegatePermission(permission))
+ return roleOK&&allowOK
+}
+function canChangeUserDepartment(item:DepartmentMember){
+ return authorizationAvailable()&&Boolean(auth.user?.is_superuser)&&auth.canAny(['user.update'])&&!item.is_superuser&&rows.value.length>0
+}
+function canToggleUser(item:DepartmentMember){
+ return authorizationAvailable()&&auth.canAny(['user.update'])&&!item.is_superuser&&item.id!==auth.user?.id
+}
+function canRemoveUser(item:DepartmentMember){
+ return authorizationAvailable()&&auth.canAny(['user.delete'])&&!item.is_superuser&&item.id!==auth.user?.id
+}
+
+const departmentOptions=computed(()=>rows.value.filter(row=>row.is_active!==false).map(row=>({value:row.id,label:row.name})))
 const departmentNames=computed(()=>new Map(rows.value.map(row=>[row.id,row.name])))
 const movableUserOptions=computed(()=>candidateUsers.value
  .filter(user=>!user.is_superuser&&user.department_id!==addUserForm.department_id)
  .map(user=>{
-  const deptName=departmentNames.value.get(user.department_id)||t('workspace.parentUnavailable')
+  const deptName=departmentNames.value.get(user.department_id)||user.department_name||t('workspace.parentUnavailable')
   const display=user.nickname?`${user.nickname} (${user.username})`:user.username
   return {value:user.id,label:`${display} · ${deptName}`}
  }))
-const delegableRoleOptions=computed(()=>roleItems.value.map(item=>{
- const projectOnly=item.permissions.length>0&&item.permissions.every(code=>permissionCatalog.value.find(p=>p.code===code)?.scope==='project')
- const disabled=projectOnly||!item.permissions.every(code=>Boolean(auth.user?.is_superuser||auth.permissions.has(code)))
+const delegableRoleOptions=computed(()=>roles.value.map(item=>{
+ const projectOnly=item.permissions.length>0&&item.permissions.every(code=>permissions.value.find(p=>p.code===code)?.scope==='project')
+ const disabled=projectOnly||!item.permissions.every(code=>canDelegatePermission(code))
  return {value:item.id,label:projectOnly?`${item.display_name}（${t('workspace.projectScope')}）`:disabled?`${item.display_name}（超出可委派范围）`:item.display_name,disabled}
 }))
+const userRoleLabels=computed(()=>new Map(members.value.map(item=>[
+ item.id,
+ (item.role_ids||[]).map(id=>({id,name:item.role_names?.[id]?.trim()||t('workspace.unknownRole')})),
+])))
+const userRoleOptions=computed(()=>{
+ const names=new Map<string,string>()
+ for(const member of scopedMembers.value){
+  for(const item of userRoleLabels.value.get(member.id)||[])names.set(item.id,item.name)
+ }
+ return [...names].map(([value,label])=>({value,label}))
+})
+
 const membersByDepartment=computed(()=>{
  const result=new Map<string,DepartmentMember[]>()
  for(const member of members.value){const group=result.get(member.department_id)||[];group.push(member);result.set(member.department_id,group)}
@@ -74,31 +165,108 @@ const treeData=computed<OrganizationNode[]>(()=>{
  function retain(nodes:OrganizationNode[]):OrganizationNode[]{return nodes.flatMap(node=>{if(!query.value.trim()||matching.has(node.key))return [node];const children=retain(node.children);return children.length?[{...node,children}]:[]})}
  return [{key:'company',title:company.name||t('workspace.company'),children:retain(roots)}]
 })
-const currentTitle=computed(()=>selected.value?.name||company.name||t('workspace.company'))
+const currentTitle=computed(()=>selected.value?.name||company.name||(canReadDepartments.value?t('workspace.company'):t('nav.users')))
 const scopedMembers=computed(()=>{
  if(selected.value)return membersByDepartment.value.get(selected.value.id)||[]
+ if(!rows.value.length)return members.value
  const visible=new Set(rows.value.map(row=>row.id))
  return members.value.filter(member=>visible.has(member.department_id))
 })
-const filteredMembers=computed(()=>scopedMembers.value.filter(member=>`${member.nickname} ${member.username}`.toLowerCase().includes(memberQuery.value.trim().toLowerCase())))
+const hasMemberFilters=computed(()=>Boolean(memberQuery.value.trim()||userStatus.value!=='all'||userRoleID.value))
+const filteredMembers=computed(()=>{
+ const keyword=memberQuery.value.trim().toLowerCase()
+ return scopedMembers.value.filter(member=>{
+  if(userStatus.value==='active'&&!member.is_active)return false
+  if(userStatus.value==='inactive'&&member.is_active)return false
+  if(userRoleID.value&&!(member.role_ids||[]).includes(userRoleID.value))return false
+  if(!keyword)return true
+  const roleText=(userRoleLabels.value.get(member.id)||[]).map(item=>item.name).join(' ')
+  const deptName=departmentNames.value.get(member.department_id)||member.department_name||''
+  return `${member.nickname} ${member.username} ${deptName} ${roleText}`.toLowerCase().includes(keyword)
+ })
+})
 const memberCount=computed(()=>selected.value?.member_count??(membersLoaded.value&&!loading.value?scopedMembers.value.length:null))
-const membersMissing=computed(()=>membersLoaded.value&&!scopedMembers.value.length&&(selected.value?selected.value.member_count>0:rows.value.some(row=>row.member_count>0)))
+const membersMissing=computed(()=>rows.value.length>0&&membersLoaded.value&&!scopedMembers.value.length&&(selected.value?selected.value.member_count>0:rows.value.some(row=>row.member_count>0)))
 const childCount=computed(()=>selected.value?rows.value.filter(row=>row.parent_id===selected.value?.id).length:rows.value.length)
 const ancestors=computed(()=>{
  const result:Department[]=[],seen=new Set<string>();let id=selected.value?.parent_id
  while(id&&!seen.has(id)){seen.add(id);const row=rows.value.find(row=>row.id===id);if(!row)break;result.unshift(row);id=row.parent_id}
  return result
 })
-const memberColumns=computed(()=>[{title:t('workspace.memberName'),key:'name',width:'45%'},{title:t('workspace.department'),key:'department'},{title:t('workspace.status'),key:'status',width:120}])
-const memberPagination=computed(()=>({current:memberPage.value,pageSize:10,showSizeChanger:false,hideOnSinglePage:true,showTotal:(count:number)=>t('planList.total',{count}),onChange:(page:number)=>{memberPage.value=page}}))
+const showMemberActions=computed(()=>canUpdateUser.value||canDeleteUser.value)
+const memberColumns=computed(()=>[
+ {title:t('workspace.memberName'),key:'name',width:210},
+ {title:t('workspace.department'),key:'department',width:140},
+ {title:t('workspace.rolesColumn'),key:'roles',width:200},
+ {title:t('workspace.effectivePermissions'),key:'effective_permissions',width:100},
+ {title:t('workspace.status'),key:'status',width:96},
+ {title:t('workspace.lastLogin'),key:'last_login_at',width:160},
+ ...(showMemberActions.value?[{title:t('workspace.actions'),key:'actions',width:148,fixed:'right' as const}]:[]),
+])
+const memberPagination=computed(()=>({current:memberPage.value,pageSize:15,showSizeChanger:false,hideOnSinglePage:true,showTotal:(count:number)=>t('planList.total',{count}),onChange:(page:number)=>{memberPage.value=page}}))
+const userStatusTabs=computed(()=>[
+ {key:'all' as const,label:t('workspace.allStatus')},
+ {key:'active' as const,label:t('workspace.enabled')},
+ {key:'inactive' as const,label:t('workspace.disabled')},
+])
+
+const permissionGroups=computed<PermissionGroup[]>(()=>{
+ const groups=new Map<string,Map<string,PermissionResource>>()
+ for(const item of permissions.value){
+  const groupName=item.group||'其他'
+  const resourceKey=item.resource||'other'
+  if(!groups.has(groupName))groups.set(groupName,new Map())
+  const resources=groups.get(groupName)!
+  if(!resources.has(resourceKey))resources.set(resourceKey,{key:resourceKey,name:item.resource_name||resourceKey,items:[]})
+  resources.get(resourceKey)!.items.push(item)
+ }
+ return Array.from(groups.entries()).map(([name,resources])=>({name,resources:Array.from(resources.values())}))
+})
+const accessRolePermissionCodes=computed(()=>{
+ const codes=new Set<string>()
+ for(const id of accessForm.role_ids){
+  for(const permission of roles.value.find(role=>role.id===id)?.permissions||[])codes.add(permission)
+ }
+ return codes
+})
+const accessEffectivePermissionCodes=computed(()=>{
+ const codes=new Set<string>(accessRolePermissionCodes.value)
+ for(const [code,effect] of Object.entries(accessForm.effects)){
+  if(effect==='allow')codes.add(code)
+ }
+ for(const [code,effect] of Object.entries(accessForm.effects)){
+  if(effect==='deny')codes.delete(code)
+ }
+ return codes
+})
+const accessOverrideCount=computed(()=>Object.values(accessForm.effects).filter(effect=>effect==='allow'||effect==='deny').length)
+const filteredAccessPermissionGroups=computed(()=>filterPermissionGroups(permissionGroups.value,accessPermissionQuery.value,item=>!accessOnlyChanged.value||accessForm.effects[item.code]==='allow'||accessForm.effects[item.code]==='deny'))
+
+function filterPermissionGroups(groups:PermissionGroup[],searchText:string,predicate:(item:PermissionCatalogItem)=>boolean){
+ const keyword=searchText.trim().toLowerCase()
+ return groups.map(group=>({
+  name:group.name,
+  resources:group.resources.map(resource=>({
+   ...resource,
+   items:resource.items.filter(item=>predicate(item)&&(!keyword||`${group.name} ${resource.name} ${item.name||''} ${item.description||''} ${item.code}`.toLowerCase().includes(keyword))),
+  })).filter(resource=>resource.items.length>0),
+ })).filter(group=>group.resources.length>0)
+}
+function formatLastLogin(value?:string){
+ if(!value)return t('workspace.neverLoggedIn')
+ const date=new Date(value)
+ if(Number.isNaN(date.getTime()))return value
+ const pad=(n:number)=>String(n).padStart(2,'0')
+ return `${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
 function selectOrganizationNode(keys:(string|number)[]){
  const key=String(keys[0]??'')
  if(key==='company')selected.value=null
  else {const row=rows.value.find(row=>row.id===key);if(row)selected.value=row}
 }
 function memberInitial(member:DepartmentMember){return Array.from(member.nickname||member.username||'?')[0]}
-watch([()=>selected.value?.id,memberQuery],()=>{memberPage.value=1})
-watch(filteredMembers,rows=>{if((memberPage.value-1)*10>=rows.length)memberPage.value=1})
+watch([()=>selected.value?.id,memberQuery,userStatus,userRoleID],()=>{memberPage.value=1})
+watch(filteredMembers,list=>{if((memberPage.value-1)*15>=list.length)memberPage.value=1})
 watch(()=>addUserForm.department_id,departmentID=>{
  if(!departmentID)return
  const blocked=new Set(candidateUsers.value.filter(u=>u.is_superuser||u.department_id===departmentID).map(u=>u.id))
@@ -123,6 +291,7 @@ const mutationIdentity=()=>JSON.stringify([auth.user?.id,auth.user?.department_i
 const scopeIdentity=()=>JSON.stringify([mutationIdentity(),auth.user?.is_superuser,[...(auth.user?.permissions??[])].sort()])
 let disposed=false,loadRevision=0,mutationIdentityRevision=0,drawerRevision=0
 watch(mutationIdentity,()=>{mutationIdentityRevision++},{flush:'sync'})
+watch(createUserOpen,()=>{drawerRevision++},{flush:'sync'})
 function beginMutation(){const scope=mutationIdentity(),epoch=mutationIdentityRevision;return()=>!disposed&&epoch===mutationIdentityRevision&&scope===mutationIdentity()}
 function mutationError(error:unknown,current:()=>boolean){
  const acknowledged=isMutationAcknowledged(error)
@@ -133,42 +302,63 @@ function mutationError(error:unknown,current:()=>boolean){
 }
 function clearUserDrawers(){
  drawerRevision++
- addUserOpen.value=false;createUserOpen.value=false
+ addUserOpen.value=false;createUserOpen.value=false;userDepartmentOpen.value=false;accessOpen.value=false
+ editingUser.value=null
  Object.assign(addUserForm,{department_id:'',user_ids:[]})
  Object.assign(createUserForm,{username:'',nickname:'',password:'',department_id:'',role_ids:[]})
+ Object.assign(userDepartmentForm,{department_id:''})
+ accessForm.role_ids=[];accessForm.effects={};accessPermissionQuery.value='';accessOnlyChanged.value=false
  candidateUsers.value=[];candidatesLoading.value=false;candidatesError.value=''
- roleItems.value=[];permissionCatalog.value=[];rolesLoading.value=false
+ roles.value=[];permissions.value=[];rolesLoading.value=false
 }
 async function loadMembers(current:()=>boolean){
  members.value=[];membersError.value='';membersLoaded.value=false
- if(!canReadMembers.value||!auth.canAny(['department.read','department.create','department.update','department.delete'])){membersLoading.value=false;return}
+ if(!canReadMembers.value){membersLoading.value=false;return}
  membersLoading.value=true
  try{
   const result:DepartmentMember[]=[]
   for(let offset=0;current();offset+=200){
-   const response=await client.get<{users:DepartmentMember[]}>('/users',{params:{view:'members',limit:200,offset}})
+   const response=await client.get<{users:DepartmentMember[]}>('/users',{params:{limit:200,offset}})
    if(!current())return
-   result.push(...response.data.users)
-   if(response.data.users.length<200)break
+   const page=response.data.users||[]
+   result.push(...page)
+   if(page.length<200)break
   }
   if(current()){members.value=result;membersLoaded.value=true}
  }catch{if(current())membersError.value=t('workspace.memberLoadFailed')}
  finally{if(current())membersLoading.value=false}
+}
+async function loadAccessCatalog(current:()=>boolean){
+ if(!canReadRoles.value)return
+ rolesLoading.value=true
+ try{
+  const [rolesResponse,permissionsResponse]=await Promise.all([
+   client.get<{roles:RoleOption[]}>('/roles'),
+   canReadPermissions.value?client.get<{permissions:PermissionCatalogItem[]}>('/permissions'):null,
+  ])
+  if(!current())return
+  roles.value=rolesResponse.data.roles??[]
+  permissions.value=permissionsResponse?.data.permissions??[]
+ }catch(error){if(current())message.error(apiErrorMessage(error))}
+ finally{if(current())rolesLoading.value=false}
 }
 async function load(){
  if(disposed||!authorizationAvailable())return
  const request=++loadRevision,scope=scopeIdentity(),current=()=>!disposed&&request===loadRevision&&authorizationAvailable()&&scope===scopeIdentity()
  loading.value=true
  const memberRequest=loadMembers(current)
+ // 非超管具备 user.update 时预加载角色与权限目录，以便行内准确计算可委派权限范围；
+ // 只读用户绝不加载角色或权限目录，超管在打开对应抽屉时再按需读取。
+ const catalogRequest=!auth.user?.is_superuser&&auth.canAny(['user.update'])?loadAccessCatalog(current):Promise.resolve()
  try{
   const [organization,departments]=await Promise.all([
    auth.canAny(['organization.read','organization.update'])?client.get('/organization'):null,
-   auth.canAny(['department.read','department.create','department.update','department.delete'])?client.get('/departments'):null,
+   canLoadDepartments.value?client.get('/departments'):null,
   ])
   if(!current())return
   Object.assign(company,organization?.data.organization??{name:'',description:''});rows.value=departments?.data.departments??[]
  }catch(error){if(current())message.error(apiErrorMessage(error))}finally{if(request===loadRevision)loading.value=false}
- await memberRequest
+ await Promise.all([memberRequest,catalogRequest])
 }
 async function loadCandidateUsers(revision:number,scope:string){
  const current=()=>!disposed&&revision===drawerRevision&&authorizationAvailable()&&scope===scopeIdentity()&&addUserOpen.value
@@ -178,27 +368,13 @@ async function loadCandidateUsers(revision:number,scope:string){
   for(let offset=0;current();offset+=200){
    const response=await client.get<{users:DepartmentMember[]}>('/users',{params:{limit:200,offset}})
    if(!current())return
-   result.push(...response.data.users)
-   if(response.data.users.length<200)break
+   const page=response.data.users||[]
+   result.push(...page)
+   if(page.length<200)break
   }
   if(current())candidateUsers.value=result
  }catch{if(current())candidatesError.value=t('workspace.userCandidatesLoadFailed')}
  finally{if(current())candidatesLoading.value=false}
-}
-async function loadCreateUserRoles(revision:number,scope:string){
- if(!canReadRoles.value)return
- const current=()=>!disposed&&revision===drawerRevision&&authorizationAvailable()&&scope===scopeIdentity()&&createUserOpen.value
- rolesLoading.value=true
- try{
-  const [rolesResponse,permissionsResponse]=await Promise.all([
-   client.get<{roles:RoleOption[]}>('/roles'),
-   client.get<{permissions:PermissionCatalogItem[]}>('/permissions'),
-  ])
-  if(!current())return
-  roleItems.value=rolesResponse.data.roles??[]
-  permissionCatalog.value=permissionsResponse.data.permissions??[]
- }catch(error){if(current())message.error(apiErrorMessage(error))}
- finally{if(current())rolesLoading.value=false}
 }
 function edit(row?:Department){Object.assign(form,{id:row?.id||'',name:row?.name||'',description:row?.description||'',parent_id:row?.parent_id||''});departmentOpen.value=true}
 function editCompany(){Object.assign(companyForm,company);companyOpen.value=true}
@@ -217,14 +393,37 @@ function openCreateUser(departmentID=selected.value?.id||''){
  if(!canCreateUser.value||saving.value)return
  const targetID=auth.user?.is_superuser?(departmentID||rows.value[0]?.id||''):(auth.user?.department_id||'')
  if(!targetID)return
- const revision=++drawerRevision,scope=scopeIdentity()
  Object.assign(createUserForm,{username:'',nickname:'',password:'',department_id:targetID,role_ids:[]})
- roleItems.value=[];permissionCatalog.value=[]
  createUserOpen.value=true
- void loadCreateUserRoles(revision,scope)
+ const revision=++drawerRevision,scope=scopeIdentity()
+ void loadAccessCatalog(()=>!disposed&&revision===drawerRevision&&authorizationAvailable()&&scope===scopeIdentity()&&createUserOpen.value)
 }
 function closeAddUser(){if(!saving.value){drawerRevision++;addUserOpen.value=false;Object.assign(addUserForm,{department_id:'',user_ids:[]});candidatesError.value=''}}
 function closeCreateUser(){if(!saving.value){drawerRevision++;createUserOpen.value=false;Object.assign(createUserForm,{username:'',nickname:'',password:'',department_id:'',role_ids:[]})}}
+function openUserDepartment(item:DepartmentMember){
+ if(!canChangeUserDepartment(item)||saving.value)return
+ editingUser.value=item
+ userDepartmentForm.department_id=item.department_id
+ userDepartmentOpen.value=true
+}
+function closeUserDepartment(){if(!saving.value){userDepartmentOpen.value=false;editingUser.value=null;userDepartmentForm.department_id=''}}
+function openAccess(item:DepartmentMember){
+ if(!canManageUserAccess(item)||saving.value)return
+ const revision=++drawerRevision,scope=scopeIdentity()
+ editingUser.value=item
+ accessForm.role_ids=[...(item.role_ids||[])]
+ accessForm.effects={}
+ accessPermissionQuery.value=''
+ accessOnlyChanged.value=false
+ for(const code of item.permission_overrides?.allow||[])accessForm.effects[code]='allow'
+ for(const code of item.permission_overrides?.deny||[])accessForm.effects[code]='deny'
+ accessOpen.value=true
+ if(!roles.value.length||!permissions.value.length){
+  void loadAccessCatalog(()=>!disposed&&revision===drawerRevision&&authorizationAvailable()&&scope===scopeIdentity()&&accessOpen.value)
+ }
+}
+function closeAccess(){if(!saving.value){drawerRevision++;accessOpen.value=false;editingUser.value=null;accessForm.role_ids=[];accessForm.effects={};accessPermissionQuery.value='';accessOnlyChanged.value=false}}
+
 async function submitAddUsers(){
  if(!authorizationAvailable()||!canAddUser.value||saving.value)return
  if(!addUserForm.department_id){message.warning(t('workspace.selectDepartment'));return}
@@ -277,13 +476,97 @@ async function submitCreateUser(){
   createUserOpen.value=false
   Object.assign(createUserForm,{username:'',nickname:'',password:'',department_id:'',role_ids:[]})
   await load()
-  if(current())selected.value=rows.value.find(row=>row.id===departmentID)||selected.value
+  if(identityCurrent())selected.value=rows.value.find(row=>row.id===departmentID)||selected.value
  }catch(error){
   if(mutationError(error,current)&&current()){
    createUserOpen.value=false
    Object.assign(createUserForm,{username:'',nickname:'',password:'',department_id:'',role_ids:[]})
   }
  }finally{saving.value=false}
+}
+async function saveUserDepartment(){
+ if(!authorizationAvailable()||!editingUser.value||saving.value)return
+ if(!userDepartmentForm.department_id){message.warning(t('workspace.selectDepartment'));return}
+ const target=editingUser.value,departmentID=userDepartmentForm.department_id
+ const current=beginMutation()
+ saving.value=true
+ try{
+  await client.put(`/users/${encodeURIComponent(target.id)}/department`,{department_id:departmentID})
+  if(!current())return
+  message.success(t('workspace.departmentUpdated'))
+  userDepartmentOpen.value=false
+  editingUser.value=null
+  userDepartmentForm.department_id=''
+  await load()
+ }catch(error){
+  if(mutationError(error,current)&&current()){
+   userDepartmentOpen.value=false
+   editingUser.value=null
+   userDepartmentForm.department_id=''
+  }
+ }finally{saving.value=false}
+}
+async function saveAccess(){
+ if(!authorizationAvailable()||!editingUser.value||saving.value)return
+ const target=editingUser.value
+ const allow=Object.entries(accessForm.effects).filter(([,effect])=>effect==='allow').map(([code])=>code)
+ const deny=Object.entries(accessForm.effects).filter(([,effect])=>effect==='deny').map(([code])=>code)
+ const current=beginMutation()
+ saving.value=true
+ try{
+  await client.put(`/users/${encodeURIComponent(target.id)}/access`,{role_ids:[...accessForm.role_ids],allow,deny})
+  if(!current())return
+  message.success(t('workspace.accessSaved'))
+  accessOpen.value=false
+  editingUser.value=null
+  await load()
+ }catch(error){
+  if(mutationError(error,current)&&current()){
+   accessOpen.value=false
+   editingUser.value=null
+  }
+ }finally{saving.value=false}
+}
+function toggleUser(item:DepartmentMember){
+ if(!canToggleUser(item))return
+ const nextActive=!item.is_active
+ const current=beginMutation()
+ Modal.confirm({
+  title:`${nextActive?t('workspace.enableUser'):t('workspace.disableUser')} · ${item.nickname||item.username}`,
+  content:nextActive?t('workspace.enableUserHint'):t('workspace.disableUserHint'),
+  okType:nextActive?'primary':'danger',
+  async onOk(){
+   if(!current()||!authorizationAvailable())return
+   try{
+    await client.patch(`/users/${encodeURIComponent(item.id)}/status`,{active:nextActive})
+    if(!current())return
+    message.success(nextActive?t('workspace.userEnabled'):t('workspace.userDisabled'))
+    await load()
+   }catch(error){
+    if(!mutationError(error,current))throw error
+   }
+  },
+ })
+}
+function removeUser(item:DepartmentMember){
+ if(!canRemoveUser(item))return
+ const current=beginMutation()
+ Modal.confirm({
+  title:`${t('workspace.deleteUserTitle')} · ${item.nickname||item.username}`,
+  content:t('workspace.deleteUserHint'),
+  okType:'danger',
+  async onOk(){
+   if(!current()||!authorizationAvailable())return
+   try{
+    await client.delete(`/users/${encodeURIComponent(item.id)}`)
+    if(!current())return
+    message.success(t('workspace.userDeleted'))
+    await load()
+   }catch(error){
+    if(!mutationError(error,current))throw error
+   }
+  },
+ })
 }
 async function saveCompany(){
  if(!authorizationAvailable()||saving.value||!companyForm.name.trim())return
@@ -304,17 +587,28 @@ function remove(row:Department){const current=beginMutation();Modal.confirm({tit
  catch(error){if(!mutationError(error,current))throw error}
 }})}
 watch([()=>auth.authorizationState,scopeIdentity],([state,scope],[previous,oldScope])=>{
- if(state==='checking'||state==='unavailable'||scope!==oldScope){loadRevision++;loading.value=false;rows.value=[];members.value=[];membersLoading.value=false;membersLoaded.value=false;membersError.value='';memberQuery.value=query.value='';Object.assign(company,{name:'',description:''});Object.assign(companyForm,{name:'',description:''});selected.value=null;companyOpen.value=departmentOpen.value=false;clearUserDrawers();Modal.destroyAll()}
- if(authorizationAvailable()&&(previous==='checking'||previous==='unavailable'||scope!==oldScope))void load()
+ const scopeChanged=scope!==oldScope||!auth.user
+ if(state==='checking'||state==='unavailable'||scopeChanged){
+  loadRevision++;loading.value=false;rows.value=[];members.value=[];membersLoading.value=false;membersLoaded.value=false;membersError.value=''
+  createUserSelectOpen.department=createUserSelectOpen.roles=false
+  Modal.destroyAll()
+  if(state==='unavailable'||scopeChanged){
+   memberQuery.value=query.value='';userStatus.value='all';userRoleID.value=''
+   Object.assign(company,{name:'',description:''});Object.assign(companyForm,{name:'',description:''})
+   selected.value=null;companyOpen.value=departmentOpen.value=false
+   clearUserDrawers()
+  }
+ }
+ if(authorizationAvailable()&&(previous==='checking'||previous==='unavailable'||scopeChanged))void load()
 },{flush:'sync'})
 onBeforeUnmount(()=>{disposed=true;loadRevision++;drawerRevision++})
 onMounted(load)
 </script>
 <template><section class="organization-directory" :aria-label="t('workspace.organization')">
-<div class="directory-workspace vben-card">
- <aside class="directory-nav" :aria-label="t('workspace.departments')">
+<div class="directory-workspace vben-card" :class="{'is-single-pane':!canReadDepartments}">
+ <aside v-if="canReadDepartments" class="directory-nav" :aria-label="t('workspace.departments')">
   <div class="directory-nav-heading">
-   <h2>{{t('workspace.organizationStructure')}}</h2><span v-if="canReadDepartments">{{rows.length}}</span>
+   <h2>{{t('workspace.organizationStructure')}}</h2><span>{{rows.length}}</span>
    <a-button class="directory-refresh" size="small" :loading="loading" @click="load"><RefreshCw :size="15" aria-hidden="true"/>{{t('workspace.refresh')}}</a-button>
   </div>
   <a-input-search v-model:value="query" class="directory-tree-search" :placeholder="t('workspace.departmentSearch')" :aria-label="t('workspace.departmentSearch')" allow-clear/>
@@ -341,38 +635,71 @@ onMounted(load)
      </div>
     </template>
    </a-tree>
-   <p v-if="!loading&&canReadDepartments&&!treeData[0]?.children.length" class="directory-tree-empty">{{query.trim()?t('workspace.noDepartmentMatch'):t('workspace.noDepartments')}}</p>
+   <p v-if="!loading&&!treeData[0]?.children.length" class="directory-tree-empty">{{query.trim()?t('workspace.noDepartmentMatch'):t('workspace.noDepartments')}}</p>
   </a-spin>
  </aside>
  <section class="directory-main" :aria-label="currentTitle">
-  <header class="directory-main-header">
+  <header v-if="canReadDepartments" class="directory-main-header">
    <nav v-if="selected" class="directory-path" :aria-label="t('workspace.departmentPath')"><button type="button" @click="selectOrganizationNode(['company'])">{{company.name||t('workspace.company')}}</button><template v-for="ancestor in ancestors" :key="ancestor.id"><ChevronRight :size="12" aria-hidden="true"/><button type="button" @click="selectOrganizationNode([ancestor.id])">{{ancestor.name}}</button></template></nav>
    <div v-else class="directory-eyebrow">{{t('workspace.company')}}</div>
    <div class="directory-heading"><span class="directory-heading-icon" aria-hidden="true"><FolderClosed v-if="selected" :size="22"/><Building2 v-else :size="23"/></span><div><h2>{{currentTitle}}</h2><p v-if="selected?.description||(!selected&&company.description)">{{selected?.description||company.description}}</p><span class="directory-summary">{{t(selected?'workspace.subdepartmentTotal':'workspace.departmentTotal',{count:childCount})}}</span></div></div>
   </header>
   <div class="directory-member-toolbar">
-   <h3>{{t('workspace.directoryMembers')}}<span>{{memberCount??'—'}}</span></h3>
+   <h3>{{t('workspace.directoryMembers')}}<span>{{hasMemberFilters?`${filteredMembers.length} / ${memberCount??scopedMembers.length}`:(memberCount??'—')}}</span></h3>
    <div class="directory-member-actions">
-    <a-input-search v-model:value="memberQuery" :placeholder="t('workspace.memberSearch')" :aria-label="t('workspace.memberSearch')" :disabled="!memberDirectoryAllowed" allow-clear/>
+    <a-button v-if="!canReadDepartments" :loading="loading||membersLoading" @click="load"><RefreshCw :size="15" aria-hidden="true"/>{{t('workspace.refresh')}}</a-button>
     <a-button v-if="canAddUserToDepartment(selected)" class="edo-button-soft" :disabled="loading||saving" @click="openAddUser(selected?.id||'')"><UserPlus :size="15" aria-hidden="true"/>{{t('workspace.addUser')}}</a-button>
     <a-button v-if="canCreateUserInDepartment(selected)" type="primary" :disabled="loading||saving" @click="openCreateUser(selected?.id||'')"><Plus :size="15" aria-hidden="true"/>{{t('workspace.createUser')}}</a-button>
    </div>
   </div>
+  <div v-if="memberDirectoryAllowed" class="directory-member-filters">
+   <a-input-search v-model:value="memberQuery" class="directory-member-search" :placeholder="t('workspace.memberSearchFull')" :aria-label="t('workspace.memberSearchFull')" allow-clear/>
+   <div class="edo-tabs directory-status-tabs" role="radiogroup" :aria-label="t('workspace.status')">
+    <button v-for="item in userStatusTabs" :key="item.key" type="button" role="radio" class="edo-tab-item" :class="{'is-active':userStatus===item.key}" :aria-checked="userStatus===item.key" @click="userStatus=item.key">{{item.label}}</button>
+   </div>
+   <a-select v-model:value="userRoleID" class="directory-role-filter" allow-clear show-search option-filter-prop="label" :placeholder="t('workspace.filterByRole')" :aria-label="t('workspace.filterByRole')" :options="userRoleOptions"/>
+  </div>
   <div v-if="!memberDirectoryAllowed" class="directory-message"><a-alert :message="t('workspace.memberAccessDenied')" type="info" show-icon/></div>
   <div v-else-if="membersError" class="directory-message"><a-alert :message="membersError" type="warning" show-icon/></div>
   <div v-else-if="membersMissing" class="directory-message"><a-alert :message="t('workspace.membersUnavailable')" type="warning" show-icon/></div>
-  <a-table v-else class="directory-member-table" :columns="memberColumns" :data-source="filteredMembers" row-key="id" :loading="membersLoading||loading" :pagination="memberPagination" :scroll="{x:480}">
+  <a-table v-else class="directory-member-table" :columns="memberColumns" :data-source="filteredMembers" row-key="id" :loading="membersLoading||loading" :pagination="memberPagination" :scroll="{x:860}">
    <template #bodyCell="{column,record}">
     <div v-if="column.key==='name'" class="directory-member" :data-member-id="record.id"><span class="directory-avatar" :class="{'is-disabled':record.is_active===false}" aria-hidden="true">{{memberInitial(record)}}</span><span><strong>{{record.nickname||record.username}}</strong><small>{{record.username}}</small></span></div>
-    <template v-else-if="column.key==='department'"><button v-if="rows.some(row=>row.id===record.department_id)" type="button" class="directory-department-link" @click="selectOrganizationNode([record.department_id])">{{rows.find(row=>row.id===record.department_id)?.name}}</button><span v-else class="directory-muted">{{t('workspace.parentUnavailable')}}</span></template>
+    <template v-else-if="column.key==='department'">
+     <button v-if="canReadDepartments&&rows.some(row=>row.id===record.department_id)" type="button" class="directory-department-link" @click="selectOrganizationNode([record.department_id])">{{rows.find(row=>row.id===record.department_id)?.name}}</button>
+     <span v-else-if="record.department_name">{{record.department_name}}</span>
+     <span v-else class="directory-muted">{{t('workspace.parentUnavailable')}}</span>
+    </template>
+    <div v-else-if="column.key==='roles'" class="directory-role-tags">
+     <a-tag v-if="record.is_superuser" color="blue">{{t('workspace.superuser')}}</a-tag>
+     <a-tag v-for="role in (userRoleLabels.get(record.id)||[])" :key="role.id">{{role.name}}</a-tag>
+     <span v-if="!record.is_superuser&&!(userRoleLabels.get(record.id)||[]).length" class="directory-muted">—</span>
+    </div>
+    <span v-else-if="column.key==='effective_permissions'" class="directory-perm-count">{{record.is_superuser?t('workspace.allPermissions'):t('workspace.permissionCount',{count:(record.effective_permissions||[]).length})}}</span>
     <span v-else-if="column.key==='status'" class="directory-member-status" :class="{'is-active':record.is_active===true,'is-disabled':record.is_active===false}"><i v-if="typeof record.is_active==='boolean'" aria-hidden="true"/>{{record.is_active===true?t('workspace.enabled'):record.is_active===false?t('workspace.disabled'):'—'}}</span>
+    <span v-else-if="column.key==='last_login_at'" class="directory-muted directory-time">{{formatLastLogin(record.last_login_at)}}</span>
+    <div v-else-if="column.key==='actions'" class="directory-row-actions">
+     <span v-if="record.is_superuser" class="directory-muted">{{t('workspace.protectedAccount')}}</span>
+     <template v-else>
+      <a-button v-if="canUpdateUser" type="link" size="small" :disabled="!canManageUserAccess(record)" :title="record.id===auth.user?.id?t('workspace.selfAccessDenied'):canManageUserAccess(record)?t('workspace.configureAccess'):t('workspace.outOfScopeAccess')" @click="openAccess(record)">{{t('workspace.configureAccess')}}</a-button>
+      <a-dropdown v-if="canChangeUserDepartment(record)||canToggleUser(record)||canRemoveUser(record)" :trigger="['click']">
+       <a-button type="text" size="small" :aria-label="`${t('workspace.more')} ${record.nickname||record.username}`"><MoreHorizontal :size="15"/></a-button>
+       <template #overlay><a-menu>
+        <a-menu-item v-if="canChangeUserDepartment(record)" key="department" @click="openUserDepartment(record)">{{t('workspace.changeDepartment')}}</a-menu-item>
+        <a-menu-item v-if="canToggleUser(record)" key="status" @click="toggleUser(record)">{{record.is_active?t('workspace.disableUser'):t('workspace.enableUser')}}</a-menu-item>
+        <a-menu-divider v-if="(canChangeUserDepartment(record)||canToggleUser(record))&&canRemoveUser(record)"/>
+        <a-menu-item v-if="canRemoveUser(record)" key="delete" danger @click="removeUser(record)">{{t('workspace.deleteUser')}}</a-menu-item>
+       </a-menu></template>
+      </a-dropdown>
+     </template>
+    </div>
    </template>
-   <template #emptyText><div class="directory-empty"><UserRound :size="30" aria-hidden="true"/><p>{{!membersLoaded?t('workspace.loading'):memberQuery.trim()?t('workspace.noMatchingMembers'):t('workspace.noMembers')}}</p></div></template>
+   <template #emptyText><div class="directory-empty"><UserRound :size="30" aria-hidden="true"/><p>{{!membersLoaded?t('workspace.loading'):hasMemberFilters?t('workspace.noMatchingMembers'):t('workspace.noMembers')}}</p></div></template>
   </a-table>
  </section>
 </div>
 <a-drawer v-model:open="companyOpen" :title="t('workspace.company')" width="min(560px,94vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving"><a-form layout="vertical"><a-form-item :label="t('workspace.companyName')" required><a-input v-model:value="companyForm.name" :maxlength="96"/></a-form-item><a-form-item :label="t('workspace.companyDescription')"><a-textarea v-model:value="companyForm.description" :rows="3" :maxlength="255"/></a-form-item></a-form><template #footer><div class="drawer-actions"><a-button :disabled="saving" @click="companyOpen=false">{{t('workspace.cancel')}}</a-button><a-button type="primary" :loading="saving" @click="saveCompany">{{t('workspace.save')}}</a-button></div></template></a-drawer>
-<a-drawer v-model:open="departmentOpen" :title="form.id?t('workspace.edit'):t('workspace.createDepartment')" width="min(560px,94vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving"><a-form layout="vertical"><a-form-item :label="t('workspace.departmentName')" required><a-input v-model:value="form.name" :maxlength="64"/></a-form-item><a-form-item :label="t('workspace.parent')" :extra="t('workspace.departmentHint')" :validate-status="parentValid?'':'error'" :help="parentValid?undefined:t('workspace.invalidParent')"><a-select :value="parentSelection" label-in-value show-search option-filter-prop="label" :aria-label="t('workspace.parent')" :options="parentOptions" @change="selectParent"/></a-form-item><a-form-item :label="t('workspace.descriptionField')"><a-textarea v-model:value="form.description" :rows="3" :maxlength="255"/></a-form-item></a-form><template #footer><div class="drawer-actions"><a-button :disabled="saving" @click="departmentOpen=false">{{t('workspace.cancel')}}</a-button><a-button type="primary" :loading="saving" :disabled="!parentValid" @click="saveDepartment">{{t('workspace.save')}}</a-button></div></template></a-drawer>
+<a-drawer v-model:open="departmentOpen" :title="form.id?t('workspace.edit'):t('workspace.createDepartment')" width="min(560px,94vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving"><a-form :model="form" name="org-department" layout="vertical" :disabled="saving||!authorizationAvailable()"><a-form-item name="name" :label="t('workspace.departmentName')" required><a-input v-model:value="form.name" :maxlength="64"/></a-form-item><a-form-item name="parent_id" :label="t('workspace.parent')" :extra="t('workspace.departmentHint')" :validate-status="parentValid?'':'error'" :help="parentValid?undefined:t('workspace.invalidParent')"><a-select :value="parentSelection" label-in-value show-search option-filter-prop="label" :aria-label="t('workspace.parent')" :options="parentOptions" @change="selectParent"/></a-form-item><a-form-item name="description" :label="t('workspace.descriptionField')"><a-textarea v-model:value="form.description" :rows="3" :maxlength="255"/></a-form-item></a-form><template #footer><div class="drawer-actions"><a-button :disabled="saving" @click="departmentOpen=false">{{t('workspace.cancel')}}</a-button><a-button type="primary" :loading="saving" :disabled="!authorizationAvailable()||!parentValid" @click="saveDepartment">{{t('workspace.save')}}</a-button></div></template></a-drawer>
 <a-drawer :open="addUserOpen" :title="t('workspace.addUsersToDepartment')" width="min(560px,94vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving" @close="closeAddUser">
  <a-alert type="warning" show-icon :message="t('workspace.departmentTransferImpact')" class="drawer-alert"/>
  <a-alert v-if="candidatesError" type="error" show-icon :message="candidatesError" class="drawer-alert"/>
@@ -382,19 +709,91 @@ onMounted(load)
  </a-form>
  <template #footer><div class="drawer-actions"><a-button :disabled="saving" @click="closeAddUser">{{t('workspace.cancel')}}</a-button><a-button type="primary" :loading="saving" :disabled="!addUserForm.department_id||!addUserForm.user_ids.length" @click="submitAddUsers">{{t('workspace.addUser')}}</a-button></div></template>
 </a-drawer>
-<a-drawer :open="createUserOpen" :title="t('workspace.createUser')" width="min(560px,94vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving" @close="closeCreateUser">
- <a-form layout="vertical" :disabled="saving">
-  <a-form-item :label="t('workspace.username')" required><a-input v-model:value="createUserForm.username" :maxlength="32" autocomplete="off"/></a-form-item>
-  <a-form-item :label="t('workspace.nickname')"><a-input v-model:value="createUserForm.nickname" :maxlength="64"/></a-form-item>
-  <a-form-item :label="t('workspace.department')" required :extra="auth.user?.is_superuser?undefined:t('workspace.createUserDepartmentHint')"><a-select v-model:value="createUserForm.department_id" show-search option-filter-prop="label" :disabled="!auth.user?.is_superuser" :placeholder="t('workspace.selectDepartment')" :options="departmentOptions"/></a-form-item>
-  <a-form-item :label="t('workspace.initialPassword')" required><a-input-password v-model:value="createUserForm.password" :maxlength="128" autocomplete="new-password"/></a-form-item>
-  <a-form-item v-if="canReadRoles" :label="t('workspace.platformRoles')" :extra="t('workspace.platformRoleHint')"><a-select v-model:value="createUserForm.role_ids" mode="multiple" show-search option-filter-prop="label" :loading="rolesLoading" :placeholder="t('workspace.selectRoles')" :options="delegableRoleOptions"/></a-form-item>
+<a-drawer :open="createUserOpen" root-class-name="org-user-drawer" :title="t('workspace.createUser')" width="min(560px,94vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving" @close="closeCreateUser">
+ <a-form name="org-user" :model="createUserForm" layout="vertical" :disabled="saving||!authorizationAvailable()">
+  <a-form-item name="username" :label="t('workspace.username')" required><a-input v-model:value="createUserForm.username" :maxlength="32" autocomplete="off"/></a-form-item>
+  <a-form-item name="nickname" :label="t('workspace.nickname')"><a-input v-model:value="createUserForm.nickname" :maxlength="64"/></a-form-item>
+  <a-form-item name="department_id" :label="t('workspace.department')" required :extra="auth.user?.is_superuser?undefined:t('workspace.createUserDepartmentHint')"><a-select v-model:value="createUserForm.department_id" show-search option-filter-prop="label" :disabled="!auth.user?.is_superuser||!authorizationAvailable()" :placeholder="t('workspace.selectDepartment')" :options="departmentOptions" :open="createUserSelectOpen.department" @dropdown-visible-change="(open:boolean)=>changeCreateUserSelectOpen('department',open)" @input-key-down="(event:KeyboardEvent)=>createUserSelectKeydown('department',event)"/></a-form-item>
+  <a-form-item name="password" :label="t('workspace.initialPassword')" required><a-input-password v-model:value="createUserForm.password" :maxlength="128" autocomplete="new-password"/></a-form-item>
+  <a-form-item v-if="knownCanReadRoles" name="role_ids" :label="t('workspace.platformRoles')" :extra="t('workspace.platformRoleHint')"><a-select v-model:value="createUserForm.role_ids" mode="multiple" show-search option-filter-prop="label" :loading="rolesLoading" :disabled="!authorizationAvailable()" :placeholder="t('workspace.selectRoles')" :options="delegableRoleOptions" :open="createUserSelectOpen.roles" @dropdown-visible-change="(open:boolean)=>changeCreateUserSelectOpen('roles',open)" @input-key-down="(event:KeyboardEvent)=>createUserSelectKeydown('roles',event)"/></a-form-item>
  </a-form>
- <template #footer><div class="drawer-actions"><a-button :disabled="saving" @click="closeCreateUser">{{t('workspace.cancel')}}</a-button><a-button type="primary" :loading="saving" :disabled="!createUserForm.username.trim()||!createUserForm.password||!createUserForm.department_id" @click="submitCreateUser">{{t('workspace.createUser')}}</a-button></div></template>
+ <template #footer><div class="drawer-actions"><a-button :disabled="saving" @click="closeCreateUser">{{t('workspace.cancel')}}</a-button><a-button type="primary" :loading="saving" :disabled="!authorizationAvailable()||!createUserForm.username.trim()||!createUserForm.password||!createUserForm.department_id" @click="submitCreateUser">{{t('workspace.createUser')}}</a-button></div></template>
+</a-drawer>
+<a-drawer :open="userDepartmentOpen" :title="`${t('workspace.changeDepartment')} · ${editingUser?.nickname||editingUser?.username||''}`" width="min(520px,94vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving" @close="closeUserDepartment">
+ <a-alert type="warning" show-icon :message="t('workspace.departmentTransferImpact')" class="drawer-alert"/>
+ <a-form layout="vertical" :disabled="saving||!authorizationAvailable()">
+  <a-form-item :label="t('workspace.department')" required><a-select v-model:value="userDepartmentForm.department_id" show-search option-filter-prop="label" :placeholder="t('workspace.selectDepartment')" :options="departmentOptions"/></a-form-item>
+ </a-form>
+ <template #footer><div class="drawer-actions"><a-button :disabled="saving" @click="closeUserDepartment">{{t('workspace.cancel')}}</a-button><a-button type="primary" :loading="saving" :disabled="!authorizationAvailable()||!userDepartmentForm.department_id" @click="saveUserDepartment">{{t('workspace.save')}}</a-button></div></template>
+</a-drawer>
+<a-drawer :open="accessOpen" :title="`${t('workspace.configureAccess')} · ${editingUser?.nickname||editingUser?.username||''}`" width="min(780px,96vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving" @close="closeAccess">
+ <a-spin :spinning="rolesLoading">
+  <section class="access-role-section">
+   <header>
+    <div>
+     <h3>{{t('workspace.platformRoles')}}</h3>
+     <small>{{t('workspace.platformRoleHint')}}</small>
+    </div>
+   </header>
+   <a-select v-model:value="accessForm.role_ids" mode="multiple" style="width:100%" :disabled="saving||!authorizationAvailable()" :options="delegableRoleOptions" :placeholder="t('workspace.selectRoles')"/>
+  </section>
+  <section class="access-impact-summary">
+   <article>
+    <strong>{{accessRolePermissionCodes.size}}</strong>
+    <span>{{t('workspace.roleInherited')}}</span>
+   </article>
+   <article>
+    <strong>{{accessOverrideCount}}</strong>
+    <span>{{t('workspace.personalOverrides')}}</span>
+   </article>
+   <article>
+    <strong>{{accessEffectivePermissionCodes.size}}</strong>
+    <span>{{t('workspace.finalEffective')}}</span>
+   </article>
+  </section>
+  <a-collapse class="override-collapse" :bordered="false">
+   <a-collapse-panel key="overrides" :header="`${t('workspace.permissionExceptions')} · ${accessOverrideCount}`">
+    <div class="permission-editor-toolbar">
+     <a-input v-model:value="accessPermissionQuery" :placeholder="t('workspace.searchPermissions')" allow-clear>
+      <template #prefix><Search :size="14"/></template>
+     </a-input>
+     <a-switch v-model:checked="accessOnlyChanged" :checked-children="t('workspace.onlyOverrides')" :un-checked-children="t('workspace.allStatus')"/>
+     <span>{{t('workspace.permissionCount',{count:accessEffectivePermissionCodes.size})}}</span>
+    </div>
+    <div v-for="group in filteredAccessPermissionGroups" :key="group.name" class="override-group">
+     <h3>{{group.name}}</h3>
+     <div v-for="resource in group.resources" :key="resource.key" class="override-resource">
+      <h4>{{resource.name}}</h4>
+      <div v-for="item in resource.items" :key="item.code" class="override-row" :class="accessForm.effects[item.code]||'inherit'">
+       <span>
+        <b>
+         {{item.name||item.code}}
+         <a-tag v-if="item.scope==='project'" color="blue">{{t('workspace.projectScope')}}</a-tag>
+         <a-tag v-if="accessRolePermissionCodes.has(item.code)" color="processing">{{t('workspace.roleInherited')}}</a-tag>
+         <a-tag v-if="item.dangerous" color="error">高风险</a-tag>
+        </b>
+        <small v-if="item.description">{{item.description}}</small>
+        <code>{{item.code}}</code>
+       </span>
+       <a-radio-group :value="accessForm.effects[item.code]||'inherit'" size="small" button-style="solid" :disabled="saving||!authorizationAvailable()" @update:value="(value:string)=>{accessForm.effects[item.code]=value as 'inherit'|'allow'|'deny'}">
+        <a-radio-button value="inherit">{{t('workspace.overrideInherit')}}</a-radio-button>
+        <a-radio-button value="allow" :disabled="!canDelegatePermission(item.code)">{{t('workspace.overrideAllow')}}</a-radio-button>
+        <a-radio-button value="deny">{{t('workspace.overrideDeny')}}</a-radio-button>
+       </a-radio-group>
+      </div>
+     </div>
+    </div>
+   </a-collapse-panel>
+  </a-collapse>
+ </a-spin>
+ <template #footer><div class="drawer-actions"><a-button :disabled="saving" @click="closeAccess">{{t('workspace.cancel')}}</a-button><a-button type="primary" :loading="saving" :disabled="!authorizationAvailable()" @click="saveAccess">{{t('workspace.saveAccess')}}</a-button></div></template>
 </a-drawer>
 </section></template>
 <style scoped>
-.directory-workspace{display:grid;grid-template-columns:300px minmax(0,1fr);min-height:460px;overflow:hidden}
+:global(.org-user-drawer .ant-select-selection-placeholder){color:var(--edo-muted)}
+:global(.org-user-drawer .ant-select-single.ant-select-open .ant-select-selection-item){color:var(--edo-muted)}
+.directory-workspace{display:grid;grid-template-columns:288px minmax(0,1fr);min-height:520px;overflow:hidden}
+.directory-workspace.is-single-pane{grid-template-columns:minmax(0,1fr)}
 .directory-nav{min-width:0;border-right:1px solid var(--edo-border);background:color-mix(in srgb,var(--edo-surface-soft) 60%,var(--edo-surface))}
 .directory-nav-heading{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:20px 18px 14px}
 .directory-nav-heading h2{margin:0;font-size:14px;font-weight:600}
@@ -423,8 +822,8 @@ onMounted(load)
 .directory-node-actions :deep(.ant-btn:hover){color:var(--edo-primary);background:var(--edo-surface)}
 .directory-tree-empty{padding:12px 10px;color:var(--edo-muted);font-size:12px}
 .directory-main{min-width:0}
-.directory-main-header{min-height:146px;padding:20px 24px;border-bottom:1px solid var(--edo-border)}
-.directory-path,.directory-eyebrow{display:flex;align-items:center;gap:6px;min-height:20px;margin-bottom:14px;color:var(--edo-muted);font-size:12px;flex-wrap:wrap}
+.directory-main-header{min-height:132px;padding:18px 24px;border-bottom:1px solid var(--edo-border)}
+.directory-path,.directory-eyebrow{display:flex;align-items:center;gap:6px;min-height:20px;margin-bottom:12px;color:var(--edo-muted);font-size:12px;flex-wrap:wrap}
 .directory-path button{padding:0;border:0;background:transparent;color:inherit;cursor:pointer;overflow-wrap:anywhere}
 .directory-path button:hover{color:var(--edo-primary)}
 .directory-heading{display:flex;align-items:flex-start;gap:13px}
@@ -433,17 +832,20 @@ onMounted(load)
 .directory-heading h2{margin:0 0 4px;font-size:20px;font-weight:600;line-height:1.45;overflow-wrap:anywhere}
 .directory-heading p{margin:0 0 5px;color:var(--edo-muted);font-size:13px;line-height:1.6;overflow-wrap:anywhere}
 .directory-summary{color:var(--edo-muted);font-size:12px}
-.directory-member-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px 16px;padding:18px 24px}
+.directory-member-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px 16px;padding:16px 24px 12px}
 .directory-member-toolbar h3{display:flex;align-items:center;gap:8px;margin:0;font-size:14px;font-weight:600;white-space:nowrap}
-.directory-member-toolbar h3>span{padding:0 7px;border-radius:9px;background:var(--edo-surface-soft);color:var(--edo-muted);font-size:12px;font-weight:400}
+.directory-member-toolbar h3>span{padding:0 7px;border-radius:9px;background:var(--edo-surface-soft);color:var(--edo-muted);font-size:12px;font-weight:400;font-variant-numeric:tabular-nums}
 .directory-member-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}
-.directory-member-actions :deep(.ant-input-search){width:220px;max-width:100%}
+.directory-member-filters{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:0 24px 14px}
+.directory-member-search{width:240px;max-width:100%}
+.directory-role-filter{width:180px;max-width:100%}
+.directory-status-tabs{flex:none}
 .directory-message{margin:0 24px 24px}
 .directory-member-table{padding:0 24px 24px}
-.directory-main :deep(.ant-table-thead>tr>th){padding:11px 16px;background:var(--edo-surface-soft);color:var(--edo-muted);font-size:12px;font-weight:500}
-.directory-main :deep(.ant-table-tbody>tr>td){padding:13px 16px}
+.directory-main :deep(.ant-table-thead>tr>th){padding:10px 14px;background:var(--edo-surface-soft);color:var(--edo-muted);font-size:12px;font-weight:500}
+.directory-main :deep(.ant-table-tbody>tr>td){padding:12px 14px;vertical-align:middle}
 .directory-member{display:flex;align-items:center;gap:10px;min-width:0}
-.directory-avatar{display:flex;align-items:center;justify-content:center;flex:none;width:33px;height:33px;border-radius:50%;background:var(--edo-primary-soft);color:var(--edo-primary);font-size:13px;font-weight:500}
+.directory-avatar{display:flex;align-items:center;justify-content:center;flex:none;width:32px;height:32px;border-radius:50%;background:var(--edo-primary-soft);color:var(--edo-primary);font-size:13px;font-weight:500}
 .directory-avatar.is-disabled{background:var(--edo-surface-soft);color:var(--edo-muted)}
 .directory-member>span:last-child{min-width:0}
 .directory-member strong,.directory-member small{display:block;overflow-wrap:anywhere}
@@ -451,7 +853,13 @@ onMounted(load)
 .directory-member small{margin-top:2px;color:var(--edo-muted);font-size:12px}
 .directory-department-link{padding:0;border:0;background:transparent;color:var(--edo-primary);font-size:13px;cursor:pointer;overflow-wrap:anywhere;text-align:left}
 .directory-department-link:hover{text-decoration:underline}
-.directory-muted{color:var(--edo-muted)}
+.directory-role-tags{display:flex;flex-wrap:wrap;gap:4px}
+.directory-role-tags :deep(.ant-tag){margin-inline-end:0}
+.directory-perm-count{font-size:12px;font-variant-numeric:tabular-nums;color:var(--edo-text)}
+.directory-time{font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.directory-row-actions{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.directory-row-actions :deep(.ant-btn-link){padding-inline:4px}
+.directory-muted{color:var(--edo-muted);font-size:12px}
 .directory-member-status{display:inline-flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap}
 .directory-member-status i{width:6px;height:6px;border-radius:50%;background:var(--edo-muted)}
 .directory-member-status.is-active i{background:#22a673}
@@ -462,7 +870,33 @@ onMounted(load)
 .directory-path button:focus-visible,.directory-department-link:focus-visible{outline:2px solid var(--edo-primary);outline-offset:4px;border-radius:2px}
 .drawer-alert{margin-bottom:16px}
 .drawer-actions{display:flex;justify-content:flex-end;gap:8px}
-@media(max-width:1050px){.directory-workspace{grid-template-columns:260px minmax(0,1fr)}.directory-main-header{padding:18px}.directory-member-toolbar{padding:16px 18px}.directory-member-table{padding:0 18px 18px}}
-@media(max-width:760px){.directory-workspace{grid-template-columns:minmax(0,1fr);min-height:0}.directory-nav{max-height:290px;overflow-y:auto;border-right:0;border-bottom:1px solid var(--edo-border)}.directory-nav-heading{padding-top:16px}.directory-main-header{min-height:0;padding:18px 16px}.directory-heading h2{font-size:18px}.directory-member-toolbar{padding:16px;flex-wrap:wrap}.directory-member-actions{width:100%}.directory-member-actions :deep(.ant-input-search){flex:1;min-width:160px;width:auto}.directory-member-table{padding:0 12px 16px}.directory-message{margin:0 16px 16px}}
+.access-role-section{padding:14px 16px;border:1px solid var(--edo-border);border-radius:9px;background:var(--edo-surface-soft)}
+.access-role-section>header{margin-bottom:12px}
+.access-role-section h3,.access-role-section small{display:block;margin:0}
+.access-role-section h3{font-size:14px;font-weight:600;margin-bottom:4px}
+.access-role-section small{color:var(--edo-muted);font-size:12px}
+.access-impact-summary{display:grid;grid-template-columns:repeat(3,1fr);margin:14px 0;border:1px solid var(--edo-border);border-radius:9px}
+.access-impact-summary article{padding:11px 14px;border-right:1px solid var(--edo-border)}
+.access-impact-summary article:last-child{border-right:0}
+.access-impact-summary strong,.access-impact-summary span{display:block}
+.access-impact-summary strong{font-size:18px;font-variant-numeric:tabular-nums}
+.access-impact-summary span{color:var(--edo-muted);font-size:11px}
+.override-collapse{margin-bottom:8px}
+.permission-editor-toolbar{display:grid;grid-template-columns:minmax(200px,1fr) auto auto;align-items:center;margin:10px 0 14px;gap:10px}
+.permission-editor-toolbar>span{color:var(--edo-muted);font-size:12px;white-space:nowrap}
+.override-group{margin:12px 0;padding:14px;border:1px solid var(--edo-border);border-radius:9px}
+.override-group>h3{margin:0 0 10px;font-size:14px;font-weight:600}
+.override-resource{padding:10px 0;border-top:1px solid var(--edo-border)}
+.override-resource h4{margin:0 0 8px;color:var(--edo-muted);font-size:12px;font-weight:600}
+.override-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-top:1px dashed var(--edo-border)}
+.override-row.allow{border-left:3px solid #28a875;padding-left:10px}
+.override-row.deny{border-left:3px solid #ef5865;padding-left:10px}
+.override-row span b,.override-row span small,.override-row span code{display:block}
+.override-row b{color:var(--edo-text);font-size:13px;font-weight:500}
+.override-row b :deep(.ant-tag){margin-inline-start:6px}
+.override-row small{margin-top:2px;color:var(--edo-muted);font-size:12px}
+.override-row code{margin-top:3px;color:var(--edo-muted);font-size:11px;opacity:.75}
+@media(max-width:1050px){.directory-workspace{grid-template-columns:256px minmax(0,1fr)}.directory-main-header{padding:18px}.directory-member-toolbar{padding:16px 18px 10px}.directory-member-filters{padding:0 18px 12px}.directory-member-table{padding:0 18px 18px}}
+@media(max-width:760px){.directory-workspace{grid-template-columns:minmax(0,1fr);min-height:0}.directory-nav{max-height:290px;overflow-y:auto;border-right:0;border-bottom:1px solid var(--edo-border)}.directory-nav-heading{padding-top:16px}.directory-main-header{min-height:0;padding:16px}.directory-heading h2{font-size:18px}.directory-member-toolbar{padding:14px 16px 10px}.directory-member-filters{padding:0 16px 12px}.directory-member-search,.directory-role-filter{flex:1;min-width:160px;width:auto}.directory-member-table{padding:0 12px 16px}.directory-message{margin:0 16px 16px}.permission-editor-toolbar{grid-template-columns:1fr}.override-row{flex-direction:column;align-items:flex-start}}
 @media(prefers-reduced-motion:reduce){.directory-chevron{transition:none}}
 </style>

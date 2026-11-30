@@ -2,8 +2,8 @@ import type { Component } from 'vue'
 import {
   Activity, AppWindow, Boxes, Box, Building2, ChartNoAxesCombined, CloudCog,
   Container, GitBranch, History, KeyRound, ListChecks, PackageCheck,
-  PanelsTopLeft, Play, Rocket, Server, ServerCog, Settings, ShieldCheck,
-  Tags, UserCog, UsersRound, Workflow, LayoutDashboard, Database, Network, Layers,
+  PanelsTopLeft, Play, Rocket, Server, Settings, ShieldCheck,
+  Tags, UserCog, Workflow, LayoutDashboard, Database, Network, Layers,
 } from 'lucide-vue-next'
 
 export interface NavItem {
@@ -78,14 +78,13 @@ export const navigation: NavSection[] = [
       ] },
       { key: 'organization', label:'workspace.organizationGroup', icon:Building2, items:[
  {label:'workspace.projects',path:'/projects',permissions:[],icon:Boxes},
- {label:'workspace.organization',path:'/organization',permissions:['organization.read','organization.update','department.read','department.create','department.update','department.delete'],icon:Building2},
+ {label:'workspace.organization',path:'/organization',permissions:['organization.read','organization.update','department.read','department.create','department.update','department.delete','user.read','user.create','user.update','user.delete'],icon:Building2},
 ] },
       { key: 'security', label: 'nav.security', icon: ShieldCheck, items: [
-        // 顺序按"系统配置 → 运行观测 → 账号与权限 → 审计"排列，
-        // 访问控制页面三个视图与页面页签同序。
+        // 顺序按"系统配置 → 运行观测 → 角色与权限 → 审计"排列，
+        // 用户管理已整合至「组织与部门」，访问控制页面保留角色与审计两个视图。
         { label: 'nav.settings', path: '/settings', permissions: [], icon: Settings },
         { label: 'nav.monitor', path: '/system-monitor', permissions: ['monitor.read'], icon: Activity },
-        { label: 'nav.users', path: '/access?view=users', permissions: ['user.read', 'user.create', 'user.update', 'user.delete', 'department.read', 'department.create', 'department.update', 'department.delete'], icon: UsersRound },
         { label: 'nav.roles', path: '/access?view=roles', permissions: ['role.read', 'role.create', 'role.update', 'role.delete'], icon: UserCog },
         { label: 'nav.audit', path: '/access?view=audit', permissions: ['audit.read'], icon: History },
       ] },

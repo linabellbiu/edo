@@ -76,30 +76,34 @@ function resolve(value, tokens) {
 const expectedItems = [
   ['nav.settings', '/settings'],
   ['nav.monitor', '/system-monitor'],
-  ['nav.users', '/access?view=users'],
   ['nav.roles', '/access?view=roles'],
   ['nav.audit', '/access?view=audit'],
 ]
 const expectedPermissions = {
   '/settings': [],
   '/system-monitor': ['monitor.read'],
-  '/access?view=users': ['user.read', 'user.create', 'user.update', 'user.delete', 'department.read', 'department.create', 'department.update', 'department.delete'],
   '/access?view=roles': ['role.read', 'role.create', 'role.update', 'role.delete'],
   '/access?view=audit': ['audit.read'],
 }
 
-test('系统与安全按“系统配置 → 运行观测 → 后台任务 → 账号与权限 → 审计”排列，并保留原路由与权限', () => {
+test('系统与安全按“系统配置 → 运行观测 → 角色与权限 → 审计”排列，用户管理整合至组织与部门并保留完整权限', () => {
   assert.ok(security, '缺少系统与安全分组')
   assert.deepEqual(security.items.map(item => [item.label, item.path]), expectedItems)
   for (const item of security.items) assert.deepEqual(item.permissions, expectedPermissions[item.path], item.path)
   const monitor = security.items.findIndex(item => item.path === '/system-monitor')
-  assert.equal(security.items[monitor + 1].path, '/access?view=users', '监控之后直接进入账号与权限')
-  assert.ok(!security.items.some(item => item.path === '/logs' || item.path === '/operations?section=tasks'), '日志与任务中心不再出现在侧栏')
+  assert.equal(security.items[monitor + 1].path, '/access?view=roles', '监控之后直接进入角色与权限')
+  assert.ok(!security.items.some(item => item.path === '/logs' || item.path === '/operations?section=tasks' || item.path === '/access?view=users'), '日志、任务中心与旧用户管理入口不再出现在系统与安全侧栏')
   assert.deepEqual(
     security.items.filter(item => item.path.startsWith('/access')).map(item => new URL(item.path, 'http://edo.local').searchParams.get('view')),
-    ['users', 'roles', 'audit'],
-    '访问控制三个视图与页面页签同序',
+    ['roles', 'audit'],
+    '访问控制两个视图与页面页签同序',
   )
+  const organization = navigation.navigation.flatMap(section => section.branches ?? []).find(branch => branch.key === 'organization')
+  const orgItem = organization?.items.find(item => item.path === '/organization')
+  assert.ok(orgItem, '组织与部门入口应存在')
+  for (const code of ['user.read', 'user.create', 'user.update', 'user.delete']) {
+    assert.ok(orgItem.permissions.includes(code), `组织与部门入口应包含 ${code}`)
+  }
 })
 
 test('分组内图标不重复，也不再复用分组盾牌图标', () => {

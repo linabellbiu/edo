@@ -115,7 +115,7 @@ test('默认部门排在首位，切换部门后右侧显示直属成员并支�
   h.state.selectOrganizationNode(['team'])
   assert.equal(h.state.currentTitle.value,'研发部')
   assert.equal(h.state.scopedMembers.value[0].nickname,'小林');assert.equal(h.state.scopedMembers.value[0].is_active,false)
-  assert.deepEqual(h.requests.filter(row=>row.path==='/users').map(row=>row.body.params),[{view:'members',limit:200,offset:0},{view:'members',limit:200,offset:200}])
+  assert.deepEqual(h.requests.filter(row=>row.path==='/users').map(row=>row.body.params),[{limit:200,offset:0},{limit:200,offset:200}])
   h.state.memberQuery.value='account-200'
   assert.equal(h.state.filteredMembers.value.length,1)
   h.state.selectOrganizationNode(['default'])
@@ -294,6 +294,57 @@ test('组织页添加用户仅超管可用，过滤超管与已在部门成员�
   assert.deepEqual(writes(h).map(item=>item.path),['/users/u-move-1/department','/users/u-move-2/department'])
   assert.equal(h.state.addUserOpen.value,true)
   assert.deepEqual(h.state.addUserForm.user_ids,['u-move-2'])
+})
+
+test('组织页完整承接用户管理：仅 user.read 只读列表不查部门角色，支持配置权限、调整部门、启停与删除',async t=>{
+  // 纯 user.read 用户可以进入组织页查看用户，但绝不发 /departments、/roles、/permissions
+  const readOnlyUsers=[{id:'u-1',username:'alice',nickname:'小爱',department_id:'dept-a',department_name:'研发',is_active:true,is_superuser:false,role_ids:['r-1'],role_names:{'r-1':'审核员'},effective_permissions:['application.read']}]
+  const reader=harness(t,'../src/views/OrganizationView.vue',{codes:['user.read'],api:{get:async path=>{assert.equal(path,'/users');return {data:{users:readOnlyUsers}}}}})
+  await reader.state.load()
+  assert.equal(reader.state.memberDirectoryAllowed.value,true)
+  assert.deepEqual(reader.requests.map(r=>r.path),['/users'])
+  assert.equal(reader.state.filteredMembers.value.length,1)
+  assert.equal(reader.state.canManageUserAccess(readOnlyUsers[0]),false)
+
+  // 具备完整用户管理权限时：配置权限（拒绝优先于允许）、调整部门、启停与删除
+  const departments=[{id:'dept-a',name:'研发',parent_id:'',member_count:1,is_default:true},{id:'dept-b',name:'运维',parent_id:'',member_count:0,is_default:false}]
+  const roles=[{id:'r-read',display_name:'只读',permissions:['user.read']},{id:'r-admin',display_name:'高权',permissions:['user.delete']}]
+  const permissions=[{code:'user.read',scope:'platform'},{code:'user.delete',scope:'platform'},{code:'role.update',scope:'platform'}]
+  const target={id:'member-1',username:'bob',nickname:'鲍勃',department_id:'dept-a',department_name:'研发',is_active:true,is_superuser:false,role_ids:['r-read'],role_names:{'r-read':'只读'},permission_overrides:{allow:['role.update'],deny:['user.read']},effective_permissions:['role.update']}
+  const admin=harness(t,'../src/views/OrganizationView.vue',{
+    superuser:true,
+    codes:['department.read','user.read','user.update','user.delete'],
+    api:{
+      get:async path=>({data:path==='/departments'?{departments}:path==='/roles'?{roles}:path==='/permissions'?{permissions}:{users:[target]}}),
+      put:async()=>({data:{}}),
+      patch:async()=>({data:{}}),
+      delete:async()=>({data:{}}),
+    },
+  })
+  await admin.state.load()
+  admin.state.openAccess(target);await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(admin.state.accessOpen.value,true)
+  assert.equal(admin.state.accessRolePermissionCodes.value.has('user.read'),true)
+  assert.equal(admin.state.accessEffectivePermissionCodes.value.has('user.read'),false)
+  assert.equal(admin.state.accessEffectivePermissionCodes.value.has('role.update'),true)
+  admin.state.accessForm.role_ids.push('r-admin')
+  admin.state.accessForm.effects['role.update']='inherit'
+  await admin.state.saveAccess()
+  assert.deepEqual(writes(admin)[0],{method:'put',path:'/users/member-1/access',body:{role_ids:['r-read','r-admin'],allow:[],deny:['user.read']},options:undefined})
+  assert.equal(admin.state.accessOpen.value,false)
+
+  admin.state.openUserDepartment(target)
+  admin.state.userDepartmentForm.department_id='dept-b'
+  await admin.state.saveUserDepartment()
+  assert.deepEqual(writes(admin)[1],{method:'put',path:'/users/member-1/department',body:{department_id:'dept-b'},options:undefined})
+
+  admin.state.toggleUser(target)
+  await admin.confirmations[0].onOk()
+  assert.deepEqual(writes(admin)[2],{method:'patch',path:'/users/member-1/status',body:{active:false},options:undefined})
+
+  admin.state.removeUser(target)
+  await admin.confirmations[1].onOk()
+  assert.deepEqual(writes(admin)[3],{method:'delete',path:'/users/member-1',body:undefined,options:undefined})
 })
 
 test('项目创建采用当前部门，更新绑定准确项目，失败不关闭表单或丢失输入',async t=>{

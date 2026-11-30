@@ -4,9 +4,9 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { Modal, message } from 'ant-design-vue'
 import { isAxiosError } from 'axios'
+import { v4 as uuidv4 } from 'uuid'
 import {
-  Building2, MoreHorizontal, Plus, RefreshCw, Search,
-  ShieldCheck, UserRound, UsersRound,
+  Plus, RefreshCw, Search, UserRound, UsersRound,
 } from 'lucide-vue-next'
 
 import client from '@/api/client'
@@ -39,18 +39,6 @@ interface PermissionResource {
 interface PermissionGroup {
   name: string
   resources: PermissionResource[]
-}
-
-interface Department extends ResourceRecord {
-  parent_id?: string
-  id: string
-  name: string
-  description: string
-  is_active: boolean
-  member_count: number
-  is_default: boolean
-  created_at: string
-  updated_at: string
 }
 
 interface Role extends ResourceRecord {
@@ -101,7 +89,6 @@ const router = useRouter()
 const auth = useAuthStore()
 
 const users = ref<ManagedUser[]>([])
-const departments = ref<Department[]>([])
 const roles = ref<Role[]>([])
 const permissions = ref<Permission[]>([])
 const audits = ref<AuditLog[]>([])
@@ -136,43 +123,22 @@ function mutationError(error: unknown, current: () => boolean) {
 }
 const loading = ref(false)
 const saving = ref(false)
-const userQuery = ref('')
-const userStatus = ref<'all' | 'active' | 'inactive'>('all')
-const userDepartmentID = ref('')
-const userRoleID = ref('')
-const departmentQuery = ref('')
 const roleQuery = ref('')
 const rolePermissionQuery = ref('')
 const rolePermissionOnlySelected = ref(false)
 const accessPermissionQuery = ref('')
 const accessOnlyChanged = ref(false)
 
-const userFormOpen = ref(false)
-let userFormRevision = 0
-watch(userFormOpen, () => { userFormRevision++ }, { flush: 'sync' })
-const userSelectOpen = reactive({ department: false, roles: false })
-const departmentFormOpen = ref(false)
-const userDepartmentOpen = ref(false)
 const roleFormOpen = ref(false)
 const accessOpen = ref(false)
 const memberDrawerOpen = ref(false)
 const clusterRbacOpen = ref(false),clusterRbacRoleID = ref('')
 function openClusterRbac(role:Role){clusterRbacRoleID.value=role.id;clusterRbacOpen.value=true}
-const editingDepartmentID = ref('')
 const editingRoleID = ref('')
 const editingUser = ref<ManagedUser | null>(null)
 const roleEditorMode = ref<'create' | 'basic' | 'permissions'>('create')
-const memberContext = reactive({ kind: 'role' as 'role' | 'department', id: '', name: '' })
+const memberContext = reactive({ id: '', name: '' })
 
-const userForm = reactive({
-  username: '',
-  nickname: '',
-  password: '',
-  department_id: '',
-  role_ids: [] as string[],
-})
-const departmentForm = reactive({ name: '', description: '',parent_id:'' })
-const userDepartmentForm = reactive({ department_id: '' })
 const roleForm = reactive({
   name: '',
   display_name: '',
@@ -185,28 +151,8 @@ const accessForm = reactive({
 })
 
 const authorizationReady = computed(() => auth.authorizationState !== 'checking' && auth.authorizationState !== 'unavailable')
-function changeUserSelectOpen(field: 'department' | 'roles', open: boolean) {
-  userSelectOpen[field] = Boolean(open && userFormOpen.value && authorizationReady.value && (field !== 'department' || auth.user?.is_superuser))
-}
-function userSelectKeydown(field: 'department' | 'roles', event: KeyboardEvent) {
-  if (event.key === 'Escape' && userSelectOpen[field]) {
-    event.stopPropagation()
-    event.preventDefault()
-    userSelectOpen[field] = false
-  }
-}
-watch([userFormOpen, () => auth.user?.is_superuser], ([open, superuser]) => {
-  if (!open) userSelectOpen.department = userSelectOpen.roles = false
-  else if (!superuser) userSelectOpen.department = false
-}, { flush: 'sync' })
 const knownPermission = (codes: string[]) => Boolean(auth.user?.is_superuser || codes.some(code => auth.permissions.has(code)))
 const tabs = computed(() => [
-  ...(knownPermission(['user.read', 'user.create', 'user.update', 'user.delete'])
-    ? [{ key: 'users', label: '用户管理' }]
-    : []),
-  ...(knownPermission(['department.read', 'department.create', 'department.update', 'department.delete'])
-    ? [{ key: 'departments', label: '部门管理' }]
-    : []),
   ...(knownPermission(['role.read', 'role.create', 'role.update', 'role.delete'])
     ? [{ key: 'roles', label: '角色与权限' }]
     : []),
@@ -318,22 +264,6 @@ function saveAuditPosition(cursors: string[]) {
 }
 
 const canReadUsers = computed(() => canAny(['user.read', 'user.create', 'user.update', 'user.delete']))
-const canAccessDepartments = computed(() => canAny([
-  'department.read', 'department.create', 'department.update', 'department.delete', 'user.create', 'user.update',
-]))
-const canAccessRoles = computed(() => canAny([
-  'role.read', 'role.create', 'role.update', 'role.delete', 'user.create', 'user.update',
-]))
-const activeDepartments = computed(() => departments.value.filter((item) => item.is_active))
-const departmentOptions = computed(() => activeDepartments.value.map((item) => ({ value: item.id, label: item.name })))
-const userRoleLabels = computed(() => new Map(users.value.map((item) => [item.id,
-  item.role_ids.map((id) => ({ id, name: item.role_names?.[id]?.trim() || '未知角色' })),
-])))
-const userRoleOptions = computed(() => {
-  const names = new Map<string, string>()
-  userRoleLabels.value.forEach((items) => items.forEach(({ id, name }) => names.set(id, name)))
-  return [...names].map(([value, label]) => ({ value, label }))
-})
 const delegableRoleOptions = computed(() => roles.value.map((item) => {
   const projectOnly=item.permissions.length>0&&item.permissions.every(code=>permissions.value.find(permission=>permission.code===code)?.scope==='project')
   const disabled = projectOnly || !item.permissions.every((permission) => canDelegatePermission(permission))
@@ -345,34 +275,13 @@ const delegableRoleOptions = computed(() => roles.value.map((item) => {
 }))
 const roleMap = computed(() => new Map(roles.value.map((item) => [item.id, item])))
 
-const filteredUsers = computed(() => {
-  const keyword = userQuery.value.trim().toLocaleLowerCase()
-  return users.value.filter((item) => {
-    if (userStatus.value === 'active' && !item.is_active) return false
-    if (userStatus.value === 'inactive' && item.is_active) return false
-    if (userDepartmentID.value && item.department_id !== userDepartmentID.value) return false
-    if (userRoleID.value && !item.role_ids.includes(userRoleID.value)) return false
-    if (!keyword) return true
-    const roleNames = userRoleLabels.value.get(item.id)?.map((role) => role.name).join(' ') || ''
-    return `${item.username} ${item.nickname} ${item.department_name} ${roleNames}`.toLocaleLowerCase().includes(keyword)
-  })
-})
-
-const filteredDepartments = computed(() => {
-  const keyword = departmentQuery.value.trim().toLocaleLowerCase()
-  if (!keyword) return departments.value
-  return departments.value.filter((item) => `${item.name} ${item.description}`.toLocaleLowerCase().includes(keyword))
-})
-
 const filteredRoles = computed(() => {
   const keyword = roleQuery.value.trim().toLocaleLowerCase()
   if (!keyword) return roles.value
   return roles.value.filter((item) => `${item.display_name} ${item.name} ${item.description}`.toLocaleLowerCase().includes(keyword))
 })
 
-const associatedUsers = computed(() => users.value.filter((item) => memberContext.kind === 'role'
-  ? item.role_ids.includes(memberContext.id)
-  : item.department_id === memberContext.id))
+const associatedUsers = computed(() => users.value.filter((item) => item.role_ids.includes(memberContext.id)))
 
 const accessRolePermissionCodes = computed(() => {
   const values = new Set<string>()
@@ -438,21 +347,6 @@ const visibleAccessPermissionGroups = computed(() => filterPermissionGroups(
   (permission) => !accessOnlyChanged.value || accessForm.effects[permission.code] !== 'inherit',
 ))
 
-const userColumns = [
-  { key: 'username', label: '用户' },
-  { key: 'department_name', label: '部门' },
-  { key: 'role_ids', label: '角色' },
-  { key: 'effective_permissions', label: '有效权限' },
-  { key: 'is_active', label: '状态' },
-  { key: 'last_login_at', label: '最后登录' },
-]
-const departmentColumns = [
-  { key: 'name', label: '部门名称' },
-  { key: 'description', label: '说明' },
-  { key: 'member_count', label: '成员' },
-  { key: 'is_default', label: '类型' },
-  { key: 'updated_at', label: '更新时间' },
-]
 const roleColumns = [
   { key: 'display_name', label: '名称' },
   { key: 'name', label: '技术标识' },
@@ -490,11 +384,6 @@ function canManageRolePermissions(item: Role) {
   return authorizationReady.value && Boolean(auth.user?.is_superuser || item.permissions.every(canDelegatePermission))
 }
 
-function userInitial(row: ResourceRecord) {
-  const value = String(row.nickname || row.username || '?')
-  return value.slice(0, 1).toLocaleUpperCase()
-}
-
 function auditResult(value: unknown) {
   if (value === 'succeeded') return { label: '成功', color: 'success' }
   if (value === 'failed') return { label: '失败', color: 'error' }
@@ -514,33 +403,16 @@ async function refresh() {
   const current = () => !auditDisposed && authorizationReady.value && revision === accessRevision && context === auditScope.value
   try {
     const canLoadUsers = canAny(['user.read', 'user.create', 'user.update', 'user.delete'])
-    const canLoadDepartments = canAny([
-      'department.read',
-      'department.create',
-      'department.update',
-      'department.delete',
-      'user.create',
-      'user.update',
-    ])
-    const canLoadRoles = canAny([
-      'role.read',
-      'role.create',
-      'role.update',
-      'role.delete',
-      'user.create',
-      'user.update',
-    ])
+    const canLoadRoles = canAny(['role.read', 'role.create', 'role.update', 'role.delete'])
     const canLoadPermissions = canAny(['role.read', 'role.create', 'role.update', 'role.delete', 'user.update'])
-    const [userResponse, departmentResponse, roleResponse, permissionResponse] =
+    const [userResponse, roleResponse, permissionResponse] =
       await Promise.all([
         canLoadUsers ? loadAllUsers(current) : null,
-        canLoadDepartments ? client.get<{ departments: Department[] }>('/departments') : null,
         canLoadRoles ? client.get<{ roles: Role[] }>('/roles') : null,
         canLoadPermissions ? client.get<{ permissions: Permission[] }>('/permissions') : null,
       ])
     if (!current()) return
     users.value = userResponse || []
-    departments.value = departmentResponse?.data.departments || []
     roles.value = roleResponse?.data.roles || []
     permissions.value = permissionResponse?.data.permissions || []
   } catch (error) {
@@ -642,137 +514,6 @@ function selectTab(key: string) {
   void router.replace({ query })
 }
 
-function resetUser() {
-  Object.assign(userForm, {
-    username: '',
-    nickname: '',
-    password: '',
-    department_id: auth.user?.is_superuser
-      ? activeDepartments.value[0]?.id || ''
-      : auth.user?.department_id || '',
-    role_ids: [],
-  })
-}
-
-async function createUser() {
-  if (!authorizationReady.value || saving.value) return
-  if (!userForm.department_id) {
-    message.warning('请选择用户所属部门')
-    return
-  }
-  const identityCurrent = beginMutation(), revision = userFormRevision
-  const current = () => identityCurrent() && revision === userFormRevision
-  saving.value = true
-  try {
-    const response = await client.post<{ warning?: string }>('/users', userForm)
-    if (!current()) return
-    if (response.data.warning) message.warning(response.data.warning)
-    else message.success('用户已创建')
-    userFormOpen.value = false
-    resetUser()
-    await refresh()
-  } catch (error) {
-    if (mutationError(error, current) && current()) {
-      // 2xx 已确认受理，只清理原表单，不保留可重复提交的密码草稿。
-      userFormOpen.value = false
-      resetUser()
-    }
-  } finally {
-    saving.value = false
-  }
-}
-
-function resetDepartment() {
-  Object.assign(departmentForm, { name: '', description: '',parent_id:'' })
-  editingDepartmentID.value = ''
-}
-
-function editDepartment(item: Department) {
-  Object.assign(departmentForm, { name: item.name, description: item.description || '',parent_id:item.parent_id||'' })
-  editingDepartmentID.value = item.id
-  departmentFormOpen.value = true
-}
-
-async function saveDepartment() {
-  if (!authorizationReady.value) return
-  if (!departmentForm.name.trim()) {
-    message.warning('请输入部门名称')
-    return
-  }
-  const current = beginMutation()
-  saving.value = true
-  try {
-    if (editingDepartmentID.value) {
-      await client.put(`/departments/${editingDepartmentID.value}`, departmentForm)
-      if (!current()) return
-      message.success('部门已更新')
-    } else {
-      await client.post('/departments', departmentForm)
-      if (!current()) return
-      message.success('部门已创建')
-    }
-    departmentFormOpen.value = false
-    resetDepartment()
-    await refresh()
-  } catch (error) {
-    mutationError(error, current)
-  } finally {
-    saving.value = false
-  }
-}
-
-function removeDepartment(item: Department) {
-  const current = beginMutation()
-  Modal.confirm({
-    title: `删除部门“${item.name}”？`,
-    content: item.member_count > 0
-      ? `该部门仍有 ${item.member_count} 名成员，请先调整成员所属部门。`
-      : '仅没有成员、业务资源和历史记录的部门可以删除；删除后无法恢复。',
-    okText: '删除',
-    okType: 'danger',
-    cancelText: '取消',
-    okButtonProps: { disabled: item.member_count > 0 },
-    async onOk() {
-      if (!current() || !authorizationReady.value) return
-      try {
-        await client.delete(`/departments/${item.id}`)
-        if (!current()) return
-        message.success('部门已删除')
-        await refresh()
-      } catch (error) {
-        if (!mutationError(error, current)) throw error
-      }
-    },
-  })
-}
-
-function openUserDepartment(item: ManagedUser) {
-  editingUser.value = item
-  userDepartmentForm.department_id = item.department_id || ''
-  userDepartmentOpen.value = true
-}
-
-async function saveUserDepartment() {
-  if (!authorizationReady.value) return
-  if (!editingUser.value || !userDepartmentForm.department_id) {
-    message.warning('请选择用户所属部门')
-    return
-  }
-  const current = beginMutation()
-  saving.value = true
-  try {
-    await client.put(`/users/${editingUser.value.id}/department`, userDepartmentForm)
-    if (!current()) return
-    message.success('用户所属部门已更新')
-    userDepartmentOpen.value = false
-    await refresh()
-  } catch (error) {
-    mutationError(error, current)
-  } finally {
-    saving.value = false
-  }
-}
-
 function resetRole() {
   Object.assign(roleForm, {
     name: '',
@@ -793,8 +534,18 @@ function loadRoleForm(item: Role) {
   editingRoleID.value = item.id
 }
 
+function generateRoleName() {
+  return uuidv4()
+}
+
+function regenerateRoleName() {
+  if (!authorizationReady.value || editingRoleID.value) return
+  roleForm.name = generateRoleName()
+}
+
 function createRole() {
   resetRole()
+  roleForm.name = generateRoleName()
   roleEditorMode.value = 'create'
   rolePermissionQuery.value = ''
   rolePermissionOnlySelected.value = false
@@ -876,66 +627,13 @@ function removeRole(item: Role) {
   })
 }
 
-function removeUser(item: ManagedUser) {
-  const current = beginMutation()
-  Modal.confirm({
-    title: `删除用户“${item.nickname || item.username}”？`,
-    content: '账户、个人 Git 令牌和权限配置会被删除；部门业务资源和审计记录会保留。若个人令牌仍被仓库引用，需要先为仓库更换凭据。',
-    okText: '删除',
-    okType: 'danger',
-    cancelText: '取消',
-    async onOk() {
-      if (!current() || !authorizationReady.value) return
-      try {
-        await client.delete(`/users/${item.id}`)
-        if (!current()) return
-        message.success('用户已删除')
-        await refresh()
-      } catch (error) {
-        if (!mutationError(error, current)) throw error
-      }
-    },
-  })
-}
-
-function toggleUser(item: ManagedUser) {
-  const current = beginMutation()
-  const action = item.is_active ? '停用' : '启用'
-  Modal.confirm({
-    title: `${action}用户“${item.nickname || item.username}”？`,
-    content: item.is_active
-      ? '停用后该用户将无法继续登录，现有会话也会失效。'
-      : '启用后该用户可以再次使用已配置的登录方式访问 EDO。',
-    okText: action,
-    okType: item.is_active ? 'danger' : 'primary',
-    cancelText: '取消',
-    async onOk() {
-      if (!current() || !authorizationReady.value) return
-      try {
-        await client.patch(`/users/${item.id}/status`, { active: !item.is_active })
-        if (!current()) return
-        message.success(`用户已${action}`)
-        await refresh()
-      } catch (error) {
-        if (!mutationError(error, current)) throw error
-      }
-    },
-  })
-}
-
-function openMembers(kind: 'role' | 'department', item: Role | Department) {
+function openMembers(item: Role) {
   if (!canReadUsers.value) {
     message.warning('需要用户查看权限才能查看关联成员')
     return
   }
-  Object.assign(memberContext, { kind, id: item.id, name: kind === 'role' ? (item as Role).display_name : item.name })
+  Object.assign(memberContext, { id: item.id, name: item.display_name })
   memberDrawerOpen.value = true
-}
-
-function handleUserAction(item: ManagedUser, key: string) {
-  if (key === 'department') openUserDepartment(item)
-  else if (key === 'toggle') toggleUser(item)
-  else if (key === 'delete') removeUser(item)
 }
 
 function editAccess(item: ManagedUser) {
@@ -1009,12 +707,6 @@ function permissionTitle(permission: Permission) {
   return permission.name || `${permission.action_name || permission.action}${permission.resource_name || permission.resource}`
 }
 
-function effectivePermissionSummary(value: unknown) {
-  if (!Array.isArray(value)) return '全部'
-  if (value.includes('*')) return '全部'
-  return `${value.length} 项`
-}
-
 watch(
   active,
   (value, previous) => {
@@ -1025,8 +717,8 @@ watch(
   { immediate: true },
 )
 function closeAccessEditors() {
-  userFormOpen.value = departmentFormOpen.value = roleFormOpen.value = accessOpen.value = false
-  userDepartmentOpen.value = memberDrawerOpen.value = clusterRbacOpen.value = false
+  roleFormOpen.value = accessOpen.value = false
+  memberDrawerOpen.value = clusterRbacOpen.value = false
   editingUser.value = null
   Modal.destroyAll()
 }
@@ -1045,8 +737,7 @@ watch(() => JSON.stringify([auditContext.value, route.query.audit_position ?? nu
     resetAuditPagination(!scopeChanged, Boolean(sameAuditScope))
     accessRevision++
     loading.value = false
-    users.value = []; departments.value = []; roles.value = []; permissions.value = []
-    userSelectOpen.department = userSelectOpen.roles = false
+    users.value = []; roles.value = []; permissions.value = []
     memberDrawerOpen.value = clusterRbacOpen.value = false
     Modal.destroyAll()
     return
@@ -1076,9 +767,7 @@ onMounted(() => {
 
 <template>
   <section>
-    
-
-    <div class="access-tabs edo-segmented-tabs edo-page-tabs" role="group" aria-label="访问控制页面">
+    <div v-if="tabs.length" class="access-tabs edo-segmented-tabs edo-page-tabs" role="group" aria-label="访问控制页面">
       <button
         v-for="tab in tabs"
         :key="tab.key"
@@ -1090,42 +779,10 @@ onMounted(() => {
       >{{ tab.label }}</button>
     </div>
 
-    <div v-if="active !== 'audit'" class="access-summary">
-      <article>
-        <span><UsersRound :size="18" /></span>
-        <div><strong>{{ canReadUsers ? users.length : '—' }}</strong><small>用户</small></div>
-        <em>{{ canReadUsers ? `${users.filter((item) => item.is_active).length} 个启用` : '无权查看' }}</em>
-      </article>
-      <article>
-        <span><Building2 :size="18" /></span>
-        <div><strong>{{ canAccessDepartments ? departments.length : '—' }}</strong><small>部门</small></div>
-        <em>{{ canAccessDepartments ? '组织归属' : '无权查看' }}</em>
-      </article>
-      <article>
-        <span><ShieldCheck :size="18" /></span>
-        <div><strong>{{ canAccessRoles ? roles.length : '—' }}</strong><small>角色</small></div>
-        <em>{{ canAccessRoles ? `${roles.reduce((total, item) => total + item.permissions.length, 0)} 项授权` : '无权查看' }}</em>
-      </article>
-    </div>
-
     <div class="vben-card access-list-card">
       <PageToolbar>
       <a-button :loading="loading || auditLoading" :disabled="!authorizationReady" @click="refresh">
         <RefreshCw :size="15" />刷新
-      </a-button>
-      <a-button
-        v-if="active === 'users' && canAny(['user.create'])"
-        type="primary"
-        @click="resetUser(); userFormOpen = true"
-      >
-        <Plus :size="15" />创建用户
-      </a-button>
-      <a-button
-        v-if="active === 'departments' && auth.user?.is_superuser && canAny(['department.create'])"
-        type="primary"
-        @click="resetDepartment(); departmentFormOpen = true"
-      >
-        <Plus :size="15" />创建部门
       </a-button>
       <a-button
         v-if="active === 'roles' && canAny(['role.create'])"
@@ -1135,25 +792,7 @@ onMounted(() => {
         <Plus :size="15" />创建角色
       </a-button>
     </PageToolbar>
-      <div v-if="active === 'users'" class="access-filter-bar">
-      <a-input v-model:value="userQuery" allow-clear placeholder="搜索用户名、昵称、部门或角色">
-        <template #prefix><Search :size="15" /></template>
-      </a-input>
-      <a-segmented
-        v-model:value="userStatus"
-        :options="[{ value: 'all', label: '全部' }, { value: 'active', label: '启用' }, { value: 'inactive', label: '停用' }]"
-      />
-      <a-select v-model:value="userDepartmentID" allow-clear placeholder="全部部门" :options="departmentOptions" />
-      <a-select v-model:value="userRoleID" allow-clear placeholder="全部角色" :options="userRoleOptions" />
-      <span>显示 {{ filteredUsers.length }} / {{ users.length }} 人</span>
-    </div>
-    <div v-else-if="active === 'departments'" class="access-filter-bar compact">
-      <a-input v-model:value="departmentQuery" allow-clear placeholder="搜索部门名称或说明">
-        <template #prefix><Search :size="15" /></template>
-      </a-input>
-      <span>显示 {{ filteredDepartments.length }} / {{ departments.length }} 个部门</span>
-    </div>
-    <div v-else-if="active === 'roles'" class="access-filter-bar compact">
+    <div v-if="active === 'roles'" class="access-filter-bar compact">
       <a-input v-model:value="roleQuery" allow-clear placeholder="搜索角色名称、标识或说明">
         <template #prefix><Search :size="15" /></template>
       </a-input>
@@ -1161,88 +800,7 @@ onMounted(() => {
     </div>
 
       <ResourceTable
-        v-if="active === 'users'"
-        :rows="filteredUsers"
-        :columns="userColumns"
-        :loading="loading"
-        empty-text="没有符合筛选条件的用户"
-      >
-        <template #cell-username="{ row }">
-          <div class="user-identity">
-            <span>{{ userInitial(row) }}</span>
-            <div><strong>{{ row.nickname || row.username }}</strong><small>{{ row.username }}</small></div>
-          </div>
-        </template>
-        <template #cell-department_name="{ row, value }">
-          <a-tag v-if="row.is_superuser" color="purple">全部部门</a-tag>
-          <span v-else>{{ value || '未分配' }}</span>
-        </template>
-        <template #cell-role_ids="{ row }">
-          <div class="tag-list">
-            <a-tag v-if="row.is_superuser" color="purple">超级管理员</a-tag>
-            <a-tag v-for="role in userRoleLabels.get(String(row.id)) || []" :key="role.id">
-              {{ role.name }}
-            </a-tag>
-          </div>
-        </template>
-        <template #cell-effective_permissions="{ value }">
-          {{ effectivePermissionSummary(value) }}
-        </template>
-        <template #actions="{ row }">
-          <template v-if="!row.is_superuser && (auth.user?.is_superuser || row.id !== auth.user?.id)">
-            <a-button
-              v-if="canAny(['user.update'])"
-              type="link"
-              :disabled="!canManageUserAccess(row as ManagedUser)"
-              :title="canManageUserAccess(row as ManagedUser) ? '配置角色与权限' : '目标用户当前权限超出你的可委派范围'"
-              @click="editAccess(row as ManagedUser)"
-            >配置权限</a-button>
-            <a-dropdown v-if="canAny(['user.update', 'user.delete'])" :trigger="['click']">
-              <a-button type="link">更多<MoreHorizontal :size="15" /></a-button>
-              <template #overlay>
-                <a-menu @click="handleUserAction(row as ManagedUser, String($event.key))">
-                  <a-menu-item v-if="auth.user?.is_superuser && canAny(['user.update'])" key="department">调整部门</a-menu-item>
-                  <a-menu-item v-if="canAny(['user.update'])" key="toggle">{{ row.is_active ? '停用用户' : '启用用户' }}</a-menu-item>
-                  <a-menu-divider v-if="canAny(['user.delete'])" />
-                  <a-menu-item v-if="canAny(['user.delete'])" key="delete" danger>删除用户</a-menu-item>
-                </a-menu>
-              </template>
-            </a-dropdown>
-          </template>
-        </template>
-      </ResourceTable>
-
-      <ResourceTable
-        v-else-if="active === 'departments'"
-        :rows="filteredDepartments"
-        :columns="departmentColumns"
-        :loading="loading"
-        empty-text="没有符合筛选条件的部门"
-      >
-        <template #cell-member_count="{ row, value }">
-          <a-button v-if="canReadUsers" type="link" @click="openMembers('department', row as Department)">{{ value || 0 }} 人</a-button>
-          <span v-else>{{ value || 0 }} 人</span>
-        </template>
-        <template #cell-is_default="{ value }"><a-tag>{{ value ? '默认部门' : '业务部门' }}</a-tag></template>
-        <template #actions="{ row }">
-          <a-button
-            v-if="canAny(['department.update'])"
-            type="link"
-            @click="editDepartment(row as Department)"
-          >编辑</a-button>
-          <a-button
-            v-if="canAny(['department.delete'])"
-            type="link"
-            danger
-            :disabled="row.is_default"
-            :title="row.is_default ? '默认部门不能删除' : '删除部门'"
-            @click="removeDepartment(row as Department)"
-          >删除</a-button>
-        </template>
-      </ResourceTable>
-
-      <ResourceTable
-        v-else-if="active === 'roles'"
+        v-if="active === 'roles'"
         :rows="filteredRoles"
         :columns="roleColumns"
         :loading="loading"
@@ -1250,7 +808,7 @@ onMounted(() => {
       >
         <template #cell-visible_member_count="{ row, value }">
           <template v-if="canReadUsers && value !== undefined">
-            <a-button type="link" @click="openMembers('role', row as Role)">{{t('workspace.platformCount',{count:value||0})}}</a-button>
+            <a-button type="link" @click="openMembers(row as Role)">{{t('workspace.platformCount',{count:value||0})}}</a-button>
             <span v-if="row.visible_project_member_count" class="field-hint">{{t('workspace.projectCount',{count:row.visible_project_member_count})}}</span>
           </template>
           <span v-else>无权查看</span>
@@ -1305,99 +863,6 @@ onMounted(() => {
       </template>
     </div>
 
-    <a-modal
-      v-model:open="userFormOpen"
-      wrap-class-name="access-user-modal"
-      title="创建用户"
-      :confirm-loading="saving"
-      :ok-button-props="{ disabled: !authorizationReady }"
-      ok-text="创建"
-      cancel-text="取消"
-      @ok="createUser"
-    >
-      <a-form :model="userForm" name="access-user" layout="vertical" :disabled="!authorizationReady">
-        <a-form-item name="username" label="用户名" required>
-          <a-input v-model:value="userForm.username" :maxlength="32" />
-        </a-form-item>
-        <a-form-item name="nickname" label="昵称">
-          <a-input v-model:value="userForm.nickname" :maxlength="64" />
-        </a-form-item>
-        <a-form-item name="department_id" label="所属部门" required>
-          <a-select
-            v-model:value="userForm.department_id"
-            placeholder="请选择部门"
-            :disabled="!authorizationReady || !auth.user?.is_superuser"
-            :options="departmentOptions"
-            :open="userSelectOpen.department"
-            @dropdown-visible-change="(open: boolean) => changeUserSelectOpen('department', open)"
-            @input-key-down="(event: KeyboardEvent) => userSelectKeydown('department', event)"
-          />
-          <small class="field-hint">普通管理员只能在自己的部门创建用户。</small>
-        </a-form-item>
-        <a-form-item name="password" label="初始密码" required>
-          <a-input-password v-model:value="userForm.password" :maxlength="128" />
-        </a-form-item>
-        <a-form-item name="role_ids" :label="t('workspace.platformRoles')">
-          <a-select
-            v-model:value="userForm.role_ids"
-            mode="multiple"
-            :disabled="!authorizationReady"
-            placeholder="可选择多个角色"
-            :options="delegableRoleOptions"
-            :open="userSelectOpen.roles"
-            @dropdown-visible-change="(open: boolean) => changeUserSelectOpen('roles', open)"
-            @input-key-down="(event: KeyboardEvent) => userSelectKeydown('roles', event)"
-          />
-          <small class="field-hint">{{t('workspace.platformRoleHint')}}</small>
-        </a-form-item>
-      </a-form>
-    </a-modal>
-
-    <a-modal
-      v-model:open="departmentFormOpen"
-      :title="editingDepartmentID ? '编辑部门' : '创建部门'"
-      :confirm-loading="saving"
-      :ok-button-props="{ disabled: !authorizationReady }"
-      :ok-text="editingDepartmentID ? '保存' : '创建'"
-      cancel-text="取消"
-      @ok="saveDepartment"
-    >
-      <a-form :model="departmentForm" name="access-department" layout="vertical" :disabled="!authorizationReady">
-        <a-form-item name="name" label="部门名称" required>
-          <a-input v-model:value="departmentForm.name" :maxlength="64" />
-        </a-form-item>
-        <a-form-item name="description" label="说明">
-          <a-textarea v-model:value="departmentForm.description" :rows="3" :maxlength="255" />
-        </a-form-item>
-      </a-form>
-    </a-modal>
-
-    <a-modal
-      v-model:open="userDepartmentOpen"
-      :title="`调整 ${editingUser?.nickname || editingUser?.username || ''} 的部门`"
-      :confirm-loading="saving"
-      :ok-button-props="{ disabled: !authorizationReady }"
-      ok-text="保存"
-      cancel-text="取消"
-      @ok="saveUserDepartment"
-    >
-      <a-alert
-        type="warning"
-        show-icon
-        message="调整部门只影响用户之后创建的资源；历史资源仍归原部门，避免数据意外转移。用户的现有会话会立即失效。"
-        class="form-alert"
-      />
-      <a-form layout="vertical" :disabled="!authorizationReady">
-        <a-form-item label="所属部门" required>
-          <a-select
-            v-model:value="userDepartmentForm.department_id"
-            placeholder="请选择部门"
-            :options="departmentOptions"
-          />
-        </a-form-item>
-      </a-form>
-    </a-modal>
-
     <a-drawer
       v-model:open="roleFormOpen"
       :title="roleEditorMode === 'create' ? '创建角色' : roleEditorMode === 'basic' ? `编辑角色 · ${roleForm.display_name}` : `权限配置 · ${roleForm.display_name}`"
@@ -1406,7 +871,19 @@ onMounted(() => {
       <a-form layout="vertical" :disabled="!authorizationReady">
         <section v-if="roleEditorMode !== 'permissions'" class="role-basic-form">
           <a-form-item label="角色标识（技术字段）" required>
-            <a-input v-model:value="roleForm.name" :disabled="!authorizationReady || Boolean(editingRoleID)" placeholder="例如：release_manager" />
+            <div class="role-name-field">
+              <a-input v-model:value="roleForm.name" :disabled="!authorizationReady || Boolean(editingRoleID)" placeholder="例如：release_manager" />
+              <a-button
+                v-if="!editingRoleID"
+                type="default"
+                :disabled="!authorizationReady"
+                aria-label="重新生成角色标识"
+                title="重新生成 UUID"
+                @click="regenerateRoleName"
+              >
+                <template #icon><RefreshCw :size="14" /></template>
+              </a-button>
+            </div>
           </a-form-item>
           <a-form-item label="角色名称" required>
             <a-input v-model:value="roleForm.display_name" placeholder="例如：发布管理员" />
@@ -1531,7 +1008,7 @@ onMounted(() => {
     <a-drawer v-model:open="memberDrawerOpen" :title="`${memberContext.name} · 关联成员`" width="620">
       <div class="member-drawer-heading">
         <span><UsersRound :size="18" /></span>
-        <div><strong>{{ associatedUsers.length }} 名用户</strong><small>{{ memberContext.kind === 'role' ? '正在使用此角色' : '当前归属此部门' }}</small></div>
+        <div><strong>{{ associatedUsers.length }} 名用户</strong><small>正在使用此角色</small></div>
       </div>
       <a-empty v-if="associatedUsers.length === 0" description="暂无关联用户" />
       <div v-else class="member-list">
@@ -1554,12 +1031,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-:global(.access-user-modal .ant-select-selection-placeholder) {
-  color: var(--edo-muted);
-}
-:global(.access-user-modal .ant-select-single.ant-select-open .ant-select-selection-item) {
-  color: var(--edo-muted);
-}
 .audit-error {
   margin-bottom: 12px;
 }
@@ -1580,28 +1051,6 @@ onMounted(() => {
 .access-tabs > .edo-tab-item,
 .access-tabs > .edo-tab-item + .edo-tab-item::before { transition: none; }
 
-.access-summary {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  overflow: hidden;
-  margin-bottom: 12px;
-  border: 1px solid var(--edo-border);
-  border-radius: 9px;
-  background: var(--edo-border);
-  gap: 1px;
-}
-
-.access-summary article {
-  display: grid;
-  grid-template-columns: 38px auto 1fr;
-  align-items: center;
-  min-width: 0;
-  padding: 13px 16px;
-  background: var(--edo-surface);
-  gap: 10px;
-}
-
-.access-summary article > span,
 .member-drawer-heading > span,
 .member-avatar {
   display: grid;
@@ -1613,32 +1062,6 @@ onMounted(() => {
   background: var(--edo-primary-soft);
 }
 
-.access-summary strong,
-.access-summary small,
-.access-summary em {
-  display: block;
-}
-
-.access-summary strong {
-  color: var(--edo-text);
-  font-size: 19px;
-  line-height: 1.1;
-}
-
-.access-summary small,
-.access-summary em {
-  color: var(--edo-muted);
-  font-size: 11px;
-}
-
-.access-summary em {
-  overflow: hidden;
-  font-style: normal;
-  text-align: right;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .access-list-card .access-filter-bar {
   margin-bottom: 0;
   border-bottom: 1px solid var(--edo-border);
@@ -1646,15 +1069,11 @@ onMounted(() => {
 
 .access-filter-bar {
   display: grid;
-  grid-template-columns: minmax(230px, 1fr) auto 180px 180px auto;
+  grid-template-columns: minmax(260px, 520px) 1fr;
   align-items: center;
   margin-bottom: 12px;
   padding: 12px;
   gap: 9px;
-}
-
-.access-filter-bar.compact {
-  grid-template-columns: minmax(260px, 520px) 1fr;
 }
 
 .access-filter-bar > span {
@@ -1664,44 +1083,9 @@ onMounted(() => {
   white-space: nowrap;
 }
 
-.user-identity {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-}
-
-.user-identity > span {
-  display: grid;
-  flex: 0 0 32px;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  color: var(--edo-primary);
-  background: var(--edo-primary-soft);
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.user-identity strong,
-.user-identity small {
-  display: block;
-}
-
-.user-identity small,
 .field-hint {
   color: var(--edo-muted);
   font-size: 11px;
-}
-
-.tag-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px;
-}
-
-.form-alert {
-  margin-bottom: 18px;
 }
 
 .permission-catalog {
@@ -1945,24 +1329,30 @@ onMounted(() => {
   height: 34px;
 }
 
+.role-name-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.role-name-field :deep(.ant-input),
+.role-name-field :deep(.ant-input-affix-wrapper) {
+  flex: 1;
+  min-width: 0;
+}
+
 h3 {
   margin: 24px 0 12px;
 }
 
 @media (max-width: 650px) {
-  .access-summary,
   .access-filter-bar,
-  .access-filter-bar.compact,
   .permission-editor-toolbar {
     grid-template-columns: 1fr;
   }
 
   .access-filter-bar > span {
     text-align: left;
-  }
-
-  .access-summary article {
-    grid-template-columns: 38px auto 1fr;
   }
 
   .permission-options {

@@ -34,8 +34,8 @@ const routes: RouteRecordRaw[] = [
       { path: 'settings', name: 'settings', component: () => import('@/views/SettingsView.vue'), meta: { title: 'nav.settings', permissions: [] } },
       { path: 'assistant', redirect: to => ({ path: '/', query: { ...to.query, assistant: 'open' } }) },
       { path: 'projects', name: 'projects', component: () => import('@/views/ProjectsView.vue'), meta: {title:'workspace.projects', permissions:[]} },
-      { path: 'organization', name:'organization', component: () => import('@/views/OrganizationView.vue'), meta:{title:'workspace.organization',permissions:['organization.read','organization.update','department.read','department.create','department.update','department.delete']} },
-      { path: 'access', name: 'access', component: () => import('@/views/AccessView.vue'), meta: { title: 'nav.users', permissions: ['user.read', 'user.create', 'user.update', 'user.delete', 'department.read', 'department.create', 'department.update', 'department.delete', 'role.read', 'role.create', 'role.update', 'role.delete', 'audit.read'] } },
+      { path: 'organization', name:'organization', component: () => import('@/views/OrganizationView.vue'), meta:{title:'workspace.organization',permissions:['organization.read','organization.update','department.read','department.create','department.update','department.delete','user.read','user.create','user.update','user.delete']} },
+      { path: 'access', name: 'access', component: () => import('@/views/AccessView.vue'), meta: { title: 'nav.roles', permissions: ['role.read', 'role.create', 'role.update', 'role.delete', 'audit.read'] } },
     ],
   },
   { path: '/pipelines', redirect: '/release-plans?view=runs' },
@@ -72,11 +72,15 @@ router.beforeEach(async (to) => {
   if (to.path === '/kubernetes' && to.query.view === 'config' && to.query.resource === 'namespaces') {
     return { path: to.path, query: { ...to.query, view: 'namespaces' }, hash: to.hash, replace: true }
   }
+  if (to.path === '/access' && to.query.view === 'users') {
+    return { path: '/organization', replace: true }
+  }
   const item = findNavigationItem(to.fullPath)
   let required = (to.meta.permissions as string[] | undefined) ?? []
   if (to.path === '/kubernetes' && item) required = item.permissions
   else if (to.path === '/hosts' && to.query.view === 'clusters' && item) required = item.permissions
   else if (to.path === '/release-plans' && to.query.view === 'runs') required = ['pipeline_run.read']
+  else if (to.path === '/access' && item) required = item.permissions
   if (!auth.canAny(required)) return '/projects'
   if (item) to.meta.title = item.label
   return true

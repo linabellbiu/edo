@@ -49,70 +49,70 @@ test('真实 AccessView 保存遇到 changed→PUT200，不得显示普通失败
  assert.equal(h.state.roles.value.length,0)
 })
 test('创建用户201遇到同身份权限核验，关闭已受理表单并清空密码，不重复提交',async t=>{
- const h=view(t,'../src/views/AccessView.vue',{localStorage:{getItem:()=> 'project-a'}})
- h.state.userFormOpen.value=true
- Object.assign(h.state.userForm,{username:'synthetic-user',nickname:'合成用户',department_id:'department-a',password:'synthetic-password-only',role_ids:[]})
- const saving=h.state.createUser();await tick();h.stale();h.respond(201);await saving
- assert.equal(h.state.userFormOpen.value,false)
- assert.equal(h.state.userForm.password,'')
- assert.equal(h.state.userForm.username,'')
+ const h=view(t,'../src/views/OrganizationView.vue',{localStorage:{getItem:()=> 'project-a'}})
+ h.state.createUserOpen.value=true
+ Object.assign(h.state.createUserForm,{username:'synthetic-user',nickname:'合成用户',department_id:'department-a',password:'synthetic-password-only',role_ids:[]})
+ const saving=h.state.submitCreateUser();await tick();h.stale();h.respond(201);await saving
+ assert.equal(h.state.createUserOpen.value,false)
+ assert.equal(h.state.createUserForm.password,'')
+ assert.equal(h.state.createUserForm.username,'')
  assert.equal(h.state.saving.value,false)
  assert.deepEqual(h.notifications.map(x=>x.kind),['info'])
  assert.equal(h.calls.filter(x=>x.method==='post').length,1)
 })
 for(const status of [201,'ack'])test(`创建用户旧${status}回执不关闭同身份重新打开的新表单`,async t=>{
- const h=view(t,'../src/views/AccessView.vue',{localStorage:{getItem:()=> 'project-a'}})
- h.state.userFormOpen.value=true
- Object.assign(h.state.userForm,{username:'old-user',department_id:'department-a',password:'synthetic-old-password'})
- const saving=h.state.createUser();await tick()
- h.state.userFormOpen.value=false;h.state.resetUser();h.state.userFormOpen.value=true
- Object.assign(h.state.userForm,{username:'new-draft',department_id:'department-a',password:'synthetic-new-password'})
+ const h=view(t,'../src/views/OrganizationView.vue',{localStorage:{getItem:()=> 'project-a'}})
+ h.state.createUserOpen.value=true
+ Object.assign(h.state.createUserForm,{username:'old-user',department_id:'department-a',password:'synthetic-old-password'})
+ const saving=h.state.submitCreateUser();await tick()
+ h.state.createUserOpen.value=false;h.state.createUserOpen.value=true
+ Object.assign(h.state.createUserForm,{username:'new-draft',department_id:'department-a',password:'synthetic-new-password'})
  if(status==='ack')h.stale()
  h.respond(201);await saving
- assert.equal(h.state.userFormOpen.value,true)
- assert.equal(h.state.userForm.username,'new-draft')
- assert.equal(h.state.userForm.password,'synthetic-new-password')
+ assert.equal(h.state.createUserOpen.value,true)
+ assert.equal(h.state.createUserForm.username,'new-draft')
+ assert.equal(h.state.createUserForm.password,'synthetic-new-password')
  assert.deepEqual(h.notifications,[])
  assert.equal(h.calls.filter(x=>x.method==='post').length,1)
 })
 for(const failure of ['forbidden','network'])test(`创建用户${failure}未确认受理时保留原稿且不重试`,async t=>{
- const h=view(t,'../src/views/AccessView.vue',{localStorage:{getItem:()=> 'project-a'}})
- h.state.userFormOpen.value=true
- Object.assign(h.state.userForm,{username:'synthetic-user',department_id:'department-a',password:'synthetic-password-only'})
- const saving=h.state.createUser();await tick()
+ const h=view(t,'../src/views/OrganizationView.vue',{localStorage:{getItem:()=> 'project-a'}})
+ h.state.createUserOpen.value=true
+ Object.assign(h.state.createUserForm,{username:'synthetic-user',department_id:'department-a',password:'synthetic-password-only'})
+ const saving=h.state.submitCreateUser();await tick()
  h.pending.reject(new axios.AxiosError('合成失败',failure==='network'?'ERR_NETWORK':'ERR_BAD_REQUEST',h.pending.config,undefined,failure==='forbidden'?{status:403,data:{message:'合成拒绝'},config:h.pending.config}:undefined))
  await saving
- assert.equal(h.state.userFormOpen.value,true)
- assert.equal(h.state.userForm.password,'synthetic-password-only')
+ assert.equal(h.state.createUserOpen.value,true)
+ assert.equal(h.state.createUserForm.password,'synthetic-password-only')
  assert.equal(h.state.saving.value,false)
  assert.deepEqual(h.notifications.map(x=>x.kind),['error'])
  assert.equal(h.calls.filter(x=>x.method==='post').length,1)
 })
 test('创建用户进行中重复确认只发送一次，普通201成功正常关闭并清空',async t=>{
- const h=view(t,'../src/views/AccessView.vue',{localStorage:{getItem:()=> 'project-a'}})
- h.state.userFormOpen.value=true
- Object.assign(h.state.userForm,{username:'synthetic-user',department_id:'department-a',password:'synthetic-password-only'})
- const saving=h.state.createUser();await tick();await h.state.createUser()
+ const h=view(t,'../src/views/OrganizationView.vue',{localStorage:{getItem:()=> 'project-a'}})
+ h.state.createUserOpen.value=true
+ Object.assign(h.state.createUserForm,{username:'synthetic-user',department_id:'department-a',password:'synthetic-password-only'})
+ const saving=h.state.submitCreateUser();await tick();await h.state.submitCreateUser()
  assert.equal(h.calls.filter(x=>x.method==='post').length,1)
  h.respond(201);await saving
- assert.equal(h.state.userFormOpen.value,false)
- assert.equal(h.state.userForm.password,'')
+ assert.equal(h.state.createUserOpen.value,false)
+ assert.equal(h.state.createUserForm.password,'')
  assert.deepEqual(h.notifications.map(x=>x.kind),['success'])
 })
 for(const changed of ['id','department_id','project_id','identity-return','unmount'])test(`创建用户${changed}后旧ACK不清理新稿或通知`,async t=>{
- const h=view(t,'../src/views/AccessView.vue',{localStorage:{getItem:()=> 'project-a'}})
- h.state.userFormOpen.value=true
- Object.assign(h.state.userForm,{username:'synthetic-user',department_id:'department-a',password:'synthetic-password-only'})
- const saving=h.state.createUser();await tick();h.stale()
+ const h=view(t,'../src/views/OrganizationView.vue',{localStorage:{getItem:()=> 'project-a'}})
+ h.state.createUserOpen.value=true
+ Object.assign(h.state.createUserForm,{username:'synthetic-user',department_id:'department-a',password:'synthetic-password-only'})
+ const saving=h.state.submitCreateUser();await tick();h.stale()
  if(changed==='unmount')h.dispose()
  else if(changed==='identity-return'){h.identity.user.id='other';h.identity.user.id='actor-a'}
  else h.identity.user[changed]='other'
- h.state.userFormOpen.value=true
- Object.assign(h.state.userForm,{username:'new-draft',password:'synthetic-new-password'})
+ h.state.createUserOpen.value=true
+ Object.assign(h.state.createUserForm,{username:'new-draft',password:'synthetic-new-password'})
  h.respond(201);await saving
- assert.equal(h.state.userFormOpen.value,true)
- assert.equal(h.state.userForm.username,'new-draft')
- assert.equal(h.state.userForm.password,'synthetic-new-password')
+ assert.equal(h.state.createUserOpen.value,true)
+ assert.equal(h.state.createUserForm.username,'new-draft')
+ assert.equal(h.state.createUserForm.password,'synthetic-new-password')
  assert.deepEqual(h.notifications,[])
  assert.equal(h.calls.filter(x=>x.method==='post').length,1)
 })

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
+import {validate as validateUUID} from 'uuid'
 import {componentHarness} from './acceptanceHarness.mjs'
 
 const catalog=[
@@ -35,14 +36,34 @@ test('创建角色提交原子权限集，成功后关闭并清空表单且刷�
   h.state.editingRoleID.value='old';h.state.roleForm.permissions=['old.permission']
   h.state.createRole()
   assert.equal(h.state.roleFormOpen.value,true)
+  assert.equal(validateUUID(h.state.roleForm.name),true)
   assert.deepEqual(h.state.roleForm.permissions,[])
   Object.assign(h.state.roleForm,{name:'reviewer',display_name:'审核员',description:'只读审核',permissions:['user.read']})
   await h.state.saveRole()
   assert.deepEqual(writes(h),[{method:'post',path:'/roles',body:{name:'reviewer',display_name:'审核员',description:'只读审核',permissions:['user.read']},options:undefined}])
   assert.equal(h.state.roleFormOpen.value,false)
   assert.equal(h.state.saving.value,false)
+  assert.equal(h.state.roleForm.name,'')
   assert.deepEqual(h.state.roleForm.permissions,[])
   assert.ok(h.requests.some(item=>item.path==='/permissions'))
+})
+
+test('创建角色自动生成 UUID 角色标识并允许重新生成或用户修改，编辑已有角色不覆盖原标识',async t=>{
+  const h=access(t)
+  h.state.createRole()
+  const generated=h.state.roleForm.name
+  assert.equal(validateUUID(generated),true)
+  h.state.regenerateRoleName()
+  const regenerated=h.state.roleForm.name
+  assert.equal(validateUUID(regenerated),true)
+  assert.notEqual(regenerated,generated)
+  h.state.roleForm.display_name='发布角色'
+  await h.state.saveRole()
+  assert.deepEqual(writes(h)[0],{method:'post',path:'/roles',body:{name:regenerated,display_name:'发布角色',description:'',permissions:[]},options:undefined})
+
+  h.state.editRoleBasic(role('existing-role',['user.read']))
+  h.state.regenerateRoleName()
+  assert.equal(h.state.roleForm.name,'existing-role')
 })
 
 test('角色基本信息和权限保存使用独立接口，不互相覆盖字段',async t=>{
@@ -138,7 +159,8 @@ test('角色删除先确认并禁止仍在使用的角色，成功才刷新角�
 })
 
 test('用户停用与删除分别确认，接口失败向确认层抛出且不显示成功',async t=>{
-  const h=access(t,{api:{delete:async()=>{throw new Error('用户仍被引用')},patch:async()=>{throw new Error('禁止修改用户')}}})
+  const h=componentHarness('../src/views/OrganizationView.vue',{codes:['user.read','user.update','user.delete'],api:{delete:async()=>{throw new Error('用户仍被引用')},patch:async()=>{throw new Error('禁止修改用户')}}})
+  t.after(h.stop)
   h.state.removeUser(user('exact-user'))
   assert.equal(writes(h).length,0)
   await assert.rejects(h.confirmations[0].onOk(),/用户仍被引用/)
@@ -149,15 +171,15 @@ test('用户停用与删除分别确认，接口失败向确认层抛出且不�
 })
 
 test('创建用户采用操作者部门，分页加载完整成员后角色和状态筛选组合生效',async t=>{
-  const first=Array.from({length:200},(_,i)=>({...user('member-'+i),nickname:'成员'+i,department_name:'研发',role_ids:i===0?['reader']:[]}))
-  const last={...user('last'),nickname:'最后一位',is_active:false,department_name:'财务',role_ids:['reader']}
-  const h=access(t,{api:{get:async path=>path.startsWith('/users?')?{data:{users:path.endsWith('offset=0')?first:[last]}}:{data:{}}}})
-  h.state.users.value=await h.state.loadAllUsers()
-  h.state.roles.value=[role('reader',['user.read'])]
-  assert.equal(h.state.users.value.length,201)
-  assert.deepEqual(h.requests.filter(item=>item.path.startsWith('/users?')).map(item=>item.path),['/users?limit=200&offset=0','/users?limit=200&offset=200'])
-  h.state.userRoleID.value='reader';h.state.userStatus.value='inactive';h.state.userQuery.value='最后'
-  assert.deepEqual(h.state.filteredUsers.value.map(item=>item.id),['last'])
-  h.state.resetUser()
-  assert.equal(h.state.userForm.department_id,'department-a')
+  const first=Array.from({length:200},(_,i)=>({...user('member-'+i),nickname:'成员'+i,department_name:'研发',role_ids:i===0?['reader']:[],role_names:i===0?{reader:'只读'}:{}}))
+  const last={...user('last'),nickname:'最后一位',is_active:false,department_name:'财务',role_ids:['reader'],role_names:{reader:'只读'}}
+  const h=componentHarness('../src/views/OrganizationView.vue',{codes:['user.read','user.create'],api:{get:async(path,config)=>path==='/users'?{data:{users:config?.params?.offset===0?first:[last]}}:{data:{departments:[{id:'department-a',name:'研发',parent_id:'',member_count:201,is_default:true}]}}}})
+  t.after(h.stop)
+  await h.state.load()
+  assert.equal(h.state.members.value.length,201)
+  assert.deepEqual(h.requests.filter(item=>item.path==='/users').map(item=>item.body.params),[{limit:200,offset:0},{limit:200,offset:200}])
+  h.state.userRoleID.value='reader';h.state.userStatus.value='inactive';h.state.memberQuery.value='最后'
+  assert.deepEqual(h.state.filteredMembers.value.map(item=>item.id),['last'])
+  h.state.openCreateUser()
+  assert.equal(h.state.createUserForm.department_id,'department-a')
 })

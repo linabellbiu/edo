@@ -24,7 +24,7 @@ const allowedListQueryValues: Record<string, Record<string, readonly string[]>> 
   ],
  },
  '/delivery-variables': { category: ['all', 'config', 'variable'] },
- '/access': { view: ['users', 'roles', 'audit'] },
+ '/access': { view: ['roles', 'audit'] },
 }
 const preservedQueryKeys: Record<string, readonly string[]> = { '/settings': ['section'] }
 const staticPages = new Set([
