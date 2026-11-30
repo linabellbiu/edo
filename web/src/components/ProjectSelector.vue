@@ -11,6 +11,58 @@ const items = ref<Array<{id:string;name:string;department_name?:string;is_active
 let revision=0,disposed=false,mounted=false,projectContext:string|undefined,controller:AbortController|undefined
 const ready=()=>auth.authorizationState==='ready'
 const subject=()=>JSON.stringify([auth.user?.id,auth.user?.department_id,auth.user?.project_id,auth.user?.is_superuser])
+const allowedListQueryValues: Record<string, Record<string, readonly string[]>> = {
+ '/release-plans': { view: ['plans', 'runs'] },
+ '/hosts': { view: ['hosts', 'clusters', 'resources'] },
+ '/kubernetes': {
+  view: ['overview', 'nodes', 'namespaces', 'workloads', 'config', 'storage', 'network'],
+  resource: [
+   'deployments', 'statefulsets', 'daemonsets', 'jobs', 'cronjobs', 'pods',
+   'configmaps', 'secrets', 'namespaces', 'limitranges', 'resourcequotas', 'serviceaccounts',
+   'persistentvolumeclaims', 'persistentvolumes', 'storageclasses',
+   'services', 'ingresses', 'networkpolicies',
+  ],
+ },
+ '/delivery-variables': { category: ['all', 'config', 'variable'] },
+ '/access': { view: ['users', 'roles', 'audit'] },
+}
+const preservedQueryKeys: Record<string, readonly string[]> = { '/settings': ['section'] }
+const staticPages = new Set([
+ '/', '/applications', '/repositories', '/credentials', '/application-databases',
+ '/environment-policies', '/delivery-variables', '/domains', '/build-plans',
+ '/image-registries', '/deployment-plans', '/hosts', '/kubernetes', '/pipeline-plans',
+ '/release-plans', '/system-monitor', '/settings', '/projects', '/organization', '/access',
+])
+const pathFallbacks: Record<string, string> = {
+ '/pipeline-plans/editor': '/pipeline-plans',
+ '/configuration-files': '/delivery-variables',
+ '/environments': '/hosts',
+ '/infrastructure': '/hosts',
+}
+function switchTarget(projectID: string) {
+ if (!projectID) return '/projects'
+ const rawPath = (window.location?.pathname || '').trim()
+ if (!rawPath || !rawPath.startsWith('/')) return '/projects'
+ const normalizedPath = rawPath.length > 1 ? rawPath.replace(/\/+$/, '') : rawPath
+ const targetPath = pathFallbacks[normalizedPath] ?? normalizedPath
+ if (!staticPages.has(targetPath)) return '/projects'
+ const search = typeof window.location?.search === 'string' ? window.location.search : ''
+ if (!search) return targetPath
+ const incoming = new URLSearchParams(search), kept = new URLSearchParams()
+ const valueRules = allowedListQueryValues[targetPath]
+ if (valueRules) {
+  for (const [key, allowed] of Object.entries(valueRules)) {
+   const value = incoming.get(key)
+   if (value && allowed.includes(value)) kept.set(key, value)
+  }
+ }
+ for (const key of preservedQueryKeys[targetPath] ?? []) {
+  const value = incoming.get(key)
+  if (value) kept.set(key, value)
+ }
+ const query = kept.toString()
+ return query ? `${targetPath}?${query}` : targetPath
+}
 function reset(){revision++;controller?.abort();controller=undefined;items.value=[];selected.value='';loading.value=false}
 async function reload() {
  projectContext=localStorage.getItem('edo.project')||''
@@ -30,7 +82,7 @@ async function reload() {
   if(selected.value)localStorage.setItem('edo.project',selected.value)
   else localStorage.removeItem('edo.project')
   if (auth.user && (auth.user.project_id || '') !== selected.value) {
-   window.location.assign('/projects')
+   window.location.assign(switchTarget(selected.value))
    return
   }
   await auth.refreshPermissions()
@@ -42,14 +94,15 @@ watch(()=>JSON.stringify([ready(),subject()]),()=>{reset();if(mounted&&ready()&&
 function projectChanged(){void reload()}
 function externalProjectChanged(event: StorageEvent) {
  if (event.key !== null && event.key !== 'edo.project') return
- if ((localStorage.getItem('edo.project') || '') !== (projectContext??selected.value)) {
+ const next=localStorage.getItem('edo.project') || ''
+ if (next !== (projectContext??selected.value)) {
   reset()
-  window.location.assign('/projects')
+  window.location.assign(switchTarget(next))
  }
 }
 onMounted(()=>{mounted=true;void reload();window.addEventListener('edo:projects-changed',projectChanged);window.addEventListener('storage',externalProjectChanged)})
 onBeforeUnmount(()=>{disposed=true;mounted=false;reset();window.removeEventListener('edo:projects-changed',projectChanged);window.removeEventListener('storage',externalProjectChanged)})
-function change(id: string) { if (disposed||!ready()||id === selected.value) return; localStorage.setItem('edo.project',id);projectContext=id;reset();window.location.assign('/projects') }
+function change(id: string) { if (disposed||!ready()||id === selected.value) return; localStorage.setItem('edo.project',id);projectContext=id;reset();window.location.assign(switchTarget(id)) }
 </script>
 <template><label :for="selectID" class="project-selector-label">{{t('workspace.chooseProject')}}</label><a-select :id="selectID" class="project-selector" :value="selected || undefined" :options="items.map(item=>({value:item.id,label:item.name,department:item.department_name}))" :loading="loading" :disabled="!ready()" show-search option-filter-prop="label" :placeholder="t('workspace.chooseProject')" :aria-label="t('workspace.chooseProject')" @change="(value:unknown)=>change(String(value))"><template #option="{label,department}"><span class="project-option"><strong>{{label}}</strong><small v-if="department">{{department}}</small></span></template></a-select></template>
 <style scoped>.project-selector-label{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}.project-selector{width:176px;flex-shrink:0}@media(max-width:760px){.project-selector{width:132px}}.project-option{display:flex;flex-direction:column;line-height:1.5}.project-option strong{font-weight:500}.project-option small{color:var(--edo-muted);font-size:12px}</style>

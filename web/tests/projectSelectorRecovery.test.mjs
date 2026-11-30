@@ -6,12 +6,12 @@ import {loadFrontend} from './acceptanceHarness.mjs'
 const active = (id = 'project-a') => ({id, name: id, is_active: true})
 const profile = (project = 'project-a') => ({id: 'reader', department_id: 'department-a', project_id: project, is_superuser: false, permissions: []})
 const settle = async () => { await vue.nextTick(); await Promise.resolve(); await vue.nextTick() }
-function harness(t, {authorization = 'ready', project = 'project-a', user = profile(project), refreshProfile = false} = {}) {
+function harness(t, {authorization = 'ready', project = 'project-a', user = profile(project), refreshProfile = false, pathname = '', search = ''} = {}) {
   const mounts = [], unmounts = [], requests = [], notifications = [], locations = [], storage = new Map(project ? [['edo.project', project]] : [])
   const listeners = new Map(), auth = vue.reactive({authorizationState: authorization, user}), scope = vue.effectScope()
   let refreshes = 0, stopped = false, state
   auth.refreshPermissions = async () => { refreshes++; if (refreshProfile && auth.user) auth.user = {...auth.user} }
-  const window = {location: {assign: path => locations.push(path)}, addEventListener: (name, callback) => listeners.set(name, callback), removeEventListener: (name, callback) => { if (listeners.get(name) === callback) listeners.delete(name) }}
+  const window = {location: {pathname, search, assign: path => locations.push(path)}, addEventListener: (name, callback) => listeners.set(name, callback), removeEventListener: (name, callback) => { if (listeners.get(name) === callback) listeners.delete(name) }}
   const component = loadFrontend('../src/components/ProjectSelector.vue', {
     vue: {...vue, useId: () => 'selector-recovery', onMounted: callback => mounts.push(callback), onBeforeUnmount: callback => unmounts.push(callback)},
     'vue-i18n': {useI18n: () => ({t: key => key})},
@@ -122,7 +122,26 @@ test('正常选择和跨窗口storage仍使用原硬导航，其他key及相同�
 
 test('已退出身份不读取项目，ready范围中失效项目仍清存储且只硬导航一次', async t => {
   const out = harness(t, {user: null}); out.mount(); await settle(); assert.equal(out.requests.length, 0)
-  const h = harness(t); h.mount(); h.requests[0].resolve([]); await settle()
+  const h = harness(t, {pathname: '/applications'}); h.mount(); h.requests[0].resolve([]); await settle()
   assert.equal(h.storage.has('edo.project'), false); assert.equal(h.state.selected.value, '')
   assert.deepEqual(h.locations, ['/projects']); assert.equal(h.refreshes(), 0)
+})
+
+test('切换项目留在当前页并清理旧项目资源参数，流水线编辑器退回列表页', async t => {
+  const cases = [
+    ['/applications', '?application=old-app-id', '/applications'],
+    ['/delivery-variables', '?category=config&foo=bar', '/delivery-variables?category=config'],
+    ['/release-plans', '?view=runs&run=old-run-id', '/release-plans?view=runs'],
+    ['/hosts', '?view=clusters&cluster=old-cluster', '/hosts?view=clusters'],
+    ['/kubernetes', '?view=workloads&resource=deployments&cluster=old-cluster&namespace=prod', '/kubernetes?view=workloads&resource=deployments'],
+    ['/pipeline-plans/editor', '?workflow=old-workflow-id', '/pipeline-plans'],
+    ['/settings', '?section=identity', '/settings?section=identity'],
+    ['/sessions/view', '?id=old', '/projects'],
+  ]
+  for (const [pathname, search, expected] of cases) {
+    const h = harness(t, {pathname, search}); h.mount(); h.requests[0].resolve([active(), active('project-b')]); await settle()
+    h.state.change('project-b')
+    assert.equal(h.storage.get('edo.project'), 'project-b', pathname)
+    assert.deepEqual(h.locations, [expected], `${pathname}${search}`)
+  }
 })
