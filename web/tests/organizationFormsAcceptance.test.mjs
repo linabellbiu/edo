@@ -217,6 +217,85 @@ test('组织页删除先确认，失败向确认层拒绝且保留当前部门',
   assert.equal(h.state.selected.value.id,'department-a');assert.equal(writes(h)[0].path,'/departments/department-a')
 })
 
+test('组织页创建用户按权限绑定目标部门，保存后清空密码并刷新，身份变化立即清空草稿',async t=>{
+  const departments=[{id:'dept-default',name:'默认部门',parent_id:'',member_count:1,is_default:true},{id:'dept-qa',name:'测试',parent_id:'',member_count:0,is_default:false}]
+  const roles=[{id:'role-platform',display_name:'组织管理',permissions:['department.read']},{id:'role-project',display_name:'项目开发',permissions:['application.read']}]
+  const permissions=[{code:'department.read',scope:'platform'},{code:'application.read',scope:'project'}]
+  const api={
+    get:async path=>({data:path==='/departments'?{departments}:path==='/roles'?{roles}:path==='/permissions'?{permissions}:{users:[]}}),
+    post:async(_path,body)=>({data:{user:{id:'created-user',...body}}}),
+  }
+  const h=harness(t,'../src/views/OrganizationView.vue',{superuser:true,codes:['department.read','user.read','user.create','role.read'],api})
+  await h.state.load()
+  assert.equal(h.state.canCreateUserInDepartment(departments[1]),true)
+  h.state.openCreateUser('dept-qa');await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(h.state.createUserOpen.value,true)
+  assert.equal(h.state.createUserForm.department_id,'dept-qa')
+  assert.equal(h.state.delegableRoleOptions.value.find(item=>item.value==='role-platform').disabled,false)
+  assert.equal(h.state.delegableRoleOptions.value.find(item=>item.value==='role-project').disabled,true)
+  Object.assign(h.state.createUserForm,{username:'qa-tester',nickname:'测试同学',password:'InitPass#123',role_ids:['role-platform']})
+  await h.state.submitCreateUser()
+  assert.equal(writes(h).length,1)
+  assert.deepEqual(writes(h)[0],{method:'post',path:'/users',body:{username:'qa-tester',nickname:'测试同学',password:'InitPass#123',department_id:'dept-qa',role_ids:['role-platform']},options:undefined})
+  assert.equal(h.state.createUserOpen.value,false)
+  assert.equal(h.state.createUserForm.password,'')
+  assert.equal(h.state.selected.value.id,'dept-qa')
+
+  // 普通管理员只能在自身所属部门创建，且身份变化立即清掉未保存密码
+  const vue=await import('vue')
+  const reactiveAuth=vue.reactive({
+    authorizationState:'ready',
+    user:{id:'dept-admin',department_id:'dept-default',project_id:'project-a',is_superuser:false,permissions:['department.read','user.read','user.create']},
+    permissions:new Set(['department.read','user.read','user.create']),
+    canAny:required=>!required.length||required.some(code=>reactiveAuth.user.permissions.includes(code)),
+  })
+  const scoped=harness(t,'../src/views/OrganizationView.vue',{codes:['department.read','user.read','user.create'],api,modules:{'@/stores/auth':{useAuthStore:()=>reactiveAuth}}})
+  await scoped.state.load()
+  assert.equal(scoped.state.canCreateUserInDepartment(departments[0]),true)
+  assert.equal(scoped.state.canCreateUserInDepartment(departments[1]),false)
+  scoped.state.openCreateUser('dept-qa')
+  assert.equal(scoped.state.createUserForm.department_id,'dept-default')
+  scoped.state.createUserForm.password='DraftSecret#1'
+  reactiveAuth.user={...reactiveAuth.user,id:'another-admin'}
+  assert.equal(scoped.state.createUserOpen.value,false)
+  assert.equal(scoped.state.createUserForm.password,'')
+})
+
+test('组织页添加用户仅超管可用，过滤超管与已在部门成员，支持批量移入并保留失败项',async t=>{
+  const departments=[{id:'dept-default',name:'默认部门',parent_id:'',member_count:2,is_default:true},{id:'dept-qa',name:'测试',parent_id:'',member_count:0,is_default:false}]
+  const allUsers=[
+    {id:'u-super',username:'admin',nickname:'超管',department_id:'dept-default',is_active:true,is_superuser:true},
+    {id:'u-already',username:'qa1',nickname:'已在测试',department_id:'dept-qa',is_active:true,is_superuser:false},
+    {id:'u-move-1',username:'dev1',nickname:'开发一',department_id:'dept-default',is_active:true,is_superuser:false},
+    {id:'u-move-2',username:'dev2',nickname:'开发二',department_id:'dept-default',is_active:true,is_superuser:false},
+  ]
+  const api={
+    get:async path=>({data:path==='/departments'?{departments}:{users:allUsers}}),
+    put:async path=>{if(path.includes('u-move-2'))throw new Error('凭据被引用无法移动');return {data:{}}},
+  }
+  // 非超管不允许添加/调整部门
+  const denied=harness(t,'../src/views/OrganizationView.vue',{superuser:false,codes:['department.read','user.read','user.update'],api})
+  await denied.state.load()
+  assert.equal(denied.state.canAddUserToDepartment(departments[1]),false)
+  denied.state.openAddUser('dept-qa')
+  assert.equal(denied.state.addUserOpen.value,false)
+
+  // 超管打开添加用户抽屉，候选自动排除超管和已在目标部门的成员
+  const h=harness(t,'../src/views/OrganizationView.vue',{superuser:true,codes:['department.read','user.read','user.update'],api})
+  await h.state.load()
+  assert.equal(h.state.canAddUserToDepartment(departments[1]),true)
+  h.state.openAddUser('dept-qa');await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(h.state.addUserOpen.value,true)
+  assert.deepEqual(h.state.movableUserOptions.value.map(item=>item.value),['u-move-1','u-move-2'])
+
+  // 批量提交时一个成功一个失败：保留失败项，抽屉不关闭且刷新已成功部分
+  h.state.addUserForm.user_ids=['u-move-1','u-move-2']
+  await h.state.submitAddUsers()
+  assert.deepEqual(writes(h).map(item=>item.path),['/users/u-move-1/department','/users/u-move-2/department'])
+  assert.equal(h.state.addUserOpen.value,true)
+  assert.deepEqual(h.state.addUserForm.user_ids,['u-move-2'])
+})
+
 test('项目创建采用当前部门，更新绑定准确项目，失败不关闭表单或丢失输入',async t=>{
   const h=harness(t,'../src/views/ProjectsView.vue')
   h.state.edit();assert.equal(h.state.form.department_id,'department-a')
