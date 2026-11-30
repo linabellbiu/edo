@@ -383,6 +383,12 @@ func projectDeveloperWritePermission(code string) bool {
 	}
 }
 
+// 内置角色是全局权限集合，本身不绑定任何项目；说明只描述权限范围与生效条件。
+const (
+	legacyProjectRoleDescription = "仅包含项目内能力，不授予公司及账号管理权限"
+	projectRoleDescription       = "只含项目内动作权限，不授予公司及账号管理权限；加入项目后才生效，角色不绑定项目"
+)
+
 func (s *Service) EnsureProjectRoles(ctx context.Context) error {
 	var roleID string
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -392,15 +398,20 @@ func (s *Service) EnsureProjectRoles(ctx context.Context) error {
 			if err := tx.Model(&model.Role{}).Where("uuid = ?", preset.id).Count(&count).Error; err != nil {
 				return err
 			}
-			if count > 0 && preset.id != projectDeveloperRoleID {
-				continue
-			}
 			now := time.Now().UTC()
 			if count == 0 {
-				role := model.Role{ID: preset.id, Name: preset.name, DisplayName: preset.label, Description: "仅包含项目内能力，不授予公司及账号管理权限", CreatedAt: now, UpdatedAt: now}
+				role := model.Role{ID: preset.id, Name: preset.name, DisplayName: preset.label, Description: projectRoleDescription, CreatedAt: now, UpdatedAt: now}
 				if err := tx.Create(&role).Error; err != nil {
 					return err
 				}
+			} else {
+				// 仅更新仍是内置原文的说明，保留管理员自定义过的文案。
+				if err := tx.Model(&model.Role{}).Where("uuid = ? AND description = ?", preset.id, legacyProjectRoleDescription).Update("description", projectRoleDescription).Error; err != nil {
+					return err
+				}
+			}
+			if count > 0 && preset.id != projectDeveloperRoleID {
+				continue
 			}
 			var permissions []string
 			for _, item := range catalog {
