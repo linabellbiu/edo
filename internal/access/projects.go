@@ -135,7 +135,7 @@ func (s *Service) CreateProject(ctx context.Context, user *model.User, name, des
 	if err != nil {
 		return nil, fmt.Errorf("创建项目失败: %w", err)
 	}
-	if err := s.syncPolicy("project_create"); err != nil {
+	if err := s.syncPolicyAffecting("project_create", []string{user.ID}); err != nil {
 		return nil, ErrPolicySync
 	}
 	return &project, nil
@@ -164,9 +164,22 @@ func (s *Service) UpdateProject(ctx context.Context, user *model.User, id, name,
 		return fmt.Errorf("更新项目失败: %w", err)
 	}
 	if project.IsActive != active {
-		s.invalidations.Load().PolicyChanged(ctx)
+		members, err := s.projectMemberUserIDs(ctx, id)
+		if err != nil {
+			return err
+		}
+		s.invalidations.Load().PolicyChangedFor(ctx, members...)
 	}
 	return nil
+}
+
+// projectMemberUserIDs 返回当前项目的成员，变更只通知这些用户重读权限。
+func (s *Service) projectMemberUserIDs(ctx context.Context, projectID string) ([]string, error) {
+	var ids []string
+	if err := s.db.WithContext(ctx).Model(&model.ProjectMember{}).Where("project_id = ?", projectID).Order("user_id ASC").Pluck("user_id", &ids).Error; err != nil {
+		return nil, fmt.Errorf("查询项目成员失败: %w", err)
+	}
+	return ids, nil
 }
 
 type ProjectMemberView struct {
@@ -305,7 +318,7 @@ func (s *Service) changeProjectMember(ctx context.Context, user *model.User, pro
 		return err
 	}
 	// 成员关系在每次请求和长连接授权时重读；同步失败也不能继续访问已移除项目。
-	if err := s.syncPolicy("project_member_update"); err != nil {
+	if err := s.syncPolicyAffecting("project_member_update", []string{userID}); err != nil {
 		var target model.User
 		if readErr := s.db.WithContext(ctx).First(&target, "uuid = ?", userID).Error; readErr == nil && target.IsSuperuser {
 			return ErrPolicySync
@@ -324,6 +337,10 @@ func (s *Service) DeleteProject(ctx context.Context, user *model.User, id string
 		return ErrProjectDefault
 	}
 	if err := s.authorizeProjectManagement(ctx, user, project, "project.delete"); err != nil {
+		return err
+	}
+	members, err := s.projectMemberUserIDs(ctx, id)
+	if err != nil {
 		return err
 	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -369,7 +386,7 @@ func (s *Service) DeleteProject(ctx context.Context, user *model.User, id string
 		return tx.Delete(&model.Project{}, "uuid = ?", id).Error
 	})
 	if err == nil {
-		s.invalidations.Load().PolicyChanged(ctx)
+		s.invalidations.Load().PolicyChangedFor(ctx, members...)
 	}
 	return err
 }
@@ -395,8 +412,26 @@ func projectDeveloperWritePermission(code string) bool {
 // 内置角色是全局权限集合，本身不绑定任何项目；说明只描述权限范围与生效条件。
 const (
 	legacyProjectRoleDescription = "仅包含项目内能力，不授予公司及账号管理权限"
-	projectRoleDescription       = "只含项目内动作权限，不授予公司及账号管理权限；加入项目后才生效，角色不绑定项目"
+	// previousProjectRoleDescription 是仅在角色默认权限还只含项目内动作时的说明。
+	previousProjectRoleDescription = "只含项目内动作权限，不授予公司及账号管理权限；加入项目后才生效，角色不绑定项目"
+	projectRoleDescription         = "含项目内动作和系统运行信息查看权限，不授予公司及账号管理权限；加入项目后才生效，角色不绑定项目"
 )
+
+// projectRoleDefaultPlatformReadPermissions 是内置项目角色默认拥有的平台只读权限。
+// 项目成员需要查看系统版本和基础服务状态；公司、账号、系统配置等平台管理能力仍不授予。
+var projectRoleDefaultPlatformReadPermissions = map[string]struct{}{
+	PermissionSystemRead: {},
+}
+
+// projectRoleTemplatePermission 判断权限是否进入内置项目角色模板。
+// 项目内权限沿用 ProjectPermission 的范围，平台侧只额外放行明确列出的只读项。
+func projectRoleTemplatePermission(code string) bool {
+	if ProjectPermission(code) {
+		return true
+	}
+	_, ok := projectRoleDefaultPlatformReadPermissions[code]
+	return ok
+}
 
 func (s *Service) EnsureProjectRoles(ctx context.Context) error {
 	var roleID string
@@ -414,8 +449,8 @@ func (s *Service) EnsureProjectRoles(ctx context.Context) error {
 					return err
 				}
 			} else {
-				// 仅更新仍是内置原文的说明，保留管理员自定义过的文案。
-				if err := tx.Model(&model.Role{}).Where("uuid = ? AND description = ?", preset.id, legacyProjectRoleDescription).Update("description", projectRoleDescription).Error; err != nil {
+				// 仅更新仍是内置历史原文的说明，保留管理员自定义过的文案。
+				if err := tx.Model(&model.Role{}).Where("uuid = ? AND description IN ?", preset.id, []string{legacyProjectRoleDescription, previousProjectRoleDescription}).Update("description", projectRoleDescription).Error; err != nil {
 					return err
 				}
 			}
@@ -424,7 +459,7 @@ func (s *Service) EnsureProjectRoles(ctx context.Context) error {
 			}
 			var permissions []string
 			for _, item := range catalog {
-				if !ProjectPermission(item.Code) || strings.HasPrefix(item.Code, "delivery.") || item.Code == PermissionK3sUninstall {
+				if !projectRoleTemplatePermission(item.Code) || strings.HasPrefix(item.Code, "delivery.") || item.Code == PermissionK3sUninstall {
 					continue
 				}
 				include := preset.id == ProjectOwnerRoleID || item.Action == "read" && !item.Dangerous || preset.id == projectDeveloperRoleID && projectDeveloperWritePermission(item.Code)

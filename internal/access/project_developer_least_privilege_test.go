@@ -20,6 +20,8 @@ func projectDeveloperExpectedPermissionsForTest() []string {
 		"repository.create", "repository.update",
 		"workflow.create", "workflow.update",
 		"build_plan.create", "build_plan.update", "pipeline_run.execute",
+		// 项目成员默认可以查看系统版本和运行信息，用于登录后的总览页。
+		PermissionSystemRead,
 	}
 	for _, item := range Catalog() {
 		if ProjectPermission(item.Code) && item.Action == "read" && !item.Dangerous {
@@ -41,9 +43,35 @@ func TestProjectDeveloperPresetLeastPrivilege(t *testing.T) {
 	if want := projectDeveloperExpectedPermissionsForTest(); !slices.Equal(permissions, want) {
 		t.Fatalf("默认项目开发角色必须仅包含安全查看和明确列出的开发动作: got=%v want=%v", permissions, want)
 	}
+	if !slices.Contains(permissions, PermissionSystemRead) {
+		t.Fatal("默认项目开发角色缺少系统运行信息查看权限")
+	}
 	for _, item := range Catalog() {
-		if slices.Contains(permissions, item.Code) && !ProjectPermission(item.Code) {
-			t.Errorf("默认项目开发角色包含平台权限: %s", item.Code)
+		if slices.Contains(permissions, item.Code) && !ProjectPermission(item.Code) && item.Code != PermissionSystemRead {
+			t.Errorf("默认项目开发角色包含未登记的平台权限: %s", item.Code)
+		}
+	}
+}
+
+// 项目开发成员不依赖项目成员资格即可查看系统运行信息；平台管理能力仍不授予。
+func TestProjectDeveloperPresetAllowsSystemReadWithoutProjectMembership(t *testing.T) {
+	_, service := newRolePolicySyncTestService(t, "developer_system_read")
+	ctx := context.Background()
+	if err := service.EnsureProjectRoles(ctx); err != nil {
+		t.Fatal(err)
+	}
+	user, err := service.CreateUser(ctx, "preset-developer-system-read", "仅开发角色", "correct horse battery staple", []string{projectDeveloperRoleIDForTest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed, err := service.HasPermission(ctx, user, PermissionSystemRead)
+	if err != nil || !allowed {
+		t.Fatalf("项目开发成员应能查看系统运行信息: allowed=%v err=%v", allowed, err)
+	}
+	for _, code := range []string{"user.update", "role.update", "config.update", "monitor.read", PermissionAuditRead, "host.terminal.open"} {
+		allowed, err := service.HasPermission(ctx, user, code)
+		if err != nil || allowed {
+			t.Fatalf("项目开发成员不应获得平台管理权限: code=%s allowed=%v err=%v", code, allowed, err)
 		}
 	}
 }
