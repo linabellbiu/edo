@@ -44,7 +44,7 @@ func newTerminalAuthorizationFixture(t *testing.T) *streamBoundaryFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, f.project.ID, f.user.ID, access.ProjectOwnerRoleID); err != nil {
+	if err := grantProjectRole(context.Background(), f.deps.Access, f.admin, f.project.ID, f.user.ID, access.ProjectOwnerRoleID); err != nil {
 		t.Fatal(err)
 	}
 	f.cookie = loginForDepartmentTest(t, router, f.user.Username)
@@ -58,7 +58,11 @@ func terminalAuthorizationRole(t *testing.T, f *streamBoundaryFixture, permissio
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, f.project.ID, f.user.ID, role.ID); err != nil {
+	// 角色是全局权限集合：每次调用都替换用户角色，避免上一次的角色权限继续生效。
+	if err := f.deps.Access.SetUserRoles(context.Background(), f.user.ID, []string{role.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := grantProjectRole(context.Background(), f.deps.Access, f.admin, f.project.ID, f.user.ID, role.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.deps.Access.SetUserPermissions(context.Background(), f.user.ID, access.UserPermissionOverrides{Deny: deny}); err != nil {
@@ -229,7 +233,7 @@ func TestTerminalFileAuthorizationProjectIsolationAndMembershipRemoval(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, other.ID, f.user.ID, role.ID); err != nil {
+	if err := grantProjectRole(context.Background(), f.deps.Access, f.admin, other.ID, f.user.ID, role.ID); err != nil {
 		t.Fatal(err)
 	}
 	path := "/terminals/hosts/" + hostID + "/files?path=/"
@@ -248,7 +252,7 @@ func TestTerminalFileAuthorizationProjectIsolationAndMembershipRemoval(t *testin
 	if err := f.deps.Access.SetUserPermissions(context.Background(), f.user.ID, access.UserPermissionOverrides{Allow: permissions}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, f.project.ID, f.user.ID, ""); err != nil {
+	if err := grantProjectRole(context.Background(), f.deps.Access, f.admin, f.project.ID, f.user.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	response := terminalAuthorizationRequest(t, f, http.MethodGet, path, f.project.ID, "", "", f.cookie)

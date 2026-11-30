@@ -48,7 +48,7 @@ func newFreshAssistantFixture(t *testing.T, permissions ...string) *freshAssista
 		}
 	}
 	projectID := database.DefaultProjectID(user.DepartmentID)
-	if err := s.deps.Access.SetProjectMember(adminCtx, admin, projectID, user.ID, role.ID); err != nil {
+	if err := grantProjectRole(adminCtx, s.deps.Access, admin, projectID, user.ID, role.ID); err != nil {
 		t.Fatal(err)
 	}
 	ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{UserID: user.ID, DepartmentID: user.DepartmentID, ProjectID: projectID})

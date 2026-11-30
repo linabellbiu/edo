@@ -34,7 +34,7 @@ func TestOperationsTaskHTTPEffectivePermissionsAndProjectIsolation(t *testing.T)
 	otherID := createUserForHTTPTest(t, fixture.router, fixture.cookie, "ops-task-unrelated", "", nil)
 	assign := func(project, user, role string) {
 		t.Helper()
-		fixture.request(t, http.MethodPut, "/api/v1/projects/"+project+"/members/"+user, map[string]string{"role_id": role}, http.StatusNoContent)
+		bindRoleAndProjectForHTTPTest(t, fixture.router, fixture.cookie, user, role, project)
 	}
 	assign(projectA, readerID, readerRole)
 	assign(projectA, executorID, executorRole)

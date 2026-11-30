@@ -50,7 +50,7 @@ func TestAuthSessionPasswordChangeInvalidatesOtherDevicesHTTP(t *testing.T) {
 		}
 	}
 	response := performJSONRequest(t, router, http.MethodPut, "/api/v1/auth/password", map[string]string{
-		"current_password": "correct horse battery staple", "new_password": "another correct password 123",
+		"new_password": "another correct password 123",
 	}, first)
 	if response.Code != http.StatusOK {
 		t.Fatalf("修改密码失败: status=%d body=%s", response.Code, response.Body.String())

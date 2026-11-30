@@ -107,6 +107,27 @@ func (h projectHandler) fail(c *gin.Context, operation string, err error) {
 }
 func (h projectHandler) list(c *gin.Context) {
 	user, _ := currentUser(c)
+	if c.Query("scope") == "assignable" {
+		// 供“用户访问配置”选择可绑定的项目；只列本部门启用项目，不要求调用者是成员。
+		if !user.IsSuperuser {
+			allowed, err := h.service.HasPermission(c.Request.Context(), user, access.PermissionUserUpdate)
+			if err != nil {
+				h.fail(c, "project_assignable_permission", err)
+				return
+			}
+			if !allowed {
+				writeError(c, http.StatusForbidden, "access_denied", "没有配置用户访问的权限")
+				return
+			}
+		}
+		items, err := h.service.AssignableProjects(c.Request.Context(), user)
+		if err != nil {
+			h.fail(c, "project_assignable", err)
+			return
+		}
+		c.JSON(200, gin.H{"projects": items})
+		return
+	}
 	items, err := h.service.Projects(c.Request.Context(), user)
 	if abortCanceledAuthorization(c) {
 		return
@@ -164,17 +185,20 @@ func (h projectHandler) detail(c *gin.Context) {
 	}
 	c.JSON(200, item)
 }
-func (h projectHandler) member(c *gin.Context) {
-	var request struct {
-		RoleID string `json:"role_id"`
-	}
-	if err := c.ShouldBindJSON(&request); err != nil {
-		h.fail(c, "project_member_bind", access.ErrProjectMember)
+
+// 项目成员只表达访问范围，不再接收角色；角色在“组织与部门 → 配置权限”中绑定给用户。
+func (h projectHandler) addMember(c *gin.Context) {
+	user, _ := currentUser(c)
+	if err := h.service.AddProjectMember(c.Request.Context(), user, c.Param("id"), c.Param("user_id")); err != nil {
+		h.fail(c, "project_member_add", err)
 		return
 	}
+	c.Status(204)
+}
+func (h projectHandler) removeMember(c *gin.Context) {
 	user, _ := currentUser(c)
-	if err := h.service.SetProjectMember(c.Request.Context(), user, c.Param("id"), c.Param("user_id"), request.RoleID); err != nil {
-		h.fail(c, "project_member_save", err)
+	if err := h.service.RemoveProjectMember(c.Request.Context(), user, c.Param("id"), c.Param("user_id")); err != nil {
+		h.fail(c, "project_member_remove", err)
 		return
 	}
 	c.Status(204)

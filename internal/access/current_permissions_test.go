@@ -54,7 +54,10 @@ func newCurrentPermissionFixture(t *testing.T) currentPermissionFixture {
 	if err := db.Create(&project).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&model.ProjectMember{ProjectID: project.ID, UserID: user.ID, RoleID: projectRole.ID, CreatedAt: time.Now().UTC()}).Error; err != nil {
+	if err := db.Create(&model.UserRole{UserID: user.ID, RoleID: projectRole.ID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ProjectMember{ProjectID: project.ID, UserID: user.ID}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := service.enforcer.LoadPolicy(); err != nil {
@@ -94,7 +97,7 @@ func TestCurrentUserPermissionsRechecksIdentityMembershipAndDeny(t *testing.T) {
 				err = account.NewService(f.db).SetActive(context.Background(), f.user.ID, false)
 				denied = true
 			case "密码已修改":
-				err = account.NewService(f.db).ChangePassword(context.Background(), f.user.ID, "correct horse battery staple", "different correct password 123")
+				err = account.NewService(f.db).ChangePassword(context.Background(), f.user.ID, "different correct password 123")
 				denied = true
 			case "部门已变更":
 				department := model.Department{ID: uuid.NewString(), Name: "新部门", IsActive: true}

@@ -307,8 +307,10 @@ func connectionAuthorizations(tx *gorm.DB, clusters []model.KubernetesCluster, f
 		if err := tx.Where("cluster_id IN ?", ids).Find(&policies).Error; err != nil {
 			return nil, err
 		}
-		if err := tx.Where("cluster_id IN ? AND role_id = ?", ids, fresh.RoleID).Find(&grants).Error; err != nil {
-			return nil, err
+		if len(fresh.Roles) > 0 {
+			if err := tx.Where("cluster_id IN ? AND role_id IN ?", ids, fresh.Roles).Find(&grants).Error; err != nil {
+				return nil, err
+			}
 		}
 		if err := tx.Where("cluster_id IN ? AND user_id = ?", ids, fresh.User.ID).Find(&subjects).Error; err != nil {
 			return nil, err

@@ -56,11 +56,12 @@ func TestSharedApplicationBuildUsesOriginalResourcesAndCurrentAssignment(t *test
 			target := model.Project{ID: "shared-build-target-project", DepartmentID: department.ID, Name: "目标项目", IsActive: true}
 			actor := model.User{ID: "shared-build-operator", Username: "shared_build_operator", DepartmentID: department.ID, IsActive: true}
 			role := model.Role{ID: "shared-build-execute-role", Name: "shared_build_execute", DisplayName: "目标项目构建角色"}
-			member := model.ProjectMember{ProjectID: target.ID, UserID: actor.ID, RoleID: role.ID}
+			member := model.ProjectMember{ProjectID: target.ID, UserID: actor.ID}
+			memberRole := model.UserRole{UserID: actor.ID, RoleID: role.ID}
 			permission := model.RolePermission{RoleID: role.ID, Permission: "pipeline_run.execute"}
 			readPermission := model.RolePermission{RoleID: role.ID, Permission: "application.read"}
 			assignment := model.ApplicationProjectAssignment{ID: "original-application-assignment", ApplicationID: app.ID, TargetProjectID: target.ID, CreatedBy: owner}
-			for _, row := range []any{&department, &target, &actor, &role, &member, &permission, &readPermission, &assignment} {
+			for _, row := range []any{&department, &target, &actor, &role, &memberRole, &member, &permission, &readPermission, &assignment} {
 				if err := db.Create(row).Error; err != nil {
 					t.Fatal(err)
 				}

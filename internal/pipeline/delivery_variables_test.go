@@ -266,7 +266,7 @@ func TestDeliveryPermissionUsesCurrentProjectRoleAfterRevocation(t *testing.T) {
 			for _, item := range []any{
 				&actor, &role,
 				&model.RolePermission{RoleID: role.ID, Permission: "delivery_variable.execute"},
-				&model.ProjectMember{ProjectID: projectID, UserID: actor.ID, RoleID: role.ID},
+				&model.UserRole{UserID: actor.ID, RoleID: role.ID}, &model.ProjectMember{ProjectID: projectID, UserID: actor.ID},
 			} {
 				if err := db.Create(item).Error; err != nil {
 					t.Fatal(err)
@@ -314,7 +314,7 @@ func TestDeliveryPermissionRequiresRoleInTheSelectedProject(t *testing.T) {
 	actor := model.User{ID: "delivery-project-actor", Username: "delivery_project_actor", DepartmentID: database.DefaultDepartmentID, IsActive: true}
 	role := model.Role{ID: "delivery-project-writer", Name: "delivery_project_writer", DisplayName: "变量编辑角色"}
 	other := model.Project{ID: "delivery-project-other", DepartmentID: actor.DepartmentID, Name: "其他交付项目", IsActive: true}
-	for _, item := range []any{&actor, &role, &other, &model.RolePermission{RoleID: role.ID, Permission: "delivery_variable.update"}, &model.ProjectMember{ProjectID: projectID, UserID: actor.ID, RoleID: role.ID}} {
+	for _, item := range []any{&actor, &role, &other, &model.RolePermission{RoleID: role.ID, Permission: "delivery_variable.update"}, &model.UserRole{UserID: actor.ID, RoleID: role.ID}, &model.ProjectMember{ProjectID: projectID, UserID: actor.ID}} {
 		if err := db.Create(item).Error; err != nil {
 			t.Fatal(err)
 		}

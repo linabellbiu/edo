@@ -39,20 +39,20 @@ func TestEnsureInitialAdmin(t *testing.T) {
 	}
 }
 
-func TestChangePasswordVerifiesCurrentPasswordAndInvalidatesSessions(t *testing.T) {
+func TestChangePasswordInvalidatesSessionsWithoutCurrentPassword(t *testing.T) {
 	db := openAccountTestDatabase(t, "change-password")
 	service := NewService(db)
 	user, err := service.CreateUser(context.Background(), "operator", "运维人员", "old-password-123")
 	if err != nil {
 		t.Fatalf("创建测试用户失败: %v", err)
 	}
-	if err := service.ChangePassword(context.Background(), user.ID, "wrong-password", "new-password-456"); !errors.Is(err, ErrCurrentPassword) {
-		t.Fatalf("错误的当前密码未被拒绝: %v", err)
+	if err := service.ChangePassword(context.Background(), user.ID, ""); !errors.Is(err, ErrInvalidPassword) {
+		t.Fatalf("空新密码未被拒绝: %v", err)
 	}
-	if err := service.ChangePassword(context.Background(), user.ID, "old-password-123", "old-password-123"); !errors.Is(err, ErrPasswordUnchanged) {
+	if err := service.ChangePassword(context.Background(), user.ID, "old-password-123"); !errors.Is(err, ErrPasswordUnchanged) {
 		t.Fatalf("重复使用旧密码未被拒绝: %v", err)
 	}
-	if err := service.ChangePassword(context.Background(), user.ID, "old-password-123", "654321"); err != nil {
+	if err := service.ChangePassword(context.Background(), user.ID, "654321"); err != nil {
 		t.Fatalf("修改密码失败: %v", err)
 	}
 	updated, err := service.FindByID(context.Background(), user.ID)

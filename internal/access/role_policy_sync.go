@@ -30,23 +30,17 @@ func (s *Service) syncRolePermissionsOrDisable(ctx context.Context, roleID, oper
 		safeContext = database.WithDepartmentScope(safeContext, database.DepartmentScope{AllDepartments: true})
 		safetyErr := s.db.WithContext(safeContext).Transaction(func(tx *gorm.DB) error {
 			countMemberIDs := tx.Model(&model.UserRole{}).Select("user_id").Where("role_id = ?", roleID)
-			var projectMemberIDs []string
-			if tx.Migrator().HasTable(&model.ProjectMember{}) {
-				if err := tx.Model(&model.ProjectMember{}).Where("role_id = ?", roleID).Pluck("user_id", &projectMemberIDs).Error; err != nil {
-					return err
-				}
-			}
 			var expected int64
 			if countErr := tx.Model(&model.User{}).
 				Where("is_superuser = ?", false).
-				Where("(uuid IN (?) OR uuid IN ?)", countMemberIDs, projectMemberIDs).
+				Where("uuid IN (?)", countMemberIDs).
 				Count(&expected).Error; countErr != nil {
 				return fmt.Errorf("统计待安全停用的角色成员失败: %w", countErr)
 			}
 			updateMemberIDs := tx.Model(&model.UserRole{}).Select("user_id").Where("role_id = ?", roleID)
 			result := tx.Model(&model.User{}).
 				Where("is_superuser = ?", false).
-				Where("(uuid IN (?) OR uuid IN ?)", updateMemberIDs, projectMemberIDs).
+				Where("uuid IN (?)", updateMemberIDs).
 				Updates(map[string]any{
 					"is_active": false, "auth_version": gorm.Expr("auth_version + ?", 1), "updated_at": time.Now().UTC(),
 				})

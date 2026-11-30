@@ -228,7 +228,10 @@ func newRBACFixture(t *testing.T) rbacFixture {
 			t.Fatal(err)
 		}
 	}
-	if err := service.db.Create(&model.ProjectMember{ProjectID: project.ID, UserID: user.ID, RoleID: role.ID, CreatedAt: now}).Error; err != nil {
+	if err := service.db.Create(&model.UserRole{UserID: user.ID, RoleID: role.ID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := service.db.Create(&model.ProjectMember{ProjectID: project.ID, UserID: user.ID}).Error; err != nil {
 		t.Fatal(err)
 	}
 	adminCtx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{UserID: admin.ID, ProjectID: project.ID, DepartmentID: project.DepartmentID, AllDepartments: true})

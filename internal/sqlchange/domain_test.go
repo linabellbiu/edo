@@ -136,7 +136,10 @@ func fixture(t *testing.T) *domainFixture {
 				t.Fatal(err)
 			}
 		}
-		if err = db.Create(&model.ProjectMember{ProjectID: project, UserID: id, RoleID: role.ID}).Error; err != nil {
+		if err = db.Create(&model.UserRole{UserID: id, RoleID: role.ID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ProjectMember{ProjectID: project, UserID: id}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -476,12 +479,8 @@ func TestSQLChangePermissionsScopeAndControlBoundaries(t *testing.T) {
 	if err := f.s.db.Create(&model.Project{ID: foreignScope.ProjectID, DepartmentID: database.DefaultDepartmentID, Name: "另一 SQL 项目", IsActive: true}).Error; err != nil {
 		t.Fatal(err)
 	}
-	scope, _ := scopeFrom(f.ctx)
-	var ownerMember model.ProjectMember
-	if err := f.s.db.Where("project_id = ? AND user_id = ?", scope.ProjectID, f.owner).First(&ownerMember).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := f.s.db.Create(&model.ProjectMember{ProjectID: foreignScope.ProjectID, UserID: f.owner, RoleID: ownerMember.RoleID}).Error; err != nil {
+	// 角色绑定在用户上，换项目只需再建立成员关系即可验证跨项目读取仍被拒绝。
+	if err := f.s.db.Create(&model.ProjectMember{ProjectID: foreignScope.ProjectID, UserID: f.owner}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.s.Detail(foreign, d.Change.ID); !errors.Is(err, ErrNotFound) {

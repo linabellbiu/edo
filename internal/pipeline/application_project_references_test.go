@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"edo/internal/access"
 	"edo/internal/database"
@@ -16,11 +17,15 @@ import (
 func projectReferenceOrdinaryOwner(t *testing.T, f *applicationCatalogFixture) context.Context {
 	t.Helper()
 	shared, _ := database.DepartmentScopeFromContext(f.shared)
-	if err := f.db.Create(&model.ProjectMember{ProjectID: f.app.ProjectID, UserID: shared.UserID, RoleID: f.role}).Error; err != nil {
+	// 夹具可能已经绑定同一角色与项目访问范围，重复写入按幂等处理。
+	if err := f.db.Clauses(clause.OnConflict{DoNothing: true}).Create(&model.UserRole{UserID: shared.UserID, RoleID: f.role}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Clauses(clause.OnConflict{DoNothing: true}).Create(&model.ProjectMember{ProjectID: f.app.ProjectID, UserID: shared.UserID}).Error; err != nil {
 		t.Fatal(err)
 	}
 	for _, code := range []string{"workflow.update", "workflow.create", "application.update", "pipeline_run.execute"} {
-		if err := f.db.Create(&model.RolePermission{RoleID: f.role, Permission: code}).Error; err != nil {
+		if err := f.db.Clauses(clause.OnConflict{DoNothing: true}).Create(&model.RolePermission{RoleID: f.role, Permission: code}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}

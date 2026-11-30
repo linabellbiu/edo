@@ -14,6 +14,10 @@ import (
 const (
 	userSubjectPrefix = "user:"
 	roleSubjectPrefix = "role:"
+	// projectMembershipSubject 是项目访问范围的虚拟角色名：
+	// g(user, projectMembershipSubject, projectID) 表示“该用户可访问该项目”。
+	// 角色与项目互不绑定，项目权限 = 用户全局角色/个人例外 + 该项目成员资格。
+	projectMembershipSubject = "project-member"
 )
 
 var errReadOnlyPolicyAdapter = errors.New("EDO 权限策略适配器只允许从事务表加载策略")
@@ -29,8 +33,10 @@ func newAuthorizationModel() (casbinmodel.Model, error) {
 		{"p", "p", "sub, perm, eft, scope"},
 		{"g", "g", "_, _, _"},
 		{"e", "e", "some(where (p.eft == allow)) && !some(where (p.eft == deny))"},
-		// 权限码先匹配，避免为无关策略计算角色和项目关系。
-		{"m", "m", `r.perm == p.perm && (r.sub == p.sub || (g(r.sub, p.sub, "") && p.scope == "platform") || (r.project != "" && g(r.sub, p.sub, r.project)))`},
+		// 先匹配权限码，避免为无关策略计算角色和项目关系。
+		// 平台权限只认用户全局角色；项目权限还必须有该项目的成员资格；
+		// 个人例外同样按平台/项目分别要求项目访问范围。
+		{"m", "m", `r.perm == p.perm && ((r.sub == p.sub && (p.scope != "project-direct" || (r.project != "" && g(r.sub, "` + projectMembershipSubject + `", r.project)))) || (g(r.sub, p.sub, "") && (p.scope == "platform" || (r.project != "" && g(r.sub, "` + projectMembershipSubject + `", r.project)))))`},
 	}
 	for _, definition := range definitions {
 		if !result.AddDef(definition.section, definition.name, definition.value) {
@@ -52,22 +58,19 @@ func (a *policyAdapter) LoadPolicy(target casbinmodel.Model) error {
 		return fmt.Errorf("加载角色权限策略失败: %w", err)
 	}
 	for _, item := range rolePermissions {
-		for _, code := range []string{item.Permission} {
-			if !IsKnown(code) {
-				continue
-			}
-			scope := "platform"
-			if ProjectPermission(code) {
-				scope = "project"
-				if err := persist.LoadPolicyArray([]string{"p", "project-role:" + item.RoleID, code, string(model.PermissionAllow), scope}, target); err != nil {
-					return err
-				}
-			}
-			if err := persist.LoadPolicyArray([]string{
-				"p", roleSubject(item.RoleID), code, string(model.PermissionAllow), scope,
-			}, target); err != nil {
-				return fmt.Errorf("装载角色权限策略失败: %w", err)
-			}
+		if !IsKnown(item.Permission) {
+			continue
+		}
+		// 角色不再区分平台/项目两套主体：同一个角色对平台权限直接生效，
+		// 对项目权限则要求用户同时具备项目成员资格。
+		scope := "platform"
+		if ProjectPermission(item.Permission) {
+			scope = "project"
+		}
+		if err := persist.LoadPolicyArray([]string{
+			"p", roleSubject(item.RoleID), item.Permission, string(model.PermissionAllow), scope,
+		}, target); err != nil {
+			return fmt.Errorf("装载角色权限策略失败: %w", err)
 		}
 	}
 
@@ -76,12 +79,14 @@ func (a *policyAdapter) LoadPolicy(target casbinmodel.Model) error {
 		return fmt.Errorf("加载用户权限覆盖失败: %w", err)
 	}
 	for _, item := range userPermissions {
-		for _, code := range []string{item.Permission} {
-			if err := persist.LoadPolicyArray([]string{
-				"p", userSubject(item.UserID), code, string(item.Effect), "direct",
-			}, target); err != nil {
-				return fmt.Errorf("装载用户权限覆盖失败: %w", err)
-			}
+		scope := "direct"
+		if ProjectPermission(item.Permission) {
+			scope = "project-direct"
+		}
+		if err := persist.LoadPolicyArray([]string{
+			"p", userSubject(item.UserID), item.Permission, string(item.Effect), scope,
+		}, target); err != nil {
+			return fmt.Errorf("装载用户权限覆盖失败: %w", err)
 		}
 	}
 
@@ -104,7 +109,7 @@ func (a *policyAdapter) LoadPolicy(target casbinmodel.Model) error {
 		return fmt.Errorf("加载项目成员策略失败: %w", err)
 	}
 	for _, item := range members {
-		if err := persist.LoadPolicyArray([]string{"g", userSubject(item.UserID), "project-role:" + item.RoleID, item.ProjectID}, target); err != nil {
+		if err := persist.LoadPolicyArray([]string{"g", userSubject(item.UserID), projectMembershipSubject, item.ProjectID}, target); err != nil {
 			return fmt.Errorf("装载项目成员策略失败: %w", err)
 		}
 	}

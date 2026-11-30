@@ -237,7 +237,7 @@ func TestProjectResourceManagerCanRevokeOwnCrossDepartmentApplicationGrant(t *te
 	}
 	actor := model.User{ID: uuid.NewString(), Username: "resource_target_manager", DepartmentID: department.ID, IsActive: true}
 	role := model.Role{ID: uuid.NewString(), Name: "project_resource_manager", DisplayName: "项目资源管理"}
-	for _, row := range []any{&actor, &role, &model.ProjectMember{ProjectID: target.ID, UserID: actor.ID, RoleID: role.ID}, &model.RolePermission{RoleID: role.ID, Permission: PermissionRead}, &model.RolePermission{RoleID: role.ID, Permission: PermissionAssign}} {
+	for _, row := range []any{&actor, &role, &model.UserRole{UserID: actor.ID, RoleID: role.ID}, &model.ProjectMember{ProjectID: target.ID, UserID: actor.ID}, &model.RolePermission{RoleID: role.ID, Permission: PermissionRead}, &model.RolePermission{RoleID: role.ID, Permission: PermissionAssign}} {
 		if err := f.db.Create(row).Error; err != nil {
 			t.Fatal(err)
 		}

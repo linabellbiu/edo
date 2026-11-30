@@ -30,7 +30,14 @@ func newFreshSQLAuthorizationFixture(t *testing.T) *freshSQLAuthorizationFixture
 		if err := f.s.db.Where("project_id = ? AND user_id = ?", scope.ProjectID, actorID).First(&member).Error; err != nil {
 			t.Fatal(err)
 		}
-		f.roleIDs[actorID] = member.RoleID
+		var roles []string
+		if err := f.s.db.Model(&model.UserRole{}).Where("user_id = ?", actorID).Pluck("role_id", &roles).Error; err != nil {
+			t.Fatal(err)
+		}
+		if len(roles) != 1 {
+			t.Fatalf("夹具应让每个操作者只持有一个角色: user_id=%s roles=%v", actorID, roles)
+		}
+		f.roleIDs[actorID] = roles[0]
 	}
 	var err error
 	f.access, err = access.NewService(f.s.db)

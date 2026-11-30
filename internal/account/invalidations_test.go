@@ -70,7 +70,7 @@ func TestAccountCommittedIdentityMutationsNotify(t *testing.T) {
 		t.Fatal(err)
 	}
 	accountExpectInvalidation(t, sub, "user")
-	if err := service.ChangePassword(ctx, user.ID, "old-password-123", "new-password-456"); err != nil {
+	if err := service.ChangePassword(ctx, user.ID, "new-password-456"); err != nil {
 		t.Fatal(err)
 	}
 	accountExpectInvalidation(t, sub, "user")

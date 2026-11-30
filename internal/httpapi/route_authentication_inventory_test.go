@@ -192,7 +192,7 @@ func TestAPIRouteUnprivilegedActionInventory(t *testing.T) {
 	now := time.Now().UTC()
 	project := model.Project{ID: uuid.NewString(), DepartmentID: user.DepartmentID, Name: "认证巡检项目", IsActive: true, CreatedAt: now, UpdatedAt: now}
 	role := model.Role{ID: uuid.NewString(), Name: "route_inventory_empty", DisplayName: "无动作权限", CreatedAt: now, UpdatedAt: now}
-	for _, record := range []any{&project, &role, &model.ProjectMember{ProjectID: project.ID, UserID: user.ID, RoleID: role.ID, CreatedAt: now}} {
+	for _, record := range []any{&project, &role, &model.UserRole{UserID: user.ID, RoleID: role.ID}, &model.ProjectMember{ProjectID: project.ID, UserID: user.ID}} {
 		if err := db.Create(record).Error; err != nil {
 			t.Fatal(err)
 		}

@@ -9,8 +9,8 @@ import (
 	"edo/internal/model"
 )
 
-func TestProjectRolesAndExplicitDeny(t *testing.T) {
-	db, s := newRolePolicySyncTestService(t, "project_roles_isolation")
+func TestProjectMembershipGatesGlobalRoles(t *testing.T) {
+	_, s := newRolePolicySyncTestService(t, "project_roles_isolation")
 	ctx := context.Background()
 	admin := &model.User{ID: "root", DepartmentID: database.DefaultDepartmentID, IsSuperuser: true, IsActive: true}
 	a, err := s.CreateProject(ctx, admin, "项目 A", "", "")
@@ -29,21 +29,9 @@ func TestProjectRolesAndExplicitDeny(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader := "bbf0404f-7165-5119-8620-194a3fab6c02"
-	if err = s.SetProjectMember(ctx, admin, a.ID, user.ID, reader); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.SetProjectMember(ctx, admin, b.ID, user.ID, ProjectOwnerRoleID); err != nil {
-		t.Fatal(err)
-	}
-	projects, err := s.Projects(ctx, user)
-	if err != nil || len(projects) != 2 {
-		t.Fatalf("成员只能读取已加入的两个项目: projects=%v err=%v", projects, err)
-	}
-	for _, project := range projects {
-		if project.DepartmentID != user.DepartmentID || project.DepartmentName == "" {
-			t.Fatalf("项目列表应提供已授权项目的部门名称: %+v", project)
-		}
+	// 角色与项目互不绑定：不是成员时，项目内的角色权限不生效。
+	if _, err = s.ResolveProject(ctx, user, a.ID); !errors.Is(err, ErrProjectNotFound) {
+		t.Fatalf("非成员仍能解析项目: %v", err)
 	}
 	scope := func(id string) context.Context {
 		return database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: user.ID, DepartmentID: user.DepartmentID, ProjectID: id})
@@ -55,32 +43,39 @@ func TestProjectRolesAndExplicitDeny(t *testing.T) {
 			t.Fatalf("project=%s permission=%s got=%v want=%v err=%v", project, code, got, want, e)
 		}
 	}
-	check(a.ID, "application.read", true)
 	check(a.ID, "application.create", false)
-	check(b.ID, "application.create", true)
-	check(b.ID, "user.update", true) // 平台管理来自平台角色，不来自项目。
-	check(database.DefaultProjectID(user.DepartmentID), "application.create", false)
+	check(a.ID, "user.update", true) // 平台权限不依赖项目范围。
+	if err = s.AddProjectMember(ctx, admin, a.ID, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(a.ID, "application.create", true) // 加入项目后全局角色在项目内生效。
+	check(b.ID, "application.create", false)
+	projects, err := s.Projects(ctx, user)
+	if err != nil || len(projects) != 1 || projects[0].ID != a.ID {
+		t.Fatalf("成员只能读取已加入的项目: projects=%v err=%v", projects, err)
+	}
+	if projects[0].DepartmentID != user.DepartmentID || projects[0].DepartmentName == "" {
+		t.Fatalf("项目列表应提供已授权项目的部门名称: %+v", projects[0])
+	}
 	if err = s.SetUserPermissions(ctx, user.ID, UserPermissionOverrides{Deny: []string{"application.create"}}); err != nil {
 		t.Fatal(err)
 	}
-	check(b.ID, "application.create", false)
-	if err = s.SetProjectMember(ctx, admin, a.ID, user.ID, global.ID); !errors.Is(err, ErrProjectMember) {
-		t.Fatalf("项目角色不应包含账号管理: %v", err)
-	}
-	if err = s.SetProjectMember(ctx, admin, a.ID, user.ID, ""); err != nil {
+	check(a.ID, "application.create", false)
+	if err = s.RemoveProjectMember(ctx, admin, a.ID, user.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.ResolveProject(ctx, user, a.ID); !errors.Is(err, ErrProjectNotFound) {
 		t.Fatalf("移除成员后仍能解析项目: %v", err)
 	}
+	check(a.ID, "application.create", false)
 	var memberCount int64
-	db.Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", a.ID, user.ID).Count(&memberCount)
+	s.db.Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", a.ID, user.ID).Count(&memberCount)
 	if memberCount != 0 {
 		t.Fatal("成员关系未删除")
 	}
 }
 
-func TestProjectDelegationCannotExceedEffectiveActions(t *testing.T) {
+func TestProjectMemberManagementRequiresMembershipAndPermission(t *testing.T) {
 	_, s := newRolePolicySyncTestService(t, "project_delegation")
 	ctx := context.Background()
 	admin := &model.User{ID: "root", IsSuperuser: true, DepartmentID: database.DefaultDepartmentID}
@@ -88,11 +83,7 @@ func TestProjectDelegationCannotExceedEffectiveActions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	limited, err := s.CreateRole(ctx, RoleInput{Name: "limited", DisplayName: "有限管理员", Permissions: []string{"project.member.update", "application.read"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacy, err := s.CreateRole(ctx, RoleInput{Name: "broad-read", DisplayName: "全部交付查看", Permissions: []string{"application.read", "workflow.read", "build_plan.read"}})
+	memberManager, err := s.CreateRole(ctx, RoleInput{Name: "member-manager", DisplayName: "成员管理员", Permissions: []string{"project.member.update", "application.read"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,21 +95,30 @@ func TestProjectDelegationCannotExceedEffectiveActions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = s.SetProjectMember(ctx, admin, p.ID, actor.ID, limited.ID); err != nil {
+	if err = s.AddProjectMember(ctx, actor, p.ID, target.ID); !errors.Is(err, ErrProjectNotFound) {
+		t.Fatalf("非成员仍能管理项目成员: %v", err)
+	}
+	if err = s.AddProjectMember(ctx, admin, p.ID, actor.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.SetProjectMember(ctx, actor, p.ID, target.ID, legacy.ID); !errors.Is(err, ErrAccessDelegationDenied) {
-		t.Fatalf("有限查看权限不能委派全部交付权限: %v", err)
+	if err = s.AddProjectMember(ctx, actor, p.ID, target.ID); !errors.Is(err, ErrAccessDelegationDenied) {
+		t.Fatalf("没有成员管理权限仍能加入成员: %v", err)
 	}
-	if err = s.SetProjectMember(ctx, actor, p.ID, actor.ID, ProjectOwnerRoleID); !errors.Is(err, ErrSelfAccessUpdate) {
-		t.Fatalf("不能修改自己的项目角色: %v", err)
+	if err = s.SetUserRoles(ctx, actor.ID, []string{memberManager.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.AddProjectMember(ctx, actor, p.ID, target.ID); err != nil {
+		t.Fatalf("成员管理员不能加入成员: %v", err)
+	}
+	if err = s.RemoveProjectMember(ctx, actor, p.ID, actor.ID); !errors.Is(err, ErrSelfAccessUpdate) {
+		t.Fatalf("不能调整自己的项目访问: %v", err)
 	}
 }
 
-func TestProjectRoleCannotGrantPlatformPermissionAfterRoleEdit(t *testing.T) {
+func TestRolePermissionEditAppliesAcrossProjectsAndDisablesMembersOnSyncFailure(t *testing.T) {
 	_, s := newRolePolicySyncTestService(t, "project_role_platform_boundary")
 	ctx := context.Background()
-	admin := &model.User{ID: "root", IsSuperuser: true, DepartmentID: database.DefaultDepartmentID}
+	admin := &model.User{ID: "root", DepartmentID: database.DefaultDepartmentID, IsSuperuser: true}
 	p, err := s.CreateProject(ctx, admin, "平台边界", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -127,20 +127,24 @@ func TestProjectRoleCannotGrantPlatformPermissionAfterRoleEdit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	user, err := s.CreateUser(ctx, "project-only", "项目成员", "correct horse battery staple", nil)
+	user, err := s.CreateUser(ctx, "project-only", "项目成员", "correct horse battery staple", []string{role.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = s.SetProjectMember(ctx, admin, p.ID, user.ID, role.ID); err != nil {
+	if err = s.AddProjectMember(ctx, admin, p.ID, user.ID); err != nil {
 		t.Fatal(err)
+	}
+	scope := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: user.ID, DepartmentID: user.DepartmentID, ProjectID: p.ID})
+	if allowed, err := s.HasPermission(scope, user, "user.update"); err != nil || allowed {
+		t.Fatalf("未配置平台权限前不应放行: %v %v", allowed, err)
 	}
 	if _, err = s.UpdateRolePermissions(ctx, role.ID, []string{"application.read", "user.update"}); err != nil {
 		t.Fatal(err)
 	}
-	scope := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: user.ID, DepartmentID: user.DepartmentID, ProjectID: p.ID})
+	// 角色是全局权限包：编辑后立即在项目上下文与平台上下文同时生效。
 	allowed, err := s.HasPermission(scope, user, "user.update")
-	if err != nil || allowed {
-		t.Fatalf("项目角色编辑后不得越过平台边界: %v %v", allowed, err)
+	if err != nil || !allowed {
+		t.Fatalf("角色权限编辑后没有立即生效: %v %v", allowed, err)
 	}
 	s.watcher = failingRoleWatcher{}
 	if _, err = s.UpdateRolePermissions(ctx, role.ID, []string{}); !errors.Is(err, ErrRolePermissionsSyncDisabled) {
@@ -151,6 +155,6 @@ func TestProjectRoleCannotGrantPlatformPermissionAfterRoleEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 	if stored.IsActive {
-		t.Fatal("策略同步失败未安全停用项目成员")
+		t.Fatal("策略同步失败未安全停用角色成员")
 	}
 }

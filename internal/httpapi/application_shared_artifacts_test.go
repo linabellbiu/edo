@@ -30,7 +30,7 @@ func newSharedArtifactFixture(t *testing.T) *sharedArtifactFixture {
 	f := newStreamBoundaryFixture(t)
 	admin := loginForDepartmentTest(t, f.router, f.admin.Username)
 	role := createRoleForHTTPTest(t, f.router, admin, "artifact-collaboration-role", []string{"application.read", "artifact.read", "artifact.create"})
-	if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, f.project.ID, f.user.ID, role); err != nil {
+	if err := grantProjectRole(context.Background(), f.deps.Access, f.admin, f.project.ID, f.user.ID, role); err != nil {
 		t.Fatal(err)
 	}
 	repo := createRepositoryForDepartmentTest(t, f.router, admin, "shared-artifact-repository")

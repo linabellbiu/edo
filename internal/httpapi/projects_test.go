@@ -31,13 +31,11 @@ func TestProjectHTTPMembershipIsolationAndRevocation(t *testing.T) {
 	userID := createUserForHTTPTest(t, router, admin, "space-reader", database.DefaultDepartmentID, nil)
 	assign := func(project, role string) {
 		t.Helper()
-		r := performJSONRequest(t, router, http.MethodPut, "/api/v1/projects/"+project+"/members/"+userID, map[string]string{"role_id": role}, admin)
-		if r.Code != 204 {
-			t.Fatal(r.Code, r.Body.String())
-		}
+		bindRoleAndProjectForHTTPTest(t, router, admin, userID, role, project)
 	}
+	// 角色是全局权限集合：只读成员在两个项目使用同一角色，权限随项目访问范围生效。
 	assign(a, "bbf0404f-7165-5119-8620-194a3fab6c02")
-	assign(b, access.ProjectOwnerRoleID)
+	assign(b, "bbf0404f-7165-5119-8620-194a3fab6c02")
 	member := loginForDepartmentTest(t, router, "space-reader")
 	repo := func(project string) string {
 		t.Helper()
@@ -56,16 +54,28 @@ func TestProjectHTTPMembershipIsolationAndRevocation(t *testing.T) {
 	if denied.Code != 403 {
 		t.Fatal("只读角色出现创建入口", denied.Code, denied.Body.String())
 	}
+	// 只读角色没有删除动作，同一请求在动作授权阶段就被拒绝。
 	foreign := performJSONRequest(t, router, http.MethodDelete, "/api/v1/repositories/"+repoA+"?project_id="+b, nil, member)
-	if foreign.Code != 404 {
+	if foreign.Code != http.StatusForbidden {
+		t.Fatal("只读角色出现删除入口", foreign.Code, foreign.Body.String())
+	}
+	// 具备删除动作的成员用错误项目头访问他项目资源时按不存在处理。
+	deleteRole := createRoleForHTTPTest(t, router, admin, "space-deleter", []string{access.PermissionRepositoryDelete})
+	assign(b, deleteRole)
+	foreign = performJSONRequest(t, router, http.MethodDelete, "/api/v1/repositories/"+repoA+"?project_id="+b, nil, member)
+	if foreign.Code != http.StatusNotFound {
 		t.Fatal("跨项目ID应按不存在处理", foreign.Code, foreign.Body.String())
 	}
-	// 即使成员拥有项目管理员角色，也不能通过项目头修改平台用户。
+	// 项目内权限不能通过项目头扩大为平台用户管理权限。
 	platform := performJSONRequest(t, router, http.MethodGet, "/api/v1/users?project_id="+b, nil, member)
 	if platform.Code != 403 {
 		t.Fatal("项目角色越权访问平台用户", platform.Code)
 	}
-	assign(a, "")
+	removed := performJSONRequest(t, router, http.MethodDelete, "/api/v1/projects/"+a+"/members/"+userID, nil, admin)
+	if removed.Code != http.StatusNoContent {
+		t.Fatal("移除项目访问失败", removed.Code, removed.Body.String())
+	}
+	// 角色仍在但已不在该项目：项目动作立即失效。
 	denied = performJSONRequest(t, router, http.MethodGet, "/api/v1/repositories?project_id="+a, nil, member)
 	if denied.Code != 403 {
 		t.Fatal("移除后旧会话仍可访问项目", denied.Code)
@@ -89,61 +99,59 @@ func TestProjectHTTPMembershipIsolationAndRevocation(t *testing.T) {
 	}
 }
 
-func TestProjectHTTPLastOwnerProtectionAndTransfer(t *testing.T) {
+func TestProjectHTTPMemberManagementKeepsLastManager(t *testing.T) {
 	router, cleanup := newAuthTestRouter(t)
 	defer cleanup()
 	admin := loginForDepartmentTest(t, router, "admin")
 	creator := createRoleForHTTPTest(t, router, admin, "owner-create", []string{"project.create"})
-	limited := createRoleForHTTPTest(t, router, admin, "owner-limited", []string{"project.read", "project.member.update"})
+	memberManager := createRoleForHTTPTest(t, router, admin, "owner-limited", []string{"project.read", "project.member.update"})
 	firstID := createUserForHTTPTest(t, router, admin, "owner-first", database.DefaultDepartmentID, []string{creator})
 	secondID := createUserForHTTPTest(t, router, admin, "owner-second", database.DefaultDepartmentID, nil)
-	managerID := createUserForHTTPTest(t, router, admin, "owner-manager", database.DefaultDepartmentID, nil)
+	managerID := createUserForHTTPTest(t, router, admin, "owner-manager", database.DefaultDepartmentID, []string{memberManager})
 	first := loginForDepartmentTest(t, router, "owner-first")
 	created := performJSONRequest(t, router, http.MethodPost, "/api/v1/projects", map[string]string{"name": "管理员移交回归"}, first)
 	var item struct{ Project struct{ ID string } }
 	if created.Code != http.StatusCreated || json.Unmarshal(created.Body.Bytes(), &item) != nil || item.Project.ID == "" {
 		t.Fatalf("普通用户创建项目失败: status=%d body=%s", created.Code, created.Body.String())
 	}
-	assign := func(actor *http.Cookie, userID, roleID string, expected int) *httptest.ResponseRecorder {
+	memberPath := func(userID string) string { return "/api/v1/projects/" + item.Project.ID + "/members/" + userID }
+	add := func(actor *http.Cookie, userID string, expected int) {
 		t.Helper()
-		response := performJSONRequest(t, router, http.MethodPut, "/api/v1/projects/"+item.Project.ID+"/members/"+userID, map[string]string{"role_id": roleID}, actor)
-		if response.Code != expected {
-			t.Fatalf("分配项目成员结果不符: status=%d want=%d body=%s", response.Code, expected, response.Body.String())
+		if response := performJSONRequest(t, router, http.MethodPut, memberPath(userID), nil, actor); response.Code != expected {
+			t.Fatalf("添加项目成员结果不符: status=%d want=%d body=%s", response.Code, expected, response.Body.String())
 		}
-		return response
 	}
-	assign(first, firstID, "", http.StatusForbidden)
-	assign(first, secondID, access.ProjectOwnerRoleID, http.StatusNoContent)
+	remove := func(actor *http.Cookie, userID string, expected int) {
+		t.Helper()
+		if response := performJSONRequest(t, router, http.MethodDelete, memberPath(userID), nil, actor); response.Code != expected {
+			t.Fatalf("移除项目成员结果不符: status=%d want=%d body=%s", response.Code, expected, response.Body.String())
+		}
+	}
 	second := loginForDepartmentTest(t, router, "owner-second")
-	viewer := "bbf0404f-7165-5119-8620-194a3fab6c02"
-	assign(second, firstID, viewer, http.StatusNoContent)
-	assign(admin, managerID, limited, http.StatusNoContent)
 	manager := loginForDepartmentTest(t, router, "owner-manager")
-	assign(first, managerID, viewer, http.StatusForbidden)
-	for _, roleID := range []string{"", limited} {
-		response := assign(manager, secondID, roleID, http.StatusConflict)
-		var rejected struct{ Code, Message string }
-		if err := json.Unmarshal(response.Body.Bytes(), &rejected); err != nil || rejected.Code != "project_conflict" || rejected.Message != access.ErrProjectLastOwner.Error() {
-			t.Fatalf("最后管理员未返回稳定中文冲突: response=%s err=%v", response.Body.String(), err)
-		}
-	}
-	detail := performJSONRequest(t, router, http.MethodGet, "/api/v1/projects/"+item.Project.ID, nil, second)
+	add(first, secondID, http.StatusNoContent)
+	add(first, managerID, http.StatusNoContent)
+	// 项目创建者不能移除自己，避免项目失去管理入口。
+	remove(first, firstID, http.StatusForbidden)
+	// 只有项目访问、没有成员管理权限的成员不能移除其他人。
+	remove(second, firstID, http.StatusForbidden)
+	// 成员管理权限来自角色，与项目访问范围一起决定能否移除成员。
+	remove(manager, secondID, http.StatusNoContent)
+	detail := performJSONRequest(t, router, http.MethodGet, "/api/v1/projects/"+item.Project.ID, nil, first)
 	var members struct {
 		Members []struct {
 			UserID string `json:"user_id"`
-			RoleID string `json:"role_id"`
-		}
+		} `json:"members"`
 	}
 	if detail.Code != http.StatusOK || json.Unmarshal(detail.Body.Bytes(), &members) != nil {
 		t.Fatalf("不能读回被拒绝操作后的成员: status=%d body=%s", detail.Code, detail.Body.String())
 	}
-	roles := map[string]string{}
+	remaining := map[string]bool{}
 	for _, member := range members.Members {
-		roles[member.UserID] = member.RoleID
+		remaining[member.UserID] = true
 	}
-	if len(roles) != 3 || roles[firstID] != viewer || roles[secondID] != access.ProjectOwnerRoleID || roles[managerID] != limited {
-		t.Fatalf("拒绝请求改变了成员: %+v", roles)
+	if len(remaining) != 2 || !remaining[firstID] || !remaining[managerID] || remaining[secondID] {
+		t.Fatalf("拒绝请求改变了成员: %+v", remaining)
 	}
-	assign(admin, secondID, "", http.StatusNoContent)
-	assign(admin, firstID, access.ProjectOwnerRoleID, http.StatusNoContent)
+	remove(first, managerID, http.StatusNoContent)
 }

@@ -51,7 +51,7 @@ func newStreamBoundaryFixture(t *testing.T) *streamBoundaryFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, f.project.ID, f.user.ID, access.ProjectOwnerRoleID); err != nil {
+	if err := grantProjectRole(context.Background(), f.deps.Access, f.admin, f.project.ID, f.user.ID, access.ProjectOwnerRoleID); err != nil {
 		t.Fatal(err)
 	}
 	f.cookie = loginForDepartmentTest(t, router, f.user.Username)
@@ -62,6 +62,15 @@ func (f *streamBoundaryFixture) scope() context.Context {
 	return database.WithDepartmentScope(context.Background(), database.DepartmentScope{
 		UserID: f.user.ID, DepartmentID: f.project.DepartmentID, ProjectID: f.project.ID,
 	})
+}
+
+// setRoles 让夹具用户只持有指定全局角色。
+// 角色是全局权限集合，若保留夹具默认的项目管理员角色，针对单个角色动作的撤权断言会被它掩盖。
+func (f *streamBoundaryFixture) setRoles(t *testing.T, roleIDs ...string) {
+	t.Helper()
+	if err := f.deps.Access.SetUserRoles(context.Background(), f.user.ID, roleIDs); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (f *streamBoundaryFixture) authorize(permissions ...string) func() bool {
@@ -149,13 +158,13 @@ func removeStreamBoundaryMembership(t *testing.T, f *streamBoundaryFixture) {
 	if err := f.deps.Access.SetUserPermissions(context.Background(), f.user.ID, access.UserPermissionOverrides{Allow: []string{"application.read"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, f.project.ID, f.user.ID, ""); err != nil {
+	if err := grantProjectRole(context.Background(), f.deps.Access, f.admin, f.project.ID, f.user.ID, ""); err != nil {
 		t.Fatal(err)
 	}
-	// 单独的动作允许不能绕过项目成员边界。
+	// 项目内动作需要成员资格：个人允许不能绕过项目成员边界。
 	allowed, err := f.deps.Access.HasPermission(f.scope(), f.user, "application.read")
-	if err != nil || !allowed {
-		t.Fatalf("用例未保留个人动作允许: allowed=%v err=%v", allowed, err)
+	if err != nil || allowed {
+		t.Fatalf("个人动作允许绕过了项目成员撤销: allowed=%v err=%v", allowed, err)
 	}
 }
 

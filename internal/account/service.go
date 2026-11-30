@@ -29,7 +29,6 @@ const (
 var (
 	ErrInvalidUser        = errors.New("用户信息无效")
 	ErrInvalidPassword    = errors.New("密码格式无效")
-	ErrCurrentPassword    = errors.New("当前密码不正确")
 	ErrPasswordUnchanged  = errors.New("新密码不能与当前密码相同")
 	ErrUsernameExists     = errors.New("用户名已存在")
 	ErrUserNotFound       = errors.New("用户不存在")
@@ -342,9 +341,9 @@ func (s *Service) ResetPassword(ctx context.Context, username, password string) 
 
 // ChangePassword 只允许用户修改自己的本地密码。修改成功后递增认证版本，
 // 使其他设备和当前设备的旧会话统一失效。
-func (s *Service) ChangePassword(ctx context.Context, userID, currentPassword, newPassword string) error {
-	if strings.TrimSpace(userID) == "" || currentPassword == "" {
-		return ErrCurrentPassword
+func (s *Service) ChangePassword(ctx context.Context, userID, newPassword string) error {
+	if strings.TrimSpace(userID) == "" {
+		return ErrUserNotFound
 	}
 	if err := ValidatePassword(newPassword); err != nil {
 		return err
@@ -357,14 +356,7 @@ func (s *Service) ChangePassword(ctx context.Context, userID, currentPassword, n
 		}
 		return fmt.Errorf("读取当前用户失败: %w", err)
 	}
-	matched, err := auth.ComparePassword(currentPassword, user.PasswordHash)
-	if err != nil {
-		return fmt.Errorf("校验当前密码失败: %w", err)
-	}
-	if !matched {
-		return ErrCurrentPassword
-	}
-	matched, err = auth.ComparePassword(newPassword, user.PasswordHash)
+	matched, err := auth.ComparePassword(newPassword, user.PasswordHash)
 	if err != nil {
 		return fmt.Errorf("校验新密码失败: %w", err)
 	}

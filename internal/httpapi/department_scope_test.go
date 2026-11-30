@@ -278,37 +278,9 @@ func createUserForHTTPTest(t *testing.T, router http.Handler, cookie *http.Cooki
 		t.Fatalf("创建测试用户 %s 失败: status=%d body=%s", username, response.Code, response.Body.String())
 	}
 
-	// 测试用户显式加入初始项目，平台角色不会自动赋予项目能力。
+	// 角色的项目内权限只在拥有项目访问范围时生效：测试用户显式加入初始项目。
 	if len(roleIDs) > 0 {
-		roles := performJSONRequest(t, router, http.MethodGet, "/api/v1/roles", nil, cookie)
-		var roleList struct {
-			Roles []struct {
-				ID          string
-				Permissions []string
-			}
-		}
-		if err := json.Unmarshal(roles.Body.Bytes(), &roleList); err != nil {
-			t.Fatal(err)
-		}
-		var codes []string
-		for _, r := range roleList.Roles {
-			for _, id := range roleIDs {
-				if r.ID == id {
-					for _, code := range r.Permissions {
-						if access.ProjectPermission(code) {
-							codes = append(codes, code)
-						}
-					}
-				}
-			}
-		}
-		if len(codes) > 0 {
-			projectRole := createRoleForHTTPTest(t, router, cookie, "project-"+username, codes)
-			assigned := performJSONRequest(t, router, http.MethodPut, "/api/v1/projects/"+database.DefaultProjectID(departmentID)+"/members/"+payload.User.ID, map[string]string{"role_id": projectRole}, cookie)
-			if assigned.Code != 204 {
-				t.Fatal(assigned.Code, assigned.Body.String())
-			}
-		}
+		bindRoleAndProjectForHTTPTest(t, router, cookie, payload.User.ID, "", database.DefaultProjectID(departmentID))
 	}
 	return payload.User.ID
 }

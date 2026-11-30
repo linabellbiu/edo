@@ -64,7 +64,7 @@ func newApplicationSharingFixture(t *testing.T) (*streamBoundaryFixture, *http.C
 		"application.read", "application.delete", access.PermissionApplicationAssign, "workflow.read",
 		"pipeline_run.read", "pipeline_run.execute", access.PermissionRepositoryRead,
 	})
-	if err := f.deps.Access.SetProjectMember(ctx, f.admin, f.project.ID, f.user.ID, role); err != nil {
+	if err := grantProjectRole(ctx, f.deps.Access, f.admin, f.project.ID, f.user.ID, role); err != nil {
 		t.Fatal(err)
 	}
 	f.cookie = loginForDepartmentTest(t, router, f.user.Username)

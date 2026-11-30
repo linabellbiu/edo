@@ -140,7 +140,7 @@ func TestProjectResourcesHTTPIndependentPermissionsAndExactAssignmentRemoval(t *
 		t.Fatal(err)
 	}
 	readRole := createRoleForHTTPTest(t, f.router, admin, "project-resource-read-only", []string{access.PermissionProjectResourceRead})
-	if err := f.deps.Access.SetProjectMember(t.Context(), f.admin, f.project.ID, f.user.ID, readRole); err != nil {
+	if err := grantProjectRole(t.Context(), f.deps.Access, f.admin, f.project.ID, f.user.ID, readRole); err != nil {
 		t.Fatal(err)
 	}
 	catalog := projectResourceHTTPList(t, f, f.cookie, f.project.ID, owner, "application", false)
@@ -157,7 +157,7 @@ func TestProjectResourcesHTTPIndependentPermissionsAndExactAssignmentRemoval(t *
 		t.Fatalf("请求头不能改写URL目标项目授权: %d %s", response.Code, response.Body.String())
 	}
 	assignRole := createRoleForHTTPTest(t, f.router, admin, "project-resource-assigner", []string{access.PermissionProjectResourceRead, access.PermissionProjectResourceAssign})
-	if err := f.deps.Access.SetProjectMember(t.Context(), f.admin, f.project.ID, f.user.ID, assignRole); err != nil {
+	if err := grantProjectRole(t.Context(), f.deps.Access, f.admin, f.project.ID, f.user.ID, assignRole); err != nil {
 		t.Fatal(err)
 	}
 	catalog = projectResourceHTTPList(t, f, f.cookie, f.project.ID, owner, "application", false)
@@ -189,7 +189,7 @@ func TestProjectResourcesHTTPApplicationRemovalHidesDerivedEntrypoints(t *testin
 		t.Fatal(err)
 	}
 	role := createRoleForHTTPTest(t, f.router, admin, "project-resource-app-reader", []string{"application.read", "workflow.read", "pipeline_run.read"})
-	if err := f.deps.Access.SetProjectMember(t.Context(), f.admin, owner, f.user.ID, role); err != nil {
+	if err := grantProjectRole(t.Context(), f.deps.Access, f.admin, owner, f.user.ID, role); err != nil {
 		t.Fatal(err)
 	}
 	before := deliveryVariableProjectRequest(t, f, f.cookie, http.MethodGet, "/applications/"+appID+"/workflows", owner, nil)

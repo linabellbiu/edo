@@ -88,14 +88,14 @@ func TestChangePasswordInvalidatesCurrentSession(t *testing.T) {
 		t.Fatalf("登录失败: status=%d body=%s", login.Code, login.Body.String())
 	}
 	cookie := login.Result().Cookies()[0]
-	wrong := performJSONRequest(t, router, http.MethodPut, "/api/v1/auth/password", map[string]string{
-		"current_password": "wrong password", "new_password": "654321",
+	unchanged := performJSONRequest(t, router, http.MethodPut, "/api/v1/auth/password", map[string]string{
+		"new_password": "correct horse battery staple",
 	}, cookie)
-	if wrong.Code != http.StatusBadRequest {
-		t.Fatalf("错误的当前密码未被拒绝: status=%d body=%s", wrong.Code, wrong.Body.String())
+	if unchanged.Code != http.StatusBadRequest {
+		t.Fatalf("重复使用旧密码未被拒绝: status=%d body=%s", unchanged.Code, unchanged.Body.String())
 	}
 	changed := performJSONRequest(t, router, http.MethodPut, "/api/v1/auth/password", map[string]string{
-		"current_password": "correct horse battery staple", "new_password": "654321",
+		"new_password": "654321",
 	}, cookie)
 	if changed.Code != http.StatusOK {
 		t.Fatalf("修改密码失败: status=%d body=%s", changed.Code, changed.Body.String())

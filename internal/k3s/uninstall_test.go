@@ -363,7 +363,7 @@ func TestUninstallPermissionIsIndependentFreshAndSourceMayBeColleague(t *testing
 		t.Fatal("测试用户名超过数据库列允许的长度")
 	}
 	role := model.Role{ID: uuid.NewString(), Name: "uninstall-" + uuid.NewString(), DisplayName: "仅卸载", CreatedAt: time.Now(), UpdatedAt: time.Now()}
-	for _, value := range []any{&actor, &role, &model.RolePermission{RoleID: role.ID, Permission: access.PermissionK3sUninstall}, &model.RolePermission{RoleID: role.ID, Permission: "cluster.read"}, &model.ProjectMember{ProjectID: f.host.ProjectID, UserID: actor.ID, RoleID: role.ID}} {
+	for _, value := range []any{&actor, &role, &model.RolePermission{RoleID: role.ID, Permission: access.PermissionK3sUninstall}, &model.RolePermission{RoleID: role.ID, Permission: "cluster.read"}, &model.UserRole{UserID: actor.ID, RoleID: role.ID}, &model.ProjectMember{ProjectID: f.host.ProjectID, UserID: actor.ID}} {
 		if err := f.db.Create(value).Error; err != nil {
 			t.Fatal(err)
 		}

@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -42,9 +41,7 @@ func TestStreamAuthorizationRejectsRevokedProjectActionBeforeCasbinReload(t *tes
 			t.Run(permission+"/"+change, func(t *testing.T) {
 				f := newStreamBoundaryFixture(t)
 				roleID := deliveryVariableProjectRole(t, f, "stream-fresh-grant", []string{permission})
-				if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, f.project.ID, f.user.ID, roleID); err != nil {
-					t.Fatal(err)
-				}
+				f.setRoles(t, roleID)
 				authorized := f.authorize(permission)
 				if !authorized() {
 					t.Fatal("撤权前的当前动作必须允许，不能用始终拒绝的实现通过测试")
@@ -61,9 +58,7 @@ func TestStreamAuthorizationRejectsRevokedProjectActionBeforeCasbinReload(t *tes
 func TestStreamAuthorizationKeepsAnyCurrentGrantWithoutTrustingOtherStaleGrants(t *testing.T) {
 	f := newStreamBoundaryFixture(t)
 	roleID := deliveryVariableProjectRole(t, f, "stream-fresh-any", []string{"application.read", "pipeline_run.read"})
-	if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, f.project.ID, f.user.ID, roleID); err != nil {
-		t.Fatal(err)
-	}
+	f.setRoles(t, roleID)
 	authorized := f.authorize("application.read", "pipeline_run.read")
 	if !authorized() {
 		t.Fatal("两个当前有效读取动作不应被拒绝")
@@ -81,9 +76,7 @@ func TestStreamAuthorizationKeepsAnyCurrentGrantWithoutTrustingOtherStaleGrants(
 func TestStateWebSocketFreshAuthorizationFiltersRevokedResourceWhileAnotherReadRemains(t *testing.T) {
 	f := newStreamBoundaryFixture(t)
 	roleID := deliveryVariableProjectRole(t, f, "stream-fresh-resource-filter", []string{"application.read", "pipeline_run.read"})
-	if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, f.project.ID, f.user.ID, roleID); err != nil {
-		t.Fatal(err)
-	}
+	f.setRoles(t, roleID)
 	server := httptest.NewServer(f.router)
 	t.Cleanup(server.Close)
 	header := http.Header{"Cookie": []string{f.cookie.String()}, "X-EDO-Project-ID": []string{f.project.ID}}

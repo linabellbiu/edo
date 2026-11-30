@@ -146,16 +146,12 @@ func TestAssignmentsRequireFreshOwnerAndTargetPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader, err := f.access.CreateRole(t.Context(), access.RoleInput{Name: "assignment-reader", DisplayName: "应用读者", Permissions: []string{"application.read"}})
-	if err != nil {
-		t.Fatal(err)
-	}
 	user, err := f.access.CreateUser(t.Context(), "assignment-user", "分配用户", "correct horse battery staple", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{f.app.ProjectID, f.target.ID} {
-		if err := f.access.SetProjectMember(t.Context(), f.admin, id, user.ID, role.ID); err != nil {
+		if err := grantProjectRole(t.Context(), f.access, f.admin, id, user.ID, role.ID); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -168,8 +164,8 @@ func TestAssignmentsRequireFreshOwnerAndTargetPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 模拟其他实例已撤销目标权限，本实例策略仍保留旧结果。
-	if err := f.db.Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", f.target.ID, user.ID).Update("role_id", reader.ID).Error; err != nil {
+	// 模拟其他实例已撤销目标项目的访问范围，本实例策略仍保留旧结果。
+	if err := f.db.Where("project_id = ? AND user_id = ?", f.target.ID, user.ID).Delete(&model.ProjectMember{}).Error; err != nil {
 		t.Fatal(err)
 	}
 	after, err := f.service.Get(ctx, f.app.ID, user)
@@ -187,7 +183,8 @@ func TestAssignmentsRequireFreshOwnerAndTargetPermissions(t *testing.T) {
 	if _, _, err := f.service.Set(ctx, f.app.ID, user, Input{ProjectIDs: []string{f.target.ID}, Revision: cleared.Revision, Audit: auditOK}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("不能重新授予无目标权限的分配：%v", err)
 	}
-	if err := f.db.Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", f.app.ProjectID, user.ID).Update("role_id", reader.ID).Error; err != nil {
+	// 原项目撤权：移除成员访问范围，角色即使不再包含分配权限也不能继续管理。
+	if err := f.db.Where("project_id = ? AND user_id = ?", f.app.ProjectID, user.ID).Delete(&model.ProjectMember{}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.service.Get(ctx, f.app.ID, user); !errors.Is(err, ErrForbidden) {

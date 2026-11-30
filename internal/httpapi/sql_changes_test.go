@@ -122,7 +122,7 @@ func (f *sqlChangeHTTPFixture) user(t *testing.T, name string, codes ...string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.deps.Access.SetProjectMember(ctx, admin, database.DefaultProjectID(user.DepartmentID), user.ID, role.ID); err != nil {
+	if err := grantProjectRole(ctx, f.deps.Access, admin, database.DefaultProjectID(user.DepartmentID), user.ID, role.ID); err != nil {
 		t.Fatal(err)
 	}
 	token, _, err := f.deps.Sessions.Create(ctx, user.ID, user.AuthVersion)
@@ -425,13 +425,14 @@ func TestSQLChangeHTTPQueuedExecutionRechecksProjectMembership(t *testing.T) {
 		t.Fatal(err)
 	}
 	projectID := database.DefaultProjectID(f.creator.DepartmentID)
-	if err := f.deps.Access.SetProjectMember(ctx, admin, projectID, f.creator.ID, ""); err != nil {
+	if err := grantProjectRole(ctx, f.deps.Access, admin, projectID, f.creator.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	permissionCtx := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: f.creator.ID, DepartmentID: f.creator.DepartmentID, ProjectID: projectID})
+	// 个人允许仍保存在数据库中，但项目成员关系已撤销：实时授权必须在项目范围内拒绝。
 	allowed, err := f.deps.Access.HasPermission(permissionCtx, f.creator, "sql_change.execute")
-	if err != nil || !allowed {
-		t.Fatalf("用例没有保留个人动作允许: allowed=%v err=%v", allowed, err)
+	if err != nil || allowed {
+		t.Fatalf("个人允许绕过了项目成员撤销: allowed=%v err=%v", allowed, err)
 	}
 	f.consume(t, "execute", queued, sqlchange.ErrForbidden)
 	finished := sqlChangeHTTPDetail(t, f.request(t, http.MethodGet, "/"+change.Change.ID, nil, f.admin, 200))

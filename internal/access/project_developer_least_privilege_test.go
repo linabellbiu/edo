@@ -82,7 +82,7 @@ func TestProjectDeveloperPresetReconcilesLegacyPermissionsAndPreservesAssociatio
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := service.SetProjectMember(ctx, admin, project.ID, developer.ID, projectDeveloperRoleIDForTest); err != nil {
+	if err := grantProjectRole(ctx, service, admin, project.ID, developer.ID, projectDeveloperRoleIDForTest); err != nil {
 		t.Fatal(err)
 	}
 	custom, err := service.CreateRole(ctx, RoleInput{Name: "developer-custom-protection", DisplayName: "独立审批策略维护", Permissions: []string{"project.read", "environment_policy.read", "environment_policy.update"}})
@@ -93,7 +93,7 @@ func TestProjectDeveloperPresetReconcilesLegacyPermissionsAndPreservesAssociatio
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := service.SetProjectMember(ctx, admin, project.ID, customUser.ID, custom.ID); err != nil {
+	if err := grantProjectRole(ctx, service, admin, project.ID, customUser.ID, custom.ID); err != nil {
 		t.Fatal(err)
 	}
 	// 模拟已有实例中的旧模板，并额外证明不会保留模板中的敏感及平台权限。

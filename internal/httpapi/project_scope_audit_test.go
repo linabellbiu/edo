@@ -40,16 +40,9 @@ func TestProjectScopeWriteRejectionAuditHTTP(t *testing.T) {
 	if created.Code != http.StatusCreated || json.Unmarshal(created.Body.Bytes(), &project) != nil || project.Project.ID == "" {
 		t.Fatalf("创建独立项目失败: status=%d", created.Code)
 	}
-	for _, operation := range []struct {
-		path string
-		body any
-	}{
-		{"/api/v1/projects/" + project.Project.ID + "/members/" + userID, map[string]string{"role_id": "bbf0404f-7165-5119-8620-194a3fab6c02"}},
-		{"/api/v1/projects/" + project.Project.ID, map[string]any{"name": "审计停用项目", "is_active": false}},
-	} {
-		if got := performJSONRequest(t, router, http.MethodPut, operation.path, operation.body, admin); got.Code != http.StatusNoContent {
-			t.Fatalf("准备停用项目失败: status=%d", got.Code)
-		}
+	bindRoleAndProjectForHTTPTest(t, router, admin, userID, "bbf0404f-7165-5119-8620-194a3fab6c02", project.Project.ID)
+	if got := performJSONRequest(t, router, http.MethodPut, "/api/v1/projects/"+project.Project.ID, map[string]any{"name": "审计停用项目", "is_active": false}, admin); got.Code != http.StatusNoContent {
+		t.Fatalf("准备停用项目失败: status=%d", got.Code)
 	}
 	entries := func(requestID string) []model.AuditLog {
 		t.Helper()
@@ -224,9 +217,7 @@ func TestProjectScopeWriteRejectionAuditHTTP(t *testing.T) {
 		}
 	})
 	t.Run("已准入写沿用原审计且不重复", func(t *testing.T) {
-		if response := performJSONRequest(t, router, http.MethodPut, "/api/v1/projects/"+projectID+"/members/"+userID, map[string]string{"role_id": "bbf0404f-7165-5119-8620-194a3fab6c02"}, admin); response.Code != http.StatusNoContent {
-			t.Fatalf("正常加入测试项目失败: %d", response.Code)
-		}
+		bindRoleAndProjectForHTTPTest(t, router, admin, userID, "bbf0404f-7165-5119-8620-194a3fab6c02", projectID)
 		response, requestID := request(http.MethodPost, path, projectID, member)
 		rows := entries(requestID)
 		if response.Code != http.StatusForbidden || len(rows) != 1 || rows[0].Action != "pipeline.prepare" || rows[0].Result != model.AuditDenied {

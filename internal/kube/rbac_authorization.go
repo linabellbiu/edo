@@ -109,12 +109,17 @@ func compileRBACSubject(cluster *model.KubernetesCluster, policy model.Kubernete
 	userID := fresh.User.ID
 	plan := &rbacSubjectPlan{policy: policy, userID: userID, namespaced: map[string][]rbacv1.PolicyRule{}, clusterRules: []rbacv1.PolicyRule{}}
 	plan.freshDigest = fresh.Digest
-	if fresh.RoleID == "" {
+	roleIDs := make(map[string]struct{}, len(fresh.Roles))
+	for _, id := range fresh.Roles {
+		roleIDs[id] = struct{}{}
+	}
+	if len(roleIDs) == 0 {
 		return nil, ErrRBACForbidden
 	}
 	scopes := map[string]map[string]bool{}
 	for _, grant := range grants {
-		if grant.RoleID != fresh.RoleID {
+		// 角色是全局的，项目内生效仍要求成员资格；这里取用户全部角色对应的授权。
+		if _, ok := roleIDs[grant.RoleID]; !ok {
 			continue
 		}
 		codes := []string{}

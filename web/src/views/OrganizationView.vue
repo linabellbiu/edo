@@ -17,6 +17,7 @@ interface DepartmentMember {
  is_active:boolean
  is_superuser?:boolean
  role_ids?:string[]
+ project_ids?:string[]
  role_names?:Record<string,string>
  permission_overrides?:{ allow:string[]; deny:string[] }
  effective_permissions?:string[]
@@ -51,10 +52,12 @@ const addUserForm=reactive({department_id:'',user_ids:[] as string[]})
 const createUserForm=reactive({username:'',nickname:'',password:'',department_id:'',role_ids:[] as string[]})
 const userDepartmentForm=reactive({department_id:''})
 const editingUser=ref<DepartmentMember|null>(null)
-const accessForm=reactive({role_ids:[] as string[],effects:{} as Record<string,'inherit'|'allow'|'deny'>})
+const accessForm=reactive({role_ids:[] as string[],project_ids:[] as string[],effects:{} as Record<string,'inherit'|'allow'|'deny'>})
 const accessPermissionQuery=ref(''),accessOnlyChanged=ref(false)
 const candidateUsers=ref<DepartmentMember[]>([]),candidatesLoading=ref(false),candidatesError=ref('')
 const roles=ref<RoleOption[]>([]),permissions=ref<PermissionCatalogItem[]>([]),rolesLoading=ref(false)
+const assignableProjects=ref<Array<{id:string;name:string}>>([]),projectsLoading=ref(false)
+const projectOptions=computed(()=>assignableProjects.value.map(item=>({value:item.id,label:item.name})))
 
 const canReadMembers=computed(()=>auth.canAny(['user.read','user.create','user.update','user.delete']))
 const canReadDepartments=computed(()=>auth.canAny(['department.read','department.create','department.update','department.delete']))
@@ -84,8 +87,13 @@ const canReadRoles=computed(()=>authorizationAvailable()&&auth.canAny(['role.rea
 const canReadPermissions=computed(()=>authorizationAvailable()&&auth.canAny(['role.read','role.create','role.update','role.delete','user.update']))
 
 function canDelegatePermission(code:string){
- return authorizationAvailable()&&Boolean(auth.user?.is_superuser||auth.permissions.has(code))
+ if(!authorizationAvailable())return false
+ if(auth.user?.is_superuser)return true
+ // 项目权限不在账号配置里判定：能否使用取决于该用户是否有项目访问范围。
+ if(permissionScopes.value.get(code)==='project')return true
+ return auth.permissions.has(code)
 }
+const permissionScopes=computed(()=>new Map(permissions.value.map(item=>[item.code,item.scope])))
 function canCreateUserInDepartment(department?:Department|null){
  if(!canCreateUser.value)return false
  if(auth.user?.is_superuser)return department?true:rows.value.length>0
@@ -127,9 +135,8 @@ const movableUserOptions=computed(()=>candidateUsers.value
   return {value:user.id,label:`${display} · ${deptName}`}
  }))
 const delegableRoleOptions=computed(()=>roles.value.map(item=>{
- const projectOnly=item.permissions.length>0&&item.permissions.every(code=>permissions.value.find(p=>p.code===code)?.scope==='project')
- const disabled=projectOnly||!item.permissions.every(code=>canDelegatePermission(code))
- return {value:item.id,label:projectOnly?`${item.display_name}（${t('workspace.projectScope')}）`:disabled?`${item.display_name}（超出可委派范围）`:item.display_name,disabled}
+ const disabled=!item.permissions.every(code=>canDelegatePermission(code))
+ return {value:item.id,label:disabled?`${item.display_name}（超出可委派范围）`:item.display_name,disabled}
 }))
 const userRoleLabels=computed(()=>new Map(members.value.map(item=>[
  item.id,
@@ -328,6 +335,18 @@ async function loadMembers(current:()=>boolean){
  }catch{if(current())membersError.value=t('workspace.memberLoadFailed')}
  finally{if(current())membersLoading.value=false}
 }
+async function loadAssignableProjects(){
+ if(projectsLoading.value||assignableProjects.value.length)return
+ projectsLoading.value=true
+ try{
+  const response=await client.get<{projects:Array<{id:string;name:string}>}>('/projects?scope=assignable')
+  assignableProjects.value=response.data.projects||[]
+ }catch(error){
+  message.error(apiErrorMessage(error))
+ }finally{
+  projectsLoading.value=false
+ }
+}
 async function loadAccessCatalog(current:()=>boolean){
  if(!canReadRoles.value)return
  rolesLoading.value=true
@@ -412,6 +431,7 @@ function openAccess(item:DepartmentMember){
  const revision=++drawerRevision,scope=scopeIdentity()
  editingUser.value=item
  accessForm.role_ids=[...(item.role_ids||[])]
+ accessForm.project_ids=[...(item.project_ids||[])]
  accessForm.effects={}
  accessPermissionQuery.value=''
  accessOnlyChanged.value=false
@@ -422,7 +442,7 @@ function openAccess(item:DepartmentMember){
   void loadAccessCatalog(()=>!disposed&&revision===drawerRevision&&authorizationAvailable()&&scope===scopeIdentity()&&accessOpen.value)
  }
 }
-function closeAccess(){if(!saving.value){drawerRevision++;accessOpen.value=false;editingUser.value=null;accessForm.role_ids=[];accessForm.effects={};accessPermissionQuery.value='';accessOnlyChanged.value=false}}
+function closeAccess(){if(!saving.value){drawerRevision++;accessOpen.value=false;editingUser.value=null;accessForm.role_ids=[];accessForm.project_ids=[];accessForm.effects={};accessPermissionQuery.value='';accessOnlyChanged.value=false}}
 
 async function submitAddUsers(){
  if(!authorizationAvailable()||!canAddUser.value||saving.value)return
@@ -514,7 +534,7 @@ async function saveAccess(){
  const current=beginMutation()
  saving.value=true
  try{
-  await client.put(`/users/${encodeURIComponent(target.id)}/access`,{role_ids:[...accessForm.role_ids],allow,deny})
+  await client.put(`/users/${encodeURIComponent(target.id)}/access`,{role_ids:[...accessForm.role_ids],project_ids:[...accessForm.project_ids],allow,deny})
   if(!current())return
   message.success(t('workspace.accessSaved'))
   accessOpen.value=false
@@ -715,7 +735,7 @@ onMounted(load)
   <a-form-item name="nickname" :label="t('workspace.nickname')"><a-input v-model:value="createUserForm.nickname" :maxlength="64"/></a-form-item>
   <a-form-item name="department_id" :label="t('workspace.department')" required :extra="auth.user?.is_superuser?undefined:t('workspace.createUserDepartmentHint')"><a-select v-model:value="createUserForm.department_id" show-search option-filter-prop="label" :disabled="!auth.user?.is_superuser||!authorizationAvailable()" :placeholder="t('workspace.selectDepartment')" :options="departmentOptions" :open="createUserSelectOpen.department" @dropdown-visible-change="(open:boolean)=>changeCreateUserSelectOpen('department',open)" @input-key-down="(event:KeyboardEvent)=>createUserSelectKeydown('department',event)"/></a-form-item>
   <a-form-item name="password" :label="t('workspace.initialPassword')" required><a-input-password v-model:value="createUserForm.password" :maxlength="128" autocomplete="new-password"/></a-form-item>
-  <a-form-item v-if="knownCanReadRoles" name="role_ids" :label="t('workspace.platformRoles')" :extra="t('workspace.platformRoleHint')"><a-select v-model:value="createUserForm.role_ids" mode="multiple" show-search option-filter-prop="label" :loading="rolesLoading" :disabled="!authorizationAvailable()" :placeholder="t('workspace.selectRoles')" :options="delegableRoleOptions" :open="createUserSelectOpen.roles" @dropdown-visible-change="(open:boolean)=>changeCreateUserSelectOpen('roles',open)" @input-key-down="(event:KeyboardEvent)=>createUserSelectKeydown('roles',event)"/></a-form-item>
+  <a-form-item v-if="knownCanReadRoles" name="role_ids" :label="t('workspace.roles')" :extra="t('workspace.roleHint')"><a-select v-model:value="createUserForm.role_ids" mode="multiple" show-search option-filter-prop="label" :loading="rolesLoading" :disabled="!authorizationAvailable()" :placeholder="t('workspace.selectRoles')" :options="delegableRoleOptions" :open="createUserSelectOpen.roles" @dropdown-visible-change="(open:boolean)=>changeCreateUserSelectOpen('roles',open)" @input-key-down="(event:KeyboardEvent)=>createUserSelectKeydown('roles',event)"/></a-form-item>
  </a-form>
  <template #footer><div class="drawer-actions"><a-button :disabled="saving" @click="closeCreateUser">{{t('workspace.cancel')}}</a-button><a-button type="primary" :loading="saving" :disabled="!authorizationAvailable()||!createUserForm.username.trim()||!createUserForm.password||!createUserForm.department_id" @click="submitCreateUser">{{t('workspace.createUser')}}</a-button></div></template>
 </a-drawer>
@@ -731,11 +751,20 @@ onMounted(load)
   <section class="access-role-section">
    <header>
     <div>
-     <h3>{{t('workspace.platformRoles')}}</h3>
-     <small>{{t('workspace.platformRoleHint')}}</small>
+     <h3>{{t('workspace.roles')}}</h3>
+     <small>{{t('workspace.roleHint')}}</small>
     </div>
    </header>
    <a-select v-model:value="accessForm.role_ids" mode="multiple" style="width:100%" :disabled="saving||!authorizationAvailable()" :options="delegableRoleOptions" :placeholder="t('workspace.selectRoles')"/>
+  </section>
+  <section class="access-role-section">
+   <header>
+    <div>
+     <h3>{{t('workspace.projectAccess')}}</h3>
+     <small>{{t('workspace.projectAccessHint')}}</small>
+    </div>
+   </header>
+   <a-select v-model:value="accessForm.project_ids" mode="multiple" show-search option-filter-prop="label" style="width:100%" :disabled="saving||!authorizationAvailable()" :loading="projectsLoading" :options="projectOptions" :placeholder="t('workspace.selectProjects')" @dropdown-visible-change="(open:boolean)=>{if(open)void loadAssignableProjects()}"/>
   </section>
   <section class="access-impact-summary">
    <article>

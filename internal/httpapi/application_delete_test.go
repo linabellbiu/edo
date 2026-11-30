@@ -17,20 +17,21 @@ func TestApplicationDeleteRequiresProjectPermissionAndRecordsAudit(t *testing.T)
 	path := "/applications/" + id
 	projectID := database.DefaultProjectID(f.admin.DepartmentID)
 	deleteRoleID := createRoleForHTTPTest(t, f.router, admin, "app-delete", []string{"application.read", "application.delete"})
-	if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, f.project.ID, f.user.ID, deleteRoleID); err != nil {
+	if err := grantProjectRole(context.Background(), f.deps.Access, f.admin, f.project.ID, f.user.ID, deleteRoleID); err != nil {
 		t.Fatal(err)
 	}
 	if response := deliveryVariableProjectRequest(t, f, f.cookie, http.MethodDelete, path, f.project.ID, nil); response.Code != http.StatusNotFound {
 		t.Fatalf("其他项目的普通成员不能删除未分配应用：%d %s", response.Code, response.Body.String())
 	}
 	roleID := createRoleForHTTPTest(t, f.router, admin, "app-edit-only", []string{"application.read", "application.update"})
-	if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, projectID, f.user.ID, roleID); err != nil {
+	// 角色是全局权限集合：替换后用户只剩编辑权限，删除权限必须来自独立授权。
+	if err := f.deps.Access.SetUserRoles(context.Background(), f.user.ID, []string{roleID}); err != nil {
 		t.Fatal(err)
 	}
 	if response := deliveryVariableProjectRequest(t, f, f.cookie, http.MethodDelete, path, projectID, nil); response.Code != http.StatusForbidden {
 		t.Fatalf("应用编辑权限不能代替删除授权：%d %s", response.Code, response.Body.String())
 	}
-	if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, projectID, f.user.ID, deleteRoleID); err != nil {
+	if err := grantProjectRole(context.Background(), f.deps.Access, f.admin, projectID, f.user.ID, deleteRoleID); err != nil {
 		t.Fatal(err)
 	}
 	if response := deliveryVariableProjectRequest(t, f, f.cookie, http.MethodDelete, path, projectID, nil); response.Code != http.StatusNoContent {

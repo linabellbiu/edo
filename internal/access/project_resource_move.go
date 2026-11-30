@@ -44,10 +44,12 @@ func (s *Service) ProjectResourceMoveTargets(ctx context.Context, actor *model.U
 		// 所有候选项目在一次查询中应用成员、角色及个人覆盖，拒绝优先于允许。
 		query = query.Where(`EXISTS (
 			SELECT 1 FROM project_members pm WHERE pm.project_id = projects.uuid AND pm.user_id = ?
-			AND (EXISTS (SELECT 1 FROM role_permissions rp WHERE rp.role_id = pm.role_id AND rp.permission = ?)
-			OR EXISTS (SELECT 1 FROM user_permissions up WHERE up.user_id = ? AND up.permission = ? AND up.effect = ?))
-		) AND NOT EXISTS (SELECT 1 FROM user_permissions denied WHERE denied.user_id = ? AND denied.permission = ? AND denied.effect = ?)`,
-			current.ID, PermissionProjectResourceMove, current.ID, PermissionProjectResourceMove, model.PermissionAllow,
+		) AND (EXISTS (
+			SELECT 1 FROM role_permissions rp JOIN user_roles ur ON ur.role_id = rp.role_id
+			WHERE ur.user_id = ? AND rp.permission = ?
+		) OR EXISTS (SELECT 1 FROM user_permissions up WHERE up.user_id = ? AND up.permission = ? AND up.effect = ?))
+		AND NOT EXISTS (SELECT 1 FROM user_permissions denied WHERE denied.user_id = ? AND denied.permission = ? AND denied.effect = ?)`,
+			current.ID, current.ID, PermissionProjectResourceMove, current.ID, PermissionProjectResourceMove, model.PermissionAllow,
 			current.ID, PermissionProjectResourceMove, model.PermissionDeny)
 	}
 	if err := query.Order("projects.name ASC, projects.uuid ASC").Find(&projects).Error; err != nil {

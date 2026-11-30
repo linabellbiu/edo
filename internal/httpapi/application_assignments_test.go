@@ -25,7 +25,7 @@ func applicationAssignmentHTTPFixture(t *testing.T) (*streamBoundaryFixture, *ht
 	applicationID := createApplicationForDepartmentTest(t, f.router, admin, "assignment_http", repositoryID)
 	role := createRoleForHTTPTest(t, f.router, admin, "application-assigner", []string{access.PermissionApplicationAssign})
 	for _, id := range []string{source, f.project.ID} {
-		if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, id, f.user.ID, role); err != nil {
+		if err := grantProjectRole(context.Background(), f.deps.Access, f.admin, id, f.user.ID, role); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -87,7 +87,8 @@ func TestApplicationAssignmentsHTTPUsesIndependentPermission(t *testing.T) {
 	f, admin, source, applicationID := applicationAssignmentHTTPFixture(t)
 	before := applicationAssignmentHTTPGet(t, f, source, applicationID)
 	role := createRoleForHTTPTest(t, f.router, admin, "application-unrelated-editor", []string{"application.update", "project.update", access.PermissionProjectResourceMove})
-	if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, source, f.user.ID, role); err != nil {
+	// 只保留与本用例无关的角色，确保不是分配权限在放行。
+	if err := f.deps.Access.SetUserRoles(context.Background(), f.user.ID, []string{role}); err != nil {
 		t.Fatal(err)
 	}
 	for _, method := range []string{http.MethodGet, http.MethodPut} {

@@ -24,7 +24,7 @@ func projectTransferHTTPFixture(t *testing.T) (*streamBoundaryFixture, *http.Coo
 	repositoryID := createRepositoryForDepartmentTest(t, f.router, admin, "project-move-repo")
 	roleID := createRoleForHTTPTest(t, f.router, admin, "project-resource-mover", []string{access.PermissionProjectResourceMove})
 	for _, id := range []string{source, f.project.ID} {
-		if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, id, f.user.ID, roleID); err != nil {
+		if err := grantProjectRole(context.Background(), f.deps.Access, f.admin, id, f.user.ID, roleID); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -40,7 +40,8 @@ func TestProjectResourceTransferRequiresBothProjectsAndCurrentPermission(t *test
 	input := projectTransferHTTPInput(f.project.ID, repositoryID)
 	readRole := createRoleForHTTPTest(t, f.router, admin, "project-resource-read-only", []string{"project.read", "project.update", "repository.update"})
 	for _, projectID := range []string{source, f.project.ID} {
-		if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, projectID, f.user.ID, readRole); err != nil {
+		// 角色是全局权限集合：只保留无移动权限的角色，两个项目都失去移动授权。
+		if err := f.deps.Access.SetUserRoles(context.Background(), f.user.ID, []string{readRole}); err != nil {
 			t.Fatal(err)
 		}
 		for _, path := range []string{"/project-resource-transfers/preview", "/project-resource-transfers"} {
@@ -49,12 +50,12 @@ func TestProjectResourceTransferRequiresBothProjectsAndCurrentPermission(t *test
 				t.Fatalf("项目或资源修改权限不能代替两端移动授权：project=%s status=%d body=%s", projectID, response.Code, response.Body.String())
 			}
 		}
-		if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, projectID, f.user.ID, roleID); err != nil {
+		if err := f.deps.Access.SetUserRoles(context.Background(), f.user.ID, []string{roleID}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// 模拟其他实例已撤权但本机 Casbin 未刷新，目录与预览仍应使用数据库中的当前授权。
-	if err := f.db.Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", f.project.ID, f.user.ID).Update("role_id", readRole).Error; err != nil {
+	// 模拟其他实例已撤掉目标项目访问但本机 Casbin 未刷新，目录与预览仍应使用数据库中的当前授权。
+	if err := f.deps.Access.RemoveProjectMember(context.Background(), f.admin, f.project.ID, f.user.ID); err != nil {
 		t.Fatal(err)
 	}
 	catalog := deliveryVariableProjectRequest(t, f, f.cookie, http.MethodGet, "/project-resource-transfers/catalog", source, nil)
@@ -127,7 +128,7 @@ func TestProjectResourceTransferAuditFailureRollsBack(t *testing.T) {
 }
 
 func TestProjectResourceTransferTransactionRechecksRevokedIdentity(t *testing.T) {
-	f, _, source, _, roleID := projectTransferHTTPFixture(t)
+	f, _, source, _, _ := projectTransferHTTPFixture(t)
 	scope := database.DepartmentScope{UserID: f.user.ID, DepartmentID: f.user.DepartmentID, ProjectID: source}
 	ctx := database.WithDepartmentScope(context.Background(), scope)
 	h := projectTransferHandler{access: f.deps.Access, logger: f.deps.Logger}
@@ -137,7 +138,8 @@ func TestProjectResourceTransferTransactionRechecksRevokedIdentity(t *testing.T)
 	if err := f.db.Transaction(authorize); err != nil {
 		t.Fatalf("有效授权不能被拒绝：%v", err)
 	}
-	if err := f.db.Where("role_id = ? AND permission = ?", roleID, access.PermissionProjectResourceMove).Delete(&model.RolePermission{}).Error; err != nil {
+	// 撤销全部角色绑定，模拟其他实例已撤权而本机仍持有旧策略。
+	if err := f.db.Where("user_id = ?", f.user.ID).Delete(&model.UserRole{}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := f.db.Transaction(authorize); !errors.Is(err, projecttransfer.ErrForbidden) {
@@ -146,7 +148,7 @@ func TestProjectResourceTransferTransactionRechecksRevokedIdentity(t *testing.T)
 }
 
 func TestProjectResourceTransferRequiresConfirmationAndFreshTargetAfterPreview(t *testing.T) {
-	f, admin, source, repositoryID, _ := projectTransferHTTPFixture(t)
+	f, _, source, repositoryID, _ := projectTransferHTTPFixture(t)
 	input := projectTransferHTTPInput(f.project.ID, repositoryID)
 	missingConfirmation := deliveryVariableProjectRequest(t, f, f.cookie, http.MethodPost, "/project-resource-transfers", source, input)
 	if missingConfirmation.Code != http.StatusConflict {
@@ -158,8 +160,8 @@ func TestProjectResourceTransferRequiresConfirmationAndFreshTargetAfterPreview(t
 		t.Fatalf("移动预览失败：%d %s err=%v", preview.Code, preview.Body.String(), err)
 	}
 	input["confirmation"] = plan.Confirmation
-	role := createRoleForHTTPTest(t, f.router, admin, "project-transfer-revoked-target", []string{"project.read"})
-	if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, f.project.ID, f.user.ID, role); err != nil {
+	// 角色是全局权限集合：目标项目撤权即移除成员访问范围。
+	if err := f.deps.Access.RemoveProjectMember(context.Background(), f.admin, f.project.ID, f.user.ID); err != nil {
 		t.Fatal(err)
 	}
 	response := deliveryVariableProjectRequest(t, f, f.cookie, http.MethodPost, "/project-resource-transfers", source, input)
@@ -197,7 +199,10 @@ func TestProjectResourceTransferAdminCannotMigrateApplicationAcrossDepartments(t
 		"resources": []map[string]string{{"kind": "application", "id": applicationID}},
 	}
 	// 即使遗留成员记录错误地跨部门关联，普通操作者仍不能读取或移动到该目标。
-	if err := f.db.Create(&model.ProjectMember{ProjectID: targetID, UserID: f.user.ID, RoleID: roleID}).Error; err != nil {
+	if err := f.db.Where("user_id = ? AND role_id = ?", f.user.ID, roleID).FirstOrCreate(&model.UserRole{UserID: f.user.ID, RoleID: roleID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Where("project_id = ? AND user_id = ?", targetID, f.user.ID).FirstOrCreate(&model.ProjectMember{ProjectID: targetID, UserID: f.user.ID}).Error; err != nil {
 		t.Fatal(err)
 	}
 	memberCatalog := deliveryVariableProjectRequest(t, f, f.cookie, http.MethodGet, "/project-resource-transfers/catalog", source, nil)

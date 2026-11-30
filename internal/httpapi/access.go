@@ -51,8 +51,10 @@ type setUserPermissionsRequest struct {
 
 type setUserAccessRequest struct {
 	RoleIDs *[]string `json:"role_ids" binding:"required,max=100,dive,max=36"`
-	Allow   *[]string `json:"allow" binding:"required,max=512,dive,max=96"`
-	Deny    *[]string `json:"deny" binding:"required,max=512,dive,max=96"`
+	// ProjectIDs 为 nil 时保持现有项目访问不变；空数组表示清空项目访问。
+	ProjectIDs *[]string `json:"project_ids" binding:"omitempty,max=200,dive,max=36"`
+	Allow      *[]string `json:"allow" binding:"required,max=512,dive,max=96"`
+	Deny       *[]string `json:"deny" binding:"required,max=512,dive,max=96"`
 }
 
 type roleRequest struct {
@@ -74,15 +76,15 @@ type rolePermissionsRequest struct {
 
 type listedRoleResponse struct {
 	access.RoleWithPermissions
-	InUse                     bool   `json:"in_use"`
-	VisibleMemberCount        *int64 `json:"visible_member_count,omitempty"`
-	VisibleProjectMemberCount *int64 `json:"visible_project_member_count,omitempty"`
+	InUse              bool   `json:"in_use"`
+	VisibleMemberCount *int64 `json:"visible_member_count,omitempty"`
 }
 
 type managedUserResponse struct {
 	userResponse
 	IsActive             bool                           `json:"is_active"`
 	RoleIDs              []string                       `json:"role_ids"`
+	ProjectIDs           []string                       `json:"project_ids"`
 	PermissionOverrides  access.UserPermissionOverrides `json:"permission_overrides"`
 	EffectivePermissions []string                       `json:"effective_permissions"`
 }
@@ -145,10 +147,16 @@ func (h accessHandler) listUsers(c *gin.Context) {
 			writeInternalError(c)
 			return
 		}
+		projectIDs, err := h.access.UserProjectIDs(c.Request.Context(), users[i].ID)
+		if err != nil {
+			h.logger.Error("查询用户项目访问失败", "operation", "user_list_projects", "request_id", requestIDFrom(c), "user_id", users[i].ID, "err", err)
+			writeInternalError(c)
+			return
+		}
 		userView := toUserResponse(&users[i])
 		userView.DepartmentName = departmentNames[users[i].DepartmentID]
 		result = append(result, listedUserResponse{managedUserResponse: managedUserResponse{
-			userResponse: userView, IsActive: users[i].IsActive, RoleIDs: roleIDs,
+			userResponse: userView, IsActive: users[i].IsActive, RoleIDs: roleIDs, ProjectIDs: projectIDs,
 			PermissionOverrides: overrides, EffectivePermissions: effective,
 		}})
 		for _, roleID := range roleIDs {
@@ -232,7 +240,7 @@ func (h accessHandler) createUser(c *gin.Context) {
 			value := toUserResponse(user)
 			value.DepartmentName = departmentName
 			return value
-		}(), IsActive: user.IsActive, RoleIDs: request.RoleIDs,
+		}(), IsActive: user.IsActive, RoleIDs: request.RoleIDs, ProjectIDs: []string{},
 		PermissionOverrides: access.UserPermissionOverrides{Allow: []string{}, Deny: []string{}}, EffectivePermissions: []string{},
 	}}
 	if syncPending {
@@ -384,7 +392,7 @@ func (h accessHandler) setUserAccess(c *gin.Context) {
 		writeInternalError(c)
 		return
 	}
-	if err := h.access.SetUserAccessAs(c.Request.Context(), actor, c.Param("id"), *request.RoleIDs, access.UserPermissionOverrides{
+	if err := h.access.SetUserAccessAndProjectsAs(c.Request.Context(), actor, c.Param("id"), *request.RoleIDs, request.ProjectIDs, access.UserPermissionOverrides{
 		Allow: *request.Allow, Deny: *request.Deny,
 	}); err != nil {
 		h.logger.Warn("配置用户访问权限失败", "operation", "user_access_update", "request_id", requestIDFrom(c), "actor_user_id", actor.ID, "user_id", c.Param("id"), "err", err)
@@ -408,6 +416,10 @@ func (h accessHandler) writeUserAccessError(c *gin.Context, err error) {
 		writeError(c, http.StatusBadRequest, "invalid_roles", access.ErrInvalidUserRoles.Error())
 	case errors.Is(err, access.ErrInvalidUserPermissions):
 		writeError(c, http.StatusBadRequest, "invalid_user_permissions", access.ErrInvalidUserPermissions.Error())
+	case errors.Is(err, access.ErrUserProjectInvalid):
+		writeError(c, http.StatusBadRequest, "invalid_user_projects", access.ErrUserProjectInvalid.Error())
+	case errors.Is(err, access.ErrProjectLastOwner):
+		writeError(c, http.StatusConflict, "project_last_owner", access.ErrProjectLastOwner.Error())
 	case errors.Is(err, access.ErrUserAccessSyncDisabled):
 		writeError(c, http.StatusConflict, "user_access_saved_target_disabled", access.ErrUserAccessSyncDisabled.Error())
 	case errors.Is(err, access.ErrUserAccessSyncUnsafe):
@@ -442,8 +454,6 @@ func (h accessHandler) listRoles(c *gin.Context) {
 		if canReadUsers {
 			count := roles[i].VisibleMemberCount
 			item.VisibleMemberCount = &count
-			projectCount := roles[i].VisibleProjectMemberCount
-			item.VisibleProjectMemberCount = &projectCount
 		}
 		result = append(result, item)
 	}

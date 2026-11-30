@@ -75,18 +75,20 @@ func TestDeliveryVariableHTTPProjectRoleAndResourceIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 角色是全局权限集合：只读角色放在独立用户上，验证同一角色在已授权项目只读、在未授权项目不可用。
 	readerRole := deliveryVariableProjectRole(t, f, "variable-project-reader", []string{"project.read", "delivery_variable.read"})
-	if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, other.ID, f.user.ID, readerRole); err != nil {
-		t.Fatal(err)
-	}
+	readerID := createUserForHTTPTest(t, f.router, adminCookie, "variable-project-reader", "", nil)
+	bindRoleAndProjectForHTTPTest(t, f.router, adminCookie, readerID, readerRole, other.ID)
+	readerCookie := loginForDepartmentTest(t, f.router, "variable-project-reader")
 	variableA := deliveryVariableProjectCreate(t, f, f.cookie, f.project.ID, "SAME_PROJECT_KEY", "project-a-secret")
 	variableB := deliveryVariableProjectCreate(t, f, adminCookie, other.ID, "SAME_PROJECT_KEY", "project-b-secret")
 	for _, test := range []struct {
 		projectID string
+		cookie    *http.Cookie
 		wantID    string
 		otherID   string
-	}{{f.project.ID, variableA.ID, variableB.ID}, {other.ID, variableB.ID, variableA.ID}} {
-		response := deliveryVariableProjectRequest(t, f, f.cookie, http.MethodGet, "/delivery-variables", test.projectID, nil)
+	}{{f.project.ID, f.cookie, variableA.ID, variableB.ID}, {other.ID, readerCookie, variableB.ID, variableA.ID}} {
+		response := deliveryVariableProjectRequest(t, f, test.cookie, http.MethodGet, "/delivery-variables", test.projectID, nil)
 		var payload struct {
 			Variables []model.DeliveryVariable `json:"variables"`
 		}
@@ -106,9 +108,9 @@ func TestDeliveryVariableHTTPProjectRoleAndResourceIsolation(t *testing.T) {
 	}{{http.MethodPost, "/delivery-variables", deliveryVariableProjectPayload("READER_CREATE", "not-stored", 0)},
 		{http.MethodPut, "/delivery-variables/" + variableB.ID, deliveryVariableProjectPayload(variableB.Name, "not-stored", 1)},
 		{http.MethodDelete, "/delivery-variables/" + variableB.ID + "?version=1", nil}} {
-		response := deliveryVariableProjectRequest(t, f, f.cookie, test.method, test.path, other.ID, test.body)
+		response := deliveryVariableProjectRequest(t, f, readerCookie, test.method, test.path, other.ID, test.body)
 		if response.Code != http.StatusForbidden {
-			t.Fatalf("另一项目的只读角色允许写入: method=%s status=%d", test.method, response.Code)
+			t.Fatalf("只读角色在已授权项目允许写入: method=%s status=%d", test.method, response.Code)
 		}
 	}
 	// 在有写权限的项目中提交外项目 UUID，也不能修改外项目资源。
@@ -156,21 +158,22 @@ func TestDeliveryVariableHTTPRejectsMissingProjectAndPlatformRoleGrant(t *testin
 			t.Fatalf("缺少项目上下文仍处理了变量请求: method=%s status=%d", test.method, response.Code)
 		}
 	}
-	roleID := deliveryVariableProjectRole(t, f, "variable-platform-grant", []string{"delivery_variable.read", "delivery_variable.create", "delivery_variable.update", "delivery_variable.delete"})
+	// 平台动作与项目动作分开判定：只有平台动作的角色不会因为加入项目而获得变量权限。
+	roleID := deliveryVariableProjectRole(t, f, "variable-platform-grant", []string{access.PermissionUserUpdate, access.PermissionRoleRead})
 	if err := f.deps.Access.SetUserRoles(context.Background(), f.user.ID, []string{roleID}); err != nil {
 		t.Fatal(err)
 	}
 	memberRoleID := deliveryVariableProjectRole(t, f, "variable-project-no-grant", []string{"project.read"})
-	if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, f.project.ID, f.user.ID, memberRoleID); err != nil {
+	if err := grantProjectRole(context.Background(), f.deps.Access, f.admin, f.project.ID, f.user.ID, memberRoleID); err != nil {
 		t.Fatal(err)
 	}
 	response := deliveryVariableProjectRequest(t, f, f.cookie, http.MethodGet, "/delivery-variables", f.project.ID, nil)
 	if response.Code != http.StatusForbidden {
-		t.Fatalf("平台角色向项目授予了变量权限: status=%d", response.Code)
+		t.Fatalf("平台动作角色向项目授予了变量权限: status=%d", response.Code)
 	}
 	response = deliveryVariableProjectRequest(t, f, f.cookie, http.MethodPut, "/delivery-variables/"+variable.ID, f.project.ID, deliveryVariableProjectPayload(variable.Name, "not-stored", 1))
 	if response.Code != http.StatusForbidden {
-		t.Fatalf("平台角色向项目授予了变量修改权限: status=%d", response.Code)
+		t.Fatalf("平台动作角色向项目授予了变量修改权限: status=%d", response.Code)
 	}
 	other, err := f.deps.Access.CreateProject(context.Background(), f.admin, "变量未加入项目", "", f.user.DepartmentID)
 	if err != nil {
@@ -183,14 +186,13 @@ func TestDeliveryVariableHTTPRejectsMissingProjectAndPlatformRoleGrant(t *testin
 }
 
 func TestDeliveryVariableHTTPFreshAuthorizationRejectsStalePolicy(t *testing.T) {
-	for _, change := range []string{"撤销角色动作", "变更项目角色", "个人显式拒绝"} {
+	for _, change := range []string{"撤销角色动作", "撤销角色绑定", "个人显式拒绝"} {
 		t.Run(change, func(t *testing.T) {
 			f := newDeliveryVariableProjectFixture(t)
 			permissions := []string{"project.read", "delivery_variable.read", "delivery_variable.create", "delivery_variable.update", "delivery_variable.delete"}
 			roleID := deliveryVariableProjectRole(t, f, "variable-fresh-writer", permissions)
-			if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, f.project.ID, f.user.ID, roleID); err != nil {
-				t.Fatal(err)
-			}
+			// 角色是全局权限集合：只保留本用例的写入角色，撤掉夹具默认的项目管理员角色。
+			f.setRoles(t, roleID)
 			variable := deliveryVariableProjectCreate(t, f, f.cookie, f.project.ID, "FRESH_AUTH_SECRET", "original-encrypted-secret")
 			var before model.DeliveryVariableRevision
 			if err := f.db.Where("variable_id = ?", variable.ID).First(&before).Error; err != nil {
@@ -202,9 +204,9 @@ func TestDeliveryVariableHTTPFreshAuthorizationRejectsStalePolicy(t *testing.T) 
 				if err := f.db.Where("role_id = ? AND permission IN ?", roleID, permissions[1:]).Delete(&model.RolePermission{}).Error; err != nil {
 					t.Fatal(err)
 				}
-			case "变更项目角色":
-				readerID := deliveryVariableProjectRole(t, f, "variable-fresh-reader", []string{"project.read"})
-				if err := f.db.Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", f.project.ID, f.user.ID).Update("role_id", readerID).Error; err != nil {
+			case "撤销角色绑定":
+				// 角色不再归属项目：撤销用户的角色绑定即失去全部项目内权限。
+				if err := f.db.Where("user_id = ?", f.user.ID).Delete(&model.UserRole{}).Error; err != nil {
 					t.Fatal(err)
 				}
 			case "个人显式拒绝":
@@ -256,7 +258,7 @@ func TestDeliveryVariableHTTPMembershipRevocationOverridesDirectAllow(t *testing
 	if err := f.deps.Access.SetUserPermissions(context.Background(), f.user.ID, access.UserPermissionOverrides{Allow: []string{"delivery_variable.read", "delivery_variable.update"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, f.project.ID, f.user.ID, ""); err != nil {
+	if err := grantProjectRole(context.Background(), f.deps.Access, f.admin, f.project.ID, f.user.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	for _, test := range []struct {
@@ -310,9 +312,8 @@ func TestDeliveryHTTPWriteMiddlewareRejectsStaleProjectRoleAndDeny(t *testing.T)
 			readCodes := []string{"project.read", "application.read", "build_plan.read", "workflow.read"}
 			writeCodes := []string{"application.create", "application.update", "build_plan.create", "build_plan.update", "build_plan.delete", "workflow.create", "workflow.update", "workflow.delete"}
 			roleID := deliveryVariableProjectRole(t, f, "delivery-middleware-writer", append(readCodes, writeCodes...))
-			if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, f.project.ID, f.user.ID, roleID); err != nil {
-				t.Fatal(err)
-			}
+			// 只保留中间件写入角色，撤掉夹具默认的项目管理员角色，撤权断言才有意义。
+			f.setRoles(t, roleID)
 			for _, path := range []string{"/applications", "/build-plans", "/applications/" + applicationID + "/workflows"} {
 				request(http.MethodGet, path, nil, http.StatusOK)
 			}
@@ -388,9 +389,8 @@ func TestDeliveryHTTPAnyProjectPermissionRechecksEachCurrentGrant(t *testing.T) 
 		func(c *gin.Context) { c.Status(http.StatusOK) },
 	)
 	roleID := deliveryVariableProjectRole(t, f, "delivery-any-reader", []string{"project.read", "cluster.read", "deployment.read"})
-	if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, f.project.ID, f.user.ID, roleID); err != nil {
-		t.Fatal(err)
-	}
+	// 只保留多选读取角色，避免夹具默认的项目管理员角色继续满足任一动作。
+	f.setRoles(t, roleID)
 	for _, step := range []struct {
 		revoke string
 		want   int

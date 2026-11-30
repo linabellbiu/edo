@@ -84,7 +84,7 @@ func TestRollbackVariableAuthorizationUsesCurrentProjectMembershipAndRole(t *tes
 			requester := model.User{ID: "variable-requester", Username: "variable_requester", DepartmentID: database.DefaultDepartmentID, IsActive: true}
 			for _, actor := range []*model.User{&authority, &requester} {
 				role := model.Role{ID: actor.ID + "-role", Name: actor.Username + "_role", DisplayName: actor.Username}
-				for _, item := range []any{actor, &role, &model.RolePermission{RoleID: role.ID, Permission: "delivery_variable.execute"}, &model.ProjectMember{ProjectID: project, UserID: actor.ID, RoleID: role.ID}} {
+				for _, item := range []any{actor, &role, &model.RolePermission{RoleID: role.ID, Permission: "delivery_variable.execute"}, &model.UserRole{UserID: actor.ID, RoleID: role.ID}, &model.ProjectMember{ProjectID: project, UserID: actor.ID}} {
 					if err = db.Create(item).Error; err != nil {
 						t.Fatal(err)
 					}

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 )
 
@@ -19,7 +20,7 @@ func grantProjectMembershipForTest(t *testing.T, deps Dependencies, user *model.
 		t.Fatal(err)
 	}
 	actor := &model.User{ID: "test-superuser", DepartmentID: user.DepartmentID, IsSuperuser: true}
-	if err = deps.Access.SetProjectMember(ctx, actor, database.DefaultProjectID(user.DepartmentID), user.ID, role.ID); err != nil {
+	if err = grantProjectRole(ctx, deps.Access, actor, database.DefaultProjectID(user.DepartmentID), user.ID, role.ID); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -64,8 +65,47 @@ func joinCreatedUserProjectForTest(t *testing.T, router http.Handler, admin *htt
 		}
 	}
 	role := createRoleForHTTPTest(t, router, admin, "project-"+user.User.ID, codes)
-	assigned := performJSONRequest(t, router, http.MethodPut, "/api/v1/projects/"+database.DefaultProjectID(user.User.DepartmentID)+"/members/"+user.User.ID, map[string]string{"role_id": role}, admin)
-	if assigned.Code != 204 {
-		t.Fatal(assigned.Code, assigned.Body.String())
+	bindRoleAndProjectForHTTPTest(t, router, admin, user.User.ID, role, database.DefaultProjectID(user.User.DepartmentID))
+}
+
+// bindRoleAndProjectForHTTPTest 把角色绑定到用户并加入项目访问范围，保留既有绑定。
+// 角色本身不归属项目：项目访问与角色分别保存，二者同时具备才在项目内生效。
+func bindRoleAndProjectForHTTPTest(t *testing.T, router http.Handler, actor *http.Cookie, userID, roleID, projectID string) {
+	t.Helper()
+	list := performJSONRequest(t, router, http.MethodGet, "/api/v1/users?limit=200", nil, actor)
+	var payload struct {
+		Users []struct {
+			ID         string   `json:"id"`
+			RoleIDs    []string `json:"role_ids"`
+			ProjectIDs []string `json:"project_ids"`
+		} `json:"users"`
+	}
+	if err := json.Unmarshal(list.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("读取用户访问失败: %v", err)
+	}
+	var roles, projects []string
+	found := false
+	for _, item := range payload.Users {
+		if item.ID == userID {
+			found = true
+			roles = slices.Clone(item.RoleIDs)
+			projects = slices.Clone(item.ProjectIDs)
+		}
+	}
+	if !found {
+		t.Fatalf("用户不在可管理列表中: %s", userID)
+	}
+	// roleID 为空表示只调整项目访问范围，保留用户现有角色。
+	if roleID != "" && !slices.Contains(roles, roleID) {
+		roles = append(roles, roleID)
+	}
+	if !slices.Contains(projects, projectID) {
+		projects = append(projects, projectID)
+	}
+	response := performJSONRequest(t, router, http.MethodPut, "/api/v1/users/"+userID+"/access", map[string]any{
+		"role_ids": roles, "allow": []string{}, "deny": []string{}, "project_ids": projects,
+	}, actor)
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("绑定角色与项目访问失败: status=%d body=%s", response.Code, response.Body.String())
 	}
 }

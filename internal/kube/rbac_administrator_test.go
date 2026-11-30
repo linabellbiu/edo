@@ -201,7 +201,10 @@ func TestAdministratorCacheDoesNotCrossActorsWhenRBACDisabled(t *testing.T) {
 
 func TestAdministratorMembershipDoesNotCreateNativeBindings(t *testing.T) {
 	f := newRBACFixture(t)
-	if err := f.service.db.Create(&model.ProjectMember{ProjectID: f.cluster.ProjectID, UserID: f.adminID, RoleID: f.roleID, CreatedAt: time.Now().UTC()}).Error; err != nil {
+	if err := f.service.db.Create(&model.UserRole{UserID: f.adminID, RoleID: f.roleID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.db.Create(&model.ProjectMember{ProjectID: f.cluster.ProjectID, UserID: f.adminID}).Error; err != nil {
 		t.Fatal(err)
 	}
 	state := f.enable(t)

@@ -44,7 +44,7 @@ func newPolicyReviewerFixture(t *testing.T) policyReviewerFixture {
 		&f.project, &f.other, &f.environment, &f.reviewer, &f.role, &f.readerRole,
 		&model.RolePermission{RoleID: f.role.ID, Permission: "deployment.review"},
 		&model.RolePermission{RoleID: f.readerRole.ID, Permission: "deployment.read"},
-		&model.ProjectMember{ProjectID: f.project.ID, UserID: f.reviewer.ID, RoleID: f.role.ID},
+		&model.UserRole{UserID: f.reviewer.ID, RoleID: f.role.ID}, &model.ProjectMember{ProjectID: f.project.ID, UserID: f.reviewer.ID},
 	} {
 		if err := s.db.WithContext(ctx).Create(item).Error; err != nil {
 			t.Fatal(err)
@@ -73,7 +73,10 @@ func TestEnvironmentPolicyReviewerAllowsCurrentPersonalGrantAndSuperuserRecovery
 	for _, name := range []string{"personal_allow", "member_superuser", "nonmember_superuser", "cross_department_superuser"} {
 		t.Run(name, func(t *testing.T) {
 			f := newPolicyReviewerFixture(t)
-			if err := f.service.db.Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", f.project.ID, f.reviewer.ID).Update("role_id", f.readerRole.ID).Error; err != nil {
+			if err := f.service.db.Where("user_id = ?", f.reviewer.ID).Delete(&model.UserRole{}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := f.service.db.Create(&model.UserRole{UserID: f.reviewer.ID, RoleID: f.readerRole.ID}).Error; err != nil {
 				t.Fatal(err)
 			}
 			if name == "personal_allow" {
@@ -132,9 +135,12 @@ func TestEnvironmentPolicyReviewerMustRetainCurrentProjectReviewPermission(t *te
 				t.Fatal(err)
 			}
 		}},
-		{"project_role_changed_to_reader", func(t *testing.T, f policyReviewerFixture) {
+		{"review_role_changed_to_reader", func(t *testing.T, f policyReviewerFixture) {
 			t.Helper()
-			if err := f.service.db.Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", f.project.ID, f.reviewer.ID).Update("role_id", f.readerRole.ID).Error; err != nil {
+			if err := f.service.db.Where("user_id = ?", f.reviewer.ID).Delete(&model.UserRole{}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := f.service.db.Create(&model.UserRole{UserID: f.reviewer.ID, RoleID: f.readerRole.ID}).Error; err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -144,21 +150,12 @@ func TestEnvironmentPolicyReviewerMustRetainCurrentProjectReviewPermission(t *te
 				t.Fatal(err)
 			}
 		}},
-		{"review_permission_only_in_other_project", func(t *testing.T, f policyReviewerFixture) {
+		{"review_role_revoked", func(t *testing.T, f policyReviewerFixture) {
 			t.Helper()
-			if err := f.service.db.Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", f.project.ID, f.reviewer.ID).Update("role_id", f.readerRole.ID).Error; err != nil {
+			if err := f.service.db.Where("user_id = ?", f.reviewer.ID).Delete(&model.UserRole{}).Error; err != nil {
 				t.Fatal(err)
 			}
-			if err := f.service.db.Create(&model.ProjectMember{ProjectID: f.other.ID, UserID: f.reviewer.ID, RoleID: f.role.ID}).Error; err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{"review_permission_only_in_platform_role", func(t *testing.T, f policyReviewerFixture) {
-			t.Helper()
-			if err := f.service.db.Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", f.project.ID, f.reviewer.ID).Update("role_id", f.readerRole.ID).Error; err != nil {
-				t.Fatal(err)
-			}
-			if err := f.service.db.Create(&model.UserRole{UserID: f.reviewer.ID, RoleID: f.role.ID}).Error; err != nil {
+			if err := f.service.db.Create(&model.UserRole{UserID: f.reviewer.ID, RoleID: f.readerRole.ID}).Error; err != nil {
 				t.Fatal(err)
 			}
 		}},

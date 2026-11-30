@@ -140,9 +140,13 @@ func (s *Service) canDelegateRBAC(ctx context.Context, cluster *model.Kubernetes
 	if err != nil {
 		return err
 	}
+	actorRoles := make(map[string]struct{}, len(actor.Roles))
+	for _, id := range actor.Roles {
+		actorRoles[id] = struct{}{}
+	}
 	covered := map[string]bool{}
 	for _, grant := range grants {
-		if grant.RoleID != actor.RoleID || grant.Namespace != input.Namespace || grant.ClusterScope != input.ClusterScope {
+		if _, ok := actorRoles[grant.RoleID]; !ok || grant.Namespace != input.Namespace || grant.ClusterScope != input.ClusterScope {
 			continue
 		}
 		var codes []string
@@ -197,8 +201,13 @@ func (s *Service) PreviewRoleGrant(ctx context.Context, actorID, clusterID, gran
 	}
 	grant := RBACGrant{ID: grantID, RoleID: input.RoleID, RoleName: role.DisplayName, Namespace: input.Namespace, ClusterScope: input.ClusterScope, Permissions: input.Permissions}
 	result := &RBACPreview{Grant: grant, Rules: []RBACRulePreview{}, Subjects: []string{}, Warnings: []string{}, Revision: policy.Revision}
-	var members []model.ProjectMember
-	if err := s.db.WithContext(ctx).Where("project_id = ? AND role_id = ?", cluster.ProjectID, input.RoleID).Find(&members).Error; err != nil {
+	// 角色由用户全局持有，只有同时是该项目的成员才会获得该项目的集群授权。
+	var members []struct{ UserID string }
+	if err := s.db.WithContext(ctx).Table("user_roles").
+		Select("DISTINCT user_roles.user_id AS user_id").
+		Joins("JOIN project_members ON project_members.user_id = user_roles.user_id AND project_members.project_id = ?", cluster.ProjectID).
+		Where("user_roles.role_id = ?", input.RoleID).
+		Scan(&members).Error; err != nil {
 		return nil, err
 	}
 	proposedPolicy := policy

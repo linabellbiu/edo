@@ -21,7 +21,7 @@ func TestSharedApplicationVisibilityPagesOwnedAndAssignedRunsTogether(t *testing
 	actor := model.User{ID: "visibility-target-member", Username: "visibility_target_member", DepartmentID: department.ID, IsActive: true}
 	role := model.Role{ID: "visibility-target-role", Name: "visibility_target_role", DisplayName: "协作查看"}
 	for _, row := range []any{&department, &target, &actor, &role,
-		&model.ProjectMember{ProjectID: target.ID, UserID: actor.ID, RoleID: role.ID},
+		&model.UserRole{UserID: actor.ID, RoleID: role.ID}, &model.ProjectMember{ProjectID: target.ID, UserID: actor.ID},
 		&model.RolePermission{RoleID: role.ID, Permission: "application.read"},
 		&model.RolePermission{RoleID: role.ID, Permission: "pipeline_run.read"},
 	} {

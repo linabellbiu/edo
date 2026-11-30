@@ -16,7 +16,8 @@ func TestSharedApplicationOperationResourcesHTTPFiltersReferencesAndCurrentPermi
 	ownerContext := sharedApplicationInputContext(f, ownerProject)
 	permissions := []string{"application.read", "repository.read", "build_plan.read", "image_registry.read"}
 	role := createRoleForHTTPTest(t, f.router, admin, "application-operation-catalog", permissions)
-	if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, f.project.ID, f.user.ID, role); err != nil {
+	// 角色是全局权限集合：替换用户的角色，才能验证撤权后目录立即收敛。
+	if err := f.deps.Access.SetUserRoles(context.Background(), f.user.ID, []string{role}); err != nil {
 		t.Fatal(err)
 	}
 	repositoryID := createRepositoryForDepartmentTest(t, f.router, admin, "catalog-http-selected-repository")

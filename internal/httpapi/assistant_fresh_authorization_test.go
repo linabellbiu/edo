@@ -79,7 +79,7 @@ func TestAssistantHTTPFreshResourceAuthorizationDuringEstablishedSSE(t *testing.
 					t.Fatal(err)
 				}
 			}
-			if err := f.deps.Access.SetProjectMember(adminCtx, &admin, projectID, user.ID, role.ID); err != nil {
+			if err := grantProjectRole(adminCtx, f.deps.Access, &admin, projectID, user.ID, role.ID); err != nil {
 				t.Fatal(err)
 			}
 			repo := model.GitRepository{ID: repoID, Name: "本项目仓库", CloneURL: "https://example.invalid/app.git", DepartmentID: user.DepartmentID, ProjectID: projectID, IsActive: true}

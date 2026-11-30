@@ -15,7 +15,7 @@ func kubernetesServiceTypeEditor(t *testing.T, s *Service, projectID, department
 	for _, row := range []any{
 		&model.User{ID: "service-type-editor", Username: "service_type_editor", IsActive: true, DepartmentID: departmentID},
 		&model.Role{ID: "service-type-role", Name: "service-type-role", DisplayName: "服务配置编辑"},
-		&model.ProjectMember{ProjectID: projectID, UserID: "service-type-editor", RoleID: "service-type-role"},
+		&model.UserRole{UserID: "service-type-editor", RoleID: "service-type-role"}, &model.ProjectMember{ProjectID: projectID, UserID: "service-type-editor"},
 		&model.RolePermission{RoleID: "service-type-role", Permission: "workflow.update"},
 		&model.RolePermission{RoleID: "service-type-role", Permission: "kubernetes.workload.update"},
 	} {

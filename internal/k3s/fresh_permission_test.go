@@ -26,7 +26,7 @@ func TestInstallationAuthorizationRejectsStaleRealCasbinAfterRevocation(t *testi
 					}
 					f.actor.IsSuperuser = false
 					role := model.Role{ID: uuid.NewString(), Name: "fresh-k3s-" + uuid.NewString(), DisplayName: "K3s 安装角色"}
-					for _, value := range []any{&role, &model.ProjectMember{ProjectID: scope.ProjectID, UserID: f.actor.ID, RoleID: role.ID}} {
+					for _, value := range []any{&role, &model.UserRole{UserID: f.actor.ID, RoleID: role.ID}, &model.ProjectMember{ProjectID: scope.ProjectID, UserID: f.actor.ID}} {
 						if err := f.db.Create(value).Error; err != nil {
 							t.Fatal(err)
 						}

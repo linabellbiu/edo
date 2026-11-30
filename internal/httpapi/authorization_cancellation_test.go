@@ -37,7 +37,7 @@ func TestCanceledAuthorizationBoundariesDoNotMutateOrAuditDenial(t *testing.T) {
 			projectID := database.DefaultProjectID(f.admin.DepartmentID)
 			repositoryID := createRepositoryForDepartmentTest(t, f.router, admin, "cancel-boundary-repository")
 			role := createRoleForHTTPTest(t, f.router, admin, "cancel-boundary-role", []string{"repository.read", "repository.delete"})
-			if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, projectID, f.user.ID, role); err != nil {
+			if err := grantProjectRole(context.Background(), f.deps.Access, f.admin, projectID, f.user.ID, role); err != nil {
 				t.Fatal(err)
 			}
 			ctx, cancel := context.WithCancel(context.Background())

@@ -27,7 +27,7 @@ func configurePipelineExecutionTestAuthority(t *testing.T, service *Service, pro
 	t.Helper()
 	actor := model.User{ID: actorID, Username: "pipeline_executor", DepartmentID: departmentID, IsActive: true}
 	role := model.Role{ID: "pipeline-executor-role", Name: "pipeline_executor_role", DisplayName: "流水线执行角色"}
-	for _, item := range []any{&actor, &role, &model.RolePermission{RoleID: role.ID, Permission: "pipeline_run.execute"}, &model.ProjectMember{ProjectID: projectID, UserID: actorID, RoleID: role.ID}} {
+	for _, item := range []any{&actor, &role, &model.RolePermission{RoleID: role.ID, Permission: "pipeline_run.execute"}, &model.UserRole{UserID: actorID, RoleID: role.ID}, &model.ProjectMember{ProjectID: projectID, UserID: actorID}} {
 		if err := service.db.Create(item).Error; err != nil {
 			t.Fatal(err)
 		}

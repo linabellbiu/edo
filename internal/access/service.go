@@ -37,14 +37,13 @@ var (
 	ErrPolicySync             = errors.New("权限策略同步失败，请稍后重试")
 )
 
-var roleNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_.-]{2,63}$`)
+var roleNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{2,63}$`)
 
 type RoleWithPermissions struct {
 	model.Role
-	Permissions               []string `json:"permissions"`
-	InUse                     bool     `json:"-"`
-	VisibleMemberCount        int64    `json:"-"`
-	VisibleProjectMemberCount int64    `json:"-"`
+	Permissions        []string `json:"permissions"`
+	InUse              bool     `json:"-"`
+	VisibleMemberCount int64    `json:"-"`
 }
 
 type RoleInput struct {
@@ -203,16 +202,8 @@ func (s *Service) ListRoles(ctx context.Context) ([]RoleWithPermissions, error) 
 		if err != nil {
 			return nil, err
 		}
-		var projectMembers int64
-		if s.db.Migrator().HasTable(&model.ProjectMember{}) {
-			memberIDs := s.db.Model(&model.ProjectMember{}).Select("user_id").Where("role_id = ?", role.ID)
-			if err := s.db.WithContext(ctx).Model(&model.User{}).Where("uuid IN (?)", memberIDs).Count(&projectMembers).Error; err != nil {
-				return nil, fmt.Errorf("统计项目角色成员失败: %w", err)
-			}
-		}
 		result = append(result, RoleWithPermissions{
-			VisibleProjectMemberCount: projectMembers,
-			Role:                      role, Permissions: permissions,
+			Role: role, Permissions: permissions,
 			InUse: rolesInUse[role.ID], VisibleMemberCount: visibleMemberCounts[role.ID],
 		})
 	}
@@ -235,13 +226,6 @@ func (s *Service) roleMemberSummary(
 		Group("role_id").
 		Pluck("role_id", &usedRoleIDs).Error; err != nil {
 		return nil, nil, fmt.Errorf("检查角色使用状态失败: %w", err)
-	}
-	if s.db.Migrator().HasTable(&model.ProjectMember{}) {
-		var projectRoles []string
-		if err := s.db.WithContext(ctx).Model(&model.ProjectMember{}).Where("role_id IN ?", roleIDs).Distinct().Pluck("role_id", &projectRoles).Error; err != nil {
-			return nil, nil, err
-		}
-		usedRoleIDs = append(usedRoleIDs, projectRoles...)
 	}
 	if s.db.Migrator().HasTable(&model.KubernetesRoleGrant{}) {
 		var grantRoles []string
@@ -501,10 +485,7 @@ func (s *Service) DeleteRole(ctx context.Context, roleID string) error {
 		if count > 0 {
 			return ErrRoleInUse
 		}
-		if err := tx.Model(&model.ProjectMember{}).Where("role_id = ?", roleID).Count(&count).Error; err != nil {
-			return fmt.Errorf("检查项目角色使用状态失败: %w", err)
-		}
-		if count > 0 || roleID == ProjectOwnerRoleID {
+		if roleID == ProjectOwnerRoleID {
 			return ErrRoleInUse
 		}
 		// As in roleMemberSummary, this role reference is global. Using Table
@@ -688,7 +669,7 @@ func (s *Service) SetUserAccess(
 	roleIDs []string,
 	overrides UserPermissionOverrides,
 ) error {
-	return s.setUserAccess(ctx, nil, userID, roleIDs, overrides)
+	return s.setUserAccess(ctx, nil, userID, roleIDs, nil, overrides)
 }
 
 func (s *Service) SetUserAccessAs(
@@ -698,7 +679,20 @@ func (s *Service) SetUserAccessAs(
 	roleIDs []string,
 	overrides UserPermissionOverrides,
 ) error {
-	return s.setUserAccess(ctx, actor, userID, roleIDs, overrides)
+	return s.setUserAccess(ctx, actor, userID, roleIDs, nil, overrides)
+}
+
+// SetUserAccessAndProjectsAs 在同一个事务中替换用户的角色、项目访问范围和个人权限例外。
+// projectIDs 为 nil 时保持现有项目访问不变。
+func (s *Service) SetUserAccessAndProjectsAs(
+	ctx context.Context,
+	actor *model.User,
+	userID string,
+	roleIDs []string,
+	projectIDs *[]string,
+	overrides UserPermissionOverrides,
+) error {
+	return s.setUserAccess(ctx, actor, userID, roleIDs, projectIDs, overrides)
 }
 
 func (s *Service) setUserAccess(
@@ -706,6 +700,7 @@ func (s *Service) setUserAccess(
 	actor *model.User,
 	userID string,
 	roleIDs []string,
+	projectIDs *[]string,
 	overrides UserPermissionOverrides,
 ) error {
 	roleIDs = uniqueSorted(roleIDs)
@@ -765,6 +760,11 @@ func (s *Service) setUserAccess(
 		if len(permissions) > 0 {
 			if err := tx.Create(&permissions).Error; err != nil {
 				return fmt.Errorf("保存用户权限覆盖失败: %w", err)
+			}
+		}
+		if projectIDs != nil {
+			if err := s.replaceUserProjects(tx, &user, *projectIDs); err != nil {
+				return err
 			}
 		}
 		return nil

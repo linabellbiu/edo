@@ -46,7 +46,7 @@ func TestRoleGrantReferencesPreventDeletionAcrossProjects(t *testing.T) {
 		}
 		for _, item := range roles {
 			if item.ID == role.ID {
-				if item.InUse != want || item.VisibleMemberCount != 0 || item.VisibleProjectMemberCount != 0 {
+				if item.InUse != want || item.VisibleMemberCount != 0 {
 					t.Fatalf("global reference or private member visibility incorrect: %+v", item)
 				}
 				return

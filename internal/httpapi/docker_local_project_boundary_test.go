@@ -95,7 +95,7 @@ func TestDockerLocalProjectBoundaryRejectsBeforeDaemonAndPreservesOwner(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := deps.Access.SetProjectMember(context.Background(), admin, project.ID, user.ID, access.ProjectOwnerRoleID); err != nil {
+	if err := grantProjectRole(context.Background(), deps.Access, admin, project.ID, user.ID, access.ProjectOwnerRoleID); err != nil {
 		t.Fatal(err)
 	}
 	cookie := loginForDepartmentTest(t, router, user.Username)
@@ -147,7 +147,7 @@ func TestDockerLocalProjectBoundaryRejectsBeforeDaemonAndPreservesOwner(t *testi
 		t.Fatal("未授权终端接触了 Docker 传输")
 	}
 	ownerProject := database.DefaultProjectID(user.DepartmentID)
-	if err := deps.Access.SetProjectMember(context.Background(), admin, ownerProject, user.ID, access.ProjectOwnerRoleID); err != nil {
+	if err := grantProjectRole(context.Background(), deps.Access, admin, ownerProject, user.ID, access.ProjectOwnerRoleID); err != nil {
 		t.Fatal(err)
 	}
 	baseline := daemonCalls.Load()

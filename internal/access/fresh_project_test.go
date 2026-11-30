@@ -28,12 +28,12 @@ func TestFreshProjectPermissionsBypassesStaleEnforcerAndHonorsDeny(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := service.SetProjectMember(context.Background(), admin, project.ID, user.ID, role.ID); err != nil {
+	if err := grantProjectRole(context.Background(), service, admin, project.ID, user.ID, role.ID); err != nil {
 		t.Fatal(err)
 	}
 	ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{ProjectID: project.ID, DepartmentID: user.DepartmentID, UserID: user.ID})
 	before, err := FreshProjectPermissions(db, ctx, user.ID, project.ID)
-	if err != nil || !before.Permissions["kubernetes.workload.read"] || before.RoleID != role.ID {
+	if err != nil || !before.Permissions["kubernetes.workload.read"] || len(before.Roles) != 1 || before.Roles[0] != role.ID {
 		t.Fatalf("initial permission: %+v %v", before, err)
 	}
 	if err := db.Where("role_id = ? AND permission = ?", role.ID, "kubernetes.workload.read").Delete(&model.RolePermission{}).Error; err != nil {
@@ -81,7 +81,7 @@ func TestFreshProjectPermissionsRejectsInactiveAndWrongProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := service.SetProjectMember(context.Background(), admin, project.ID, user.ID, ProjectOwnerRoleID); err != nil {
+	if err := grantProjectRole(context.Background(), service, admin, project.ID, user.ID, ProjectOwnerRoleID); err != nil {
 		t.Fatal(err)
 	}
 	ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{ProjectID: project.ID, DepartmentID: user.DepartmentID, UserID: user.ID})
@@ -107,8 +107,8 @@ func TestFreshProjectPermissionsScopesCrossDepartmentIdentityOnly(t *testing.T) 
 	for _, item := range []any{
 		&department, &project, &admin, &foreign, &member, &role,
 		&model.RolePermission{RoleID: role.ID, Permission: "pipeline_run.execute"},
-		&model.ProjectMember{ProjectID: project.ID, UserID: foreign.ID, RoleID: role.ID},
-		&model.ProjectMember{ProjectID: project.ID, UserID: member.ID, RoleID: role.ID},
+		&model.UserRole{UserID: foreign.ID, RoleID: role.ID}, &model.ProjectMember{ProjectID: project.ID, UserID: foreign.ID},
+		&model.UserRole{UserID: member.ID, RoleID: role.ID}, &model.ProjectMember{ProjectID: project.ID, UserID: member.ID},
 	} {
 		if err := db.Create(item).Error; err != nil {
 			t.Fatal(err)

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
@@ -250,10 +251,7 @@ func TestUserCredentialReferencesCannotBeHiddenByProjectContextHTTP(t *testing.T
 	managerID := createUserForHTTPTest(t, router, admin, "project-context-user-manager", "", []string{managerRole})
 	projectRole := createRoleForHTTPTest(t, router, admin, "project-context-reader", []string{"project.read"})
 	defaultProject := database.DefaultProjectID(database.DefaultDepartmentID)
-	response := performJSONRequest(t, router, http.MethodPut, "/api/v1/projects/"+defaultProject+"/members/"+managerID, map[string]string{"role_id": projectRole}, admin)
-	if response.Code != http.StatusNoContent {
-		t.Fatalf("建立当前项目准入前提失败: status=%d body=%s", response.Code, response.Body.String())
-	}
+	bindRoleAndProjectForHTTPTest(t, router, admin, managerID, projectRole, defaultProject)
 	manager := loginForDepartmentTest(t, router, "project-context-user-manager")
 	if response := performJSONRequest(t, router, http.MethodGet, "/api/v1/projects/"+defaultProject, nil, manager); response.Code != http.StatusOK {
 		t.Fatalf("当前项目必须对操作者真实可访问: status=%d", response.Code)
@@ -297,6 +295,7 @@ func TestUserCredentialReferencesCannotBeHiddenByProjectContextHTTP(t *testing.T
 					t.Fatal("跨项目仓库未真实引用准确的用户凭据")
 				}
 				before := platformUserState(t, db, userID)
+				var response *httptest.ResponseRecorder
 				if operation == "delete" {
 					response = performJSONRequest(t, router, http.MethodDelete, "/api/v1/users/"+userID, nil, manager)
 				} else {

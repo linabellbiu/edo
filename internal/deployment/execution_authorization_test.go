@@ -39,7 +39,7 @@ func configureDeploymentAuthorizationTestActor(t *testing.T, db *gorm.DB, projec
 		&model.Project{ID: projectID, DepartmentID: departmentID, Name: "执行权限项目-" + projectID, IsActive: true},
 		&model.User{ID: actorID, DepartmentID: departmentID, Username: username, IsActive: true},
 		&model.Role{ID: roleID, Name: "deployment-" + roleID, DisplayName: "部署执行测试角色"},
-		&model.ProjectMember{ProjectID: projectID, UserID: actorID, RoleID: roleID},
+		&model.UserRole{UserID: actorID, RoleID: roleID}, &model.ProjectMember{ProjectID: projectID, UserID: actorID},
 	}
 	for _, resource := range resources {
 		if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(resource).Error; err != nil {

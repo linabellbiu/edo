@@ -449,6 +449,7 @@ var migrations = []migration{
 	{version: "202611260086", up: func(tx *gorm.DB) error {
 		return tx.AutoMigrate(&model.ProjectResourceExclusion{})
 	}},
+	{version: "202611300087", up: migrateProjectMemberRoles},
 }
 
 // 移除入站 Webhook 的专用授权，避免旧权限导致角色列表校验失败。

@@ -49,7 +49,6 @@ interface Role extends ResourceRecord {
   permissions: string[]
   in_use: boolean
   visible_member_count?: number
-  visible_project_member_count?: number
   updated_at: string
 }
 
@@ -63,6 +62,7 @@ interface ManagedUser extends ResourceRecord {
   is_active: boolean
   role_ids: string[]
   role_names: Record<string, string>
+  project_ids: string[]
   permission_overrides: { allow: string[]; deny: string[] }
   effective_permissions: string[]
   last_login_at?: string
@@ -89,6 +89,7 @@ const router = useRouter()
 const auth = useAuthStore()
 
 const users = ref<ManagedUser[]>([])
+const projects = ref<Array<{ id: string; name: string }>>([])
 const roles = ref<Role[]>([])
 const permissions = ref<Permission[]>([])
 const audits = ref<AuditLog[]>([])
@@ -147,6 +148,7 @@ const roleForm = reactive({
 })
 const accessForm = reactive({
   role_ids: [] as string[],
+  project_ids: [] as string[],
   effects: {} as Record<string, 'inherit' | 'allow' | 'deny'>,
 })
 
@@ -265,15 +267,16 @@ function saveAuditPosition(cursors: string[]) {
 
 const canReadUsers = computed(() => canAny(['user.read', 'user.create', 'user.update', 'user.delete']))
 const delegableRoleOptions = computed(() => roles.value.map((item) => {
-  const projectOnly=item.permissions.length>0&&item.permissions.every(code=>permissions.value.find(permission=>permission.code===code)?.scope==='project')
-  const disabled = projectOnly || !item.permissions.every((permission) => canDelegatePermission(permission))
+  const disabled = !item.permissions.every((permission) => canDelegatePermission(permission))
   return {
     value: item.id,
-    label: projectOnly ? `${item.display_name}（${t('workspace.projectScope')}）` : disabled ? `${item.display_name}（超出可委派范围）` : item.display_name,
+    label: disabled ? `${item.display_name}（超出可委派范围）` : item.display_name,
     disabled,
   }
 }))
+const projectOptions = computed(() => projects.value.map((item) => ({ value: item.id, label: item.name })))
 const roleMap = computed(() => new Map(roles.value.map((item) => [item.id, item])))
+const permissionScopes = computed(() => new Map(permissions.value.map((item) => [item.code, item.scope])))
 
 const filteredRoles = computed(() => {
   const keyword = roleQuery.value.trim().toLocaleLowerCase()
@@ -369,7 +372,11 @@ function canAny(required: string[]) {
 }
 
 function canDelegatePermission(permission: string) {
-  return authorizationReady.value && Boolean(auth.user?.is_superuser || auth.permissions.has(permission))
+  if (!authorizationReady.value) return false
+  if (auth.user?.is_superuser) return true
+  // 项目权限不在账号配置里判定：能否使用取决于该用户是否有项目访问范围。
+  if (permissionScopes.value.get(permission) === 'project') return true
+  return auth.permissions.has(permission)
 }
 
 function canManageUserAccess(item: ManagedUser) {
@@ -405,16 +412,19 @@ async function refresh() {
     const canLoadUsers = canAny(['user.read', 'user.create', 'user.update', 'user.delete'])
     const canLoadRoles = canAny(['role.read', 'role.create', 'role.update', 'role.delete'])
     const canLoadPermissions = canAny(['role.read', 'role.create', 'role.update', 'role.delete', 'user.update'])
-    const [userResponse, roleResponse, permissionResponse] =
+    const canAssignProjects = canAny(['user.update'])
+    const [userResponse, roleResponse, permissionResponse, projectResponse] =
       await Promise.all([
         canLoadUsers ? loadAllUsers(current) : null,
         canLoadRoles ? client.get<{ roles: Role[] }>('/roles') : null,
         canLoadPermissions ? client.get<{ permissions: Permission[] }>('/permissions') : null,
+        canAssignProjects ? client.get<{ projects: Array<{ id: string; name: string }> }>('/projects?scope=assignable') : null,
       ])
     if (!current()) return
     users.value = userResponse || []
     roles.value = roleResponse?.data.roles || []
     permissions.value = permissionResponse?.data.permissions || []
+    projects.value = projectResponse?.data.projects || []
   } catch (error) {
     if (current()) message.error(apiErrorMessage(error))
   } finally {
@@ -641,6 +651,7 @@ function editAccess(item: ManagedUser) {
   accessPermissionQuery.value = ''
   accessOnlyChanged.value = false
   accessForm.role_ids = [...item.role_ids]
+  accessForm.project_ids = [...(item.project_ids || [])]
   accessForm.effects = {}
   permissions.value.forEach((permission) => {
     accessForm.effects[permission.code] = 'inherit'
@@ -666,7 +677,7 @@ async function saveAccess() {
     const deny = Object.entries(accessForm.effects)
       .filter(([, effect]) => effect === 'deny')
       .map(([permission]) => permission)
-    await client.put(`/users/${editingUser.value.id}/access`, { role_ids: accessForm.role_ids, allow, deny })
+    await client.put(`/users/${editingUser.value.id}/access`, { role_ids: accessForm.role_ids, project_ids: accessForm.project_ids, allow, deny })
     if (!current()) return
     message.success('用户权限已更新')
     accessOpen.value = false
@@ -809,7 +820,6 @@ onMounted(() => {
         <template #cell-visible_member_count="{ row, value }">
           <template v-if="canReadUsers && value !== undefined">
             <a-button type="link" @click="openMembers(row as Role)">{{t('workspace.platformCount',{count:value||0})}}</a-button>
-            <span v-if="row.visible_project_member_count" class="field-hint">{{t('workspace.projectCount',{count:row.visible_project_member_count})}}</span>
           </template>
           <span v-else>无权查看</span>
         </template>
@@ -897,7 +907,7 @@ onMounted(() => {
           <a-alert
             type="info"
             show-icon
-            message="修改后，对已分配此角色的用户立即生效。项目角色请在项目成员中分配。"
+            message="修改后，对已分配此角色的用户立即生效。"
           />
           <div class="permission-editor-toolbar">
             <a-input v-model:value="rolePermissionQuery" allow-clear placeholder="搜索权限名称、说明或代码">
@@ -957,8 +967,21 @@ onMounted(() => {
         message="角色和用户权限例外会原子保存；用户级拒绝优先于角色允许，“继承”不会创建用户规则。"
       />
       <section class="access-role-section">
-        <header><div><h3>{{t('workspace.platformRoles')}}</h3><small>{{t('workspace.platformRoleHint')}}</small></div><a-tag>{{ accessForm.role_ids.length }} 个</a-tag></header>
+        <header><div><h3>{{t('workspace.roles')}}</h3><small>{{t('workspace.roleHint')}}</small></div><a-tag>{{ accessForm.role_ids.length }} 个</a-tag></header>
         <a-checkbox-group v-model:value="accessForm.role_ids" :options="delegableRoleOptions" :disabled="!authorizationReady" />
+      </section>
+      <section class="access-role-section">
+        <header><div><h3>{{t('workspace.projectAccess')}}</h3><small>{{t('workspace.projectAccessHint')}}</small></div><a-tag>{{ accessForm.project_ids.length }} 个</a-tag></header>
+        <a-select
+          v-model:value="accessForm.project_ids"
+          mode="multiple"
+          show-search
+          option-filter-prop="label"
+          style="width:100%"
+          :disabled="!authorizationReady"
+          :placeholder="t('workspace.selectProjects')"
+          :options="projectOptions"
+        />
       </section>
       <div class="access-impact-summary">
         <article><strong>{{ accessRolePermissionCodes.size }}</strong><span>角色继承</span></article>

@@ -26,19 +26,21 @@ func TestRepositoryDeleteRequiresCurrentProjectPermissionAndRecordsAudit(t *test
 		t.Fatalf("其他项目不能删除仓库：%d %s", response.Code, response.Body.String())
 	}
 	updateRoleID := createRoleForHTTPTest(t, f.router, admin, "repo-delete-update-only", []string{access.PermissionRepositoryUpdate})
-	if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, projectID, f.user.ID, updateRoleID); err != nil {
+	if err := grantProjectRole(context.Background(), f.deps.Access, f.admin, projectID, f.user.ID, updateRoleID); err != nil {
 		t.Fatal(err)
 	}
+	// 只保留仓库修改角色，撤掉夹具默认的项目管理员角色。
+	f.setRoles(t, updateRoleID)
 	if response := deliveryVariableProjectRequest(t, f, f.cookie, http.MethodDelete, path, projectID, nil); response.Code != http.StatusForbidden {
 		t.Fatalf("仓库修改权限不能代替删除授权：%d %s", response.Code, response.Body.String())
 	}
 	assertRepositoryDeleteAudit(t, f, id, projectID, f.user.ID, model.AuditDenied)
 
 	deleteRoleID := createRoleForHTTPTest(t, f.router, admin, "repo-delete-authorized", []string{access.PermissionRepositoryDelete})
-	if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, projectID, f.user.ID, deleteRoleID); err != nil {
+	if err := grantProjectRole(context.Background(), f.deps.Access, f.admin, projectID, f.user.ID, deleteRoleID); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, f.project.ID, f.user.ID, deleteRoleID); err != nil {
+	if err := grantProjectRole(context.Background(), f.deps.Access, f.admin, f.project.ID, f.user.ID, deleteRoleID); err != nil {
 		t.Fatal(err)
 	}
 	if response := deliveryVariableProjectRequest(t, f, f.cookie, http.MethodDelete, path, f.project.ID, nil); response.Code != http.StatusNotFound {
@@ -61,9 +63,8 @@ func TestRepositoryDeleteRequiresCurrentProjectPermissionAndRecordsAudit(t *test
 	}
 
 	remainingID := createRepositoryForDepartmentTest(t, f.router, admin, "delete-revoked-repo")
-	if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, projectID, f.user.ID, updateRoleID); err != nil {
-		t.Fatal(err)
-	}
+	// 同一会话撤销删除动作：只保留仓库修改角色。
+	f.setRoles(t, updateRoleID)
 	if response := deliveryVariableProjectRequest(t, f, f.cookie, http.MethodDelete, "/repositories/"+remainingID, projectID, nil); response.Code != http.StatusForbidden {
 		t.Fatalf("同一会话撤销删除权限后仍允许删除：%d %s", response.Code, response.Body.String())
 	}
@@ -100,7 +101,7 @@ func TestRepositoryDeleteReferenceBoundariesPreserveHistory(t *testing.T) {
 				}
 			}
 			roleID := createRoleForHTTPTest(t, f.router, admin, "repo-delete-in-use", []string{access.PermissionRepositoryDelete})
-			if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, projectID, f.user.ID, roleID); err != nil {
+			if err := grantProjectRole(context.Background(), f.deps.Access, f.admin, projectID, f.user.ID, roleID); err != nil {
 				t.Fatal(err)
 			}
 

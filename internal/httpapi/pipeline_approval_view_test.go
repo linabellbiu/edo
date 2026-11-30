@@ -34,11 +34,8 @@ func TestPipelineApprovalViewUsesCurrentReaderAndRealVotesHTTP(t *testing.T) {
 	aID := createUserForHTTPTest(t, router, admin, "approval-view-a", "", []string{roleID})
 	bID := createUserForHTTPTest(t, router, admin, "approval-view-b", "", []string{roleID})
 	createUserForHTTPTest(t, router, admin, "approval-view-outsider", "", []string{roleID})
-	readonlyID := createUserForHTTPTest(t, router, admin, "approval-view-readonly", "", []string{roleID})
-	readonlyAssignment := performJSONRequest(t, router, http.MethodPut, "/api/v1/projects/"+database.DefaultProjectID(database.DefaultDepartmentID)+"/members/"+readonlyID, map[string]string{"role_id": readerRole}, admin)
-	if readonlyAssignment.Code != http.StatusNoContent {
-		t.Fatal("只读项目角色分配失败")
-	}
+	readonlyID := createUserForHTTPTest(t, router, admin, "approval-view-readonly", "", []string{readerRole})
+	bindRoleAndProjectForHTTPTest(t, router, admin, readonlyID, "", database.DefaultProjectID(database.DefaultDepartmentID))
 	aCookie := loginForDepartmentTest(t, router, "approval-view-a")
 	bCookie := loginForDepartmentTest(t, router, "approval-view-b")
 	outsider := loginForDepartmentTest(t, router, "approval-view-outsider")
@@ -158,13 +155,21 @@ func TestPipelineApprovalViewUsesCurrentReaderAndRealVotesHTTP(t *testing.T) {
 	if err := db.First(&member, "project_id = ? AND user_id = ?", projectID, bID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Where("role_id = ? AND permission = ?", member.RoleID, "deployment.review").Delete(&model.RolePermission{}).Error; err != nil {
+	var memberRoles []string
+	if err := db.Model(&model.UserRole{}).Where("user_id = ?", bID).Pluck("role_id", &memberRoles).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(memberRoles) != 1 {
+		t.Fatalf("夹具应只绑定一个角色: %v", memberRoles)
+	}
+	memberRole := memberRoles[0]
+	if err := db.Where("role_id = ? AND permission = ?", memberRole, "deployment.review").Delete(&model.RolePermission{}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if value := get(bCookie); value.CanApprove || value.Reason == "" || value.ApprovedCount != 1 {
 		t.Fatal("当前会话没有使用最新数据库权限，或撤权改变了已记录票数")
 	}
-	if err := db.Create(&model.RolePermission{RoleID: member.RoleID, Permission: "deployment.review"}).Error; err != nil {
+	if err := db.Create(&model.RolePermission{RoleID: memberRole, Permission: "deployment.review"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if value := get(bCookie); !value.CanApprove {
@@ -193,10 +198,7 @@ func TestPipelineApprovalViewUsesCurrentReaderAndRealVotesHTTP(t *testing.T) {
 	if err := db.Create(&otherProject).Error; err != nil {
 		t.Fatal(err)
 	}
-	assigned := performJSONRequest(t, router, http.MethodPut, "/api/v1/projects/"+otherProject.ID+"/members/"+bID, map[string]string{"role_id": member.RoleID}, admin)
-	if assigned.Code != http.StatusNoContent {
-		t.Fatalf("添加另一项目的合法成员失败: status=%d", assigned.Code)
-	}
+	bindRoleAndProjectForHTTPTest(t, router, admin, bID, "", otherProject.ID)
 	testProjectScopes.Store(bCookie.Value, otherProject.ID)
 	defer testProjectScopes.Delete(bCookie.Value)
 	response := performJSONRequest(t, router, http.MethodGet, "/api/v1/pipeline-runs/"+run.ID, nil, bCookie)

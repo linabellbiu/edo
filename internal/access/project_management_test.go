@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -121,7 +120,7 @@ func projectManagementFixture(t *testing.T, action string) (*gorm.DB, *Service, 
 	actor := &model.User{ID: uuid.NewString(), Username: "pm-" + uuid.NewString()[:12], DepartmentID: database.DefaultDepartmentID, IsActive: true, CreatedAt: now, UpdatedAt: now}
 	role := model.Role{ID: uuid.NewString(), Name: "管理角色-" + uuid.NewString(), DisplayName: "管理权限回归", CreatedAt: now, UpdatedAt: now}
 	project := &model.Project{ID: uuid.NewString(), Name: "独立空项目-" + uuid.NewString(), DepartmentID: database.DefaultDepartmentID, IsActive: true, CreatedAt: now, UpdatedAt: now}
-	for _, value := range []any{actor, &role, project, &model.RolePermission{RoleID: role.ID, Permission: "project." + action}, &model.ProjectMember{ProjectID: project.ID, UserID: actor.ID, RoleID: role.ID}} {
+	for _, value := range []any{actor, &role, project, &model.RolePermission{RoleID: role.ID, Permission: "project." + action}, &model.UserRole{UserID: actor.ID, RoleID: role.ID}, &model.ProjectMember{ProjectID: project.ID, UserID: actor.ID}} {
 		if err := db.Create(value).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -134,134 +133,85 @@ func projectManagementFixture(t *testing.T, action string) (*gorm.DB, *Service, 
 	return db, service, actor, project, role.ID, ctx
 }
 
-func TestProjectMemberMustKeepLastOwner(t *testing.T) {
-	for _, replacement := range []string{"", "limited"} {
-		t.Run("替换为"+replacement, func(t *testing.T) {
-			db, service, users, project, role := projectMemberOwnerFixture(t)
-			roleID := ""
-			if replacement == "limited" {
-				roleID = role.ID
-			}
-			if err := service.SetProjectMember(context.Background(), users[2], project.ID, users[0].ID, roleID); !errors.Is(err, ErrProjectLastOwner) {
-				t.Fatalf("受限成员管理员移除了最后一个项目管理员: %v", err)
-			}
-			var member model.ProjectMember
-			if err := db.Where("project_id = ? AND user_id = ?", project.ID, users[0].ID).First(&member).Error; err != nil || member.RoleID != ProjectOwnerRoleID {
-				t.Fatalf("被拒绝的修改仍改变了最后管理员: role=%s err=%v", member.RoleID, err)
-			}
-		})
+func TestUserProjectAccessKeepsProjectManager(t *testing.T) {
+	db, service, users, project, _ := projectMemberOwnerFixture(t)
+	ctx := context.Background()
+	// 移出受限成员，让创建者成为唯一具备 project.member.update 的成员。
+	for _, user := range []*model.User{users[2], users[4]} {
+		if err := db.Where("project_id = ? AND user_id = ?", project.ID, user.ID).Delete(&model.ProjectMember{}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	empty := []string{}
+	if err := service.SetUserAccessAndProjectsAs(ctx, users[3], users[0].ID, []string{ProjectOwnerRoleID}, &empty, UserPermissionOverrides{}); !errors.Is(err, ErrProjectLastOwner) {
+		t.Fatalf("移除了唯一项目管理员的项目访问: %v", err)
+	}
+	var count int64
+	if err := db.Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", project.ID, users[0].ID).Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("被拒绝的修改移除了唯一管理员: count=%d err=%v", count, err)
+	}
+	// 先让另一名成员持有管理员角色并加入项目，再移除原管理员的项目访问。
+	if err := service.SetUserAccessAndProjectsAs(ctx, users[3], users[1].ID, []string{ProjectOwnerRoleID}, &[]string{project.ID}, UserPermissionOverrides{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.SetUserAccessAndProjectsAs(ctx, users[3], users[0].ID, []string{ProjectOwnerRoleID}, &empty, UserPermissionOverrides{}); err != nil {
+		t.Fatalf("有其他管理员时仍不能移除原管理员: %v", err)
 	}
 }
 
-func TestProjectMemberLastOwnerIgnoresUnavailableOwners(t *testing.T) {
-	for _, mutation := range []string{"停用", "迁出部门", "个人拒绝"} {
+func TestUserProjectAccessIgnoresUnusableManager(t *testing.T) {
+	for _, mutation := range []string{"停用", "迁出部门", "角色撤权"} {
 		t.Run(mutation, func(t *testing.T) {
 			db, service, users, project, _ := projectMemberOwnerFixture(t)
-			if err := service.SetProjectMember(context.Background(), users[3], project.ID, users[1].ID, ProjectOwnerRoleID); err != nil {
-				t.Fatal(err)
-			}
-			var err error
-			switch mutation {
-			case "停用":
-				err = db.Model(&model.User{}).Where("uuid = ?", users[1].ID).Update("is_active", false).Error
-			case "迁出部门":
-				err = db.Model(&model.User{}).Where("uuid = ?", users[1].ID).Update("department_id", uuid.NewString()).Error
-			case "个人拒绝":
-				err = service.SetUserPermissions(context.Background(), users[1].ID, UserPermissionOverrides{Deny: []string{"project.member.update"}})
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := service.SetProjectMember(context.Background(), users[2], project.ID, users[0].ID, ""); !errors.Is(err, ErrProjectLastOwner) {
-				t.Fatalf("不可管理成员的账号被当成了可保留的项目管理员: %v", err)
-			}
-		})
-	}
-}
-
-func TestProjectMemberOwnerTransferAndSuperuserRecovery(t *testing.T) {
-	db, service, users, project, _ := projectMemberOwnerFixture(t)
-	var before model.Project
-	if err := db.First(&before, "uuid = ?", project.ID).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := service.SetProjectMember(context.Background(), users[0], project.ID, users[1].ID, ProjectOwnerRoleID); err != nil {
-		t.Fatalf("不能先增加新管理员: %v", err)
-	}
-	if err := service.SetProjectMember(context.Background(), users[1], project.ID, users[0].ID, ""); err != nil {
-		t.Fatalf("保留新管理员后不能移除旧管理员: %v", err)
-	}
-	if err := service.SetProjectMember(context.Background(), users[3], project.ID, users[1].ID, ""); err != nil {
-		t.Fatalf("超级管理员恢复入口被阻断: %v", err)
-	}
-	if err := service.SetProjectMember(context.Background(), users[3], project.ID, users[0].ID, ProjectOwnerRoleID); err != nil {
-		t.Fatalf("超级管理员不能恢复本轮管理员: %v", err)
-	}
-	var stored model.Project
-	if err := db.First(&stored, "uuid = ?", project.ID).Error; err != nil || !stored.UpdatedAt.Equal(before.UpdatedAt) || stored.Name != before.Name || stored.Description != before.Description {
-		t.Fatalf("成员锁改变了项目元数据: stored=%+v err=%v", stored, err)
-	}
-}
-
-func TestProjectMemberConcurrentOwnerRemovalKeepsRecovery(t *testing.T) {
-	db, service, users, project, role := projectMemberOwnerFixture(t)
-	pool, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool.SetMaxOpenConns(4)
-	pool.SetMaxIdleConns(4)
-	other, err := NewService(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for iteration := range 5 {
-		t.Run(fmt.Sprintf("两实例并发_%d", iteration), func(t *testing.T) {
-			for _, user := range users[:2] {
-				if err := service.SetProjectMember(context.Background(), users[3], project.ID, user.ID, ProjectOwnerRoleID); err != nil {
+			ctx := context.Background()
+			for _, user := range []*model.User{users[2], users[4]} {
+				if err := db.Where("project_id = ? AND user_id = ?", project.ID, user.ID).Delete(&model.ProjectMember{}).Error; err != nil {
 					t.Fatal(err)
 				}
 			}
-			if err := service.SetProjectMember(context.Background(), users[3], project.ID, users[4].ID, role.ID); err != nil {
+			if err := service.SetUserAccessAndProjectsAs(ctx, users[3], users[1].ID, []string{ProjectOwnerRoleID}, &[]string{project.ID}, UserPermissionOverrides{}); err != nil {
 				t.Fatal(err)
 			}
-			if err := other.syncPolicy("test_owner_removal"); err != nil {
-				t.Fatal(err)
+			var mutationErr error
+			switch mutation {
+			case "停用":
+				mutationErr = db.Model(&model.User{}).Where("uuid = ?", users[1].ID).Update("is_active", false).Error
+			case "迁出部门":
+				mutationErr = db.Model(&model.User{}).Where("uuid = ?", users[1].ID).Update("department_id", uuid.NewString()).Error
+			case "角色撤权":
+				mutationErr = service.SetUserAccessAndProjectsAs(ctx, users[3], users[1].ID, []string{}, nil, UserPermissionOverrides{})
 			}
-			start := make(chan struct{})
-			results := make(chan error, 2)
-			var tasks sync.WaitGroup
-			for i, instance := range []*Service{service, other} {
-				tasks.Add(1)
-				go func(i int, instance *Service) {
-					defer tasks.Done()
-					<-start
-					actor := users[2]
-					if i == 1 {
-						actor = users[4]
-					}
-					results <- instance.SetProjectMember(context.Background(), actor, project.ID, users[i].ID, "")
-				}(i, instance)
+			if mutationErr != nil {
+				t.Fatal(mutationErr)
 			}
-			close(start)
-			tasks.Wait()
-			close(results)
-			successes := 0
-			for err := range results {
-				if err == nil {
-					successes++
-				} else if !errors.Is(err, ErrProjectLastOwner) {
-					t.Errorf("并发冲突没有返回管理员保护错误: %v", err)
-				}
-			}
-			var count int64
-			if err := db.Model(&model.ProjectMember{}).Where("project_id = ? AND role_id = ?", project.ID, ProjectOwnerRoleID).Count(&count).Error; err != nil {
-				t.Fatal(err)
-			}
-			if successes != 1 || count != 1 {
-				t.Fatalf("并发移除未保留唯一管理员: successes=%d owners=%d", successes, count)
+			empty := []string{}
+			if err := service.SetUserAccessAndProjectsAs(ctx, users[3], users[0].ID, []string{ProjectOwnerRoleID}, &empty, UserPermissionOverrides{}); !errors.Is(err, ErrProjectLastOwner) {
+				t.Fatalf("不可用的成员被当成可保留的项目管理员: %v", err)
 			}
 		})
+	}
+}
+
+func TestProjectManagerTransferAndSuperuserRecovery(t *testing.T) {
+	db, service, users, project, _ := projectMemberOwnerFixture(t)
+	ctx := context.Background()
+	// 角色授予属于平台操作：由超级管理员给目标用户绑定管理员角色并加入项目。
+	if err := service.SetUserAccessAndProjectsAs(ctx, users[3], users[1].ID, []string{ProjectOwnerRoleID}, &[]string{project.ID}, UserPermissionOverrides{}); err != nil {
+		t.Fatalf("不能先增加新管理员: %v", err)
+	}
+	if err := service.RemoveProjectMember(ctx, users[1], project.ID, users[0].ID); err != nil {
+		t.Fatalf("保留新管理员后不能移除旧管理员: %v", err)
+	}
+	// 超级管理员保留恢复入口。
+	if err := service.RemoveProjectMember(ctx, users[3], project.ID, users[1].ID); err != nil {
+		t.Fatalf("超级管理员恢复入口被阻断: %v", err)
+	}
+	if err := service.AddProjectMember(ctx, users[3], project.ID, users[0].ID); err != nil {
+		t.Fatalf("超级管理员不能恢复本轮管理员: %v", err)
+	}
+	var memberCount int64
+	if err := db.Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", project.ID, users[0].ID).Count(&memberCount).Error; err != nil || memberCount != 1 {
+		t.Fatalf("恢复后的管理员没有项目访问: count=%d err=%v", memberCount, err)
 	}
 }
 
@@ -307,13 +257,17 @@ func TestProjectMemberRechecksAuthorizationAfterProjectLock(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = db.Callback().Update().Remove(callback) })
-			err := service.SetProjectMember(context.Background(), users[2], project.ID, users[0].ID, "")
+			err := grantProjectRole(context.Background(), service, users[2], project.ID, users[0].ID, "")
 			if !injected.Load() || !errors.Is(err, ErrAccessDelegationDenied) {
 				t.Fatalf("加锁后没有复核最新成员和授权: injected=%v err=%v", injected.Load(), err)
 			}
 			var member model.ProjectMember
-			if err := db.Where("project_id = ? AND user_id = ?", project.ID, users[0].ID).First(&member).Error; err != nil || member.RoleID != ProjectOwnerRoleID {
-				t.Fatalf("被拒绝的请求改变了目标管理员: role=%s err=%v", member.RoleID, err)
+			if err := db.Where("project_id = ? AND user_id = ?", project.ID, users[0].ID).First(&member).Error; err != nil {
+				t.Fatalf("被拒绝的请求移除了目标管理员: %v", err)
+			}
+			var ownerRoles int64
+			if err := db.Model(&model.UserRole{}).Where("user_id = ? AND role_id = ?", users[0].ID, ProjectOwnerRoleID).Count(&ownerRoles).Error; err != nil || ownerRoles != 1 {
+				t.Fatalf("被拒绝的请求改变了目标管理员角色: count=%d err=%v", ownerRoles, err)
 			}
 		})
 	}
@@ -333,8 +287,14 @@ func TestProjectMemberConcurrentOwnersCannotRemoveEachOther(t *testing.T) {
 	}
 	for iteration := range 5 {
 		t.Run(fmt.Sprintf("相互移除_%d", iteration), func(t *testing.T) {
+			// 只保留两名管理员，其余成员移出项目，管理员判定改为实际权限。
+			for _, user := range []*model.User{users[2], users[4]} {
+				if err := service.RemoveProjectMember(context.Background(), users[3], project.ID, user.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for _, user := range users[:2] {
-				if err := service.SetProjectMember(context.Background(), users[3], project.ID, user.ID, ProjectOwnerRoleID); err != nil {
+				if err := grantProjectRole(context.Background(), service, users[3], project.ID, user.ID, ProjectOwnerRoleID); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -346,7 +306,7 @@ func TestProjectMemberConcurrentOwnersCannotRemoveEachOther(t *testing.T) {
 			for i, instance := range []*Service{service, other} {
 				go func(i int, instance *Service) {
 					<-start
-					results <- instance.SetProjectMember(context.Background(), users[i], project.ID, users[1-i].ID, "")
+					results <- grantProjectRole(context.Background(), instance, users[i], project.ID, users[1-i].ID, "")
 				}(i, instance)
 			}
 			close(start)
@@ -359,15 +319,30 @@ func TestProjectMemberConcurrentOwnersCannotRemoveEachOther(t *testing.T) {
 					t.Errorf("并发撤权出现非业务错误: %v", err)
 				}
 			}
-			var count int64
-			if err := db.Model(&model.ProjectMember{}).Where("project_id = ? AND role_id = ?", project.ID, ProjectOwnerRoleID).Count(&count).Error; err != nil {
-				t.Fatal(err)
-			}
-			if successes != 1 || count != 1 {
+			if count := projectManagerCount(t, db, project.ID); successes != 1 || count != 1 {
 				t.Fatalf("已被移除的管理员仍完成了旧请求: successes=%d owners=%d", successes, count)
 			}
 		})
 	}
+}
+
+func projectManagerCount(t *testing.T, db *gorm.DB, projectID string) int {
+	t.Helper()
+	var memberIDs []string
+	if err := db.Model(&model.ProjectMember{}).Where("project_id = ?", projectID).Pluck("user_id", &memberIDs).Error; err != nil {
+		t.Fatal(err)
+	}
+	manager := 0
+	for _, id := range memberIDs {
+		usable, err := usableProjectManager(db, id, projectID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if usable {
+			manager++
+		}
+	}
+	return manager
 }
 
 func projectMemberOwnerFixture(t *testing.T) (*gorm.DB, *Service, []*model.User, *model.Project, *model.Role) {
@@ -392,7 +367,7 @@ func projectMemberOwnerFixture(t *testing.T) (*gorm.DB, *Service, []*model.User,
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := service.SetProjectMember(context.Background(), users[3], project.ID, users[2].ID, role.ID); err != nil {
+	if err := grantProjectRole(context.Background(), service, users[3], project.ID, users[2].ID, role.ID); err != nil {
 		t.Fatal(err)
 	}
 	return db, service, users, project, &role.Role

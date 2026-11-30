@@ -18,7 +18,7 @@ import (
 var (
 	ErrProjectNotFound = errors.New("项目不存在或无权访问")
 	ErrProjectInvalid  = errors.New("请输入有效的项目名称和说明")
-	ErrProjectMember   = errors.New("成员必须是项目所属部门的有效用户，角色只能包含项目权限")
+	ErrProjectMember   = errors.New("成员必须是项目所属部门的有效用户")
 	ErrProjectInUse    = errors.New("项目仍有业务资源，不能删除")
 	ErrProjectConflict = errors.New("本部门已存在同名项目")
 	ErrProjectDefault  = errors.New("默认项目不能停用或删除")
@@ -110,7 +110,15 @@ func (s *Service) CreateProject(ctx context.Context, user *model.User, name, des
 		if err := tx.Create(&project).Error; err != nil {
 			return err
 		}
-		return tx.Create(&model.ProjectMember{ProjectID: project.ID, UserID: user.ID, RoleID: ProjectOwnerRoleID, CreatedAt: now}).Error
+		// 项目只建立访问范围；创建者获得内置项目管理员角色（全局角色），
+		// 在项目内是否生效由成员资格决定。
+		if err := tx.Create(&model.ProjectMember{ProjectID: project.ID, UserID: user.ID, CreatedAt: now}).Error; err != nil {
+			return err
+		}
+		if user.IsSuperuser {
+			return nil
+		}
+		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&model.UserRole{UserID: user.ID, RoleID: ProjectOwnerRoleID, CreatedAt: now}).Error
 	})
 	if errors.Is(err, gorm.ErrDuplicatedKey) {
 		return nil, ErrProjectConflict
@@ -156,7 +164,6 @@ type ProjectMemberView struct {
 	model.ProjectMember
 	Username string `json:"username"`
 	Nickname string `json:"nickname"`
-	RoleName string `json:"role_name"`
 }
 type ProjectUserChoice struct {
 	ID       string `json:"id"`
@@ -164,12 +171,11 @@ type ProjectUserChoice struct {
 	Nickname string `json:"nickname"`
 }
 type ProjectAccessView struct {
-	Catalog     []Permission          `json:"catalog"`
-	Project     *model.Project        `json:"project"`
-	Members     []ProjectMemberView   `json:"members"`
-	Users       []ProjectUserChoice   `json:"users"`
-	Roles       []RoleWithPermissions `json:"roles"`
-	Permissions []string              `json:"permissions"`
+	Catalog     []Permission        `json:"catalog"`
+	Project     *model.Project      `json:"project"`
+	Members     []ProjectMemberView `json:"members"`
+	Users       []ProjectUserChoice `json:"users"`
+	Permissions []string            `json:"permissions"`
 }
 
 func (s *Service) ProjectAccess(ctx context.Context, user *model.User, id string) (*ProjectAccessView, error) {
@@ -181,7 +187,7 @@ func (s *Service) ProjectAccess(ctx context.Context, user *model.User, id string
 	if err != nil {
 		return nil, err
 	}
-	result := &ProjectAccessView{Project: project, Members: []ProjectMemberView{}, Users: []ProjectUserChoice{}, Roles: []RoleWithPermissions{}, Permissions: permissions}
+	result := &ProjectAccessView{Project: project, Members: []ProjectMemberView{}, Users: []ProjectUserChoice{}, Permissions: permissions}
 	for _, item := range Catalog() {
 		if ProjectPermission(item.Code) && !strings.HasPrefix(item.Code, "delivery.") {
 			result.Catalog = append(result.Catalog, item)
@@ -194,35 +200,30 @@ func (s *Service) ProjectAccess(ctx context.Context, user *model.User, id string
 	if !allowed {
 		return result, nil
 	}
-	if err := s.db.WithContext(ctx).Table("project_members").Select("project_members.*, users.username, users.nickname, roles.display_name AS role_name").Joins("JOIN users ON users.uuid = project_members.user_id").Joins("JOIN roles ON roles.uuid = project_members.role_id").Where("project_members.project_id = ?", id).Scan(&result.Members).Error; err != nil {
+	if err := s.db.WithContext(ctx).Table("project_members").Select("project_members.*, users.username, users.nickname").Joins("JOIN users ON users.uuid = project_members.user_id").Where("project_members.project_id = ?", id).Scan(&result.Members).Error; err != nil {
 		return nil, fmt.Errorf("读取项目成员列表失败: %w", err)
 	}
 	if err := s.db.WithContext(ctx).Model(&model.User{}).Select("uuid AS id, username, nickname").Where("department_id = ? AND is_active = ?", project.DepartmentID, true).Find(&result.Users).Error; err != nil {
 		return nil, fmt.Errorf("读取可选项目成员失败: %w", err)
 	}
-	roles, err := s.ListRoles(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, role := range roles {
-		valid := len(role.Permissions) > 0
-		for _, code := range role.Permissions {
-			if !ProjectPermission(code) {
-				valid = false
-				break
-			}
-		}
-		if valid {
-			result.Roles = append(result.Roles, role)
-		}
-	}
 	return result, nil
 }
 
-func (s *Service) SetProjectMember(ctx context.Context, user *model.User, projectID, userID, roleID string) (err error) {
+// AddProjectMember 只建立项目访问关系。角色与项目互不绑定：
+// 用户在该项目的权限来自其全局角色和个人例外，并始终要求成员资格。
+func (s *Service) AddProjectMember(ctx context.Context, user *model.User, projectID, userID string) error {
+	return s.changeProjectMember(ctx, user, projectID, userID, true)
+}
+
+// RemoveProjectMember 移除项目访问关系；移除后该用户的全局角色不再在该项目生效。
+func (s *Service) RemoveProjectMember(ctx context.Context, user *model.User, projectID, userID string) error {
+	return s.changeProjectMember(ctx, user, projectID, userID, false)
+}
+
+func (s *Service) changeProjectMember(ctx context.Context, user *model.User, projectID, userID string, add bool) (err error) {
 	defer func() {
 		if err != nil {
-			s.logger.WarnContext(ctx, "修改项目成员失败", "operation", "project_member_update", "project_id", projectID, "user_id", user.ID, "target_user_id", userID, "role_id", roleID, "err", err)
+			s.logger.WarnContext(ctx, "修改项目成员失败", "operation", "project_member_update", "project_id", projectID, "user_id", user.ID, "target_user_id", userID, "add", add, "err", err)
 		}
 	}()
 	project, err := s.ResolveProject(ctx, user, projectID)
@@ -237,7 +238,7 @@ func (s *Service) SetProjectMember(ctx context.Context, user *model.User, projec
 	if !allowed {
 		return ErrAccessDelegationDenied
 	}
-	// 普通管理员不能通过改自己的项目角色提权；超级管理员始终保留恢复入口。
+	// 普通管理员不能通过调整自己的项目访问提权；超级管理员始终保留恢复入口。
 	if !user.IsSuperuser && userID == user.ID {
 		return ErrSelfAccessUpdate
 	}
@@ -277,43 +278,19 @@ func (s *Service) SetProjectMember(ctx context.Context, user *model.User, projec
 			}
 			return err
 		}
-		if target.DepartmentID != project.DepartmentID || !target.IsActive {
-			return ErrProjectMember
-		}
-		if roleID == "" {
+		if !add {
 			if !user.IsSuperuser {
-				if err := preserveProjectOwner(tx, project, userID, roleID); err != nil {
+				if err := preserveProjectManager(tx, project, userID); err != nil {
 					return err
 				}
 			}
 			return tx.Where("project_id = ? AND user_id = ?", projectID, userID).Delete(&model.ProjectMember{}).Error
 		}
-		var role model.Role
-		if err := tx.First(&role, "uuid = ?", roleID).Error; err != nil {
+		if target.DepartmentID != project.DepartmentID || !target.IsActive {
 			return ErrProjectMember
 		}
-		var permissions []string
-		if err := tx.Model(&model.RolePermission{}).Where("role_id = ?", roleID).Pluck("permission", &permissions).Error; err != nil {
-			return err
-		}
-		if len(permissions) == 0 {
-			return ErrProjectMember
-		}
-		for _, code := range permissions {
-			if !ProjectPermission(code) {
-				return ErrProjectMember
-			}
-			if !user.IsSuperuser && !actorPermissions[code] {
-				return ErrAccessDelegationDenied
-			}
-		}
-		if !user.IsSuperuser {
-			if err := preserveProjectOwner(tx, project, userID, roleID); err != nil {
-				return err
-			}
-		}
-		member := model.ProjectMember{ProjectID: projectID, UserID: userID, RoleID: roleID, CreatedAt: time.Now().UTC()}
-		return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "project_id"}, {Name: "user_id"}}, DoUpdates: clause.AssignmentColumns([]string{"role_id"})}).Create(&member).Error
+		member := model.ProjectMember{ProjectID: projectID, UserID: userID, CreatedAt: time.Now().UTC()}
+		return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "project_id"}, {Name: "user_id"}}, DoNothing: true}).Create(&member).Error
 	})
 	if err != nil {
 		return err
@@ -482,9 +459,22 @@ func (s *Service) UpdateOrganization(ctx context.Context, name, description stri
 
 func projectPermissionSetFromDB(tx *gorm.DB, userID, projectID string) (map[string]bool, error) {
 	result := make(map[string]bool)
+	if userID == "" || projectID == "" {
+		return result, nil
+	}
+	var membership int64
+	if err := tx.Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", projectID, userID).Count(&membership).Error; err != nil {
+		return nil, fmt.Errorf("读取项目成员资格失败: %w", err)
+	}
+	// 项目权限必须同时具备项目成员资格；角色本身不携带任何项目范围。
+	if membership == 0 {
+		return result, nil
+	}
 	var codes []string
-	if err := tx.Model(&model.RolePermission{}).Select("role_permissions.permission").Joins("JOIN project_members ON project_members.role_id = role_permissions.role_id").Where("project_members.project_id = ? AND project_members.user_id = ?", projectID, userID).Pluck("role_permissions.permission", &codes).Error; err != nil {
-		return nil, fmt.Errorf("读取项目委派权限失败: %w", err)
+	if err := tx.Model(&model.RolePermission{}).Select("role_permissions.permission").
+		Joins("JOIN user_roles ON user_roles.role_id = role_permissions.role_id").
+		Where("user_roles.user_id = ?", userID).Pluck("role_permissions.permission", &codes).Error; err != nil {
+		return nil, fmt.Errorf("读取用户角色项目权限失败: %w", err)
 	}
 	for _, code := range codes {
 		if ProjectPermission(code) {

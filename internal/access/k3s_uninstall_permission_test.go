@@ -77,10 +77,7 @@ func TestK3sUninstallProjectIsolationAndExplicitDeny(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := service.SetProjectMember(ctx, admin, a.ID, user.ID, role.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := service.SetProjectMember(ctx, admin, b.ID, user.ID, ProjectOwnerRoleID); err != nil {
+	if err := grantProjectRole(ctx, service, admin, a.ID, user.ID, role.ID); err != nil {
 		t.Fatal(err)
 	}
 	scope := func(projectID string) context.Context {
@@ -96,7 +93,14 @@ func TestK3sUninstallProjectIsolationAndExplicitDeny(t *testing.T) {
 	check(a.ID, PermissionK3sUninstall, true)
 	check(a.ID, PermissionClusterCreate, false)
 	check(a.ID, "kubernetes.node.create", false)
+	// 不是 B 项目的成员时，全局角色在 B 不生效。
 	check(b.ID, PermissionK3sUninstall, false)
+	// 成为 B 的项目管理员后 A 的角色在 B 生效，但管理员模板本身不含卸载权限。
+	if err := grantProjectRole(ctx, service, admin, b.ID, user.ID, ProjectOwnerRoleID); err != nil {
+		t.Fatal(err)
+	}
+	// 角色是全局权限包：成为 B 的成员后同一角色在 B 也生效。
+	check(b.ID, PermissionK3sUninstall, true)
 	check(database.DefaultProjectID(user.DepartmentID), PermissionK3sUninstall, false)
 	if err := service.SetUserPermissions(ctx, user.ID, UserPermissionOverrides{Deny: []string{PermissionK3sUninstall}}); err != nil {
 		t.Fatal(err)

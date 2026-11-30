@@ -51,12 +51,7 @@ func TestArtifactUploadAuthorizationHasNoBusinessOrFileSideEffects(t *testing.T)
 			readPermissions := []string{"project.read", "application.read", "build_plan.read", "artifact.read"}
 			roleID := createRoleForHTTPTest(t, router, admin, "artifact-upload-reader", readPermissions)
 			userID := createUserForHTTPTest(t, router, admin, "artifact-upload-user", database.DefaultDepartmentID, nil)
-			member := performJSONRequest(t, router, http.MethodPut,
-				"/api/v1/projects/"+database.DefaultProjectID(database.DefaultDepartmentID)+"/members/"+userID,
-				map[string]string{"role_id": roleID}, admin)
-			if member.Code != http.StatusNoContent {
-				t.Fatalf("绑定项目角色失败: status=%d body=%s", member.Code, member.Body.String())
-			}
+			bindRoleAndProjectForHTTPTest(t, router, admin, userID, roleID, database.DefaultProjectID(database.DefaultDepartmentID))
 			cookie := loginForDepartmentTest(t, router, "artifact-upload-user")
 			checkPermissions := func(want []string) {
 				t.Helper()

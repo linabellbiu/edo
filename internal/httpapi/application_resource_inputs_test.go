@@ -59,7 +59,7 @@ func saveApplicationInputReferences(t *testing.T, f *streamBoundaryFixture, ctx 
 func grantApplicationInputPermissions(t *testing.T, f *streamBoundaryFixture, admin *http.Cookie, permissions []string) {
 	t.Helper()
 	role := createRoleForHTTPTest(t, f.router, admin, "shared-input-operator", permissions)
-	if err := f.deps.Access.SetProjectMember(context.Background(), f.admin, f.project.ID, f.user.ID, role); err != nil {
+	if err := grantProjectRole(context.Background(), f.deps.Access, f.admin, f.project.ID, f.user.ID, role); err != nil {
 		t.Fatal(err)
 	}
 }

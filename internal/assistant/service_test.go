@@ -326,7 +326,7 @@ func ordinaryAssistantUser(t *testing.T, s *Service, db *gorm.DB, admin *model.U
 	if err := db.Create(user).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&model.ProjectMember{ProjectID: database.DefaultProjectID(user.DepartmentID), UserID: user.ID, RoleID: "none"}).Error; err != nil {
+	if err := db.Create(&model.ProjectMember{ProjectID: database.DefaultProjectID(user.DepartmentID), UserID: user.ID}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := s.deps.Access.SetUserPermissions(adminCtx, user.ID, access.UserPermissionOverrides{Allow: []string{"assistant.read", "assistant.execute", "pipeline_run.read"}}); err != nil {

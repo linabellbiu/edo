@@ -54,7 +54,7 @@ func newApplicationCatalogFixture(t *testing.T) *applicationCatalogFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := permissions.SetProjectMember(t.Context(), &admin, target.ID, actor.ID, role.ID); err != nil {
+	if err := grantProjectRole(t.Context(), permissions, &admin, target.ID, actor.ID, role.ID); err != nil {
 		t.Fatal(err)
 	}
 	owner := database.WithDepartmentScope(t.Context(), database.DepartmentScope{UserID: admin.ID, DepartmentID: admin.DepartmentID, ProjectID: database.DefaultProjectID(admin.DepartmentID)})

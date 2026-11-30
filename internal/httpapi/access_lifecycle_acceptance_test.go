@@ -38,12 +38,11 @@ func accessLifecycleError(t *testing.T, responseCode int, body []byte, wantStatu
 
 func accessLifecycleRoleCounts(t *testing.T, db *gorm.DB, roleID string) []int64 {
 	t.Helper()
-	counts := make([]int64, 4)
+	counts := make([]int64, 3)
 	for index, item := range []struct{ model, condition any }{
 		{&model.Role{}, &model.Role{ID: roleID}},
 		{&model.RolePermission{}, &model.RolePermission{RoleID: roleID}},
 		{&model.UserRole{}, &model.UserRole{RoleID: roleID}},
-		{&model.ProjectMember{}, &model.ProjectMember{RoleID: roleID}},
 	} {
 		if err := db.Model(item.model).Where(item.condition).Count(&counts[index]).Error; err != nil {
 			t.Fatal(err)
@@ -57,16 +56,15 @@ func accessLifecycleRoleState(t *testing.T, db *gorm.DB, roleID string) string {
 	var roles []model.Role
 	var permissions []model.RolePermission
 	var users []model.UserRole
-	var members []model.ProjectMember
 	for _, item := range []struct{ rows, condition any }{
 		{&roles, &model.Role{ID: roleID}}, {&permissions, &model.RolePermission{RoleID: roleID}},
-		{&users, &model.UserRole{RoleID: roleID}}, {&members, &model.ProjectMember{RoleID: roleID}},
+		{&users, &model.UserRole{RoleID: roleID}},
 	} {
 		if err := db.Where(item.condition).Order("id ASC").Find(item.rows).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
-	encoded, err := json.Marshal([]any{roles, permissions, users, members})
+	encoded, err := json.Marshal([]any{roles, permissions, users})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,16 +96,14 @@ func TestAccessLifecycleRoleDeletionGuardsAndSuccessHTTP(t *testing.T) {
 	foreignDepartment := createDepartmentForHTTPTest(t, router, admin, "角色删除外部部门")
 	used := createRoleForHTTPTest(t, router, admin, "role-delete-in-use", []string{access.PermissionUserRead})
 	createUserForHTTPTest(t, router, admin, "role-delete-foreign-member", foreignDepartment, []string{used})
+	// 角色由用户全局持有，只建立项目成员关系不再构成角色占用。
 	projectRole := createRoleForHTTPTest(t, router, admin, "role-delete-project-use", []string{"application.read"})
-	projectUser := createUserForHTTPTest(t, router, admin, "role-delete-project-member", "", nil)
-	member := model.ProjectMember{ProjectID: database.DefaultProjectID(database.DefaultDepartmentID), UserID: projectUser, RoleID: projectRole, CreatedAt: time.Now().UTC()}
-	if err := db.Create(&member).Error; err != nil {
-		t.Fatal(err)
-	}
+	projectUser := createUserForHTTPTest(t, router, admin, "role-delete-project-member", "", []string{projectRole})
+	_ = db.Create(&model.ProjectMember{ProjectID: database.DefaultProjectID(database.DefaultDepartmentID), UserID: projectUser})
 	for _, roleID := range []string{used, projectRole, access.ProjectOwnerRoleID} {
 		before := accessLifecycleRoleState(t, db, roleID)
 		counts := accessLifecycleRoleCounts(t, db, roleID)
-		if roleID == access.ProjectOwnerRoleID && (counts[2] != 0 || counts[3] != 0) {
+		if roleID == access.ProjectOwnerRoleID && counts[2] != 0 {
 			t.Fatal("内置管理员保护测试必须没有成员，不能由在用保护掩盖")
 		}
 		for _, cookie := range []*http.Cookie{operator, admin} {
@@ -132,7 +128,7 @@ func TestAccessLifecycleRoleDeletionGuardsAndSuccessHTTP(t *testing.T) {
 		}
 	}
 	deleted := performJSONRequest(t, router, http.MethodDelete, "/api/v1/roles/"+unused, nil, operator)
-	if deleted.Code != http.StatusNoContent || !slices.Equal(accessLifecycleRoleCounts(t, db, unused), []int64{0, 0, 0, 0}) {
+	if deleted.Code != http.StatusNoContent || !slices.Equal(accessLifecycleRoleCounts(t, db, unused), []int64{0, 0, 0}) {
 		t.Fatalf("普通授权用户不能完整删除空闲角色: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 	missing := performJSONRequest(t, router, http.MethodDelete, "/api/v1/roles/"+unused, nil, operator)

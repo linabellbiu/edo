@@ -68,10 +68,13 @@ func newSQLChangePermissionFixture(t *testing.T) *sqlChangePermissionFixture {
 
 func (f *sqlChangePermissionFixture) setMember(t *testing.T, projectID, userID, roleID string) {
 	t.Helper()
-	response := performJSONRequest(t, f.router, http.MethodPut,
-		"/api/v1/projects/"+projectID+"/members/"+userID, map[string]string{"role_id": roleID}, f.admin)
-	if response.Code != http.StatusNoContent {
-		t.Fatalf("设置 SQL 权限测试成员失败: status=%d body=%s", response.Code, response.Body.String())
+	bindRoleAndProjectForHTTPTest(t, f.router, f.admin, userID, roleID, projectID)
+}
+
+func (f *sqlChangePermissionFixture) removeMember(t *testing.T, projectID, userID string) {
+	t.Helper()
+	if response := performJSONRequest(t, f.router, http.MethodDelete, "/api/v1/projects/"+projectID+"/members/"+userID, nil, f.admin); response.Code != http.StatusNoContent {
+		t.Fatalf("移除 SQL 权限测试成员失败: status=%d body=%s", response.Code, response.Body.String())
 	}
 }
 
@@ -174,15 +177,18 @@ func TestSQLChangeHTTPActionPermissions(t *testing.T) {
 
 func TestSQLChangeHTTPPlatformPermissionsCannotReplaceProjectPermissions(t *testing.T) {
 	f := newSQLChangePermissionFixture(t)
+	// 角色是全局权限集合：项目内权限还必须具备项目访问范围，移除成员关系后同一角色不能执行 SQL 动作。
 	platformRole := createRoleForHTTPTest(t, f.router, f.admin, "sql-platform-only", sqlChangeHTTPAllPermissions())
 	userID := createUserForHTTPTest(t, f.router, f.admin, "sql-platform-only", "", []string{platformRole})
-	basicRole := createRoleForHTTPTest(t, f.router, f.admin, "sql-project-basic", []string{"project.read"})
-	// 通用测试工具会复制平台业务权限到项目角色，必须覆盖后才是真正的平台角色隔离测试。
-	f.setMember(t, f.projectID, userID, basicRole)
+	if response := performJSONRequest(t, f.router, http.MethodDelete, "/api/v1/projects/"+f.projectID+"/members/"+userID, nil, f.admin); response.Code != http.StatusNoContent {
+		t.Fatalf("移除 SQL 平台角色测试成员失败: status=%d body=%s", response.Code, response.Body.String())
+	}
 	cookie := loginForDepartmentTest(t, f.router, "sql-platform-only")
 	for _, route := range sqlChangeHTTPPermissionRoutes() {
 		t.Run(route.name, func(t *testing.T) {
-			f.request(t, route, cookie, http.StatusForbidden, "permission_denied")
+			scoped := route
+			scoped.path = sqlChangePermissionProjectPath(route.path, f.projectID)
+			f.request(t, scoped, cookie, http.StatusForbidden, "project_denied")
 		})
 	}
 }
@@ -212,12 +218,14 @@ func TestSQLChangeHTTPProjectIsolationAndDeny(t *testing.T) {
 			f.request(t, other, cookie, http.StatusForbidden, "project_denied")
 		})
 	}
-	f.setMember(t, otherProject, userID, basicRole)
+	// 角色是全局权限集合：用另一名只读成员验证"在本项目有动作权限、在其他项目没有"的边界。
+	noActionUserID, noActionCookie := f.member(t, "scope-no-action", nil)
+	f.setMember(t, otherProject, noActionUserID, basicRole)
 	for _, route := range sqlChangeHTTPPermissionRoutes() {
 		t.Run("other-project-no-action/"+route.name, func(t *testing.T) {
 			other := route
 			other.path = sqlChangePermissionProjectPath(route.path, otherProject)
-			f.request(t, other, cookie, http.StatusForbidden, "permission_denied")
+			f.request(t, other, noActionCookie, http.StatusForbidden, "permission_denied")
 		})
 		t.Run("personal-deny/"+route.name, func(t *testing.T) {
 			response := performJSONRequest(t, f.router, http.MethodPut, "/api/v1/users/"+userID+"/permissions",
@@ -249,7 +257,8 @@ func TestSQLChangeHTTPProjectIsolationAndDeny(t *testing.T) {
 	if response.Code != http.StatusNoContent {
 		t.Fatalf("清除个人查看拒绝失败: status=%d body=%s", response.Code, response.Body.String())
 	}
-	f.setMember(t, f.projectID, userID, "")
+	// 角色是全局权限集合：撤销项目访问范围后，旧会话不能再执行项目动作。
+	f.removeMember(t, f.projectID, userID)
 	for _, route := range sqlChangeHTTPPermissionRoutes() {
 		t.Run("revoked-old-session/"+route.name, func(t *testing.T) {
 			f.request(t, route, cookie, http.StatusForbidden, "project_denied")

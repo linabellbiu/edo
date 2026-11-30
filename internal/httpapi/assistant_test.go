@@ -66,8 +66,10 @@ func (f *assistantHTTPFixture) session(t *testing.T, superuser bool) *http.Cooki
 		if err := f.db.Create(&role).Error; err != nil {
 			t.Fatal(err)
 		}
-		member := model.ProjectMember{ProjectID: database.DefaultProjectID(user.DepartmentID), UserID: user.ID, RoleID: role.ID, CreatedAt: now}
-		if err := f.db.Create(&member).Error; err != nil {
+		if err := f.db.Create(&model.UserRole{UserID: user.ID, RoleID: role.ID}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := f.db.Create(&model.ProjectMember{ProjectID: database.DefaultProjectID(user.DepartmentID), UserID: user.ID, CreatedAt: now}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}

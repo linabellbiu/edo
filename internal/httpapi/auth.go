@@ -35,8 +35,7 @@ type loginRequest struct {
 }
 
 type changePasswordRequest struct {
-	CurrentPassword string `json:"current_password" binding:"required,max=512"`
-	NewPassword     string `json:"new_password" binding:"required,max=512"`
+	NewPassword string `json:"new_password" binding:"required,max=512"`
 }
 
 type userResponse struct {
@@ -133,7 +132,7 @@ func (h authHandler) handleChangePassword(c *gin.Context) {
 	var request changePasswordRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
 		h.logger.Warn("修改密码请求参数无效", "operation", "auth_password_bind", "request_id", requestIDFrom(c), "err", err)
-		writeError(c, http.StatusBadRequest, "invalid_password_request", "请输入当前密码和新密码")
+		writeError(c, http.StatusBadRequest, "invalid_password_request", "请输入新密码")
 		return
 	}
 	user, ok := currentUser(c)
@@ -142,11 +141,9 @@ func (h authHandler) handleChangePassword(c *gin.Context) {
 		writeInternalError(c)
 		return
 	}
-	if err := h.accounts.ChangePassword(c.Request.Context(), user.ID, request.CurrentPassword, request.NewPassword); err != nil {
+	if err := h.accounts.ChangePassword(c.Request.Context(), user.ID, request.NewPassword); err != nil {
 		h.logger.Warn("修改当前用户密码失败", "operation", "auth_password_change", "request_id", requestIDFrom(c), "user_id", user.ID, "err", err)
 		switch {
-		case errors.Is(err, account.ErrCurrentPassword):
-			writeError(c, http.StatusBadRequest, "current_password_incorrect", account.ErrCurrentPassword.Error())
 		case errors.Is(err, account.ErrInvalidPassword), errors.Is(err, account.ErrPasswordUnchanged):
 			writeError(c, http.StatusBadRequest, "invalid_new_password", err.Error())
 		case errors.Is(err, account.ErrUserNotFound):

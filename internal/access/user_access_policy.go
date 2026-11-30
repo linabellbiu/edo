@@ -80,18 +80,22 @@ func validateAccessDelegation(
 	if _, ok := effective[requiredPermission]; !ok {
 		return ErrAccessDelegationDenied
 	}
+	// 角色和个人例外都是全局的：项目内权限不在这里判定。用户在某项目是否真正使用
+	// 这些权限，取决于项目成员资格（由该项目的成员管理员授予），因此只校验平台权限子集。
 	for permission := range rolePermissions {
-		for _, code := range []string{permission} {
-			if _, ok := effective[code]; !ok {
-				return ErrAccessDelegationDenied
-			}
+		if ProjectPermission(permission) {
+			continue
+		}
+		if _, ok := effective[permission]; !ok {
+			return ErrAccessDelegationDenied
 		}
 	}
 	for _, permission := range directAllow {
-		for _, code := range []string{permission} {
-			if _, ok := effective[code]; !ok {
-				return ErrAccessDelegationDenied
-			}
+		if ProjectPermission(permission) {
+			continue
+		}
+		if _, ok := effective[permission]; !ok {
+			return ErrAccessDelegationDenied
 		}
 	}
 	return nil

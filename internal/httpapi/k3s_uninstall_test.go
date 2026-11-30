@@ -224,7 +224,14 @@ func TestK3sUninstallHTTPQueuesOnlyExplicitlyConfirmedOwnedPlan(t *testing.T) {
 	if err := db.Where("project_id = ? AND user_id = ?", database.DefaultProjectID(host.DepartmentID), userID).First(&member).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Where("role_id = ? AND permission = ?", member.RoleID, access.PermissionK3sUninstall).Delete(&model.RolePermission{}).Error; err != nil {
+	var memberRoles []string
+	if err := db.Model(&model.UserRole{}).Where("user_id = ?", userID).Pluck("role_id", &memberRoles).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(memberRoles) != 1 {
+		t.Fatalf("夹具应只绑定一个角色: %v", memberRoles)
+	}
+	if err := db.Where("role_id = ? AND permission = ?", memberRoles[0], access.PermissionK3sUninstall).Delete(&model.RolePermission{}).Error; err != nil {
 		t.Fatal(err)
 	}
 	revoked := performJSONRequest(t, router, http.MethodGet, "/api/v1/kubernetes/k3s/installations/"+plan.ID, nil, cookie)

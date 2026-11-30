@@ -16,7 +16,7 @@ func TestKubernetesTemplateConfigurationPermissionRevocationAndDefaults(t *testi
 		t.Fatal("无操作者仍能提交模板配置", err)
 	}
 	project := database.DefaultProjectID(database.DefaultDepartmentID)
-	for _, row := range []any{&model.User{ID: "template-editor", Username: "template-editor", IsActive: true, DepartmentID: database.DefaultDepartmentID}, &model.Role{ID: "template-role", Name: "template-role", DisplayName: "模板配置"}, &model.ProjectMember{ProjectID: project, UserID: "template-editor", RoleID: "template-role"}, &model.RolePermission{RoleID: "template-role", Permission: "kubernetes.workload.update"}} {
+	for _, row := range []any{&model.User{ID: "template-editor", Username: "template-editor", IsActive: true, DepartmentID: database.DefaultDepartmentID}, &model.Role{ID: "template-role", Name: "template-role", DisplayName: "模板配置"}, &model.UserRole{UserID: "template-editor", RoleID: "template-role"}, &model.ProjectMember{ProjectID: project, UserID: "template-editor"}, &model.RolePermission{RoleID: "template-role", Permission: "kubernetes.workload.update"}} {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
 		}

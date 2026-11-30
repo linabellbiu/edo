@@ -182,12 +182,7 @@ func TestArtifactUploadTCPRevokeAndSuccessfulKeepAlive(t *testing.T) {
 				permissions := []string{"project.read", "application.read", "build_plan.read", "artifact.read", "artifact.create"}
 				roleID := createRoleForHTTPTest(t, router, admin, "artifact-tcp-role", permissions)
 				userID := createUserForHTTPTest(t, router, admin, "artifact-tcp-user", database.DefaultDepartmentID, nil)
-				member := performJSONRequest(t, router, http.MethodPut,
-					"/api/v1/projects/"+database.DefaultProjectID(database.DefaultDepartmentID)+"/members/"+userID,
-					map[string]string{"role_id": roleID}, admin)
-				if member.Code != http.StatusNoContent {
-					t.Fatal("绑定真实TCP测试项目角色失败")
-				}
+				bindRoleAndProjectForHTTPTest(t, router, admin, userID, roleID, database.DefaultProjectID(database.DefaultDepartmentID))
 				cookie := loginForDepartmentTest(t, router, "artifact-tcp-user")
 				proof, handlerDone := make(chan artifactTCPSpoolProof, 1), make(chan struct{})
 				bodyClosed, closeBeforeReturn := make(chan struct{}), make(chan bool, 1)

@@ -16,7 +16,7 @@ import (
 
 type FreshProjectAuthorization struct {
 	User        model.User
-	RoleID      string
+	Roles       []string
 	Permissions map[string]bool
 	Digest      string
 }
@@ -84,7 +84,9 @@ func freshProjectPermissions(db *gorm.DB, ctx context.Context, userID, projectID
 			return ErrAccessDelegationDenied
 		}
 		if err == nil {
-			result.RoleID = member.RoleID
+			if err := tx.Model(&model.UserRole{}).Where("user_id = ?", userID).Order("role_id ASC").Pluck("role_id", &result.Roles).Error; err != nil {
+				return err
+			}
 		}
 		if result.User.IsSuperuser {
 			for _, permission := range Catalog() {
@@ -111,7 +113,7 @@ func freshProjectPermissions(db *gorm.DB, ctx context.Context, userID, projectID
 		}
 	}
 	sort.Strings(codes)
-	encoded, _ := json.Marshal([]any{projectID, result.User.ID, result.User.AuthVersion, result.User.IsSuperuser, result.RoleID, codes})
+	encoded, _ := json.Marshal([]any{projectID, result.User.ID, result.User.AuthVersion, result.User.IsSuperuser, result.Roles, codes})
 	digest := sha256.Sum256(encoded)
 	result.Digest = hex.EncodeToString(digest[:])
 	return result, nil

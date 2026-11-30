@@ -113,10 +113,7 @@ func TestArtifactUploadRechecksAuthorizationAfterBodyPrefix(t *testing.T) {
 				roleID := createRoleForHTTPTest(t, router, admin, "artifact-inflight-role", permissions)
 				userID := createUserForHTTPTest(t, router, admin, "artifact-inflight-user", database.DefaultDepartmentID, nil)
 				memberPath := "/api/v1/projects/" + database.DefaultProjectID(database.DefaultDepartmentID) + "/members/" + userID
-				assigned := performJSONRequest(t, router, http.MethodPut, memberPath, map[string]string{"role_id": roleID}, admin)
-				if assigned.Code != http.StatusNoContent {
-					t.Fatalf("分配上传项目角色失败: status=%d body=%s", assigned.Code, assigned.Body.String())
-				}
+				bindRoleAndProjectForHTTPTest(t, router, admin, userID, roleID, database.DefaultProjectID(database.DefaultDepartmentID))
 				cookie := loginForDepartmentTest(t, router, "artifact-inflight-user")
 				me := performJSONRequest(t, router, http.MethodGet, "/api/v1/auth/me", nil, cookie)
 				var identity struct {
@@ -249,7 +246,7 @@ func TestArtifactUploadRechecksAuthorizationAfterBodyPrefix(t *testing.T) {
 						t.Fatalf("正常撤销上传权限失败: status=%d body=%s", revoked.Code, revoked.Body.String())
 					}
 				} else if change == "member_removed" {
-					removed := performJSONRequest(t, router, http.MethodPut, memberPath, map[string]string{"role_id": ""}, admin)
+					removed := performJSONRequest(t, router, http.MethodDelete, memberPath, nil, admin)
 					if removed.Code != http.StatusNoContent {
 						t.Fatalf("正常移除项目成员失败: status=%d body=%s", removed.Code, removed.Body.String())
 					}

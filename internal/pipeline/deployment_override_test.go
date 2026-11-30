@@ -153,7 +153,7 @@ func TestKubernetesStageCannotDisableInheritedNetworkWithoutPermission(t *testin
 	cfg.NodePort = true
 	cfg.Ports[0].Enabled = true
 	project := database.DefaultProjectID(database.DefaultDepartmentID)
-	for _, row := range []any{&model.User{ID: "stage-editor", Username: "stage-editor", IsActive: true, DepartmentID: database.DefaultDepartmentID}, &model.Role{ID: "stage-role", Name: "stage-role", DisplayName: "阶段配置"}, &model.ProjectMember{ProjectID: project, UserID: "stage-editor", RoleID: "stage-role"}, &model.RolePermission{RoleID: "stage-role", Permission: "kubernetes.workload.update"}} {
+	for _, row := range []any{&model.User{ID: "stage-editor", Username: "stage-editor", IsActive: true, DepartmentID: database.DefaultDepartmentID}, &model.Role{ID: "stage-role", Name: "stage-role", DisplayName: "阶段配置"}, &model.UserRole{UserID: "stage-editor", RoleID: "stage-role"}, &model.ProjectMember{ProjectID: project, UserID: "stage-editor"}, &model.RolePermission{RoleID: "stage-role", Permission: "kubernetes.workload.update"}} {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -187,7 +187,7 @@ func TestWorkflowSaveCannotRemoveNetworkOverridesAfterRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	project := app.ProjectID
-	for _, row := range []any{&model.User{ID: "revoked-network-editor", Username: "revoked-network-editor", IsActive: true, DepartmentID: app.DepartmentID}, &model.Role{ID: "revoked-network-role", Name: "revoked-network-role", DisplayName: "网络已撤权"}, &model.ProjectMember{ProjectID: project, UserID: "revoked-network-editor", RoleID: "revoked-network-role"}, &model.RolePermission{RoleID: "revoked-network-role", Permission: "workflow.update"}, &model.RolePermission{RoleID: "revoked-network-role", Permission: "kubernetes.workload.update"}} {
+	for _, row := range []any{&model.User{ID: "revoked-network-editor", Username: "revoked-network-editor", IsActive: true, DepartmentID: app.DepartmentID}, &model.Role{ID: "revoked-network-role", Name: "revoked-network-role", DisplayName: "网络已撤权"}, &model.UserRole{UserID: "revoked-network-editor", RoleID: "revoked-network-role"}, &model.ProjectMember{ProjectID: project, UserID: "revoked-network-editor"}, &model.RolePermission{RoleID: "revoked-network-role", Permission: "workflow.update"}, &model.RolePermission{RoleID: "revoked-network-role", Permission: "kubernetes.workload.update"}} {
 		if err := s.db.Create(row).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -244,7 +244,7 @@ func TestWorkflowStageResourceOverrideCannotBeSavedWithoutWorkloadPermission(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, row := range []any{&model.User{ID: "workflow-only-editor", Username: "workflow-only-editor", IsActive: true, DepartmentID: app.DepartmentID}, &model.Role{ID: "workflow-only-role", Name: "workflow-only-role", DisplayName: "仅流水线编辑"}, &model.ProjectMember{ProjectID: app.ProjectID, UserID: "workflow-only-editor", RoleID: "workflow-only-role"}, &model.RolePermission{RoleID: "workflow-only-role", Permission: "workflow.update"}} {
+	for _, row := range []any{&model.User{ID: "workflow-only-editor", Username: "workflow-only-editor", IsActive: true, DepartmentID: app.DepartmentID}, &model.Role{ID: "workflow-only-role", Name: "workflow-only-role", DisplayName: "仅流水线编辑"}, &model.UserRole{UserID: "workflow-only-editor", RoleID: "workflow-only-role"}, &model.ProjectMember{ProjectID: app.ProjectID, UserID: "workflow-only-editor"}, &model.RolePermission{RoleID: "workflow-only-role", Permission: "workflow.update"}} {
 		if err := s.db.Create(row).Error; err != nil {
 			t.Fatal(err)
 		}

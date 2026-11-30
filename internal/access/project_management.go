@@ -28,37 +28,64 @@ func lockProjectMembers(tx *gorm.DB, id string) (*model.Project, error) {
 	return &project, nil
 }
 
-func preserveProjectOwner(tx *gorm.DB, project *model.Project, targetID, roleID string) error {
-	if roleID == ProjectOwnerRoleID {
-		return nil
+// 移除项目访问前确认项目里仍有人能继续分配成员，避免出现无人可管理的项目。
+// 只有实际具备 project.member.update 的有效成员才算负责人，角色本身不再绑定项目。
+func preserveProjectManager(tx *gorm.DB, project *model.Project, targetID string) error {
+	manager, err := usableProjectManager(tx, targetID, project.ID)
+	if err != nil {
+		return err
 	}
-	var current int64
-	if err := tx.Model(&model.ProjectMember{}).
-		Where("project_id = ? AND user_id = ? AND role_id = ?", project.ID, targetID, ProjectOwnerRoleID).
-		Count(&current).Error; err != nil {
-		return fmt.Errorf("读取原项目管理员失败: %w", err)
-	}
-	if current == 0 {
+	if !manager {
 		return nil
 	}
 	var remaining []string
 	if err := tx.Model(&model.ProjectMember{}).
-		Joins("JOIN users ON users.uuid = project_members.user_id").
-		Where("project_members.project_id = ? AND project_members.user_id <> ? AND project_members.role_id = ?", project.ID, targetID, ProjectOwnerRoleID).
-		Where("users.is_active = ? AND users.department_id = ?", true, project.DepartmentID).
-		Pluck("project_members.user_id", &remaining).Error; err != nil {
+		Where("project_id = ? AND user_id <> ?", project.ID, targetID).
+		Pluck("user_id", &remaining).Error; err != nil {
 		return fmt.Errorf("核对剩余项目管理员失败: %w", err)
 	}
-	for _, ownerID := range remaining {
-		permissions, err := projectPermissionSetFromDB(tx, ownerID, project.ID)
+	for _, memberID := range remaining {
+		manager, err := usableProjectManager(tx, memberID, project.ID)
 		if err != nil {
 			return err
 		}
-		if permissions["project.member.update"] {
+		if manager {
 			return nil
 		}
 	}
 	return ErrProjectLastOwner
+}
+
+// usableProjectManager 判断成员当前是否还能继续管理项目：账号有效、仍在项目所属部门且具备项目成员管理权限。
+func usableProjectManager(tx *gorm.DB, userID, projectID string) (bool, error) {
+	var user model.User
+	if err := tx.First(&user, "uuid = ?", userID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !user.IsActive {
+		return false, nil
+	}
+	if user.IsSuperuser {
+		return true, nil
+	}
+	var project model.Project
+	if err := tx.First(&project, "uuid = ?", projectID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if user.DepartmentID != project.DepartmentID {
+		return false, nil
+	}
+	permissions, err := projectPermissionSetFromDB(tx, userID, projectID)
+	if err != nil {
+		return false, err
+	}
+	return permissions["project.member.update"], nil
 }
 
 func (s *Service) authorizeProjectManagement(ctx context.Context, user *model.User, project *model.Project, permission string) (err error) {

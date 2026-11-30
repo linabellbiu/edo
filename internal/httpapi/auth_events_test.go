@@ -265,7 +265,7 @@ func TestAuthEventsIdentityChangesCloseWithoutBusinessRead(t *testing.T) {
 			case "停用":
 				err = deps.Accounts.SetActive(context.Background(), user.ID, false)
 			case "认证版本":
-				err = deps.Accounts.ChangePassword(context.Background(), user.ID, "correct horse battery staple", "changed correct password 123")
+				err = deps.Accounts.ChangePassword(context.Background(), user.ID, "changed correct password 123")
 			case "部门":
 				department := model.Department{ID: "auth-events-other-department", Name: "调入部门", IsActive: true}
 				if err = db.Create(&department).Error; err == nil {

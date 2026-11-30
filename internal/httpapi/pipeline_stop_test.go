@@ -26,10 +26,11 @@ func TestStopPipelineEndpointRequiresPermissionAndDepartment(t *testing.T) {
 	if err := db.First(&user, "username = ?", "admin").Error; err != nil {
 		t.Fatal(err)
 	}
-	grantProjectMembershipForTest(t, deps, &user)
+	// 超级管理员的角色与项目授权不能通过接口修改，先降级再按普通成员准备夹具。
 	if err := db.Model(&user).Update("is_superuser", false).Error; err != nil {
 		t.Fatal(err)
 	}
+	grantProjectMembershipForTest(t, deps, &user)
 	if err := deps.Access.SetUserPermissions(context.Background(), user.ID, access.UserPermissionOverrides{Allow: []string{"pipeline_run.read"}}); err != nil {
 		t.Fatal(err)
 	}
