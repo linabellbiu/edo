@@ -61,6 +61,7 @@ func (h platformPolicyReloadFailureLog) Handle(_ context.Context, record slog.Re
 func TestPlatformBusinessAPIRejectsRevocationWhenRemoteWatcherReloadFails(t *testing.T) {
 	ctx := context.Background()
 	var writer *access.Service
+	var remoteService *access.Service
 	var db *gorm.DB
 	var roleID, userID string
 	var failRemote atomic.Bool
@@ -104,6 +105,7 @@ func TestPlatformBusinessAPIRejectsRevocationWhenRemoteWatcherReloadFails(t *tes
 			t.Fatal(err)
 		}
 		deps.Access = remote
+		remoteService = remote
 		notifications = deps.Sessions.Invalidations()
 		// 两个实例都按生产装配注入同一套身份通知：写入实例按受影响用户发失效信号。
 		writer.SetInvalidations(notifications)
@@ -198,6 +200,23 @@ func TestPlatformBusinessAPIRejectsRevocationWhenRemoteWatcherReloadFails(t *tes
 	waitNotification()
 	if reloadFailures.Load() != 1 {
 		t.Fatal("恢复角色后的正常重载失败")
+	}
+	// 远端实例的重载是异步的：等它的 Casbin 策略真正恢复后再断言页面可用，
+	// 避免把“通知已送达”当成“远端已完成重载”。
+	var restoredUser model.User
+	if err := db.First(&restoredUser, "uuid = ?", userID).Error; err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		allowed, err := remoteService.HasPermission(ctx, &restoredUser, access.PermissionAuditRead)
+		if err == nil && allowed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("远端实例未在期限内完成授权恢复: allowed=%v err=%v", allowed, err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	for _, path := range paths {
 		response := performJSONRequest(t, router, http.MethodGet, path, nil, cookie)

@@ -60,6 +60,10 @@ func TestK3sUninstallPermissionRequiresExplicitProjectGrant(t *testing.T) {
 func TestK3sUninstallProjectIsolationAndExplicitDeny(t *testing.T) {
 	db, service := newRolePolicySyncTestService(t, "k3s_uninstall_scope")
 	ctx := context.Background()
+	// 模拟新库启动时的内置角色初始化。
+	if err := service.EnsureProjectRoles(ctx); err != nil {
+		t.Fatal(err)
+	}
 	admin := &model.User{ID: "root", DepartmentID: database.DefaultDepartmentID, IsSuperuser: true, IsActive: true}
 	a, err := service.CreateProject(ctx, admin, "卸载授权项目", "", "")
 	if err != nil {

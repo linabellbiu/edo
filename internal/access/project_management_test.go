@@ -359,6 +359,10 @@ func projectMemberOwnerFixture(t *testing.T) (*gorm.DB, *Service, []*model.User,
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 模拟新库启动时的内置角色初始化。
+	if err := service.EnsureProjectRoles(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	project, err := service.CreateProject(context.Background(), users[0], "成员管理员回归-"+uuid.NewString(), "", "")
 	if err != nil {
 		t.Fatal(err)

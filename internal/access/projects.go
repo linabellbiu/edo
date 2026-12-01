@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -95,9 +94,6 @@ func projectContext(ctx context.Context, user *model.User, project *model.Projec
 }
 
 func (s *Service) CreateProject(ctx context.Context, user *model.User, name, description, departmentID string) (*model.Project, error) {
-	if err := s.EnsureProjectRoles(ctx); err != nil {
-		return nil, err
-	}
 	name = strings.TrimSpace(name)
 	description = strings.TrimSpace(description)
 	if utf8.RuneCountInString(name) < 1 || utf8.RuneCountInString(name) > 96 || utf8.RuneCountInString(description) > 255 {
@@ -125,6 +121,14 @@ func (s *Service) CreateProject(ctx context.Context, user *model.User, name, des
 			return err
 		}
 		if user.IsSuperuser {
+			return nil
+		}
+		// 项目管理员角色可能已被管理员删除，此时不为创建人写入不存在的角色关联。
+		var ownerRoles int64
+		if err := tx.Model(&model.Role{}).Where("uuid = ?", ProjectOwnerRoleID).Count(&ownerRoles).Error; err != nil {
+			return err
+		}
+		if ownerRoles == 0 {
 			return nil
 		}
 		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&model.UserRole{UserID: user.ID, RoleID: ProjectOwnerRoleID, CreatedAt: now}).Error
@@ -409,21 +413,16 @@ func projectDeveloperWritePermission(code string) bool {
 	}
 }
 
-// 内置角色是全局权限集合，本身不绑定任何项目；说明只描述权限范围与生效条件。
-const (
-	legacyProjectRoleDescription = "仅包含项目内能力，不授予公司及账号管理权限"
-	// previousProjectRoleDescription 是仅在角色默认权限还只含项目内动作时的说明。
-	previousProjectRoleDescription = "只含项目内动作权限，不授予公司及账号管理权限；加入项目后才生效，角色不绑定项目"
-	projectRoleDescription         = "含项目内动作和系统运行信息查看权限，不授予公司及账号管理权限；加入项目后才生效，角色不绑定项目"
-)
+// 内置项目角色只在新库首次初始化时写入一次种子；之后权限、说明和成员关联都由管理员维护。
+const projectRoleDescription = "含项目内动作和系统运行信息查看权限，不授予公司及账号管理权限；加入项目后才生效，角色不绑定项目"
 
-// projectRoleDefaultPlatformReadPermissions 是内置项目角色默认拥有的平台只读权限。
+// projectRoleDefaultPlatformReadPermissions 是项目角色种子默认拥有的平台只读权限。
 // 项目成员需要查看系统版本和基础服务状态；公司、账号、系统配置等平台管理能力仍不授予。
 var projectRoleDefaultPlatformReadPermissions = map[string]struct{}{
 	PermissionSystemRead: {},
 }
 
-// projectRoleTemplatePermission 判断权限是否进入内置项目角色模板。
+// projectRoleTemplatePermission 判断权限是否进入项目角色初始化种子。
 // 项目内权限沿用 ProjectPermission 的范围，平台侧只额外放行明确列出的只读项。
 func projectRoleTemplatePermission(code string) bool {
 	if ProjectPermission(code) {
@@ -433,69 +432,54 @@ func projectRoleTemplatePermission(code string) bool {
 	return ok
 }
 
+// projectRoleSeedPermissions 生成首次初始化写入的内置角色权限，只在角色表为空时使用。
+func projectRoleSeedPermissions(roleID string) []string {
+	permissions := make([]string, 0, len(catalog))
+	for _, item := range catalog {
+		if !projectRoleTemplatePermission(item.Code) || strings.HasPrefix(item.Code, "delivery.") || item.Code == PermissionK3sUninstall {
+			continue
+		}
+		include := roleID == ProjectOwnerRoleID || item.Action == "read" && !item.Dangerous || roleID == projectDeveloperRoleID && projectDeveloperWritePermission(item.Code)
+		if include {
+			permissions = append(permissions, item.Code)
+		}
+	}
+	return uniqueSorted(permissions)
+}
+
+// EnsureProjectRoles 只在新库首次初始化时写入内置项目角色种子。
+// 角色一旦存在就不再改写权限或说明，避免启动、创建项目覆盖管理员配置；
+// 需要新增内置角色或调整默认权限时，通过数据迁移或管理员在界面操作。
 func (s *Service) EnsureProjectRoles(ctx context.Context) error {
-	var roleID string
-	changed := false
+	var total int64
+	if err := s.db.WithContext(ctx).Model(&model.Role{}).Count(&total).Error; err != nil {
+		return fmt.Errorf("检查内置项目角色失败: %w", err)
+	}
+	if total > 0 {
+		return nil
+	}
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		now := time.Now().UTC()
 		for _, preset := range []struct{ id, name, label string }{{ProjectOwnerRoleID, "edo_project_owner", "项目管理员"}, {"bbf0404f-7165-5119-8620-194a3fab6c02", "edo_project_viewer", "项目只读成员"}, {projectDeveloperRoleID, "edo_project_developer", "项目开发成员"}} {
-			roleID = preset.id
 			var count int64
 			if err := tx.Model(&model.Role{}).Where("uuid = ?", preset.id).Count(&count).Error; err != nil {
 				return err
 			}
-			now := time.Now().UTC()
-			if count == 0 {
-				role := model.Role{ID: preset.id, Name: preset.name, DisplayName: preset.label, Description: projectRoleDescription, CreatedAt: now, UpdatedAt: now}
-				if err := tx.Create(&role).Error; err != nil {
-					return err
-				}
-				changed = true
-			} else {
-				// 仅更新仍是内置历史原文的说明，保留管理员自定义过的文案。
-				if err := tx.Model(&model.Role{}).Where("uuid = ? AND description IN ?", preset.id, []string{legacyProjectRoleDescription, previousProjectRoleDescription}).Update("description", projectRoleDescription).Error; err != nil {
-					return err
-				}
-			}
-			if count > 0 && preset.id != projectDeveloperRoleID {
+			if count > 0 {
 				continue
 			}
-			var permissions []string
-			for _, item := range catalog {
-				if !projectRoleTemplatePermission(item.Code) || strings.HasPrefix(item.Code, "delivery.") || item.Code == PermissionK3sUninstall {
-					continue
-				}
-				include := preset.id == ProjectOwnerRoleID || item.Action == "read" && !item.Dangerous || preset.id == projectDeveloperRoleID && projectDeveloperWritePermission(item.Code)
-				if include {
-					permissions = append(permissions, item.Code)
-				}
-			}
-			permissions = uniqueSorted(permissions)
-			if count > 0 {
-				// 只收敛固定 UUID 的内置开发模板，保留角色本体及成员、自定义角色关联。
-				var existing []string
-				if err := tx.Model(&model.RolePermission{}).Where("role_id = ?", preset.id).Order("permission ASC").Pluck("permission", &existing).Error; err != nil {
-					return err
-				}
-				// 数据库排序规则可能忽略标点，使用相同字节序比较以保留稳定权限行。
-				slices.Sort(existing)
-				if slices.Equal(existing, permissions) {
-					continue
-				}
-			}
-			if err := replacePermissions(tx, preset.id, permissions, now); err != nil {
+			if err := tx.Create(&model.Role{ID: preset.id, Name: preset.name, DisplayName: preset.label, Description: projectRoleDescription, CreatedAt: now, UpdatedAt: now}).Error; err != nil {
 				return err
 			}
-			changed = true
+			if err := replacePermissions(tx, preset.id, projectRoleSeedPermissions(preset.id), now); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
 	if err != nil {
-		s.logger.Error("初始化项目角色失败", "operation", "project_role_bootstrap", "role_id", roleID, "err", err)
+		s.logger.Error("初始化项目角色失败", "operation", "project_role_bootstrap", "err", err)
 		return err
-	}
-	// 内置角色已经就绪时不做任何策略重载，避免每次创建项目都通知全部在线身份。
-	if !changed {
-		return nil
 	}
 	return s.syncPolicy("project_role_bootstrap")
 }

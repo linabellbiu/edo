@@ -128,6 +128,10 @@ func newAuthTestRouter(t *testing.T, configure ...func(*Dependencies, *gorm.DB))
 	if err != nil {
 		t.Fatalf("初始化 Casbin 权限服务失败: %v", err)
 	}
+	// 模拟新库启动时的内置角色初始化；之后角色由测试和管理员自行维护。
+	if err := accessService.EnsureProjectRoles(context.Background()); err != nil {
+		t.Fatalf("初始化内置项目角色失败: %v", err)
+	}
 	auditService := audit.NewService(db)
 	secretManager, err := secret.New(base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")))
 	if err != nil {

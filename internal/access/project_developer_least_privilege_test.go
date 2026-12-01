@@ -98,11 +98,15 @@ func projectDeveloperRowsForTest(t *testing.T, db *gorm.DB, roleID string) []mod
 	return rows
 }
 
-func TestProjectDeveloperPresetReconcilesLegacyPermissionsAndPreservesAssociations(t *testing.T) {
-	db, service := newRolePolicySyncTestService(t, "developer_reconcile_existing")
+// 管理员调整内置开发角色后，重新初始化不得再覆盖为模板权限。
+func TestProjectDeveloperPresetKeepsAdministratorChanges(t *testing.T) {
+	db, service := newRolePolicySyncTestService(t, "developer_admin_changes")
 	ctx := context.Background()
+	if err := service.EnsureProjectRoles(ctx); err != nil {
+		t.Fatal(err)
+	}
 	admin := &model.User{ID: "root", DepartmentID: database.DefaultDepartmentID, IsSuperuser: true, IsActive: true}
-	project, err := service.CreateProject(ctx, admin, "开发角色升级验证", "", "")
+	project, err := service.CreateProject(ctx, admin, "开发角色自定义验证", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,26 +117,6 @@ func TestProjectDeveloperPresetReconcilesLegacyPermissionsAndPreservesAssociatio
 	if err := grantProjectRole(ctx, service, admin, project.ID, developer.ID, projectDeveloperRoleIDForTest); err != nil {
 		t.Fatal(err)
 	}
-	custom, err := service.CreateRole(ctx, RoleInput{Name: "developer-custom-protection", DisplayName: "独立审批策略维护", Permissions: []string{"project.read", "environment_policy.read", "environment_policy.update"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	customUser, err := service.CreateUser(ctx, "custom-developer", "自定义策略维护员", "correct horse battery staple", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := grantProjectRole(ctx, service, admin, project.ID, customUser.ID, custom.ID); err != nil {
-		t.Fatal(err)
-	}
-	// 模拟已有实例中的旧模板，并额外证明不会保留模板中的敏感及平台权限。
-	legacy := append(projectDeveloperExpectedPermissionsForTest(), "environment_policy.update", "deployment.create", "deployment.update", "cluster.create", "cluster.update", "delivery_variable.update", "application_database.update", "host.terminal.open", "deployment.review", "user.update")
-	if _, err := service.UpdateRolePermissions(ctx, projectDeveloperRoleIDForTest, legacy); err != nil {
-		t.Fatal(err)
-	}
-	var originalRole model.Role
-	if err := db.First(&originalRole, "uuid = ?", projectDeveloperRoleIDForTest).Error; err != nil {
-		t.Fatal(err)
-	}
 	var originalMembers []model.ProjectMember
 	if err := db.Order("id ASC").Find(&originalMembers).Error; err != nil {
 		t.Fatal(err)
@@ -141,90 +125,88 @@ func TestProjectDeveloperPresetReconcilesLegacyPermissionsAndPreservesAssociatio
 	if err := db.Order("id ASC").Find(&originalPlatformRoles).Error; err != nil {
 		t.Fatal(err)
 	}
-	originalCustomPermissions := projectDeveloperRowsForTest(t, db, custom.ID)
 	originalOwnerPermissions := projectDeveloperRowsForTest(t, db, ProjectOwnerRoleID)
 	originalViewerPermissions := projectDeveloperRowsForTest(t, db, "bbf0404f-7165-5119-8620-194a3fab6c02")
-	scope := database.WithDepartmentScope(ctx, database.DepartmentScope{ProjectID: project.ID, DepartmentID: developer.DepartmentID, UserID: developer.ID})
-	if allowed, err := service.HasPermission(scope, developer, "environment_policy.update"); err != nil || !allowed {
-		t.Fatalf("旧模板复现前提未满足: allowed=%v err=%v", allowed, err)
+	// 管理员在角色页显式调整：移除一个默认开发动作，增加项目写动作和平台只读权限。
+	custom := make([]string, 0, len(projectDeveloperExpectedPermissionsForTest())+2)
+	for _, code := range projectDeveloperExpectedPermissionsForTest() {
+		if code != "application.execute" {
+			custom = append(custom, code)
+		}
 	}
-	if err := service.EnsureProjectRoles(ctx); err != nil {
+	custom = append(custom, "environment_policy.update", PermissionAuditRead)
+	if _, err := service.UpdateRolePermissions(ctx, projectDeveloperRoleIDForTest, custom); err != nil {
 		t.Fatal(err)
 	}
-	permissions, err := service.rolePermissions(ctx, projectDeveloperRoleIDForTest)
-	if err != nil || !slices.Equal(permissions, projectDeveloperExpectedPermissionsForTest()) {
-		t.Fatalf("重新初始化没有收敛旧默认开发权限: permissions=%v err=%v", permissions, err)
-	}
-	var currentRole model.Role
-	if err := db.First(&currentRole, "uuid = ?", projectDeveloperRoleIDForTest).Error; err != nil || !reflect.DeepEqual(originalRole, currentRole) {
-		t.Fatalf("收敛权限改变了默认角色 UUID、内部主键或元数据: err=%v", err)
-	}
-	var currentMembers []model.ProjectMember
-	if err := db.Order("id ASC").Find(&currentMembers).Error; err != nil || !reflect.DeepEqual(originalMembers, currentMembers) {
-		t.Fatalf("收敛权限改变了合法项目成员关联: err=%v", err)
-	}
-	var currentPlatformRoles []model.UserRole
-	if err := db.Order("id ASC").Find(&currentPlatformRoles).Error; err != nil || !reflect.DeepEqual(originalPlatformRoles, currentPlatformRoles) {
-		t.Fatalf("收敛权限改变了已有角色关联: err=%v", err)
-	}
-	for _, other := range []struct {
-		id          string
-		permissions []model.RolePermission
-	}{
-		{custom.ID, originalCustomPermissions},
-		{ProjectOwnerRoleID, originalOwnerPermissions},
-		{"bbf0404f-7165-5119-8620-194a3fab6c02", originalViewerPermissions},
-	} {
-		if after := projectDeveloperRowsForTest(t, db, other.id); !reflect.DeepEqual(other.permissions, after) {
-			t.Errorf("收敛开发权限改动了其他角色: role_id=%s", other.id)
-		}
-	}
-	for code, want := range map[string]bool{"application.create": true, "application.update": true, "pipeline_run.execute": true, "environment_policy.update": false, "deployment.create": false, "cluster.update": false, "delivery_variable.update": false, "host.terminal.open": false, "deployment.review": false, "user.update": false} {
-		allowed, err := service.HasPermission(scope, developer, code)
-		if err != nil || allowed != want {
-			t.Errorf("初始化后的 Casbin 权限未收敛: permission=%s allowed=%v want=%v err=%v", code, allowed, want, err)
-		}
-	}
-	fresh, err := FreshProjectPermissions(db, scope, developer.ID, project.ID)
-	if err != nil || fresh.Permissions["environment_policy.update"] || !fresh.Permissions["application.create"] {
-		t.Fatalf("初始化后的实时项目权限错误: result=%+v err=%v", fresh, err)
-	}
-	customScope := database.WithDepartmentScope(ctx, database.DepartmentScope{ProjectID: project.ID, DepartmentID: customUser.DepartmentID, UserID: customUser.ID})
-	if allowed, err := service.HasPermission(customScope, customUser, "environment_policy.update"); err != nil || !allowed {
-		t.Fatalf("自定义维护角色的显式授权丢失: allowed=%v err=%v", allowed, err)
-	}
-	// 稳定模板再次初始化时不重建权限行，避免每次创建项目都改变内部行号。
 	stable := projectDeveloperRowsForTest(t, db, projectDeveloperRoleIDForTest)
 	if err := service.EnsureProjectRoles(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if after := projectDeveloperRowsForTest(t, db, projectDeveloperRoleIDForTest); !reflect.DeepEqual(stable, after) {
-		t.Fatal("稳定默认开发角色重复初始化不幂等")
+		t.Fatal("重新初始化覆盖了管理员配置的角色权限")
+	}
+	permissions, err := service.rolePermissions(ctx, projectDeveloperRoleIDForTest)
+	if err != nil || !slices.Equal(permissions, uniqueSorted(custom)) {
+		t.Fatalf("重新初始化改写了角色权限: permissions=%v err=%v", permissions, err)
+	}
+	for _, other := range []struct {
+		id          string
+		permissions []model.RolePermission
+	}{
+		{ProjectOwnerRoleID, originalOwnerPermissions},
+		{"bbf0404f-7165-5119-8620-194a3fab6c02", originalViewerPermissions},
+	} {
+		if after := projectDeveloperRowsForTest(t, db, other.id); !reflect.DeepEqual(other.permissions, after) {
+			t.Errorf("重新初始化改动了其他角色: role_id=%s", other.id)
+		}
+	}
+	var currentMembers []model.ProjectMember
+	if err := db.Order("id ASC").Find(&currentMembers).Error; err != nil || !reflect.DeepEqual(originalMembers, currentMembers) {
+		t.Fatalf("重新初始化改变了合法项目成员关联: err=%v", err)
+	}
+	var currentPlatformRoles []model.UserRole
+	if err := db.Order("id ASC").Find(&currentPlatformRoles).Error; err != nil || !reflect.DeepEqual(originalPlatformRoles, currentPlatformRoles) {
+		t.Fatalf("重新初始化改变了已有角色关联: err=%v", err)
+	}
+	scope := database.WithDepartmentScope(ctx, database.DepartmentScope{ProjectID: project.ID, DepartmentID: developer.DepartmentID, UserID: developer.ID})
+	for code, want := range map[string]bool{"application.execute": false, "environment_policy.update": true, PermissionAuditRead: true, "user.update": false} {
+		allowed, err := service.HasPermission(scope, developer, code)
+		if err != nil || allowed != want {
+			t.Errorf("管理员调整后的 Casbin 权限不一致: permission=%s allowed=%v want=%v err=%v", code, allowed, want, err)
+		}
 	}
 }
 
-func TestProjectDeveloperPresetReconcileFailureRollsBack(t *testing.T) {
-	db, service := newRolePolicySyncTestService(t, "developer_reconcile_rollback")
+// 首次播种失败时必须回滚，不能留下部分角色或部分权限。
+func TestProjectRoleSeedFailureRollsBack(t *testing.T) {
+	db, service := newRolePolicySyncTestService(t, "developer_seed_rollback")
 	ctx := context.Background()
-	if err := service.EnsureProjectRoles(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.UpdateRolePermissions(ctx, projectDeveloperRoleIDForTest, []string{"project.read", "environment_policy.update"}); err != nil {
-		t.Fatal(err)
-	}
-	before := projectDeveloperRowsForTest(t, db, projectDeveloperRoleIDForTest)
-	if err := db.Callback().Create().Before("gorm:create").Register("test:developer-reconcile-fail", func(tx *gorm.DB) {
+	if err := db.Callback().Create().Before("gorm:create").Register("test:developer-seed-fail", func(tx *gorm.DB) {
 		if tx.Statement.Table == "role_permissions" {
 			tx.AddError(context.DeadlineExceeded)
 		}
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Callback().Create().Remove("test:developer-reconcile-fail") })
+	t.Cleanup(func() { _ = db.Callback().Create().Remove("test:developer-seed-fail") })
 	if err := service.EnsureProjectRoles(ctx); err == nil {
 		t.Fatal("默认角色权限写入失败被忽略")
 	}
-	if after := projectDeveloperRowsForTest(t, db, projectDeveloperRoleIDForTest); !reflect.DeepEqual(before, after) {
-		t.Fatal("权限收敛事务失败后留下部分权限或清空角色")
+	var roles int64
+	if err := db.Model(&model.Role{}).Count(&roles).Error; err != nil {
+		t.Fatal(err)
+	}
+	if roles != 0 {
+		t.Fatalf("播种失败后残留角色记录: roles=%d", roles)
+	}
+	if err := db.Callback().Create().Before("gorm:create").Remove("test:developer-seed-fail"); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.EnsureProjectRoles(ctx); err != nil {
+		t.Fatal(err)
+	}
+	permissions, err := service.rolePermissions(ctx, projectDeveloperRoleIDForTest)
+	if err != nil || !slices.Equal(permissions, projectDeveloperExpectedPermissionsForTest()) {
+		t.Fatalf("恢复后可正常播种默认开发角色: permissions=%v err=%v", permissions, err)
 	}
 }
