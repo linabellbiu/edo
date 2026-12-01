@@ -134,7 +134,7 @@ func projectManagementFixture(t *testing.T, action string) (*gorm.DB, *Service, 
 }
 
 func TestUserProjectAccessKeepsProjectManager(t *testing.T) {
-	db, service, users, project, _ := projectMemberOwnerFixture(t)
+	db, service, users, project, role := projectMemberOwnerFixture(t)
 	ctx := context.Background()
 	// 移出受限成员，让创建者成为唯一具备 project.member.update 的成员。
 	for _, user := range []*model.User{users[2], users[4]} {
@@ -143,7 +143,7 @@ func TestUserProjectAccessKeepsProjectManager(t *testing.T) {
 		}
 	}
 	empty := []string{}
-	if err := service.SetUserAccessAndProjectsAs(ctx, users[3], users[0].ID, []string{ProjectOwnerRoleID}, &empty, UserPermissionOverrides{}); !errors.Is(err, ErrProjectLastOwner) {
+	if err := service.SetUserAccessAndProjectsAs(ctx, users[3], users[0].ID, []string{role.ID}, &empty, UserPermissionOverrides{}); !errors.Is(err, ErrProjectLastOwner) {
 		t.Fatalf("移除了唯一项目管理员的项目访问: %v", err)
 	}
 	var count int64
@@ -151,10 +151,10 @@ func TestUserProjectAccessKeepsProjectManager(t *testing.T) {
 		t.Fatalf("被拒绝的修改移除了唯一管理员: count=%d err=%v", count, err)
 	}
 	// 先让另一名成员持有管理员角色并加入项目，再移除原管理员的项目访问。
-	if err := service.SetUserAccessAndProjectsAs(ctx, users[3], users[1].ID, []string{ProjectOwnerRoleID}, &[]string{project.ID}, UserPermissionOverrides{}); err != nil {
+	if err := service.SetUserAccessAndProjectsAs(ctx, users[3], users[1].ID, []string{role.ID}, &[]string{project.ID}, UserPermissionOverrides{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.SetUserAccessAndProjectsAs(ctx, users[3], users[0].ID, []string{ProjectOwnerRoleID}, &empty, UserPermissionOverrides{}); err != nil {
+	if err := service.SetUserAccessAndProjectsAs(ctx, users[3], users[0].ID, []string{role.ID}, &empty, UserPermissionOverrides{}); err != nil {
 		t.Fatalf("有其他管理员时仍不能移除原管理员: %v", err)
 	}
 }
@@ -162,14 +162,14 @@ func TestUserProjectAccessKeepsProjectManager(t *testing.T) {
 func TestUserProjectAccessIgnoresUnusableManager(t *testing.T) {
 	for _, mutation := range []string{"停用", "迁出部门", "角色撤权"} {
 		t.Run(mutation, func(t *testing.T) {
-			db, service, users, project, _ := projectMemberOwnerFixture(t)
+			db, service, users, project, role := projectMemberOwnerFixture(t)
 			ctx := context.Background()
 			for _, user := range []*model.User{users[2], users[4]} {
 				if err := db.Where("project_id = ? AND user_id = ?", project.ID, user.ID).Delete(&model.ProjectMember{}).Error; err != nil {
 					t.Fatal(err)
 				}
 			}
-			if err := service.SetUserAccessAndProjectsAs(ctx, users[3], users[1].ID, []string{ProjectOwnerRoleID}, &[]string{project.ID}, UserPermissionOverrides{}); err != nil {
+			if err := service.SetUserAccessAndProjectsAs(ctx, users[3], users[1].ID, []string{role.ID}, &[]string{project.ID}, UserPermissionOverrides{}); err != nil {
 				t.Fatal(err)
 			}
 			var mutationErr error
@@ -185,7 +185,7 @@ func TestUserProjectAccessIgnoresUnusableManager(t *testing.T) {
 				t.Fatal(mutationErr)
 			}
 			empty := []string{}
-			if err := service.SetUserAccessAndProjectsAs(ctx, users[3], users[0].ID, []string{ProjectOwnerRoleID}, &empty, UserPermissionOverrides{}); !errors.Is(err, ErrProjectLastOwner) {
+			if err := service.SetUserAccessAndProjectsAs(ctx, users[3], users[0].ID, []string{role.ID}, &empty, UserPermissionOverrides{}); !errors.Is(err, ErrProjectLastOwner) {
 				t.Fatalf("不可用的成员被当成可保留的项目管理员: %v", err)
 			}
 		})
@@ -193,10 +193,10 @@ func TestUserProjectAccessIgnoresUnusableManager(t *testing.T) {
 }
 
 func TestProjectManagerTransferAndSuperuserRecovery(t *testing.T) {
-	db, service, users, project, _ := projectMemberOwnerFixture(t)
+	db, service, users, project, role := projectMemberOwnerFixture(t)
 	ctx := context.Background()
 	// 角色授予属于平台操作：由超级管理员给目标用户绑定管理员角色并加入项目。
-	if err := service.SetUserAccessAndProjectsAs(ctx, users[3], users[1].ID, []string{ProjectOwnerRoleID}, &[]string{project.ID}, UserPermissionOverrides{}); err != nil {
+	if err := service.SetUserAccessAndProjectsAs(ctx, users[3], users[1].ID, []string{role.ID}, &[]string{project.ID}, UserPermissionOverrides{}); err != nil {
 		t.Fatalf("不能先增加新管理员: %v", err)
 	}
 	if err := service.RemoveProjectMember(ctx, users[1], project.ID, users[0].ID); err != nil {
@@ -266,7 +266,7 @@ func TestProjectMemberRechecksAuthorizationAfterProjectLock(t *testing.T) {
 				t.Fatalf("被拒绝的请求移除了目标管理员: %v", err)
 			}
 			var ownerRoles int64
-			if err := db.Model(&model.UserRole{}).Where("user_id = ? AND role_id = ?", users[0].ID, ProjectOwnerRoleID).Count(&ownerRoles).Error; err != nil || ownerRoles != 1 {
+			if err := db.Model(&model.UserRole{}).Where("user_id = ? AND role_id = ?", users[0].ID, role.ID).Count(&ownerRoles).Error; err != nil || ownerRoles != 1 {
 				t.Fatalf("被拒绝的请求改变了目标管理员角色: count=%d err=%v", ownerRoles, err)
 			}
 		})
@@ -274,7 +274,7 @@ func TestProjectMemberRechecksAuthorizationAfterProjectLock(t *testing.T) {
 }
 
 func TestProjectMemberConcurrentOwnersCannotRemoveEachOther(t *testing.T) {
-	db, service, users, project, _ := projectMemberOwnerFixture(t)
+	db, service, users, project, role := projectMemberOwnerFixture(t)
 	pool, err := db.DB()
 	if err != nil {
 		t.Fatal(err)
@@ -294,7 +294,7 @@ func TestProjectMemberConcurrentOwnersCannotRemoveEachOther(t *testing.T) {
 				}
 			}
 			for _, user := range users[:2] {
-				if err := grantProjectRole(context.Background(), service, users[3], project.ID, user.ID, ProjectOwnerRoleID); err != nil {
+				if err := grantProjectRole(context.Background(), service, users[3], project.ID, user.ID, role.ID); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -359,16 +359,16 @@ func projectMemberOwnerFixture(t *testing.T) (*gorm.DB, *Service, []*model.User,
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 模拟新库启动时的内置角色初始化。
-	if err := service.EnsureProjectRoles(context.Background()); err != nil {
-		t.Fatal(err)
-	}
 	project, err := service.CreateProject(context.Background(), users[0], "成员管理员回归-"+uuid.NewString(), "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	role, err := service.CreateRole(context.Background(), RoleInput{Name: "member-manager-" + uuid.NewString(), DisplayName: "成员管理权限回归", Permissions: []string{"project.read", "project.member.update"}})
 	if err != nil {
+		t.Fatal(err)
+	}
+	// 项目创建人不再自动获得角色：由测试显式分配管理员角色。
+	if err := grantProjectRole(context.Background(), service, users[3], project.ID, users[0].ID, role.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := grantProjectRole(context.Background(), service, users[3], project.ID, users[2].ID, role.ID); err != nil {

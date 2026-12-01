@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -73,12 +72,8 @@ func accessLifecycleRoleState(t *testing.T, db *gorm.DB, roleID string) string {
 
 func TestAccessLifecycleRoleDeletionGuardsAndSuccessHTTP(t *testing.T) {
 	var db *gorm.DB
-	var deps Dependencies
-	router, cleanup := newAuthTestRouter(t, func(value *Dependencies, database *gorm.DB) { deps, db = *value, database })
+	router, cleanup := newAuthTestRouter(t, func(_ *Dependencies, database *gorm.DB) { db = database })
 	t.Cleanup(cleanup)
-	if err := deps.Access.EnsureProjectRoles(context.Background()); err != nil {
-		t.Fatal(err)
-	}
 	admin := loginForDepartmentTest(t, router, "admin")
 	operatorRole := createRoleForHTTPTest(t, router, admin, "role-delete-operator", []string{access.PermissionRoleDelete, access.PermissionRoleRead})
 	operatorID := createUserForHTTPTest(t, router, admin, "role-delete-operator", "", []string{operatorRole})
@@ -100,12 +95,8 @@ func TestAccessLifecycleRoleDeletionGuardsAndSuccessHTTP(t *testing.T) {
 	projectRole := createRoleForHTTPTest(t, router, admin, "role-delete-project-use", []string{"application.read"})
 	projectUser := createUserForHTTPTest(t, router, admin, "role-delete-project-member", "", []string{projectRole})
 	_ = db.Create(&model.ProjectMember{ProjectID: database.DefaultProjectID(database.DefaultDepartmentID), UserID: projectUser})
-	for _, roleID := range []string{used, projectRole, access.ProjectOwnerRoleID} {
+	for _, roleID := range []string{used, projectRole} {
 		before := accessLifecycleRoleState(t, db, roleID)
-		counts := accessLifecycleRoleCounts(t, db, roleID)
-		if roleID == access.ProjectOwnerRoleID && counts[2] != 0 {
-			t.Fatal("内置管理员保护测试必须没有成员，不能由在用保护掩盖")
-		}
 		for _, cookie := range []*http.Cookie{operator, admin} {
 			response := performJSONRequest(t, router, http.MethodDelete, "/api/v1/roles/"+roleID, nil, cookie)
 			accessLifecycleError(t, response.Code, response.Body.Bytes(), http.StatusConflict, "role_in_use", access.ErrRoleInUse.Error())

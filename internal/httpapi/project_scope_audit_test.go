@@ -40,7 +40,8 @@ func TestProjectScopeWriteRejectionAuditHTTP(t *testing.T) {
 	if created.Code != http.StatusCreated || json.Unmarshal(created.Body.Bytes(), &project) != nil || project.Project.ID == "" {
 		t.Fatalf("创建独立项目失败: status=%d", created.Code)
 	}
-	bindRoleAndProjectForHTTPTest(t, router, admin, userID, "bbf0404f-7165-5119-8620-194a3fab6c02", project.Project.ID)
+	readerRole := createRoleForHTTPTest(t, router, admin, "scope-audit-reader", []string{"project.read", "application.read", "workflow.read", "pipeline_run.read"})
+	bindRoleAndProjectForHTTPTest(t, router, admin, userID, readerRole, project.Project.ID)
 	if got := performJSONRequest(t, router, http.MethodPut, "/api/v1/projects/"+project.Project.ID, map[string]any{"name": "审计停用项目", "is_active": false}, admin); got.Code != http.StatusNoContent {
 		t.Fatalf("准备停用项目失败: status=%d", got.Code)
 	}
@@ -217,7 +218,7 @@ func TestProjectScopeWriteRejectionAuditHTTP(t *testing.T) {
 		}
 	})
 	t.Run("已准入写沿用原审计且不重复", func(t *testing.T) {
-		bindRoleAndProjectForHTTPTest(t, router, admin, userID, "bbf0404f-7165-5119-8620-194a3fab6c02", projectID)
+		bindRoleAndProjectForHTTPTest(t, router, admin, userID, readerRole, projectID)
 		response, requestID := request(http.MethodPost, path, projectID, member)
 		rows := entries(requestID)
 		if response.Code != http.StatusForbidden || len(rows) != 1 || rows[0].Action != "pipeline.prepare" || rows[0].Result != model.AuditDenied {

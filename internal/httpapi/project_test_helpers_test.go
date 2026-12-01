@@ -9,8 +9,28 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 )
+
+// projectAdminRoleForTest 创建测试用的项目管理员角色，包含全部项目内权限。
+func projectAdminRoleForTest(t *testing.T, deps Dependencies) string {
+	t.Helper()
+	permissions := make([]string, 0, len(access.Catalog()))
+	for _, item := range access.Catalog() {
+		if !access.ProjectPermission(item.Code) || strings.HasPrefix(item.Code, "delivery.") || item.Code == access.PermissionK3sUninstall {
+			continue
+		}
+		permissions = append(permissions, item.Code)
+	}
+	role, err := deps.Access.CreateRole(context.Background(), access.RoleInput{Name: "project-admin-" + uuid.NewString(), DisplayName: "项目管理员", Permissions: permissions})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return role.ID
+}
 
 func grantProjectMembershipForTest(t *testing.T, deps Dependencies, user *model.User) {
 	t.Helper()

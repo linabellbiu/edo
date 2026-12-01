@@ -29,13 +29,14 @@ func TestProjectHTTPMembershipIsolationAndRevocation(t *testing.T) {
 	}
 	a, b := createProject("项目一"), createProject("项目二")
 	userID := createUserForHTTPTest(t, router, admin, "space-reader", database.DefaultDepartmentID, nil)
+	readerRole := createRoleForHTTPTest(t, router, admin, "space-reader-role", []string{"project.read", "repository.read", "application.read"})
 	assign := func(project, role string) {
 		t.Helper()
 		bindRoleAndProjectForHTTPTest(t, router, admin, userID, role, project)
 	}
-	// 角色是全局权限集合：只读成员在两个项目使用同一角色，权限随项目访问范围生效。
-	assign(a, "bbf0404f-7165-5119-8620-194a3fab6c02")
-	assign(b, "bbf0404f-7165-5119-8620-194a3fab6c02")
+	// 角色是全局权限集合：同一只读角色在两个项目使用，权限随项目访问范围生效。
+	assign(a, readerRole)
+	assign(b, readerRole)
 	member := loginForDepartmentTest(t, router, "space-reader")
 	repo := func(project string) string {
 		t.Helper()
@@ -114,6 +115,8 @@ func TestProjectHTTPMemberManagementKeepsLastManager(t *testing.T) {
 	if created.Code != http.StatusCreated || json.Unmarshal(created.Body.Bytes(), &item) != nil || item.Project.ID == "" {
 		t.Fatalf("普通用户创建项目失败: status=%d body=%s", created.Code, created.Body.String())
 	}
+	// 系统不再自动给创建人分配角色：由管理员显式分配成员管理角色。
+	bindRoleAndProjectForHTTPTest(t, router, admin, firstID, memberManager, item.Project.ID)
 	memberPath := func(userID string) string { return "/api/v1/projects/" + item.Project.ID + "/members/" + userID }
 	add := func(actor *http.Cookie, userID string, expected int) {
 		t.Helper()

@@ -44,7 +44,7 @@ func newTerminalAuthorizationFixture(t *testing.T) *streamBoundaryFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := grantProjectRole(context.Background(), f.deps.Access, f.admin, f.project.ID, f.user.ID, access.ProjectOwnerRoleID); err != nil {
+	if err := grantProjectRole(context.Background(), f.deps.Access, f.admin, f.project.ID, f.user.ID, projectAdminRoleForTest(t, f.deps)); err != nil {
 		t.Fatal(err)
 	}
 	f.cookie = loginForDepartmentTest(t, router, f.user.Username)

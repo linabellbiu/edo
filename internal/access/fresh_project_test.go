@@ -72,10 +72,6 @@ func TestFreshProjectPermissionsBypassesStaleEnforcerAndHonorsDeny(t *testing.T)
 
 func TestFreshProjectPermissionsRejectsInactiveAndWrongProject(t *testing.T) {
 	db, service := newRolePolicySyncTestService(t, "fresh_project_inactive")
-	// 模拟新库启动时的内置角色初始化。
-	if err := service.EnsureProjectRoles(context.Background()); err != nil {
-		t.Fatal(err)
-	}
 	admin := &model.User{ID: "root", DepartmentID: database.DefaultDepartmentID, IsSuperuser: true, IsActive: true}
 	project, err := service.CreateProject(context.Background(), admin, "Fresh Project Scope", "", "")
 	if err != nil {
@@ -85,7 +81,11 @@ func TestFreshProjectPermissionsRejectsInactiveAndWrongProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := grantProjectRole(context.Background(), service, admin, project.ID, user.ID, ProjectOwnerRoleID); err != nil {
+	role, err := service.CreateRole(context.Background(), RoleInput{Name: "fresh-project-admin", DisplayName: "项目管理员", Permissions: []string{"project.read", "project.member.update"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := grantProjectRole(context.Background(), service, admin, project.ID, user.ID, role.ID); err != nil {
 		t.Fatal(err)
 	}
 	ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{ProjectID: project.ID, DepartmentID: user.DepartmentID, UserID: user.ID})

@@ -494,9 +494,6 @@ func (s *Service) DeleteRole(ctx context.Context, roleID string) error {
 		if count > 0 {
 			return ErrRoleInUse
 		}
-		if roleID == ProjectOwnerRoleID {
-			return ErrRoleInUse
-		}
 		// As in roleMemberSummary, this role reference is global. Using Table
 		// deliberately avoids project/department callbacks on the grant model.
 		if err := tx.Table("kubernetes_role_grants").Where("role_id = ?", roleID).Count(&count).Error; err != nil {
