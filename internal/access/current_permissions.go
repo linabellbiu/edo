@@ -42,8 +42,10 @@ func (s *Service) CurrentUserPermissions(ctx context.Context, user *model.User) 
 	}
 	// 明确采用一致只读快照，防止角色和个人拒绝分别读到不同提交后组合出旧授权。
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 跨部门访问已授权项目时 scope.DepartmentID 属于项目，用户本体需按跨部门身份上下文查询，再核对原部门未变。
+		identityContext := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: user.ID, AllDepartments: true})
 		var current model.User
-		if err := tx.First(&current, "uuid = ?", user.ID).Error; err != nil {
+		if err := tx.WithContext(identityContext).First(&current, "uuid = ?", user.ID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrAccessDelegationDenied
 			}
@@ -70,6 +72,7 @@ func (s *Service) CurrentUserPermissions(ctx context.Context, user *model.User) 
 		}
 		// 平台角色不能自动向项目授予权限，项目部分只使用上面已复核的成员权限。
 		platformScope := scope
+		platformScope.DepartmentID = current.DepartmentID
 		platformScope.ProjectID = ""
 		platformContext := database.WithDepartmentScope(ctx, platformScope)
 		platformPermissions, err := effectivePermissionSetFromDB(tx.WithContext(platformContext), user.ID)

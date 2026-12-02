@@ -355,3 +355,29 @@ func TestCurrentUserPermissionsRejectsExistingOuterTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCurrentUserPermissionsSupportsCrossDepartmentProjectContext(t *testing.T) {
+	f := newCurrentPermissionFixture(t)
+	otherDept := model.Department{ID: uuid.NewString(), Name: "跨部门项目测试部门", IsActive: true}
+	if err := f.db.Create(&otherDept).Error; err != nil {
+		t.Fatal(err)
+	}
+	crossProject := model.Project{ID: uuid.NewString(), DepartmentID: otherDept.ID, Name: "跨部门项目", IsActive: true}
+	if err := f.db.Create(&crossProject).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Create(&model.ProjectMember{ProjectID: crossProject.ID, UserID: f.user.ID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.enforcer.LoadPolicy(); err != nil {
+		t.Fatal(err)
+	}
+	crossCtx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{
+		UserID: f.user.ID, DepartmentID: otherDept.ID, ProjectID: crossProject.ID,
+	})
+	got, err := f.service.CurrentUserPermissions(crossCtx, f.user)
+	want := []string{"application.read", PermissionAuditRead, PermissionRoleRead, "workflow.update"}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("跨部门项目成员复核当前身份权限失败: got=%v want=%v err=%v", got, want, err)
+	}
+}
