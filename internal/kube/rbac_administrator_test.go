@@ -98,9 +98,9 @@ func TestAdministratorAccessNeedsNoProjectRoleOrClusterGrant(t *testing.T) {
 	if _, err := f.service.ListResources(f.userCtx, f.cluster.ID, "pods", "default", ""); !errors.Is(err, ErrRBACForbidden) {
 		t.Fatalf("普通成员越过命名空间授权: %v", err)
 	}
-	wrong := database.WithDepartmentScope(context.Background(), database.DepartmentScope{UserID: f.adminID, ProjectID: "different-project", DepartmentID: f.cluster.DepartmentID, AllDepartments: true})
+	wrong := database.WithDepartmentScope(context.Background(), database.DepartmentScope{UserID: f.userID, DepartmentID: "different-department"})
 	if _, err := f.service.Namespaces(wrong, f.cluster.ID); !errors.Is(err, ErrClusterNotFound) {
-		t.Fatalf("管理员请求逃逸当前项目范围: %v", err)
+		t.Fatalf("跨部门请求逃逸当前部门范围: %v", err)
 	}
 }
 

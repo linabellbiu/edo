@@ -67,15 +67,11 @@ func ProjectPermission(code string) bool {
 	if code == PermissionAssistantPlatformRead {
 		return false
 	}
-	if code == "project.read" || code == "project.update" || code == "project.delete" || code == "project.member.update" || code == PermissionProjectResourceMove || code == PermissionProjectResourceRead || code == PermissionProjectResourceAssign {
-		return true
-	}
-	if code == PermissionHostTerminalOpen {
-		return true
-	}
+	// 基础设施（域名解析、主机与集群、Kubernetes、终端）与组织/项目管理属于平台级权限，
+	// 不依赖项目空间成员资格；仅持续交付业务权限按项目空间隔离。
 	prefix, _, _ := strings.Cut(code, ".")
 	switch prefix {
-	case "sql_change", "delivery_variable", "application_database", "environment_policy", "application", "workflow", "build_plan", "image_registry", "deployment_plan", "release_plan", "pipeline_run", "artifact", "repository", "delivery", "deployment", "cluster", "kubernetes", "terminal", "task", "dns", "notification", "scheduler", "assistant":
+	case "sql_change", "delivery_variable", "application_database", "environment_policy", "application", "workflow", "build_plan", "image_registry", "deployment_plan", "release_plan", "pipeline_run", "artifact", "repository", "delivery", "deployment", "task", "notification", "scheduler", "assistant":
 		return IsKnown(code)
 	}
 	return false

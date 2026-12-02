@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"edo/internal/database"
 	"edo/internal/kube"
 	"edo/internal/model"
 )
@@ -79,7 +78,7 @@ func TestKubernetesConnectionStatusesHTTPPermissionsScopeAndRefresh(t *testing.T
 	if err := db.First(&foreign, "uuid = ?", clusterID).Error; err != nil {
 		t.Fatal(err)
 	}
-	foreign.RowID, foreign.ID, foreign.Name, foreign.ProjectID = 0, uuid.NewString(), "foreign-connection", uuid.NewString()
+	foreign.RowID, foreign.ID, foreign.Name, foreign.DepartmentID = 0, uuid.NewString(), "foreign-connection", uuid.NewString()
 	if err := db.Create(&foreign).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +128,7 @@ func TestKubernetesConnectionStatusesHTTPPermissionsScopeAndRefresh(t *testing.T
 		<-monitorDone
 	}()
 	wait(reader, "connected")
-	if err := db.Where("project_id = ? AND user_id = ?", database.DefaultProjectID(database.DefaultDepartmentID), userID).Delete(&model.ProjectMember{}).Error; err != nil {
+	if err := db.Where("user_id = ?", userID).Delete(&model.UserRole{}).Error; err != nil {
 		t.Fatal(err)
 	}
 	revoked := performJSONRequest(t, router, http.MethodGet, path, nil, reader)

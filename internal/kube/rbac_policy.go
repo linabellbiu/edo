@@ -34,7 +34,7 @@ func (s *Service) rbacActorWithInactive(ctx context.Context, actorID, clusterID 
 	if !cluster.IsActive && !allowInactive {
 		return nil, nil, ErrClusterNotFound
 	}
-	actor, err := access.FreshProjectPermissions(s.db, ctx, actorID, cluster.ProjectID)
+	actor, err := access.FreshPlatformPermissions(s.db, ctx, actorID)
 	if err != nil {
 		return nil, nil, ErrRBACForbidden
 	}
@@ -114,11 +114,6 @@ func (s *Service) validateGrantRole(ctx context.Context, input RBACGrantInput) (
 		return role, err
 	}
 	set := permissionSet(codes)
-	for _, code := range codes {
-		if !access.ProjectPermission(code) {
-			return role, ErrRBACInvalid
-		}
-	}
 	for _, code := range input.Permissions {
 		if !set[code] {
 			return role, ErrRBACInvalid
@@ -201,11 +196,11 @@ func (s *Service) PreviewRoleGrant(ctx context.Context, actorID, clusterID, gran
 	}
 	grant := RBACGrant{ID: grantID, RoleID: input.RoleID, RoleName: role.DisplayName, Namespace: input.Namespace, ClusterScope: input.ClusterScope, Permissions: input.Permissions}
 	result := &RBACPreview{Grant: grant, Rules: []RBACRulePreview{}, Subjects: []string{}, Warnings: []string{}, Revision: policy.Revision}
-	// 角色由用户全局持有，只有同时是该项目的成员才会获得该项目的集群授权。
+	// 集群与角色均不绑定项目空间，预览同部门内持有该角色的启用用户。
 	var members []struct{ UserID string }
 	if err := s.db.WithContext(ctx).Table("user_roles").
 		Select("DISTINCT user_roles.user_id AS user_id").
-		Joins("JOIN project_members ON project_members.user_id = user_roles.user_id AND project_members.project_id = ?", cluster.ProjectID).
+		Joins("JOIN users ON users.uuid = user_roles.user_id AND users.is_active = ? AND users.department_id = ?", true, cluster.DepartmentID).
 		Where("user_roles.role_id = ?", input.RoleID).
 		Scan(&members).Error; err != nil {
 		return nil, err
@@ -224,7 +219,7 @@ func (s *Service) PreviewRoleGrant(ctx context.Context, actorID, clusterID, gran
 	encoded, _ := json.Marshal(input.Permissions)
 	proposed = append(proposed, model.KubernetesRoleGrant{RoleID: input.RoleID, Namespace: input.Namespace, ClusterScope: input.ClusterScope, Permissions: encoded})
 	for _, member := range members {
-		fresh, err := access.FreshProjectPermissions(s.db, ctx, member.UserID, cluster.ProjectID)
+		fresh, err := access.FreshPlatformPermissions(s.db, ctx, member.UserID)
 		if err != nil {
 			continue
 		}

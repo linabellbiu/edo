@@ -15,12 +15,20 @@ import (
 	"github.com/google/uuid"
 )
 
-// projectAdminRoleForTest 创建测试用的项目管理员角色，包含全部项目内权限。
+// projectAdminRoleForTest 创建测试用的项目及基础设施管理员角色，不含高风险 K3s 卸载与平台账号安全权限。
 func projectAdminRoleForTest(t *testing.T, deps Dependencies) string {
 	t.Helper()
 	permissions := make([]string, 0, len(access.Catalog()))
 	for _, item := range access.Catalog() {
-		if !access.ProjectPermission(item.Code) || strings.HasPrefix(item.Code, "delivery.") || item.Code == access.PermissionK3sUninstall {
+		if strings.HasPrefix(item.Code, "delivery.") || item.Code == access.PermissionK3sUninstall {
+			continue
+		}
+		prefix, _, _ := strings.Cut(item.Code, ".")
+		switch prefix {
+		case "system", "user", "role", "department", "organization", "identity", "audit", "credential", "config", "monitor":
+			continue
+		}
+		if item.Code == access.PermissionAssistantPlatformRead || item.Code == "project.create" {
 			continue
 		}
 		permissions = append(permissions, item.Code)

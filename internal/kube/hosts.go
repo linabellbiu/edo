@@ -148,7 +148,7 @@ func replaceClusterHosts(tx *gorm.DB, cluster *model.KubernetesCluster, requeste
 			return ErrInvalidClusterHosts
 		}
 		for _, host := range hosts {
-			if host.IsBuiltin || host.Mode != model.HostModeSSH || host.ProjectID != cluster.ProjectID || host.DepartmentID != cluster.DepartmentID {
+			if host.IsBuiltin || host.Mode != model.HostModeSSH || host.DepartmentID != cluster.DepartmentID {
 				return ErrInvalidClusterHosts
 			}
 			matched := slices.IndexFunc(verified, func(snapshot model.Host) bool { return snapshot.ID == host.ID })

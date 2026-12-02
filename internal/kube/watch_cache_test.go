@@ -378,18 +378,18 @@ func TestResourceWatchCacheRechecksProjectAndActiveState(t *testing.T) {
 	f := newResourceWatchFixture(t, "pods", "Pod", watchTestPod("Pending"))
 	s := newKubeTestService(t, time.Second)
 	id := createKubeTestCluster(t, s, f.server)
-	if err := s.db.Model(&model.KubernetesCluster{}).Where("uuid = ?", id).Update("project_id", "project-a").Error; err != nil {
+	if err := s.db.Model(&model.KubernetesCluster{}).Where("uuid = ?", id).Update("department_id", "department-a").Error; err != nil {
 		t.Fatal(err)
 	}
 	startResourceWatchTest(t, s)
 	waitResourceWatchState(t, s, id, f, podPhaseIs("Pending"))
 	before := f.listCalls.Load()
-	other := database.WithDepartmentScope(context.Background(), database.DepartmentScope{ProjectID: "project-b", DepartmentID: database.DefaultDepartmentID, AllDepartments: true})
+	other := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: "department-b"})
 	if _, err := s.ListResources(other, id, "pods", "default", ""); !errors.Is(err, ErrClusterNotFound) {
-		t.Fatalf("warm watch cache bypassed project scope: %v", err)
+		t.Fatalf("warm watch cache bypassed department scope: %v", err)
 	}
 	if f.listCalls.Load() != before {
-		t.Fatal("cross-project request reached the cluster API")
+		t.Fatal("cross-department request reached the cluster API")
 	}
 	if err := s.SetActive(context.Background(), id, false); err != nil {
 		t.Fatal(err)
@@ -464,14 +464,14 @@ func TestResourceWatchCacheSecretScopeErrorsRemainNotFound(t *testing.T) {
 	f := newResourceWatchFixture(t, "secrets", "Secret", object)
 	s := newKubeTestService(t, time.Second)
 	id := createKubeTestCluster(t, s, f.server)
-	if err := s.db.Model(&model.KubernetesCluster{}).Where("uuid = ?", id).Update("project_id", "project-a").Error; err != nil {
+	if err := s.db.Model(&model.KubernetesCluster{}).Where("uuid = ?", id).Update("department_id", "department-a").Error; err != nil {
 		t.Fatal(err)
 	}
 	startResourceWatchTest(t, s)
 	waitResourceWatchState(t, s, id, f, func(list *ResourceList) bool { return len(list.Items) == 1 })
-	other := database.WithDepartmentScope(context.Background(), database.DepartmentScope{ProjectID: "project-b", DepartmentID: database.DefaultDepartmentID, AllDepartments: true})
+	other := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: "department-b"})
 	if _, err := s.ListResources(other, id, "secrets", "default", ""); !errors.Is(err, ErrClusterNotFound) {
-		t.Fatalf("Secret error redaction changed a project scope rejection into an API failure: %v", err)
+		t.Fatalf("Secret error redaction changed a department scope rejection into an API failure: %v", err)
 	}
 }
 

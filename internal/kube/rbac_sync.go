@@ -64,7 +64,7 @@ func (s *Service) rbacSyncFence(ctx context.Context, cluster *model.KubernetesCl
 		if !policy.DesiredEnabled {
 			return ErrRBACConflict
 		}
-		fresh, err := access.FreshProjectPermissions(s.db, ctx, plan.userID, cluster.ProjectID)
+		fresh, err := access.FreshPlatformPermissions(s.db, ctx, plan.userID)
 		if err != nil {
 			return ErrRBACForbidden
 		}

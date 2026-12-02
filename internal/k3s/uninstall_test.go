@@ -487,7 +487,7 @@ func TestUninstallProofRejectsUnknownTruncatedDuplicateAndSecretOutput(t *testin
 }
 
 func TestUninstallSourceRejectsK3dCustomServiceAmbiguousHostAndForeignScope(t *testing.T) {
-	for _, scenario := range []string{"k3d", "custom-bin", "custom-service", "custom-systemd", "duplicate-host", "foreign-project", "foreign-department", "nonterminal"} {
+	for _, scenario := range []string{"k3d", "custom-bin", "custom-service", "custom-systemd", "duplicate-host", "foreign-department", "nonterminal"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, source, transport := uninstallFixture(t)
 			var record model.K3sInstallation
@@ -509,8 +509,6 @@ func TestUninstallSourceRejectsK3dCustomServiceAmbiguousHostAndForeignScope(t *t
 				snapshot.Input.Installer["INSTALL_K3S_SYSTEMD_DIR"] = "/opt/systemd"
 			case "duplicate-host":
 				record.Hosts = datatypes.JSON(fmt.Sprintf(`[{"id":%q,"role":"server"},{"id":%q,"role":"server"}]`, f.host.ID, f.host.ID))
-			case "foreign-project":
-				record.ProjectID = uuid.NewString()
 			case "foreign-department":
 				record.DepartmentID = uuid.NewString()
 			case "nonterminal":

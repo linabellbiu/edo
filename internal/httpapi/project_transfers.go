@@ -179,9 +179,6 @@ func (h projectTransferHandler) request(c *gin.Context) (projecttransfer.Input, 
 	targetScope.DepartmentID = target.DepartmentID
 	targetContext := database.WithDepartmentScope(c.Request.Context(), targetScope)
 	allowed, err := h.access.HasPermission(targetContext, actor, access.PermissionProjectResourceMove)
-	if err == nil && allowed {
-		allowed, err = h.access.HasCurrentProjectPermission(targetContext, actor, access.PermissionProjectResourceMove)
-	}
 	if err != nil || !allowed {
 		if err == nil {
 			err = projecttransfer.ErrForbidden
@@ -195,26 +192,47 @@ func (h projectTransferHandler) request(c *gin.Context) (projecttransfer.Input, 
 
 func (h projectTransferHandler) authorize(ctx context.Context, actor model.User, source, target database.DepartmentScope) func(*gorm.DB) error {
 	return func(tx *gorm.DB) error {
-		for _, scope := range []database.DepartmentScope{source, target} {
-			projectContext := database.WithDepartmentScope(ctx, scope)
-			current, err := access.FreshProjectPermissions(tx, projectContext, actor.ID, scope.ProjectID)
-			if err == nil && (current.User.AuthVersion != actor.AuthVersion || current.User.DepartmentID != actor.DepartmentID || current.User.IsSuperuser != actor.IsSuperuser || !current.Permissions[access.PermissionProjectResourceMove]) {
-				err = access.ErrAccessDelegationDenied
-			}
-			if err == nil {
+		current, err := access.FreshPlatformPermissions(tx, ctx, actor.ID)
+		if err == nil && (current.User.AuthVersion != actor.AuthVersion || current.User.DepartmentID != actor.DepartmentID || current.User.IsSuperuser != actor.IsSuperuser || !current.Permissions[access.PermissionProjectResourceMove]) {
+			err = access.ErrAccessDelegationDenied
+		}
+		if err == nil {
+			neutral := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: actor.ID, AllDepartments: true})
+			for _, scope := range []database.DepartmentScope{source, target} {
+				var project model.Project
+				if readErr := tx.WithContext(neutral).First(&project, "uuid = ?", scope.ProjectID).Error; readErr != nil {
+					if errors.Is(readErr, gorm.ErrRecordNotFound) {
+						err = access.ErrAccessDelegationDenied
+					} else {
+						err = readErr
+					}
+					break
+				}
+				if !project.IsActive || project.DepartmentID != scope.DepartmentID {
+					err = access.ErrAccessDelegationDenied
+					break
+				}
+				if !current.User.IsSuperuser && project.DepartmentID != current.User.DepartmentID {
+					err = access.ErrAccessDelegationDenied
+					break
+				}
+				projectContext := database.WithDepartmentScope(ctx, scope)
 				var allowed bool
-				allowed, err = h.access.HasPermission(projectContext, &current.User, access.PermissionProjectResourceMove)
+				allowed, err = h.access.HasCasbinPermission(projectContext, &current.User, access.PermissionProjectResourceMove)
 				if err == nil && !allowed {
 					err = access.ErrAccessDelegationDenied
 				}
-			}
-			if err != nil {
-				h.logger.WarnContext(ctx, "事务内资源移动权限复核失败", "operation", "project_transfer_authorize", "user_id", actor.ID, "project_id", scope.ProjectID, "department_id", scope.DepartmentID, "err", err)
-				if errors.Is(err, access.ErrAccessDelegationDenied) {
-					return projecttransfer.ErrForbidden
+				if err != nil {
+					break
 				}
-				return err
 			}
+		}
+		if err != nil {
+			h.logger.WarnContext(ctx, "事务内资源移动权限复核失败", "operation", "project_transfer_authorize", "user_id", actor.ID, "project_id", source.ProjectID, "department_id", source.DepartmentID, "err", err)
+			if errors.Is(err, access.ErrAccessDelegationDenied) {
+				return projecttransfer.ErrForbidden
+			}
+			return err
 		}
 		return nil
 	}

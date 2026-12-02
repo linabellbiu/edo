@@ -89,10 +89,10 @@ func TestHostResourcesReadOnlyUsesBackgroundSnapshots(t *testing.T) {
 		}
 	}
 	outside := database.WithDepartmentScope(ctx, database.DepartmentScope{
-		DepartmentID: host.DepartmentID, ProjectID: uuid.NewString(),
+		DepartmentID: uuid.NewString(),
 	})
 	if _, err := s.Resources(outside, host.ID); !errors.Is(err, ErrHostNotFound) {
-		t.Fatalf("资源快照越过项目范围: %v", err)
+		t.Fatalf("资源快照越过部门范围: %v", err)
 	}
 }
 

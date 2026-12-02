@@ -166,14 +166,14 @@ func (s *Service) connectionStatuses(ctx context.Context, ids []string, refresh,
 
 func (s *Service) loadConnectionTargets(ctx context.Context, ids []string) ([]model.KubernetesCluster, map[string]connectionAuthorization, error) {
 	scope, ok := database.DepartmentScopeFromContext(ctx)
-	if !ok || scope.UserID == "" || scope.ProjectID == "" || scope.DepartmentID == "" {
+	if !ok || scope.UserID == "" || (!scope.AllDepartments && scope.DepartmentID == "") {
 		slog.WarnContext(ctx, "查询集群连接状态缺少操作者范围", "operation", "kubernetes_connection_status", "err", ErrRBACForbidden)
 		return nil, nil, ErrRBACForbidden
 	}
 	var clusters []model.KubernetesCluster
 	var authorizations map[string]connectionAuthorization
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		fresh, err := access.FreshProjectPermissions(tx, ctx, scope.UserID, scope.ProjectID)
+		fresh, err := access.FreshPlatformPermissions(tx, ctx, scope.UserID)
 		if errors.Is(err, access.ErrAccessDelegationDenied) {
 			return ErrRBACForbidden
 		}
@@ -184,7 +184,7 @@ func (s *Service) loadConnectionTargets(ctx context.Context, ids []string) ([]mo
 		if !canReadConnectionStatuses(fresh) {
 			return ErrRBACForbidden
 		}
-		query := tx.Where("project_id = ? AND department_id = ?", scope.ProjectID, scope.DepartmentID).Order("name ASC")
+		query := tx.Order("name ASC")
 		if len(ids) > 0 {
 			query = query.Where("uuid IN ?", ids)
 		}

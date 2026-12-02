@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 
+	"edo/internal/database"
 	"edo/internal/model"
 	terminalservice "edo/internal/terminal"
 )
@@ -87,7 +88,8 @@ func TestTerminalClientCloseAudit(t *testing.T) {
 			readAudits := func() []model.AuditLog {
 				t.Helper()
 				var entries []model.AuditLog
-				if err := f.db.WithContext(f.scope()).Where("resource_type = ? AND resource_id = ?", "terminal", resourceID).Order("id ASC").Find(&entries).Error; err != nil {
+				scopeCtx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: f.user.DepartmentID})
+				if err := f.db.WithContext(scopeCtx).Where("resource_type = ? AND resource_id = ?", "terminal", resourceID).Order("id ASC").Find(&entries).Error; err != nil {
 					t.Fatalf("读取本会话审计失败: %v", err)
 				}
 				return entries

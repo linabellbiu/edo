@@ -249,14 +249,15 @@ func TestLocalK3dPreviewCheckAndSnapshotDoNotNeedSSHOrSudo(t *testing.T) {
 		}
 	}
 }
-func TestLocalK3dRejectsOtherProjectDisabledCapabilityAndNativeInstall(t *testing.T) {
-	for _, scenario := range []string{"project", "inactive", "capability", "native"} {
+func TestLocalK3dRejectsOtherDepartmentDisabledCapabilityAndNativeInstall(t *testing.T) {
+	for _, scenario := range []string{"department", "inactive", "capability", "native"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, cli, input := localK3dFixture(t)
 			switch scenario {
-			case "project":
+			case "department":
 				scope, _ := database.DepartmentScopeFromContext(f.ctx)
-				scope.ProjectID = "foreign"
+				scope.DepartmentID = "foreign"
+				scope.AllDepartments = false
 				f.ctx = database.WithDepartmentScope(context.Background(), scope)
 			case "inactive":
 				f.db.WithContext(f.ctx).Model(&model.Host{}).Where("uuid = ?", model.BuiltinLocalHostID).Update("is_active", false)

@@ -405,14 +405,14 @@ func NewRouter(deps Dependencies) *gin.Engine {
 
 	deploymentAPI := deploymentHandler{service: deps.Deployments, logger: deps.Logger}
 	environmentAPI := environmentHandler{service: deps.Environments, hosts: deps.Hosts, logger: deps.Logger}
-	protected.GET("/environments", requirePermission(deps.Access, deps.Logger, access.PermissionDeploymentRead), environmentAPI.list)
-	protected.GET("/environments/:id", requirePermission(deps.Access, deps.Logger, access.PermissionDeploymentRead), environmentAPI.get)
-	protected.POST("/environments", auditAction(deps.Audits, deps.Logger, "environment.create", "environment"), requirePermission(deps.Access, deps.Logger, access.PermissionDeploymentCreate), environmentAPI.create)
-	protected.PUT("/environments/:id", auditAction(deps.Audits, deps.Logger, "environment.update", "environment"), requirePermission(deps.Access, deps.Logger, access.PermissionDeploymentUpdate), environmentAPI.update)
-	protected.PATCH("/environments/:id", auditAction(deps.Audits, deps.Logger, "environment.profile.update", "environment"), requirePermission(deps.Access, deps.Logger, access.PermissionDeploymentUpdate), environmentAPI.updateProfile)
-	protected.PUT("/environments/:id/hosts", auditAction(deps.Audits, deps.Logger, "environment.hosts.update", "environment"), requirePermission(deps.Access, deps.Logger, access.PermissionDeploymentUpdate), environmentAPI.replaceHosts)
-	protected.PATCH("/environments/:id/status", auditAction(deps.Audits, deps.Logger, "environment.status.update", "environment"), requirePermission(deps.Access, deps.Logger, access.PermissionDeploymentUpdate), environmentAPI.setStatus)
-	protected.DELETE("/environments/:id", auditAction(deps.Audits, deps.Logger, "environment.delete", "environment"), requirePermission(deps.Access, deps.Logger, access.PermissionDeploymentDelete), environmentAPI.remove)
+	protected.GET("/environments", requireAnyPermission(deps.Access, deps.Logger, access.PermissionClusterRead, access.PermissionDeploymentRead), environmentAPI.list)
+	protected.GET("/environments/:id", requireAnyPermission(deps.Access, deps.Logger, access.PermissionClusterRead, access.PermissionDeploymentRead), environmentAPI.get)
+	protected.POST("/environments", auditAction(deps.Audits, deps.Logger, "environment.create", "environment"), requireAnyPermission(deps.Access, deps.Logger, access.PermissionClusterCreate, access.PermissionDeploymentCreate), environmentAPI.create)
+	protected.PUT("/environments/:id", auditAction(deps.Audits, deps.Logger, "environment.update", "environment"), requireAnyPermission(deps.Access, deps.Logger, access.PermissionClusterUpdate, access.PermissionDeploymentUpdate), environmentAPI.update)
+	protected.PATCH("/environments/:id", auditAction(deps.Audits, deps.Logger, "environment.profile.update", "environment"), requireAnyPermission(deps.Access, deps.Logger, access.PermissionClusterUpdate, access.PermissionDeploymentUpdate), environmentAPI.updateProfile)
+	protected.PUT("/environments/:id/hosts", auditAction(deps.Audits, deps.Logger, "environment.hosts.update", "environment"), requireAnyPermission(deps.Access, deps.Logger, access.PermissionClusterUpdate, access.PermissionDeploymentUpdate), environmentAPI.replaceHosts)
+	protected.PATCH("/environments/:id/status", auditAction(deps.Audits, deps.Logger, "environment.status.update", "environment"), requireAnyPermission(deps.Access, deps.Logger, access.PermissionClusterUpdate, access.PermissionDeploymentUpdate), environmentAPI.setStatus)
+	protected.DELETE("/environments/:id", auditAction(deps.Audits, deps.Logger, "environment.delete", "environment"), requireAnyPermission(deps.Access, deps.Logger, access.PermissionClusterDelete, access.PermissionDeploymentDelete), environmentAPI.remove)
 	protected.GET("/deployments", requirePermission(deps.Access, deps.Logger, access.PermissionDeploymentRead), deploymentAPI.list)
 	protected.GET("/deployments/locations", requirePermission(deps.Access, deps.Logger, "application.read"), requirePermission(deps.Access, deps.Logger, access.PermissionDeploymentRead), deploymentAPI.locations)
 	protected.POST("/deployments/:id/rollback", auditAction(deps.Audits, deps.Logger, "deployment.rollback", "deployment"), requirePermission(deps.Access, deps.Logger, access.PermissionDeploymentExecute), deploymentAPI.rollback)

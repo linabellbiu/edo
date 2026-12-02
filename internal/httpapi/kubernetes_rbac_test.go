@@ -13,7 +13,6 @@ import (
 	"gorm.io/gorm"
 
 	"edo/internal/access"
-	"edo/internal/database"
 	"edo/internal/kube"
 	"edo/internal/model"
 )
@@ -179,7 +178,7 @@ func TestKubernetesRBACHTTPManagementIsProjectScoped(t *testing.T) {
 		t.Fatalf("read-only role mutated policy: %d %s", denied.Code, denied.Body.String())
 	}
 	// Direct DB revocation must be honored even before the Casbin watcher reloads.
-	if err := f.db.Where("project_id = ? AND user_id = ?", database.DefaultProjectID(database.DefaultDepartmentID), userID).Delete(&model.ProjectMember{}).Error; err != nil {
+	if err := f.db.Where("user_id = ?", userID).Delete(&model.UserRole{}).Error; err != nil {
 		t.Fatal(err)
 	}
 	revoked := performJSONRequest(t, f.router, http.MethodGet, f.path(), nil, reader)

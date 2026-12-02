@@ -88,12 +88,14 @@ func (h kubernetesRBACHandler) respond(c *gin.Context, state *kube.RBACState) {
 		grantable[code] = true
 	}
 	for _, role := range roles {
-		valid, hasKubernetes := len(role.Permissions) > 0, false
+		hasKubernetes := false
 		for _, code := range role.Permissions {
-			valid = valid && access.ProjectPermission(code)
-			hasKubernetes = hasKubernetes || grantable[code]
+			if grantable[code] {
+				hasKubernetes = true
+				break
+			}
 		}
-		if valid && hasKubernetes {
+		if hasKubernetes {
 			result.Roles = append(result.Roles, kubernetesRBACRole{ID: role.ID, Name: role.Name, DisplayName: role.DisplayName, Permissions: role.Permissions})
 		}
 	}

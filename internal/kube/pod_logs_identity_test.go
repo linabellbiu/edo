@@ -113,14 +113,14 @@ func TestPodLogsIdentityValidationKeepsProjectBoundary(t *testing.T) {
 			t.Fatal("无效 Pod 身份未拒绝", err)
 		}
 	}
-	if err := service.db.Model(&model.KubernetesCluster{}).Where("uuid = ?", id).Update("project_id", "project-a").Error; err != nil {
+	if err := service.db.Model(&model.KubernetesCluster{}).Where("uuid = ?", id).Update("department_id", "department-a").Error; err != nil {
 		t.Fatal(err)
 	}
-	ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{ProjectID: "project-b", DepartmentID: database.DefaultDepartmentID, AllDepartments: true})
+	ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: "department-b"})
 	if stream, err := service.PodLogs(ctx, id, "team", "web", "app", 100, false, true, "selected"); stream != nil || !errors.Is(err, ErrClusterNotFound) {
-		t.Fatal("跨项目 Pod 日志未拒绝", err)
+		t.Fatal("跨部门 Pod 日志未拒绝", err)
 	}
 	if calls.Load() != 0 {
-		t.Fatal("身份参数或项目校验失败仍请求了集群", calls.Load())
+		t.Fatal("身份参数或部门校验失败仍请求了集群", calls.Load())
 	}
 }

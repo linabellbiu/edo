@@ -76,12 +76,28 @@ func migrateProjectSpaces(tx *gorm.DB) error {
 }
 
 func registerProjectScope(db *gorm.DB) error {
+	// 基础设施与系统监控表按部门隔离（超管全局可见），不按项目空间过滤；
+	// 持续交付业务表仍按项目空间严格隔离。
+	nonProjectScopedTables := map[string]bool{
+		"project_members":             true,
+		"hosts":                       true,
+		"environments":                true,
+		"docker_endpoints":            true,
+		"kubernetes_clusters":         true,
+		"dns_provider_accounts":       true,
+		"dns_domains":                 true,
+		"k3s_installations":           true,
+		"k3s_installation_host_locks": true,
+		"kubernetes_rbac_policies":    true,
+		"kubernetes_role_grants":      true,
+		"kubernetes_rbac_subjects":    true,
+		"monitor_rules":               true,
+	}
 	filter := func(tx *gorm.DB) {
 		if tx.Statement == nil || tx.Statement.Schema == nil || tx.Statement.Schema.LookUpField("ProjectID") == nil {
 			return
 		}
-		// 成员关联不是业务资源，由项目管理服务按目标项目显式校验。
-		if tx.Statement.Table == "project_members" {
+		if nonProjectScopedTables[tx.Statement.Table] {
 			return
 		}
 		scope, ok := DepartmentScopeFromContext(tx.Statement.Context)

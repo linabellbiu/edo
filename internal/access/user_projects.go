@@ -91,13 +91,13 @@ func (s *Service) replaceUserProjects(tx *gorm.DB, user *model.User, projectIDs 
 		removed = append(removed, id)
 	}
 	lostManager := make([]string, 0)
-	for _, id := range removed {
-		permissions, err := projectPermissionSetFromDB(allDeptTx, user.ID, id)
+	if len(removed) > 0 {
+		permissions, err := platformPermissionSetFromDB(allDeptTx, user.ID)
 		if err != nil {
 			return err
 		}
 		if permissions["project.member.update"] {
-			lostManager = append(lostManager, id)
+			lostManager = append(lostManager, removed...)
 		}
 	}
 	if err := allDeptTx.Where("user_id = ?", user.ID).Delete(&model.ProjectMember{}).Error; err != nil {

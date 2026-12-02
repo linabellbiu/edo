@@ -125,15 +125,24 @@ func (s *Service) authorize(ctx context.Context, tx *gorm.DB, projectID string, 
 	if !project.IsActive {
 		return nil, nil, ErrNotFound
 	}
-	scoped := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: actor.ID, ProjectID: project.ID, DepartmentID: project.DepartmentID})
-	current, err := access.FreshProjectPermissions(tx, scoped, actor.ID, projectID)
+	scoped := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: actor.ID, ProjectID: project.ID, DepartmentID: project.DepartmentID, AllDepartments: actor.IsSuperuser})
+	current, err := access.FreshPlatformPermissions(tx, scoped, actor.ID)
 	if err != nil {
 		return nil, nil, err
 	}
 	if current.User.AuthVersion != actor.AuthVersion || current.User.IsSuperuser != actor.IsSuperuser || current.User.DepartmentID != actor.DepartmentID || !current.Permissions[permission] {
 		return nil, nil, ErrForbidden
 	}
-	allowed, err := s.access.HasPermission(scoped, &current.User, permission)
+	if !current.User.IsSuperuser && project.DepartmentID != current.User.DepartmentID {
+		var count int64
+		if err := tx.WithContext(neutral).Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", project.ID, actor.ID).Count(&count).Error; err != nil {
+			return nil, nil, err
+		}
+		if count == 0 {
+			return nil, nil, ErrForbidden
+		}
+	}
+	allowed, err := s.access.HasCasbinPermission(scoped, &current.User, permission)
 	if err != nil {
 		return nil, nil, err
 	}

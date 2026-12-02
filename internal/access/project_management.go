@@ -79,7 +79,7 @@ func usableProjectManager(tx *gorm.DB, userID, projectID string) (bool, error) {
 		}
 		return false, err
 	}
-	permissions, err := projectPermissionSetFromDB(allDeptTx, userID, projectID)
+	permissions, err := platformPermissionSetFromDB(allDeptTx, userID)
 	if err != nil {
 		return false, err
 	}
@@ -92,12 +92,21 @@ func (s *Service) authorizeProjectManagement(ctx context.Context, user *model.Us
 			s.logger.WarnContext(ctx, "项目管理权限复核失败", "operation", "project_management_authorize", "project_id", project.ID, "user_id", user.ID, "permission", permission, "err", err)
 		}
 	}()
-	scope := projectContext(ctx, user, project)
-	current, err := freshProjectPermissions(s.db, scope, user.ID, project.ID, true)
+	current, err := FreshPlatformPermissions(s.db, ctx, user.ID)
 	if err != nil {
 		return err
 	}
-	allowed, err := s.HasPermission(scope, &current.User, permission)
+	if !current.User.IsSuperuser && project.DepartmentID != current.User.DepartmentID {
+		var count int64
+		if err := s.db.WithContext(allDepartmentsContext(ctx, user.ID)).Model(&model.ProjectMember{}).
+			Where("project_id = ? AND user_id = ?", project.ID, user.ID).Count(&count).Error; err != nil {
+			return err
+		}
+		if count == 0 {
+			return ErrAccessDelegationDenied
+		}
+	}
+	allowed, err := s.HasPermission(ctx, &current.User, permission)
 	if err != nil {
 		return err
 	}

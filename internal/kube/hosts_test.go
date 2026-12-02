@@ -76,6 +76,9 @@ func TestClusterHostsRejectInvalidSelectionWithoutLosingExistingLinks(t *testing
 	cluster := linkedClusterFixture(t, service, "cluster-a", "project-a")
 	hostA := linkedHostFixture(t, service, "host-a", "project-a")
 	hostB := linkedHostFixture(t, service, "host-b", "project-b")
+	if err := service.db.Model(&hostB).Update("department_id", "different-department").Error; err != nil {
+		t.Fatal(err)
+	}
 	builtin := linkedHostFixture(t, service, "local-host", "project-a")
 	if err := service.db.Model(&builtin).Updates(map[string]any{"is_builtin": true, "mode": model.HostModeLocal}).Error; err != nil {
 		t.Fatal(err)
@@ -86,20 +89,20 @@ func TestClusterHostsRejectInvalidSelectionWithoutLosingExistingLinks(t *testing
 	}
 	for _, invalid := range [][]string{{hostB.ID}, {builtin.ID}, {"missing"}, {""}, {hostA.ID, "missing"}} {
 		if err := service.SetHosts(ctx, cluster.ID, invalid); !errors.Is(err, ErrInvalidClusterHosts) {
-			t.Fatalf("应拒绝无效或跨项目主机 %v: %v", invalid, err)
+			t.Fatalf("应拒绝无效或跨部门主机 %v: %v", invalid, err)
 		}
 		links, err := service.LinkedHosts(ctx, []string{cluster.ID})
 		if err != nil || len(links[cluster.ID]) != 1 || links[cluster.ID][0].ID != hostA.ID {
 			t.Fatalf("无效保存不能破坏现有关联: %+v, %v", links, err)
 		}
 	}
-	ctxB := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: cluster.DepartmentID, ProjectID: "project-b", AllDepartments: true})
+	ctxB := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: "different-department"})
 	if err := service.SetHosts(ctxB, cluster.ID, []string{hostB.ID}); !errors.Is(err, ErrClusterNotFound) {
-		t.Fatalf("不能通过 ID 修改另一项目的集群: %v", err)
+		t.Fatalf("不能通过 ID 修改另一部门的集群: %v", err)
 	}
 	links, err := service.LinkedHosts(ctxB, []string{cluster.ID})
 	if err != nil || len(links[cluster.ID]) != 0 {
-		t.Fatalf("关联摘要不得返回其他项目的主机: %+v, %v", links, err)
+		t.Fatalf("关联摘要不得返回其他部门的主机: %+v, %v", links, err)
 	}
 }
 

@@ -97,9 +97,9 @@ func TestHostInteractionRequiresExactProjectAndEnabledCapability(t *testing.T) {
 	if _, err := service.OpenTerminal(context.Background(), id, "sh", terminal.Size{Columns: 80, Rows: 24}); !errors.Is(err, ErrHostInteractiveUnavailable) {
 		t.Fatalf("无项目仍可打开主机终端: %v", err)
 	}
-	other := database.WithDepartmentScope(context.Background(), database.DepartmentScope{UserID: "terminal-test-user", DepartmentID: database.DefaultDepartmentID, ProjectID: uuid.NewString(), AllDepartments: true})
+	other := database.WithDepartmentScope(context.Background(), database.DepartmentScope{UserID: "terminal-test-user", DepartmentID: uuid.NewString()})
 	if _, err := service.OpenFiles(other, id); !errors.Is(err, ErrHostNotFound) {
-		t.Fatalf("管理员跨项目仍可打开主机: %v", err)
+		t.Fatalf("普通用户跨部门仍可打开主机: %v", err)
 	}
 	if err := db.Where("host_id = ? AND kind = ?", id, model.HostCapabilityLocalExec).Delete(&model.HostCapability{}).Error; err != nil {
 		t.Fatal(err)

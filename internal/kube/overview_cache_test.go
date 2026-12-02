@@ -205,8 +205,8 @@ func TestOverviewCacheKeepsNamespaceResultsSeparate(t *testing.T) {
 	}
 }
 
-func TestOverviewCacheRejectsRevokedAdministratorAndWrongProject(t *testing.T) {
-	for _, change := range []string{"demoted", "disabled", "auth-version", "cluster-disabled", "project-disabled", "wrong-project"} {
+func TestOverviewCacheRejectsRevokedAdministratorAndWrongDepartment(t *testing.T) {
+	for _, change := range []string{"demoted", "disabled", "auth-version", "cluster-disabled", "wrong-department"} {
 		t.Run(change, func(t *testing.T) {
 			var reads atomic.Int32
 			f := administratorResourceFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -231,15 +231,8 @@ func TestOverviewCacheRejectsRevokedAdministratorAndWrongProject(t *testing.T) {
 				if err := f.service.db.Model(&model.KubernetesCluster{}).Where("uuid = ?", f.cluster.ID).Update("is_active", false).Error; err != nil {
 					t.Fatal(err)
 				}
-			case "project-disabled":
-				if err := f.service.db.Model(&model.Project{}).Where("uuid = ?", f.cluster.ProjectID).Update("is_active", false).Error; err != nil {
-					t.Fatal(err)
-				}
-			case "wrong-project":
-				ctx = identityTestContext(t, f.service, f.cluster.ID, f.adminID)
-				scope, _ := database.DepartmentScopeFromContext(ctx)
-				scope.ProjectID = "another-project"
-				ctx = database.WithDepartmentScope(ctx, scope)
+			case "wrong-department":
+				ctx = database.WithDepartmentScope(context.Background(), database.DepartmentScope{UserID: f.userID, DepartmentID: "another-department"})
 			default:
 				column, value := "is_superuser", any(false)
 				if change == "disabled" {
@@ -260,7 +253,7 @@ func TestOverviewCacheRejectsRevokedAdministratorAndWrongProject(t *testing.T) {
 				value, err = f.service.Overview(ctx, f.cluster.ID, "*", allowed)
 			}
 			if err == nil || value != nil || reads.Load() != before {
-				t.Fatal("撤权或跨项目请求读取了旧缓存", value, err, reads.Load())
+				t.Fatal("撤权或跨部门请求读取了旧缓存", value, err, reads.Load())
 			}
 		})
 	}
@@ -368,7 +361,7 @@ func TestOverviewApplicationAuthorizationCacheRejectsDirectRoleRevocation(t *tes
 		t.Fatal("应用层撤权未阻断旧缓存", value, err)
 	}
 	value, err = f.service.Overview(f.userCtx, f.cluster.ID, "*", allowed)
-	if err != nil || value == nil || len(value.Counts) != 0 || reads.Load() != before {
+	if !errors.Is(err, ErrRBACForbidden) || value != nil || reads.Load() != before {
 		t.Fatal("旧候选权限读取了已撤销的资源", value, err, reads.Load())
 	}
 	if f.peer.writeCount() != 0 {

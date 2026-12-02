@@ -16,8 +16,7 @@ import (
 )
 
 func (s *Service) uninstallCluster(ctx context.Context, id string, lock bool) (*model.KubernetesCluster, error) {
-	scope, _ := database.DepartmentScopeFromContext(ctx)
-	query := s.db.WithContext(ctx).Where("uuid = ? AND project_id = ? AND department_id = ?", id, scope.ProjectID, scope.DepartmentID)
+	query := s.db.WithContext(ctx).Where("uuid = ?", id)
 	if lock {
 		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
@@ -50,9 +49,8 @@ func (s *Service) CleanupCompletedUninstall(ctx context.Context, actorID, taskID
 	if _, err = s.authorizeUninstall(ctx, actorID); err != nil {
 		return err
 	}
-	scope, _ := database.DepartmentScopeFromContext(ctx)
 	var record model.K3sInstallation
-	if err = s.db.WithContext(ctx).First(&record, "uuid = ? AND created_by = ? AND project_id = ? AND department_id = ? AND action = ? AND status = ?", taskID, actorID, scope.ProjectID, scope.DepartmentID, "uninstall", "succeeded").Error; err != nil {
+	if err = s.db.WithContext(ctx).First(&record, "uuid = ? AND created_by = ? AND action = ? AND status = ?", taskID, actorID, "uninstall", "succeeded").Error; err != nil {
 		return err
 	}
 	snapshot, err := s.decode(record)
@@ -77,17 +75,17 @@ func (s *Service) cleanupUninstallRecords(ctx context.Context, record model.K3sI
 		return "", err
 	}
 	scope, _ := database.DepartmentScopeFromContext(ctx)
-	if record.ProjectID != scope.ProjectID || record.DepartmentID != scope.DepartmentID || snapshot.Uninstall == nil || snapshot.Uninstall.TaskID != record.ID {
+	if !k3sDepartmentAllowed(scope, record.DepartmentID) || snapshot.Uninstall == nil || snapshot.Uninstall.TaskID != record.ID {
 		return "", ErrUninstallChanged
 	}
 	removed := false
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var project model.Project
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&project, "uuid = ?", record.ProjectID).Error; err != nil {
+		var department model.Department
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&department, "uuid = ?", record.DepartmentID).Error; err != nil {
 			return err
 		}
 		var current model.K3sInstallation
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "uuid = ? AND project_id = ? AND department_id = ? AND created_by = ?", record.ID, record.ProjectID, record.DepartmentID, record.CreatedBy).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "uuid = ? AND department_id = ? AND created_by = ?", record.ID, record.DepartmentID, record.CreatedBy).Error; err != nil {
 			return err
 		}
 		var hosts []Host
@@ -119,6 +117,9 @@ func (s *Service) cleanupUninstallRecords(ctx context.Context, record model.K3sI
 		if err != nil {
 			return err
 		}
+		if cluster != nil && cluster.DepartmentID != current.DepartmentID {
+			return ErrUninstallChanged
+		}
 		if connection := snapshot.Uninstall.Connection; connection != nil {
 			if connection.ID != current.ClusterID || cluster != nil && clusterDigest(cluster) != connection.Digest {
 				return ErrUninstallChanged
@@ -128,7 +129,7 @@ func (s *Service) cleanupUninstallRecords(ctx context.Context, record model.K3sI
 			return ErrUninstallChanged
 		}
 		var host model.Host
-		if err := tx.First(&host, "uuid = ? AND project_id = ? AND department_id = ?", hosts[0].ID, record.ProjectID, record.DepartmentID).Error; err != nil {
+		if err := tx.First(&host, "uuid = ? AND department_id = ?", hosts[0].ID, record.DepartmentID).Error; err != nil {
 			return err
 		}
 		var link model.HostCapability
@@ -162,11 +163,11 @@ func (s *Service) cleanupUninstallRecords(ctx context.Context, record model.K3sI
 		}
 		if remaining == 0 && cluster != nil {
 			for _, value := range []any{&model.KubernetesRBACSubject{}, &model.KubernetesRoleGrant{}, &model.KubernetesRBACPolicy{}} {
-				if err := tx.Where("cluster_id = ? AND project_id = ? AND department_id = ?", cluster.ID, record.ProjectID, record.DepartmentID).Delete(value).Error; err != nil {
+				if err := tx.Where("cluster_id = ? AND department_id = ?", cluster.ID, record.DepartmentID).Delete(value).Error; err != nil {
 					return err
 				}
 			}
-			if err := tx.Where("uuid = ? AND project_id = ? AND department_id = ?", cluster.ID, record.ProjectID, record.DepartmentID).Delete(&model.KubernetesCluster{}).Error; err != nil {
+			if err := tx.Where("uuid = ? AND department_id = ?", cluster.ID, record.DepartmentID).Delete(&model.KubernetesCluster{}).Error; err != nil {
 				return err
 			}
 			removed = true

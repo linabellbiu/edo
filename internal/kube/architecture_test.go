@@ -115,9 +115,9 @@ func TestNodeArchitecturesScopeAndInactiveClusterPreventRequests(t *testing.T) {
 			t.Fatalf("集群项目边界失效: result=%v err=%v", result, err)
 		}
 	}
-	scoped := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: cluster.DepartmentID, ProjectID: "another-project"})
+	scoped := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: "another-department"})
 	if _, err := service.NodeArchitectures(scoped, id, cluster.ProjectID); !errors.Is(err, ErrClusterNotFound) {
-		t.Fatalf("请求项目边界失效: %v", err)
+		t.Fatalf("请求部门边界失效: %v", err)
 	}
 	if err := service.db.Model(&model.KubernetesCluster{}).Where("uuid = ?", id).Update("is_active", false).Error; err != nil {
 		t.Fatal(err)

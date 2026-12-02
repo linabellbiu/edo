@@ -42,7 +42,7 @@ func (s *Service) subjectPlan(ctx context.Context, cluster *model.KubernetesClus
 		var fresh *access.FreshProjectAuthorization
 		var err error
 		if userID != "" {
-			fresh, err = access.FreshProjectPermissions(tx, ctx, userID, cluster.ProjectID)
+			fresh, err = access.FreshPlatformPermissions(tx, ctx, userID)
 			if err != nil {
 				slog.WarnContext(ctx, "核验集群操作者权限失败", "operation", "kubernetes_cluster_authorization", "cluster_id", cluster.ID, "user_id", userID, "err", err)
 				return ErrRBACForbidden
@@ -50,6 +50,9 @@ func (s *Service) subjectPlan(ctx context.Context, cluster *model.KubernetesClus
 			if fresh.User.IsSuperuser {
 				plan, err = subjectPlanFromSnapshot(cluster, model.KubernetesRBACPolicy{}, nil, fresh)
 				return err
+			}
+			if fresh.User.DepartmentID != cluster.DepartmentID {
+				return ErrRBACForbidden
 			}
 		}
 		policy, grants, err := reader.readRBACPolicy(ctx, cluster)

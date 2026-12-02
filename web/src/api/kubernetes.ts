@@ -249,8 +249,10 @@ export class KubeWatchError extends Error {
 export async function streamKubeEvents(cluster: string, namespaces: string[], project: string, signal: AbortSignal, onEvent: (event: KubeWatchEvent) => void): Promise<void> {
   const query = new URLSearchParams()
   for (const namespace of namespaces) query.append('namespace', namespace)
+  const headers: Record<string, string> = { Accept: 'text/event-stream' }
+  if (project) headers['X-EDO-Project-ID'] = project
   const response = await fetch(`/api/v1/kubernetes/clusters/${encodeURIComponent(cluster)}/watch?${query}`, {
-    credentials: 'include', signal, headers: { Accept: 'text/event-stream', 'X-EDO-Project-ID': project },
+    credentials: 'include', signal, headers,
   })
   if (!response.ok) throw new KubeWatchError(response.status)
   if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) throw new KubeWatchError()

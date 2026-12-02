@@ -23,7 +23,7 @@ func (s *Service) requireHostValidationAuthorization(ctx context.Context, cluste
 		return nil
 	}
 	scope, _ := database.DepartmentScopeFromContext(ctx)
-	actor, err := access.FreshProjectPermissions(s.db, ctx, scope.UserID, cluster.ProjectID)
+	actor, err := access.FreshPlatformPermissions(s.db, ctx, scope.UserID)
 	if err != nil {
 		return ErrRBACForbidden
 	}

@@ -382,7 +382,7 @@ func TestRBACSyncUsesEffectiveDenyAndRevokesOldIdentity(t *testing.T) {
 	if err != nil || after.Principal == before.Principal || !permissionSet(after.Permissions["test"])["kubernetes.workload.update"] {
 		t.Fatalf("new policy was not synchronized: %+v %v", after, err)
 	}
-	if err := f.service.db.Where("project_id = ? AND user_id = ?", f.cluster.ProjectID, f.userID).Delete(&model.ProjectMember{}).Error; err != nil {
+	if err := f.service.db.Model(&model.User{}).Where("uuid = ?", f.userID).Update("department_id", "other-department").Error; err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.service.authorizationCurrent(f.userCtx, f.cluster); !errors.Is(err, ErrRBACForbidden) {
@@ -479,9 +479,9 @@ func TestRBACDelegationAndProjectBoundaries(t *testing.T) {
 	if _, err := f.service.SaveRoleGrant(f.userCtx, f.userID, f.cluster.ID, "", input); !errors.Is(err, ErrRBACForbidden) {
 		t.Fatalf("delegate expanded namespace: %v", err)
 	}
-	other := database.WithDepartmentScope(f.adminCtx, database.DepartmentScope{UserID: f.adminID, ProjectID: uuid.NewString(), DepartmentID: database.DefaultDepartmentID, AllDepartments: true})
+	other := database.WithDepartmentScope(f.userCtx, database.DepartmentScope{UserID: f.userID, DepartmentID: uuid.NewString()})
 	if _, err := f.service.ListClusterRBAC(other, f.cluster.ID); !errors.Is(err, ErrClusterNotFound) {
-		t.Fatalf("cross-project RBAC state disclosed: %v", err)
+		t.Fatalf("cross-department RBAC state disclosed: %v", err)
 	}
 	if f.peer.writeCount() != 0 {
 		t.Fatal("rejected management request wrote cluster RBAC")

@@ -55,19 +55,22 @@ func (s *Service) authorizeUninstall(ctx context.Context, actorID string) (*mode
 		return nil, err
 	}
 	scope, ok := database.DepartmentScopeFromContext(ctx)
-	if !ok || scope.UserID != actorID || actorID == "" || s.authorizer == nil {
+	if !ok || scope.UserID != actorID || actorID == "" || (!scope.AllDepartments && scope.DepartmentID == "") || s.authorizer == nil {
 		return nil, ErrUninstallPermission
 	}
-	current, err := access.FreshProjectPermissions(s.db, ctx, actorID, scope.ProjectID)
+	current, err := access.FreshPlatformPermissions(s.db, ctx, actorID)
 	if err != nil {
-		slog.WarnContext(ctx, "复核 K3s 卸载项目权限失败", "operation", "k3s_uninstall_authorize", "actor_id", actorID, "err", err)
+		slog.WarnContext(ctx, "复核 K3s 卸载平台权限失败", "operation", "k3s_uninstall_authorize", "actor_id", actorID, "err", err)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		return nil, ErrUninstallPermission
 	}
+	if !current.User.IsSuperuser && scope.DepartmentID != "" && current.User.DepartmentID != scope.DepartmentID {
+		return nil, ErrUninstallPermission
+	}
 	for _, permission := range []string{access.PermissionK3sUninstall, "cluster.read"} {
-		allowed, err := s.authorizer.HasPermission(ctx, &current.User, permission)
+		allowed, err := s.checkAuthorizer(ctx, &current.User, permission)
 		if err != nil || !allowed || !current.Permissions[permission] {
 			slog.WarnContext(ctx, "K3s 卸载权限已失效", "operation", "k3s_uninstall_authorize", "actor_id", actorID, "permission", permission, "err", err)
 			if ctx.Err() != nil {
@@ -117,8 +120,7 @@ func (s *Service) uninstallSource(ctx context.Context, input UninstallInput) (mo
 	if _, err := uuid.Parse(input.HostID); err != nil {
 		return record, UninstallSummary{}, ErrUninstallUnsupported
 	}
-	scope, _ := database.DepartmentScopeFromContext(ctx)
-	err := s.db.WithContext(ctx).Where("uuid = ? AND project_id = ? AND department_id = ?", input.InstallationID, scope.ProjectID, scope.DepartmentID).First(&record).Error
+	err := s.db.WithContext(ctx).Where("uuid = ?", input.InstallationID).First(&record).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return record, UninstallSummary{}, ErrNotFound
@@ -203,20 +205,20 @@ func (s *Service) ListUninstallTargets(ctx context.Context, actorID, hostID stri
 	if _, err = s.authorizeUninstall(ctx, actorID); err != nil {
 		return nil, err
 	}
-	if _, _, err = s.loadHost(ctx, hostID); err != nil {
+	host, _, err := s.loadHost(ctx, hostID)
+	if err != nil {
 		return nil, err
 	}
-	scope, _ := database.DepartmentScopeFromContext(ctx)
 	targets = []UninstallTarget{}
 	var removed model.K3sInstallation
-	err = s.db.WithContext(ctx).Select("id").Where("project_id = ? AND department_id = ? AND action = ? AND status = ?", scope.ProjectID, scope.DepartmentID, "uninstall", "succeeded").Where(datatypes.JSONQuery("preview").Equals(hostID, "uninstall", "host_id")).Order("id DESC").First(&removed).Error
+	err = s.db.WithContext(ctx).Select("id").Where("action = ? AND status = ? AND department_id = ?", "uninstall", "succeeded", host.DepartmentID).Where(datatypes.JSONQuery("preview").Equals(hostID, "uninstall", "host_id")).Order("id DESC").First(&removed).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
 	err = nil
 	var cursor uint64
 	for scanned := 0; ; scanned += 50 {
-		query := s.db.WithContext(ctx).Where("project_id = ? AND department_id = ? AND action IN ? AND status IN ?", scope.ProjectID, scope.DepartmentID, []string{"create", "join"}, []string{"pending", "running", "interrupted", "failed", "succeeded"})
+		query := s.db.WithContext(ctx).Where("action IN ? AND status IN ? AND department_id = ?", []string{"create", "join"}, []string{"pending", "running", "interrupted", "failed", "succeeded"}, host.DepartmentID)
 		if removed.RowID != 0 {
 			query = query.Where("id > ?", removed.RowID)
 		}
@@ -344,6 +346,9 @@ func (s *Service) PreviewUninstall(ctx context.Context, actorID string, input Un
 		return nil, err
 	}
 	// 必须仍是原任务审阅的连接身份；不能凭同名主机推测另一台机器。
+	if source.DepartmentID != host.DepartmentID {
+		return nil, ErrHostChanged
+	}
 	original, err := s.decode(source)
 	if err != nil || original.HostDigests[host.ID] != hostDigest(host) {
 		return nil, ErrHostChanged
@@ -382,7 +387,15 @@ func (s *Service) PreviewUninstall(ctx context.Context, actorID string, input Un
 	preview, _ := json.Marshal(plan)
 	hosts, _ := json.Marshal(plan.Hosts)
 	scope, _ := database.DepartmentScopeFromContext(ctx)
-	record := model.K3sInstallation{ID: plan.ID, ProjectID: scope.ProjectID, DepartmentID: scope.DepartmentID, CreatedBy: actorID, Action: "uninstall", Name: source.Name, ClusterID: source.ClusterID, Status: "planned", InputCiphertext: ciphertext, Preview: datatypes.JSON(preview), Hosts: datatypes.JSON(hosts), ExpiresAt: plan.ExpiresAt, CreatedAt: now, UpdatedAt: now}
+	departmentID := source.DepartmentID
+	if departmentID == "" {
+		departmentID = scope.DepartmentID
+	}
+	projectID := source.ProjectID
+	if projectID == "" {
+		projectID = k3sEffectiveProjectID(scope, departmentID)
+	}
+	record := model.K3sInstallation{ID: plan.ID, ProjectID: projectID, DepartmentID: departmentID, CreatedBy: actorID, Action: "uninstall", Name: source.Name, ClusterID: source.ClusterID, Status: "planned", InputCiphertext: ciphertext, Preview: datatypes.JSON(preview), Hosts: datatypes.JSON(hosts), ExpiresAt: plan.ExpiresAt, CreatedAt: now, UpdatedAt: now}
 	if err = s.db.WithContext(ctx).Create(&record).Error; err != nil {
 		return nil, err
 	}
@@ -425,9 +438,8 @@ func (s *Service) ExecuteUninstall(ctx context.Context, actorID, planID, confirm
 		return nil, err
 	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		scope, _ := database.DepartmentScopeFromContext(ctx)
-		var project model.Project
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&project, "uuid = ?", scope.ProjectID).Error; err != nil {
+		var department model.Department
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&department, "uuid = ?", reviewed.DepartmentID).Error; err != nil {
 			return ErrUninstallPermission
 		}
 		var record model.K3sInstallation
@@ -488,8 +500,7 @@ func (s *Service) ListUninstallations(ctx context.Context, actorID, hostID strin
 	if limit > 50 {
 		limit = 50
 	}
-	scope, _ := database.DepartmentScopeFromContext(ctx)
-	query := s.db.WithContext(ctx).Where("created_by = ? AND project_id = ? AND department_id = ? AND action = ? AND status <> ?", actorID, scope.ProjectID, scope.DepartmentID, "uninstall", "planned")
+	query := s.db.WithContext(ctx).Where("created_by = ? AND action = ? AND status <> ?", actorID, "uninstall", "planned")
 	if hostID != "" {
 		query = query.Where(datatypes.JSONQuery("preview").Equals(hostID, "uninstall", "host_id"))
 	}

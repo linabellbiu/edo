@@ -43,7 +43,7 @@ func TestProjectManagementRejectsCurrentRevocation(t *testing.T) {
 					t.Fatal(mutationErr)
 				}
 				if mutation == "角色撤权未同步" || mutation == "个人拒绝未同步" {
-					cached, err := service.HasPermission(projectContext(ctx, actor, project), actor, permission)
+					cached, err := service.HasCasbinPermission(projectContext(ctx, actor, project), actor, permission)
 					if err != nil || !cached {
 						t.Fatalf("未保留真实 Casbin 旧授权基线: allowed=%t err=%v", cached, err)
 					}
@@ -60,13 +60,14 @@ func TestProjectManagementRejectsCurrentRevocation(t *testing.T) {
 				if action == "delete" {
 					changed = errors.Is(readErr, gorm.ErrRecordNotFound)
 				}
-				if mutation == "授权有效" || mutation == "用户迁出部门仍有效" {
+				// 同部门项目不要求成员资格即可管理；用户迁出部门时按旧会话安全拒绝。
+				if mutation == "授权有效" || mutation == "移除成员" {
 					if err != nil || !changed {
-						t.Fatalf("有效授权不能管理项目: changed=%t err=%v", changed, err)
+						t.Fatalf("有效授权不能管理本部门项目: changed=%t err=%v", changed, err)
 					}
 					return
 				}
-				denied := errors.Is(err, ErrAccessDelegationDenied) || mutation == "移除成员" && errors.Is(err, ErrProjectNotFound)
+				denied := errors.Is(err, ErrAccessDelegationDenied) || errors.Is(err, ErrProjectNotFound)
 				if !denied || changed || readErr != nil || stored.Name != project.Name {
 					t.Fatalf("撤权后项目被修改: changed=%t operation_err=%v read_err=%v", changed, err, readErr)
 				}
@@ -235,7 +236,11 @@ func TestProjectMemberRechecksAuthorizationAfterProjectLock(t *testing.T) {
 				var err error
 				switch mutation {
 				case "移除成员但保留个人授权":
-					err = tx.Exec("DELETE FROM project_members WHERE project_id = ? AND user_id = ?", project.ID, users[2].ID).Error
+					// 同部门项目不要求成员资格；把项目改属其他部门并移除操作者成员资格，验证加锁后复核跨部门归属。
+					err = tx.Exec("UPDATE projects SET department_id = ? WHERE uuid = ?", uuid.NewString(), project.ID).Error
+					if err == nil {
+						err = tx.Exec("DELETE FROM project_members WHERE project_id = ? AND user_id = ?", project.ID, users[2].ID).Error
+					}
 				case "删除角色权限":
 					err = tx.Exec("DELETE FROM role_permissions WHERE role_id = ?", role.ID).Error
 				case "个人拒绝":

@@ -66,7 +66,7 @@ func TestInstallationAuthorizationRejectsStaleRealCasbinAfterRevocation(t *testi
 					if err != nil {
 						t.Fatal(err)
 					}
-					allowed, err := cached.HasPermission(f.ctx, &f.actor, code)
+					allowed, err := cached.HasCasbinPermission(f.ctx, &f.actor, code)
 					if err != nil || !allowed {
 						t.Fatal("必须保留真实 Casbin 旧缓存以复现撤权窗口")
 					}

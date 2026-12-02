@@ -174,13 +174,13 @@ func TestResourcesHonorProjectScopeBeforeConnecting(t *testing.T) {
 	server := resourceTestServer(t, func(w http.ResponseWriter, r *http.Request) { calls.Add(1); t.Error("跨项目访问了集群") })
 	service := newKubeTestService(t, time.Second)
 	id := createKubeTestCluster(t, service, server)
-	if err := service.db.Model(&model.KubernetesCluster{}).Where("uuid = ?", id).Update("project_id", "project-a").Error; err != nil {
+	if err := service.db.Model(&model.KubernetesCluster{}).Where("uuid = ?", id).Update("department_id", "department-a").Error; err != nil {
 		t.Fatal(err)
 	}
-	ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{ProjectID: "project-b", DepartmentID: database.DefaultDepartmentID, AllDepartments: true})
+	ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: "department-b"})
 	_, err := service.ListResources(ctx, id, "nodes", "", "")
 	if !errors.Is(err, ErrClusterNotFound) || calls.Load() != 0 {
-		t.Fatal("跨项目集群请求未拒绝", err)
+		t.Fatal("跨部门集群请求未拒绝", err)
 	}
 }
 

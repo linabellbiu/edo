@@ -134,7 +134,6 @@ func TestAppendHostsEnforcesProjectDepartmentAndHostBoundaries(t *testing.T) {
 	service := newKubeTestService(t, time.Second)
 	cluster := linkedClusterFixture(t, service, "append-project", "project-a")
 	existing := linkedHostFixture(t, service, "project-existing", "project-a")
-	foreign := linkedHostFixture(t, service, "project-foreign", "project-b")
 	department := linkedHostFixture(t, service, "department-foreign", "project-a")
 	builtin := linkedHostFixture(t, service, "append-builtin", "project-a")
 	if err := service.db.Model(&department).Update("department_id", "different-department").Error; err != nil {
@@ -147,15 +146,15 @@ func TestAppendHostsEnforcesProjectDepartmentAndHostBoundaries(t *testing.T) {
 	if err := service.AppendHosts(ctx, cluster.ID, []string{existing.ID}); err != nil {
 		t.Fatal(err)
 	}
-	for _, ids := range [][]string{{foreign.ID}, {department.ID}, {builtin.ID}, {"missing"}, {""}, {existing.ID, foreign.ID}} {
+	for _, ids := range [][]string{{department.ID}, {builtin.ID}, {"missing"}, {""}, {existing.ID, department.ID}} {
 		if err := service.AppendHosts(ctx, cluster.ID, ids); !errors.Is(err, ErrInvalidClusterHosts) {
 			t.Fatalf("must reject invalid target %v: %v", ids, err)
 		}
 		assertAppendHostIDs(t, service, cluster.ID, []string{existing.ID})
 	}
-	otherProject := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: cluster.DepartmentID, ProjectID: "project-b", AllDepartments: true})
-	if err := service.AppendHosts(otherProject, cluster.ID, []string{foreign.ID}); !errors.Is(err, ErrClusterNotFound) {
-		t.Fatalf("must not append to a cluster outside the current project: %v", err)
+	otherDepartment := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: "different-department"})
+	if err := service.AppendHosts(otherDepartment, cluster.ID, []string{department.ID}); !errors.Is(err, ErrClusterNotFound) {
+		t.Fatalf("must not append to a cluster outside the current department: %v", err)
 	}
 }
 

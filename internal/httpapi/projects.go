@@ -30,19 +30,21 @@ func projectScope(service *access.Service, logger *slog.Logger) gin.HandlerFunc 
 			return
 		}
 		path := strings.TrimPrefix(c.Request.URL.Path, "/api/v1")
-		resourceProject := strings.HasPrefix(c.FullPath(), "/api/v1/projects/:id/resources")
 		business := path == "/sql-changes" || strings.HasPrefix(path, "/sql-changes/") || path == "/delivery-variables" || strings.HasPrefix(path, "/delivery-variables/") || path == "/application-databases" || strings.HasPrefix(path, "/application-databases/") || path == "/environment-policies" || strings.HasPrefix(path, "/environment-policies/")
-		business = business || resourceProject || path == "/project-resource-transfers" || strings.HasPrefix(path, "/project-resource-transfers/")
-		for _, prefix := range []string{"/delivery-defaults", "/repositories", "/applications", "/workflows", "/workflow-templates", "/workflow-presets", "/workflow-runtime-versions", "/build-plans", "/image-registries", "/deployment-plans", "/release-plans", "/pipeline-runs", "/artifacts", "/docker", "/kubernetes", "/hosts", "/environments", "/deployments", "/terminals", "/dns", "/notification-channels", "/notifications", "/schedules", "/tasks", "/monitor-rules", "/events", "/assistant"} {
+		business = business || path == "/project-resource-transfers" || strings.HasPrefix(path, "/project-resource-transfers/") || path == "/hosts/workflows"
+		for _, prefix := range []string{"/delivery-defaults", "/repositories", "/applications", "/workflows", "/workflow-templates", "/workflow-presets", "/workflow-runtime-versions", "/build-plans", "/image-registries", "/deployment-plans", "/release-plans", "/pipeline-runs", "/artifacts", "/deployments", "/notification-channels", "/notifications", "/schedules", "/tasks", "/events", "/assistant"} {
 			if path == prefix || strings.HasPrefix(path, prefix+"/") {
 				business = true
 				break
 			}
 		}
-		if (path == "/auth/me" || path == "/settings/builtin-variables" || path == "/roles" || strings.HasPrefix(path, "/roles/") || path == "/users" || strings.HasPrefix(path, "/users/") || path == "/permissions") && (c.GetHeader("X-EDO-Project-ID") != "" || c.Query("project_id") != "") {
+		if (path == "/auth/me" || path == "/settings/builtin-variables" || path == "/roles" || strings.HasPrefix(path, "/roles/") || path == "/users" || strings.HasPrefix(path, "/users/") || path == "/permissions" || path == "/hosts" || strings.HasPrefix(path, "/hosts/") || path == "/environments" || strings.HasPrefix(path, "/environments/")) && (c.GetHeader("X-EDO-Project-ID") != "" || c.Query("project_id") != "") {
 			business = true
 		}
-		platformContext := path == "/roles" || strings.HasPrefix(path, "/roles/") || path == "/users" || strings.HasPrefix(path, "/users/") || path == "/permissions" || path == "/settings/builtin-variables"
+		platformContext := path == "/roles" || strings.HasPrefix(path, "/roles/") || path == "/users" || strings.HasPrefix(path, "/users/") || path == "/permissions" || path == "/settings/builtin-variables" || path == "/hosts" || strings.HasPrefix(path, "/hosts/") || path == "/environments" || strings.HasPrefix(path, "/environments/")
+		if path == "/hosts/workflows" {
+			platformContext = false
+		}
 		if !business {
 			return
 		}
@@ -51,9 +53,6 @@ func projectScope(service *access.Service, logger *slog.Logger) gin.HandlerFunc 
 			return
 		}
 		id := c.GetHeader("X-EDO-Project-ID")
-		if resourceProject {
-			id = c.Param("id")
-		}
 		if id == "" {
 			id = c.Query("project_id")
 		}
@@ -128,6 +127,18 @@ func (h projectHandler) list(c *gin.Context) {
 		items, err := h.service.AssignableProjects(c.Request.Context(), user)
 		if err != nil {
 			h.fail(c, "project_assignable", err)
+			return
+		}
+		c.JSON(200, gin.H{"projects": items})
+		return
+	}
+	if c.Query("scope") == "manage" {
+		items, err := h.service.ManageableProjects(c.Request.Context(), user)
+		if abortCanceledAuthorization(c) {
+			return
+		}
+		if err != nil {
+			h.fail(c, "project_manage_list", err)
 			return
 		}
 		c.JSON(200, gin.H{"projects": items})

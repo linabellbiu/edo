@@ -44,8 +44,8 @@ type hostInteractionTarget struct {
 
 // 终端和文件连接固定到握手时的主机身份；名称、探测时间变化不会替换操作目标。
 func (s *Service) interactionTarget(ctx context.Context, id string) (hostInteractionTarget, error) {
-	if scope, ok := database.DepartmentScopeFromContext(ctx); !ok || scope.ProjectID == "" || scope.UserID == "" {
-		slog.WarnContext(ctx, "主机交互操作缺少项目身份", "operation", "host_interaction_scope", "host_id", id)
+	if scope, ok := database.DepartmentScopeFromContext(ctx); !ok || scope.UserID == "" || (!scope.AllDepartments && scope.DepartmentID == "") {
+		slog.WarnContext(ctx, "主机交互操作缺少操作者身份范围", "operation", "host_interaction_scope", "host_id", id)
 		return hostInteractionTarget{}, ErrHostInteractiveUnavailable
 	}
 	var current model.Host

@@ -28,7 +28,7 @@ func allDepartmentsContext(ctx context.Context, userID string) context.Context {
 }
 
 func (s *Service) Projects(ctx context.Context, user *model.User) ([]model.Project, error) {
-	// 项目访问范围只看成员绑定关系，不再受用户所属部门限制。
+	// 顶部项目空间选择器仅返回用户有权切入持续交付业务的项目（超管看全部，普通用户看已加入成员的项目）。
 	queryCtx := allDepartmentsContext(ctx, user.ID)
 	query := s.db.WithContext(queryCtx).Model(&model.Project{})
 	if !user.IsSuperuser {
@@ -37,6 +37,40 @@ func (s *Service) Projects(ctx context.Context, user *model.User) ([]model.Proje
 	var result []model.Project
 	if err := query.Order("is_default DESC, name ASC").Find(&result).Error; err != nil {
 		return nil, fmt.Errorf("查询项目空间失败: %w", err)
+	}
+	if err := s.fillProjectDepartmentNames(queryCtx, result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// ManageableProjects 返回「项目空间」管理页可见的项目：
+// 超管看全部；具备项目管理权限的普通用户看本部门全部项目及已加入的跨部门项目；其余普通用户仅看已加入项目。
+func (s *Service) ManageableProjects(ctx context.Context, user *model.User) ([]model.Project, error) {
+	queryCtx := allDepartmentsContext(ctx, user.ID)
+	query := s.db.WithContext(queryCtx).Model(&model.Project{})
+	if !user.IsSuperuser {
+		canManageDepartmentProjects := false
+		for _, code := range []string{"project.read", "project.update", "project.delete", "project.member.update", PermissionProjectResourceRead, PermissionProjectResourceAssign} {
+			allowed, err := s.HasPermission(ctx, user, code)
+			if err != nil {
+				return nil, err
+			}
+			if allowed {
+				canManageDepartmentProjects = true
+				break
+			}
+		}
+		memberSubquery := s.db.WithContext(queryCtx).Model(&model.ProjectMember{}).Select("project_id").Where("user_id = ?", user.ID)
+		if canManageDepartmentProjects && user.DepartmentID != "" {
+			query = query.Where("department_id = ? OR uuid IN (?)", user.DepartmentID, memberSubquery)
+		} else {
+			query = query.Where("uuid IN (?)", memberSubquery)
+		}
+	}
+	var result []model.Project
+	if err := query.Order("is_default DESC, name ASC").Find(&result).Error; err != nil {
+		return nil, fmt.Errorf("查询可管理项目空间失败: %w", err)
 	}
 	if err := s.fillProjectDepartmentNames(queryCtx, result); err != nil {
 		return nil, err
@@ -132,8 +166,44 @@ func (s *Service) CreateProject(ctx context.Context, user *model.User, name, des
 	return &project, nil
 }
 
+func (s *Service) resolveManagedProject(ctx context.Context, user *model.User, id string, permissions ...string) (*model.Project, error) {
+	if id == "" {
+		return nil, ErrProjectNotFound
+	}
+	queryCtx := allDepartmentsContext(ctx, user.ID)
+	var project model.Project
+	if err := s.db.WithContext(queryCtx).First(&project, "uuid = ?", id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrProjectNotFound
+		}
+		return nil, fmt.Errorf("读取项目归属失败: %w", err)
+	}
+	if user.IsSuperuser {
+		return &project, nil
+	}
+	if project.DepartmentID == user.DepartmentID {
+		for _, code := range permissions {
+			allowed, err := s.HasPermission(ctx, user, code)
+			if err != nil {
+				return nil, err
+			}
+			if allowed {
+				return &project, nil
+			}
+		}
+	}
+	var count int64
+	if err := s.db.WithContext(queryCtx).Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", id, user.ID).Count(&count).Error; err != nil {
+		return nil, fmt.Errorf("读取项目成员失败: %w", err)
+	}
+	if count == 0 {
+		return nil, ErrProjectNotFound
+	}
+	return &project, nil
+}
+
 func (s *Service) UpdateProject(ctx context.Context, user *model.User, id, name, description string, active bool) error {
-	project, err := s.ResolveProject(ctx, user, id)
+	project, err := s.resolveManagedProject(ctx, user, id, "project.update")
 	if err != nil {
 		return err
 	}
@@ -194,7 +264,7 @@ type ProjectAccessView struct {
 }
 
 func (s *Service) ProjectAccess(ctx context.Context, user *model.User, id string) (*ProjectAccessView, error) {
-	project, err := s.ResolveProject(ctx, user, id)
+	project, err := s.resolveManagedProject(ctx, user, id, "project.read", "project.update", "project.delete", "project.member.update")
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +278,7 @@ func (s *Service) ProjectAccess(ctx context.Context, user *model.User, id string
 			result.Catalog = append(result.Catalog, item)
 		}
 	}
-	allowed, err := s.HasPermission(projectContext(ctx, user, project), user, "project.member.update")
+	allowed, err := s.HasPermission(ctx, user, "project.member.update")
 	if err != nil {
 		return nil, err
 	}
@@ -251,12 +321,11 @@ func (s *Service) changeProjectMember(ctx context.Context, user *model.User, pro
 			s.logger.WarnContext(ctx, "修改项目成员失败", "operation", "project_member_update", "project_id", projectID, "user_id", user.ID, "target_user_id", userID, "add", add, "err", err)
 		}
 	}()
-	project, err := s.ResolveProject(ctx, user, projectID)
+	project, err := s.resolveManagedProject(ctx, user, projectID, "project.member.update")
 	if err != nil {
 		return err
 	}
-	scope := projectContext(ctx, user, project)
-	allowed, err := s.HasPermission(scope, user, "project.member.update")
+	allowed, err := s.HasPermission(ctx, user, "project.member.update")
 	if err != nil {
 		return err
 	}
@@ -278,23 +347,22 @@ func (s *Service) changeProjectMember(ctx context.Context, user *model.User, pro
 		if err := tx.First(&currentActor, "uuid = ?", user.ID).Error; err != nil && !user.IsSuperuser {
 			return ErrAccessDelegationDenied
 		}
-		actorPermissions, err := projectPermissionSetFromDB(tx, user.ID, projectID)
+		actorPermissions, err := platformPermissionSetFromDB(tx, user.ID)
 		if err != nil {
 			return err
 		}
 		if !user.IsSuperuser {
-			if !currentActor.IsActive {
+			if !currentActor.IsActive || !actorPermissions["project.member.update"] {
 				return ErrAccessDelegationDenied
 			}
-			var membership model.ProjectMember
-			if err := tx.Where("project_id = ? AND user_id = ?", project.ID, user.ID).First(&membership).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return ErrAccessDelegationDenied
+			if project.DepartmentID != currentActor.DepartmentID {
+				var membership model.ProjectMember
+				if err := tx.Where("project_id = ? AND user_id = ?", project.ID, user.ID).First(&membership).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						return ErrAccessDelegationDenied
+					}
+					return fmt.Errorf("复核当前项目成员失败: %w", err)
 				}
-				return fmt.Errorf("复核当前项目成员失败: %w", err)
-			}
-			if !actorPermissions["project.member.update"] {
-				return ErrAccessDelegationDenied
 			}
 		}
 		var target model.User
@@ -333,7 +401,7 @@ func (s *Service) changeProjectMember(ctx context.Context, user *model.User, pro
 }
 
 func (s *Service) DeleteProject(ctx context.Context, user *model.User, id string) error {
-	project, err := s.ResolveProject(ctx, user, id)
+	project, err := s.resolveManagedProject(ctx, user, id, "project.delete")
 	if err != nil {
 		return err
 	}
@@ -412,6 +480,39 @@ func (s *Service) UpdateOrganization(ctx context.Context, name, description stri
 		return fmt.Errorf("保存公司资料失败: %w", err)
 	}
 	return nil
+}
+
+func platformPermissionSetFromDB(tx *gorm.DB, userID string) (map[string]bool, error) {
+	result := make(map[string]bool)
+	if userID == "" {
+		return result, nil
+	}
+	var codes []string
+	if err := tx.Model(&model.RolePermission{}).Select("role_permissions.permission").
+		Joins("JOIN user_roles ON user_roles.role_id = role_permissions.role_id").
+		Where("user_roles.user_id = ?", userID).Pluck("role_permissions.permission", &codes).Error; err != nil {
+		return nil, fmt.Errorf("读取用户角色平台权限失败: %w", err)
+	}
+	for _, code := range codes {
+		if IsKnown(code) && !ProjectPermission(code) {
+			result[code] = true
+		}
+	}
+	var overrides []model.UserPermission
+	if err := tx.Where("user_id = ?", userID).Find(&overrides).Error; err != nil {
+		return nil, fmt.Errorf("读取用户平台权限例外失败: %w", err)
+	}
+	for _, item := range overrides {
+		if item.Effect == model.PermissionAllow && IsKnown(item.Permission) && !ProjectPermission(item.Permission) {
+			result[item.Permission] = true
+		}
+	}
+	for _, item := range overrides {
+		if item.Effect == model.PermissionDeny {
+			delete(result, item.Permission)
+		}
+	}
+	return result, nil
 }
 
 func projectPermissionSetFromDB(tx *gorm.DB, userID, projectID string) (map[string]bool, error) {

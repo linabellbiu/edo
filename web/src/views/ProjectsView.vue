@@ -44,7 +44,7 @@ async function load(){
  const request=++loadRevision,scope=identity(),current=()=>!disposed&&request===loadRevision&&authorizationAvailable()&&scope===identity()
  loading.value=true
  try{
-  const projects=(await client.get<{projects:Project[]}>('/projects')).data.projects
+  const projects=(await client.get<{projects:Project[]}>('/projects?scope=manage')).data.projects
   if(!current())return
   const items=auth.canAny(['department.read'])?(await client.get<{departments:typeof departments.value}>('/departments')).data.departments:[]
   if(!current())return

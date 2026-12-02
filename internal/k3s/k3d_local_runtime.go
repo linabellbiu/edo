@@ -240,7 +240,7 @@ func (s *Service) loadInstallationHost(ctx context.Context, mode, id string) (mo
 		return host, sshclient.Bundle{}, ErrHostChanged
 	}
 	scope, _ := database.DepartmentScopeFromContext(ctx)
-	if host.ProjectID != scope.ProjectID || host.DepartmentID != scope.DepartmentID || !host.IsActive || !host.IsBuiltin || host.Mode != model.HostModeLocal {
+	if !k3sDepartmentAllowed(scope, host.DepartmentID) || !host.IsActive || !host.IsBuiltin || host.Mode != model.HostModeLocal {
 		return host, sshclient.Bundle{}, ErrHostChanged
 	}
 	var capability model.HostCapability

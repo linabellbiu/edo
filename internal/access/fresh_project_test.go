@@ -20,7 +20,7 @@ func TestFreshProjectPermissionsBypassesStaleEnforcerAndHonorsDeny(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	role, err := service.CreateRole(context.Background(), RoleInput{Name: "fresh-project-reader", DisplayName: "Fresh Reader", Permissions: []string{"kubernetes.workload.read"}})
+	role, err := service.CreateRole(context.Background(), RoleInput{Name: "fresh-project-reader", DisplayName: "Fresh Reader", Permissions: []string{"application.read", "kubernetes.workload.read"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,33 +33,38 @@ func TestFreshProjectPermissionsBypassesStaleEnforcerAndHonorsDeny(t *testing.T)
 	}
 	ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{ProjectID: project.ID, DepartmentID: user.DepartmentID, UserID: user.ID})
 	before, err := FreshProjectPermissions(db, ctx, user.ID, project.ID)
-	if err != nil || !before.Permissions["kubernetes.workload.read"] || len(before.Roles) != 1 || before.Roles[0] != role.ID {
+	if err != nil || !before.Permissions["application.read"] || len(before.Roles) != 1 || before.Roles[0] != role.ID {
 		t.Fatalf("initial permission: %+v %v", before, err)
 	}
-	if err := db.Where("role_id = ? AND permission = ?", role.ID, "kubernetes.workload.read").Delete(&model.RolePermission{}).Error; err != nil {
+	// 基础设施权限属于平台级，不依赖项目成员资格，通过 FreshPlatformPermissions 实时复核。
+	platformBefore, err := FreshPlatformPermissions(db, context.Background(), user.ID)
+	if err != nil || !platformBefore.Permissions["kubernetes.workload.read"] {
+		t.Fatalf("initial platform permission: %+v %v", platformBefore, err)
+	}
+	if err := db.Where("role_id = ? AND permission = ?", role.ID, "application.read").Delete(&model.RolePermission{}).Error; err != nil {
 		t.Fatal(err)
 	}
-	stale, err := service.HasPermission(ctx, user, "kubernetes.workload.read")
+	stale, err := service.HasPermission(ctx, user, "application.read")
 	if err != nil || !stale {
 		t.Fatal("fixture did not retain stale enforcer policy")
 	}
 	after, err := FreshProjectPermissions(db, ctx, user.ID, project.ID)
-	if err != nil || after.Permissions["kubernetes.workload.read"] || after.Digest == before.Digest {
+	if err != nil || after.Permissions["application.read"] || after.Digest == before.Digest {
 		t.Fatalf("fresh permission reused stale allow: %+v %v", after, err)
 	}
-	override := model.UserPermission{UserID: user.ID, Permission: "kubernetes.workload.read", Effect: model.PermissionAllow, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	override := model.UserPermission{UserID: user.ID, Permission: "application.read", Effect: model.PermissionAllow, CreatedAt: time.Now(), UpdatedAt: time.Now()}
 	if err := db.Create(&override).Error; err != nil {
 		t.Fatal(err)
 	}
 	allowed, err := FreshProjectPermissions(db, ctx, user.ID, project.ID)
-	if err != nil || !allowed.Permissions["kubernetes.workload.read"] {
+	if err != nil || !allowed.Permissions["application.read"] {
 		t.Fatalf("explicit allow lost: %+v %v", allowed, err)
 	}
 	if err := db.Model(&override).Update("effect", model.PermissionDeny).Error; err != nil {
 		t.Fatal(err)
 	}
 	denied, err := FreshProjectPermissions(db, ctx, user.ID, project.ID)
-	if err != nil || denied.Permissions["kubernetes.workload.read"] || denied.Digest == allowed.Digest {
+	if err != nil || denied.Permissions["application.read"] || denied.Digest == allowed.Digest {
 		t.Fatalf("explicit deny lost: %+v %v", denied, err)
 	}
 	if err := db.Where("project_id = ? AND user_id = ?", project.ID, user.ID).Delete(&model.ProjectMember{}).Error; err != nil {
@@ -67,6 +72,11 @@ func TestFreshProjectPermissionsBypassesStaleEnforcerAndHonorsDeny(t *testing.T)
 	}
 	if _, err := FreshProjectPermissions(db, ctx, user.ID, project.ID); !errors.Is(err, ErrAccessDelegationDenied) {
 		t.Fatalf("removed membership accepted: %v", err)
+	}
+	// 移除项目成员资格不影响平台级基础设施权限。
+	platformAfter, err := FreshPlatformPermissions(db, context.Background(), user.ID)
+	if err != nil || !platformAfter.Permissions["kubernetes.workload.read"] {
+		t.Fatalf("platform permission lost after project removal: %+v %v", platformAfter, err)
 	}
 }
 

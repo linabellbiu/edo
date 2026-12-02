@@ -190,7 +190,7 @@ func TestUninstallCompletedLegacyCleanupIsIdempotentAndNeverContactsHost(t *test
 }
 
 func TestUninstallCompletedCleanupRejectsChangedIdentityScopeAndPermission(t *testing.T) {
-	for _, scenario := range []string{"connection", "host-association", "permission", "project", "cluster-scope", "busy-host", "not-succeeded"} {
+	for _, scenario := range []string{"connection", "host-association", "permission", "department", "cluster-scope", "busy-host", "not-succeeded"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, source, transport := uninstallFixture(t)
 			cluster := seedUninstallConnection(t, f, source)
@@ -203,10 +203,10 @@ func TestUninstallCompletedCleanupRejectsChangedIdentityScopeAndPermission(t *te
 				f.db.Model(&model.HostCapability{}).Where("host_id = ? AND kind = ?", f.host.ID, model.HostCapabilityKubernetes).Update("runtime_id", uuid.NewString())
 			case "permission":
 				f.auth.denied = true
-			case "project":
-				ctx = database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: f.actor.ID, DepartmentID: f.host.DepartmentID, ProjectID: uuid.NewString()})
+			case "department":
+				ctx = database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: f.actor.ID, DepartmentID: uuid.NewString()})
 			case "cluster-scope":
-				f.db.Model(&cluster).Update("project_id", uuid.NewString())
+				f.db.Model(&cluster).Update("department_id", uuid.NewString())
 			case "busy-host":
 				f.db.Create(&model.K3sInstallationHostLock{HostID: f.host.ID, InstallationID: uuid.NewString(), ProjectID: f.host.ProjectID, DepartmentID: f.host.DepartmentID, ExpiresAt: time.Now().Add(time.Hour)})
 			case "not-succeeded":

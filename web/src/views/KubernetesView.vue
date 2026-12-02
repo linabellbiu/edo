@@ -54,14 +54,16 @@ function editYaml(){if(detail.value&&detailType.value&&detailType.value.update&&
 
 function linkApplication(object:KubeObject){void router.push({path:'/applications',query:{delivery_kind:'kubernetes',cluster:clusterOf(object),namespace:object.metadata.namespace||'default',workload:object.metadata.name,container:object.spec?.template?.spec?.containers?.[0]?.name||''}})}
 const auth = useAuthStore(), route = useRoute(), router=useRouter(), { t } = useI18n()
-const workspacePreferences=ref(readKubeWorkspacePreferences(auth.user?.id,auth.user?.project_id))
-let preferenceOwner=JSON.stringify([auth.user?.id??'',auth.user?.project_id??''])
+const workspaceScopeKey=(user?:{project_id?:string;department_id?:string}|null)=>user?.project_id||user?.department_id||'platform'
+const workspacePreferences=ref(readKubeWorkspacePreferences(auth.user?.id,workspaceScopeKey(auth.user)))
+let preferenceOwner=JSON.stringify([auth.user?.id??'',workspaceScopeKey(auth.user)])
 function rememberWorkspace(patch:Partial<KubeWorkspacePreferences>){
   const user=auth.user
-  if(!user?.id||!user.project_id||preferenceOwner!==JSON.stringify([user.id,user.project_id]))return
-  try{if(typeof localStorage!=='undefined'&&localStorage.getItem('edo.project')!==user.project_id)return}catch{return}
+  const scopeKey=workspaceScopeKey(user)
+  if(!user?.id||preferenceOwner!==JSON.stringify([user.id,scopeKey]))return
+  try{if(typeof localStorage!=='undefined'&&(localStorage.getItem('edo.project')??'')!==(user.project_id??''))return}catch{return}
   workspacePreferences.value={...workspacePreferences.value,...patch}
-  writeKubeWorkspacePreferences(user.id,user.project_id,workspacePreferences.value)
+  writeKubeWorkspacePreferences(user.id,scopeKey,workspacePreferences.value)
 }
 function rememberedListState(query:Record<string,unknown>){return readKubeListState({...query,limit:query.limit??String(workspacePreferences.value.pageSize??10)})}
 const group = computed(() => ['nodes','namespaces','workloads','config','storage','network'].includes(String(route.query.view)) ? String(route.query.view) : 'overview')
@@ -272,7 +274,7 @@ async function browseNamespaces(id:string){
   cancelNamespaceBrowse();browsedCluster=id
   if(id&&!contextDisabled.value)await loadNamespaceCatalog(id)
 }
-watch(namespaceBrowseIdentity,()=>{cancelNamespaceBrowse();resetNamespaceRead();namespaceCatalogs.value={};if(selectionReady.value&&preferenceOwner===JSON.stringify([auth.user?.id??'',auth.user?.project_id??'']))void loadClusters(true)},{flush:'sync'})
+watch(namespaceBrowseIdentity,()=>{cancelNamespaceBrowse();resetNamespaceRead();namespaceCatalogs.value={};if(selectionReady.value&&preferenceOwner===JSON.stringify([auth.user?.id??'',workspaceScopeKey(auth.user)]))void loadClusters(true)},{flush:'sync'})
 onBeforeUnmount(cancelNamespaceBrowse)
 function selectCluster(id:string,checked=true){
   if(contextDisabled.value||!clusters.value.some(item=>item.id===id&&item.is_active))return
@@ -980,15 +982,15 @@ async function resetWorkspacePreferences(){
   rows.value=[];listBuckets.value={};overviewBuckets.value={};overviewFailures.value={};overview.value=null;namespaceCatalogs.value={};clusters.value=[];selectedClusters.value=[];selectionReady.value=false
   scopeSelections.value={};listContexts.clear();listWindows.clear();listSnapshots.clear()
   closeDetails();stream.value.open=false
-  workspacePreferences.value=readKubeWorkspacePreferences(auth.user?.id,auth.user?.project_id)
+  workspacePreferences.value=readKubeWorkspacePreferences(auth.user?.id,workspaceScopeKey(auth.user))
   scopeSelections.value={...workspacePreferences.value.scopes}
   autoRefresh.value=workspacePreferences.value.autoRefresh??true
   restoreList(rememberedListState({}))
-  preferenceOwner=JSON.stringify([auth.user?.id??'',auth.user?.project_id??''])
+  preferenceOwner=JSON.stringify([auth.user?.id??'',workspaceScopeKey(auth.user)])
   const owner=preferenceOwner
   // 切换身份后清除旧 URL 的范围，再用新身份的目录核对本地选择。
   await router.replace({query:{...withoutKubeListQuery(route.query),cluster:undefined,namespace:undefined,scope:undefined}})
-  if(mounted&&owner===preferenceOwner&&auth.user?.id&&auth.user.project_id)void loadClusters()
+  if(mounted&&owner===preferenceOwner&&auth.user?.id)void loadClusters()
 }
 // 后台权限校准会替换用户资料对象，只有用户或项目切换才重置工作区。
 watch([()=>auth.user?.id,()=>auth.user?.project_id],()=>{void resetWorkspacePreferences()},{flush:'sync'})

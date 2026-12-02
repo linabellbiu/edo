@@ -10,14 +10,14 @@ import (
 )
 
 func TestK3sUninstallPermissionRequiresExplicitProjectGrant(t *testing.T) {
-	if !IsKnown(PermissionK3sUninstall) || !ProjectPermission(PermissionK3sUninstall) {
-		t.Fatal("K3s 卸载必须登记为独立项目权限")
+	if !IsKnown(PermissionK3sUninstall) || ProjectPermission(PermissionK3sUninstall) {
+		t.Fatal("K3s 卸载必须登记为独立平台权限")
 	}
 	found := false
 	for _, item := range Catalog() {
 		if item.Code == PermissionK3sUninstall {
 			found = true
-			if !item.Dangerous || item.Action != "uninstall" || item.Scope != "project" {
+			if !item.Dangerous || item.Action != "uninstall" || item.Scope != "platform" {
 				t.Fatalf("K3s 卸载的权限元数据不安全: %+v", item)
 			}
 		}
@@ -83,27 +83,18 @@ func TestK3sUninstallProjectIsolationAndExplicitDeny(t *testing.T) {
 			t.Fatalf("项目卸载授权不符: project=%s permission=%s allowed=%t want=%t err=%v", projectID, permission, allowed, want, err)
 		}
 	}
+	check("", PermissionK3sUninstall, true)
 	check(a.ID, PermissionK3sUninstall, true)
 	check(a.ID, PermissionClusterCreate, false)
 	check(a.ID, "kubernetes.node.create", false)
-	// 不是 B 项目的成员时，全局角色在 B 不生效。
-	check(b.ID, PermissionK3sUninstall, false)
-	// 成为 B 的项目成员后 A 的全局角色在 B 生效；自定义管理员角色本身不含卸载权限。
-	projectAdminRole, err := service.CreateRole(ctx, RoleInput{Name: "k3s-uninstall-project-admin", DisplayName: "项目管理员", Permissions: []string{"project.read", "project.member.update"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := grantProjectRole(ctx, service, admin, b.ID, user.ID, projectAdminRole.ID); err != nil {
-		t.Fatal(err)
-	}
-	// 角色是全局权限包：成为 B 的成员后同一角色在 B 也生效。
+	// K3s 卸载属于基础设施平台权限，不依赖项目成员资格。
 	check(b.ID, PermissionK3sUninstall, true)
-	check(database.DefaultProjectID(user.DepartmentID), PermissionK3sUninstall, false)
 	if err := service.SetUserPermissions(ctx, user.ID, UserPermissionOverrides{Deny: []string{PermissionK3sUninstall}}); err != nil {
 		t.Fatal(err)
 	}
+	check("", PermissionK3sUninstall, false)
 	check(a.ID, PermissionK3sUninstall, false)
-	fresh, err := FreshProjectPermissions(db, scope(a.ID), user.ID, a.ID)
+	fresh, err := FreshPlatformPermissions(db, scope(""), user.ID)
 	if err != nil || fresh.Permissions[PermissionK3sUninstall] {
 		t.Fatalf("实时权限复核不得忽略个人拒绝: %v", err)
 	}

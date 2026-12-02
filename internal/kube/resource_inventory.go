@@ -236,7 +236,7 @@ func (s *Service) inventorySubjectTargets(ctx context.Context, denied map[string
 	var subjects []model.KubernetesRBACSubject
 	if err := s.db.WithContext(ctx).Where("cluster_id IN ? AND status = ? AND policy_hash <> ''", ids, "synced").
 		Where("EXISTS (SELECT 1 FROM kubernetes_rbac_policies AS policy WHERE policy.cluster_id = kubernetes_rbac_subjects.cluster_id AND policy.revision = kubernetes_rbac_subjects.revision AND policy.enabled = ? AND policy.desired_enabled = ? AND policy.status = ?)", true, true, "synced").
-		Where("EXISTS (SELECT 1 FROM project_members AS inventory_member JOIN users AS inventory_actor ON inventory_actor.uuid = inventory_member.user_id AND inventory_actor.is_active = ? WHERE inventory_member.project_id = kubernetes_rbac_subjects.project_id AND inventory_member.user_id = kubernetes_rbac_subjects.user_id)", true).
+		Where("EXISTS (SELECT 1 FROM users AS inventory_actor WHERE inventory_actor.uuid = kubernetes_rbac_subjects.user_id AND inventory_actor.is_active = ? AND inventory_actor.department_id = kubernetes_rbac_subjects.department_id)", true).
 		Order("id ASC").Find(&subjects).Error; err != nil {
 		slog.WarnContext(ctx, "读取后台同步的集群授权成员失败", "operation", "kubernetes_inventory_members", "err", err)
 		return nil

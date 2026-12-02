@@ -54,13 +54,13 @@ func TestProjectResourceTransferRequiresBothProjectsAndCurrentPermission(t *test
 			t.Fatal(err)
 		}
 	}
-	// 模拟其他实例已撤掉目标项目访问但本机 Casbin 未刷新，目录与预览仍应使用数据库中的当前授权。
-	if err := f.deps.Access.RemoveProjectMember(context.Background(), f.admin, f.project.ID, f.user.ID); err != nil {
+	// 模拟其他实例已直接撤掉数据库中的移动权限但本机 Casbin 未刷新，目录与预览仍应使用数据库中的当前授权。
+	if err := f.db.Where("role_id = ? AND permission = ?", roleID, access.PermissionProjectResourceMove).Delete(&model.RolePermission{}).Error; err != nil {
 		t.Fatal(err)
 	}
 	catalog := deliveryVariableProjectRequest(t, f, f.cookie, http.MethodGet, "/project-resource-transfers/catalog", source, nil)
-	if catalog.Code != http.StatusOK || strings.Contains(catalog.Body.String(), f.project.ID) {
-		t.Fatalf("移动目录仍显示已撤权目标：%d %s", catalog.Code, catalog.Body.String())
+	if catalog.Code != http.StatusForbidden {
+		t.Fatalf("撤权后移动目录仍可访问：%d %s", catalog.Code, catalog.Body.String())
 	}
 	response := deliveryVariableProjectRequest(t, f, f.cookie, http.MethodPost, "/project-resource-transfers/preview", source, input)
 	if response.Code != http.StatusForbidden {

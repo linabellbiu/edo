@@ -98,9 +98,9 @@ func TestNodeMonitoringHistoryKeepsUIDPermissionsRetentionAndRestart(t *testing.
 	if _, err = service.NodeHistory(ctx, id, "worker", "other-uid", time.Hour, true); !errors.Is(err, ErrResourceConflict) {
 		t.Fatal("同名新节点拼接旧历史", err)
 	}
-	scoped := database.WithDepartmentScope(ctx, database.DepartmentScope{ProjectID: "other-project", DepartmentID: database.DefaultDepartmentID})
+	scoped := database.WithDepartmentScope(ctx, database.DepartmentScope{DepartmentID: "other-department"})
 	if _, err = service.NodeHistory(scoped, id, "worker", "n1", time.Hour, true); !errors.Is(err, ErrClusterNotFound) {
-		t.Fatal("跨项目读取历史", err)
+		t.Fatal("跨部门读取历史", err)
 	}
 	for _, duration := range []time.Duration{-time.Hour, time.Second, 48 * time.Hour} {
 		if _, err = service.NodeHistory(ctx, id, "worker", "n1", duration, true); !errors.Is(err, ErrNodeHistoryRange) {

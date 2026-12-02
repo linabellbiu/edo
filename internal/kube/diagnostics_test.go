@@ -51,9 +51,9 @@ func TestServiceDiagnosticsUsesEndpointSlicesWithoutInventingReadiness(t *testin
 	if _, err = s.ResourceDiagnostics(context.Background(), id, "services", "team", "web", "recreated"); !errors.Is(err, ErrResourceConflict) {
 		t.Fatal("接受旧对象UID", err)
 	}
-	ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{ProjectID: "unrelated", DepartmentID: database.DefaultDepartmentID})
+	ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: "another-department"})
 	if _, err = s.ResourceDiagnostics(ctx, id, "services", "team", "web", "s1"); !errors.Is(err, ErrClusterNotFound) {
-		t.Fatal("跨项目访问成功", err)
+		t.Fatal("跨部门访问成功", err)
 	}
 }
 func TestDeploymentDiagnosticsUsesControllerUIDAndTemplateInsteadOfHighestRevision(t *testing.T) {

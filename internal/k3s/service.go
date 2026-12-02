@@ -119,6 +119,36 @@ func (s *Service) WithTransport(transport Transport) *Service {
 	return s
 }
 
+func k3sEffectiveProjectID(scope database.DepartmentScope, fallbackDepartmentID string) string {
+	if scope.ProjectID != "" {
+		return scope.ProjectID
+	}
+	departmentID := scope.DepartmentID
+	if departmentID == "" {
+		departmentID = fallbackDepartmentID
+	}
+	if departmentID == "" {
+		departmentID = database.DefaultDepartmentID
+	}
+	return database.DefaultProjectID(departmentID)
+}
+
+func k3sDepartmentAllowed(scope database.DepartmentScope, departmentID string) bool {
+	if scope.AllDepartments {
+		return true
+	}
+	return scope.DepartmentID != "" && scope.DepartmentID == departmentID
+}
+
+func (s *Service) checkAuthorizer(ctx context.Context, user *model.User, permission string) (bool, error) {
+	if casbinChecker, ok := s.authorizer.(interface {
+		HasCasbinPermission(context.Context, *model.User, string) (bool, error)
+	}); ok {
+		return casbinChecker.HasCasbinPermission(ctx, user, permission)
+	}
+	return s.authorizer.HasPermission(ctx, user, permission)
+}
+
 func (s *Service) authorize(ctx context.Context, actorID, action string) (*model.User, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -127,44 +157,21 @@ func (s *Service) authorize(ctx context.Context, actorID, action string) (*model
 		return s.authorizeUninstall(ctx, actorID)
 	}
 	scope, ok := database.DepartmentScopeFromContext(ctx)
-	if !ok || scope.ProjectID == "" || scope.DepartmentID == "" || (scope.UserID != "" && scope.UserID != actorID) || s.authorizer == nil {
+	if !ok || (!scope.AllDepartments && scope.DepartmentID == "") || (scope.UserID != "" && scope.UserID != actorID) || s.authorizer == nil {
 		return nil, ErrPermission
 	}
-	var actor model.User
-	if err := s.db.WithContext(ctx).First(&actor, "uuid = ?", actorID).Error; err != nil || !actor.IsActive {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, ErrPermission
-	}
-	var project model.Project
-	if err := s.db.WithContext(ctx).First(&project, "uuid = ?", scope.ProjectID).Error; err != nil || !project.IsActive || project.DepartmentID != scope.DepartmentID {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, ErrPermission
-	}
-	if !actor.IsSuperuser {
-		if actor.DepartmentID != scope.DepartmentID {
-			return nil, ErrPermission
-		}
-		var count int64
-		if err := s.db.WithContext(ctx).Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", scope.ProjectID, actor.ID).Count(&count).Error; err != nil || count == 0 {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			return nil, ErrPermission
-		}
-	}
-	fresh, err := access.FreshProjectPermissions(s.db, ctx, actorID, scope.ProjectID)
+	fresh, err := access.FreshPlatformPermissions(s.db, ctx, actorID)
 	if err != nil {
-		slog.WarnContext(ctx, "复核 K3s 安装当前项目权限失败", "operation", "k3s_authorize_fresh", "actor_id", actorID, "err", err)
+		slog.WarnContext(ctx, "复核 K3s 安装当前平台权限失败", "operation", "k3s_authorize_fresh", "actor_id", actorID, "err", err)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		return nil, ErrPermission
 	}
-	actor = fresh.User
+	actor := fresh.User
+	if !actor.IsSuperuser && scope.DepartmentID != "" && actor.DepartmentID != scope.DepartmentID {
+		return nil, ErrPermission
+	}
 	permissions := []string{"cluster.execute", "cluster.update"}
 	if action == "create" {
 		permissions = append(permissions, "cluster.create")
@@ -174,7 +181,7 @@ func (s *Service) authorize(ctx context.Context, actorID, action string) (*model
 		return nil, ErrInvalidInput
 	}
 	for _, permission := range permissions {
-		allowed, err := s.authorizer.HasPermission(ctx, &actor, permission)
+		allowed, err := s.checkAuthorizer(ctx, &actor, permission)
 		if err != nil || !allowed || !fresh.Permissions[permission] {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -184,14 +191,14 @@ func (s *Service) authorize(ctx context.Context, actorID, action string) (*model
 	}
 	canRead := false
 	for _, permission := range []string{"cluster.read", "deployment.read"} {
-		allowed, err := s.authorizer.HasPermission(ctx, &actor, permission)
+		allowed, err := s.checkAuthorizer(ctx, &actor, permission)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			return nil, ErrPermission
 		}
-		canRead = canRead || allowed && fresh.Permissions[permission]
+		canRead = canRead || allowed && (fresh.Permissions[permission] || access.ProjectPermission(permission))
 	}
 	if !canRead {
 		return nil, ErrPermission
@@ -211,15 +218,14 @@ func (s *Service) authorizeNativeNodes(ctx context.Context, actor *model.User, i
 	if !needsNativeNodePermission(input) {
 		return nil
 	}
-	allowed, err := s.authorizer.HasPermission(ctx, actor, "kubernetes.node.create")
+	allowed, err := s.checkAuthorizer(ctx, actor, "kubernetes.node.create")
 	if err != nil || !allowed {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return ErrPermission
 	}
-	scope, _ := database.DepartmentScopeFromContext(ctx)
-	fresh, err := access.FreshProjectPermissions(s.db, ctx, actor.ID, scope.ProjectID)
+	fresh, err := access.FreshPlatformPermissions(s.db, ctx, actor.ID)
 	if err != nil || !fresh.Permissions["kubernetes.node.create"] {
 		slog.WarnContext(ctx, "复核 K3s 节点创建权限失败", "operation", "k3s_authorize_nodes_fresh", "actor_id", actor.ID, "err", err)
 		if ctx.Err() != nil {
@@ -249,7 +255,7 @@ func (s *Service) loadHost(ctx context.Context, id string) (model.Host, sshclien
 		return host, sshclient.Bundle{}, ErrHostChanged
 	}
 	scope, _ := database.DepartmentScopeFromContext(ctx)
-	if host.IsBuiltin || !host.IsActive || host.Mode != model.HostModeSSH || host.ProjectID != scope.ProjectID || host.DepartmentID != scope.DepartmentID || !sshclient.ValidFingerprint(host.SSHHostKeyFingerprint) {
+	if host.IsBuiltin || !host.IsActive || host.Mode != model.HostModeSSH || !k3sDepartmentAllowed(scope, host.DepartmentID) || !sshclient.ValidFingerprint(host.SSHHostKeyFingerprint) {
 		return host, sshclient.Bundle{}, ErrHostChanged
 	}
 	var capability model.HostCapability
@@ -595,7 +601,12 @@ func (s *Service) Preview(ctx context.Context, actorID string, input Input) (*Pl
 	preview, _ := json.Marshal(plan)
 	hostJSON, _ := json.Marshal(hosts)
 	scope, _ := database.DepartmentScopeFromContext(ctx)
-	record := model.K3sInstallation{ID: id, ProjectID: scope.ProjectID, DepartmentID: scope.DepartmentID, CreatedBy: actorID, Action: input.Action, Name: input.Name, ClusterID: input.ClusterID, Status: "planned", InputCiphertext: ciphertext, Preview: datatypes.JSON(preview), Hosts: datatypes.JSON(hostJSON), Logs: "", ExpiresAt: plan.ExpiresAt, CreatedAt: now, UpdatedAt: now}
+	departmentID := scope.DepartmentID
+	if departmentID == "" {
+		departmentID = database.DefaultDepartmentID
+	}
+	projectID := k3sEffectiveProjectID(scope, departmentID)
+	record := model.K3sInstallation{ID: id, ProjectID: projectID, DepartmentID: departmentID, CreatedBy: actorID, Action: input.Action, Name: input.Name, ClusterID: input.ClusterID, Status: "planned", InputCiphertext: ciphertext, Preview: datatypes.JSON(preview), Hosts: datatypes.JSON(hostJSON), Logs: "", ExpiresAt: plan.ExpiresAt, CreatedAt: now, UpdatedAt: now}
 	if err := s.db.WithContext(ctx).Create(&record).Error; err != nil {
 		return nil, fmt.Errorf("保存安装计划失败: %w", err)
 	}
@@ -739,9 +750,8 @@ func (s *Service) Execute(ctx context.Context, actorID, planID string) (*Install
 	}
 	var record model.K3sInstallation
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		scope, _ := database.DepartmentScopeFromContext(ctx)
-		var project model.Project
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&project, "uuid = ?", scope.ProjectID).Error; err != nil {
+		var department model.Department
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&department, "uuid = ?", reviewed.DepartmentID).Error; err != nil {
 			return ErrPermission
 		}
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&record, "uuid = ? AND created_by = ?", planID, actorID).Error; err != nil {
@@ -833,7 +843,7 @@ func (s *Service) Get(ctx context.Context, id string) (*Installation, error) {
 		return nil, err
 	}
 	scope, ok := database.DepartmentScopeFromContext(ctx)
-	if !ok || scope.ProjectID != record.ProjectID || scope.DepartmentID != record.DepartmentID || scope.UserID != record.CreatedBy {
+	if !ok || !k3sDepartmentAllowed(scope, record.DepartmentID) || scope.UserID != record.CreatedBy {
 		return nil, ErrNotFound
 	}
 	if _, err := s.authorize(ctx, record.CreatedBy, record.Action); err != nil {
@@ -844,7 +854,7 @@ func (s *Service) Get(ctx context.Context, id string) (*Installation, error) {
 
 func (s *Service) List(ctx context.Context, clusterID string, limit int, actions ...string) ([]Installation, error) {
 	scope, ok := database.DepartmentScopeFromContext(ctx)
-	if !ok || scope.ProjectID == "" || scope.DepartmentID == "" || scope.UserID == "" {
+	if !ok || (!scope.AllDepartments && scope.DepartmentID == "") || scope.UserID == "" {
 		return nil, ErrPermission
 	}
 	if limit < 1 {
@@ -853,7 +863,7 @@ func (s *Service) List(ctx context.Context, clusterID string, limit int, actions
 	if limit > 50 {
 		limit = 50
 	}
-	query := s.db.WithContext(ctx).Where("created_by = ? AND project_id = ? AND department_id = ? AND status <> ?", scope.UserID, scope.ProjectID, scope.DepartmentID, "planned")
+	query := s.db.WithContext(ctx).Where("created_by = ? AND status <> ?", scope.UserID, "planned")
 	if len(actions) > 0 && actions[0] != "" {
 		if actions[0] != "create" && actions[0] != "join" && actions[0] != "uninstall" {
 			return nil, ErrInvalidInput
@@ -903,7 +913,7 @@ func (s *Service) present(record model.K3sInstallation) *Installation {
 	if record.ClusterID != "" && record.Action != "uninstall" {
 		// cluster_id 保留历史引用，只有当前连接仍存在时才提供管理入口。
 		var cluster model.KubernetesCluster
-		err := s.db.Select("uuid", "name").Where("uuid = ? AND project_id = ? AND department_id = ?", record.ClusterID, record.ProjectID, record.DepartmentID).First(&cluster).Error
+		err := s.db.Select("uuid", "name").Where("uuid = ? AND department_id = ?", record.ClusterID, record.DepartmentID).First(&cluster).Error
 		if err == nil {
 			result.Cluster = &Cluster{ID: cluster.ID, Name: cluster.Name}
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {

@@ -173,7 +173,7 @@ func TestNativeWorkerCancelsLongInstallWhenPermissionRevoked(t *testing.T) {
 }
 
 func TestNativeHeartbeatAuthorityRechecksOnlyImmutableScopeAndHosts(t *testing.T) {
-	for _, mode := range []string{"unchanged", "auth-version", "inactive-actor", "inactive-project", "host-identity"} {
+	for _, mode := range []string{"unchanged", "auth-version", "inactive-actor", "host-department", "host-identity"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newFixture(t)
 			plan, err := f.service.Preview(f.ctx, f.actor.ID, f.input())
@@ -196,8 +196,8 @@ func TestNativeHeartbeatAuthorityRechecksOnlyImmutableScopeAndHosts(t *testing.T
 				err = f.db.Model(&model.User{}).Where("uuid = ?", f.actor.ID).Update("auth_version", f.actor.AuthVersion+1).Error
 			case "inactive-actor":
 				err = f.db.Model(&model.User{}).Where("uuid = ?", f.actor.ID).Update("is_active", false).Error
-			case "inactive-project":
-				err = f.db.Model(&model.Project{}).Where("uuid = ?", f.host.ProjectID).Update("is_active", false).Error
+			case "host-department":
+				err = f.db.Model(&model.Host{}).Where("uuid = ?", f.host.ID).Update("department_id", "foreign-department").Error
 			case "host-identity":
 				err = f.db.Model(&model.Host{}).Where("uuid = ?", f.host.ID).Update("address", "192.0.2.11").Error
 			}

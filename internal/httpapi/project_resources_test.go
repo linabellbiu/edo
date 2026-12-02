@@ -152,7 +152,15 @@ func TestProjectResourcesHTTPIndependentPermissionsAndExactAssignmentRemoval(t *
 	if response.Code != http.StatusForbidden {
 		t.Fatalf("读取不能代替取消关联权限: %d %s", response.Code, response.Body.String())
 	}
-	response = deliveryVariableProjectRequest(t, f, f.cookie, http.MethodGet, "/projects/"+owner+"/resources", f.project.ID, nil)
+	foreignDept := model.Department{ID: uuid.NewString(), Name: "跨部门项目资源隔离部门"}
+	if err := f.db.Create(&foreignDept).Error; err != nil {
+		t.Fatal(err)
+	}
+	foreignProject, err := f.deps.Access.CreateProject(t.Context(), f.admin, "跨部门受保护项目", "", foreignDept.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response = deliveryVariableProjectRequest(t, f, f.cookie, http.MethodGet, "/projects/"+foreignProject.ID+"/resources", f.project.ID, nil)
 	if response.Code != http.StatusForbidden {
 		t.Fatalf("请求头不能改写URL目标项目授权: %d %s", response.Code, response.Body.String())
 	}

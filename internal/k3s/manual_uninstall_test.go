@@ -64,18 +64,19 @@ func TestManualUninstallGuideWorksOfflineAfterHostIPChangesWithoutRemoteOrDataba
 	}
 }
 
-func TestManualUninstallGuideRejectsRevokedPermissionsAndForeignProject(t *testing.T) {
+func TestManualUninstallGuideRejectsRevokedPermissionsAndForeignDepartment(t *testing.T) {
 	f, cluster, _, _ := manualGuideFixture(t)
 	f.auth.denied = true
 	if _, err := f.service.ManualUninstall(f.ctx, f.actor.ID, cluster.ID); !errors.Is(err, ErrUninstallPermission) {
 		t.Fatal("撤权后仍提供卸载指引", err)
 	}
 	f.auth.denied = false
-	if err := f.db.Model(&model.KubernetesCluster{}).Where("uuid = ?", cluster.ID).Update("project_id", uuid.NewString()).Error; err != nil {
+	if err := f.db.Model(&model.KubernetesCluster{}).Where("uuid = ?", cluster.ID).Update("department_id", uuid.NewString()).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.service.ManualUninstall(f.ctx, f.actor.ID, cluster.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatal("不能查看其他项目的卸载目标", err)
+	deptCtx := database.WithDepartmentScope(f.ctx, database.DepartmentScope{UserID: f.actor.ID, DepartmentID: f.host.DepartmentID})
+	if _, err := f.service.ManualUninstall(deptCtx, f.actor.ID, cluster.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatal("不能查看其他部门的卸载目标", err)
 	}
 }
 

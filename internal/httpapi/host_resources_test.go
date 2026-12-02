@@ -77,11 +77,11 @@ func TestHostResourcesHTTPPermissionsAndProjectIsolation(t *testing.T) {
 	if reader == nil {
 		t.Fatal("缺少已授权的项目读取用户")
 	}
-	otherProject := model.Project{ID: uuid.NewString(), DepartmentID: database.DefaultDepartmentID, Name: "主机资源隔离项目", IsActive: true}
-	if err := db.Create(&otherProject).Error; err != nil {
+	otherDept := model.Department{ID: uuid.NewString(), Name: "主机资源隔离部门"}
+	if err := db.Create(&otherDept).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Model(&model.Host{}).Where(&model.Host{ID: hostID}).Update("project_id", otherProject.ID).Error; err != nil {
+	if err := db.Model(&model.Host{}).Where(&model.Host{ID: hostID}).Update("department_id", otherDept.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{hostID, uuid.NewString()} {
@@ -96,9 +96,9 @@ func TestHostResourcesHTTPPermissionsAndProjectIsolation(t *testing.T) {
 			}
 		}
 	}
-	selected := performJSONRequest(t, router, http.MethodGet, path+"?project_id="+otherProject.ID, nil, admin)
+	selected := performJSONRequest(t, router, http.MethodGet, path, nil, admin)
 	if selected.Code != http.StatusOK {
-		t.Fatalf("管理员选择准确项目后不能读取主机: status=%d body=%s", selected.Code, selected.Body.String())
+		t.Fatalf("超级管理员不能读取跨部门主机: status=%d body=%s", selected.Code, selected.Body.String())
 	}
 	assertHostResourcesOnlySafePendingFields(t, selected.Body.Bytes())
 }

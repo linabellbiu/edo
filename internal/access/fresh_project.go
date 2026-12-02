@@ -46,6 +46,58 @@ func FreshProjectPermissions(db *gorm.DB, ctx context.Context, userID, projectID
 	return freshProjectPermissions(db, ctx, userID, projectID, false)
 }
 
+// FreshPlatformPermissions 实时从事务表复核操作者的有效身份、角色与全部平台权限（含基础设施与项目管理权限），
+// 不依赖项目空间成员资格或异步重载的 Casbin 缓存。
+func FreshPlatformPermissions(db *gorm.DB, ctx context.Context, userID string) (*FreshProjectAuthorization, error) {
+	if userID == "" {
+		return nil, ErrAccessDelegationDenied
+	}
+	result := &FreshProjectAuthorization{Permissions: map[string]bool{}}
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		identityContext := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: userID, AllDepartments: true})
+		if err := tx.WithContext(identityContext).First(&result.User, "uuid = ?", userID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrAccessDelegationDenied
+			}
+			return err
+		}
+		if !result.User.IsActive {
+			return ErrAccessDelegationDenied
+		}
+		if err := tx.Model(&model.UserRole{}).Where("user_id = ?", userID).Order("role_id ASC").Pluck("role_id", &result.Roles).Error; err != nil {
+			return err
+		}
+		if result.User.IsSuperuser {
+			for _, permission := range Catalog() {
+				result.Permissions[permission.Code] = true
+			}
+			return nil
+		}
+		platformSet, err := platformPermissionSetFromDB(tx, userID)
+		if err != nil {
+			return err
+		}
+		for code := range platformSet {
+			result.Permissions[code] = true
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	codes := make([]string, 0, len(result.Permissions))
+	for code, allowed := range result.Permissions {
+		if allowed {
+			codes = append(codes, code)
+		}
+	}
+	sort.Strings(codes)
+	encoded, _ := json.Marshal([]any{"platform", result.User.ID, result.User.AuthVersion, result.User.IsSuperuser, result.Roles, codes})
+	digest := sha256.Sum256(encoded)
+	result.Digest = hex.EncodeToString(digest[:])
+	return result, nil
+}
+
 // 只有项目自身的管理操作允许复核停用项目，业务操作仍必须拒绝停用项目。
 func freshProjectPermissions(db *gorm.DB, ctx context.Context, userID, projectID string, allowInactive bool) (*FreshProjectAuthorization, error) {
 	scope, ok := database.DepartmentScopeFromContext(ctx)

@@ -336,9 +336,9 @@ func TestTopologyCannotCrossProjectOrInferUnknownHostRole(t *testing.T) {
 			t.Fatalf("unknown host state wrong: %+v", result.Hosts[0])
 		}
 	}
-	ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: database.DefaultDepartmentID, ProjectID: "another-project", AllDepartments: true})
+	ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: "another-department"})
 	if _, err := service.NodeTopology(ctx, id, map[string]bool{"kubernetes.node.read": true}, true); !errors.Is(err, ErrClusterNotFound) {
-		t.Fatalf("cross-project topology must be hidden: %v", err)
+		t.Fatalf("cross-department topology must be hidden: %v", err)
 	}
 	if _, err := service.NodeTopology(context.Background(), id, nil, true); !errors.Is(err, ErrResourceForbidden) {
 		t.Fatalf("node permission required: %v", err)

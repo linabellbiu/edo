@@ -6,11 +6,11 @@ import (
 )
 
 func TestProjectResourceMoveIsIndependentDangerousProjectPermission(t *testing.T) {
-	if !IsKnown(PermissionProjectResourceMove) || !ProjectPermission(PermissionProjectResourceMove) {
-		t.Fatal("资源移动必须登记为独立项目权限")
+	if !IsKnown(PermissionProjectResourceMove) || ProjectPermission(PermissionProjectResourceMove) {
+		t.Fatal("资源移动必须登记为独立平台权限")
 	}
 	for _, permission := range Catalog() {
-		if permission.Code == PermissionProjectResourceMove && (permission.Scope != "project" || permission.Action != "move" || !permission.Dangerous) {
+		if permission.Code == PermissionProjectResourceMove && (permission.Scope != "platform" || permission.Action != "move" || !permission.Dangerous) {
 			t.Fatalf("资源移动的权限范围与风险标记错误：%+v", permission)
 		}
 	}

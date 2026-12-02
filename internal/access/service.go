@@ -135,6 +135,12 @@ func (s *Service) HasPermission(ctx context.Context, user *model.User, permissio
 	return s.currentPlatformPermission(ctx, user, permission)
 }
 
+// HasCasbinPermission 仅判定 Casbin 策略边界，供已在当前数据库事务内完成实时权限复核的调用方使用，
+// 避免在事务内额外开启新数据库连接。
+func (s *Service) HasCasbinPermission(ctx context.Context, user *model.User, permission string) (bool, error) {
+	return s.casbinPermission(ctx, user, permission)
+}
+
 func (s *Service) casbinPermission(ctx context.Context, user *model.User, permission string) (bool, error) {
 	if user == nil || !IsKnown(permission) {
 		return false, nil

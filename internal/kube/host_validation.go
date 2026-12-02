@@ -54,7 +54,7 @@ func (s *Service) ValidateHostForSave(ctx context.Context, clusterID string, hos
 	if err != nil {
 		return nil, err
 	}
-	if host.IsBuiltin || host.Mode != model.HostModeSSH || host.ProjectID != "" && host.ProjectID != cluster.ProjectID || host.DepartmentID != "" && host.DepartmentID != cluster.DepartmentID {
+	if host.IsBuiltin || host.Mode != model.HostModeSSH || host.DepartmentID != "" && host.DepartmentID != cluster.DepartmentID {
 		return nil, ErrInvalidClusterHosts
 	}
 	if err := RequireHostClusterAvailable(ctx, s.db, []string{host.ID}, cluster.ID); err != nil {

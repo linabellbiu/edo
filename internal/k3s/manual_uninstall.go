@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"edo/internal/database"
 	"edo/internal/model"
 )
 
@@ -39,9 +38,8 @@ func (s *Service) ManualUninstall(ctx context.Context, actorID, clusterID string
 	if _, err = uuid.Parse(clusterID); err != nil {
 		return nil, ErrInvalidInput
 	}
-	scope, _ := database.DepartmentScopeFromContext(ctx)
 	var cluster model.KubernetesCluster
-	if err = s.db.WithContext(ctx).Where("uuid = ? AND project_id = ? AND department_id = ?", clusterID, scope.ProjectID, scope.DepartmentID).First(&cluster).Error; err != nil {
+	if err = s.db.WithContext(ctx).Where("uuid = ?", clusterID).First(&cluster).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrNotFound
 		}
@@ -49,7 +47,7 @@ func (s *Service) ManualUninstall(ctx context.Context, actorID, clusterID string
 	}
 	guide = &ManualUninstallGuide{ClusterID: cluster.ID, ClusterName: cluster.Name, Executions: s.manualUninstallExecutions(ctx)}
 	var records []model.K3sInstallation
-	if lookupErr := s.db.WithContext(ctx).Where("cluster_id = ? AND project_id = ? AND department_id = ? AND action = ? AND status = ?", cluster.ID, scope.ProjectID, scope.DepartmentID, "create", "succeeded").Limit(2).Find(&records).Error; lookupErr != nil {
+	if lookupErr := s.db.WithContext(ctx).Where("cluster_id = ? AND action = ? AND status = ?", cluster.ID, "create", "succeeded").Limit(2).Find(&records).Error; lookupErr != nil {
 		slog.WarnContext(ctx, "读取手动卸载预填记录失败，使用通用指引", "operation", "k3d_manual_uninstall_prefill", "cluster_id", cluster.ID, "err", lookupErr)
 		return guide, nil
 	}

@@ -103,17 +103,20 @@ func TestKubernetesCreateValidationHTTPPermissionsScopeAndNoWrites(t *testing.T)
 			t.Fatalf("非法资源或创建身份未拒绝: %s %d %s", request.path, response.Code, response.Body.String())
 		}
 	}
-	otherProject := model.Project{ID: uuid.NewString(), DepartmentID: database.DefaultDepartmentID, Name: "创建校验其他项目", IsActive: true, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
-	if err := db.Create(&otherProject).Error; err != nil {
+	otherDept := model.Department{ID: uuid.NewString(), Name: "创建校验其他部门", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
+	if err := db.Create(&otherDept).Error; err != nil {
 		t.Fatal(err)
 	}
-	testProjectScopes.Store(admin.Value, otherProject.ID)
-	foreign := performJSONRequest(t, router, http.MethodPost, path, body, admin)
-	testProjectScopes.Store(admin.Value, database.DefaultProjectID(database.DefaultDepartmentID))
-	if foreign.Code != http.StatusNotFound {
-		t.Fatalf("跨项目集群没有隐藏: %d %s", foreign.Code, foreign.Body.String())
+	if err := database.EnsureDepartmentProject(db, otherDept.ID); err != nil {
+		t.Fatal(err)
 	}
-	missing := performJSONRequest(t, router, http.MethodPost, strings.Replace(path, cluster.Cluster.ID, uuid.NewString(), 1), body, admin)
+	createUserForHTTPTest(t, router, admin, "validation-foreign-creator", otherDept.ID, []string{role})
+	foreignCreator := loginForDepartmentTest(t, router, "validation-foreign-creator")
+	foreign := performJSONRequest(t, router, http.MethodPost, path, body, foreignCreator)
+	if foreign.Code != http.StatusNotFound {
+		t.Fatalf("跨部门集群没有隐藏: %d %s", foreign.Code, foreign.Body.String())
+	}
+	missing := performJSONRequest(t, router, http.MethodPost, strings.Replace(path, cluster.Cluster.ID, uuid.NewString(), 1), body, foreignCreator)
 	var missingFailure, foreignFailure errorResponse
 	if err := json.Unmarshal(foreign.Body.Bytes(), &foreignFailure); err != nil {
 		t.Fatal(err)

@@ -15,6 +15,7 @@ import (
 	"gorm.io/gorm"
 
 	"edo/internal/access"
+	"edo/internal/database"
 	hostmanager "edo/internal/host"
 	"edo/internal/model"
 	"edo/internal/terminalfiles"
@@ -220,44 +221,44 @@ func TestTerminalFileAuthorizationContainerAndPodResourceReadRemainRequired(t *t
 	}
 }
 
-func TestTerminalFileAuthorizationProjectIsolationAndMembershipRemoval(t *testing.T) {
+func TestTerminalFileAuthorizationDepartmentIsolationAndPermissionRevocation(t *testing.T) {
 	f := newTerminalAuthorizationFixture(t)
 	hostID := terminalAuthorizationHost(t, f)
 	permissions := []string{access.PermissionClusterRead, access.PermissionTerminalFileRead}
 	terminalAuthorizationRole(t, f, permissions)
-	other, err := f.deps.Access.CreateProject(context.Background(), f.admin, "终端文件另一个项目", "", f.user.DepartmentID)
+	otherDept := model.Department{ID: uuid.NewString(), Name: "终端文件另一个部门"}
+	if err := f.db.Create(&otherDept).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.EnsureDepartmentProject(f.db, otherDept.ID); err != nil {
+		t.Fatal(err)
+	}
+	role, err := f.deps.Access.CreateRole(context.Background(), access.RoleInput{Name: "terminal-other-reader", DisplayName: "另部门文件读取", Permissions: permissions})
 	if err != nil {
 		t.Fatal(err)
 	}
-	role, err := f.deps.Access.CreateRole(context.Background(), access.RoleInput{Name: "terminal-other-reader", DisplayName: "另项目文件读取", Permissions: permissions})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := grantProjectRole(context.Background(), f.deps.Access, f.admin, other.ID, f.user.ID, role.ID); err != nil {
-		t.Fatal(err)
-	}
+	admin := loginForDepartmentTest(t, f.router, "admin")
+	createUserForHTTPTest(t, f.router, admin, "terminal-foreign-reader", otherDept.ID, []string{role.ID})
+	otherCookie := loginForDepartmentTest(t, f.router, "terminal-foreign-reader")
 	path := "/terminals/hosts/" + hostID + "/files?path=/"
-	if response := terminalAuthorizationRequest(t, f, http.MethodGet, path, f.project.ID, "", "", f.cookie); response.Code != http.StatusServiceUnavailable {
-		t.Fatalf("本项目无有效指纹的主机应只到预检边界: %d %s", response.Code, response.Body)
+	if response := terminalAuthorizationRequest(t, f, http.MethodGet, path, "", "", "", f.cookie); response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("本部门无有效指纹的主机应只到预检边界: %d %s", response.Code, response.Body)
 	}
 	for _, id := range []string{hostID, uuid.NewString()} {
-		response := terminalAuthorizationRequest(t, f, http.MethodGet, "/terminals/hosts/"+id+"/files?path=/", other.ID, "", "", f.cookie)
+		response := terminalAuthorizationRequest(t, f, http.MethodGet, "/terminals/hosts/"+id+"/files?path=/", "", "", "", otherCookie)
 		if response.Code != http.StatusNotFound {
-			t.Fatalf("外项目和不存在主机应同为404: %d %s", response.Code, response.Body)
+			t.Fatalf("外部门和不存在主机应同为404: %d %s", response.Code, response.Body)
 		}
 		if strings.Contains(response.Body.String(), hostID) || strings.Contains(response.Body.String(), "192.0.2.252") {
-			t.Fatal("外项目主机错误泄漏目标信息")
+			t.Fatal("外部门主机错误泄漏目标信息")
 		}
 	}
-	if err := f.deps.Access.SetUserPermissions(context.Background(), f.user.ID, access.UserPermissionOverrides{Allow: permissions}); err != nil {
+	if err := f.deps.Access.SetUserPermissions(context.Background(), f.user.ID, access.UserPermissionOverrides{Deny: []string{access.PermissionTerminalFileRead}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := grantProjectRole(context.Background(), f.deps.Access, f.admin, f.project.ID, f.user.ID, ""); err != nil {
-		t.Fatal(err)
-	}
-	response := terminalAuthorizationRequest(t, f, http.MethodGet, path, f.project.ID, "", "", f.cookie)
+	response := terminalAuthorizationRequest(t, f, http.MethodGet, path, "", "", "", f.cookie)
 	if response.Code != http.StatusForbidden {
-		t.Fatalf("个人文件允许绕过项目成员边界: %d %s", response.Code, response.Body)
+		t.Fatalf("显式拒绝文件读取未立即拦截: %d %s", response.Code, response.Body)
 	}
 }
 
@@ -331,8 +332,8 @@ func TestTerminalFileAuthorizationDeniedBeforeProviderAndSafeAudit(t *testing.T)
 		if err := json.Unmarshal(log.Metadata, &fields); err != nil || len(fields) != 2 || fields["path"] == nil || fields["status"] == nil {
 			t.Fatalf("文件审计混入非必要数据: %s %v", log.Metadata, err)
 		}
-		if log.ProjectID != f.project.ID || log.ActorUserID == nil || *log.ActorUserID != f.user.ID {
-			t.Fatal("文件审计未绑定当前用户和项目")
+		if log.DepartmentID != f.user.DepartmentID || log.ActorUserID == nil || *log.ActorUserID != f.user.ID {
+			t.Fatal("文件审计未绑定当前用户和部门")
 		}
 	}
 }

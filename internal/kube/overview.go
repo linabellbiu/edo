@@ -71,9 +71,20 @@ func (s *Service) Overview(ctx context.Context, clusterID, namespace string, all
 	}
 	if query.authorization.identityBound() && !query.authorization.enforced() && !query.authorization.Administrator {
 		// 未启用原生 RBAC 时也使用这次批量加载的数据库权限收紧旧候选权限。
+		requestedAny, keptAny := false, false
 		allowed = maps.Clone(allowed)
-		for code := range allowed {
-			allowed[code] = allowed[code] && slices.Contains(query.authorization.Permissions[""], code)
+		for code, permitted := range allowed {
+			if permitted {
+				requestedAny = true
+			}
+			next := permitted && slices.Contains(query.authorization.Permissions[""], code)
+			allowed[code] = next
+			if next {
+				keptAny = true
+			}
+		}
+		if requestedAny && !keptAny {
+			return nil, ErrRBACForbidden
 		}
 	}
 	if s.inventoryRead(ctx) {
