@@ -85,7 +85,12 @@ func projectScope(service *access.Service, logger *slog.Logger) gin.HandlerFunc 
 			c.Abort()
 			return
 		}
-		scope := database.DepartmentScope{UserID: user.ID, DepartmentID: project.DepartmentID, ProjectID: project.ID, AllDepartments: user.IsSuperuser}
+		departmentID := project.DepartmentID
+		// 平台管理接口仅借用当前选中项目做上下文，不把非超管的部门范围切换到跨部门项目所属部门。
+		if platformContext && !user.IsSuperuser {
+			departmentID = user.DepartmentID
+		}
+		scope := database.DepartmentScope{UserID: user.ID, DepartmentID: departmentID, ProjectID: project.ID, AllDepartments: user.IsSuperuser}
 		c.Request = c.Request.WithContext(database.WithDepartmentScope(c.Request.Context(), scope))
 	}
 }
@@ -108,7 +113,7 @@ func (h projectHandler) fail(c *gin.Context, operation string, err error) {
 func (h projectHandler) list(c *gin.Context) {
 	user, _ := currentUser(c)
 	if c.Query("scope") == "assignable" {
-		// 供“用户访问配置”选择可绑定的项目；只列本部门启用项目，不要求调用者是成员。
+		// 供“用户访问配置”选择可绑定的项目；列出所有已启用项目（不限所属部门），不要求调用者是成员。
 		if !user.IsSuperuser {
 			allowed, err := h.service.HasPermission(c.Request.Context(), user, access.PermissionUserUpdate)
 			if err != nil {

@@ -56,10 +56,11 @@ func preserveProjectManager(tx *gorm.DB, project *model.Project, targetID string
 	return ErrProjectLastOwner
 }
 
-// usableProjectManager 判断成员当前是否还能继续管理项目：账号有效、仍在项目所属部门且具备项目成员管理权限。
+// usableProjectManager 判断成员当前是否还能继续管理项目：账号有效且具备项目成员管理权限，不限所属部门。
 func usableProjectManager(tx *gorm.DB, userID, projectID string) (bool, error) {
+	allDeptTx := tx.WithContext(allDepartmentsContext(tx.Statement.Context, userID))
 	var user model.User
-	if err := tx.First(&user, "uuid = ?", userID).Error; err != nil {
+	if err := allDeptTx.First(&user, "uuid = ?", userID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return false, nil
 		}
@@ -72,16 +73,13 @@ func usableProjectManager(tx *gorm.DB, userID, projectID string) (bool, error) {
 		return true, nil
 	}
 	var project model.Project
-	if err := tx.First(&project, "uuid = ?", projectID).Error; err != nil {
+	if err := allDeptTx.First(&project, "uuid = ?", projectID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return false, nil
 		}
 		return false, err
 	}
-	if user.DepartmentID != project.DepartmentID {
-		return false, nil
-	}
-	permissions, err := projectPermissionSetFromDB(tx, userID, projectID)
+	permissions, err := projectPermissionSetFromDB(allDeptTx, userID, projectID)
 	if err != nil {
 		return false, err
 	}

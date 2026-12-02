@@ -64,12 +64,10 @@ func (s *Service) authorize(ctx context.Context, actorID, permission string) err
 	if actorID == "" || scope.UserID != "" && scope.UserID != actorID {
 		return s.failure(ctx, "sql_change_actor", ErrForbidden, ErrForbidden)
 	}
+	identityCtx := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: actorID, AllDepartments: true})
 	var user model.User
-	if err = s.db.WithContext(ctx).First(&user, "uuid = ? AND is_active = ?", actorID, true).Error; err != nil {
+	if err = s.db.WithContext(identityCtx).First(&user, "uuid = ? AND is_active = ?", actorID, true).Error; err != nil {
 		return s.failure(ctx, "sql_change_actor", err, ErrForbidden)
-	}
-	if !user.IsSuperuser && user.DepartmentID != scope.DepartmentID {
-		return s.failure(ctx, "sql_change_department", ErrForbidden, ErrForbidden)
 	}
 	var project model.Project
 	if err = s.db.WithContext(ctx).First(&project, "uuid = ? AND department_id = ? AND is_active = ?", scope.ProjectID, scope.DepartmentID, true).Error; err != nil {
@@ -287,12 +285,10 @@ func (s *Service) validateReviewer(ctx context.Context, db *gorm.DB, id, authorI
 	if id == "" || id == authorID {
 		return ErrInvalid
 	}
+	identityCtx := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: id, AllDepartments: true})
 	var user model.User
-	if err := db.WithContext(ctx).First(&user, "uuid = ? AND is_active = ?", id, true).Error; err != nil {
+	if err := db.WithContext(identityCtx).First(&user, "uuid = ? AND is_active = ?", id, true).Error; err != nil {
 		return ErrInvalid
-	}
-	if !user.IsSuperuser && user.DepartmentID != scope.DepartmentID {
-		return ErrForbidden
 	}
 	var count int64
 	if err := db.WithContext(ctx).Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", scope.ProjectID, id).Count(&count).Error; err != nil {

@@ -13,7 +13,7 @@ function transport(){
  module.default.defaults.adapter=config=>{
   calls.push({method:config.method,path:config.url})
   if(config.method!=='get')return new Promise((resolve,reject)=>{pending={config,resolve,reject}})
-  assert.ok(['/roles','/permissions','/projects','/users?limit=200&offset=0','/users','/departments','/organization'].includes(config.url),'只允许固定的内存读取')
+  assert.ok(['/roles','/permissions','/projects','/projects?scope=assignable','/users?limit=200&offset=0','/users','/departments','/organization'].includes(config.url),'只允许固定的内存读取')
   return Promise.resolve({status:200,statusText:'OK',headers:{},config,data:{roles:[],permissions:[],projects:[],users:[],departments:[],organization:{name:'',description:''}}})
  }
  const respond=(status=200)=>pending.resolve({status,statusText:'OK',headers:{},config:pending.config,data:{marker:'synthetic-old-response-not-for-ui'}})
@@ -273,9 +273,9 @@ for(const [page,path]of pages)test(`${page}确认的真实403继续reject，不�
 
 test('项目成员权限确认收到ACK后resolve且不恢复旧详情',async t=>{
  const h=view(t,'../src/views/ProjectsView.vue')
- h.state.selected.value={project:{id:'project-a',name:'合成项目'},members:[{user_id:'target',username:'合成成员',role_id:'role-a',role_name:'合成角色'}],users:[],roles:[{id:'role-a',display_name:'合成角色',permissions:[]}],permissions:[],catalog:[]}
- h.state.assign('target','role-a')
- const saving=h.confirmations[0].onOk();await tick();h.stale();h.respond(200)
+ h.state.selected.value={project:{id:'project-a',name:'合成项目'},members:[{user_id:'target',username:'合成成员',nickname:'合成成员'}],users:[{id:'target',username:'合成成员',nickname:'合成成员'}],roles:[],permissions:[],catalog:[]}
+ h.state.removeMember('target')
+ const saving=h.confirmations[0].onOk();await tick();h.stale();h.respond(204)
  await assert.doesNotReject(saving)
  assert.equal(h.state.selected.value,null)
  assert.deepEqual(h.notifications.map(item=>item.kind),['info'])

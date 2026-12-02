@@ -18,7 +18,7 @@ import (
 
 func TestProjectManagementRejectsCurrentRevocation(t *testing.T) {
 	for _, action := range []string{"update", "delete"} {
-		for _, mutation := range []string{"授权有效", "角色撤权未同步", "个人拒绝未同步", "正常角色撤权", "正常个人拒绝", "移除成员", "停用用户", "用户迁出部门"} {
+		for _, mutation := range []string{"授权有效", "用户迁出部门仍有效", "角色撤权未同步", "个人拒绝未同步", "正常角色撤权", "正常个人拒绝", "移除成员", "停用用户"} {
 			t.Run(action+"/"+mutation, func(t *testing.T) {
 				db, service, actor, project, roleID, ctx := projectManagementFixture(t, action)
 				permission := "project." + action
@@ -36,7 +36,7 @@ func TestProjectManagementRejectsCurrentRevocation(t *testing.T) {
 					mutationErr = db.Where("project_id = ? AND user_id = ?", project.ID, actor.ID).Delete(&model.ProjectMember{}).Error
 				case "停用用户":
 					mutationErr = db.Model(&model.User{}).Where("uuid = ?", actor.ID).Update("is_active", false).Error
-				case "用户迁出部门":
+				case "用户迁出部门仍有效":
 					mutationErr = db.Model(&model.User{}).Where("uuid = ?", actor.ID).Update("department_id", uuid.NewString()).Error
 				}
 				if mutationErr != nil {
@@ -60,7 +60,7 @@ func TestProjectManagementRejectsCurrentRevocation(t *testing.T) {
 				if action == "delete" {
 					changed = errors.Is(readErr, gorm.ErrRecordNotFound)
 				}
-				if mutation == "授权有效" {
+				if mutation == "授权有效" || mutation == "用户迁出部门仍有效" {
 					if err != nil || !changed {
 						t.Fatalf("有效授权不能管理项目: changed=%t err=%v", changed, err)
 					}
@@ -160,7 +160,7 @@ func TestUserProjectAccessKeepsProjectManager(t *testing.T) {
 }
 
 func TestUserProjectAccessIgnoresUnusableManager(t *testing.T) {
-	for _, mutation := range []string{"停用", "迁出部门", "角色撤权"} {
+	for _, mutation := range []string{"停用", "角色撤权"} {
 		t.Run(mutation, func(t *testing.T) {
 			db, service, users, project, role := projectMemberOwnerFixture(t)
 			ctx := context.Background()
@@ -176,8 +176,6 @@ func TestUserProjectAccessIgnoresUnusableManager(t *testing.T) {
 			switch mutation {
 			case "停用":
 				mutationErr = db.Model(&model.User{}).Where("uuid = ?", users[1].ID).Update("is_active", false).Error
-			case "迁出部门":
-				mutationErr = db.Model(&model.User{}).Where("uuid = ?", users[1].ID).Update("department_id", uuid.NewString()).Error
 			case "角色撤权":
 				mutationErr = service.SetUserAccessAndProjectsAs(ctx, users[3], users[1].ID, []string{}, nil, UserPermissionOverrides{})
 			}
@@ -216,7 +214,7 @@ func TestProjectManagerTransferAndSuperuserRecovery(t *testing.T) {
 }
 
 func TestProjectMemberRechecksAuthorizationAfterProjectLock(t *testing.T) {
-	for _, mutation := range []string{"移除成员但保留个人授权", "删除角色权限", "个人拒绝", "账号停用", "迁出部门"} {
+	for _, mutation := range []string{"移除成员但保留个人授权", "删除角色权限", "个人拒绝", "账号停用"} {
 		t.Run(mutation, func(t *testing.T) {
 			db, service, users, project, role := projectMemberOwnerFixture(t)
 			if err := service.SetUserPermissions(context.Background(), users[2].ID, UserPermissionOverrides{Allow: []string{"project.member.update"}}); err != nil {
@@ -247,8 +245,6 @@ func TestProjectMemberRechecksAuthorizationAfterProjectLock(t *testing.T) {
 					}
 				case "账号停用":
 					err = tx.Exec("UPDATE users SET is_active = ? WHERE uuid = ?", false, users[2].ID).Error
-				case "迁出部门":
-					err = tx.Exec("UPDATE users SET department_id = ? WHERE uuid = ?", uuid.NewString(), users[2].ID).Error
 				}
 				if err != nil {
 					tx.AddError(err)

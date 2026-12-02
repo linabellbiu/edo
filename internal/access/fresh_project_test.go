@@ -155,8 +155,19 @@ func TestFreshProjectPermissionsScopesCrossDepartmentIdentityOnly(t *testing.T) 
 			t.Fatalf("没有覆盖授权查询的冻结范围: table=%s", table)
 		}
 	}
-	if _, err := FreshProjectPermissions(db, ctx, foreign.ID, project.ID); !errors.Is(err, ErrAccessDelegationDenied) {
-		t.Fatalf("普通跨部门用户借助成员记录获得项目权限: %v", err)
+	outsider := model.User{ID: "fresh-cross-outsider", Username: "fresh_cross_outsider", DepartmentID: database.DefaultDepartmentID, IsActive: true}
+	if err := db.Create(&outsider).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.UserRole{UserID: outsider.ID, RoleID: role.ID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	foreignAuth, err := FreshProjectPermissions(db, ctx, foreign.ID, project.ID)
+	if err != nil || !foreignAuth.Permissions["pipeline_run.execute"] {
+		t.Fatalf("已绑定该项目的跨部门成员未能获得项目权限: err=%v auth=%+v", err, foreignAuth)
+	}
+	if _, err := FreshProjectPermissions(db, ctx, outsider.ID, project.ID); !errors.Is(err, ErrAccessDelegationDenied) {
+		t.Fatalf("未绑定该项目的用户获得了项目权限: %v", err)
 	}
 	if _, err := FreshProjectPermissions(db, ctx, admin.ID, "different-project"); !errors.Is(err, ErrAccessDelegationDenied) {
 		t.Fatalf("超级管理员身份读取放宽了目标项目范围: %v", err)

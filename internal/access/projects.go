@@ -17,22 +17,28 @@ import (
 var (
 	ErrProjectNotFound = errors.New("项目不存在或无权访问")
 	ErrProjectInvalid  = errors.New("请输入有效的项目名称和说明")
-	ErrProjectMember   = errors.New("成员必须是项目所属部门的有效用户")
+	ErrProjectMember   = errors.New("成员必须是有效的启用用户")
 	ErrProjectInUse    = errors.New("项目仍有业务资源，不能删除")
 	ErrProjectConflict = errors.New("本部门已存在同名项目")
 	ErrProjectDefault  = errors.New("默认项目不能停用或删除")
 )
 
+func allDepartmentsContext(ctx context.Context, userID string) context.Context {
+	return database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: userID, AllDepartments: true})
+}
+
 func (s *Service) Projects(ctx context.Context, user *model.User) ([]model.Project, error) {
-	query := s.db.WithContext(ctx).Model(&model.Project{})
+	// 项目访问范围只看成员绑定关系，不再受用户所属部门限制。
+	queryCtx := allDepartmentsContext(ctx, user.ID)
+	query := s.db.WithContext(queryCtx).Model(&model.Project{})
 	if !user.IsSuperuser {
-		query = query.Where("department_id = ? AND (uuid IN (?))", user.DepartmentID, s.db.Model(&model.ProjectMember{}).Select("project_id").Where("user_id = ?", user.ID))
+		query = query.Where("uuid IN (?)", s.db.WithContext(queryCtx).Model(&model.ProjectMember{}).Select("project_id").Where("user_id = ?", user.ID))
 	}
 	var result []model.Project
 	if err := query.Order("is_default DESC, name ASC").Find(&result).Error; err != nil {
 		return nil, fmt.Errorf("查询项目空间失败: %w", err)
 	}
-	if err := s.fillProjectDepartmentNames(ctx, result); err != nil {
+	if err := s.fillProjectDepartmentNames(queryCtx, result); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -65,25 +71,21 @@ func (s *Service) ResolveProject(ctx context.Context, user *model.User, id strin
 	if id == "" {
 		return nil, ErrProjectNotFound
 	}
+	queryCtx := allDepartmentsContext(ctx, user.ID)
 	var project model.Project
-	if err := s.db.WithContext(ctx).First(&project, "uuid = ?", id).Error; err != nil {
+	if err := s.db.WithContext(queryCtx).First(&project, "uuid = ?", id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrProjectNotFound
 		}
 		return nil, fmt.Errorf("读取项目归属失败: %w", err)
 	}
 	if !user.IsSuperuser {
-		if user.DepartmentID != project.DepartmentID {
-			return nil, ErrProjectNotFound
+		var count int64
+		if err := s.db.WithContext(queryCtx).Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", id, user.ID).Count(&count).Error; err != nil {
+			return nil, fmt.Errorf("读取项目成员失败: %w", err)
 		}
-		{
-			var count int64
-			if err := s.db.WithContext(ctx).Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", id, user.ID).Count(&count).Error; err != nil {
-				return nil, fmt.Errorf("读取项目成员失败: %w", err)
-			}
-			if count == 0 {
-				return nil, ErrProjectNotFound
-			}
+		if count == 0 {
+			return nil, ErrProjectNotFound
 		}
 	}
 	return &project, nil
@@ -146,7 +148,7 @@ func (s *Service) UpdateProject(ctx context.Context, user *model.User, id, name,
 	if name == "" || utf8.RuneCountInString(name) > 96 || utf8.RuneCountInString(description) > 255 {
 		return ErrProjectInvalid
 	}
-	if err := s.db.WithContext(ctx).Model(&model.Project{}).Where("uuid = ?", id).Updates(map[string]any{"name": name, "description": description, "is_active": active, "updated_at": time.Now().UTC()}).Error; err != nil {
+	if err := s.db.WithContext(projectContext(ctx, user, project)).Model(&model.Project{}).Where("uuid = ?", id).Updates(map[string]any{"name": name, "description": description, "is_active": active, "updated_at": time.Now().UTC()}).Error; err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
 			return ErrProjectConflict
 		}
@@ -173,13 +175,15 @@ func (s *Service) projectMemberUserIDs(ctx context.Context, projectID string) ([
 
 type ProjectMemberView struct {
 	model.ProjectMember
-	Username string `json:"username"`
-	Nickname string `json:"nickname"`
+	Username       string `json:"username"`
+	Nickname       string `json:"nickname"`
+	DepartmentName string `json:"department_name,omitempty"`
 }
 type ProjectUserChoice struct {
-	ID       string `json:"id"`
-	Username string `json:"username"`
-	Nickname string `json:"nickname"`
+	ID             string `json:"id"`
+	Username       string `json:"username"`
+	Nickname       string `json:"nickname"`
+	DepartmentName string `json:"department_name,omitempty"`
 }
 type ProjectAccessView struct {
 	Catalog     []Permission        `json:"catalog"`
@@ -211,10 +215,20 @@ func (s *Service) ProjectAccess(ctx context.Context, user *model.User, id string
 	if !allowed {
 		return result, nil
 	}
-	if err := s.db.WithContext(ctx).Table("project_members").Select("project_members.*, users.username, users.nickname").Joins("JOIN users ON users.uuid = project_members.user_id").Where("project_members.project_id = ?", id).Scan(&result.Members).Error; err != nil {
+	queryCtx := allDepartmentsContext(ctx, user.ID)
+	if err := s.db.WithContext(queryCtx).Table("project_members").
+		Select("project_members.*, users.username, users.nickname, departments.name AS department_name").
+		Joins("JOIN users ON users.uuid = project_members.user_id").
+		Joins("LEFT JOIN departments ON departments.uuid = users.department_id").
+		Where("project_members.project_id = ?", id).Scan(&result.Members).Error; err != nil {
 		return nil, fmt.Errorf("读取项目成员列表失败: %w", err)
 	}
-	if err := s.db.WithContext(ctx).Model(&model.User{}).Select("uuid AS id, username, nickname").Where("department_id = ? AND is_active = ?", project.DepartmentID, true).Find(&result.Users).Error; err != nil {
+	if err := s.db.WithContext(queryCtx).Table("users").
+		Select("users.uuid AS id, users.username, users.nickname, departments.name AS department_name").
+		Joins("LEFT JOIN departments ON departments.uuid = users.department_id").
+		Where("users.is_active = ?", true).
+		Order("users.username ASC").
+		Scan(&result.Users).Error; err != nil {
 		return nil, fmt.Errorf("读取可选项目成员失败: %w", err)
 	}
 	return result, nil
@@ -253,7 +267,8 @@ func (s *Service) changeProjectMember(ctx context.Context, user *model.User, pro
 	if !user.IsSuperuser && userID == user.ID {
 		return ErrSelfAccessUpdate
 	}
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	allDeptCtx := allDepartmentsContext(ctx, user.ID)
+	err = s.db.WithContext(allDeptCtx).Transaction(func(tx *gorm.DB) error {
 		locked, err := lockProjectMembers(tx, projectID)
 		if err != nil {
 			return err
@@ -268,7 +283,7 @@ func (s *Service) changeProjectMember(ctx context.Context, user *model.User, pro
 			return err
 		}
 		if !user.IsSuperuser {
-			if !currentActor.IsActive || currentActor.DepartmentID != project.DepartmentID {
+			if !currentActor.IsActive {
 				return ErrAccessDelegationDenied
 			}
 			var membership model.ProjectMember
@@ -297,7 +312,7 @@ func (s *Service) changeProjectMember(ctx context.Context, user *model.User, pro
 			}
 			return tx.Where("project_id = ? AND user_id = ?", projectID, userID).Delete(&model.ProjectMember{}).Error
 		}
-		if target.DepartmentID != project.DepartmentID || !target.IsActive {
+		if !target.IsActive {
 			return ErrProjectMember
 		}
 		member := model.ProjectMember{ProjectID: projectID, UserID: userID, CreatedAt: time.Now().UTC()}
@@ -309,7 +324,7 @@ func (s *Service) changeProjectMember(ctx context.Context, user *model.User, pro
 	// 成员关系在每次请求和长连接授权时重读；同步失败也不能继续访问已移除项目。
 	if err := s.syncPolicyAffecting("project_member_update", []string{userID}); err != nil {
 		var target model.User
-		if readErr := s.db.WithContext(ctx).First(&target, "uuid = ?", userID).Error; readErr == nil && target.IsSuperuser {
+		if readErr := s.db.WithContext(allDeptCtx).First(&target, "uuid = ?", userID).Error; readErr == nil && target.IsSuperuser {
 			return ErrPolicySync
 		}
 		return s.syncUserAccessOrDisable(ctx, userID, "project_member_update")
@@ -332,7 +347,7 @@ func (s *Service) DeleteProject(ctx context.Context, user *model.User, id string
 	if err != nil {
 		return err
 	}
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = s.db.WithContext(projectContext(ctx, user, project)).Transaction(func(tx *gorm.DB) error {
 		var locked model.Project
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&locked, "uuid = ?", id).Error; err != nil {
 			return err

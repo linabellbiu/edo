@@ -232,7 +232,7 @@ test('组织页创建用户按权限绑定目标部门，保存后清空密码�
   assert.equal(h.state.createUserOpen.value,true)
   assert.equal(h.state.createUserForm.department_id,'dept-qa')
   assert.equal(h.state.delegableRoleOptions.value.find(item=>item.value==='role-platform').disabled,false)
-  assert.equal(h.state.delegableRoleOptions.value.find(item=>item.value==='role-project').disabled,true)
+  assert.equal(h.state.delegableRoleOptions.value.find(item=>item.value==='role-project').disabled,false)
   Object.assign(h.state.createUserForm,{username:'qa-tester',nickname:'测试同学',password:'InitPass#123',role_ids:['role-platform']})
   await h.state.submitCreateUser()
   assert.equal(writes(h).length,1)
@@ -330,7 +330,7 @@ test('组织页完整承接用户管理：仅 user.read 只读列表不查部门
   admin.state.accessForm.role_ids.push('r-admin')
   admin.state.accessForm.effects['role.update']='inherit'
   await admin.state.saveAccess()
-  assert.deepEqual(writes(admin)[0],{method:'put',path:'/users/member-1/access',body:{role_ids:['r-read','r-admin'],allow:[],deny:['user.read']},options:undefined})
+  assert.deepEqual(writes(admin)[0],{method:'put',path:'/users/member-1/access',body:{role_ids:['r-read','r-admin'],project_ids:[],allow:[],deny:['user.read']},options:undefined})
   assert.equal(admin.state.accessOpen.value,false)
 
   admin.state.openUserDepartment(target)

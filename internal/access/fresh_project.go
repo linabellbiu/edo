@@ -80,7 +80,7 @@ func freshProjectPermissions(db *gorm.DB, ctx context.Context, userID, projectID
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
-		if !result.User.IsSuperuser && (err != nil || result.User.DepartmentID != project.DepartmentID) {
+		if !result.User.IsSuperuser && err != nil {
 			return ErrAccessDelegationDenied
 		}
 		if err == nil {

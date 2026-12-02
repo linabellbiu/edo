@@ -166,8 +166,12 @@ func (h projectTransferHandler) request(c *gin.Context) (projecttransfer.Input, 
 		h.fail(c, "project_transfer_target", input.TargetProjectID, err)
 		return input, scope.ProjectID, false
 	}
-	if target.ID == scope.ProjectID || (!actor.IsSuperuser && target.DepartmentID != scope.DepartmentID) {
+	if target.ID == scope.ProjectID {
 		h.fail(c, "project_transfer_target", input.TargetProjectID, projecttransfer.ErrInvalid)
+		return input, scope.ProjectID, false
+	}
+	if !actor.IsSuperuser && target.DepartmentID != scope.DepartmentID {
+		h.fail(c, "project_transfer_target", input.TargetProjectID, projecttransfer.ErrForbidden)
 		return input, scope.ProjectID, false
 	}
 	targetScope := scope

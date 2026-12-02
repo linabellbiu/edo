@@ -3,6 +3,7 @@ package sqlchange
 import (
 	"context"
 
+	"edo/internal/database"
 	"edo/internal/model"
 )
 
@@ -67,14 +68,12 @@ func (s *Service) Options(ctx context.Context, actorID string) (*OptionsResult, 
 	}
 	var users []model.User
 	if len(ids) > 0 {
-		if err := s.db.WithContext(ctx).Where("uuid IN ? AND is_active = ?", ids, true).Order("username ASC").Find(&users).Error; err != nil {
+		identityCtx := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: actorID, AllDepartments: true})
+		if err := s.db.WithContext(identityCtx).Where("uuid IN ? AND is_active = ?", ids, true).Order("username ASC").Find(&users).Error; err != nil {
 			return nil, s.failure(ctx, "sql_change_options_reviewer_users", err, ErrStorage)
 		}
 	}
 	for _, user := range users {
-		if !user.IsSuperuser && user.DepartmentID != scope.DepartmentID {
-			continue
-		}
 		allowed, err := s.permissions.HasPermission(ctx, &user, "sql_change.review")
 		if err != nil {
 			return nil, s.failure(ctx, "sql_change_options_permission", err, ErrStorage)

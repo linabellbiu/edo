@@ -765,7 +765,7 @@ func TestSQLChangeQueuedDuplicateLockFailureCannotOverwriteRunningOwner(t *testi
 }
 
 func TestSQLChangeQueuedExecutionRechecksMembershipProjectAndReviewer(t *testing.T) {
-	for _, change := range []string{"remove-actor", "disable-project", "remove-reviewer", "move-reviewer", "change-database"} {
+	for _, change := range []string{"remove-actor", "disable-project", "remove-reviewer", "disable-reviewer", "change-database"} {
 		t.Run(change, func(t *testing.T) {
 			f := fixture(t)
 			d := f.approved(t)
@@ -781,8 +781,8 @@ func TestSQLChangeQueuedExecutionRechecksMembershipProjectAndReviewer(t *testing
 				err = f.s.db.Model(&model.Project{}).Where("uuid = ?", scope.ProjectID).Update("is_active", false).Error
 			case "remove-reviewer":
 				err = f.s.db.Where("project_id = ? AND user_id = ?", scope.ProjectID, f.reviewer).Delete(&model.ProjectMember{}).Error
-			case "move-reviewer":
-				err = f.s.db.Model(&model.User{}).Where("uuid = ?", f.reviewer).Update("department_id", uuid.NewString()).Error
+			case "disable-reviewer":
+				err = f.s.db.Model(&model.User{}).Where("uuid = ?", f.reviewer).Update("is_active", false).Error
 			case "change-database":
 				err = f.s.db.Model(&model.ApplicationDatabase{}).Where("uuid = ?", f.input.DatabaseID).Update("version", 2).Error
 			}

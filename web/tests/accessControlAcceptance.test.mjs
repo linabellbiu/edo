@@ -102,18 +102,20 @@ test('权限分组批量勾选只改变可委派项，半选状态正确且不�
   assert.equal(h.state.roleResourceIndeterminate(resource),false)
   h.state.toggleRoleResource(resource,false)
   assert.deepEqual(h.state.roleForm.permissions,[])
+  // 角色与项目解耦后，项目权限在角色编辑时不再被平台权限过滤；能否在项目中生效由成员资格控制。
   const projectResource={key:'application',name:'应用',items:catalog.filter(item=>item.resource==='application')}
   assert.equal(h.state.roleResourceChecked(projectResource),false)
   h.state.toggleRoleResource(projectResource,true)
-  assert.deepEqual(h.state.roleForm.permissions,[])
+  assert.deepEqual(h.state.roleForm.permissions,['application.read','application.create'])
 })
 
-test('平台角色选项排除纯项目角色和超出可委派范围的角色，自身访问不可提升',t=>{
+test('角色选项保留项目权限角色并排除超出可委派范围的平台角色，自身访问不可提升',t=>{
   const h=access(t,{codes:['user.update','user.read']})
   h.state.roles.value=[role('platform',['user.read']),role('project',['application.read']),role('too-strong',['user.delete'])]
-  assert.deepEqual(h.state.delegableRoleOptions.value.map(item=>[item.value,item.disabled]),[['platform',false],['project',true],['too-strong',true]])
+  assert.deepEqual(h.state.delegableRoleOptions.value.map(item=>[item.value,item.disabled]),[['platform',false],['project',false],['too-strong',true]])
   assert.equal(h.state.canManageUserAccess({...user('operator'),role_ids:['platform']}),false)
   assert.equal(h.state.canManageUserAccess({...user(),role_ids:['platform']}),true)
+  assert.equal(h.state.canManageUserAccess({...user(),role_ids:['project']}),true)
   assert.equal(h.state.canManageUserAccess({...user(),role_ids:['too-strong']}),false)
   assert.equal(h.state.canManageRolePermissions(role('too-strong',['user.delete'])),false)
 })
@@ -130,7 +132,7 @@ test('用户级拒绝优先于角色允许，继承不产生额外规则，权�
   assert.deepEqual(target.role_ids,['reader'])
   h.state.accessForm.effects['role.update']='inherit'
   await h.state.saveAccess()
-  assert.deepEqual(writes(h)[0],{method:'put',path:'/users/member/access',body:{role_ids:['reader','manager'],allow:[],deny:['user.read']},options:undefined})
+  assert.deepEqual(writes(h)[0],{method:'put',path:'/users/member/access',body:{role_ids:['reader','manager'],project_ids:[],allow:[],deny:['user.read']},options:undefined})
   assert.equal(h.state.accessOpen.value,false)
 })
 

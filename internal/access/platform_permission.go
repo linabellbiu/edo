@@ -14,10 +14,15 @@ import (
 // 角色、个人允许/拒绝及当前身份在同一条参数化查询中判定，避免读取不同提交的组合。
 func (s *Service) currentPlatformPermission(ctx context.Context, user *model.User, permission string) (bool, error) {
 	scope, _ := database.DepartmentScopeFromContext(ctx)
-	if scope.UserID != "" && scope.UserID != user.ID || scope.DepartmentID != "" && scope.DepartmentID != user.DepartmentID {
+	if scope.UserID != "" && scope.UserID != user.ID {
 		return false, nil
 	}
-	query := func() *gorm.DB { return s.db.Session(&gorm.Session{NewDB: true}).WithContext(ctx) }
+	// 无项目上下文时继续核对部门范围；跨部门访问已授权项目时 scope.DepartmentID 属于项目，用户本体按 user.DepartmentID 复核。
+	if scope.ProjectID == "" && scope.DepartmentID != "" && scope.DepartmentID != user.DepartmentID {
+		return false, nil
+	}
+	identityCtx := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: user.ID, AllDepartments: true})
+	query := func() *gorm.DB { return s.db.Session(&gorm.Session{NewDB: true}).WithContext(identityCtx) }
 	deny := query().Model(&model.UserPermission{}).Select("1").
 		Where("user_permissions.user_id = users.uuid AND user_permissions.permission = ? AND user_permissions.effect = ?", permission, model.PermissionDeny)
 	allow := query().Model(&model.UserPermission{}).Select("1").
