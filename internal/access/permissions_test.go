@@ -91,3 +91,47 @@ func TestPermissionCatalogContainsOnlyImplementedCapabilities(t *testing.T) {
 		}
 	}
 }
+
+func TestPermissionCatalogAlignsWithNavigationFeatures(t *testing.T) {
+	allowedGroups := map[string]bool{
+		"概览":    true,
+		"持续交付":  true,
+		"基础设施":  true,
+		"Kubernetes": true,
+		"组织与项目": true,
+		"系统与安全": true,
+	}
+	byCode := make(map[string]Permission)
+	for _, item := range Catalog() {
+		if !allowedGroups[item.Group] {
+			t.Fatalf("权限分组未对齐导航功能板块: code=%s group=%q", item.Code, item.Group)
+		}
+		byCode[item.Code] = item
+	}
+	expectations := map[string]struct{ group, name string }{
+		PermissionSystemRead:     {"概览", "查看概览"},
+		PermissionConfigRead:     {"系统与安全", "查看系统设置"},
+		PermissionIdentityRead:   {"系统与安全", "查看系统设置 · 登录方式"},
+		PermissionMonitorRead:    {"系统与安全", "查看系统监控"},
+		PermissionRoleRead:       {"系统与安全", "查看角色与权限"},
+		PermissionAuditRead:      {"系统与安全", "查看审计日志"},
+		PermissionUserRead:       {"组织与项目", "查看用户管理"},
+		PermissionDepartmentRead: {"组织与项目", "查看组织与部门"},
+		PermissionCredentialRead: {"持续交付", "查看我的令牌"},
+		"delivery_variable.read": {"持续交付", "查看配置和秘钥"},
+		"environment_policy.read": {"持续交付", "查看主机组保护"},
+		"pipeline_run.read":      {"持续交付", "查看流水线运行记录"},
+		"sql_change.read":        {"持续交付", "查看SQL 变更工单"},
+		PermissionDNSRead:        {"基础设施", "查看域名解析"},
+		PermissionClusterRead:    {"基础设施", "查看主机与集群"},
+	}
+	for code, want := range expectations {
+		got, ok := byCode[code]
+		if !ok {
+			t.Fatalf("缺少权限 %s", code)
+		}
+		if got.Group != want.group || got.Name != want.name {
+			t.Fatalf("权限 %s 名称未对齐功能: got=(%q, %q) want=(%q, %q)", code, got.Group, got.Name, want.group, want.name)
+		}
+	}
+}
