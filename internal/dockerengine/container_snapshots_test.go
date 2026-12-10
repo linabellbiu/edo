@@ -53,8 +53,9 @@ func TestContainerSnapshotUsesCurrentProjectConnectionAndPreservesFiltering(t *t
 	if err != nil || changed.Snapshot.State != cache.SnapshotPending || len(changed.Containers) != 0 {
 		t.Fatalf("连接变更后读取旧容器快照: %+v %v", changed, err)
 	}
-	foreign := database.WithDepartmentScope(t.Context(), database.DepartmentScope{DepartmentID: database.DefaultDepartmentID, ProjectID: "foreign-project"})
+	// Docker 连接是部门级基础设施，其他部门仍必须按不存在处理。
+	foreign := database.WithDepartmentScope(t.Context(), database.DepartmentScope{DepartmentID: "another-department", ProjectID: "another-project"})
 	if _, err := service.ContainerListSnapshot(foreign, endpoint.ID, true); !errors.Is(err, ErrEndpointNotFound) {
-		t.Fatalf("容器快照不遵守项目边界: %v", err)
+		t.Fatalf("容器快照不遵守部门边界: %v", err)
 	}
 }

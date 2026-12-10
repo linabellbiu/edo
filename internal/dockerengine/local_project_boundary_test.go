@@ -10,7 +10,8 @@ import (
 	"edo/internal/model"
 )
 
-func TestLocalDockerEndpointRequiresVisibleActiveProjectHost(t *testing.T) {
+// Docker 连接属于部门级基础设施：同部门的项目共用，跨部门完全不可见。
+func TestLocalDockerEndpointRequiresVisibleActiveDepartmentHost(t *testing.T) {
 	service, db := newMonitorTestService(t)
 	// 无效协议保证红灯阶段也不会接触开发机 Docker。
 	service.config.DockerBuilderHost = "boundary-invalid://must-not-connect"
@@ -19,11 +20,11 @@ func TestLocalDockerEndpointRequiresVisibleActiveProjectHost(t *testing.T) {
 		ProjectID: database.DefaultProjectID(database.DefaultDepartmentID),
 	})
 	foreign := database.WithDepartmentScope(context.Background(), database.DepartmentScope{
-		UserID: "foreign-owner", DepartmentID: database.DefaultDepartmentID, ProjectID: "foreign-project",
+		UserID: "foreign-owner", DepartmentID: "another-department", ProjectID: "another-project",
 	})
 	local, err := service.Find(owner, LocalEndpointID)
 	if err != nil || !local.IsActive {
-		t.Fatalf("本地主机所属项目应保留正常目标: %v", err)
+		t.Fatalf("本部门应保留正常的本地目标: %v", err)
 	}
 	for _, test := range []struct {
 		name string
@@ -42,17 +43,17 @@ func TestLocalDockerEndpointRequiresVisibleActiveProjectHost(t *testing.T) {
 		{"终端版本", func() error { _, err := service.TerminalRevision(foreign, LocalEndpointID); return err }},
 		{"直接客户端", func() error { _, err := service.clientForEndpoint(foreign, local); return err }},
 		{"直接监控版本", func() error { _, err := service.monitorRevision(foreign, local); return err }},
-		{"改名", func() error { _, err := service.Rename(foreign, LocalEndpointID, "禁止跨项目改名"); return err }},
+		{"改名", func() error { _, err := service.Rename(foreign, LocalEndpointID, "禁止跨部门改名"); return err }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if err := test.run(); !errors.Is(err, ErrEndpointNotFound) {
-				t.Fatalf("没有本地主机授权的项目必须在传输或写入之前拒绝: %v", err)
+				t.Fatalf("其他部门必须在传输或写入之前拒绝: %v", err)
 			}
 		})
 	}
 	endpoints, err := service.List(foreign)
 	if err != nil || len(endpoints) != 0 {
-		t.Fatalf("未授权项目不得看到合成本地目标: count=%d err=%v", len(endpoints), err)
+		t.Fatalf("未授权部门不得看到合成本地目标: count=%d err=%v", len(endpoints), err)
 	}
 	var localHost model.Host
 	if err := db.WithContext(owner).First(&localHost, "uuid = ?", model.BuiltinLocalHostID).Error; err != nil {
@@ -66,38 +67,44 @@ func TestLocalDockerEndpointRequiresVisibleActiveProjectHost(t *testing.T) {
 	}
 }
 
-func TestLocalDockerBoundaryKeepsOwnerAndRemoteEndpointsScoped(t *testing.T) {
+func TestDockerEndpointListFollowsDepartmentScope(t *testing.T) {
 	service, db := newMonitorTestService(t)
 	ownerProject := database.DefaultProjectID(database.DefaultDepartmentID)
 	owner := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: database.DefaultDepartmentID, ProjectID: ownerProject})
-	other := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: database.DefaultDepartmentID, ProjectID: "remote-project"})
-	endpoint := model.DockerEndpoint{ID: "project-remote-endpoint", Name: "项目远端", Host: "unix:///must-not-connect.sock", IsActive: true}
-	if err := db.WithContext(other).Create(&endpoint).Error; err != nil {
+	sibling := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: database.DefaultDepartmentID, ProjectID: "sibling-project"})
+	outside := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: "another-department", ProjectID: "another-project"})
+	endpoint := model.DockerEndpoint{ID: "department-remote-endpoint", Name: "部门远端", Host: "unix:///must-not-connect.sock", IsActive: true}
+	if err := db.WithContext(sibling).Create(&endpoint).Error; err != nil {
 		t.Fatal(err)
 	}
 	for _, test := range []struct {
 		name string
 		ctx  context.Context
-		want string
 	}{
-		{"原项目仍有本地目标", owner, LocalEndpointID},
-		{"新项目只看自己的远程目标", other, endpoint.ID},
+		{"创建连接的项目", owner},
+		{"同部门的其他项目", sibling},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			items, err := service.List(test.ctx)
-			if err != nil || len(items) != 1 || items[0].ID != test.want {
-				t.Fatalf("目标列表未保持真实项目范围: count=%d err=%v", len(items), err)
+			if err != nil || len(items) != 2 || items[0].ID != LocalEndpointID || items[1].ID != endpoint.ID {
+				t.Fatalf("同部门项目应共用真实基础设施: count=%d err=%v", len(items), err)
 			}
 		})
+	}
+	if items, err := service.List(outside); err != nil || len(items) != 0 {
+		t.Fatalf("其他部门不得看到本部门的连接: count=%d err=%v", len(items), err)
 	}
 	local, err := service.Find(owner, LocalEndpointID)
 	if err != nil || !local.IsActive || local.ProjectID != ownerProject || local.DepartmentID != database.DefaultDepartmentID {
 		t.Fatalf("本地目标必须携带真实主机归属: %v", err)
 	}
-	if _, err := service.Find(owner, endpoint.ID); !errors.Is(err, ErrEndpointNotFound) {
-		t.Fatalf("本地分支调整不能放开远端跨项目查询: %v", err)
+	if _, err := service.Find(outside, endpoint.ID); !errors.Is(err, ErrEndpointNotFound) {
+		t.Fatalf("跨部门查询远端连接必须按不存在处理: %v", err)
 	}
-	if _, err := service.Find(other, endpoint.ID); err != nil {
-		t.Fatalf("本项目远端目标不能受到误伤: %v", err)
+	if _, err := service.Find(outside, LocalEndpointID); !errors.Is(err, ErrEndpointNotFound) {
+		t.Fatalf("跨部门查询本地连接必须按不存在处理: %v", err)
+	}
+	if _, err := service.Find(sibling, endpoint.ID); err != nil {
+		t.Fatalf("同部门的远端连接不能被误伤: %v", err)
 	}
 }

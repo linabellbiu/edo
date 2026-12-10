@@ -57,13 +57,13 @@ func TestLocalCLIEnvironmentKeepsSDKTargetAndIsolatesContexts(t *testing.T) {
 	if err != nil || before == after {
 		t.Fatal("Docker 地址变化未进入确认摘要", err)
 	}
-	foreign := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: database.DefaultDepartmentID, ProjectID: "foreign-project"})
+	foreign := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: "another-department", ProjectID: "another-project"})
 	_, _, remove, err = service.LocalCLIEnvironment(foreign)
 	if remove != nil {
 		remove()
 	}
 	if !errors.Is(err, ErrEndpointNotFound) {
-		t.Fatal("跨项目暴露了本地 CLI 环境", err)
+		t.Fatal("跨部门暴露了本地 CLI 环境", err)
 	}
 }
 func TestLocalCLIEnvironmentRejectsDisabledDockerCapability(t *testing.T) {
@@ -92,9 +92,9 @@ func TestManualCLIConnectionUsesBuilderIdentityAndProjectScopeWithoutSessionFile
 	if err != nil || host != "unix:///saved-builder.sock" || cert != "" || verify != "" {
 		t.Fatal("指引必须使用当前实际构建器，不能混入其他连接或认证", host, cert, err)
 	}
-	foreign := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: database.DefaultDepartmentID, ProjectID: "foreign-project"})
+	foreign := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: "another-department", ProjectID: "another-project"})
 	if _, _, _, err := service.ManualCLIConnection(foreign); !errors.Is(err, ErrEndpointNotFound) {
-		t.Fatal("不能向其他项目提供本地运行环境", err)
+		t.Fatal("不能向其他部门提供本地运行环境", err)
 	}
 	service.config.DockerBuilderHost = ""
 	t.Setenv("DOCKER_CERT_PATH", "")
