@@ -206,6 +206,11 @@ jobs:
         run: go build ./...
       - name: Docker 打包契约测试
         run: go test -count=1 -timeout=10m .
+      # 默认安装与源码编译分别是两份配置，必须一起校验，避免 include 或覆盖写错。
+      - name: Compose 配置校验
+        run: |
+          docker compose -f docker-compose.yml config -q
+          docker compose -f docker-compose-build.yaml config -q
       - name: Mage 入口静态检查
         run: go vet -tags mage mage_file.go
 

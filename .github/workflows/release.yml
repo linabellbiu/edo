@@ -1,0 +1,186 @@
+name: EDO Release
+
+# 打 tag 时构建并发布产物，用户不需要在本地编译 EDO 本身。
+# 推送 v* 标签前先确认 CI 全部通过；本流程只发布，不改代码、不改服务器。
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的已有标签，例如 v0.1.0-beta.7"
+        required: true
+
+permissions:
+  contents: write
+  packages: write
+
+# 同一标签只允许一次发布；中断会留下只有部分平台的镜像，因此不自动取消。
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ github.event.inputs.tag || github.ref_name }}
+  IMAGE_API: ghcr.io/${{ github.repository }}-api
+  IMAGE_WEB: ghcr.io/${{ github.repository }}-web
+
+jobs:
+  images:
+    name: 多架构镜像
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.VERSION }}
+
+      # arm64 通过 QEMU 模拟构建，比原生慢，但用户首次启动只需拉取。
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: 登录 GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 默认镜像与 tag 分开推两个镜像：API 与 Web 仍是独立容器。
+      - name: 构建并推送 API 镜像
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.IMAGE_API }}:${{ env.VERSION }}
+            ${{ env.IMAGE_API }}:latest
+          build-args: |
+            EDO_VERSION=${{ env.VERSION }}
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,mode=max,scope=api
+
+      - name: 构建并推送 Web 镜像
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: web/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.IMAGE_WEB }}:${{ env.VERSION }}
+            ${{ env.IMAGE_WEB }}:latest
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
+
+  binaries:
+    name: 二进制（${{ matrix.os }}/${{ matrix.arch }}）
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            arch: amd64
+          - os: linux
+            arch: arm64
+          - os: darwin
+            arch: amd64
+          - os: darwin
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.VERSION }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # EDO 只支持 Linux 与 macOS；不发布 Windows 产物。
+      - name: 编译 API 二进制
+        run: |
+          set -euo pipefail
+          name="edo-${{ env.VERSION }}-${{ matrix.os }}-${{ matrix.arch }}"
+          CGO_ENABLED=0 GOOS=${{ matrix.os }} GOARCH=${{ matrix.arch }} \
+            go build -trimpath -ldflags="-s -w -X main.version=${{ env.VERSION }}" -o edo ./cmd/edo
+          tar -czf "${name}.tar.gz" edo
+          sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.os }}-${{ matrix.arch }}
+          path: |
+            edo-*.tar.gz
+            edo-*.tar.gz.sha256
+          retention-days: 1
+
+  web-dist:
+    name: 前端静态文件
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.VERSION }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --prefix web
+      - run: npm run build --prefix web
+
+      # systemd 或自建反代部署需要前端产物时，直接解压到 NGINX 目录。
+      - name: 打包前端产物
+        run: |
+          set -euo pipefail
+          name="edo-web-${{ env.VERSION }}"
+          mkdir -p "${name}"
+          cp -R web/dist "${name}/dist"
+          cp web/nginx.conf "${name}/nginx.conf"
+          tar -czf "${name}.tar.gz" "${name}"
+          sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: |
+            edo-web-*.tar.gz
+            edo-web-*.tar.gz.sha256
+          retention-days: 1
+
+  release:
+    name: 发布说明与产物
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [binaries, web-dist]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.VERSION }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: 汇总校验和
+        run: |
+          set -euo pipefail
+          cd artifacts
+          cat ./*.sha256 > checksums.txt
+          rm -f ./*.sha256
+          ls -lh
+
+      - name: 创建 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # 已存在的标签重新发布会失败，避免覆盖用户已下载的产物。
+          gh release create "${VERSION}" \
+            --verify-tag \
+            --generate-notes \
+            --title "EDO ${VERSION}" \
+            artifacts/*

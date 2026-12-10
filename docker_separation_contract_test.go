@@ -60,8 +60,12 @@ func TestProductionComposeSeparatesWebAndAPI(t *testing.T) {
 	if api.Image == "" || api.Image != migrate.Image || !slices.Equal(api.Command, []string{"server"}) || !slices.Equal(migrate.Command, []string{"migrate"}) {
 		t.Fatal("迁移与单进程 API 必须使用同一后端镜像，不能另建 Worker")
 	}
-	if migrate.Build.Context != "." || migrate.Build.Dockerfile != "Dockerfile" || web.Build.Context != "." || web.Build.Dockerfile != "web/Dockerfile" || web.Image == api.Image {
-		t.Fatal("正式 Web 与 API 必须分别构建、使用独立镜像")
+	// 默认安装拉取已发布镜像，不在用户机器上编译 EDO 本身。
+	if api.Build.Context != "" || migrate.Build.Context != "" || web.Build.Context != "" {
+		t.Fatal("默认 Compose 不得构建源码，编译入口只保留在 docker-compose-build.yaml")
+	}
+	if !strings.Contains(api.Image, "edo-api:") || !strings.Contains(web.Image, "edo-web:") || web.Image == api.Image {
+		t.Fatal("Web 与 API 必须分别拉取各自的已发布镜像")
 	}
 	for name, service := range services {
 		if name != "web" && len(service.Ports) != 0 {
@@ -125,6 +129,30 @@ func TestProductionComposeSeparatesWebAndAPI(t *testing.T) {
 	}
 	if !slices.Contains(api.Volumes, "./data:/app/data") || !slices.Contains(migrate.Volumes, "./data:/app/data") || !slices.Equal(builder.Networks, []string{"edo-builder"}) {
 		t.Fatal("数据库持久化与构建器网络隔离必须保留")
+	}
+}
+
+// 源码编译入口单独成文件，避免默认安装和本地构建互相覆盖镜像名。
+func TestSourceBuildComposeBuildsBothImages(t *testing.T) {
+	var config struct {
+		Include  []string
+		Services map[string]separationComposeService
+	}
+	if err := yaml.Unmarshal([]byte(separationReadFile(t, "docker-compose-build.yaml")), &config); err != nil {
+		t.Fatalf("解析源码编译配置失败：%v", err)
+	}
+	if len(config.Include) != 1 || config.Include[0] != "docker-compose.yml" {
+		t.Fatal("源码编译配置必须复用默认部署，不复制服务定义")
+	}
+	api, web := config.Services["api"], config.Services["web"]
+	if api.Build.Context != "." || api.Build.Dockerfile != "Dockerfile" || web.Build.Context != "." || web.Build.Dockerfile != "web/Dockerfile" {
+		t.Fatal("源码编译必须分别构建 API 与 Web")
+	}
+	if !strings.Contains(api.Image, "edo:local") || !strings.Contains(web.Image, "edo-web:local") || strings.Contains(api.Image, "ghcr.io") {
+		t.Fatal("本地构建镜像不得与已发布镜像同名")
+	}
+	if config.Services["migrate"].Image != api.Image {
+		t.Fatal("迁移与 API 必须共用同一个本地构建镜像")
 	}
 }
 

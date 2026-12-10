@@ -20,7 +20,7 @@ cd edo
 docker compose up -d
 ```
 
-默认配置可以直接使用。首次启动会构建前后端镜像，生成并保存随机加密密钥和数据库密码，初始化数据库。需要调整默认值时再填写配置。[运行配置](docs/runtime-configuration.md)
+默认配置可以直接使用。首次启动会拉取 Web 与 API 镜像，生成并保存随机加密密钥和数据库密码，初始化数据库。需要调整默认值时再填写配置。升级或回退时在 `.env` 固定 `EDO_VERSION`，再重新拉取启动。[运行配置](docs/runtime-configuration.md)
 
 启动后打开 [http://localhost:8080](http://localhost:8080)。安装在服务器上时，使用 `http://服务器IP:8080`。默认账户为 `admin`，初始密码为 `123456`，登录后从头像菜单修改密码。已有账户不会被覆盖。
 
@@ -103,12 +103,20 @@ docker compose ps -a
 docker compose logs --tail 100 -f api web
 ```
 
-更新前先备份，确认没有正在执行的发布任务，再拉取代码并重建镜像：
+更新前先备份，确认没有正在执行的发布任务。默认安装拉取已发布镜像，升级和回退都只改版本号：
+
+```bash
+echo 'EDO_VERSION=v0.1.0-beta.7' >> .env
+docker compose pull
+docker compose up -d
+```
+
+修改了 EDO 自身代码时，从源码重建：
 
 ```bash
 git pull --ff-only origin main
 git rev-parse --short HEAD
-docker compose up -d --build
+docker compose -f docker-compose-build.yaml up -d --build
 ```
 
 更新后重新检查健康接口和页面。停止服务使用 `docker compose down`，再次启动使用 `docker compose up -d`。
