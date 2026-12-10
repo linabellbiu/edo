@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -38,7 +37,6 @@ var (
 	ErrLocalExecUnsupported = errors.New("当前运行方式不支持本地终端执行")
 	ErrInvalidScript        = errors.New("命令部署脚本配置无效")
 	ErrCommandFailed        = errors.New("部署命令执行失败")
-	ErrEnvironmentChanged   = errors.New("命令发布主机所属环境已变化")
 )
 
 var environmentKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
@@ -376,18 +374,7 @@ func (s *Service) loadHost(ctx context.Context, input Input) (model.Host, sshcli
 		}
 		return host, sshclient.Bundle{}, fmt.Errorf("查询命令发布主机失败: %w", err)
 	}
-	// 主机组不参与执行目标身份判定；仍核对项目及部门归属，主机查询也受当前项目范围限制。
-	if input.EnvironmentID != "" {
-		var environment model.Environment
-		if err := s.db.WithContext(ctx).First(&environment, "uuid = ? AND is_active = ?", input.EnvironmentID, true).Error; err != nil {
-			slog.WarnContext(ctx, "读取部署主机组失败", "operation", "ssh_deployment_host", "host_id", host.ID, "environment_id", input.EnvironmentID, "err", err)
-			return host, sshclient.Bundle{}, ErrEnvironmentChanged
-		}
-		if environment.ProjectID != host.ProjectID || environment.DepartmentID != host.DepartmentID {
-			slog.WarnContext(ctx, "执行主机归属不一致", "operation", "ssh_deployment_host", "host_id", host.ID, "environment_id", input.EnvironmentID, "err", ErrHostUnavailable)
-			return host, sshclient.Bundle{}, ErrHostUnavailable
-		}
-	}
+	// 主机已由部门范围查询定位；历史主机组的停用或分类变化不改变固定的执行目标。
 
 	capabilityKind := model.HostCapabilitySSH
 	switch host.Mode {

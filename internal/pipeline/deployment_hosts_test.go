@@ -227,7 +227,7 @@ func TestDeploymentHostsRejectInvalidSelectionButAllowMovedHosts(t *testing.T) {
 	}
 }
 
-func TestDeploymentHostsRejectForeignProjectEvenWithoutGroup(t *testing.T) {
+func TestDeploymentHostsRejectForeignDepartmentEvenWithoutGroup(t *testing.T) {
 	s, db, _, _ := newPipelineTestService(t)
 	deploymentPlanTargetInput(t, s, model.DeploymentTarget{Name: "隔离主机", Platform: model.DeploymentSSH, EnvironmentID: "foreign-host-group", HostID: "foreign-host"})
 	if err := db.Model(&model.Host{}).Where("uuid = ?", "foreign-host").Update("project_id", "other-project").Error; err != nil {
@@ -235,9 +235,18 @@ func TestDeploymentHostsRejectForeignProjectEvenWithoutGroup(t *testing.T) {
 	}
 	ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{ProjectID: database.DefaultProjectID(database.DefaultDepartmentID), DepartmentID: database.DefaultDepartmentID, UserID: "operator"})
 	for _, group := range []string{"foreign-host-group", ""} {
-		definition := &model.WorkflowDeploymentPlan{Name: "禁止跨项目部署", Kind: model.DeploymentPlanScript, TimeoutSeconds: 120, DeploymentTarget: &model.DeploymentTarget{Platform: model.DeploymentSSH, EnvironmentID: group, HostIDs: []string{"foreign-host"}}}
+		definition := &model.WorkflowDeploymentPlan{Name: "部门共享主机", Kind: model.DeploymentPlanScript, TimeoutSeconds: 120, DeploymentTarget: &model.DeploymentTarget{Platform: model.DeploymentSSH, EnvironmentID: group, HostIDs: []string{"foreign-host"}}}
+		if _, _, err := s.deployments.ResolveInlinePlan(ctx, definition, "workflow", "deploy"); err != nil {
+			t.Fatalf("同部门跨项目主机应可使用: %v", err)
+		}
+	}
+	if err := db.Model(&model.Host{}).Where("uuid = ?", "foreign-host").Update("department_id", "other-department").Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, group := range []string{"foreign-host-group", ""} {
+		definition := &model.WorkflowDeploymentPlan{Name: "禁止跨部门部署", Kind: model.DeploymentPlanScript, TimeoutSeconds: 120, DeploymentTarget: &model.DeploymentTarget{Platform: model.DeploymentSSH, EnvironmentID: group, HostIDs: []string{"foreign-host"}}}
 		if _, _, err := s.deployments.ResolveInlinePlan(ctx, definition, "workflow", "deploy"); err == nil {
-			t.Fatal("移除组校验不得绕过项目隔离")
+			t.Fatal("移除组校验不得绕过部门隔离")
 		}
 	}
 }

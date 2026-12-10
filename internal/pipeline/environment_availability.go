@@ -9,61 +9,54 @@ import (
 	"edo/internal/model"
 )
 
-var errDeploymentEnvironmentCheckFailed = errors.New("校验部署环境失败，请稍后重试")
+var errDeploymentEnvironmentCheckFailed = errors.New("校验执行主机失败，请稍后重试")
 var errDeploymentClusterCheckFailed = errors.New("校验 Kubernetes 集群失败，请稍后重试")
 
-// deploymentEnvironmentAvailable 只核当前环境是否可用于新配置或新运行快照。
-// 已启动任务继续使用其不可变快照，不通过这里重新解析执行位置。
+// 只检查已固定的执行目标；主机组用于组织候选项，不再作为部署的环境门槛。
+// 基础设施按部门共享，业务方案和运行的项目权限仍由调用边界校验。
 func (s *Service) deploymentEnvironmentAvailable(
 	ctx context.Context,
 	database *gorm.DB,
 	target model.DeploymentTarget,
 	operation string,
 ) (bool, error) {
-	if target.Platform == model.DeploymentKubernetes && target.EnvironmentID == "" {
-		var cluster model.KubernetesCluster
-		err := database.WithContext(ctx).First(&cluster, "uuid = ? AND project_id = ? AND department_id = ? AND is_active = ?", target.RuntimeID, target.ProjectID, target.DepartmentID, true).Error
-		if err == nil {
-			return true, nil
-		}
-		s.logger.WarnContext(ctx, "校验独立集群部署目标失败", "operation", operation, "cluster_id", target.RuntimeID, "project_id", target.ProjectID, "department_id", target.DepartmentID, "err", err)
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, nil
-		}
-		return false, errDeploymentClusterCheckFailed
-	}
-	if target.EnvironmentID == "" && target.Platform != model.DeploymentKubernetes && target.HostID != "" {
-		var host model.Host
-		err := database.WithContext(ctx).First(&host, "uuid = ? AND project_id = ? AND department_id = ? AND is_active = ?", target.HostID, target.ProjectID, target.DepartmentID, true).Error
-		if err == nil {
-			return true, nil
-		}
-		s.logger.WarnContext(ctx, "校验未分组执行主机失败", "operation", operation, "host_id", target.HostID, "project_id", target.ProjectID, "err", err)
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, nil
-		}
-		return false, errDeploymentEnvironmentCheckFailed
-	}
-	var current model.Environment
-	err := database.WithContext(ctx).First(&current,
-		"uuid = ? AND project_id = ? AND department_id = ? AND is_active = ?",
-		target.EnvironmentID, target.ProjectID, target.DepartmentID, true,
-	).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		if s.logger != nil {
-			s.logger.WarnContext(ctx, "部署环境当前不可用", "operation", operation,
-				"deployment_target_id", target.ID, "environment_id", target.EnvironmentID,
-				"project_id", target.ProjectID, "department_id", target.DepartmentID, "err", err)
-		}
+	if target.DepartmentID == "" {
 		return false, nil
 	}
-	if err != nil {
+	if target.Platform == model.DeploymentKubernetes {
+		var cluster model.KubernetesCluster
+		err := database.WithContext(ctx).First(&cluster, "uuid = ? AND department_id = ? AND is_active = ?", target.RuntimeID, target.DepartmentID, true).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			if s.logger != nil {
+				s.logger.ErrorContext(ctx, "校验 Kubernetes 集群失败", "operation", operation, "deployment_target_id", target.ID, "cluster_id", target.RuntimeID, "project_id", target.ProjectID, "department_id", target.DepartmentID, "err", err)
+			}
+			return false, errDeploymentClusterCheckFailed
+		}
+		return true, nil
+	}
+	hostIDs := target.HostIDs
+	if hostIDs == nil && target.HostID != "" {
+		hostIDs = []string{target.HostID}
+	}
+	if len(hostIDs) == 0 || len(hostIDs) > 100 {
+		return false, nil
+	}
+	selected := make(map[string]bool, len(hostIDs))
+	for _, id := range hostIDs {
+		if id == "" || selected[id] {
+			return false, nil
+		}
+		selected[id] = true
+	}
+	var hosts []model.Host
+	if err := database.WithContext(ctx).Where("uuid IN ? AND department_id = ? AND is_active = ?", hostIDs, target.DepartmentID, true).Find(&hosts).Error; err != nil {
 		if s.logger != nil {
-			s.logger.ErrorContext(ctx, "校验部署环境失败", "operation", operation,
-				"deployment_target_id", target.ID, "environment_id", target.EnvironmentID,
-				"project_id", target.ProjectID, "department_id", target.DepartmentID, "err", err)
+			s.logger.ErrorContext(ctx, "校验执行主机失败", "operation", operation, "deployment_target_id", target.ID, "host_ids", hostIDs, "project_id", target.ProjectID, "department_id", target.DepartmentID, "err", err)
 		}
 		return false, errDeploymentEnvironmentCheckFailed
 	}
-	return true, nil
+	return len(hosts) == len(selected), nil
 }

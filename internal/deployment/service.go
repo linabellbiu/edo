@@ -39,8 +39,8 @@ const targetLockRenewTTL = 60 * time.Second
 
 var (
 	ErrInvalidTarget                = errors.New("部署配置无效")
-	ErrEnvironmentTargetUnavailable = errors.New("当前环境没有可用的执行主机")
-	ErrEnvironmentTargetAmbiguous   = errors.New("当前环境存在多个可用的执行主机，请先调整环境配置")
+	ErrEnvironmentTargetUnavailable = errors.New("所选执行主机不存在、已停用或能力不可用")
+	ErrEnvironmentTargetAmbiguous   = errors.New("主机组中有多个可用主机，请明确选择执行主机")
 	ErrTargetExists                 = errors.New("部署配置名称已存在")
 	ErrTargetNotFound               = errors.New("部署配置不存在")
 	ErrInvalidImage                 = errors.New("容器镜像引用无效")
@@ -1358,8 +1358,6 @@ func sshCommandFailureDetails(err error, exitCode *int) (string, string) {
 		return "ssh_command_canceled", "命令脚本部署已取消"
 	case errors.Is(err, sshdeploy.ErrInvalidScript):
 		return "ssh_command_config_invalid", "命令脚本部署失败：部署脚本或工作目录配置无效"
-	case errors.Is(err, sshdeploy.ErrEnvironmentChanged):
-		return "ssh_environment_changed", "命令脚本部署失败：目标主机已不属于流水线固定的环境"
 	case errors.Is(err, sshdeploy.ErrHostUnavailable):
 		return "ssh_host_unavailable", "命令脚本部署失败：无法连接目标主机，请检查主机状态和 SSH 配置"
 	case errors.Is(err, sshdeploy.ErrLocalExecUnsupported):
@@ -1662,7 +1660,7 @@ func (s *Service) normalizeTarget(ctx context.Context, input TargetInput) (Targe
 		input.RolloutTimeout < 30 || input.RolloutTimeout > 3600 {
 		return TargetInput{}, ErrInvalidTarget
 	}
-	if input.Platform != model.DeploymentKubernetes && input.EnvironmentID == "" && input.HostIDs == nil {
+	if input.Platform != model.DeploymentKubernetes && input.HostID == "" && input.EnvironmentID == "" && input.HostIDs == nil {
 		return TargetInput{}, ErrInvalidTarget
 	}
 	selected := input.HostID
@@ -1723,7 +1721,7 @@ func (s *Service) normalizeTarget(ctx context.Context, input TargetInput) (Targe
 }
 
 // resolveEnvironmentTarget 按明确保存的主机身份解析能力；分组仅组织候选项，不改变已选目标。
-// Kubernetes 直接核验独立集群；已有环境归属继续保留其校验。
+// Kubernetes 直接核验独立集群；仅未固定主机的历史配置按原主机组唯一解析。
 func (s *Service) resolveEnvironmentTarget(
 	ctx context.Context,
 	environmentID string,
@@ -1731,13 +1729,6 @@ func (s *Service) resolveEnvironmentTarget(
 	runtimeID string,
 	selectedHostIDs ...string,
 ) (model.Host, model.HostCapability, error) {
-	var environment model.Environment
-	if environmentID != "" {
-		if err := s.db.WithContext(ctx).First(&environment, "uuid = ? AND is_active = ?", environmentID, true).Error; err != nil {
-			s.logger.WarnContext(ctx, "解析执行主机组失败", "operation", "deployment_target_resolve", "environment_id", environmentID, "platform", platform, "err", err)
-			return model.Host{}, model.HostCapability{}, ErrInvalidTarget
-		}
-	}
 	if platform == model.DeploymentKubernetes {
 		if s.kube == nil || strings.TrimSpace(runtimeID) == "" {
 			s.logger.WarnContext(ctx, "独立集群部署配置无效", "operation", "deployment_cluster_resolve", "environment_id", environmentID, "err", ErrInvalidTarget)
@@ -1746,8 +1737,7 @@ func (s *Service) resolveEnvironmentTarget(
 		cluster, err := s.kube.Find(ctx, runtimeID)
 		scope, scoped := database.DepartmentScopeFromContext(ctx)
 		if err != nil || !cluster.IsActive ||
-			(environmentID != "" && (cluster.ProjectID != environment.ProjectID || cluster.DepartmentID != environment.DepartmentID)) ||
-			(scoped && ((scope.ProjectID != "" && cluster.ProjectID != scope.ProjectID) || (!scope.AllDepartments && cluster.DepartmentID != scope.DepartmentID))) {
+			(scoped && !scope.AllDepartments && cluster.DepartmentID != scope.DepartmentID) {
 			if err == nil {
 				err = ErrInvalidTarget
 			}
@@ -1757,9 +1747,15 @@ func (s *Service) resolveEnvironmentTarget(
 		return model.Host{}, model.HostCapability{Kind: model.HostCapabilityKubernetes, RuntimeID: cluster.ID, Status: model.HostCapabilityReady}, nil
 	}
 	var hostIDs []string
+	var groupDepartmentID string
 	if len(selectedHostIDs) > 0 && selectedHostIDs[0] != "" {
 		hostIDs = []string{selectedHostIDs[0]}
 	} else if environmentID != "" {
+		var group model.Environment
+		if err := s.db.WithContext(ctx).First(&group, "uuid = ?", environmentID).Error; err != nil {
+			return model.Host{}, model.HostCapability{}, ErrInvalidTarget
+		}
+		groupDepartmentID = group.DepartmentID
 		var memberships []model.EnvironmentHost
 		if err := s.db.WithContext(ctx).Where("environment_id = ?", environmentID).Find(&memberships).Error; err != nil {
 			s.logger.ErrorContext(ctx, "查询主机组成员失败", "operation", "deployment_target_resolve", "environment_id", environmentID, "err", err)
@@ -1771,7 +1767,7 @@ func (s *Service) resolveEnvironmentTarget(
 	}
 
 	if len(hostIDs) == 0 {
-		s.logger.Warn("环境没有关联主机", "operation", "deployment_target_resolve", "environment_id", environmentID, "platform", platform)
+		s.logger.Warn("未选择执行主机", "operation", "deployment_target_resolve", "environment_id", environmentID, "platform", platform)
 		return model.Host{}, model.HostCapability{}, ErrEnvironmentTargetUnavailable
 	}
 	var hosts []model.Host
@@ -1794,7 +1790,7 @@ func (s *Service) resolveEnvironmentTarget(
 	}
 	candidates := make([]candidate, 0, len(hosts))
 	for i := range hosts {
-		if environmentID != "" && (hosts[i].ProjectID != environment.ProjectID || hosts[i].DepartmentID != environment.DepartmentID) {
+		if groupDepartmentID != "" && hosts[i].DepartmentID != groupDepartmentID {
 			s.logger.WarnContext(ctx, "执行主机与主机组归属不一致", "operation", "deployment_target_resolve", "host_id", hosts[i].ID, "environment_id", environmentID, "err", ErrInvalidTarget)
 			return model.Host{}, model.HostCapability{}, ErrInvalidTarget
 		}
@@ -1851,11 +1847,11 @@ func (s *Service) resolveEnvironmentTarget(
 		}
 	}
 	if len(candidates) == 0 {
-		s.logger.Warn("环境没有匹配部署方式的可用主机", "operation", "deployment_target_resolve", "environment_id", environmentID, "platform", platform, "runtime_id", runtimeID)
+		s.logger.Warn("所选主机没有匹配部署方式的可用能力", "operation", "deployment_target_resolve", "environment_id", environmentID, "platform", platform, "runtime_id", runtimeID)
 		return model.Host{}, model.HostCapability{}, ErrEnvironmentTargetUnavailable
 	}
 	if len(candidates) > 1 {
-		s.logger.Warn("环境存在多个匹配部署方式的可用主机", "operation", "deployment_target_resolve", "environment_id", environmentID, "platform", platform, "runtime_id", runtimeID, "candidate_count", len(candidates))
+		s.logger.Warn("主机组存在多个匹配部署方式的可用主机", "operation", "deployment_target_resolve", "environment_id", environmentID, "platform", platform, "runtime_id", runtimeID, "candidate_count", len(candidates))
 		return model.Host{}, model.HostCapability{}, ErrEnvironmentTargetAmbiguous
 	}
 	return candidates[0].host, candidates[0].capability, nil

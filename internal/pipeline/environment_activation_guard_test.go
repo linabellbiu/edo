@@ -14,21 +14,21 @@ import (
 	"edo/internal/model"
 )
 
-func TestInactiveEnvironmentRejectsExistingDeploymentPlanActivation(t *testing.T) {
+func TestInactiveHostRejectsExistingDeploymentPlanActivation(t *testing.T) {
 	f := newInactiveEnvironmentGuardFixture(t)
 	ctx := context.Background()
 	if err := f.service.SetDeploymentPlanActive(ctx, f.plan.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.service.SetDeploymentPlanActive(ctx, f.plan.ID, true); err != nil {
-		t.Fatalf("环境启用时正常启用方案失败，不能用此前提失败判 RED: %v", err)
+		t.Fatalf("主机可用时启用方案失败: %v", err)
 	}
 	if err := f.service.SetDeploymentPlanActive(ctx, f.plan.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	f.disableEnvironment(t)
+	f.disableHost(t)
 	if err := f.service.SetDeploymentPlanActive(ctx, f.plan.ID, true); err == nil {
-		t.Error("停用环境仍允许正常启用旧部署方案")
+		t.Error("停用主机仍允许启用旧部署方案")
 	}
 	var current model.DeploymentPlan
 	if err := f.db.First(&current, "uuid = ?", f.plan.ID).Error; err != nil {
@@ -39,11 +39,11 @@ func TestInactiveEnvironmentRejectsExistingDeploymentPlanActivation(t *testing.T
 	}
 }
 
-func TestInactiveEnvironmentRejectsWorkflowValidationAndActivation(t *testing.T) {
+func TestInactiveHostRejectsWorkflowValidationAndActivation(t *testing.T) {
 	for _, operation := range []string{"validate", "activate"} {
 		t.Run(operation, func(t *testing.T) {
 			f := newInactiveEnvironmentGuardFixture(t)
-			f.disableEnvironment(t)
+			f.disableHost(t)
 			input := inactiveEnvironmentWorkflowInput(f.draft, true)
 			var result *WorkflowResult
 			var err error
@@ -55,11 +55,11 @@ func TestInactiveEnvironmentRejectsWorkflowValidationAndActivation(t *testing.T)
 			} else {
 				result, err = f.service.SaveApplicationWorkflow(context.Background(), f.application.ID, f.draft.ID, "admin", input)
 				if !errors.Is(err, ErrInvalidWorkflow) {
-					t.Errorf("启用引用停用环境的工作流未返回配置拒绝: %v", err)
+					t.Errorf("启用引用停用主机的工作流未返回配置拒绝: %v", err)
 				}
 			}
 			if result == nil || result.Valid || len(result.Issues) == 0 {
-				t.Errorf("停用环境未产生工作流校验问题: result=%+v", result)
+				t.Errorf("停用主机未产生工作流校验问题: result=%+v", result)
 			}
 			var current model.ReleaseWorkflow
 			if err := f.db.First(&current, "uuid = ?", f.draft.ID).Error; err != nil {
@@ -73,36 +73,63 @@ func TestInactiveEnvironmentRejectsWorkflowValidationAndActivation(t *testing.T)
 	}
 }
 
-func TestInactiveEnvironmentRejectsNewSnapshotWithoutChangingFrozenSnapshot(t *testing.T) {
+func TestInactiveHostRejectsNewSnapshotWithoutChangingFrozenSnapshot(t *testing.T) {
 	f := newInactiveEnvironmentGuardFixture(t)
 	ctx := context.Background()
-	// activeWorkflow 是正常启用成功时读到的 DTO，用于模拟执行请求先读配置后环境被停用。
+	// activeWorkflow 是正常启用时读到的配置，用于模拟先读配置后停用主机。
 	// 此处直接调用既有快照构造边界，不宣称模拟了 HTTP 并发或执行中的 worker。
 	old, err := f.service.newResolvedWorkflowRun(ctx, f.application, f.activeWorkflow, f.activeWorkflow.Source,
 		"manual", "refs/heads/main", strings.Repeat("a", 40), "admin", "", time.Now().UTC())
 	if err != nil {
-		t.Fatalf("环境启用时合法快照前提失败: %v", err)
+		t.Fatalf("主机可用时创建快照失败: %v", err)
 	}
 	frozen := old.WorkflowSnapshot
 	if frozen == "" {
 		t.Fatal("合法运行没有冻结配置")
 	}
-	f.disableEnvironment(t)
+	f.disableHost(t)
 	next, err := f.service.newResolvedWorkflowRun(ctx, f.application, f.activeWorkflow, f.activeWorkflow.Source,
 		"manual", "refs/heads/main", strings.Repeat("b", 40), "admin", "", time.Now().UTC())
 	blocked := assertTaskFailureCannotExecute(t, f.service, next, err, "deploy")
 	if _, exists := blocked.DeploymentTargets["deploy"]; exists {
-		t.Fatal("停用环境进入可执行目标快照")
+		t.Fatal("停用主机进入可执行目标快照")
 	}
 	if old.WorkflowSnapshot != frozen {
-		t.Fatal("环境状态变化修改了已冻结的运行快照")
+		t.Fatal("主机状态变化修改了已冻结的运行快照")
 	}
 	snapshot, err := parseWorkflowSnapshot(old)
 	if err != nil {
 		t.Fatalf("原冻结快照不再可读: %v", err)
 	}
 	if snapshot.DeploymentTargets["deploy"].EnvironmentID != f.environmentID {
-		t.Fatal("原快照未保留原环境身份")
+		t.Fatal("原快照未保留原主机组引用")
+	}
+}
+
+func TestHostGroupStatusDoesNotGateFixedDeploymentTarget(t *testing.T) {
+	f := newInactiveEnvironmentGuardFixture(t)
+	ctx := context.Background()
+	if err := environment.NewService(f.db).SetActive(ctx, f.environmentID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.SetDeploymentPlanActive(ctx, f.plan.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.SetDeploymentPlanActive(ctx, f.plan.ID, true); err != nil {
+		t.Fatalf("主机组停用不应阻断已选主机: %v", err)
+	}
+	result, err := f.service.SaveApplicationWorkflow(ctx, f.application.ID, f.draft.ID, "admin", inactiveEnvironmentWorkflowInput(f.draft, true))
+	if err != nil || !result.Valid {
+		t.Fatalf("主机组停用不应阻断流水线启用: result=%+v err=%v", result, err)
+	}
+	run, err := f.service.newResolvedWorkflowRun(ctx, f.application, result.Workflow, result.Workflow.Source,
+		"manual", "refs/heads/main", strings.Repeat("c", 40), "admin", "", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := parseWorkflowSnapshot(run)
+	if err != nil || snapshot.DeploymentTargets["deploy"].HostID != f.plan.DeploymentTarget.HostID {
+		t.Fatalf("分组变化不能改换执行主机: snapshot=%+v err=%v", snapshot, err)
 	}
 }
 
@@ -198,14 +225,14 @@ func newInactiveEnvironmentGuardFixture(t *testing.T) inactiveEnvironmentGuardFi
 		draft: draft.Workflow, activeWorkflow: active.Workflow, environmentID: plan.DeploymentTarget.EnvironmentID}
 }
 
-func (f inactiveEnvironmentGuardFixture) disableEnvironment(t *testing.T) {
+func (f inactiveEnvironmentGuardFixture) disableHost(t *testing.T) {
 	t.Helper()
-	if err := environment.NewService(f.db).SetActive(context.Background(), f.environmentID, false); err != nil {
-		t.Fatalf("正常停用环境前提失败: %v", err)
+	if err := f.db.Model(&model.Host{}).Where("uuid = ?", f.plan.DeploymentTarget.HostID).Update("is_active", false).Error; err != nil {
+		t.Fatalf("停用执行主机失败: %v", err)
 	}
 	var target model.DeploymentTarget
 	if err := f.db.First(&target, "uuid = ?", f.plan.DeploymentTargetID).Error; err != nil || !target.IsActive {
-		t.Fatalf("旧目标应仍启用，以隔离停用环境边界: active=%t err=%v", target.IsActive, err)
+		t.Fatalf("部署目标应仍启用，以单独验证主机停用边界: active=%t err=%v", target.IsActive, err)
 	}
 }
 

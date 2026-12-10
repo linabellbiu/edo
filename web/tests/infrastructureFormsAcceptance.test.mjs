@@ -101,42 +101,46 @@ test('本地主机不发送SSH或伪造连接凭据，不可用Docker能力保�
   assert.equal(writes(h)[0].path,'/hosts/local-host')
 })
 
-function environment(t,options={}) {
+function hostGroups(t,options={}) {
   const list=loadFrontend('../src/utils/resourceList.ts',{vue,'vue-i18n':{useI18n:()=>({t:key=>key})}})
-  return harness(t,'../src/views/EnvironmentView.vue',{
-    codes:['deployment.create','deployment.update'],
-    modules:{'@/utils/resourceList':list,'@/api/infrastructure':{listEnvironments:async()=>[],listHosts:async()=>[],environmentIDsOf:host=>host.environment_ids||[]}},
+  return harness(t,'../src/views/HostView.vue',{
+    codes:['deployment.read','deployment.create','deployment.update','cluster.read'],
+    modules:{'@/utils/resourceList':list,'@/utils/hostGroups':loadFrontend('../src/utils/hostGroups.ts'),'@/api/infrastructure':{listEnvironments:async()=>[],listHosts:async()=>[],environmentIDsOf:host=>host.environment_ids||[]}},
     api:{post:async()=>({data:{environment:{id:'new-env'}}}),put:async()=>({data:{environment:{id:'environment-a'}}}),patch:async()=>({data:{environment:{id:'environment-a'}}})},
     ...options,
   })
 }
 
-test('环境创建、基本信息和主机成员分别提交，不让编辑名称改写主机关联',async t=>{
-  const h=environment(t)
-  h.state.create();Object.assign(h.state.form,{name:' 新环境 ',description:' 说明 ',host_ids:['host-a']})
-  await h.state.save()
-  assert.deepEqual(writes(h)[0].body,{name:'新环境',description:'说明',host_ids:['host-a']})
-  const item={id:'environment-a',name:'环境A',description:'描述',hosts:[{id:'host-a'}]}
-  h.state.edit(item,'details');h.state.form.name='修改名称';h.state.form.host_ids=['must-not-write']
-  await h.state.save()
-  assert.deepEqual(writes(h)[1],{method:'patch',path:'/environments/environment-a',body:{name:'修改名称',description:'描述'},options:undefined})
-  h.state.edit(item,'hosts');h.state.form.host_ids=['host-b'];h.state.form.name='must-not-write'
-  await h.state.save()
+test('主机页创建分组、编辑信息和调整成员分别提交，不让改名改写主机关联',async t=>{
+  const h=hostGroups(t)
+  h.state.createGroup();Object.assign(h.state.groupForm,{name:' 新分组 ',description:' 说明 ',host_ids:['host-a']})
+  await h.state.saveGroup()
+  assert.deepEqual(writes(h)[0].body,{name:'新分组',parent_id:'',description:'说明',host_ids:['host-a']})
+  const item={id:'environment-a',name:'分组A',description:'描述',hosts:[{id:'host-a'}]}
+  h.state.editGroup(item,'details');h.state.groupForm.name='修改名称';h.state.groupForm.host_ids=['must-not-write']
+  await h.state.saveGroup()
+  assert.deepEqual(writes(h)[1],{method:'patch',path:'/environments/environment-a',body:{name:'修改名称',parent_id:'',description:'描述'},options:undefined})
+  h.state.editGroup(item,'hosts');h.state.groupForm.host_ids=['host-b'];h.state.groupForm.name='must-not-write'
+  await h.state.saveGroup()
   assert.deepEqual(writes(h)[2],{method:'put',path:'/environments/environment-a/hosts',body:{host_ids:['host-b']},options:undefined})
 })
 
-test('环境保存失败保留表单与主机选择，停用中的异步请求不会重复提交',async t=>{
-  const h=environment(t,{api:{post:async()=>{throw new Error('环境名称重复')}}})
-  h.state.create();Object.assign(h.state.form,{name:'环境A',host_ids:['host-a']})
-  await h.state.save()
-  assert.equal(h.state.formOpen.value,true);assert.equal(h.state.form.name,'环境A');assert.deepEqual(h.state.form.host_ids,['host-a']);assert.equal(h.state.saving.value,false)
+test('主机组保存失败保留抽屉、名称与主机选择，重试前不清空草稿',async t=>{
+  const h=hostGroups(t,{api:{post:async()=>{throw new Error('分组名称重复')}}})
+  h.state.createGroup();Object.assign(h.state.groupForm,{name:'分组A',host_ids:['host-a']})
+  await h.state.saveGroup()
+  assert.equal(h.state.groupDrawerOpen.value,true);assert.equal(h.state.groupForm.name,'分组A');assert.deepEqual(h.state.groupForm.host_ids,['host-a']);assert.equal(h.state.groupSaving.value,false)
+})
+
+test('主机组保存等待响应期间不重复提交',async t=>{
   let finish
-  const pending=environment(t,{api:{patch:()=>new Promise(resolve=>finish=resolve)}})
-  const first=pending.state.toggle({id:'environment-a',is_active:true})
-  await pending.state.toggle({id:'environment-b',is_active:true})
-  assert.equal(writes(pending).length,1)
-  finish({data:{}});await first
-  assert.equal(pending.state.mutatingID.value,'')
+  const h=hostGroups(t,{api:{post:()=>new Promise(resolve=>finish=resolve)}})
+  h.state.createGroup();h.state.groupForm.name='分组A'
+  const first=h.state.saveGroup()
+  await h.state.saveGroup()
+  assert.equal(writes(h).length,1);assert.equal(h.state.groupSaving.value,true)
+  finish({data:{environment:{id:'group-a'}}});await first
+  assert.equal(h.state.groupSaving.value,false);assert.equal(h.state.groupDrawerOpen.value,false)
 })
 
 test('镜像仓库必须先真实测试，DockerHub地址固定且不允许HTTP，字段变更清除测试结果',async t=>{

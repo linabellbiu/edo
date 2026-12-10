@@ -330,8 +330,8 @@ func TestKubernetesDeploymentTargetDoesNotRequireSSHHostMembership(t *testing.T)
 		t.Fatal(err)
 	}
 	if _, err := f.service.CreateTarget(foreign, "operator", TargetInput{Name: "越界集群部署", Platform: model.DeploymentKubernetes, EnvironmentID: otherEnvironment.ID,
-		RuntimeID: f.source.RuntimeID, Namespace: "acceptance", WorkloadName: "api", ContainerName: "api"}); !errors.Is(err, ErrInvalidTarget) {
-		t.Fatalf("独立集群绕过了项目权限: %v", err)
+		RuntimeID: f.source.RuntimeID, Namespace: "acceptance", WorkloadName: "api", ContainerName: "api"}); err != nil {
+		t.Fatalf("同部门共享集群不应因项目不同被阻断: %v", err)
 	}
 }
 
@@ -343,10 +343,14 @@ func TestKubernetesDeploymentTargetDirectClusterWithoutEnvironment(t *testing.T)
 	if err != nil || target.EnvironmentID != "" || target.HostID != "" || target.RuntimeID != f.source.RuntimeID {
 		t.Fatalf("集群部署仍依赖主机组: target=%+v err=%v", target, err)
 	}
-	for _, scope := range []database.DepartmentScope{{UserID: "operator", DepartmentID: f.source.DepartmentID, ProjectID: "other-project"}, {UserID: "operator", DepartmentID: "other-department", ProjectID: f.source.ProjectID}} {
+	shared := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: "operator", DepartmentID: f.source.DepartmentID, ProjectID: "other-project"})
+	if _, err := f.service.CreateTarget(shared, "operator", input); err != nil {
+		t.Fatalf("同部门跨项目选择集群失败: %v", err)
+	}
+	for _, scope := range []database.DepartmentScope{{UserID: "operator", DepartmentID: "other-department", ProjectID: f.source.ProjectID}} {
 		foreign := database.WithDepartmentScope(ctx, scope)
 		if _, err := f.service.CreateTarget(foreign, "operator", input); !errors.Is(err, ErrInvalidTarget) {
-			t.Fatalf("直接选集群绕过项目或部门边界: %v", err)
+			t.Fatalf("直接选集群绕过部门边界: %v", err)
 		}
 	}
 	adminCtx := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: "admin", ProjectID: f.source.ProjectID, DepartmentID: "other-department", AllDepartments: true})

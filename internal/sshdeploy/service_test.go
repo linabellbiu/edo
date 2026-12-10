@@ -107,7 +107,7 @@ func TestRunHostDeploymentScriptExecutesLocalSnapshot(t *testing.T) {
 	}
 	service := NewService(db, secretManager, config.Runtime{})
 	if err := db.Model(&model.Environment{}).Where("uuid = ?", environment.ID).
-		Update("level", model.EnvironmentProduction).Error; err != nil {
+		Updates(map[string]any{"level": model.EnvironmentProduction, "is_active": false, "project_id": "other-project"}).Error; err != nil {
 		t.Fatalf("修改旧环境安全级别兼容列失败: %v", err)
 	}
 	if err := db.Where("environment_id = ? AND host_id = ?", environment.ID, model.BuiltinLocalHostID).Delete(&model.EnvironmentHost{}).Error; err != nil {
@@ -115,7 +115,8 @@ func TestRunHostDeploymentScriptExecutesLocalSnapshot(t *testing.T) {
 	}
 	t.Setenv("EDO_SECRETS_KEY", "must-not-be-inherited")
 	var stdout, stderr bytes.Buffer
-	result, err := service.RunHostDeploymentScript(context.Background(), Input{
+	ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{UserID: "admin", ProjectID: "another-project", DepartmentID: database.DefaultDepartmentID})
+	result, err := service.RunHostDeploymentScript(ctx, Input{
 		HostID: model.BuiltinLocalHostID, EnvironmentID: environment.ID,
 		WorkingDirectory: t.TempDir(),
 		Script: "if [ -n \"${EDO_SECRETS_KEY+x}\" ]; then exit 99; fi\n" +

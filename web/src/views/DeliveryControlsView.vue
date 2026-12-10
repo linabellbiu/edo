@@ -48,7 +48,7 @@ onBeforeUnmount(()=>{disposed=true;revision++;dbForm.password=''})
  <div class="delivery-controls">
   <div class="vben-card controls-card">
   <PageToolbar>
-   <a-button :loading="loading" @click="load">刷新</a-button><a-button v-if="auth.canAny([`${permission}.${policyMode?'update':'create'}`])" type="primary" @click="policyMode?editPolicy():editDatabase()">{{policyMode?'配置环境保护':'添加数据库'}}</a-button>
+   <a-button :loading="loading" @click="load">刷新</a-button><a-button v-if="auth.canAny([`${permission}.${policyMode?'update':'create'}`])" type="primary" @click="policyMode?editPolicy():editDatabase()">{{policyMode?'配置主机组保护':'添加数据库'}}</a-button>
   </PageToolbar>
   <a-alert v-if="error" type="error" show-icon :message="error"/>
    <a-table v-if="policyMode" bordered :loading="loading" row-key="id" :data-source="policies" :columns="[{title:'主机组',key:'environment'},{title:'状态',key:'active'},{title:'允许版本',key:'refs'},{title:'审核',key:'review'},{title:'发布时间（上海）',key:'window'},{title:'操作',key:'actions'}]">
@@ -58,11 +58,11 @@ onBeforeUnmount(()=>{disposed=true;revision++;dbForm.password=''})
     <template #bodyCell="{column,record}"><template v-if="column.key==='application'">{{label(record.application_id,apps)}}</template><template v-else-if="column.key==='environment'">{{label(record.environment_id,environments)}}</template><template v-else-if="column.key==='connection'">{{record.host}}:{{record.port}} / {{record.database}}</template><template v-else-if="column.key==='active'"><a-tag :color="record.is_active?'green':'default'">{{record.is_active?'已启用':'已停用'}}</a-tag></template><template v-else-if="column.key==='actions'"><a-button type="link" @click="showHistory(record)">变更记录</a-button><a-button v-if="auth.canAny(['application_database.update'])" type="link" @click="editDatabase(record)">编辑</a-button><a-button v-if="auth.canAny(['application_database.delete'])" type="link" danger @click="remove(record)">删除</a-button></template></template>
    </a-table>
   </div>
-  <a-drawer v-model:open="open" :title="policyMode?'环境保护':(editingID?'编辑数据库':'添加数据库')" width="min(600px, 100vw)" destroy-on-close @after-open-change="(v:boolean)=>{if(!v)dbForm.password=''}">
+  <a-drawer v-model:open="open" :title="policyMode?'主机组保护':(editingID?'编辑数据库':'添加数据库')" width="min(600px, 100vw)" destroy-on-close @after-open-change="(v:boolean)=>{if(!v)dbForm.password=''}">
    <a-form :id="controlFormID" :model="policyMode?policyForm:dbForm" layout="vertical" @finish="save">
     <template v-if="policyMode">
      <a-form-item label="主机组" name="environment_id" required><a-select v-model:value="policyForm.environment_id" :disabled="!!editingID" :options="environments.filter(e=>!!editingID||!policies.some(p=>p.environment_id===e.id)).map(v=>({value:v.id,label:v.name}))"/></a-form-item>
-     <a-form-item><a-switch v-model:checked="policyForm.is_active"/> 启用环境保护</a-form-item>
+     <a-form-item><a-switch v-model:checked="policyForm.is_active"/> 启用主机组保护</a-form-item>
      <a-form-item label="允许发布的版本" extra="一行一个，例如 refs/heads/main、refs/tags/v*；留空表示不限制。"><a-textarea v-model:value="policyForm.allowed_refs" :rows="3"/></a-form-item>
      <a-form-item><a-checkbox v-model:checked="policyForm.require_approval">发布前需要指定成员审核</a-checkbox></a-form-item>
      <template v-if="policyForm.require_approval"><a-form-item label="审核人" required><a-select mode="multiple" v-model:value="policyForm.reviewer_ids" option-filter-prop="label" :options="reviewers.map(v=>({value:v.id,label:v.name}))"/></a-form-item><a-form-item label="至少通过人数"><a-input-number v-model:value="policyForm.minimum_approvals" :min="1" :max="32"/></a-form-item></template>

@@ -76,7 +76,7 @@ func (s *Service) resolveInlineDeploymentPlan(ctx context.Context, application *
 	}
 	plan, target, err := service.ResolveInlinePlan(ctx, node.Config.InlineDeploymentPlan, workflowID, node.ID)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w：自定义部署方案的环境或执行目标不可用", ErrInvalidWorkflow)
+		return nil, nil, fmt.Errorf("%w：自定义部署方案的执行目标不可用", ErrInvalidWorkflow)
 	}
 	if !deploymentPlanSupportsTarget(plan.Kind, target.Platform) {
 		s.logger.ErrorContext(ctx, "自定义部署方式与目标不匹配", "operation", "workflow_inline_resolve", "node_id", node.ID, "err", ErrDeploymentPlanTargetMismatch)

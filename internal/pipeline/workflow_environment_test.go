@@ -216,9 +216,12 @@ func TestStageWorkflowValidatesDeploymentPlanOwnedTarget(t *testing.T) {
 	if err := db.Create(&environment).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Create(&model.Host{ID: "host-1", Name: "阶段目标执行主机", Mode: model.HostModeSSH, IsActive: true, CreatedBy: "admin", CreatedAt: now, UpdatedAt: now}).Error; err != nil {
+		t.Fatal(err)
+	}
 	targets := []model.DeploymentTarget{
 		{ID: "stage-ssh-target", Name: "SSH 目标", EnvironmentID: environment.ID, Platform: model.DeploymentSSH, HostID: "host-1", IsActive: true, CreatedBy: "admin", CreatedAt: now, UpdatedAt: now},
-		{ID: "stage-docker-target", Name: "Docker 目标", EnvironmentID: environment.ID, Platform: model.DeploymentDocker, RuntimeID: "docker-1", WorkloadName: "api", IsActive: true, CreatedBy: "admin", CreatedAt: now, UpdatedAt: now},
+		{ID: "stage-docker-target", Name: "Docker 目标", EnvironmentID: environment.ID, Platform: model.DeploymentDocker, HostID: "host-1", RuntimeID: "docker-1", WorkloadName: "api", IsActive: true, CreatedBy: "admin", CreatedAt: now, UpdatedAt: now},
 		{ID: "stage-disabled-target", Name: "已停用目标", EnvironmentID: environment.ID, Platform: model.DeploymentSSH, HostID: "host-2", IsActive: false, CreatedBy: "admin", CreatedAt: now, UpdatedAt: now},
 	}
 	if err := db.Create(&targets).Error; err != nil {

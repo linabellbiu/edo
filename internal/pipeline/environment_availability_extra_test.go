@@ -26,10 +26,15 @@ func TestDeploymentEnvironmentAvailabilityRequiresExactScope(t *testing.T) {
 	}{
 		{name: "同项目部门的启用环境", want: true},
 		{name: "未分组主机", want: true, change: func(x *model.DeploymentTarget) { x.EnvironmentID = "" }},
-		{name: "环境不存在", change: func(x *model.DeploymentTarget) { x.EnvironmentID = "11111111-1111-4111-8111-111111111111" }},
-		{name: "跨项目", change: func(x *model.DeploymentTarget) { x.ProjectID = "22222222-2222-4222-8222-222222222222" }},
+		{name: "旧组不存在不影响固定主机", want: true, change: func(x *model.DeploymentTarget) { x.EnvironmentID = "11111111-1111-4111-8111-111111111111" }},
+		{name: "同部门跨项目共享主机", want: true, change: func(x *model.DeploymentTarget) { x.ProjectID = "22222222-2222-4222-8222-222222222222" }},
 		{name: "跨部门", change: func(x *model.DeploymentTarget) { x.DepartmentID = "33333333-3333-4333-8333-333333333333" }},
-		{name: "空项目", change: func(x *model.DeploymentTarget) { x.ProjectID = "" }},
+		{name: "基础设施不按项目缩减", want: true, change: func(x *model.DeploymentTarget) { x.ProjectID = "" }},
+		{name: "一台主机缺失不能判整组可用", change: func(x *model.DeploymentTarget) { x.HostIDs = []string{x.HostID, "missing-host"} }},
+		{name: "固定主机缺失", change: func(x *model.DeploymentTarget) { x.HostIDs = nil; x.HostID = "missing-host" }},
+		{name: "没有固定主机", change: func(x *model.DeploymentTarget) { x.HostIDs = nil; x.HostID = "" }},
+		{name: "全部取消不能回退旧单主机", change: func(x *model.DeploymentTarget) { x.HostIDs = []string{} }},
+		{name: "重复主机不能判定可用", change: func(x *model.DeploymentTarget) { x.HostIDs = []string{x.HostID, x.HostID} }},
 		{name: "空部门", change: func(x *model.DeploymentTarget) { x.DepartmentID = "" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -43,7 +48,7 @@ func TestDeploymentEnvironmentAvailabilityRequiresExactScope(t *testing.T) {
 			}
 		})
 	}
-	f.disableEnvironment(t)
+	f.disableHost(t)
 	if available, err := f.service.deploymentEnvironmentAvailable(context.Background(), f.db, target, "test_environment_disabled"); err != nil || available {
 		t.Fatalf("正常停用后仍可用于新配置: available=%t err=%v", available, err)
 	}
@@ -59,15 +64,15 @@ func TestDeploymentEnvironmentAvailabilityUsesSuppliedDatabaseAndSafeFailure(t *
 			// service.db 是另一个无查询预期的 Mock；误用它将使两边的预期均失败。
 			service, _ := newPipelineMockService(t)
 			database, mock := testutil.NewSQLMock(t)
-			target := model.DeploymentTarget{ID: "11111111-1111-4111-8111-111111111111", EnvironmentID: "22222222-2222-4222-8222-222222222222", ProjectID: "33333333-3333-4333-8333-333333333333", DepartmentID: "44444444-4444-4444-8444-444444444444"}
+			target := model.DeploymentTarget{ID: "11111111-1111-4111-8111-111111111111", HostID: "22222222-2222-4222-8222-222222222222", ProjectID: "33333333-3333-4333-8333-333333333333", DepartmentID: "44444444-4444-4444-8444-444444444444"}
 			var log bytes.Buffer
 			service.logger = slog.New(slog.NewJSONHandler(&log, nil))
 			canary := errors.New("ONLY_INTERNAL_ENVIRONMENT_LOOKUP_CANARY")
-			query := mock.ExpectQuery(`SELECT .* FROM "environments"`).WithArgs(target.EnvironmentID, target.ProjectID, target.DepartmentID, true, 1)
+			query := mock.ExpectQuery(`SELECT .* FROM "hosts"`).WithArgs(target.HostID, target.DepartmentID, true)
 			if fail {
 				query.WillReturnError(canary)
 			} else {
-				query.WillReturnRows(sqlmock.NewRows([]string{"uuid", "project_id", "department_id", "is_active"}).AddRow(target.EnvironmentID, target.ProjectID, target.DepartmentID, true))
+				query.WillReturnRows(sqlmock.NewRows([]string{"uuid", "project_id", "department_id", "is_active"}).AddRow(target.HostID, target.ProjectID, target.DepartmentID, true))
 			}
 			available, err := service.deploymentEnvironmentAvailable(context.Background(), database, target, "test_explicit_environment_database")
 			if fail {
@@ -93,7 +98,7 @@ func TestInactiveEnvironmentAllowsDraftSaveAndWorkflowDeactivation(t *testing.T)
 		}
 		t.Run(name, func(t *testing.T) {
 			f := newInactiveEnvironmentGuardFixture(t)
-			f.disableEnvironment(t)
+			f.disableHost(t)
 			if legacyActive {
 				// 仅隔离数据库夹具构造历史不一致状态，用于验证安全停用入口仍可用。
 				// 不把这次直接播种描述为用户可通过正常接口形成的操作序列。
@@ -141,7 +146,7 @@ func TestWorkflowEnvironmentDatabaseFailureIsNotReportedAsUnavailable(t *testing
 	const callback = "test:environment_lookup_error_only"
 	hits := 0
 	if err := f.db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
-		if tx.Statement.Table == "environments" {
+		if tx.Statement.Table == "hosts" {
 			hits++
 			tx.AddError(canary)
 		}
@@ -185,7 +190,7 @@ func assertEnvironmentFailureDiagnostic(t *testing.T, data []byte, operation str
 		if row["operation"] != operation {
 			continue
 		}
-		for key, value := range map[string]string{"level": "ERROR", "operation": operation, "deployment_target_id": target.ID, "environment_id": target.EnvironmentID, "project_id": target.ProjectID, "department_id": target.DepartmentID, "err": original.Error()} {
+		for key, value := range map[string]string{"level": "ERROR", "operation": operation, "deployment_target_id": target.ID, "project_id": target.ProjectID, "department_id": target.DepartmentID, "err": original.Error()} {
 			if row[key] != value {
 				t.Errorf("内部诊断字段不完整或原错误丢失: field=%s got=%v", key, row[key])
 			}
@@ -203,7 +208,7 @@ func TestKubernetesTargetAvailabilityWithoutEnvironmentUsesExactClusterScope(t *
 			var log bytes.Buffer
 			service.logger = slog.New(slog.NewJSONHandler(&log, nil))
 			canary := errors.New("ONLY_INTERNAL_CLUSTER_LOOKUP_CANARY")
-			query := mock.ExpectQuery(`SELECT .* FROM "kubernetes_clusters"`).WithArgs(target.RuntimeID, target.ProjectID, target.DepartmentID, true, 1)
+			query := mock.ExpectQuery(`SELECT .* FROM "kubernetes_clusters"`).WithArgs(target.RuntimeID, target.DepartmentID, true, 1)
 			rows := sqlmock.NewRows([]string{"uuid", "project_id", "department_id", "is_active"})
 			if scenario == "database-failed" {
 				query.WillReturnError(canary)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"edo/internal/config"
+	"edo/internal/database"
 	"edo/internal/hostcredential"
 	"edo/internal/model"
 	"edo/internal/secret"
@@ -47,18 +48,14 @@ func TestDiagnosticRedactionsOnlyFollowAuthorizedHostCredentialLoad(t *testing.T
 	if !reflect.DeepEqual(values, []string{bundle.Password, "", "", bundle.SudoPassword}) || result.Started || result.ExitCode != -1 || err == nil {
 		t.Fatalf("未在执行连接前取得准确脱敏值: result=%+v callback=%t err=%v", result, len(values) > 0, err)
 	}
-	for _, tc := range []struct{ name, hostID, environmentID string }{
-		{"missing-host", "missing-host", ""},
-		{"cross-project-group", host.ID, "other-project-environment"},
+	for _, tc := range []struct{ name, hostID string }{
+		{"missing-host", "missing-host"},
+		{"cross-department-host", host.ID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.environmentID != "" {
-				if err := db.Create(&model.Environment{ID: tc.environmentID, Name: tc.environmentID, IsActive: true, ProjectID: "project-b", DepartmentID: host.DepartmentID}).Error; err != nil {
-					t.Fatal(err)
-				}
-			}
 			called := false
-			_, err := service.RunHostDeploymentScript(context.Background(), Input{HostID: tc.hostID, EnvironmentID: tc.environmentID, Script: ":", Timeout: 30 * time.Second, OnDiagnosticRedactions: func(...string) { called = true }})
+			denied := database.WithDepartmentScope(context.Background(), database.DepartmentScope{UserID: "operator", ProjectID: "project-a", DepartmentID: "other-department"})
+			_, err := service.RunHostDeploymentScript(denied, Input{HostID: tc.hostID, Script: ":", Timeout: 30 * time.Second, OnDiagnosticRedactions: func(...string) { called = true }})
 			if !errors.Is(err, ErrHostUnavailable) || called {
 				t.Fatalf("主机拒绝后仍暴露脱敏秘密: callback=%t err=%v", called, err)
 			}

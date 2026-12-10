@@ -629,6 +629,7 @@ function editGroup(environment: InfrastructureEnvironment, mode: Exclude<GroupFo
 }
 
 async function saveGroup() {
+  if (groupSaving.value) return
   if (groupMode.value !== 'hosts' && !groupForm.name.trim()) {
     message.error('请输入分组名称')
     return
@@ -968,7 +969,7 @@ onBeforeUnmount(() => {
             <div><dt>认证方式</dt><dd>{{ selected.is_builtin ? '本地连接' : selected.ssh_auth_type === 'password' ? 'SSH 密码' : 'SSH 私钥' }}</dd></div>
             <div><dt>主机架构</dt><dd>{{ selected.architecture ? selected.architecture.toUpperCase() : '尚未检测' }}</dd></div>
             <div><dt>{{ t('resourceList.updated') }}</dt><dd>{{ formatTime(selected.updated_at) }}</dd></div>
-            <div><dt>所属环境</dt><dd>{{ selectedEnvironmentSummary }}</dd></div>
+            <div><dt>所属主机组</dt><dd>{{ selectedEnvironmentSummary }}</dd></div>
             <div class="resource-facts-wide"><dt>主机指纹</dt><dd>{{ selected.ssh_host_key_fingerprint || '本地无需 SSH 指纹' }}</dd></div>
           </dl>
         </section>

@@ -307,7 +307,7 @@ export const messages = {
     nav: {
       overview: 'Overview', delivery: 'Delivery', applicationsCode: 'Apps & Code', applications: 'Applications', repositories: 'Repositories', credentials: 'My Tokens',
       buildArtifacts: 'Build & Artifacts', buildPlans: 'Build Plans', registries: 'Registries', releaseManagement: 'Release Management', deploymentPlans: 'Deployment Plans',
-      environments: 'Environments', pipelinePlans: 'Pipelines', releasePlans: 'Release Plans', pipelineRuns: 'Pipeline Run Records', configurationFiles: 'Configuration & Secrets', deliveryVariables: 'Configuration & Secrets', applicationDatabases:'Application databases',environmentPolicies:'Environment protection',
+      environments: 'Host groups', pipelinePlans: 'Pipelines', releasePlans: 'Release Plans', pipelineRuns: 'Pipeline Run Records', configurationFiles: 'Configuration & Secrets', deliveryVariables: 'Configuration & Secrets', applicationDatabases:'Application databases',environmentPolicies:'Host group protection',
       platform: 'Platform', infrastructure: 'Infrastructure', domains: 'DNS', hosts: 'Hosts', containers: 'Hosts & Clusters',
       monitor: 'System Monitor', tasks: 'Tasks', logs: 'Logs', security: 'System & Security', settings: 'Settings', users: 'Users', roles: 'Roles & Permissions', audit: 'Audit Logs',
     },

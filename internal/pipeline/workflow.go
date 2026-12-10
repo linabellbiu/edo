@@ -1054,7 +1054,7 @@ func (s *Service) validateWorkflowWithMode(
 		plan, target, err := s.resolveInlineDeploymentPlan(ctx, application, "", tasks[i])
 		if err != nil {
 			s.logger.ErrorContext(ctx, "校验流水线自定义部署失败", "operation", "workflow_inline_validate", "node_id", tasks[i].ID, "err", err)
-			issues = append(issues, WorkflowIssue{Code: "invalid_inline_deployment", Message: "自定义部署方案的环境或执行目标不可用", NodeID: tasks[i].ID})
+			issues = append(issues, WorkflowIssue{Code: "invalid_inline_deployment", Message: "自定义部署方案的执行目标不可用", NodeID: tasks[i].ID})
 			continue
 		}
 		tasks[i].Config.DeploymentPlanID = plan.ID
@@ -1257,7 +1257,7 @@ func (s *Service) validateWorkflowWithMode(
 					if err != nil {
 						issues = append(issues, WorkflowIssue{Code: "deployment_environment_check_failed", Message: errDeploymentEnvironmentCheckFailed.Error(), NodeID: node.ID, StageID: stage.ID})
 					} else if !available {
-						issues = append(issues, WorkflowIssue{Code: "deployment_environment_unavailable", Message: "部署任务所选环境不存在、已停用或不属于当前项目", NodeID: node.ID, StageID: stage.ID})
+						issues = append(issues, WorkflowIssue{Code: "deployment_environment_unavailable", Message: "部署任务所选主机或集群不存在、已停用或不属于当前部门", NodeID: node.ID, StageID: stage.ID})
 					}
 				}
 			case model.WorkflowNodeTrigger:
@@ -1896,7 +1896,7 @@ func (s *Service) newStageResolvedWorkflowRunWithDatabase(
 						// 现场重名及资源权限由本任务实际执行的 DeployTemplate 在写入前复核，
 						// 不在创建整条流水线时重复探测下游集群。
 					}
-					resource = "部署环境"
+					resource = "执行主机或集群"
 					available, environmentErr := s.deploymentEnvironmentAvailable(ctx, database, target, "pipeline_run_environment_validate")
 					if environmentErr != nil {
 						return environmentErr
@@ -2103,7 +2103,7 @@ func (s *Service) newStageResolvedWorkflowRunWithDatabase(
 						policies[task.ID] = *policy
 						if policy.RequireApproval {
 							gateID := "policy-" + sha256Digest([]byte(task.ID))[:24]
-							tasks = append(tasks, model.WorkflowNode{ID: gateID, Name: "环境发布审核", Type: model.WorkflowNodeApproval})
+							tasks = append(tasks, model.WorkflowNode{ID: gateID, Name: "主机组发布审核", Type: model.WorkflowNodeApproval})
 							policies[gateID] = *policy
 						}
 					}
