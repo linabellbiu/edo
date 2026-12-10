@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -100,6 +101,13 @@ type Service struct {
 	monitorMu          *sync.Mutex
 	monitorClients     map[string]monitorClientEntry
 	containerSnapshots *cache.SnapshotStore[[]Container]
+	// 构建器存储回收要避开正在运行的构建，计数与时间在克隆之间共享。
+	builderBuilds *builderBuildState
+}
+
+type builderBuildState struct {
+	active atomic.Int64
+	last   atomic.Int64
 }
 
 // WithTransaction 让 Docker 连接校验与上层聚合资源共享同一个数据库事务。
@@ -129,6 +137,7 @@ func NewService(db *gorm.DB, secrets *secret.Manager, cfg config.Runtime) *Servi
 		monitorMu:          &sync.Mutex{},
 		monitorClients:     make(map[string]monitorClientEntry),
 		containerSnapshots: cache.NewSnapshotStore[[]Container](128, time.Minute, 10*time.Minute),
+		builderBuilds:      &builderBuildState{},
 	}
 }
 

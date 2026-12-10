@@ -155,6 +155,8 @@ docker compose run --rm --no-deps --user 0 --entrypoint tar -v "$PWD:/backup" po
 
 `docker compose down` 保留 bind 数据和命名卷；构建器命名卷另有镜像、缓存和本地发布的应用运行环境，其应用数据要独立备份。不要使用 `down -v` 或清空 `data/` 重启系统。
 
+隔离构建器会在没有构建任务时回收构建缓存和悬空镜像，默认保留最近 7 天、最多 5 GiB，不影响正在运行的应用容器。需要放宽或关闭时调整 `EDO_DOCKER_BUILDER_GC_*`，见 [运行时配置](runtime-configuration.md)。
+
 ## 数据库 DSN 示例
 
 只在首次初始化选择数据库；不支持运行后的跨库复制、转换或切换。

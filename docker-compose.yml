@@ -143,6 +143,10 @@ services:
       # Compose 内置构建器固定使用自动签发的 mTLS，禁止被 .env 降级为明文 2375。
       EDO_DOCKER_BUILDER_HOST: tcp://docker-builder:2376
       EDO_DOCKER_BUILDER_TLS_CERT_PATH: /certs/client
+      # 构建缓存与悬空镜像默认每天回收一次，保留 7 天内和 5 GiB 以内的缓存；间隔设为 0s 关闭。
+      EDO_DOCKER_BUILDER_GC_INTERVAL: ${EDO_DOCKER_BUILDER_GC_INTERVAL:-24h}
+      EDO_DOCKER_BUILDER_GC_KEEP: ${EDO_DOCKER_BUILDER_GC_KEEP:-168h}
+      EDO_DOCKER_BUILDER_GC_MAX_BYTES: ${EDO_DOCKER_BUILDER_GC_MAX_BYTES:-5368709120}
     command: ["server"]
     volumes:
       - ./data:/app/data

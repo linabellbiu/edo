@@ -135,6 +135,10 @@ type Runtime struct {
 	TerminalMaxDuration      time.Duration `env:"EDO_RUNTIME_TERMINAL_MAX_DURATION"`
 	DockerBuilderHost        string        `env:"EDO_DOCKER_BUILDER_HOST"`
 	DockerBuilderTLSCertPath string        `env:"EDO_DOCKER_BUILDER_TLS_CERT_PATH"`
+	// 构建器存储回收：只回收 EDO 自己管理的构建器，间隔为 0 时关闭。
+	BuilderGCInterval time.Duration `env:"EDO_DOCKER_BUILDER_GC_INTERVAL"`
+	BuilderGCKeep     time.Duration `env:"EDO_DOCKER_BUILDER_GC_KEEP"`
+	BuilderGCMaxBytes int64         `env:"EDO_DOCKER_BUILDER_GC_MAX_BYTES"`
 }
 
 type Scheduler struct {
@@ -262,6 +266,9 @@ func Load() (Config, error) {
 			ConnectTimeout:      10 * time.Second,
 			RequestTimeout:      30 * time.Second,
 			TerminalMaxDuration: 2 * time.Hour,
+			BuilderGCInterval:   24 * time.Hour,
+			BuilderGCKeep:       7 * 24 * time.Hour,
+			BuilderGCMaxBytes:   5 * 1024 * 1024 * 1024,
 		},
 		Scheduler: Scheduler{PollInterval: defaultSchedulerPoll},
 		Artifacts: Artifacts{
@@ -368,6 +375,9 @@ func (c Config) Validate() error {
 	}
 	if !validDockerBuilderRuntime(c.Runtime.DockerBuilderHost, c.Runtime.DockerBuilderTLSCertPath) {
 		return errors.New("Docker 构建运行时地址无效")
+	}
+	if c.Runtime.BuilderGCInterval < 0 || c.Runtime.BuilderGCKeep < 0 || c.Runtime.BuilderGCMaxBytes < 0 {
+		return errors.New("Docker 构建器存储回收配置无效")
 	}
 	if c.Scheduler.PollInterval < time.Second || c.Scheduler.PollInterval > time.Minute {
 		return errors.New("定时任务扫描间隔必须在 1 秒到 1 分钟之间")

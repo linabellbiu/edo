@@ -58,6 +58,32 @@ func TestLoadParsesTypedEnvironmentValues(t *testing.T) {
 	}
 }
 
+func TestLoadParsesBuilderMaintenanceSettings(t *testing.T) {
+	t.Setenv("EDO_DOCKER_BUILDER_HOST", "tcp://builder.example.com:2376")
+	t.Setenv("EDO_DOCKER_BUILDER_TLS_CERT_PATH", "/certs/client")
+	for _, key := range []string{"EDO_DOCKER_BUILDER_GC_INTERVAL", "EDO_DOCKER_BUILDER_GC_KEEP", "EDO_DOCKER_BUILDER_GC_MAX_BYTES"} {
+		t.Setenv(key, "")
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("加载构建器回收默认值失败: %v", err)
+	}
+	if cfg.Runtime.BuilderGCInterval != 24*time.Hour || cfg.Runtime.BuilderGCKeep != 168*time.Hour || cfg.Runtime.BuilderGCMaxBytes != 5<<30 {
+		t.Fatalf("构建器回收默认值错误：%s %s %d",
+			cfg.Runtime.BuilderGCInterval, cfg.Runtime.BuilderGCKeep, cfg.Runtime.BuilderGCMaxBytes)
+	}
+	t.Setenv("EDO_DOCKER_BUILDER_GC_INTERVAL", "0s")
+	t.Setenv("EDO_DOCKER_BUILDER_GC_KEEP", "48h")
+	t.Setenv("EDO_DOCKER_BUILDER_GC_MAX_BYTES", "1073741824")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("加载构建器回收覆盖值失败: %v", err)
+	}
+	if cfg.Runtime.BuilderGCInterval != 0 || cfg.Runtime.BuilderGCKeep != 48*time.Hour || cfg.Runtime.BuilderGCMaxBytes != 1<<30 {
+		t.Fatal("构建器回收覆盖值未生效")
+	}
+}
+
 func TestLoadRejectsInvalidBoolean(t *testing.T) {
 	t.Setenv("EDO_AUTH_COOKIE_SECURE", "invalid")
 	if _, err := Load(); err == nil {
@@ -88,6 +114,14 @@ func TestValidateRejectsInvalidStreamCapacity(t *testing.T) {
 	cfg.NATS.MaxBytes = 0
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("无效的 NATS Stream 容量必须被拒绝")
+	}
+}
+
+func TestValidateRejectsNegativeBuilderMaintenance(t *testing.T) {
+	cfg := validConfig()
+	cfg.Runtime.BuilderGCInterval = -time.Hour
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("负数的构建器回收间隔必须被拒绝")
 	}
 }
 

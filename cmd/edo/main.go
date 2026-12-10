@@ -569,6 +569,13 @@ func runServer(ctx context.Context, cfg config.Config, logger *slog.Logger, runt
 		return errors.New("制品服务初始化失败")
 	}
 	dockerService := dockerengine.NewService(resources.Database, secretManager, cfg.Runtime)
+	// 构建缓存和悬空镜像只增不减会占满构建器磁盘，后台按容量与时间回收；
+	// 使用宿主 Docker 时不清理，那里还有用户自己的镜像和缓存。
+	dockerService.StartBuilderMaintenance(serviceCtx, logger, dockerengine.BuilderStorageConfig{
+		Interval: cfg.Runtime.BuilderGCInterval,
+		Keep:     cfg.Runtime.BuilderGCKeep,
+		MaxBytes: cfg.Runtime.BuilderGCMaxBytes,
+	})
 	kubernetesService := kube.NewService(resources.Database, secretManager, cfg.Runtime)
 	kubernetesService.ConfigureInventoryMonitoring()
 	kubernetesService.ConfigureNodeMonitoring(resources.Redis.Client(), resources.Redis.Key("kubernetes", "node-metrics"), logger)

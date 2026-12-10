@@ -458,6 +458,8 @@ func (s *Service) runBuildxCommand(
 	if _, err := exec.LookPath("docker"); err != nil {
 		return errors.New("Docker CLI 未安装，无法执行 BuildKit 构建")
 	}
+	s.beginBuilderBuild()
+	defer s.endBuilderBuild()
 	if !ValidBuildArgs(options.BuildArgs) || !validBuildSecrets(options.Secrets) {
 		return errors.New("Docker 构建参数无效或与构建运行时变量冲突")
 	}
