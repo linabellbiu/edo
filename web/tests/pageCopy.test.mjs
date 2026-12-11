@@ -15,12 +15,28 @@ test('页面操作栏只保留操作与真实摘要，不再重复页面标题�
   }
 })
 
-test('组织页不再重复导航标题，内容从组织架构与当前部门开始', () => {
+test('组织页不再重复导航标题，范围保留在组织架构树中', () => {
   const organization = source('OrganizationView.vue')
   assert.ok(organization.includes('workspace.organizationStructure'))
   const occurrences = (organization.match(/workspace\.organization'/g) || []).length
   assert.equal(occurrences, 1, '导航标题只保留为可访问名称')
   assert.ok(!/<h[12][^>]*>[^<]*workspace\.organization'/.test(organization), '组织页内容区不得重复导航标题')
+})
+
+test('组织成员区直接显示紧凑筛选和操作，不保留部门摘要、重复成员标题或空标题栏', () => {
+  const organization = source('OrganizationView.vue')
+  const main = organization.match(/<section class="directory-main"[\s\S]*?<\/section>/)?.[0] || ''
+  assert.ok(main.includes(':aria-label="currentTitle"'), '保留当前范围的可访问名称')
+  assert.doesNotMatch(main, /<(?:header|h[1-3])\b/, '右侧不再插入大标题或成员计数标题')
+  for (const name of ['directory-main-header','directory-heading','directory-summary','directory-eyebrow','directory-path']) {
+    assert.ok(!organization.includes(name), `删除摘要及无用样式：${name}`)
+  }
+  assert.ok(main.includes('directory-member-filters') && main.includes('directory-member-actions'))
+  assert.ok(main.includes('directory-member-table'), '保留真实成员列表')
+  assert.match(main, /v-if="memberDirectoryAllowed\|\|!canReadDepartments\|\|canAddUserToDepartment\(selected\)\|\|canCreateUserInDepartment\(selected\)" class="directory-member-toolbar"/, '没有筛选或操作时不留空栏')
+  assert.match(main, /class="edo-segmented-tabs directory-status-tabs" role="group"/, '复用全站分段控件，不使用未定义样式')
+  assert.match(main, /:aria-pressed="userStatus===item.key"/, '选中状态与共用样式及辅助技术一致')
+  assert.ok(!main.includes('class="edo-tabs '))
 })
 
 test('空状态使用紧凑尺寸，不再用大面积留白填充', () => {

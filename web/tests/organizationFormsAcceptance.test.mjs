@@ -185,7 +185,28 @@ test('成员面板只展示直属成员，分页随筛选及部门切换复位�
   h.state.selectOrganizationNode(['child']);await Promise.resolve()
   assert.equal(h.state.filteredMembers.value.length,0);assert.equal(h.state.membersMissing.value,false)
   h.state.members.value=[]
-  assert.equal(h.state.membersMissing.value,true);assert.equal(h.state.memberCount.value,1)
+  assert.equal(h.state.membersMissing.value,true);assert.equal(h.state.selected.value.member_count,1)
+})
+
+test('紧凑状态筛选保留直属范围、角色和搜索，切换状态不写数据并复位分页',async t=>{
+  const h=harness(t,'../src/views/OrganizationView.vue',{codes:['user.read','department.read']})
+  h.state.rows.value=[{id:'department-a',name:'研发',parent_id:'',member_count:3}]
+  h.state.members.value=[
+    {id:'active',username:'match-active',department_id:'department-a',is_active:true,role_ids:['reader']},
+    {id:'inactive',username:'match-inactive',department_id:'department-a',is_active:false,role_ids:['reader']},
+    {id:'other-role',username:'match-other',department_id:'department-a',is_active:true,role_ids:['writer']},
+    {id:'other-department',username:'match-outside',department_id:'department-b',is_active:true,role_ids:['reader']},
+  ]
+  h.state.selectOrganizationNode(['department-a'])
+  h.state.memberQuery.value='match';h.state.userRoleID.value='reader'
+  for(const [status,ids] of [['active',['active']],['inactive',['inactive']],['all',['active','inactive']]]){
+    h.state.memberPage.value=3;h.state.userStatus.value=status;await Promise.resolve()
+    assert.equal(h.state.memberPage.value,1)
+    assert.deepEqual(h.state.filteredMembers.value.map(item=>item.id),ids)
+  }
+  assert.equal(h.state.selected.value.id,'department-a')
+  assert.equal(h.state.memberQuery.value,'match');assert.equal(h.state.userRoleID.value,'reader')
+  assert.deepEqual(writes(h),[])
 })
 
 test('公司和部门保存区分创建及更新，空名称不发送，接口失败保留编辑草稿',async t=>{

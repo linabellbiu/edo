@@ -193,14 +193,7 @@ const filteredMembers=computed(()=>{
   return `${member.nickname} ${member.username} ${deptName} ${roleText}`.toLowerCase().includes(keyword)
  })
 })
-const memberCount=computed(()=>selected.value?.member_count??(membersLoaded.value&&!loading.value?scopedMembers.value.length:null))
 const membersMissing=computed(()=>rows.value.length>0&&membersLoaded.value&&!scopedMembers.value.length&&(selected.value?selected.value.member_count>0:rows.value.some(row=>row.member_count>0)))
-const childCount=computed(()=>selected.value?rows.value.filter(row=>row.parent_id===selected.value?.id).length:rows.value.length)
-const ancestors=computed(()=>{
- const result:Department[]=[],seen=new Set<string>();let id=selected.value?.parent_id
- while(id&&!seen.has(id)){seen.add(id);const row=rows.value.find(row=>row.id===id);if(!row)break;result.unshift(row);id=row.parent_id}
- return result
-})
 const showMemberActions=computed(()=>canUpdateUser.value||canDeleteUser.value)
 const memberColumns=computed(()=>[
  {title:t('workspace.memberName'),key:'name',width:210},
@@ -639,7 +632,7 @@ onMounted(load)
     <template #title="node">
      <div class="directory-tree-node" :class="{'is-company':!node.department}" :data-department-id="node.department?.id">
       <Building2 v-if="!node.department" :size="17" class="directory-node-icon" aria-hidden="true"/><FolderClosed v-else :size="16" class="directory-node-icon" aria-hidden="true"/>
-      <span class="directory-node-name" :title="node.title">{{node.title}}</span>
+      <span class="directory-node-name" :title="[node.title,node.department?.description||(!node.department?company.description:'')].filter(Boolean).join('\n')">{{node.title}}</span>
       <span v-if="node.department" class="directory-node-count" :aria-label="`${t('workspace.memberCount')} ${node.department.member_count??'—'}`">{{node.department.member_count??'—'}}</span>
       <span class="directory-node-actions" @click.stop @keydown.stop>
        <a-button v-if="auth.canAny(['department.create'])" type="text" size="small" :disabled="loading||saving" :aria-label="node.department?`${t('workspace.addChildDepartment')} ${node.title}`:t('workspace.createDepartment')" @click="addDepartment(node.department?.id||'')"><Plus :size="14"/></a-button>
@@ -660,25 +653,19 @@ onMounted(load)
   </a-spin>
  </aside>
  <section class="directory-main" :aria-label="currentTitle">
-  <header v-if="canReadDepartments" class="directory-main-header">
-   <nav v-if="selected" class="directory-path" :aria-label="t('workspace.departmentPath')"><button type="button" @click="selectOrganizationNode(['company'])">{{company.name||t('workspace.company')}}</button><template v-for="ancestor in ancestors" :key="ancestor.id"><ChevronRight :size="12" aria-hidden="true"/><button type="button" @click="selectOrganizationNode([ancestor.id])">{{ancestor.name}}</button></template></nav>
-   <div v-else class="directory-eyebrow">{{t('workspace.company')}}</div>
-   <div class="directory-heading"><span class="directory-heading-icon" aria-hidden="true"><FolderClosed v-if="selected" :size="22"/><Building2 v-else :size="23"/></span><div><h2>{{currentTitle}}</h2><p v-if="selected?.description||(!selected&&company.description)">{{selected?.description||company.description}}</p><span class="directory-summary">{{t(selected?'workspace.subdepartmentTotal':'workspace.departmentTotal',{count:childCount})}}</span></div></div>
-  </header>
-  <div class="directory-member-toolbar">
-   <h3>{{t('workspace.directoryMembers')}}<span>{{hasMemberFilters?`${filteredMembers.length} / ${memberCount??scopedMembers.length}`:(memberCount??'—')}}</span></h3>
-   <div class="directory-member-actions">
+  <div v-if="memberDirectoryAllowed||!canReadDepartments||canAddUserToDepartment(selected)||canCreateUserInDepartment(selected)" class="directory-member-toolbar">
+   <div v-if="memberDirectoryAllowed" class="directory-member-filters">
+    <a-input-search v-model:value="memberQuery" class="directory-member-search" :placeholder="t('workspace.memberSearchFull')" :aria-label="t('workspace.memberSearchFull')" allow-clear/>
+    <div class="edo-segmented-tabs directory-status-tabs" role="group" :aria-label="t('workspace.status')">
+     <button v-for="item in userStatusTabs" :key="item.key" type="button" class="edo-tab-item" :aria-pressed="userStatus===item.key" @click="userStatus=item.key">{{item.label}}</button>
+    </div>
+    <a-select :value="userRoleID||undefined" @update:value="userRoleID=String($event||'')" class="directory-role-filter" allow-clear show-search option-filter-prop="label" :placeholder="t('workspace.filterByRole')" :aria-label="t('workspace.filterByRole')" :options="userRoleOptions"/>
+   </div>
+   <div v-if="!canReadDepartments||canAddUserToDepartment(selected)||canCreateUserInDepartment(selected)" class="directory-member-actions">
     <a-button v-if="!canReadDepartments" :loading="loading||membersLoading" @click="load"><RefreshCw :size="15" aria-hidden="true"/>{{t('workspace.refresh')}}</a-button>
     <a-button v-if="canAddUserToDepartment(selected)" class="edo-button-soft" :disabled="loading||saving" @click="openAddUser(selected?.id||'')"><UserPlus :size="15" aria-hidden="true"/>{{t('workspace.addUser')}}</a-button>
     <a-button v-if="canCreateUserInDepartment(selected)" type="primary" :disabled="loading||saving" @click="openCreateUser(selected?.id||'')"><Plus :size="15" aria-hidden="true"/>{{t('workspace.createUser')}}</a-button>
    </div>
-  </div>
-  <div v-if="memberDirectoryAllowed" class="directory-member-filters">
-   <a-input-search v-model:value="memberQuery" class="directory-member-search" :placeholder="t('workspace.memberSearchFull')" :aria-label="t('workspace.memberSearchFull')" allow-clear/>
-   <div class="edo-tabs directory-status-tabs" role="radiogroup" :aria-label="t('workspace.status')">
-    <button v-for="item in userStatusTabs" :key="item.key" type="button" role="radio" class="edo-tab-item" :class="{'is-active':userStatus===item.key}" :aria-checked="userStatus===item.key" @click="userStatus=item.key">{{item.label}}</button>
-   </div>
-   <a-select v-model:value="userRoleID" class="directory-role-filter" allow-clear show-search option-filter-prop="label" :placeholder="t('workspace.filterByRole')" :aria-label="t('workspace.filterByRole')" :options="userRoleOptions"/>
   </div>
   <div v-if="!memberDirectoryAllowed" class="directory-message"><a-alert :message="t('workspace.memberAccessDenied')" type="info" show-icon/></div>
   <div v-else-if="membersError" class="directory-message"><a-alert :message="membersError" type="warning" show-icon/></div>
@@ -852,21 +839,9 @@ onMounted(load)
 .directory-node-actions :deep(.ant-btn:hover){color:var(--edo-primary);background:var(--edo-surface)}
 .directory-tree-empty{padding:12px 10px;color:var(--edo-muted);font-size:12px}
 .directory-main{min-width:0}
-.directory-main-header{min-height:132px;padding:18px 24px;border-bottom:1px solid var(--edo-border)}
-.directory-path,.directory-eyebrow{display:flex;align-items:center;gap:6px;min-height:20px;margin-bottom:12px;color:var(--edo-muted);font-size:12px;flex-wrap:wrap}
-.directory-path button{padding:0;border:0;background:transparent;color:inherit;cursor:pointer;overflow-wrap:anywhere}
-.directory-path button:hover{color:var(--edo-primary)}
-.directory-heading{display:flex;align-items:flex-start;gap:13px}
-.directory-heading>div{min-width:0}
-.directory-heading-icon{display:flex;align-items:center;justify-content:center;flex:none;width:44px;height:44px;border-radius:10px;background:var(--edo-primary-soft);color:var(--edo-primary)}
-.directory-heading h2{margin:0 0 4px;font-size:20px;font-weight:600;line-height:1.45;overflow-wrap:anywhere}
-.directory-heading p{margin:0 0 5px;color:var(--edo-muted);font-size:13px;line-height:1.6;overflow-wrap:anywhere}
-.directory-summary{color:var(--edo-muted);font-size:12px}
-.directory-member-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px 16px;padding:16px 24px 12px}
-.directory-member-toolbar h3{display:flex;align-items:center;gap:8px;margin:0;font-size:14px;font-weight:600;white-space:nowrap}
-.directory-member-toolbar h3>span{padding:0 7px;border-radius:9px;background:var(--edo-surface-soft);color:var(--edo-muted);font-size:12px;font-weight:400;font-variant-numeric:tabular-nums}
-.directory-member-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}
-.directory-member-filters{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:0 24px 14px}
+.directory-member-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:10px 12px;padding:12px 24px}
+.directory-member-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0;margin-inline-start:auto}
+.directory-member-filters{display:flex;align-items:center;flex-wrap:wrap;gap:10px;min-width:0;max-width:100%}
 .directory-member-search{width:240px;max-width:100%}
 .directory-role-filter{width:180px;max-width:100%}
 .directory-status-tabs{flex:none}
@@ -897,7 +872,7 @@ onMounted(load)
 .directory-empty{padding:38px 12px;color:var(--edo-muted);font-size:13px}
 .directory-empty svg{display:block;margin:0 auto 10px;opacity:.6}
 .directory-empty p{margin:0}
-.directory-path button:focus-visible,.directory-department-link:focus-visible{outline:2px solid var(--edo-primary);outline-offset:4px;border-radius:2px}
+.directory-department-link:focus-visible{outline:2px solid var(--edo-primary);outline-offset:4px;border-radius:2px}
 .drawer-alert{margin-bottom:16px}
 .drawer-actions{display:flex;justify-content:flex-end;gap:8px}
 .access-role-section{padding:14px 16px;border:1px solid var(--edo-border);border-radius:9px;background:var(--edo-surface-soft)}
@@ -926,7 +901,7 @@ onMounted(load)
 .override-row b :deep(.ant-tag){margin-inline-start:6px}
 .override-row small{margin-top:2px;color:var(--edo-muted);font-size:12px}
 .override-row code{margin-top:3px;color:var(--edo-muted);font-size:11px;opacity:.75}
-@media(max-width:1050px){.directory-workspace{grid-template-columns:256px minmax(0,1fr)}.directory-main-header{padding:18px}.directory-member-toolbar{padding:16px 18px 10px}.directory-member-filters{padding:0 18px 12px}.directory-member-table{padding:0 18px 18px}}
-@media(max-width:760px){.directory-workspace{grid-template-columns:minmax(0,1fr);min-height:0}.directory-nav{max-height:290px;overflow-y:auto;border-right:0;border-bottom:1px solid var(--edo-border)}.directory-nav-heading{padding-top:16px}.directory-main-header{min-height:0;padding:16px}.directory-heading h2{font-size:18px}.directory-member-toolbar{padding:14px 16px 10px}.directory-member-filters{padding:0 16px 12px}.directory-member-search,.directory-role-filter{flex:1;min-width:160px;width:auto}.directory-member-table{padding:0 12px 16px}.directory-message{margin:0 16px 16px}.permission-editor-toolbar{grid-template-columns:1fr}.override-row{flex-direction:column;align-items:flex-start}}
+@media(max-width:1050px){.directory-workspace{grid-template-columns:256px minmax(0,1fr)}.directory-member-toolbar{padding:12px 18px}.directory-member-table{padding:0 18px 18px}}
+@media(max-width:760px){.directory-workspace{grid-template-columns:minmax(0,1fr);min-height:0}.directory-nav{max-height:290px;overflow-y:auto;border-right:0;border-bottom:1px solid var(--edo-border)}.directory-nav-heading{padding-top:16px}.directory-member-toolbar{padding:12px 16px}.directory-member-search,.directory-role-filter{flex:1;min-width:160px;width:auto}.directory-member-table{padding:0 12px 16px}.directory-message{margin:0 16px 16px}.permission-editor-toolbar{grid-template-columns:1fr}.override-row{flex-direction:column;align-items:flex-start}}
 @media(prefers-reduced-motion:reduce){.directory-chevron{transition:none}}
 </style>
