@@ -278,8 +278,9 @@ func (d dependencies) discoverConfigurations(tx *gorm.DB, projectIDs []string) e
 	}
 
 	var variables []model.DeliveryVariable
+	// Table/Scan 没有模型字段映射，MySQL 保留字须按当前方言引用。
 	if err := transferTable(tx, projectIDs, "delivery_variables", true).
-		Select("uuid, project_id, application_id, environment_id, name, kind, usage, auto_deploy").Scan(&variables).Error; err != nil {
+		Select("uuid, project_id, application_id, environment_id, name, kind, " + tx.Statement.Quote("usage") + ", auto_deploy").Scan(&variables).Error; err != nil {
 		return fmt.Errorf("读取交付变量依赖: %w", err)
 	}
 	varIndex := make(map[string]map[string][]model.DeliveryVariable)
