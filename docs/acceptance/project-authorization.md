@@ -31,7 +31,7 @@
 - 使用 `deply/authz-validation/` 下的隔离数据库、Redis、NATS、API（18888）与 Web（18889）执行，不读取开发机 Kubernetes 配置，不修改既有 18081 实例、根 `.env` 或业务卷。隔离实例未连接 Docker Socket。页面与数据库验收后，已按记录的进程身份和测试标签清理隔离进程、四个容器、网络及专用 MySQL 卷，并移除临时密钥；原 18081 实例的 API、数据库、Redis、NATS 与构建器健康均正常。
 - 页面截图：`role-reopened-dark.png`、`role-reopened-narrow.png`、`role-conflict-preserves-draft.png`、`infrastructure-confirmation.png`、`infrastructure-dark-empty-confirmation.png`、`infrastructure-narrow.png`。截图和运行日志保留在上述已忽略目录，不提交账户密码或数据库凭据。
 - 正常业务 API 及数据库证据：`ui-api-result.json`、`ui-business-write-result.json`、`ui-business-write-db.txt`。应用使用明确标记的合成仓库配置和空流水线，不代表真实检出、构建或发布通过。
-- 前端相关组件/事件回归 155 项通过（`frontend-integration-final.log`）；`npm run build` 包含 TypeScript 检查并通过（`web-build-final.log`）。Go API 最终源码编译通过（`go-build-final.log`）。
+- 前端相关组件/事件回归 155 项通过（`frontend-integration-final.log`）；补齐合并候选 API 与同身份核验的旧夹具后，本地前端全套 2233 项通过（`frontend-full-final.log`），未降低权限、草稿或旧响应断言。`npm run build` 包含 TypeScript 检查并通过（`web-build-final.log`）。Go API 最终源码编译通过（`go-build-final.log`）。
 - Go 竞态回归使用有界包并行。非 HTTP 包通过；首轮中已修复的包分别完整重跑。HTTP 按固定测试清单分批覆盖全部顶层用例，汇总见 `go-regression-aggregate.json`：首轮 `go-full-final.log`、后续 `http-remainder-final.log` / `http-last-final.log`、最终 `stream-authorization-final.log`。初次总时限中断、修复前连接等待和旧夹具失败原样保留，不把原始全量命令改称一次通过。
 - 长连接撤权夹具明确用 `HasCasbinPermission` 检查旧策略，再按动作所属的平台/项目范围检查真实数据库拒绝；保留撤权前允许及撤权后立即拒绝断言，不用已经收紧的公共鉴权入口冒充旧策略。相关竞态回归通过。
 - 未配置的可选 Docker/Compose 真执行、官方 k3d 工具、Linux 专有脚本和其他外部服务联调保留原跳过记录，不计入本批通过；本次三种数据库真实授权迁移另有上述独立证据。
@@ -39,6 +39,7 @@
 - 实际页面验收发现等价用户资料替换会清除基础设施抽屉草稿及确认，已修正为按身份字段比较；新增回归先复现失败，再验证修复。短暂核验仍暂停写入，真实身份/权限变化仍清理旧上下文。
 - 完整回归中同步修复监控规则的来源项目丢失：创建时核验显式来源，渠道、后台任务和通知沿用规则保存的原项目及部门；切换当前项目不迁移规则。保留部门可见范围及跨部门拒绝。
 - 原有 `deployment.read` 等读取权限仍可获取本部门脱敏目录元数据，不把项目使用授权解释为收回既有读取合同；专用部署候选按项目授权过滤。主机修改、终端、Exec、凭据及 K3s 动作继续单独鉴权。
+- 首轮远端 CI 已通过三库真实迁移、Docker 真实构建发布链路、SQLite HTTP 和 SQLite/MySQL 流水线回归。另发现仓库删除测试中的待回写记录缺少 `next_attempt_at`，MySQL 严格模式拒绝写入；已为夹具补充真实有效时间，SQLite/MySQL 竞态回归通过（`sqlite-repository-regression.log`、`mysql-repository-regression.log`），仍验证待回写时阻止删除及完成后允许软删除，不放宽数据库日期检查。
 - 原生 K3s 同部门共享主机的正向回归显式授予 `kubernetes.node.create`，并保留缺少该权限时无远程调用的拒绝用例；不以移除节点权限检查解决测试。
 - 既有自动化回归发现事务内审核授权仍调用根连接，新增的项目模式读取会等待同一连接释放。已改为真实 Casbin 策略与调用方事务内的当前权限同时核对，保留个人拒绝、撤权及存储失败断言；继承/独立模式正向控制和整个相关包竞态测试通过。未恢复隐藏的 SQL 页面，也未执行真实 SQL 工单。
 

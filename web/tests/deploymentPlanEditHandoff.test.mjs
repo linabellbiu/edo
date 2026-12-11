@@ -57,7 +57,7 @@ async function harness(initialPermissions = ['deployment_plan.read', 'deployment
     'ant-design-vue': { message: { error: value => errors.push(value), success() {} } },
     'lucide-vue-next': Object.fromEntries(['FileUp', 'Plus', 'RefreshCw', 'Trash2'].map(name => [name, pass('i')])),
     '@/stores/auth': { useAuthStore: () => auth },
-    '@/api/client': { __esModule: true, default: { get: async path => { assert.equal(path, '/deployment-plans'); reads.push(path); return { data: { deployment_plans: readRequest ? await readRequest(records.value) : records.value } } }, post: noNetwork('post'), put: noNetwork('put'), delete: noNetwork('delete') } },
+    '@/api/client': { __esModule: true, default: { get: async path => { assert.ok(['/deployment-plans', '/deployment-plans/infrastructure-options'].includes(path), `意外读取 ${path}`); reads.push(path); return { data: path === '/deployment-plans/infrastructure-options' ? { hosts: [], environments: [], clusters: [], endpoints: [] } : { deployment_plans: readRequest ? await readRequest(records.value) : records.value } } }, post: noNetwork('post'), put: noNetwork('put'), delete: noNetwork('delete') } },
     '@/api/resources': { apiErrorMessage: error => error.message },
     '@/api/infrastructure': { environmentIDsOf: host => host.environment_ids || [], listEnvironments: async () => [], listHosts: async () => [] },
     '@/utils/resourceList': { useResourceList: (...args) => { const state = resourceList.useResourceList(...args); vue.watch(state.detailOpen, value => { if (!value) trace.push('detail-close') }, { flush: 'sync' }); return state } },
@@ -83,7 +83,9 @@ async function harness(initialPermissions = ['deployment_plan.read', 'deployment
     '@/components/DeliveryDefaultsDrawer.vue': { __esModule: true, default: { setup: () => () => null } },
     '@/styles/plan-list.css': {},
   }
-  const component = load(script, modules, { localStorage: { getItem: () => 'project' }, window: { addEventListener() {}, removeEventListener() {} } }).default
+  const storage = { getItem: () => 'project' }
+  modules['@/api/projectInfrastructureAuthorization'] = loadFrontend('../src/api/projectInfrastructureAuthorization.ts', modules, { localStorage: storage })
+  const component = load(script, modules, { localStorage: storage, window: { addEventListener() {}, removeEventListener() {} } }).default
   const root = element('root'), app = renderer.createApp(component)
   let table
   app.component('a-table', { props: ['columns', 'dataSource', 'pagination', 'rowClassName'], setup: (p, { attrs, slots }) => {
@@ -106,6 +108,7 @@ async function harness(initialPermissions = ['deployment_plan.read', 'deployment
   const rowButton = (id, label) => { const nodes = find(node => node.tag === 'button' && text(node) === label, row(id)); assert.equal(nodes.length, 1); return nodes[0] }
   const toolbarEdit = () => one(node => node.tag === 'button' && text(node) === 'planList.edit' && Boolean(node.parent?.props['data-detail']))
   return { records, permissions, trace, writes, reads, errors, find, click, rowButton, toolbarEdit,
+    planReads: () => reads.filter(path => path === '/deployment-plans').length,
     async setPermissions(codes) { for (const code of permissions) if (!codes.includes(code)) permissions.delete(code); codes.forEach(code => permissions.add(code)); auth.user.permissions = [...codes]; await flush() },
     async changeIdentity(key, value) { auth.user[key] = value; await flush() },
     async setAuthorizationReady(value) { auth.authorizationReady = value; await flush() },
@@ -334,9 +337,9 @@ test('权限核验期间先应用新权限，恢复就绪后自动重载部署�
   await h.setAuthorizationReady(false)
   await h.setPermissions(['deployment_plan.read', 'deployment_plan.update'])
   assert.deepEqual(h.visibleIDs(), [])
-  const reads = h.reads.length
+  const reads = h.planReads()
   await h.setAuthorizationReady(true)
-  assert.equal(h.reads.length, reads + 1)
+  assert.equal(h.planReads(), reads + 1)
   assert.equal(h.visibleIDs().length, 21)
   assert.ok(h.rowButton('p11', 'planList.edit'))
   assert.deepEqual(h.writes, [])
@@ -347,9 +350,9 @@ test('同权限重新核验与恢复也清除旧列表再读取，不停留在�
   const h = await harness(); t.after(h.stop)
   await h.setAuthorizationReady(false)
   assert.deepEqual(h.visibleIDs(), [])
-  const reads = h.reads.length
+  const reads = h.planReads()
   await h.setAuthorizationReady(true)
-  assert.equal(h.reads.length, reads + 1)
+  assert.equal(h.planReads(), reads + 1)
   assert.equal(h.visibleIDs().length, 21)
   assert.deepEqual(h.writes, [])
 })

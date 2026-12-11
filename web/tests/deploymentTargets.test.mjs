@@ -34,13 +34,17 @@ function harness(t, denied = [], props = {}, query = {}, operationResources) {
     '@/stores/auth': { useAuthStore: () => auth },
     '@/utils/resourceList': { useResourceList: () => ({ detailOpen: vue.ref(false), selected: vue.ref(), openDetails() {} }) },
     '@/api/resources': { apiErrorMessage: () => '请求失败' },
-    '@/api/infrastructure': {
-      environmentIDsOf: host => host.environment_ids || [],
-      listEnvironments: async () => {infrastructureReads.push('environments');return state.environments.value},
-      listHosts: async () => {infrastructureReads.push('hosts');return state.hosts.value},
-    },
+    '@/api/infrastructure': { environmentIDsOf: host => host.environment_ids || [] },
     '@/api/client': { __esModule: true, default: {
-      get: async path => {if(props.inline)requests.push({method:'GET',path});return { data: { deployment_plans: state.plans.value, clusters: state.clusters.value, endpoints: state.docker.value } }},
+      get: async path => {
+        if(path==='/deployment-plans/infrastructure-options'){
+          infrastructureReads.push(path)
+          return {data:{hosts:state.projectHosts.value,environments:state.projectEnvironments.value,clusters:state.projectClusters.value,endpoints:state.projectDocker.value}}
+        }
+        assert.equal(path,'/deployment-plans')
+        if(props.inline)requests.push({method:'GET',path})
+        return {data:{deployment_plans:state.plans.value}}
+      },
       post: async (path, body) => {
         requests.push({ method: 'POST', path, body })
         if (path !== '/deployment-plans') return { data: {} }
@@ -58,9 +62,11 @@ function harness(t, denied = [], props = {}, query = {}, operationResources) {
       },
     } },
   }
+  const storage = { getItem: key => key === 'edo.project' ? 'test-project' : null }
+  modules['@/api/projectInfrastructureAuthorization'] = loadFrontend('../src/api/projectInfrastructureAuthorization.ts', modules, { localStorage: storage })
   const module = { exports: {} }
   new Function('require', 'module', 'exports', 'localStorage', 'window', outputText)(name => modules[name] || {}, module, module.exports,
-    { getItem: key => key === 'edo.project' ? 'test-project' : null }, { addEventListener() {}, removeEventListener() {} })
+    storage, { addEventListener() {}, removeEventListener() {} })
   const scope = vue.effectScope()
   t.after(() => scope.stop())
   state = scope.run(() => module.exports.default.setup(props, { expose() {},emit:(name,value)=>events.push({name,value}) }))
@@ -116,7 +122,9 @@ test('流水线内创建方案只提交给流水线，不读取或写入方案�
  const h=harness(t,[],{inline:true,inlineOpen:false,inlineKinds:['docker','compose']})
  h.state.projectHosts.value=[{id:'docker-host',name:'测试主机',mode:'ssh',is_active:true,environment_ids:['env'],capabilities:[{kind:'docker',status:'ready',runtime_id:'docker-runtime'}]}]
  h.state.projectDocker.value=[{id:'docker-runtime',host_id:'docker-host',is_active:true}]
- h.props.inlineOpen=true;await vue.nextTick();await new Promise(resolve=>setImmediate(resolve));await vue.nextTick()
+ h.props.inlineOpen=true;await settle()
+ assert.deepEqual(h.infrastructureReads,['/deployment-plans/infrastructure-options'])
+ assert.equal(h.state.targetOptionsPending.value,false)
  assert.equal(h.state.formOpen.value,true);assert.equal(h.state.form.reusable,false)
  h.state.changeEnvironment('env');h.state.form.name='当前流水线方案'
  h.state.form.execution_config={...h.state.form.execution_config,deployment_registry_id:'saved-registry'}
@@ -383,6 +391,7 @@ test('未分组主机可以检查连接和保存，主机移组后不改变保�
  assert.equal(saved.deployment_target.environment_id,'')
  host.environment_ids=['other-env']
  h.state.edit(h.state.plans.value[0]);await settle()
+ assert.deepEqual(h.infrastructureReads,['/deployment-plans/infrastructure-options'])
  assert.deepEqual(h.state.form.host_ids,[host.id])
  assert.equal(h.state.validate(),'')
 })
