@@ -295,6 +295,15 @@ func TestRollbackExecutionChecksCurrentRequesterAndAllowsAuthorizedRecovery(t *t
 	}
 }
 
+// 真实普通项目成员关系使默认资格失效，不能用删除默认历史成员行模拟撤权。
+func revokeDeploymentDefaultEligibility(db *gorm.DB, departmentID, actorID string) error {
+	project := model.Project{ID: "deployment-ordinary-membership", Name: "部署授权普通项目", DepartmentID: departmentID, IsActive: true}
+	if err := db.Create(&project).Error; err != nil {
+		return err
+	}
+	return db.Create(&model.ProjectMember{ProjectID: project.ID, UserID: actorID}).Error
+}
+
 func TestCommandDeploymentRechecksAuthorizationBeforeSideEffect(t *testing.T) {
 	service, db, _ := newDeploymentTestService(t)
 	environment, host := createSSHDeploymentResources(t, db)
@@ -314,7 +323,7 @@ func TestCommandDeploymentRechecksAuthorizationBeforeSideEffect(t *testing.T) {
 		if !ok || updates["status"] != model.DeploymentRunning {
 			return
 		}
-		if err := tx.Session(&gorm.Session{NewDB: true}).Where("user_id = ? AND project_id = ?", "operator", target.ProjectID).Delete(&model.ProjectMember{}).Error; err != nil {
+		if err := revokeDeploymentDefaultEligibility(tx.Session(&gorm.Session{NewDB: true}), target.DepartmentID, "operator"); err != nil {
 			tx.AddError(err)
 		}
 	}); err != nil {

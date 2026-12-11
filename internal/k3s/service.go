@@ -119,18 +119,11 @@ func (s *Service) WithTransport(transport Transport) *Service {
 	return s
 }
 
-func k3sEffectiveProjectID(scope database.DepartmentScope, fallbackDepartmentID string) string {
+func k3sEffectiveProjectID(scope database.DepartmentScope, _ string) string {
 	if scope.ProjectID != "" {
 		return scope.ProjectID
 	}
-	departmentID := scope.DepartmentID
-	if departmentID == "" {
-		departmentID = fallbackDepartmentID
-	}
-	if departmentID == "" {
-		departmentID = database.DefaultDepartmentID
-	}
-	return database.DefaultProjectID(departmentID)
+	return database.GlobalDefaultProjectID()
 }
 
 func k3sDepartmentAllowed(scope database.DepartmentScope, departmentID string) bool {

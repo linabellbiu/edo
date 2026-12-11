@@ -118,17 +118,29 @@ func freshProjectPermissions(db *gorm.DB, ctx context.Context, userID, projectID
 			return ErrAccessDelegationDenied
 		}
 		var project model.Project
-		if err := tx.First(&project, "uuid = ?", projectID).Error; err != nil {
+		projectQuery := tx
+		if projectID == database.GlobalDefaultProjectID() {
+			// 唯一默认项目的部门仅为历史元数据，不代表业务数据范围。
+			projectQuery = tx.WithContext(identityContext)
+		}
+		if err := projectQuery.First(&project, "uuid = ?", projectID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrAccessDelegationDenied
 			}
 			return err
 		}
-		if (!project.IsActive && !allowInactive) || project.DepartmentID != scope.DepartmentID {
+		departmentID := project.DepartmentID
+		if project.IsDefault && !result.User.IsSuperuser {
+			departmentID = result.User.DepartmentID
+			if scope.AllDepartments {
+				return ErrAccessDelegationDenied
+			}
+		}
+		if (!project.IsActive && !allowInactive) || departmentID != scope.DepartmentID {
 			return ErrAccessDelegationDenied
 		}
 		var member model.ProjectMember
-		err := tx.Where("project_id = ? AND user_id = ?", projectID, userID).First(&member).Error
+		err := database.EffectiveProjectMembers(tx).Where("project_id = ? AND user_id = ?", projectID, userID).Take(&member).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}

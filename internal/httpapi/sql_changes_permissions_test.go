@@ -60,9 +60,10 @@ func newSQLChangePermissionFixture(t *testing.T) *sqlChangePermissionFixture {
 		deps.SQLChanges = nil
 	})
 	t.Cleanup(cleanup)
+	admin := loginForDepartmentTest(t, router, "admin")
 	return &sqlChangePermissionFixture{
-		router: router, admin: loginForDepartmentTest(t, router, "admin"),
-		projectID: database.DefaultProjectID(database.DefaultDepartmentID),
+		router: router, admin: admin,
+		projectID: createOrdinaryProjectForHTTPTest(t, router, admin, "SQL权限普通项目", database.DefaultDepartmentID),
 	}
 }
 
@@ -85,7 +86,9 @@ func (f *sqlChangePermissionFixture) member(t *testing.T, name string, permissio
 	// 用户不绑定平台角色，项目权限只来自显式成员关系。
 	userID := createUserForHTTPTest(t, f.router, f.admin, "sql-"+name, "", nil)
 	f.setMember(t, f.projectID, userID, roleID)
-	return userID, loginForDepartmentTest(t, f.router, "sql-"+name)
+	cookie := loginForDepartmentTest(t, f.router, "sql-"+name)
+	testProjectScopes.Store(cookie.Value, f.projectID)
+	return userID, cookie
 }
 
 func (f *sqlChangePermissionFixture) project(t *testing.T, name string) string {

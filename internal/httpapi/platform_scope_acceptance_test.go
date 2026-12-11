@@ -88,9 +88,10 @@ func TestPlatformInfrastructureAndProjectManagementWithoutProjectMembership(t *t
 		"application.read",
 	})
 	userID := createUserForHTTPTest(t, router, admin, "test1-no-project", deptA.ID, []string{roleID})
-	// 确保该用户不隶属于任何项目空间。
-	if err := db.Where("user_id = ?", userID).Delete(&model.ProjectMember{}).Error; err != nil {
-		t.Fatal(err)
+	// 无普通项目成员关系，默认项目资格动态产生，不依赖实体成员行。
+	var memberships int64
+	if err := db.Model(&model.ProjectMember{}).Where("user_id = ?", userID).Count(&memberships).Error; err != nil || memberships != 0 {
+		t.Fatalf("新用户不应有实体成员行: count=%d err=%v", memberships, err)
 	}
 	userCookie := loginForDepartmentTest(t, router, "test1-no-project")
 

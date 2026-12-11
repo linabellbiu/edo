@@ -181,6 +181,7 @@ type applicationVisibilityKey struct{}
 type applicationVisibility struct {
 	projectID, departmentID string
 	permissions             map[string]bool
+	allDepartments          bool
 }
 
 // applicationReadContext 只用于已鉴权的应用入口；通用目录和后台采集仍使用原项目范围。
@@ -201,7 +202,7 @@ func (s *Service) applicationReadContext(ctx context.Context, permission string)
 		logger.WarnContext(ctx, "读取分配应用的权限复核失败", "operation", "application_visibility", "project_id", scope.ProjectID, "user_id", scope.UserID, "err", err)
 		return nil, err
 	}
-	visible := applicationVisibility{scope.ProjectID, scope.DepartmentID, current.Permissions}
+	visible := applicationVisibility{scope.ProjectID, scope.DepartmentID, current.Permissions, current.User.IsSuperuser && scope.ProjectID == database.GlobalDefaultProjectID()}
 	ctx = context.WithValue(ctx, applicationVisibilityKey{}, visible)
 	return database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: scope.UserID, AllDepartments: true}), nil
 }
@@ -212,18 +213,21 @@ func visibleApplicationRows(ctx context.Context, query *gorm.DB, table, applicat
 	if !enabled {
 		return query
 	}
-	owner := "(" + table + ".project_id = ? AND " + table + ".department_id = ? AND NOT EXISTS (SELECT 1 FROM project_resource_exclusions removed WHERE removed.project_id = ? AND removed.resource_kind = 'application' AND removed.resource_id = " + applicationColumn + " AND removed.is_removed = ?))"
+	owner := "(" + table + ".project_id = ? AND (" + table + ".department_id = ? OR ?) AND NOT EXISTS (SELECT 1 FROM project_resource_exclusions removed WHERE removed.project_id = ? AND removed.resource_kind = 'application' AND removed.resource_id = " + applicationColumn + " AND removed.is_removed = ?))"
+	args := []any{visible.projectID, visible.departmentID, visible.allDepartments, visible.projectID, true}
 	if !visible.permissions["application.read"] {
-		return query.Where(owner, visible.projectID, visible.departmentID, visible.projectID, true)
+		return query.Where(owner, args...)
 	}
 	shared := applicationColumn + ` IN (
 		SELECT app.uuid FROM applications app
 		JOIN application_project_assignments assignment ON assignment.application_id = app.uuid
-		JOIN projects owner_project ON owner_project.uuid = app.project_id AND owner_project.department_id = app.department_id
+		JOIN projects owner_project ON owner_project.uuid = app.project_id AND (owner_project.department_id = app.department_id OR owner_project.is_default = TRUE)
 		JOIN projects target ON target.uuid = assignment.target_project_id
-		WHERE assignment.target_project_id = ? AND target.department_id = ?
+		WHERE assignment.target_project_id = ? AND (target.department_id = ? OR target.is_default = TRUE)
+		AND (target.is_default = FALSE OR app.department_id = ? OR ?)
 		AND target.is_active = ? AND owner_project.is_active = ? AND app.deleted_at IS NULL)`
-	return query.Where("("+owner+" OR "+shared+")", visible.projectID, visible.departmentID, visible.projectID, true, visible.projectID, visible.departmentID, true, true)
+	args = append(args, visible.projectID, visible.departmentID, visible.departmentID, visible.allDepartments, true, true)
+	return query.Where("("+owner+" OR "+shared+")", args...)
 }
 
 // 项目关联只控制用户入口，已获准的应用依赖读取和后台任务继续使用真实归属。

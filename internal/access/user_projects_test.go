@@ -12,7 +12,7 @@ import (
 	"edo/internal/model"
 )
 
-// 不同部门可以有同名项目（例如各自的「默认项目」），可分配列表必须带上部门名称，避免选择框出现两个一样的选项。
+// 不同部门可以有同名普通项目，可分配列表须带上部门名称；默认项目不接受手动分配。
 func TestAssignableProjectsDisambiguatesSameNameAcrossDepartments(t *testing.T) {
 	db, service := newRolePolicySyncTestService(t, "assignable_project_departments")
 	now := time.Now().UTC()
@@ -24,8 +24,8 @@ func TestAssignableProjectsDisambiguatesSameNameAcrossDepartments(t *testing.T) 
 		t.Fatal(err)
 	}
 	projects := []model.Project{
-		{ID: uuid.NewString(), DepartmentID: departments[0].ID, Name: "默认项目", IsActive: true, IsDefault: true, CreatedAt: now, UpdatedAt: now},
-		{ID: uuid.NewString(), DepartmentID: departments[1].ID, Name: "默认项目", IsActive: true, IsDefault: true, CreatedAt: now, UpdatedAt: now},
+		{ID: uuid.NewString(), DepartmentID: departments[0].ID, Name: "合成同名项目", IsActive: true, CreatedAt: now, UpdatedAt: now},
+		{ID: uuid.NewString(), DepartmentID: departments[1].ID, Name: "合成同名项目", IsActive: true, CreatedAt: now, UpdatedAt: now},
 	}
 	if err := db.Create(&projects).Error; err != nil {
 		t.Fatal(err)
@@ -44,14 +44,16 @@ func TestAssignableProjectsDisambiguatesSameNameAcrossDepartments(t *testing.T) 
 		if item.DepartmentName == "" {
 			t.Fatalf("可分配项目缺少部门名称，无法区分同名项目: %+v", item)
 		}
-		if item.Name != "默认项目" {
+		if item.IsDefault {
+			t.Fatal("默认项目不能手动分配")
+		}
+		if item.Name != "合成同名项目" {
 			continue
 		}
 		sameName++
 		names[item.ID] = item.DepartmentName
 	}
-	// 默认部门自带一个「默认项目」，再加本用例两个部门各自的同名项目。
-	if sameName < 3 || names[projects[0].ID] != "研发部" || names[projects[1].ID] != "运维部" {
+	if sameName != 2 || names[projects[0].ID] != "研发部" || names[projects[1].ID] != "运维部" {
 		t.Fatalf("同名项目未按部门区分: %+v", names)
 	}
 }

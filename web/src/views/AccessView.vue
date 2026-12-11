@@ -15,7 +15,7 @@ import PageToolbar from '@/components/PageToolbar.vue'
 import ResourceTable from '@/components/ResourceTable.vue'
 import ClusterRbacDrawer from '@/components/ClusterRbacDrawer.vue'
 import { useAuthStore } from '@/stores/auth'
-import { projectSelectOptions } from '@/utils/projectOptions'
+import { explicitProjectIDs, projectSelectOptions, type ProjectOptionSource } from '@/utils/projectOptions'
 
 const {t}=useI18n()
 interface Permission {
@@ -90,7 +90,7 @@ const router = useRouter()
 const auth = useAuthStore()
 
 const users = ref<ManagedUser[]>([])
-const projects = ref<Array<{ id: string; name: string; department_name?: string }>>([])
+const projects = ref<ProjectOptionSource[]>([])
 const roles = ref<Role[]>([])
 const permissions = ref<Permission[]>([])
 const audits = ref<AuditLog[]>([])
@@ -419,7 +419,7 @@ async function refresh() {
         canLoadUsers ? loadAllUsers(current) : null,
         canLoadRoles ? client.get<{ roles: Role[] }>('/roles') : null,
         canLoadPermissions ? client.get<{ permissions: Permission[] }>('/permissions') : null,
-        canAssignProjects ? client.get<{ projects: Array<{ id: string; name: string; department_name?: string }> }>('/projects?scope=assignable') : null,
+        canAssignProjects ? client.get<{ projects: ProjectOptionSource[] }>('/projects?scope=assignable') : null,
       ])
     if (!current()) return
     users.value = userResponse || []
@@ -652,7 +652,7 @@ function editAccess(item: ManagedUser) {
   accessPermissionQuery.value = ''
   accessOnlyChanged.value = false
   accessForm.role_ids = [...item.role_ids]
-  accessForm.project_ids = [...(item.project_ids || [])]
+  accessForm.project_ids = explicitProjectIDs(item.project_ids || [], projects.value)
   accessForm.effects = {}
   permissions.value.forEach((permission) => {
     accessForm.effects[permission.code] = 'inherit'
@@ -678,7 +678,7 @@ async function saveAccess() {
     const deny = Object.entries(accessForm.effects)
       .filter(([, effect]) => effect === 'deny')
       .map(([permission]) => permission)
-    await client.put(`/users/${editingUser.value.id}/access`, { role_ids: accessForm.role_ids, project_ids: accessForm.project_ids, allow, deny })
+    await client.put(`/users/${editingUser.value.id}/access`, { role_ids: accessForm.role_ids, project_ids: explicitProjectIDs(accessForm.project_ids, projects.value), allow, deny })
     if (!current()) return
     message.success('用户权限已更新')
     accessOpen.value = false

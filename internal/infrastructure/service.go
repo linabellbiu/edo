@@ -125,7 +125,7 @@ func (s *Service) authorize(ctx context.Context, tx *gorm.DB, projectID string, 
 	if current.User.AuthVersion != actor.AuthVersion || current.User.DepartmentID != actor.DepartmentID || current.User.IsSuperuser != actor.IsSuperuser || !current.Permissions[permission] {
 		return project, nil, false, false, ErrForbidden
 	}
-	if !current.User.IsSuperuser && project.DepartmentID != current.User.DepartmentID {
+	if !current.User.IsSuperuser && (project.IsDefault || project.DepartmentID != current.User.DepartmentID) {
 		return project, nil, false, false, ErrForbidden
 	}
 	allowed, err := s.access.HasCasbinPermission(neutral, &current.User, permission)
@@ -204,12 +204,12 @@ func (s *Service) catalog(ctx context.Context, tx *gorm.DB, project model.Projec
 	var hosts []model.Host
 	var clusters []model.KubernetesCluster
 	if ch {
-		if err = q.Select("uuid", "name", "department_id", "is_active", "updated_at").Where("department_id = ?", project.DepartmentID).Order("uuid").Find(&hosts).Error; err != nil {
+		if err = q.Select("uuid", "name", "department_id", "is_active", "updated_at").Where("department_id = ? OR ?", project.DepartmentID, project.IsDefault && current.User.IsSuperuser).Order("uuid").Find(&hosts).Error; err != nil {
 			return result, err
 		}
 	}
 	if cc {
-		if err = q.Select("uuid", "name", "department_id", "is_active", "updated_at").Where("department_id = ?", project.DepartmentID).Order("uuid").Find(&clusters).Error; err != nil {
+		if err = q.Select("uuid", "name", "department_id", "is_active", "updated_at").Where("department_id = ? OR ?", project.DepartmentID, project.IsDefault && current.User.IsSuperuser).Order("uuid").Find(&clusters).Error; err != nil {
 			return result, err
 		}
 	}
@@ -251,7 +251,8 @@ func (s *Service) catalog(ctx context.Context, tx *gorm.DB, project model.Projec
 	sort.Slice(result.Clusters, func(i, j int) bool { return result.Clusters[i].ID < result.Clusters[j].ID })
 	// 预览绑定当前操作者、成员状态、真实资源版本及已保存授权，不能伪造或跨项目复用。
 	var members []model.ProjectMember
-	if err = q.Where("project_id = ?", project.ID).Order("user_id").Find(&members).Error; err != nil {
+	memberQuery := tx.WithContext(neutralContext(ctx, current.User.ID))
+	if err = database.EffectiveProjectMembers(memberQuery).Where("project_id = ?", project.ID).Order("user_id").Find(&members).Error; err != nil {
 		return result, err
 	}
 	var users []struct {
@@ -259,7 +260,7 @@ func (s *Service) catalog(ctx context.Context, tx *gorm.DB, project model.Projec
 		IsActive    bool
 		AuthVersion uint64
 	}
-	if err = q.Table("users").Select("uuid AS id, is_active, auth_version").Where("uuid IN (?)", q.Model(&model.ProjectMember{}).Select("user_id").Where("project_id = ?", project.ID)).Order("uuid").Scan(&users).Error; err != nil {
+	if err = q.Table("users").Select("uuid AS id, is_active, auth_version").Where("uuid IN (?)", database.EffectiveProjectMembers(memberQuery).Select("user_id").Where("project_id = ?", project.ID)).Order("uuid").Scan(&users).Error; err != nil {
 		return result, err
 	}
 	// 成员角色和个人拒绝也进入预览签名，角色配置变化后必须重新确认资源委派。

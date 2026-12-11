@@ -64,6 +64,9 @@ func (s *Service) EnsureInitialAdmin(ctx context.Context) (*model.User, bool, er
 	}
 	var created *model.User
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := database.LockDefaultProjectMembership(tx); err != nil {
+			return err
+		}
 		if err := tx.Model(&model.User{}).Count(&count).Error; err != nil {
 			return fmt.Errorf("再次检查初始化账户失败: %w", err)
 		}
@@ -125,7 +128,12 @@ func (s *Service) create(ctx context.Context, username, nickname, password, depa
 		ID: uuid.NewString(), Username: username, Nickname: nickname, PasswordHash: passwordHash,
 		DepartmentID: departmentID, IsActive: true, IsSuperuser: superuser, CreatedAt: now, UpdatedAt: now,
 	}
-	if err := s.db.WithContext(ctx).Create(user).Error; err != nil {
+	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := database.LockDefaultProjectMembership(tx); err != nil {
+			return err
+		}
+		return tx.Create(user).Error
+	}); err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
 			return nil, ErrUsernameExists
 		}

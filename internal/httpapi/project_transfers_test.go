@@ -20,7 +20,8 @@ func projectTransferHTTPFixture(t *testing.T) (*streamBoundaryFixture, *http.Coo
 	t.Helper()
 	f := newStreamBoundaryFixture(t)
 	admin := loginForDepartmentTest(t, f.router, "admin")
-	source := database.DefaultProjectID(f.admin.DepartmentID)
+	source := createOrdinaryProjectForHTTPTest(t, f.router, admin, "资源移动源项目", f.admin.DepartmentID)
+	testProjectScopes.Store(admin.Value, source)
 	repositoryID := createRepositoryForDepartmentTest(t, f.router, admin, "project-move-repo")
 	roleID := createRoleForHTTPTest(t, f.router, admin, "project-resource-mover", []string{access.PermissionProjectResourceMove})
 	for _, id := range []string{source, f.project.ID} {
@@ -192,7 +193,7 @@ func TestProjectResourceTransferCatalogHonorsExplicitDeny(t *testing.T) {
 func TestProjectResourceTransferAdminCannotMigrateApplicationAcrossDepartments(t *testing.T) {
 	f, admin, source, repositoryID, roleID := projectTransferHTTPFixture(t)
 	departmentID := createDepartmentForHTTPTest(t, f.router, admin, "移动隔离部门")
-	targetID := database.DefaultProjectID(departmentID)
+	targetID := createOrdinaryProjectForHTTPTest(t, f.router, admin, "移动隔离目标", departmentID)
 	applicationID := createApplicationForDepartmentTest(t, f.router, admin, "transfer_department", repositoryID)
 	input := map[string]any{
 		"target_project_id": targetID, "include_dependencies": true,
@@ -281,7 +282,7 @@ func TestProjectResourceTransferCrossDepartmentRechecksAdminAndTargetScope(t *te
 	f, admin, sourceID, _, _ := projectTransferHTTPFixture(t)
 	departmentID := createDepartmentForHTTPTest(t, f.router, admin, "事务复核部门")
 	source := database.DepartmentScope{UserID: f.admin.ID, DepartmentID: f.admin.DepartmentID, ProjectID: sourceID, AllDepartments: true}
-	target := database.DepartmentScope{UserID: f.admin.ID, DepartmentID: departmentID, ProjectID: database.DefaultProjectID(departmentID), AllDepartments: true}
+	target := database.DepartmentScope{UserID: f.admin.ID, DepartmentID: departmentID, ProjectID: createOrdinaryProjectForHTTPTest(t, f.router, admin, "事务复核目标", departmentID), AllDepartments: true}
 	ctx := database.WithDepartmentScope(context.Background(), source)
 	h := projectTransferHandler{access: f.deps.Access, logger: f.deps.Logger}
 	authorize := h.authorize(ctx, *f.admin, source, target)

@@ -40,6 +40,7 @@ test('切换项目采用完整页面上下文切换，避免旧抽屉和旧异�
  const assignments=[],stored=new Map()
  const component=load('../src/components/ProjectSelector.vue',{vue:{...vue,onMounted(){},onBeforeUnmount(){}},'vue-i18n':{useI18n:()=>({t:key=>key})},'@/stores/auth':{useAuthStore:()=>({authorizationState:'ready'})}},{localStorage:{setItem:(key,value)=>stored.set(key,value)},window:{location:{assign:path=>assignments.push(path)}}}).default
  const state=component.setup({}, {expose(){}})
+ state.items.value=[{id:'new-project',name:'普通项目',is_active:true}]
  state.selected.value='old-project';state.change('new-project')
  assert.equal(stored.get('edo.project'),'new-project')
  assert.deepEqual(assignments,['/projects'])

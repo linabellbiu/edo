@@ -15,12 +15,13 @@ import (
 )
 
 var (
-	ErrProjectNotFound = errors.New("项目不存在或无权访问")
-	ErrProjectInvalid  = errors.New("请输入有效的项目名称和说明")
-	ErrProjectMember   = errors.New("成员必须是有效的启用用户")
-	ErrProjectInUse    = errors.New("项目仍有业务资源，不能删除")
-	ErrProjectConflict = errors.New("本部门已存在同名项目")
-	ErrProjectDefault  = errors.New("默认项目不能停用或删除")
+	ErrProjectNotFound          = errors.New("项目不存在或无权访问")
+	ErrProjectInvalid           = errors.New("请输入有效的项目名称和说明")
+	ErrProjectMember            = errors.New("成员必须是有效的启用用户")
+	ErrProjectInUse             = errors.New("项目仍有业务资源，不能删除")
+	ErrProjectConflict          = errors.New("本部门已存在同名项目")
+	ErrProjectDefault           = errors.New("默认项目不能停用或删除")
+	ErrProjectDefaultMembership = errors.New("默认项目成员由普通项目成员关系自动确定，不能手动增删")
 )
 
 func allDepartmentsContext(ctx context.Context, userID string) context.Context {
@@ -28,11 +29,11 @@ func allDepartmentsContext(ctx context.Context, userID string) context.Context {
 }
 
 func (s *Service) Projects(ctx context.Context, user *model.User) ([]model.Project, error) {
-	// 顶部项目空间选择器仅返回用户有权切入持续交付业务的项目（超管看全部，普通用户看已加入成员的项目）。
+	// 普通用户显示显式加入的普通项目，无普通成员关系时仅兜底到全局默认。
 	queryCtx := allDepartmentsContext(ctx, user.ID)
 	query := s.db.WithContext(queryCtx).Model(&model.Project{})
 	if !user.IsSuperuser {
-		query = query.Where("uuid IN (?)", s.db.WithContext(queryCtx).Model(&model.ProjectMember{}).Select("project_id").Where("user_id = ?", user.ID))
+		query = query.Where("uuid IN (?)", database.EffectiveProjectMembers(s.db.WithContext(queryCtx)).Select("project_id").Where("user_id = ?", user.ID))
 	}
 	var result []model.Project
 	if err := query.Order("is_default DESC, name ASC").Find(&result).Error; err != nil {
@@ -45,7 +46,7 @@ func (s *Service) Projects(ctx context.Context, user *model.User) ([]model.Proje
 }
 
 // ManageableProjects 返回「项目空间」管理页可见的项目：
-// 超管看全部；具备项目管理权限的普通用户看本部门全部项目及已加入的跨部门项目；其余普通用户仅看已加入项目。
+// 超管看全部；普通管理员看本部门普通项目及有效成员项目，不能借默认项目元数据获得管理范围。
 func (s *Service) ManageableProjects(ctx context.Context, user *model.User) ([]model.Project, error) {
 	queryCtx := allDepartmentsContext(ctx, user.ID)
 	query := s.db.WithContext(queryCtx).Model(&model.Project{})
@@ -61,9 +62,9 @@ func (s *Service) ManageableProjects(ctx context.Context, user *model.User) ([]m
 				break
 			}
 		}
-		memberSubquery := s.db.WithContext(queryCtx).Model(&model.ProjectMember{}).Select("project_id").Where("user_id = ?", user.ID)
+		memberSubquery := database.EffectiveProjectMembers(s.db.WithContext(queryCtx)).Select("project_id").Where("user_id = ?", user.ID)
 		if canManageDepartmentProjects && user.DepartmentID != "" {
-			query = query.Where("department_id = ? OR uuid IN (?)", user.DepartmentID, memberSubquery)
+			query = query.Where("(is_default = ? AND department_id = ?) OR uuid IN (?)", false, user.DepartmentID, memberSubquery)
 		} else {
 			query = query.Where("uuid IN (?)", memberSubquery)
 		}
@@ -115,7 +116,7 @@ func (s *Service) ResolveProject(ctx context.Context, user *model.User, id strin
 	}
 	if !user.IsSuperuser {
 		var count int64
-		if err := s.db.WithContext(queryCtx).Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", id, user.ID).Count(&count).Error; err != nil {
+		if err := database.EffectiveProjectMembers(s.db.WithContext(queryCtx)).Where("project_id = ? AND user_id = ?", id, user.ID).Count(&count).Error; err != nil {
 			return nil, fmt.Errorf("读取项目成员失败: %w", err)
 		}
 		if count == 0 {
@@ -126,7 +127,11 @@ func (s *Service) ResolveProject(ctx context.Context, user *model.User, id strin
 }
 
 func projectContext(ctx context.Context, user *model.User, project *model.Project) context.Context {
-	return database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: user.ID, DepartmentID: project.DepartmentID, ProjectID: project.ID, AllDepartments: user.IsSuperuser})
+	departmentID := project.DepartmentID
+	if project.IsDefault && !user.IsSuperuser {
+		departmentID = user.DepartmentID
+	}
+	return database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: user.ID, DepartmentID: departmentID, ProjectID: project.ID, AllDepartments: user.IsSuperuser})
 }
 
 func (s *Service) CreateProject(ctx context.Context, user *model.User, name, description, departmentID string) (*model.Project, error) {
@@ -148,6 +153,9 @@ func (s *Service) CreateProject(ctx context.Context, user *model.User, name, des
 	now := time.Now().UTC()
 	project := model.Project{ID: uuid.NewString(), DepartmentID: departmentID, Name: name, Description: description, IsActive: true, CreatedAt: now, UpdatedAt: now}
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockDefaultProjectMembership(tx); err != nil {
+			return err
+		}
 		if err := tx.Create(&project).Error; err != nil {
 			return err
 		}
@@ -181,7 +189,7 @@ func (s *Service) resolveManagedProject(ctx context.Context, user *model.User, i
 	if user.IsSuperuser {
 		return &project, nil
 	}
-	if project.DepartmentID == user.DepartmentID {
+	if !project.IsDefault && project.DepartmentID == user.DepartmentID {
 		for _, code := range permissions {
 			allowed, err := s.HasPermission(ctx, user, code)
 			if err != nil {
@@ -193,7 +201,7 @@ func (s *Service) resolveManagedProject(ctx context.Context, user *model.User, i
 		}
 	}
 	var count int64
-	if err := s.db.WithContext(queryCtx).Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", id, user.ID).Count(&count).Error; err != nil {
+	if err := database.EffectiveProjectMembers(s.db.WithContext(queryCtx)).Where("project_id = ? AND user_id = ?", id, user.ID).Count(&count).Error; err != nil {
 		return nil, fmt.Errorf("读取项目成员失败: %w", err)
 	}
 	if count == 0 {
@@ -237,7 +245,7 @@ func (s *Service) UpdateProject(ctx context.Context, user *model.User, id, name,
 // projectMemberUserIDs 返回当前项目的成员，变更只通知这些用户重读权限。
 func (s *Service) projectMemberUserIDs(ctx context.Context, projectID string) ([]string, error) {
 	ids := make([]string, 0)
-	if err := s.db.WithContext(ctx).Model(&model.ProjectMember{}).Where("project_id = ?", projectID).Order("user_id ASC").Pluck("user_id", &ids).Error; err != nil {
+	if err := database.EffectiveProjectMembers(s.db.WithContext(ctx)).Where("project_id = ?", projectID).Order("user_id ASC").Pluck("user_id", &ids).Error; err != nil {
 		return nil, fmt.Errorf("查询项目成员失败: %w", err)
 	}
 	return ids, nil
@@ -282,11 +290,11 @@ func (s *Service) ProjectAccess(ctx context.Context, user *model.User, id string
 	if err != nil {
 		return nil, err
 	}
-	if !allowed {
+	if !allowed || (project.IsDefault && !user.IsSuperuser) {
 		return result, nil
 	}
 	queryCtx := allDepartmentsContext(ctx, user.ID)
-	if err := s.db.WithContext(queryCtx).Table("project_members").
+	if err := database.EffectiveProjectMembers(s.db.WithContext(queryCtx)).
 		Select("project_members.*, users.username, users.nickname, departments.name AS department_name").
 		Joins("JOIN users ON users.uuid = project_members.user_id").
 		Joins("LEFT JOIN departments ON departments.uuid = users.department_id").
@@ -325,6 +333,9 @@ func (s *Service) changeProjectMember(ctx context.Context, user *model.User, pro
 	if err != nil {
 		return err
 	}
+	if project.IsDefault {
+		return ErrProjectDefaultMembership
+	}
 	allowed, err := s.HasPermission(ctx, user, "project.member.update")
 	if err != nil {
 		return err
@@ -343,6 +354,9 @@ func (s *Service) changeProjectMember(ctx context.Context, user *model.User, pro
 			return err
 		}
 		project = locked
+		if project.IsDefault {
+			return ErrProjectDefaultMembership
+		}
 		var currentActor model.User
 		if err := tx.First(&currentActor, "uuid = ?", user.ID).Error; err != nil && !user.IsSuperuser {
 			return ErrAccessDelegationDenied
@@ -419,8 +433,7 @@ func (s *Service) DeleteProject(ctx context.Context, user *model.User, id string
 		return err
 	}
 	err = s.db.WithContext(projectContext(ctx, user, project)).Transaction(func(tx *gorm.DB) error {
-		var locked model.Project
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&locked, "uuid = ?", id).Error; err != nil {
+		if _, err := lockProjectMembers(tx, id); err != nil {
 			return err
 		}
 		for _, table := range []string{"applications", "git_repositories", "build_plans", "image_registries", "deployment_plans", "release_plans", "release_workflow_templates", "hosts", "environments", "docker_endpoints", "kubernetes_clusters", "dns_provider_accounts", "notification_channels", "scheduled_tasks", "monitor_rules", "pipeline_runs", "artifacts", "jobs", "outbox_events", "release_workflows", "build_runs", "deployment_targets", "deployment_records", "release_plan_executions", "notifications"} {

@@ -359,7 +359,7 @@ func (s *Service) syncRBACCluster(ctx context.Context, cluster *model.Kubernetes
 	changed := policy.Status != "synced"
 	if policy.DesiredEnabled {
 		members := []model.ProjectMember{}
-		if err := s.db.WithContext(ctx).Where("project_id = ?", cluster.ProjectID).Find(&members).Error; err != nil {
+		if err := database.EffectiveProjectMembers(s.db.WithContext(ctx)).Where("project_id = ?", cluster.ProjectID).Find(&members).Error; err != nil {
 			return err
 		}
 		for _, member := range members {

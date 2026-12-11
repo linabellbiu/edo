@@ -504,7 +504,7 @@ func ruleContext(ctx context.Context, rule *model.MonitorRule) context.Context {
 		scope.DepartmentID = database.DefaultDepartmentID
 	}
 	if scope.ProjectID == "" && scope.DepartmentID != "" {
-		scope.ProjectID = database.DefaultProjectID(scope.DepartmentID)
+		scope.ProjectID = database.GlobalDefaultProjectID()
 	}
 	scope.AllDepartments = false
 	return database.WithDepartmentScope(ctx, scope)

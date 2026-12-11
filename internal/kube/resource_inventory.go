@@ -135,7 +135,7 @@ func (s *Service) scheduleInventory(ctx context.Context, finished chan<- invento
 	defer cancel()
 	var clusters []model.KubernetesCluster
 	if err := s.db.WithContext(queryCtx).Where("kubernetes_clusters.is_active = ?", true).
-		Where("EXISTS (SELECT 1 FROM projects WHERE projects.uuid = kubernetes_clusters.project_id AND projects.department_id = kubernetes_clusters.department_id AND projects.is_active = ?)", true).
+		Where("EXISTS (SELECT 1 FROM projects WHERE projects.uuid = kubernetes_clusters.project_id AND (projects.department_id = kubernetes_clusters.department_id OR projects.is_default = TRUE) AND projects.is_active = ?)", true).
 		Order("id ASC").Find(&clusters).Error; err != nil {
 		if ctx.Err() == nil {
 			slog.WarnContext(ctx, "读取待同步的集群失败", "operation", "kubernetes_inventory_clusters", "err", err)

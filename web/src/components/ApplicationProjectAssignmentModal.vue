@@ -22,7 +22,7 @@ function selectedProject() { return typeof localStorage === 'undefined' ? '' : l
 function identity() { return JSON.stringify([auth.user?.id, auth.user?.department_id, auth.user?.project_id, auth.user?.is_superuser, [...(auth.user?.permissions || [])].sort(), auth.authorizationState, selectedProject()]) }
 const allowed = computed(() => auth.authorizationState === 'ready' && auth.canAny(['application.assign']) && Boolean(auth.user?.project_id) && auth.user?.project_id === selectedProject())
 const canChooseApplication = computed(() => allowed.value && auth.canAny(['application.read']))
-function projectLabel(project: AssignmentProject) { return project.department_name ? `${project.name} · ${project.department_name}` : project.name }
+function projectLabel(project: AssignmentProject) { const department = project.is_default ? t('workspace.global') : project.department_name; return department ? `${project.name} · ${department}` : project.name }
 const applicationOptions = computed(() => applications.value.map(item => ({ value: item.id, label: item.name })))
 const ownerName = computed(() => snapshot.value ? projectLabel(snapshot.value.application.owner_project) : '')
 const originalIDs = computed(() => new Set(snapshot.value?.assigned_project_ids || []))
@@ -34,7 +34,7 @@ const projectRows = computed(() => {
 })
 const visibleProjects = computed(() => {
   const keyword = query.value.trim().toLocaleLowerCase()
-  return projectRows.value.filter(item => !keyword || `${item.name} ${item.department_name || ''} ${item.unavailable ? item.id : ''}`.toLocaleLowerCase().includes(keyword))
+  return projectRows.value.filter(item => !keyword || `${projectLabel(item)} ${item.unavailable ? item.id : ''}`.toLocaleLowerCase().includes(keyword))
 })
 function normalizedIDs(ids: string[], ownerID = snapshot.value?.application.owner_project.id) { return [...new Set(ids)].filter(id => Boolean(id) && id !== ownerID).sort() }
 const changed = computed(() => JSON.stringify(normalizedIDs(selectedProjectIDs.value)) !== JSON.stringify(normalizedIDs(snapshot.value?.assigned_project_ids || [])))
@@ -121,7 +121,7 @@ onBeforeUnmount(() => { disposed = true; reset(); if (typeof window !== 'undefin
       <template v-if="snapshot">
         <a-input v-model:value="query" allow-clear :placeholder="t('applicationAssignment.search')" :aria-label="t('applicationAssignment.search')"><template #prefix><Search :size="14" aria-hidden="true" /></template></a-input>
         <ul v-if="visibleProjects.length" class="assignment-project-list">
-          <li v-for="project in visibleProjects" :key="project.id"><label><input type="checkbox" :checked="selectedProjectIDs.includes(project.id)" :disabled="!canToggleProject(project.id)" :aria-label="t('applicationAssignment.selectProject', { name: project.unavailable ? project.id : projectLabel(project) })" @change="toggleProject(project.id, ($event.target as HTMLInputElement).checked)" /><span><strong>{{ project.name }}</strong><small v-if="project.department_name || project.unavailable">{{ project.unavailable ? project.id : project.department_name }}</small></span><small v-if="!project.assignable">{{ t(originalIDs.has(project.id) ? 'applicationAssignment.retained' : 'applicationAssignment.cannotAdd') }}</small></label></li>
+          <li v-for="project in visibleProjects" :key="project.id"><label><input type="checkbox" :checked="selectedProjectIDs.includes(project.id)" :disabled="!canToggleProject(project.id)" :aria-label="t('applicationAssignment.selectProject', { name: project.unavailable ? project.id : projectLabel(project) })" @change="toggleProject(project.id, ($event.target as HTMLInputElement).checked)" /><span><strong>{{ project.name }}</strong><small v-if="project.is_default || project.department_name || project.unavailable">{{ project.unavailable ? project.id : project.is_default ? t('workspace.global') : project.department_name }}</small></span><small v-if="!project.assignable">{{ t(originalIDs.has(project.id) ? 'applicationAssignment.retained' : 'applicationAssignment.cannotAdd') }}</small></label></li>
         </ul>
         <p v-else class="assignment-empty">{{ t(projectRows.length ? 'applicationAssignment.noMatches' : 'applicationAssignment.emptyProjects') }}</p>
         <p class="assignment-impact">{{ t('applicationAssignment.accessHint') }}</p>

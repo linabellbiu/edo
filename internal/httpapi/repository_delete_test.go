@@ -10,7 +10,6 @@ import (
 	"gorm.io/gorm"
 
 	"edo/internal/access"
-	"edo/internal/database"
 	"edo/internal/model"
 	"edo/internal/repository"
 )
@@ -18,7 +17,8 @@ import (
 func TestRepositoryDeleteRequiresCurrentProjectPermissionAndRecordsAudit(t *testing.T) {
 	f := newStreamBoundaryFixture(t)
 	admin := loginForDepartmentTest(t, f.router, "admin")
-	projectID := database.DefaultProjectID(f.admin.DepartmentID)
+	projectID := createOrdinaryProjectForHTTPTest(t, f.router, admin, "仓库删除源项目", f.admin.DepartmentID)
+	testProjectScopes.Store(admin.Value, projectID)
 	id := createRepositoryForDepartmentTest(t, f.router, admin, "delete-boundary-repo")
 	path := "/repositories/" + id
 
@@ -87,7 +87,8 @@ func TestRepositoryDeleteReferenceBoundariesPreserveHistory(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			f := newStreamBoundaryFixture(t)
 			admin := loginForDepartmentTest(t, f.router, "admin")
-			projectID := database.DefaultProjectID(f.admin.DepartmentID)
+			projectID := createOrdinaryProjectForHTTPTest(t, f.router, admin, "仓库引用源项目", f.admin.DepartmentID)
+			testProjectScopes.Store(admin.Value, projectID)
 			id := createRepositoryForDepartmentTest(t, f.router, admin, "delete-in-use-repo")
 			applicationID := createApplicationForDepartmentTest(t, f.router, admin, "delete_in_use_app", id)
 			if test.inactive {

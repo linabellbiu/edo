@@ -33,6 +33,7 @@ type Project struct {
 	Name           string `json:"name"`
 	DepartmentName string `json:"department_name"`
 	Assignable     bool   `json:"assignable"`
+	IsDefault      bool   `json:"is_default"`
 	DepartmentID   string `json:"-"`
 }
 
@@ -256,7 +257,11 @@ func (s *Service) run(ctx context.Context, applicationID string, actor *model.Us
 			app.AssignmentRevision++
 		}
 		for _, id := range append(slices.Clone(change.BeforeProjectIDs), change.AddedProjectIDs...) {
-			change.AffectedProjects = append(change.AffectedProjects, projects[id])
+			project := projects[id]
+			if project.IsDefault {
+				project.DepartmentID = app.DepartmentID
+			}
+			change.AffectedProjects = append(change.AffectedProjects, project)
 		}
 		if err := input.Audit(tx.WithContext(ctx), change); err != nil {
 			return err
@@ -278,25 +283,28 @@ func (s *Service) snapshot(ctx context.Context, tx *gorm.DB, app model.Applicati
 	// 跨项目读取仅限已验证操作者的候选项目及该应用现有授权，不能扩大业务资源查询范围。
 	neutral := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: actor.ID, AllDepartments: true})
 	query := tx.WithContext(neutral).Table("projects AS p").Joins("LEFT JOIN departments AS d ON d.uuid = p.department_id")
-	if err := query.Session(&gorm.Session{}).Select("p.uuid AS id, p.name, p.department_id, d.name AS department_name").
-		Where("p.uuid = ? AND p.department_id = ? AND p.is_active = ? AND d.is_active = ?", app.ProjectID, app.DepartmentID, true, true).
+	if err := query.Session(&gorm.Session{}).Select("p.uuid AS id, p.name, p.department_id, p.is_default, d.name AS department_name").
+		Where("p.uuid = ? AND (p.department_id = ? OR p.is_default = ?) AND p.is_active = ? AND d.is_active = ?", app.ProjectID, app.DepartmentID, true, true, true).
 		Take(&result.Application.OwnerProject).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return result, ErrForbidden
 		}
 		return result, err
 	}
+	if result.Application.OwnerProject.IsDefault {
+		result.Application.OwnerProject.DepartmentID = app.DepartmentID
+	}
 	predicate := "p.is_active = ? AND d.is_active = ?"
 	args := []any{true, true}
 	if !actor.IsSuperuser {
-		predicate += ` AND p.department_id = ? AND EXISTS (
+		predicate += ` AND p.is_default = ? AND p.department_id = ? AND EXISTS (
    SELECT 1 FROM project_members pm WHERE pm.project_id = p.uuid AND pm.user_id = ?
   )`
-		args = append(args, actor.DepartmentID, actor.ID)
+		args = append(args, false, actor.DepartmentID, actor.ID)
 	}
 	whereArgs := append(slices.Clone(args), result.AssignedProjectIDs)
 	if err := query.Session(&gorm.Session{}).
-		Select("p.uuid AS id, p.name, p.department_id, d.name AS department_name, ("+predicate+") AS assignable", args...).
+		Select("p.uuid AS id, p.name, p.department_id, p.is_default, d.name AS department_name, ("+predicate+") AS assignable", args...).
 		Where("p.uuid <> ?", app.ProjectID).Where("("+predicate+") OR p.uuid IN ?", whereArgs...).Order("p.name, p.uuid").Find(&result.Projects).Error; err != nil {
 		return result, err
 	}

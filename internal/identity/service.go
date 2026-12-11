@@ -22,6 +22,7 @@ import (
 	"edo/internal/account"
 	"edo/internal/auth"
 	"edo/internal/cache"
+	"edo/internal/database"
 	"edo/internal/model"
 	"edo/internal/secret"
 )
@@ -345,6 +346,9 @@ func (s *Service) resolveUser(ctx context.Context, provider *model.IdentityProvi
 		}
 		if !provider.AutoCreate {
 			return ErrProvisioningDisabled
+		}
+		if err := database.LockDefaultProjectMembership(tx); err != nil {
+			return err
 		}
 		username := availableUsername(tx, profile.Username, provider.ID, profile.Subject)
 		nickname := strings.TrimSpace(profile.Nickname)

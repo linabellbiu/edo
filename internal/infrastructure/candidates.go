@@ -100,15 +100,19 @@ func (s *Service) Candidates(ctx context.Context, actor *model.User) (result Can
 	if e = q.First(&project, "uuid = ? AND is_active = ?", scope.ProjectID, true).Error; e != nil {
 		return result, e
 	}
+	departmentID := project.DepartmentID
+	if project.IsDefault {
+		departmentID = current.User.DepartmentID
+	}
+	allDepartments := project.IsDefault && current.User.IsSuperuser
 	var hosts []model.Host
-	if e = q.Select("uuid", "name", "mode", "is_builtin", "is_active", "architecture").Where("department_id = ? AND is_active = ?", project.DepartmentID, true).Find(&hosts).Error; e != nil {
+	if e = q.Select("uuid", "name", "department_id", "mode", "is_builtin", "is_active", "architecture").Where("(department_id = ? OR ?) AND is_active = ?", departmentID, allDepartments, true).Find(&hosts).Error; e != nil {
 		return result, e
 	}
 	ids := []string{}
 	byID := map[string]int{}
 	// 归属字段不进入响应，但仍参与判定。
 	for _, h := range hosts {
-		h.DepartmentID = project.DepartmentID
 		if !policy.AllowsHost(h) {
 			continue
 		}
@@ -152,7 +156,7 @@ func (s *Service) Candidates(ctx context.Context, actor *model.User) (result Can
 	}
 	var groups []model.Environment
 	if len(groupIDs) > 0 {
-		if e = q.Where("uuid IN ? AND department_id = ? AND is_active = ?", groupIDs, project.DepartmentID, true).Find(&groups).Error; e != nil {
+		if e = q.Where("uuid IN ? AND (department_id = ? OR ?) AND is_active = ?", groupIDs, departmentID, allDepartments, true).Find(&groups).Error; e != nil {
 			return result, e
 		}
 	}
@@ -164,7 +168,7 @@ func (s *Service) Candidates(ctx context.Context, actor *model.User) (result Can
 		result.Environments = append(result.Environments, item)
 	}
 	var clusters []model.KubernetesCluster
-	if e = q.Select("uuid", "name", "department_id", "is_active", "default_namespace").Where("department_id = ? AND is_active = ?", project.DepartmentID, true).Find(&clusters).Error; e != nil {
+	if e = q.Select("uuid", "name", "department_id", "is_active", "default_namespace").Where("(department_id = ? OR ?) AND is_active = ?", departmentID, allDepartments, true).Find(&clusters).Error; e != nil {
 		return result, e
 	}
 	for _, c := range clusters {
@@ -181,7 +185,7 @@ func (s *Service) Candidates(ctx context.Context, actor *model.User) (result Can
 	}
 	var endpoints []model.DockerEndpoint
 	if len(ids) > 0 {
-		if e = q.Select("uuid", "name", "host_id", "is_active").Where("host_id IN ? AND department_id = ? AND is_active = ?", ids, project.DepartmentID, true).Find(&endpoints).Error; e != nil {
+		if e = q.Select("uuid", "name", "host_id", "is_active").Where("host_id IN ? AND (department_id = ? OR ?) AND is_active = ?", ids, departmentID, allDepartments, true).Find(&endpoints).Error; e != nil {
 			return result, e
 		}
 	}

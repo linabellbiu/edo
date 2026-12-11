@@ -127,6 +127,28 @@ test('已退出身份不读取项目，ready范围中失效项目仍清存储且
   assert.deepEqual(h.locations, ['/projects']); assert.equal(h.refreshes(), 0)
 })
 
+test('加入普通项目后失效的默认选择只按真实目录修正，不在前端补回默认项目', async t => {
+  const h = harness(t, {project: 'global-default', pathname: '/applications'})
+  h.mount()
+  assert.equal(h.requests[0].path, '/projects')
+  h.requests[0].resolve([{...active('ordinary'), is_default: false}]); await settle()
+  assert.deepEqual(h.state.items.value.map(item => item.id), ['ordinary'])
+  assert.equal(h.storage.get('edo.project'), 'ordinary')
+  assert.deepEqual(h.locations, ['/applications'])
+  h.state.change('global-default')
+  assert.equal(h.storage.get('edo.project'), 'ordinary', '已失效目录项不能靠旧选择重新进入')
+  assert.deepEqual(h.locations, ['/applications'])
+})
+
+test('取消所有普通成员关系后仅接受服务端返回的动态兜底项目及原名称', async t => {
+  const h = harness(t, {project: 'removed-ordinary'})
+  h.mount()
+  h.requests[0].resolve([{...active('global-default'), name: '自定义名称', is_default: true}]); await settle()
+  assert.equal(h.storage.get('edo.project'), 'global-default')
+  assert.equal(h.state.items.value[0].name, '自定义名称')
+  assert.deepEqual(h.locations, ['/projects'])
+})
+
 test('切换项目留在当前页并清理旧项目资源参数，流水线编辑器退回列表页', async t => {
   const cases = [
     ['/applications', '?application=old-app-id', '/applications'],

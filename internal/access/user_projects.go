@@ -14,10 +14,10 @@ import (
 
 var ErrUserProjectInvalid = errors.New("只能绑定已启用的项目空间")
 
-// UserProjectIDs 返回用户可访问的项目空间（项目成员关系），与角色无关。
+// UserProjectIDs 只返回用户编辑表单中的普通项目显式成员关系，不固化默认兜底。
 func (s *Service) UserProjectIDs(ctx context.Context, userID string) ([]string, error) {
 	ids := make([]string, 0)
-	if err := s.db.WithContext(ctx).Model(&model.ProjectMember{}).Where("user_id = ?", userID).Order("project_id ASC").Pluck("project_id", &ids).Error; err != nil {
+	if err := s.db.WithContext(ctx).Model(&model.ProjectMember{}).Where("user_id = ? AND project_id IN (?)", userID, s.db.WithContext(ctx).Table("projects").Select("uuid").Where("is_default = ?", false)).Order("project_id ASC").Pluck("project_id", &ids).Error; err != nil {
 		return nil, fmt.Errorf("查询用户项目访问失败: %w", err)
 	}
 	return ids, nil
@@ -31,7 +31,7 @@ func (s *Service) AssignableProjects(ctx context.Context, user *model.User) ([]m
 	}
 	queryCtx := allDepartmentsContext(ctx, userID)
 	var result []model.Project
-	if err := s.db.WithContext(queryCtx).Model(&model.Project{}).Where("is_active = ?", true).Order("is_default DESC, name ASC").Find(&result).Error; err != nil {
+	if err := s.db.WithContext(queryCtx).Model(&model.Project{}).Where("is_active = ? AND is_default = ?", true, false).Order("is_default DESC, name ASC").Find(&result).Error; err != nil {
 		return nil, fmt.Errorf("查询可分配项目失败: %w", err)
 	}
 	if result == nil {
@@ -48,6 +48,10 @@ func (s *Service) AssignableProjects(ctx context.Context, user *model.User) ([]m
 // 项目只表达“能否访问”，不绑定角色且不限制所属部门；移除成员前确认项目不会失去唯一的管理者。
 func (s *Service) replaceUserProjects(tx *gorm.DB, user *model.User, projectIDs []string) error {
 	allDeptTx := tx.WithContext(allDepartmentsContext(tx.Statement.Context, user.ID))
+	if err := lockDefaultProjectMembership(allDeptTx); err != nil {
+		return err
+	}
+	ordinaryProjects := allDeptTx.Table("projects").Select("uuid").Where("is_default = ?", false)
 	wanted := make([]string, 0, len(projectIDs))
 	seen := make(map[string]struct{}, len(projectIDs))
 	for _, id := range projectIDs {
@@ -61,7 +65,7 @@ func (s *Service) replaceUserProjects(tx *gorm.DB, user *model.User, projectIDs 
 		wanted = append(wanted, id)
 	}
 	current := make([]string, 0)
-	if err := allDeptTx.Model(&model.ProjectMember{}).Where("user_id = ?", user.ID).Pluck("project_id", &current).Error; err != nil {
+	if err := allDeptTx.Model(&model.ProjectMember{}).Where("user_id = ? AND project_id IN (?)", user.ID, ordinaryProjects).Pluck("project_id", &current).Error; err != nil {
 		return fmt.Errorf("查询用户当前项目访问失败: %w", err)
 	}
 	lockedIDs := uniqueSorted(append(append([]string{}, current...), wanted...))
@@ -88,6 +92,9 @@ func (s *Service) replaceUserProjects(tx *gorm.DB, user *model.User, projectIDs 
 		}
 	}
 	for _, project := range projects {
+		if project.IsDefault {
+			return ErrProjectDefaultMembership
+		}
 		// 允许保留此前已绑定的项目，但禁止新增绑定已停用的项目。
 		if _, existed := before[project.ID]; !existed && !project.IsActive {
 			return ErrUserProjectInvalid
@@ -116,7 +123,7 @@ func (s *Service) replaceUserProjects(tx *gorm.DB, user *model.User, projectIDs 
 			return err
 		}
 	}
-	if err := allDeptTx.Where("user_id = ?", user.ID).Delete(&model.ProjectMember{}).Error; err != nil {
+	if err := allDeptTx.Where("user_id = ? AND project_id IN (?)", user.ID, ordinaryProjects).Delete(&model.ProjectMember{}).Error; err != nil {
 		return fmt.Errorf("清理用户项目访问失败: %w", err)
 	}
 	now := time.Now().UTC()

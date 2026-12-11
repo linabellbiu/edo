@@ -5,17 +5,17 @@ import (
 	"net/http"
 	"testing"
 
-	"edo/internal/database"
 	"edo/internal/model"
 )
 
 func TestApplicationDeleteRequiresProjectPermissionAndRecordsAudit(t *testing.T) {
 	f := newStreamBoundaryFixture(t)
 	admin := loginForDepartmentTest(t, f.router, "admin")
+	projectID := createOrdinaryProjectForHTTPTest(t, f.router, admin, "应用删除源项目", f.admin.DepartmentID)
+	testProjectScopes.Store(admin.Value, projectID)
 	repositoryID := createRepositoryForDepartmentTest(t, f.router, admin, "delete-app-repo")
 	id := createApplicationForDepartmentTest(t, f.router, admin, "delete_app", repositoryID)
 	path := "/applications/" + id
-	projectID := database.DefaultProjectID(f.admin.DepartmentID)
 	deleteRoleID := createRoleForHTTPTest(t, f.router, admin, "app-delete", []string{"application.read", "application.delete"})
 	if err := grantProjectRole(context.Background(), f.deps.Access, f.admin, f.project.ID, f.user.ID, deleteRoleID); err != nil {
 		t.Fatal(err)

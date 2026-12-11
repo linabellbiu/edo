@@ -12,7 +12,6 @@ import (
 
 	"edo/internal/access"
 	"edo/internal/applicationassignment"
-	"edo/internal/database"
 	"edo/internal/model"
 )
 
@@ -20,7 +19,8 @@ func applicationAssignmentHTTPFixture(t *testing.T) (*streamBoundaryFixture, *ht
 	t.Helper()
 	f := newStreamBoundaryFixture(t)
 	admin := loginForDepartmentTest(t, f.router, "admin")
-	source := database.DefaultProjectID(f.admin.DepartmentID)
+	source := createOrdinaryProjectForHTTPTest(t, f.router, admin, "应用分配源项目", f.admin.DepartmentID)
+	testProjectScopes.Store(admin.Value, source)
 	repositoryID := createRepositoryForDepartmentTest(t, f.router, admin, "application-assignment-http")
 	applicationID := createApplicationForDepartmentTest(t, f.router, admin, "assignment_http", repositoryID)
 	role := createRoleForHTTPTest(t, f.router, admin, "application-assigner", []string{access.PermissionApplicationAssign})

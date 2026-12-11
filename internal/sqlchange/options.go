@@ -57,7 +57,7 @@ func (s *Service) Options(ctx context.Context, actorID string) (*OptionsResult, 
 		result.Databases = append(result.Databases, DatabaseChoice{ID: target.ID, Name: target.Name, ApplicationID: target.ApplicationID, EnvironmentID: target.EnvironmentID, EnvironmentName: names[target.EnvironmentID], Driver: target.Driver, Host: target.Host, Port: target.Port, Database: target.Database, Version: target.Version})
 	}
 	var members []model.ProjectMember
-	if err := s.db.WithContext(ctx).Where("project_id = ?", scope.ProjectID).Find(&members).Error; err != nil {
+	if err := database.EffectiveProjectMembers(s.db.WithContext(ctx)).Where("project_id = ?", scope.ProjectID).Find(&members).Error; err != nil {
 		return nil, s.failure(ctx, "sql_change_options_reviewers", err, ErrStorage)
 	}
 	ids := make([]string, 0, len(members))
@@ -69,17 +69,25 @@ func (s *Service) Options(ctx context.Context, actorID string) (*OptionsResult, 
 	var users []model.User
 	if len(ids) > 0 {
 		identityCtx := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: actorID, AllDepartments: true})
-		if err := s.db.WithContext(identityCtx).Where("uuid IN ? AND is_active = ?", ids, true).Order("username ASC").Find(&users).Error; err != nil {
+		query := s.db.WithContext(identityCtx).Where("uuid IN ? AND is_active = ?", ids, true)
+		if scope.ProjectID == database.GlobalDefaultProjectID() {
+			query = query.Where("department_id = ?", scope.DepartmentID)
+		}
+		if err := query.Order("username ASC").Find(&users).Error; err != nil {
 			return nil, s.failure(ctx, "sql_change_options_reviewer_users", err, ErrStorage)
 		}
 	}
 	for _, user := range users {
-		allowed, err := s.permissions.HasPermission(ctx, &user, "sql_change.review")
+		permissionCtx := ctx
+		if scope.ProjectID == database.GlobalDefaultProjectID() {
+			permissionCtx = database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: user.ID, ProjectID: scope.ProjectID, DepartmentID: user.DepartmentID})
+		}
+		allowed, err := s.permissions.HasPermission(permissionCtx, &user, "sql_change.review")
 		if err != nil {
 			return nil, s.failure(ctx, "sql_change_options_permission", err, ErrStorage)
 		}
 		if allowed {
-			allowed, err = s.permissions.HasPermission(ctx, &user, "sql_change.read")
+			allowed, err = s.permissions.HasPermission(permissionCtx, &user, "sql_change.read")
 			if err != nil {
 				return nil, s.failure(ctx, "sql_change_options_reviewer_read", err, ErrStorage)
 			}

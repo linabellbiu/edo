@@ -138,7 +138,7 @@ func (s *Service) HasPermission(ctx context.Context, user *model.User, permissio
 		if err != nil {
 			return false, s.projectAuthorizationError(ctx, user, scope.ProjectID, "project_permission_mode", err)
 		}
-		if independent {
+		if independent || scope.ProjectID == database.GlobalDefaultProjectID() {
 			fresh, err := FreshProjectPermissions(s.db, ctx, user.ID, scope.ProjectID)
 			if errors.Is(err, ErrAccessDelegationDenied) {
 				return false, nil
@@ -564,6 +564,9 @@ func (s *Service) DeleteRole(ctx context.Context, roleID string) error {
 // 业务资源使用冻结的 department_id 归属部门，不能因人员离职而被级联删除。
 func (s *Service) DeleteUser(ctx context.Context, userID string) error {
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockDefaultProjectMembership(tx); err != nil {
+			return err
+		}
 		user, err := database.LockUser(tx, userID)
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -759,6 +762,9 @@ func (s *Service) setUserAccess(
 		return err
 	}
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockDefaultProjectMembership(tx); err != nil {
+			return err
+		}
 		var user model.User
 		if err := tx.First(&user, "uuid = ?", userID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -908,6 +914,9 @@ func (s *Service) createUserInDepartment(
 	roleIDs = uniqueSorted(roleIDs)
 	var user *model.User
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockDefaultProjectMembership(tx); err != nil {
+			return err
+		}
 		rolePermissions, err := validatedRolePermissionSet(tx, roleIDs)
 		if err != nil {
 			return err

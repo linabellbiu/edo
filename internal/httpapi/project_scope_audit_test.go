@@ -218,6 +218,7 @@ func TestProjectScopeWriteRejectionAuditHTTP(t *testing.T) {
 		}
 	})
 	t.Run("已准入写沿用原审计且不重复", func(t *testing.T) {
+		projectID := createOrdinaryProjectForHTTPTest(t, router, admin, "审计允许项目", database.DefaultDepartmentID)
 		bindRoleAndProjectForHTTPTest(t, router, admin, userID, readerRole, projectID)
 		response, requestID := request(http.MethodPost, path, projectID, member)
 		rows := entries(requestID)

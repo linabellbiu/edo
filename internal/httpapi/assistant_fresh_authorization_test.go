@@ -67,7 +67,12 @@ func TestAssistantHTTPFreshResourceAuthorizationDuringEstablishedSSE(t *testing.
 			if err := f.db.First(&admin, "username = ?", "admin").Error; err != nil {
 				t.Fatal(err)
 			}
-			projectID := database.DefaultProjectID(user.DepartmentID)
+			project, err := f.deps.Access.CreateProject(context.Background(), &admin, "助手实时权限普通项目", "", user.DepartmentID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			projectID := project.ID
+			testProjectScopes.Store(cookie.Value, projectID)
 			adminCtx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{UserID: admin.ID, DepartmentID: admin.DepartmentID, ProjectID: projectID, AllDepartments: true})
 			ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{UserID: user.ID, DepartmentID: user.DepartmentID, ProjectID: projectID})
 			role := model.Role{ID: uuid.NewString(), Name: "assistant-fresh-" + uuid.NewString()[:8], DisplayName: "助手撤权测试"}

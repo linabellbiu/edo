@@ -162,9 +162,6 @@ func TestOperationsRegressionMonitorCreationFreezesValidatedSource(t *testing.T)
 		t.Fatal(err)
 	}
 	defaultProject := database.DefaultProjectID(database.DefaultDepartmentID)
-	if err := deps.Access.RemoveProjectMember(t.Context(), admin, defaultProject, userID); err != nil {
-		t.Fatal(err)
-	}
 	request := func(method, path, projectID string, input any) *httptest.ResponseRecorder {
 		body, err := json.Marshal(input)
 		if err != nil {
@@ -190,7 +187,7 @@ func TestOperationsRegressionMonitorCreationFreezesValidatedSource(t *testing.T)
 	}
 	sourceProject := operationsRegressionProject(t, fixture)
 	foreignDepartment := createDepartmentForHTTPTest(t, fixture.router, fixture.cookie, "监控来源外部部门")
-	foreignProject := database.DefaultProjectID(foreignDepartment)
+	foreignProject := createOrdinaryProjectForHTTPTest(t, fixture.router, fixture.cookie, "监控外部来源项目", foreignDepartment)
 	if err := deps.Access.AddProjectMember(t.Context(), admin, foreignProject, userID); err != nil {
 		t.Fatal(err)
 	}

@@ -33,6 +33,11 @@ type fixture struct {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
+	return newOwnerFixture(t, false)
+}
+
+func newOwnerFixture(t *testing.T, ordinaryOwner bool) *fixture {
+	t.Helper()
 	db := testutil.NewDatabase(t)
 	testutil.CreateAdmin(t, db)
 	permissions, err := access.NewService(db)
@@ -46,6 +51,13 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{db: db, access: permissions, admin: &admin}
 	f.service = New(db, permissions, nil)
 	source := database.DefaultProjectID(admin.DepartmentID)
+	if ordinaryOwner {
+		project, err := permissions.CreateProject(t.Context(), &admin, "应用所属项目", "", admin.DepartmentID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source = project.ID
+	}
 	f.ctx = database.WithDepartmentScope(t.Context(), database.DepartmentScope{UserID: admin.ID, DepartmentID: admin.DepartmentID, ProjectID: source, AllDepartments: true})
 	f.target, err = permissions.CreateProject(t.Context(), &admin, "应用访问目标", "", admin.DepartmentID)
 	if err != nil {
@@ -141,7 +153,7 @@ func TestAssignmentsKeepOwnershipAndRunningResources(t *testing.T) {
 }
 
 func TestAssignmentsRequireFreshOwnerAndTargetPermissions(t *testing.T) {
-	f := newFixture(t)
+	f := newOwnerFixture(t, true)
 	role, err := f.access.CreateRole(t.Context(), access.RoleInput{Name: "assigner", DisplayName: "应用分配员", Permissions: []string{access.PermissionApplicationAssign}})
 	if err != nil {
 		t.Fatal(err)

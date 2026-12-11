@@ -79,7 +79,10 @@ func TestRollbackVariableAuthorizationUsesCurrentProjectMembershipAndRole(t *tes
 			if err != nil {
 				t.Fatal(err)
 			}
-			project := database.DefaultProjectID(database.DefaultDepartmentID)
+			project := "rollback-variable-project"
+			if err := db.Create(&model.Project{ID: project, Name: "回滚变量授权项目", DepartmentID: database.DefaultDepartmentID, IsActive: true}).Error; err != nil {
+				t.Fatal(err)
+			}
 			authority := model.User{ID: "variable-authority", Username: "variable_authority", DepartmentID: database.DefaultDepartmentID, IsActive: true}
 			requester := model.User{ID: "variable-requester", Username: "variable_requester", DepartmentID: database.DefaultDepartmentID, IsActive: true}
 			for _, actor := range []*model.User{&authority, &requester} {

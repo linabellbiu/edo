@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"edo/internal/access"
 	"edo/internal/artifact"
 	"edo/internal/cicd"
@@ -39,6 +41,15 @@ func configurePipelineExecutionTestAuthority(t *testing.T, service *Service, pro
 	service.ConfigureDeliveryAccess(permissions)
 }
 
+// 加入普通项目后应立即失去默认项目资格，历史默认成员行不参与资格判定。
+func revokePipelineDefaultEligibility(db *gorm.DB, departmentID, actorID string) error {
+	project := model.Project{ID: "pipeline-ordinary-membership", Name: "执行授权普通项目", DepartmentID: departmentID, IsActive: true}
+	if err := db.Create(&project).Error; err != nil {
+		return err
+	}
+	return db.Create(&model.ProjectMember{ProjectID: project.ID, UserID: actorID}).Error
+}
+
 type executionAuthorizationCheckout struct{ calls atomic.Int64 }
 
 func (*executionAuthorizationCheckout) ListRefs(context.Context, model.GitRepository, string) (repository.RefResult, error) {
@@ -52,7 +63,7 @@ func (p *executionAuthorizationCheckout) Checkout(context.Context, model.GitRepo
 
 func TestPipelineTasksWithoutVariablesRecheckExecutionPermission(t *testing.T) {
 	for _, kind := range []string{"shell", "script-build", "docker-build", "deploy"} {
-		for _, change := range []string{"撤销角色权限", "移除成员", "个人拒绝", "停用用户", "停用项目", "快照无授权者", "未配置授权服务"} {
+		for _, change := range []string{"撤销角色权限", "失去默认项目资格", "个人拒绝", "停用用户", "停用项目", "快照无授权者", "未配置授权服务"} {
 			t.Run(kind+"/"+change, func(t *testing.T) {
 				node := parallelShell("authorization-task")
 				snapshot := workflowSnapshot{SchemaVersion: model.WorkflowSchemaVersion, Source: model.WorkflowNode{ID: "source", Type: model.WorkflowNodeTrigger}}
@@ -97,8 +108,8 @@ func TestPipelineTasksWithoutVariablesRecheckExecutionPermission(t *testing.T) {
 				switch change {
 				case "撤销角色权限":
 					mutationErr = db.Where("role_id = ? AND permission = ?", "pipeline-executor-role", "pipeline_run.execute").Delete(&model.RolePermission{}).Error
-				case "移除成员":
-					mutationErr = db.Where("project_id = ? AND user_id = ?", run.ProjectID, "admin").Delete(&model.ProjectMember{}).Error
+				case "失去默认项目资格":
+					mutationErr = revokePipelineDefaultEligibility(db, run.DepartmentID, "admin")
 				case "个人拒绝":
 					mutationErr = db.Create(&model.UserPermission{UserID: "admin", Permission: "pipeline_run.execute", Effect: model.PermissionDeny}).Error
 				case "停用用户":

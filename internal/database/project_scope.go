@@ -20,6 +20,7 @@ func DefaultProjectID(departmentID string) string {
 
 var projectModels = []any{&model.AuditLog{}, &model.Job{}, &model.OutboxEvent{}, &model.GitRepository{}, &model.DockerEndpoint{}, &model.KubernetesCluster{}, &model.DeploymentTarget{}, &model.DeploymentRecord{}, &model.NotificationChannel{}, &model.Notification{}, &model.ScheduledTask{}, &model.MonitorRule{}, &model.BuildRun{}, &model.Artifact{}, &model.ReleasePlan{}, &model.ReleasePlanExecution{}, &model.ReleaseWorkflow{}, &model.ReleaseWorkflowTemplate{}, &model.BuildPlan{}, &model.ImageRegistry{}, &model.DeploymentPlan{}, &model.Application{}, &model.PipelineRun{}, &model.DNSProviderAccount{}, &model.DNSDomain{}, &model.Environment{}, &model.Host{}}
 
+// EnsureDepartmentProject 仅供历史迁移保留旧部门初始项目，新部门不再创建项目。
 func EnsureDepartmentProject(tx *gorm.DB, departmentID string) error {
 	now := time.Now().UTC()
 	project := model.Project{ID: DefaultProjectID(departmentID), DepartmentID: departmentID, Name: "默认项目", Description: "部门的初始项目空间", IsActive: true, IsDefault: true, CreatedAt: now, UpdatedAt: now}
@@ -170,20 +171,7 @@ func registerProjectScope(db *gorm.DB) error {
 				}
 			}
 			if projectID == "" {
-				department := tx.Statement.Schema.LookUpField("DepartmentID")
-				if department == nil {
-					tx.AddError(ErrProjectScope)
-					return
-				}
-				raw, _ := department.ValueOf(tx.Statement.Context, value)
-				id, _ := raw.(string)
-				if id == "" {
-					id = scope.DepartmentID
-				}
-				if id == "" {
-					id = DefaultDepartmentID
-				}
-				projectID = DefaultProjectID(id)
+				projectID = GlobalDefaultProjectID()
 			}
 			tx.AddError(field.Set(tx.Statement.Context, value, projectID))
 		}

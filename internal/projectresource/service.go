@@ -125,7 +125,11 @@ func (s *Service) authorize(ctx context.Context, tx *gorm.DB, projectID string, 
 	if !project.IsActive {
 		return nil, nil, ErrNotFound
 	}
-	scoped := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: actor.ID, ProjectID: project.ID, DepartmentID: project.DepartmentID, AllDepartments: actor.IsSuperuser})
+	departmentID := project.DepartmentID
+	if project.IsDefault {
+		departmentID = actor.DepartmentID
+	}
+	scoped := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: actor.ID, ProjectID: project.ID, DepartmentID: departmentID, AllDepartments: actor.IsSuperuser})
 	current, err := access.FreshPlatformPermissions(tx, scoped, actor.ID)
 	if err != nil {
 		return nil, nil, err
@@ -133,9 +137,12 @@ func (s *Service) authorize(ctx context.Context, tx *gorm.DB, projectID string, 
 	if current.User.AuthVersion != actor.AuthVersion || current.User.IsSuperuser != actor.IsSuperuser || current.User.DepartmentID != actor.DepartmentID || !current.Permissions[permission] {
 		return nil, nil, ErrForbidden
 	}
-	if !current.User.IsSuperuser && project.DepartmentID != current.User.DepartmentID {
+	if !current.User.IsSuperuser && project.IsDefault && permission != PermissionRead {
+		return nil, nil, ErrForbidden
+	}
+	if !current.User.IsSuperuser && (project.IsDefault || project.DepartmentID != current.User.DepartmentID) {
 		var count int64
-		if err := tx.WithContext(neutral).Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", project.ID, actor.ID).Count(&count).Error; err != nil {
+		if err := database.EffectiveProjectMembers(tx.WithContext(neutral)).Where("project_id = ? AND user_id = ?", project.ID, actor.ID).Count(&count).Error; err != nil {
 			return nil, nil, err
 		}
 		if count == 0 {
@@ -152,7 +159,8 @@ func (s *Service) authorize(ctx context.Context, tx *gorm.DB, projectID string, 
 	return scoped, current, nil
 }
 
-func catalogSQL(projectID string, includeRemoved bool) (string, []any) {
+func catalogSQL(ctx context.Context, projectID string, includeRemoved bool) (string, []any) {
+	scope, _ := database.DepartmentScopeFromContext(ctx)
 	queries := make([]string, 0, len(definitions))
 	args := []any{}
 	for _, d := range definitions {
@@ -162,7 +170,7 @@ func catalogSQL(projectID string, includeRemoved bool) (string, []any) {
 		} else {
 			selectSQL += "'' AS assignment_id, 0 AS assignment_revision "
 		}
-		selectSQL += "FROM " + d.table + " r JOIN projects owner_project ON owner_project.uuid = r.project_id AND owner_project.department_id = r.department_id AND owner_project.is_active = TRUE LEFT JOIN project_resource_exclusions x ON x.project_id = ? AND x.resource_kind = '" + d.kind + "' AND x.resource_id = r.uuid "
+		selectSQL += "FROM " + d.table + " r JOIN projects owner_project ON owner_project.uuid = r.project_id AND (owner_project.department_id = r.department_id OR owner_project.is_default = TRUE) AND owner_project.is_active = TRUE LEFT JOIN project_resource_exclusions x ON x.project_id = ? AND x.resource_kind = '" + d.kind + "' AND x.resource_id = r.uuid "
 		args = append(args, true, projectID, projectID)
 		if d.kind == "application" {
 			selectSQL += "LEFT JOIN application_project_assignments a ON a.application_id = r.uuid AND a.target_project_id = ? "
@@ -172,6 +180,11 @@ func catalogSQL(projectID string, includeRemoved bool) (string, []any) {
 		} else {
 			selectSQL += "WHERE r.project_id = ? "
 			args = append(args, projectID)
+		}
+		// Raw UNION 不经过 GORM 部门过滤；全局兜底不能泄露其他部门资源。
+		if projectID == database.GlobalDefaultProjectID() && !scope.AllDepartments {
+			selectSQL += "AND r.department_id = ? "
+			args = append(args, scope.DepartmentID)
 		}
 		if d.soft {
 			selectSQL += "AND r.deleted_at IS NULL "
@@ -220,7 +233,7 @@ func (s *Service) List(ctx context.Context, projectID string, actor *model.User,
 			result.Permissions = append(result.Permissions, PermissionAssign)
 		}
 	}
-	union, args := catalogSQL(projectID, input.IncludeRemoved)
+	union, args := catalogSQL(scoped, projectID, input.IncludeRemoved)
 	outer := "SELECT * FROM (" + union + ") project_resources"
 	var counts []struct {
 		Kind  string
@@ -291,7 +304,7 @@ func (s *Service) SetAssociation(ctx context.Context, projectID, kind, id string
 		if locked.Error != nil {
 			return locked.Error
 		}
-		_, current, e := s.authorize(ctx, tx, projectID, actor, PermissionAssign)
+		scoped, current, e := s.authorize(ctx, tx, projectID, actor, PermissionAssign)
 		if e != nil {
 			return e
 		}
@@ -302,7 +315,7 @@ func (s *Service) SetAssociation(ctx context.Context, projectID, kind, id string
 		if !project.IsActive {
 			return ErrNotFound
 		}
-		union, args := catalogSQL(projectID, true)
+		union, args := catalogSQL(scoped, projectID, true)
 		args = append(args, kind, id)
 		var row resourceRow
 		if e = tx.Raw("SELECT * FROM ("+union+") project_resources WHERE kind = ? AND id = ?", args...).Take(&row).Error; e != nil {

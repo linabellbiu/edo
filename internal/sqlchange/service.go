@@ -75,7 +75,7 @@ func (s *Service) authorize(ctx context.Context, actorID, permission string) err
 	}
 	if !user.IsSuperuser {
 		var members int64
-		if err = s.db.WithContext(ctx).Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", scope.ProjectID, actorID).Count(&members).Error; err != nil {
+		if err = database.EffectiveProjectMembers(s.db.WithContext(ctx)).Where("project_id = ? AND user_id = ?", scope.ProjectID, actorID).Count(&members).Error; err != nil {
 			return s.failure(ctx, "sql_change_membership", err, ErrForbidden)
 		}
 		if members == 0 {
@@ -300,7 +300,7 @@ func (s *Service) validateReviewer(ctx context.Context, db *gorm.DB, id, authorI
 		return ErrInvalid
 	}
 	var count int64
-	if err := db.WithContext(ctx).Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", scope.ProjectID, id).Count(&count).Error; err != nil {
+	if err := database.EffectiveProjectMembers(db.WithContext(ctx)).Where("project_id = ? AND user_id = ?", scope.ProjectID, id).Count(&count).Error; err != nil {
 		return err
 	}
 	if count == 0 {

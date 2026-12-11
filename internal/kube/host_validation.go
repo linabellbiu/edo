@@ -91,7 +91,7 @@ func clusterScope(ctx context.Context) (string, string) {
 		projectID = scope.ProjectID
 	}
 	if projectID == "" {
-		projectID = database.DefaultProjectID(departmentID)
+		projectID = database.GlobalDefaultProjectID()
 	}
 	return departmentID, projectID
 }

@@ -127,7 +127,7 @@ func createArtifactTestBuildPlan(t *testing.T, router http.Handler, cookie *http
 	return payload.BuildPlan.ID
 }
 
-func createArtifactTestApplication(t *testing.T, router http.Handler) (*http.Cookie, string) {
+func createArtifactTestApplication(t *testing.T, router http.Handler, ordinaryProject ...bool) (*http.Cookie, string) {
 	t.Helper()
 	login := performJSONRequest(t, router, http.MethodPost, "/api/v1/auth/login", map[string]string{
 		"username": "admin", "password": "correct horse battery staple",
@@ -136,6 +136,10 @@ func createArtifactTestApplication(t *testing.T, router http.Handler) (*http.Coo
 		t.Fatalf("登录制品接口测试管理员失败: status=%d body=%s", login.Code, login.Body.String())
 	}
 	cookie := login.Result().Cookies()[0]
+	if len(ordinaryProject) > 0 && ordinaryProject[0] {
+		project := createOrdinaryProjectForHTTPTest(t, router, cookie, "在途制品上传项目", database.DefaultDepartmentID)
+		testProjectScopes.Store(cookie.Value, project)
+	}
 	repositoryResponse := performJSONRequest(t, router, http.MethodPost, "/api/v1/repositories", map[string]any{
 		"name": "制品接口仓库", "provider": "generic", "clone_url": "https://git.example.com/team/artifact.git",
 		"default_branch": "main", "auth_type": "none",

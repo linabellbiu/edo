@@ -68,6 +68,13 @@ func LoadUsePolicy(db *gorm.DB, ctx context.Context, projectID, actorID string, 
 	if policy.Superuser {
 		return policy, nil
 	}
+	if project.IsDefault {
+		policy.DepartmentID = user.DepartmentID
+		// 已授权的分配应用按原资源部门执行，不能改用访问者部门或默认项目元数据。
+		if scope, ok := database.DepartmentScopeFromContext(ctx); ok && scope.ProjectID == projectID && scope.DepartmentID != "" {
+			policy.DepartmentID = scope.DepartmentID
+		}
+	}
 	var hosts []model.ProjectInfrastructureHostGrant
 	if err = query.Where("project_id = ?", projectID).Find(&hosts).Error; err != nil {
 		return policy, err

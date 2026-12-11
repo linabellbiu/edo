@@ -22,19 +22,19 @@ const detail = (permissions = ['project.member.update', 'application.read']) => 
   roles: [{ id: 'reader', display_name: '只读角色', permissions: ['application.read'] }, { id: 'manager', display_name: '项目管理角色', permissions: ['project.member.update'] }], catalog: [],
 })
 
-async function harness(t, { fail = false, permissions } = {}) {
+async function harness(t, { fail = false, permissions, superuser = false, platformPermissions = [] } = {}) {
   const requests = [], confirmations = [], buttons = [], errors = []
   const value = detail(permissions), blank = { render: () => null }, icon = () => vue.h('span')
-  const table = { setup(props, { slots }) { return () => vue.h('div', (props.rows || []).map(row => vue.h('div', [slots['cell-name']?.({ row }), slots['cell-role_name']?.({ row }), slots.actions?.({ row })]))) }, props: ['rows'] }
-  const wrapper = { setup(_props, { slots }) { return () => vue.h('section', [slots.actions?.(), slots.default?.()]) } }
+  const table = { setup(props, { slots }) { return () => vue.h('div', (props.rows || []).map(row => vue.h('div', [slots['cell-name']?.({ row }), slots['cell-department_id']?.({ row }), slots['cell-role_name']?.({ row }), slots.actions ? vue.h('div', {class: 'test-table-actions'}, slots.actions({ row })) : null]))) }, props: ['rows'] }
+  const wrapper = { setup(_props, { slots }) { return () => vue.h('section', [slots.actions ? vue.h('div', {class: 'test-drawer-actions'}, slots.actions()) : null, slots.default?.()]) } }
   const mutation = async (method, path, body) => { requests.push({ method, path, body }); if (fail) throw new Error('当前无法更新成员'); return { data: {} } }
   const client = { put: (path, body) => mutation('put', path, body), delete: path => mutation('delete', path), get: async () => ({ data: value }) }
   const modules = {
     vue: { ...vue, onMounted() {}, onBeforeUnmount() {} }, 'vue-i18n': { useI18n: () => ({ t: translate }) },
     'ant-design-vue': { Modal: { confirm: options => confirmations.push(options) }, message: { error: error => errors.push(error), success() {} } },
-    'lucide-vue-next': { Plus: icon, RefreshCw: icon },
+    'lucide-vue-next': { FolderInput: icon, Plus: icon, RefreshCw: icon },
     '@/api/client': { __esModule: true, default: client }, '@/api/resources': { apiErrorMessage: error => error.message, isMutationAcknowledged: error => error?.code === 'EDO_MUTATION_ACKNOWLEDGED' },
-    '@/stores/auth': { useAuthStore: () => ({ user: { id: 'operator', department_id: 'department-a' }, canAny: () => false }) },
+    '@/stores/auth': { useAuthStore: () => ({ authorizationState: 'ready', user: { id: 'operator', department_id: 'department-a', is_superuser: superuser }, canAny: codes => superuser || codes.some(code => platformPermissions.includes(code)) }) },
     '@/components/PageToolbar.vue': { __esModule: true, default: wrapper }, '@/components/ResourceTable.vue': { __esModule: true, default: table },
     '@/components/ResourceDetailDrawer.vue': { __esModule: true, default: wrapper }, '@/components/PermissionPreview.vue': { __esModule: true, default: blank },
   }
@@ -61,8 +61,9 @@ async function harness(t, { fail = false, permissions } = {}) {
     buttons.length = 0
     const app = vue.createSSRApp({ ...component, setup: () => state })
     app.component('a-button', observedButton)
-    for (const name of ['input-search', 'input', 'tag', 'alert', 'select', 'drawer', 'form', 'form-item', 'textarea', 'switch']) app.component(`a-${name}`, blank)
-    await renderToString(app)
+    app.component('a-tag', {setup(_props, {slots}) {return () => vue.h('span', slots.default?.())}})
+    for (const name of ['input-search', 'input', 'alert', 'select', 'drawer', 'form', 'form-item', 'textarea', 'switch']) app.component(`a-${name}`, blank)
+    return renderToString(app)
   }
   async function click(label) {
     await render()
@@ -118,6 +119,45 @@ test('没有成员管理权限时真实模板不呈现成员变更按钮', async
   const h = await harness(t, { permissions: ['application.read'] })
   await h.render()
   assert.equal(h.buttons.some(item => ['添加成员', '移除成员', '保存'].includes(item.label)), false)
+})
+
+test('默认项目显示全局及原名称，普通兜底成员不显示管理工具栏或手动成员操作', async t => {
+  const h = await harness(t, {permissions: ['project.update', 'project.member.update', 'project.resource.read']})
+  h.state.selected.value.project.is_default = true
+  h.state.selected.value.project.department_name = '旧元数据部门'
+  const html = await h.render()
+  assert.ok(html.includes('全局')); assert.ok(html.includes('交付项目 A')); assert.ok(html.includes('默认项目'))
+  assert.ok(!html.includes('旧元数据部门'))
+  assert.ok(!html.includes('test-drawer-actions'), '没有管理操作时不产生空工具栏')
+  for (const label of ['添加成员', '移除成员', '编辑', 'projectAuthorization.title', 'projectResources.entry']) {
+    assert.equal(h.buttons.some(item => item.label === label), false, label)
+  }
+  h.state.member.user_id = 'member-a'
+  h.state.addMember(); h.state.removeMember('member-b')
+  assert.deepEqual(h.requests, []); assert.deepEqual(h.confirmations, [])
+})
+
+test('默认项目资源查看单独授权，不混同全局管理或成员写权限', async t => {
+  const h = await harness(t, {platformPermissions: ['project.resource.read']})
+  h.state.selected.value.project.is_default = true
+  await h.click('projectResources.entry')
+  assert.equal(h.state.resourcesOpen.value, true)
+  assert.equal(h.state.resourcesProject.value.id, 'project-a')
+  h.state.edit(h.state.selected.value.project)
+  assert.equal(h.state.formOpen.value, false)
+  assert.deepEqual(h.requests, [])
+})
+
+test('超管可配置默认项目授权但也不能手动固化自动成员', async t => {
+  const h = await harness(t, {superuser: true})
+  h.state.selected.value.project.is_default = true
+  const html = await h.render()
+  assert.ok(html.includes('test-drawer-actions'))
+  assert.ok(h.buttons.some(item => item.label === 'projectAuthorization.title'))
+  assert.ok(h.buttons.some(item => item.label === '编辑'))
+  assert.equal(h.buttons.some(item => ['添加成员', '移除成员'].includes(item.label)), false)
+  h.state.member.user_id = 'member-a'; h.state.addMember(); h.state.removeMember('member-b')
+  assert.deepEqual(h.requests, []); assert.deepEqual(h.confirmations, [])
 })
 
 test('成员候选已失效时不生成缺少准确目标的确认，也不发送请求', async t => {

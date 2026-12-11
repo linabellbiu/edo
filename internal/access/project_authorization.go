@@ -82,7 +82,8 @@ func readProjectAuthorizationSnapshot(tx *gorm.DB, project *model.Project, actor
 	if err := query().Where("project_id = ?", project.ID).Find(&result.State).Error; err != nil {
 		return nil, err
 	}
-	if err := query().Where("project_id = ?", project.ID).Order("user_id ASC").Limit(maxProjectAuthorizationMembers + 1).Find(&result.Members).Error; err != nil {
+	// 派生成员集合不加 FOR UPDATE；保存方已锁住默认项目，所有成员写入遵守同一锁顺序。
+	if err := database.EffectiveProjectMembers(tx).Where("project_id = ?", project.ID).Order("user_id ASC").Limit(maxProjectAuthorizationMembers + 1).Scan(&result.Members).Error; err != nil {
 		return nil, err
 	}
 	if len(result.Members) > maxProjectAuthorizationMembers {
@@ -210,6 +211,9 @@ func (s *Service) authorizeProjectAuthorization(tx *gorm.DB, actor *model.User, 
 	}
 	if current.IsSuperuser {
 		return &current, nil
+	}
+	if project.IsDefault {
+		return nil, ErrAccessDelegationDenied
 	}
 	permissions, err := platformPermissionSetFromDB(tx, current.ID)
 	if err != nil {

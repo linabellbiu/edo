@@ -75,7 +75,7 @@ func projectScope(service *access.Service, logger *slog.Logger) gin.HandlerFunc 
 			c.Abort()
 			return
 		}
-		if err != nil || !project.IsActive || monitorSource && !user.IsSuperuser && project.DepartmentID != user.DepartmentID {
+		if err != nil || !project.IsActive || monitorSource && !project.IsDefault && !user.IsSuperuser && project.DepartmentID != user.DepartmentID {
 			if platformContext {
 				logger.Debug("平台操作不采用不可访问的项目上下文", "operation", "platform_scope", "project_id", projectAuditUUID(id), "err", err)
 				return
@@ -88,7 +88,7 @@ func projectScope(service *access.Service, logger *slog.Logger) gin.HandlerFunc 
 		}
 		departmentID := project.DepartmentID
 		// 平台管理接口仅借用当前选中项目做上下文，不把非超管的部门范围切换到跨部门项目所属部门。
-		if platformContext && !user.IsSuperuser {
+		if (platformContext || project.IsDefault) && !user.IsSuperuser {
 			departmentID = user.DepartmentID
 		}
 		scope := database.DepartmentScope{UserID: user.ID, DepartmentID: departmentID, ProjectID: project.ID, AllDepartments: user.IsSuperuser}
@@ -105,7 +105,7 @@ func (h projectHandler) fail(c *gin.Context, operation string, err error) {
 		writeError(c, 404, "project_not_found", access.ErrProjectNotFound.Error())
 	case errors.Is(err, access.ErrAccessDelegationDenied), errors.Is(err, access.ErrSelfAccessUpdate):
 		writeError(c, 403, "permission_denied", err.Error())
-	case errors.Is(err, access.ErrProjectAuthorizationInvalid), errors.Is(err, access.ErrProjectInvalid), errors.Is(err, access.ErrProjectMember):
+	case errors.Is(err, access.ErrProjectAuthorizationInvalid), errors.Is(err, access.ErrProjectInvalid), errors.Is(err, access.ErrProjectMember), errors.Is(err, access.ErrProjectDefaultMembership):
 		writeError(c, 400, "invalid_project", err.Error())
 	case errors.Is(err, access.ErrProjectAuthorizationConflict), errors.Is(err, access.ErrProjectConflict), errors.Is(err, access.ErrProjectInUse), errors.Is(err, access.ErrProjectDefault), errors.Is(err, access.ErrProjectLastOwner):
 		writeError(c, 409, "project_conflict", err.Error())

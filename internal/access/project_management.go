@@ -5,13 +5,22 @@ import (
 	"errors"
 	"fmt"
 
+	"edo/internal/database"
 	"edo/internal/model"
 	"gorm.io/gorm"
 )
 
 var ErrProjectLastOwner = errors.New("请先指定另一名项目管理员，再移除或更改当前管理员")
 
+// 所有普通成员写入先锁默认项目，和默认独立授权保存共用边界。
+func lockDefaultProjectMembership(tx *gorm.DB) error {
+	return database.LockDefaultProjectMembership(tx)
+}
+
 func lockProjectMembers(tx *gorm.DB, id string) (*model.Project, error) {
+	if err := lockDefaultProjectMembership(tx); err != nil {
+		return nil, err
+	}
 	// 与回滚任务相同，先取得写锁再读取授权。MySQL/PostgreSQL 锁定此项目行，
 	// SQLite 提前取得写锁，避免两个读事务同时升级；不改变项目更新时间。
 	if err := tx.Model(&model.Project{}).Where("uuid = ?", id).
@@ -95,6 +104,9 @@ func (s *Service) authorizeProjectManagement(ctx context.Context, user *model.Us
 	current, err := FreshPlatformPermissions(s.db, ctx, user.ID)
 	if err != nil {
 		return err
+	}
+	if project.IsDefault && !current.User.IsSuperuser {
+		return ErrAccessDelegationDenied
 	}
 	if !current.User.IsSuperuser && project.DepartmentID != current.User.DepartmentID {
 		var count int64

@@ -2,6 +2,7 @@ export interface AssignmentProject {
   id: string
   name: string
   department_name?: string
+  is_default?: boolean
 }
 
 export interface AssignableApplication {

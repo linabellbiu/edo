@@ -40,6 +40,16 @@ func projectAdminRoleForTest(t *testing.T, deps Dependencies) string {
 	return role.ID
 }
 
+func createOrdinaryProjectForHTTPTest(t *testing.T, router http.Handler, admin *http.Cookie, name, departmentID string) string {
+	t.Helper()
+	response := performJSONRequest(t, router, http.MethodPost, "/api/v1/projects", map[string]string{"name": name, "department_id": departmentID}, admin)
+	var payload struct{ Project struct{ ID string } }
+	if response.Code != http.StatusCreated || json.Unmarshal(response.Body.Bytes(), &payload) != nil || payload.Project.ID == "" {
+		t.Fatalf("创建普通项目失败: %d %s", response.Code, response.Body.String())
+	}
+	return payload.Project.ID
+}
+
 func grantProjectMembershipForTest(t *testing.T, deps Dependencies, user *model.User) {
 	t.Helper()
 	ctx := context.Background()
@@ -96,7 +106,7 @@ func joinCreatedUserProjectForTest(t *testing.T, router http.Handler, admin *htt
 	bindRoleAndProjectForHTTPTest(t, router, admin, user.User.ID, role, database.DefaultProjectID(user.User.DepartmentID))
 }
 
-// bindRoleAndProjectForHTTPTest 把角色绑定到用户并加入项目访问范围，保留既有绑定。
+// bindRoleAndProjectForHTTPTest 绑定全局角色及普通项目；默认项目由无普通成员关系的用户自动取得。
 // 角色本身不归属项目：项目访问与角色分别保存，二者同时具备才在项目内生效。
 func bindRoleAndProjectForHTTPTest(t *testing.T, router http.Handler, actor *http.Cookie, userID, roleID, projectID string) {
 	t.Helper()
@@ -127,7 +137,8 @@ func bindRoleAndProjectForHTTPTest(t *testing.T, router http.Handler, actor *htt
 	if roleID != "" && !slices.Contains(roles, roleID) {
 		roles = append(roles, roleID)
 	}
-	if !slices.Contains(projects, projectID) {
+	projects = slices.DeleteFunc(projects, func(id string) bool { return id == database.GlobalDefaultProjectID() })
+	if projectID != database.GlobalDefaultProjectID() && !slices.Contains(projects, projectID) {
 		projects = append(projects, projectID)
 	}
 	response := performJSONRequest(t, router, http.MethodPut, "/api/v1/users/"+userID+"/access", map[string]any{

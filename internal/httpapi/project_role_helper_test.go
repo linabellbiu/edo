@@ -4,9 +4,9 @@ import (
 	"context"
 
 	"edo/internal/access"
+	"edo/internal/database"
 	"edo/internal/model"
 )
-
 
 func grantProjectRole(ctx context.Context, service *access.Service, actor *model.User, projectID, userID, roleID string) error {
 	if roleID == "" {
@@ -30,6 +30,9 @@ func grantProjectRole(ctx context.Context, service *access.Service, actor *model
 		if err := service.SetUserRoles(ctx, userID, roles); err != nil {
 			return err
 		}
+	}
+	if projectID == database.GlobalDefaultProjectID() {
+		return nil
 	}
 	return service.AddProjectMember(ctx, actor, projectID, userID)
 }

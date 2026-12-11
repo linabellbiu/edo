@@ -67,7 +67,7 @@ func projectReferenceSave(t *testing.T, f *applicationCatalogFixture, ctx contex
 }
 
 func TestApplicationProjectReferencesKeepExistingPlanAndRejectNewRemovedPlan(t *testing.T) {
-	f := newApplicationCatalogFixture(t)
+	f := newApplicationCatalogOwnerFixture(t, true)
 	ctx := projectReferenceOrdinaryOwner(t, f)
 	scope, _ := database.DepartmentScopeFromContext(ctx)
 	existing := projectReferencePlan(t, f, "已保存构建")
@@ -112,7 +112,7 @@ func TestApplicationProjectReferencesAllowActiveSuperuserAndPreserveSharedRestri
 }
 
 func TestApplicationProjectReferencesRecheckAfterApplicationLock(t *testing.T) {
-	f := newApplicationCatalogFixture(t)
+	f := newApplicationCatalogOwnerFixture(t, true)
 	ctx := projectReferenceOrdinaryOwner(t, f)
 	scope, _ := database.DepartmentScopeFromContext(ctx)
 	selected := projectReferencePlan(t, f, "现有方案")
@@ -149,7 +149,7 @@ func TestApplicationProjectReferencesRecheckAfterApplicationLock(t *testing.T) {
 }
 
 func TestApplicationProjectReferencesGuardRepositoryAndNamedVariableInputs(t *testing.T) {
-	f := newApplicationCatalogFixture(t)
+	f := newApplicationCatalogOwnerFixture(t, true)
 	ctx := projectReferenceOrdinaryOwner(t, f)
 	repo := model.GitRepository{ID: uuid.NewString(), Name: "已移除新仓库", Provider: model.GitProviderGeneric, CloneURL: "https://example.com/removed.git", DefaultBranch: "main", AuthType: model.GitAuthNone, IsActive: true}
 	f.put(t, &repo)
@@ -188,7 +188,7 @@ func TestApplicationProjectReferencesGuardRepositoryAndNamedVariableInputs(t *te
 func TestApplicationProjectReferencesGuardNewWorkflowCreationEntrypoints(t *testing.T) {
 	for _, entry := range []string{"通用发布", "Compose发布", "公共流水线"} {
 		t.Run(entry, func(t *testing.T) {
-			f := newApplicationCatalogFixture(t)
+			f := newApplicationCatalogOwnerFixture(t, true)
 			ctx := projectReferenceOrdinaryOwner(t, f)
 			scope, _ := database.DepartmentScopeFromContext(ctx)
 			plan := projectReferencePlan(t, f, "已移除构建")
@@ -222,7 +222,7 @@ func TestApplicationProjectReferencesGuardNewWorkflowCreationEntrypoints(t *test
 }
 
 func TestApplicationProjectReferencesValidationRejectsRemovedPlansBeforeSnapshot(t *testing.T) {
-	f := newApplicationCatalogFixture(t)
+	f := newApplicationCatalogOwnerFixture(t, true)
 	ctx := projectReferenceOrdinaryOwner(t, f)
 	plan := model.DeploymentPlan{ID: uuid.NewString(), Name: "不可新引用的部署方案", Kind: model.DeploymentPlanKubernetes, Description: "未授权方案内容", IsActive: true, TimeoutSeconds: 600}
 	f.put(t, &plan)
@@ -246,7 +246,7 @@ func TestApplicationProjectReferencesValidationRejectsRemovedPlansBeforeSnapshot
 func TestApplicationProjectReferencesCreateRechecksAfterRepositoryLock(t *testing.T) {
 	for _, kind := range []string{"repository", "workflow_template"} {
 		t.Run(kind, func(t *testing.T) {
-			f := newApplicationCatalogFixture(t)
+			f := newApplicationCatalogOwnerFixture(t, true)
 			ctx := projectReferenceOrdinaryOwner(t, f)
 			scope, _ := database.DepartmentScopeFromContext(ctx)
 			input := ApplicationInput{Name: "create_after_resource_removal", RepositoryID: f.repoID, EmptyWorkflow: true}
@@ -287,7 +287,7 @@ func TestApplicationProjectReferencesCreateRechecksAfterRepositoryLock(t *testin
 }
 
 func TestApplicationProjectReferencesUpdateLocksRepositoryBeforeProjectAndRechecks(t *testing.T) {
-	f := newApplicationCatalogFixture(t)
+	f := newApplicationCatalogOwnerFixture(t, true)
 	ctx := projectReferenceOrdinaryOwner(t, f)
 	candidate := model.GitRepository{ID: uuid.NewString(), Name: "并发移除的新仓库", Provider: model.GitProviderGeneric, CloneURL: "https://example.com/candidate.git", DefaultBranch: "main", AuthType: model.GitAuthNone, IsActive: true}
 	f.put(t, &candidate)

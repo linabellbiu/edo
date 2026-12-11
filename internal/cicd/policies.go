@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"edo/internal/access"
+	"edo/internal/database"
 	"edo/internal/model"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -173,7 +174,12 @@ func (s *Service) Reviewers(ctx context.Context) ([]ReviewerChoice, error) {
 	items := []ReviewerChoice{}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		candidates := []ReviewerChoice{}
-		if e := tx.Table("users AS u").Select("DISTINCT u.uuid AS id, u.username AS name").Joins("JOIN project_members AS m ON m.user_id = u.uuid").Where("m.project_id = ? AND u.is_active = ?", scope.ProjectID, true).Order("u.username ASC").Scan(&candidates).Error; e != nil {
+		members := database.EffectiveProjectMembers(tx).Select("user_id").Where("project_id = ?", scope.ProjectID)
+		query := tx.Table("users AS u").Select("DISTINCT u.uuid AS id, u.username AS name").Where("u.uuid IN (?) AND u.is_active = ?", members, true)
+		if scope.ProjectID == database.GlobalDefaultProjectID() && !scope.AllDepartments {
+			query = query.Where("u.department_id = ?", scope.DepartmentID)
+		}
+		if e := query.Order("u.username ASC").Scan(&candidates).Error; e != nil {
 			return e
 		}
 		// 候选先按项目收敛，再复用当前授权算法；不能缓存已经失效的角色或个人例外。

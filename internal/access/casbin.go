@@ -8,6 +8,7 @@ import (
 	"github.com/casbin/casbin/v3/persist"
 	"gorm.io/gorm"
 
+	"edo/internal/database"
 	"edo/internal/model"
 )
 
@@ -106,7 +107,7 @@ func (a *policyAdapter) LoadPolicy(target casbinmodel.Model) error {
 	if !a.db.Migrator().HasTable(&model.ProjectMember{}) {
 		return nil
 	}
-	if err := a.db.Find(&members).Error; err != nil {
+	if err := database.EffectiveProjectMembers(a.db).Scan(&members).Error; err != nil {
 		return fmt.Errorf("加载项目成员策略失败: %w", err)
 	}
 	var states []model.ProjectAuthorization

@@ -7,7 +7,7 @@ import { useAuthStore } from '@/stores/auth'
 import { apiErrorMessage } from '@/api/resources'
 const { t } = useI18n(), auth = useAuthStore()
 const selectID = `edo-project-${useId()}`
-const items = ref<Array<{id:string;name:string;department_name?:string;is_active:boolean}>>([]), selected = ref(''), loading = ref(false)
+const items = ref<Array<{id:string;name:string;department_name?:string;is_active:boolean;is_default?:boolean}>>([]), selected = ref(''), loading = ref(false)
 let revision=0,disposed=false,mounted=false,projectContext:string|undefined,controller:AbortController|undefined
 const ready=()=>auth.authorizationState==='ready'
 const subject=()=>JSON.stringify([auth.user?.id,auth.user?.department_id,auth.user?.project_id,auth.user?.is_superuser])
@@ -103,7 +103,7 @@ function externalProjectChanged(event: StorageEvent) {
 }
 onMounted(()=>{mounted=true;void reload();window.addEventListener('edo:projects-changed',projectChanged);window.addEventListener('storage',externalProjectChanged)})
 onBeforeUnmount(()=>{disposed=true;mounted=false;reset();window.removeEventListener('edo:projects-changed',projectChanged);window.removeEventListener('storage',externalProjectChanged)})
-function change(id: string) { if (disposed||!ready()||id === selected.value) return; localStorage.setItem('edo.project',id);projectContext=id;selected.value=id;cancelPending();window.location.assign(switchTarget(id)) }
+function change(id: string) { if (disposed||!ready()||id === selected.value||!items.value.some(item=>item.id===id)) return; localStorage.setItem('edo.project',id);projectContext=id;selected.value=id;cancelPending();window.location.assign(switchTarget(id)) }
 </script>
-<template><label :for="selectID" class="project-selector-label">{{t('workspace.chooseProject')}}</label><a-select :id="selectID" class="project-selector" :value="selected || undefined" :options="items.map(item=>({value:item.id,label:item.name,department:item.department_name}))" :loading="loading" :disabled="!ready()" show-search option-filter-prop="label" :placeholder="t('workspace.chooseProject')" :aria-label="t('workspace.chooseProject')" @change="(value:unknown)=>change(String(value))"><template #option="{label,department}"><span class="project-option"><strong>{{label}}</strong><small v-if="department">{{department}}</small></span></template></a-select></template>
+<template><label :for="selectID" class="project-selector-label">{{t('workspace.chooseProject')}}</label><a-select :id="selectID" class="project-selector" :value="selected || undefined" :options="items.map(item=>({value:item.id,label:item.name,department:item.is_default?t('workspace.global'):item.department_name}))" :loading="loading" :disabled="!ready()" show-search option-filter-prop="label" :placeholder="t('workspace.chooseProject')" :aria-label="t('workspace.chooseProject')" @change="(value:unknown)=>change(String(value))"><template #option="{label,department}"><span class="project-option"><strong>{{label}}</strong><small v-if="department">{{department}}</small></span></template></a-select></template>
 <style scoped>.project-selector-label{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}.project-selector{width:176px;flex-shrink:0}@media(max-width:760px){.project-selector{width:132px}}.project-option{display:flex;flex-direction:column;line-height:1.5}.project-option strong{font-weight:500}.project-option small{color:var(--edo-muted);font-size:12px}</style>

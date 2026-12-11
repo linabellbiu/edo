@@ -26,10 +26,22 @@ func TestDepartmentScopeSeparatesRepositoryAndApplicationHTTPResources(t *testin
 		"application.create",
 		"application.update",
 	})
-	createUserForHTTPTest(t, router, adminCookie, "dept-a-owner", departmentA, []string{roleID})
-	createUserForHTTPTest(t, router, adminCookie, "dept-b-owner", departmentB, []string{roleID})
+	userA := createUserForHTTPTest(t, router, adminCookie, "dept-a-owner", departmentA, []string{roleID})
+	userB := createUserForHTTPTest(t, router, adminCookie, "dept-b-owner", departmentB, []string{roleID})
+	projects := make([]string, 0, 2)
+	for _, item := range []struct{ department, user string }{{departmentA, userA}, {departmentB, userB}} {
+		response := performJSONRequest(t, router, http.MethodPost, "/api/v1/projects", map[string]string{"name": "部门隔离-" + item.department, "department_id": item.department}, adminCookie)
+		var payload struct{ Project struct{ ID string } }
+		if response.Code != http.StatusCreated || json.Unmarshal(response.Body.Bytes(), &payload) != nil || payload.Project.ID == "" {
+			t.Fatalf("创建部门普通项目失败: %d %s", response.Code, response.Body.String())
+		}
+		bindRoleAndProjectForHTTPTest(t, router, adminCookie, item.user, "", payload.Project.ID)
+		projects = append(projects, payload.Project.ID)
+	}
 	departmentACookie := loginForDepartmentTest(t, router, "dept-a-owner")
 	departmentBCookie := loginForDepartmentTest(t, router, "dept-b-owner")
+	testProjectScopes.Store(departmentACookie.Value, projects[0])
+	testProjectScopes.Store(departmentBCookie.Value, projects[1])
 
 	repositoryA := createRepositoryForDepartmentTest(t, router, departmentACookie, "研发一部仓库")
 	repositoryB := createRepositoryForDepartmentTest(t, router, departmentBCookie, "研发二部仓库")
@@ -59,9 +71,9 @@ func TestDepartmentScopeSeparatesRepositoryAndApplicationHTTPResources(t *testin
 		t.Fatalf("跨部门修改应用未按不存在处理: status=%d body=%s", foreignApplicationUpdate.Code, foreignApplicationUpdate.Body.String())
 	}
 
-	assertListContainsOnlyDepartmentResource(t, router, adminCookie, "/api/v1/repositories?project_id="+database.DefaultProjectID(departmentA), "repositories", repositoryA, repositoryB)
-	assertListContainsOnlyDepartmentResource(t, router, adminCookie, "/api/v1/repositories?project_id="+database.DefaultProjectID(departmentB), "repositories", repositoryB, repositoryA)
-	assertListContainsOnlyDepartmentResource(t, router, adminCookie, "/api/v1/applications?project_id="+database.DefaultProjectID(departmentA), "applications", applicationA, applicationB)
+	assertListContainsOnlyDepartmentResource(t, router, adminCookie, "/api/v1/repositories?project_id="+projects[0], "repositories", repositoryA, repositoryB)
+	assertListContainsOnlyDepartmentResource(t, router, adminCookie, "/api/v1/repositories?project_id="+projects[1], "repositories", repositoryB, repositoryA)
+	assertListContainsOnlyDepartmentResource(t, router, adminCookie, "/api/v1/applications?project_id="+projects[0], "applications", applicationA, applicationB)
 }
 
 func TestDepartmentUserCreationMovementAndVisibilityHTTPPermissions(t *testing.T) {
@@ -278,10 +290,6 @@ func createUserForHTTPTest(t *testing.T, router http.Handler, cookie *http.Cooki
 		t.Fatalf("创建测试用户 %s 失败: status=%d body=%s", username, response.Code, response.Body.String())
 	}
 
-	// 角色的项目内权限只在拥有项目访问范围时生效：测试用户显式加入初始项目。
-	if len(roleIDs) > 0 {
-		bindRoleAndProjectForHTTPTest(t, router, cookie, payload.User.ID, "", database.DefaultProjectID(departmentID))
-	}
 	return payload.User.ID
 }
 

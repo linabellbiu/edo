@@ -109,6 +109,28 @@ func TestStateWebSocketPushAndLogout(t *testing.T) {
 	}
 }
 
+func TestGlobalDefaultProjectWebSocketSuperuserReceivesAllDepartments(t *testing.T) {
+	var deps Dependencies
+	router, cleanup := newAuthTestRouter(t, func(value *Dependencies, _ *gorm.DB) { deps = *value })
+	defer cleanup()
+	admin := realtimeLogin(t, router)
+	foreignDepartment := createDepartmentForHTTPTest(t, router, admin, "全局通知异部门")
+	server := httptest.NewServer(router)
+	defer server.Close()
+	connection := dialRealtime(t, server.URL, "/api/v1/events/ws", stateSubprotocol, admin)
+	var event stateEvent
+	if err := connection.ReadJSON(&event); err != nil || event.Type != "resync" {
+		t.Fatalf("超管连接未完成同步: %+v %v", event, err)
+	}
+	for _, departmentID := range []string{foreignDepartment, database.DefaultDepartmentID} {
+		ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: departmentID, ProjectID: database.GlobalDefaultProjectID()})
+		deps.Realtime.Changed(ctx, "applications", "")
+		if err := connection.ReadJSON(&event); err != nil || event.Type != "changed" || len(event.Resources) != 1 || event.Resources[0] != "applications" {
+			t.Fatalf("超管漏收默认项目部门通知: department=%s event=%+v err=%v", departmentID, event, err)
+		}
+	}
+}
+
 func TestStateAndLogsWebSocketEnforceDepartmentAndPermission(t *testing.T) {
 	var deps Dependencies
 	var db *gorm.DB

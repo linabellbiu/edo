@@ -32,6 +32,11 @@ type applicationCatalogFixture struct {
 
 func newApplicationCatalogFixture(t *testing.T) *applicationCatalogFixture {
 	t.Helper()
+	return newApplicationCatalogOwnerFixture(t, false)
+}
+
+func newApplicationCatalogOwnerFixture(t *testing.T, ordinaryOwner bool) *applicationCatalogFixture {
+	t.Helper()
 	service, db, _, repoID := newPipelineTestService(t)
 	testutil.CreateAdmin(t, db)
 	var admin model.User
@@ -57,8 +62,19 @@ func newApplicationCatalogFixture(t *testing.T) *applicationCatalogFixture {
 	if err := grantProjectRole(t.Context(), permissions, &admin, target.ID, actor.ID, role.ID); err != nil {
 		t.Fatal(err)
 	}
-	owner := database.WithDepartmentScope(t.Context(), database.DepartmentScope{UserID: admin.ID, DepartmentID: admin.DepartmentID, ProjectID: database.DefaultProjectID(admin.DepartmentID)})
-	app := model.Application{ID: uuid.NewString(), Name: "catalog_application", RepositoryID: repoID, ProjectID: database.DefaultProjectID(admin.DepartmentID), DepartmentID: admin.DepartmentID}
+	ownerProjectID := database.DefaultProjectID(admin.DepartmentID)
+	if ordinaryOwner {
+		project, err := permissions.CreateProject(t.Context(), &admin, "资源所属项目", "", admin.DepartmentID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ownerProjectID = project.ID
+		if err := db.Model(&model.GitRepository{}).Where("uuid = ?", repoID).Update("project_id", ownerProjectID).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	owner := database.WithDepartmentScope(t.Context(), database.DepartmentScope{UserID: admin.ID, DepartmentID: admin.DepartmentID, ProjectID: ownerProjectID})
+	app := model.Application{ID: uuid.NewString(), Name: "catalog_application", RepositoryID: repoID, ProjectID: ownerProjectID, DepartmentID: admin.DepartmentID}
 	workflow := model.ReleaseWorkflow{ID: uuid.NewString(), ApplicationID: app.ID, Name: "应用目录流水线"}
 	assignment := model.ApplicationProjectAssignment{ID: uuid.NewString(), ApplicationID: app.ID, TargetProjectID: target.ID}
 	for _, row := range []any{&app, &workflow, &assignment} {

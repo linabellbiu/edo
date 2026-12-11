@@ -50,13 +50,15 @@ func FreshApplicationExecutionPermissions(db *gorm.DB, ctx context.Context, acto
 	}
 	var target struct{ TargetDepartment string }
 	err := db.WithContext(ctx).Table("application_project_assignments AS assignment").
-		Select("target.department_id AS target_department").
+		Select("CASE WHEN target.is_default = ? AND actor.is_superuser = ? THEN actor.department_id ELSE target.department_id END AS target_department", true, false).
+		Joins("JOIN users AS actor ON actor.uuid = ?", actorID).
 		Joins("JOIN applications AS app ON app.uuid = assignment.application_id").
-		Joins("JOIN projects AS owner_project ON owner_project.uuid = app.project_id AND owner_project.department_id = app.department_id").
+		Joins("JOIN projects AS owner_project ON owner_project.uuid = app.project_id AND (owner_project.department_id = app.department_id OR owner_project.is_default = ?)", true).
 		Joins("JOIN projects AS target ON target.uuid = assignment.target_project_id").
 		Where("assignment.uuid = ? AND assignment.application_id = ? AND assignment.target_project_id = ?", grant.AssignmentID, grant.ApplicationID, grant.ProjectID).
 		Where("app.project_id = ? AND app.department_id = ? AND app.deleted_at IS NULL", owner.ProjectID, owner.DepartmentID).
 		Where("owner_project.is_active = ? AND target.is_active = ?", true, true).
+		Where("target.is_default = ? OR actor.is_superuser = ? OR app.department_id = actor.department_id", false, true).
 		Take(&target).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrAccessDelegationDenied

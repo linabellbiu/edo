@@ -6,7 +6,7 @@ import { useI18n } from 'vue-i18n'
 import client from '@/api/client'
 import { apiErrorMessage, isMutationAcknowledged, type ResourceRecord } from '@/api/resources'
 import { useAuthStore } from '@/stores/auth'
-import { projectSelectOptions } from '@/utils/projectOptions'
+import { explicitProjectIDs, projectSelectOptions, type ProjectOptionSource } from '@/utils/projectOptions'
 
 interface Department extends ResourceRecord { id:string; parent_id:string; name:string; description:string; member_count:number; is_default:boolean; is_active?:boolean }
 interface DepartmentMember {
@@ -57,7 +57,7 @@ const accessForm=reactive({role_ids:[] as string[],project_ids:[] as string[],ef
 const accessPermissionQuery=ref(''),accessOnlyChanged=ref(false)
 const candidateUsers=ref<DepartmentMember[]>([]),candidatesLoading=ref(false),candidatesError=ref('')
 const roles=ref<RoleOption[]>([]),permissions=ref<PermissionCatalogItem[]>([]),rolesLoading=ref(false)
-const assignableProjects=ref<Array<{id:string;name:string;department_name?:string}>>([]),projectsLoading=ref(false)
+const assignableProjects=ref<ProjectOptionSource[]>([]),projectsLoading=ref(false)
 const projectOptions=computed(()=>projectSelectOptions(assignableProjects.value))
 
 const canReadMembers=computed(()=>auth.canAny(['user.read','user.create','user.update','user.delete']))
@@ -329,16 +329,20 @@ async function loadMembers(current:()=>boolean){
  }catch{if(current())membersError.value=t('workspace.memberLoadFailed')}
  finally{if(current())membersLoading.value=false}
 }
+let projectsRevision=0
 async function loadAssignableProjects(){
- if(projectsLoading.value||assignableProjects.value.length)return
+ if(projectsLoading.value||assignableProjects.value.length||!authorizationAvailable())return
+ const revision=++projectsRevision,scope=scopeIdentity(),current=()=>!disposed&&revision===projectsRevision&&authorizationAvailable()&&scope===scopeIdentity()
  projectsLoading.value=true
  try{
-  const response=await client.get<{projects:Array<{id:string;name:string;department_name?:string}>}>('/projects?scope=assignable')
+  const response=await client.get<{projects:ProjectOptionSource[]}>('/projects?scope=assignable')
+  if(!current())return
   assignableProjects.value=response.data.projects||[]
+  accessForm.project_ids=explicitProjectIDs(accessForm.project_ids,assignableProjects.value)
  }catch(error){
-  message.error(apiErrorMessage(error))
+  if(current())message.error(apiErrorMessage(error))
  }finally{
-  projectsLoading.value=false
+  if(current())projectsLoading.value=false
  }
 }
 async function loadAccessCatalog(current:()=>boolean){
@@ -425,7 +429,7 @@ function openAccess(item:DepartmentMember){
  const revision=++drawerRevision,scope=scopeIdentity()
  editingUser.value=item
  accessForm.role_ids=[...(item.role_ids||[])]
- accessForm.project_ids=[...(item.project_ids||[])]
+ accessForm.project_ids=explicitProjectIDs(item.project_ids||[],assignableProjects.value)
  accessForm.effects={}
  accessPermissionQuery.value=''
  accessOnlyChanged.value=false
@@ -528,7 +532,7 @@ async function saveAccess(){
  const current=beginMutation()
  saving.value=true
  try{
-  await client.put(`/users/${encodeURIComponent(target.id)}/access`,{role_ids:[...accessForm.role_ids],project_ids:[...accessForm.project_ids],allow,deny})
+  await client.put(`/users/${encodeURIComponent(target.id)}/access`,{role_ids:[...accessForm.role_ids],project_ids:explicitProjectIDs(accessForm.project_ids,assignableProjects.value),allow,deny})
   if(!current())return
   message.success(t('workspace.accessSaved'))
   accessOpen.value=false
@@ -604,6 +608,7 @@ watch([()=>auth.authorizationState,scopeIdentity],([state,scope],[previous,oldSc
  const scopeChanged=scope!==oldScope||!auth.user
  if(state==='checking'||state==='unavailable'||scopeChanged){
   loadRevision++;loading.value=false;rows.value=[];members.value=[];membersLoading.value=false;membersLoaded.value=false;membersError.value=''
+  projectsRevision++;projectsLoading.value=false;assignableProjects.value=[]
   createUserSelectOpen.department=createUserSelectOpen.roles=false
   Modal.destroyAll()
   if(state==='unavailable'||scopeChanged){

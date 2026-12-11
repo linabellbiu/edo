@@ -43,7 +43,7 @@ func (s *Service) RunRuntimeSnapshotSync(ctx context.Context) error {
 		current := s.db.WithContext(ctx).Table("deployment_records AS d").
 			Select("MAX(d.id)").Joins("LEFT JOIN pipeline_runs AS r ON r.uuid = d.pipeline_run_id AND r.project_id = d.project_id AND r.department_id = d.department_id").
 			Where("d.status = ? AND d.pipeline_run_id <> '' AND d.deployment_plan_id <> '' AND COALESCE(NULLIF(d.application_id, ''), r.application_id, '') <> ''", model.DeploymentSucceeded).
-			Where("EXISTS (SELECT 1 FROM projects WHERE projects.uuid = d.project_id AND projects.department_id = d.department_id AND projects.is_active = ?)", true).
+			Where("EXISTS (SELECT 1 FROM projects WHERE projects.uuid = d.project_id AND (projects.department_id = d.department_id OR projects.is_default = TRUE) AND projects.is_active = ?)", true).
 			Group("d.department_id, d.project_id, d.deployment_plan_id, d.target_id, COALESCE(NULLIF(d.application_id, ''), r.application_id, '')")
 		for cursor := uint64(0); ctx.Err() == nil; {
 			var records []model.DeploymentRecord

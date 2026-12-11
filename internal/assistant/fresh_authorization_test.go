@@ -47,7 +47,10 @@ func newFreshAssistantFixture(t *testing.T, permissions ...string) *freshAssista
 			t.Fatal(err)
 		}
 	}
-	projectID := database.DefaultProjectID(user.DepartmentID)
+	projectID := newID()
+	if err := db.Create(&model.Project{ID: projectID, DepartmentID: user.DepartmentID, Name: "合成助手授权项目", IsActive: true}).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := grantProjectRole(adminCtx, s.deps.Access, admin, projectID, user.ID, role.ID); err != nil {
 		t.Fatal(err)
 	}

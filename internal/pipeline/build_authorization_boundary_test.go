@@ -29,7 +29,7 @@ func (stub authorizationBoundaryCheckout) Checkout(ctx context.Context, reposito
 
 func TestPipelineRechecksExecutionAuthorizationAfterCheckout(t *testing.T) {
 	for _, kind := range []string{"shell", "script-build", "docker-local", "docker-push"} {
-		for _, change := range []string{"撤销角色动作", "移除成员", "个人拒绝", "停用用户", "停用项目"} {
+		for _, change := range []string{"撤销角色动作", "失去默认项目资格", "个人拒绝", "停用用户", "停用项目"} {
 			t.Run(kind+"/"+change, func(t *testing.T) {
 				service, db, run, files := buildAuthorizationBoundaryFixture(t, kind)
 				revoked := false
@@ -122,8 +122,8 @@ func revokeBuildBoundaryAuthority(db *gorm.DB, run model.PipelineRun, change str
 	switch change {
 	case "撤销角色动作":
 		return db.Where("role_id = ? AND permission = ?", "pipeline-executor-role", "pipeline_run.execute").Delete(&model.RolePermission{}).Error
-	case "移除成员":
-		return db.Where("project_id = ? AND user_id = ?", run.ProjectID, "admin").Delete(&model.ProjectMember{}).Error
+	case "失去默认项目资格":
+		return revokePipelineDefaultEligibility(db, run.DepartmentID, "admin")
 	case "个人拒绝":
 		return db.Create(&model.UserPermission{UserID: "admin", Permission: "pipeline_run.execute", Effect: model.PermissionDeny}).Error
 	case "停用用户":

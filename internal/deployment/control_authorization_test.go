@@ -171,8 +171,8 @@ func (f *runtimeAuthorizationFixture) revoke(t *testing.T, mutation string) {
 		err = f.db.Where("role_id = ? AND permission = ?", f.roleID, access.PermissionDeploymentExecute).Delete(&model.RolePermission{}).Error
 	case "个人显式拒绝":
 		err = f.db.Create(&model.UserPermission{UserID: "operator", Permission: access.PermissionDeploymentExecute, Effect: model.PermissionDeny}).Error
-	case "移出项目":
-		err = f.db.Where("project_id = ? AND user_id = ?", f.record.ProjectID, "operator").Delete(&model.ProjectMember{}).Error
+	case "失去默认项目资格":
+		err = revokeDeploymentDefaultEligibility(f.db, f.record.DepartmentID, "operator")
 	case "停用账户":
 		err = f.db.Model(&model.User{}).Where("uuid = ?", "operator").Update("is_active", false).Error
 	case "停用项目":
@@ -190,7 +190,7 @@ func (f *runtimeAuthorizationFixture) revoke(t *testing.T, mutation string) {
 
 func TestRuntimeControlRejectsRevocationWhileWaitingForTargetLock(t *testing.T) {
 	for _, action := range []string{"stop", "restart"} {
-		for _, mutation := range []string{"当前授权有效", "撤销角色动作", "个人显式拒绝", "移出项目", "停用账户", "停用项目"} {
+		for _, mutation := range []string{"当前授权有效", "撤销角色动作", "个人显式拒绝", "失去默认项目资格", "停用账户", "停用项目"} {
 			t.Run(action+"/"+mutation, func(t *testing.T) {
 				f := newRuntimeAuthorizationFixture(t, model.DeploymentSSH)
 				done, release := f.startBlocked(t, action)
@@ -222,7 +222,7 @@ func TestRuntimeControlRejectsRevocationWhileWaitingForTargetLock(t *testing.T) 
 }
 
 func TestRuntimeRemovalRejectsRevocationWhileWaitingForTargetLock(t *testing.T) {
-	for _, mutation := range []string{"当前授权有效", "撤销角色动作", "个人显式拒绝", "移出项目", "停用账户", "停用项目"} {
+	for _, mutation := range []string{"当前授权有效", "撤销角色动作", "个人显式拒绝", "失去默认项目资格", "停用账户", "停用项目"} {
 		t.Run(mutation, func(t *testing.T) {
 			f := newRuntimeAuthorizationFixture(t, model.DeploymentDocker)
 			done, release := f.startBlocked(t, "remove")

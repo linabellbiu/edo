@@ -452,6 +452,7 @@ var migrations = []migration{
 	{version: "202611300087", up: migrateProjectMemberRoles},
 	{version: "202612110088", up: migrateIndependentProjectAuthorization},
 	{version: "202612110089", up: MigrateInfrastructureAuthorization},
+	{version: "202612110090", up: migrateGlobalDefaultProject},
 }
 
 // 移除入站 Webhook 的专用授权，避免旧权限导致角色列表校验失败。

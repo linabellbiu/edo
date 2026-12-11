@@ -425,11 +425,15 @@ func TestSQLChangeHTTPQueuedExecutionRechecksProjectMembership(t *testing.T) {
 		t.Fatal(err)
 	}
 	projectID := database.DefaultProjectID(f.creator.DepartmentID)
-	if err := grantProjectRole(ctx, f.deps.Access, admin, projectID, f.creator.ID, ""); err != nil {
+	ordinary, err := f.deps.Access.CreateProject(ctx, admin, "排队后取消默认资格", "", f.creator.DepartmentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.deps.Access.AddProjectMember(ctx, admin, ordinary.ID, f.creator.ID); err != nil {
 		t.Fatal(err)
 	}
 	permissionCtx := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: f.creator.ID, DepartmentID: f.creator.DepartmentID, ProjectID: projectID})
-	// 个人允许仍保存在数据库中，但项目成员关系已撤销：实时授权必须在项目范围内拒绝。
+	// 个人允许仍在，但加入普通项目已取消默认资格；后台不能复用排队时的允许。
 	allowed, err := f.deps.Access.HasPermission(permissionCtx, f.creator, "sql_change.execute")
 	if err != nil || allowed {
 		t.Fatalf("个人允许绕过了项目成员撤销: allowed=%v err=%v", allowed, err)

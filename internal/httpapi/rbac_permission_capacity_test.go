@@ -206,7 +206,8 @@ func TestRBACPermissionCapacityKeepsRoleCountAndProjectIsolationHTTP(t *testing.
 		t.Fatalf("分配完整项目权限的平台角色模板失败: status=%d body=%s", roles.Code, roles.Body.String())
 	}
 	member := loginForDepartmentTest(t, router, "capacity-platform-member")
-	denied := performJSONRequest(t, router, http.MethodGet, "/api/v1/applications?project_id="+database.DefaultProjectID(database.DefaultDepartmentID), nil, member)
+	unjoined := createOrdinaryProjectForHTTPTest(t, router, admin, "角色不能授予项目准入", database.DefaultDepartmentID)
+	denied := performJSONRequest(t, router, http.MethodGet, "/api/v1/applications?project_id="+unjoined, nil, member)
 	if denied.Code != http.StatusForbidden {
 		t.Fatalf("平台角色意外赋予了项目成员资格或业务权限: status=%d", denied.Code)
 	}
@@ -289,7 +290,8 @@ func TestRBACPermissionCapacityDoesNotExpandPlatformDelegationHTTP(t *testing.T)
 		t.Fatalf("分配项目权限集合角色失败: status=%d body=%s", bound.Code, bound.Body.String())
 	}
 	bundleMember := loginForDepartmentTest(t, router, "capacity-bundle-member")
-	denied := performJSONRequest(t, router, http.MethodGet, "/api/v1/applications?project_id="+database.DefaultProjectID(database.DefaultDepartmentID), nil, bundleMember)
+	unjoined := createOrdinaryProjectForHTTPTest(t, router, admin, "权限集合不能授予项目准入", database.DefaultDepartmentID)
+	denied := performJSONRequest(t, router, http.MethodGet, "/api/v1/applications?project_id="+unjoined, nil, bundleMember)
 	if denied.Code != http.StatusForbidden {
 		t.Fatalf("项目权限集合角色未获得成员资格却可使用项目动作: status=%d body=%s", denied.Code, denied.Body.String())
 	}

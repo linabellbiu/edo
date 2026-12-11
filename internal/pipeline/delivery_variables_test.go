@@ -260,10 +260,11 @@ func TestDeliveryPermissionUsesCurrentProjectRoleAfterRevocation(t *testing.T) {
 	for _, candidate := range []string{"移除角色权限", "移除项目成员", "个人明确拒绝", "停用项目", "停用用户"} {
 		t.Run(candidate, func(t *testing.T) {
 			db := testutil.NewDatabase(t)
-			projectID := database.DefaultProjectID(database.DefaultDepartmentID)
+			projectID := "delivery-role-project"
 			actor := model.User{ID: "delivery-role-actor", Username: "delivery_role_actor", DepartmentID: database.DefaultDepartmentID, IsActive: true}
 			role := model.Role{ID: "delivery-variable-role", Name: "delivery_variable_role", DisplayName: "交付变量角色"}
 			for _, item := range []any{
+				&model.Project{ID: projectID, Name: "交付变量授权项目", DepartmentID: actor.DepartmentID, IsActive: true},
 				&actor, &role,
 				&model.RolePermission{RoleID: role.ID, Permission: "delivery_variable.execute"},
 				&model.UserRole{UserID: actor.ID, RoleID: role.ID}, &model.ProjectMember{ProjectID: projectID, UserID: actor.ID},

@@ -1,6 +1,7 @@
 package access
 
 import (
+	"edo/internal/database"
 	"edo/internal/model"
 	"gorm.io/gorm"
 )
@@ -16,7 +17,7 @@ func ProjectPermissionSetsFromDB(tx *gorm.DB, userID string, projectIDs []string
 	}
 	// 显式项目列表来自调用方已核验的目录；Table 避免当前单项目回调截断批量结果。
 	var memberships []string
-	if err := tx.Table("project_members").Where("user_id = ? AND project_id IN ?", userID, projectIDs).Pluck("project_id", &memberships).Error; err != nil {
+	if err := database.EffectiveProjectMembers(tx).Where("user_id = ? AND project_id IN ?", userID, projectIDs).Pluck("project_id", &memberships).Error; err != nil {
 		return nil, err
 	}
 	if len(memberships) == 0 {

@@ -91,10 +91,7 @@ func (s *Service) Create(ctx context.Context, input Input) (*View, error) {
 		if err := validateParent(tx, item.ID, input.ParentID); err != nil {
 			return err
 		}
-		if err := tx.Create(&item).Error; err != nil {
-			return err
-		}
-		return database.EnsureDepartmentProject(tx, item.ID)
+		return tx.Create(&item).Error
 	}); err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
 			return nil, ErrDepartmentNameExist
@@ -168,19 +165,11 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 			}
 		}
 		var projects int64
-		if err := tx.Model(&model.Project{}).Where("department_id = ? AND is_default = ?", id, false).Count(&projects).Error; err != nil {
+		if err := tx.Model(&model.Project{}).Where("department_id = ?", id).Count(&projects).Error; err != nil {
 			return fmt.Errorf("检查部门项目失败: %w", err)
 		}
 		if projects > 0 {
 			return ErrDepartmentInUse
-		}
-		// 用户删除空部门时，只清理该部门没有业务资源的初始空间和成员关联。
-		projectID := database.DefaultProjectID(id)
-		if err := tx.Where("project_id = ?", projectID).Delete(&model.ProjectMember{}).Error; err != nil {
-			return fmt.Errorf("清理空部门项目成员失败: %w", err)
-		}
-		if err := tx.Where("uuid = ? AND department_id = ?", projectID, id).Delete(&model.Project{}).Error; err != nil {
-			return fmt.Errorf("清理空部门初始空间失败: %w", err)
 		}
 		result := service.allowedDepartment(ctx, id).Delete(&model.Department{})
 		if result.Error != nil {

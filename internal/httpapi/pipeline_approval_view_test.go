@@ -151,9 +151,9 @@ func TestPipelineApprovalViewUsesCurrentReaderAndRealVotesHTTP(t *testing.T) {
 	if second.ApprovedCount != 1 || second.ApprovedByMe || !second.CanApprove {
 		t.Fatalf("第二位合格审核人被已投票者或汇总字段误判: %+v", second)
 	}
-	var member model.ProjectMember
-	if err := db.First(&member, "project_id = ? AND user_id = ?", projectID, bID).Error; err != nil {
-		t.Fatal(err)
+	var memberships int64
+	if err := db.Model(&model.ProjectMember{}).Where("user_id = ?", bID).Count(&memberships).Error; err != nil || memberships != 0 {
+		t.Fatalf("审核人应通过动态默认资格访问: count=%d err=%v", memberships, err)
 	}
 	var memberRoles []string
 	if err := db.Model(&model.UserRole{}).Where("user_id = ?", bID).Pluck("role_id", &memberRoles).Error; err != nil {

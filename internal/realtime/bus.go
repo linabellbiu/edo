@@ -134,7 +134,7 @@ func (b *Bus) publishChanged(ctx context.Context, resource, id string) {
 	projectID := scope.ProjectID
 	applicationID := ""
 	if projectID == "" && departmentID != "" {
-		projectID = database.DefaultProjectID(departmentID)
+		projectID = database.GlobalDefaultProjectID()
 	}
 	if id != "" {
 		// 软删除后仍从原资源读取冻结的部门，不能按管理员当前部门推断。
@@ -161,12 +161,12 @@ func (b *Bus) publishChanged(ctx context.Context, resource, id string) {
 	}
 	pipe := b.client.Pipeline()
 	if projectID != "" {
-		pipe.Publish(ctx, b.prefix+"project:"+projectID, resource)
+		b.publishProjectState(ctx, pipe, projectID, departmentID, resource)
 	}
 	// 共享通知仅失效此应用的访问项目，不把原项目其他应用或配置正文广播出去。
 	for _, targetProjectID := range b.applicationAccessProjects(ctx, applicationID, departmentID, projectID) {
 		if targetProjectID != projectID {
-			pipe.Publish(ctx, b.prefix+"project:"+targetProjectID, resource)
+			b.publishProjectState(ctx, pipe, targetProjectID, departmentID, resource)
 		}
 	}
 	pipe.Publish(ctx, b.prefix+"department:"+departmentID, resource)
@@ -176,6 +176,15 @@ func (b *Bus) publishChanged(ctx context.Context, resource, id string) {
 	}
 	if resource == "pipeline_runs" && id != "" {
 		b.publishLogs(ctx, id)
+	}
+}
+
+func (b *Bus) publishProjectState(ctx context.Context, pipe redis.Pipeliner, projectID, departmentID, resource string) {
+	channel := b.prefix + "project:" + projectID
+	pipe.Publish(ctx, channel, resource)
+	if projectID == database.GlobalDefaultProjectID() {
+		// 全局默认的普通用户仍按资源原部门收通知，根频道仅供超管订阅。
+		pipe.Publish(ctx, channel+":department:"+departmentID, resource)
 	}
 }
 
@@ -223,7 +232,14 @@ func (b *Bus) SubscribeProject(ctx context.Context) (*redis.PubSub, error) {
 	if scope.ProjectID == "" {
 		return nil, fmt.Errorf("项目范围未指定")
 	}
-	return b.subscribe(ctx, "project:"+scope.ProjectID)
+	channel := "project:" + scope.ProjectID
+	if scope.ProjectID == database.GlobalDefaultProjectID() && !scope.AllDepartments {
+		if scope.DepartmentID == "" {
+			return nil, fmt.Errorf("部门范围未指定")
+		}
+		channel += ":department:" + scope.DepartmentID
+	}
+	return b.subscribe(ctx, channel)
 }
 
 func (b *Bus) SubscribeState(ctx context.Context, departmentID string, administrator bool) (*redis.PubSub, error) {

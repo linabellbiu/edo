@@ -103,7 +103,9 @@ func TestArtifactUploadRechecksAuthorizationAfterBodyPrefix(t *testing.T) {
 					deps.Artifacts = service
 				})
 				defer closeTest()
-				admin, applicationID := createArtifactTestApplication(t, router)
+				admin, applicationID := createArtifactTestApplication(t, router, true)
+				selected, _ := testProjectScopes.Load(admin.Value)
+				projectID := selected.(string)
 				path := "/api/v1/applications/" + applicationID + "/artifacts/upload"
 				if nested {
 					planID := createArtifactTestBuildPlan(t, router, admin, "在途上传权限测试方案")
@@ -112,9 +114,10 @@ func TestArtifactUploadRechecksAuthorizationAfterBodyPrefix(t *testing.T) {
 				permissions := []string{"project.read", "application.read", "build_plan.read", "artifact.read", "artifact.create"}
 				roleID := createRoleForHTTPTest(t, router, admin, "artifact-inflight-role", permissions)
 				userID := createUserForHTTPTest(t, router, admin, "artifact-inflight-user", database.DefaultDepartmentID, nil)
-				memberPath := "/api/v1/projects/" + database.DefaultProjectID(database.DefaultDepartmentID) + "/members/" + userID
-				bindRoleAndProjectForHTTPTest(t, router, admin, userID, roleID, database.DefaultProjectID(database.DefaultDepartmentID))
+				memberPath := "/api/v1/projects/" + projectID + "/members/" + userID
+				bindRoleAndProjectForHTTPTest(t, router, admin, userID, roleID, projectID)
 				cookie := loginForDepartmentTest(t, router, "artifact-inflight-user")
+				testProjectScopes.Store(cookie.Value, projectID)
 				me := performJSONRequest(t, router, http.MethodGet, "/api/v1/auth/me", nil, cookie)
 				var identity struct {
 					User struct {
@@ -201,7 +204,7 @@ func TestArtifactUploadRechecksAuthorizationAfterBodyPrefix(t *testing.T) {
 				request := httptest.NewRequest(http.MethodPost, path, body).WithContext(ctx)
 				request.ContentLength = int64(encoded.Len())
 				request.Header.Set("Content-Type", multipartWriter.FormDataContentType())
-				request.Header.Set("X-EDO-Project-ID", database.DefaultProjectID(database.DefaultDepartmentID))
+				request.Header.Set("X-EDO-Project-ID", projectID)
 				request.AddCookie(cookie)
 				response, done := httptest.NewRecorder(), make(chan struct{})
 				go func() {

@@ -25,6 +25,7 @@ func (s *Service) DeleteApplication(ctx context.Context, id string) error {
 		return cicd.ErrExecutionAuthorization
 	}
 	var assignedProjects []model.Project
+	var applicationDepartmentID string
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockWorkflowApplication(tx, id); err != nil {
 			return err
@@ -56,8 +57,18 @@ func (s *Service) DeleteApplication(ctx context.Context, id string) error {
 		}
 		// 软删除应用与所属流水线，保留运行快照、产物和部署记录。
 		neutral := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: scope.UserID, AllDepartments: true})
-		if err := tx.WithContext(neutral).Select("uuid", "department_id").Where("uuid IN (?)", tx.Model(&model.ApplicationProjectAssignment{}).Select("target_project_id").Where("application_id = ?", id)).Find(&assignedProjects).Error; err != nil {
+		if err := tx.WithContext(neutral).Select("uuid", "department_id", "is_default").Where("uuid IN (?)", tx.Model(&model.ApplicationProjectAssignment{}).Select("target_project_id").Where("application_id = ?", id)).Find(&assignedProjects).Error; err != nil {
 			return fmt.Errorf("读取被删除应用的分配目标: %w", err)
+		}
+		for _, project := range assignedProjects {
+			if project.IsDefault && s.realtime != nil {
+				var app model.Application
+				if err := tx.Select("department_id").Where("uuid = ?", id).Take(&app).Error; err != nil {
+					return fmt.Errorf("读取应用通知部门: %w", err)
+				}
+				applicationDepartmentID = app.DepartmentID
+				break
+			}
 		}
 		if err := tx.Where("application_id = ?", id).Delete(&model.ApplicationProjectAssignment{}).Error; err != nil {
 			return fmt.Errorf("撤销被删除应用的项目分配: %w", err)
@@ -72,7 +83,12 @@ func (s *Service) DeleteApplication(ctx context.Context, id string) error {
 		s.realtime.Changed(ctx, "applications", id)
 		for _, project := range assignedProjects {
 			scope, _ := database.DepartmentScopeFromContext(ctx)
-			scope.ProjectID, scope.DepartmentID = project.ID, project.DepartmentID
+			scope.ProjectID = project.ID
+			if project.IsDefault {
+				scope.DepartmentID = applicationDepartmentID
+			} else {
+				scope.DepartmentID = project.DepartmentID
+			}
 			s.realtime.Changed(database.WithDepartmentScope(ctx, scope), "applications", "")
 		}
 		return nil

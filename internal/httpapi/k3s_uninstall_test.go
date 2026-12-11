@@ -18,7 +18,6 @@ import (
 	"github.com/google/uuid"
 
 	"edo/internal/access"
-	"edo/internal/database"
 	"edo/internal/hostcredential"
 	"edo/internal/k3s"
 	"edo/internal/model"
@@ -220,9 +219,9 @@ func TestK3sUninstallHTTPQueuesOnlyExplicitlyConfirmedOwnedPlan(t *testing.T) {
 	if history.Code != http.StatusOK || !strings.Contains(history.Body.String(), plan.ID) {
 		t.Fatalf("本主机卸载历史未返回任务: status=%d body=%s", history.Code, history.Body.String())
 	}
-	var member model.ProjectMember
-	if err := db.Where("project_id = ? AND user_id = ?", database.DefaultProjectID(host.DepartmentID), userID).First(&member).Error; err != nil {
-		t.Fatal(err)
+	var memberships int64
+	if err := db.Model(&model.ProjectMember{}).Where("user_id = ?", userID).Count(&memberships).Error; err != nil || memberships != 0 {
+		t.Fatalf("默认资格不应依赖实体成员行: count=%d err=%v", memberships, err)
 	}
 	var memberRoles []string
 	if err := db.Model(&model.UserRole{}).Where("user_id = ?", userID).Pluck("role_id", &memberRoles).Error; err != nil {

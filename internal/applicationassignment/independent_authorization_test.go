@@ -38,7 +38,7 @@ func setIndependentAssignmentRole(t *testing.T, f *fixture, projectID, userID, r
 }
 
 func TestAssignmentsIndependentProjectRolesAndSingleConnection(t *testing.T) {
-	f := newFixture(t)
+	f := newOwnerFixture(t, true)
 	pool, err := f.db.DB()
 	if err != nil {
 		t.Fatal(err)
@@ -113,7 +113,7 @@ func TestAssignmentsIndependentProjectRolesAndSingleConnection(t *testing.T) {
 }
 
 func TestAssignmentsIndependentCandidateReadsAreBatched(t *testing.T) {
-	f := newFixture(t)
+	f := newOwnerFixture(t, true)
 	role, err := f.access.CreateRole(t.Context(), access.RoleInput{Name: "batched_project_assigner", DisplayName: "项目分配", Permissions: []string{access.PermissionApplicationAssign}})
 	if err != nil {
 		t.Fatal(err)

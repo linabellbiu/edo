@@ -35,7 +35,11 @@ func newFixture(t *testing.T) *fixture {
 	if e = db.First(&f.actor, "username = ?", "admin").Error; e != nil {
 		t.Fatal(e)
 	}
-	f.project = database.DefaultProjectID(f.actor.DepartmentID)
+	project := model.Project{ID: uuid.NewString(), DepartmentID: f.actor.DepartmentID, Name: "合成普通项目", IsActive: true}
+	if e = db.Create(&project).Error; e != nil {
+		t.Fatal(e)
+	}
+	f.project = project.ID
 	f.ctx = database.WithDepartmentScope(t.Context(), database.DepartmentScope{UserID: f.actor.ID, DepartmentID: f.actor.DepartmentID, ProjectID: f.project, AllDepartments: true})
 	f.service = New(db, permissions, nil, "test-preview-signing-key")
 	f.host = model.Host{ID: uuid.NewString(), Name: "精确主机", DepartmentID: f.actor.DepartmentID, IsActive: true, Mode: model.HostModeSSH}
