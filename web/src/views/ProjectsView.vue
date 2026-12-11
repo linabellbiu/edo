@@ -78,14 +78,14 @@ function addMember(){
  if(!state||saving.value||!member.user_id)return
  const {project}=state,target=memberTarget(member.user_id)
  if(!project.name||!target)return
- const id=project.id,userName=target.nickname&&target.nickname!==target.username?`${target.nickname}（${target.username}）`:target.username
+ const id=project.id,userID=member.user_id,userName=target.nickname&&target.nickname!==target.username?`${target.nickname}（${target.username}）`:target.username
  const current=beginMutation()
  Modal.confirm({title:t('workspace.confirmAddMember'),content:h('div',[
   h('p',`${t('workspace.name')}：${project.name}`),h('p',`${t('workspace.user')}：${userName}`),
  ]),okText:t('workspace.addMember'),cancelText:t('workspace.cancel'),async onOk(){
-  if(!current()||!authorizationAvailable())return
+  if(!current()||!authorizationAvailable()||saving.value)return
   saving.value=true
-  try{await client.put(`/projects/${id}/members/${member.user_id}`);if(!current())return;message.success(t('workspace.saved'));await detail(id)}
+  try{await client.put(`/projects/${id}/members/${userID}`);if(!current())return;message.success(t('workspace.saved'));await detail(id)}
   catch(error){if(!mutationError(error,current))throw error}finally{saving.value=false}
  }})
 }

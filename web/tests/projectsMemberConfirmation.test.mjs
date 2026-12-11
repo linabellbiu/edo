@@ -17,7 +17,7 @@ const { workspaceZh } = loadModule(readFileSync(new URL('../src/locales/workspac
 const translate = key => workspaceZh[key.replace('workspace.', '')] || key
 const detail = (permissions = ['project.member.update', 'application.read']) => ({
   project: { id: 'project-a', name: '交付项目 A', description: '', is_active: true }, permissions,
-  members: [{ user_id: 'member-b', username: 'member_b', nickname: '现有成员', role_id: 'reader', role_name: '只读角色' }],
+  members: [{ user_id: 'member-b', username: 'member_b', nickname: '现有成员' }],
   users: [{ id: 'member-a', username: 'member_a', nickname: '新增成员' }, { id: 'member-b', username: 'member_b', nickname: '现有成员' }],
   roles: [{ id: 'reader', display_name: '只读角色', permissions: ['application.read'] }, { id: 'manager', display_name: '项目管理角色', permissions: ['project.member.update'] }], catalog: [],
 })
@@ -27,7 +27,8 @@ async function harness(t, { fail = false, permissions } = {}) {
   const value = detail(permissions), blank = { render: () => null }, icon = () => vue.h('span')
   const table = { setup(props, { slots }) { return () => vue.h('div', (props.rows || []).map(row => vue.h('div', [slots['cell-name']?.({ row }), slots['cell-role_name']?.({ row }), slots.actions?.({ row })]))) }, props: ['rows'] }
   const wrapper = { setup(_props, { slots }) { return () => vue.h('section', [slots.actions?.(), slots.default?.()]) } }
-  const client = { put: async (path, body) => { requests.push({ path, body: { ...body } }); if (fail) throw new Error('当前无法更新成员'); return { data: {} } }, get: async () => ({ data: value }) }
+  const mutation = async (method, path, body) => { requests.push({ method, path, body }); if (fail) throw new Error('当前无法更新成员'); return { data: {} } }
+  const client = { put: (path, body) => mutation('put', path, body), delete: path => mutation('delete', path), get: async () => ({ data: value }) }
   const modules = {
     vue: { ...vue, onMounted() {}, onBeforeUnmount() {} }, 'vue-i18n': { useI18n: () => ({ t: translate }) },
     'ant-design-vue': { Modal: { confirm: options => confirmations.push(options) }, message: { error: error => errors.push(error), success() {} } },
@@ -46,8 +47,7 @@ async function harness(t, { fail = false, permissions } = {}) {
   const state = scope.run(() => component.setup({}, { expose() {} }))
   t.after(() => scope.stop())
   state.rows.value = [value.project]; state.selected.value = value; state.open.value = true
-  Object.assign(state.roleDrafts, { 'member-b': 'reader' })
-  // 观察锁定 Ant Button 真正渲染到原生按钮的事件，不直接调用 assign 业务方法。
+  // 观察 Ant Button 渲染的原生按钮事件，不直接调用成员变更方法。
   const nativeButton = node => {
     if (node?.type === 'button') return node
     const children = Array.isArray(node) ? node : Array.isArray(node?.children) ? node.children : node?.children?.default?.() || []
@@ -77,60 +77,55 @@ async function harness(t, { fail = false, permissions } = {}) {
   return { state, requests, confirmations, errors, click, render, buttons, contentText }
 }
 
-test('真实添加按钮先确认准确新增动作、项目、用户和目标角色，取消前没有请求', async t => {
+test('真实添加按钮先确认准确项目和用户，取消前没有请求且不附加角色分配', async t => {
   const h = await harness(t)
-  Object.assign(h.state.member, { user_id: 'member-a', role_id: 'reader' })
+  h.state.member.user_id = 'member-a'
   await h.click('添加成员')
   assert.equal(h.requests.length, 0); assert.equal(h.confirmations.length, 1)
   assert.equal(h.confirmations[0].title, '确认添加成员？')
   const content = await h.contentText(h.confirmations[0])
-  for (const expected of ['交付项目 A', '新增成员', 'member_a', '只读角色']) assert.ok(content.includes(expected), expected)
+  for (const expected of ['交付项目 A', '新增成员', 'member_a']) assert.ok(content.includes(expected), expected)
   assert.equal(h.confirmations[0].okText, '添加成员')
 })
 
-test('原生成员保存按钮区分修改角色，确认后仍使用当时冻结项目、用户和角色', async t => {
+test('添加确认后仍使用当时固定的项目和用户，不随当前选择变化', async t => {
   const h = await harness(t)
-  h.state.roleDrafts['member-b'] = 'manager'
-  await h.click('保存')
+  h.state.member.user_id = 'member-a'
+  await h.click('添加成员')
   const confirmation = h.confirmations[0]
-  assert.equal(confirmation.title, '确认修改成员角色？')
-  const content = await h.contentText(confirmation)
-  for (const expected of ['交付项目 A', '现有成员', 'member_b', '项目管理角色']) assert.ok(content.includes(expected), expected)
   h.state.selected.value = { ...detail(), project: { id: 'project-z', name: '其他项目' } }
-  h.state.roleDrafts['member-b'] = 'reader'
+  h.state.member.user_id = 'member-b'
   await confirmation.onOk()
-  assert.deepEqual(h.requests, [{ path: '/projects/project-a/members/member-b', body: { role_id: 'manager' } }])
+  assert.deepEqual(h.requests, [{ method: 'put', path: '/projects/project-a/members/member-a', body: undefined }])
   assert.equal(h.state.saving.value, false)
 })
 
-test('原生移除按钮显示准确当前角色并采用危险确认，失败不吞错或清空当前详情', async t => {
+test('原生移除按钮显示准确用户并采用危险确认，失败不吞错或清空当前详情', async t => {
   const h = await harness(t, { fail: true })
-  h.state.roleDrafts['member-b'] = 'manager'
   await h.click('移除成员')
   const confirmation = h.confirmations[0]
   assert.equal(confirmation.title, '确认移除成员？'); assert.equal(confirmation.okType, 'danger')
   const content = await h.contentText(confirmation)
-  for (const expected of ['交付项目 A', '现有成员', 'member_b', '只读角色']) assert.ok(content.includes(expected), expected)
-  assert.ok(!content.includes('项目管理角色'), '移除目标是已保存角色，不是尚未保存的选择')
+  for (const expected of ['交付项目 A', '现有成员', 'member_b']) assert.ok(content.includes(expected), expected)
   assert.equal(h.requests.length, 0)
   await assert.rejects(confirmation.onOk(), /当前无法更新成员/)
-  assert.deepEqual(h.requests, [{ path: '/projects/project-a/members/member-b', body: { role_id: '' } }])
+  assert.deepEqual(h.requests, [{ method: 'delete', path: '/projects/project-a/members/member-b', body: undefined }])
   assert.equal(h.state.open.value, true); assert.equal(h.state.selected.value.project.id, 'project-a')
   assert.equal(h.state.saving.value, false); assert.deepEqual(h.errors, ['当前无法更新成员'])
 })
 
-test('没有成员管理权限时真实模板不呈现授权按钮，也不放宽项目角色候选', async t => {
+test('没有成员管理权限时真实模板不呈现成员变更按钮', async t => {
   const h = await harness(t, { permissions: ['application.read'] })
   await h.render()
   assert.equal(h.buttons.some(item => ['添加成员', '移除成员', '保存'].includes(item.label)), false)
-  assert.deepEqual(h.state.roleOptions.value.map(item => [item.value, item.disabled]), [['reader', false], ['manager', true]])
 })
 
-test('成员或角色候选已失效时不生成缺少准确目标的确认，也不发送请求', async t => {
+test('成员候选已失效时不生成缺少准确目标的确认，也不发送请求', async t => {
   const h = await harness(t)
-  Object.assign(h.state.member, { user_id: 'removed-user', role_id: 'reader' })
+  h.state.member.user_id = 'removed-user'
   await h.click('添加成员')
-  Object.assign(h.state.member, { user_id: 'member-a', role_id: 'removed-role' })
+  h.state.selected.value = { ...detail(), project: { id: 'project-a', name: '' } }
+  h.state.member.user_id = 'member-a'
   await h.click('添加成员')
   assert.equal(h.confirmations.length, 0); assert.equal(h.requests.length, 0)
 })

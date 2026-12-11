@@ -146,12 +146,17 @@ test('DNS记录请求切换域名后丢弃迟到响应，关闭详情也不恢�
   assert.deepEqual(h.state.records.value.map(item=>item.id),['second-record'])
 })
 
-test('项目成员变更在确认时固定项目和成员，角色只能委派当前项目已有权限',async t=>{
-  const h=harness(t,'../src/views/ProjectsView.vue',{codes:['project.member.update'],api:{get:async()=>({data:{project:{id:'project-a'},members:[],users:[],roles:[],permissions:['project.member.update'],catalog:[]}})}})
-  h.state.selected.value={project:{id:'project-a',name:'项目A'},permissions:['project.member.update','application.read'],roles:[{id:'reader',display_name:'只读',permissions:['application.read']},{id:'strong',display_name:'高级',permissions:['user.delete']}],members:[],users:[{id:'member-a',username:'member_a',nickname:'成员A'}]}
-  assert.deepEqual(h.state.roleOptions.value.map(item=>[item.value,item.disabled]),[['reader',false],['strong',true]])
-  h.state.assign('member-a','reader');assert.equal(writes(h).length,0)
-  h.state.selected.value={project:{id:'project-b'},permissions:[],roles:[],members:[]}
+test('添加项目成员在确认时固定项目和成员，不附带角色或权限修改',async t=>{
+  let finish
+  const h=harness(t,'../src/views/ProjectsView.vue',{codes:['project.member.update'],api:{get:async()=>({data:{project:{id:'project-a'},members:[],users:[],roles:[],permissions:['project.member.update'],catalog:[]}}),put:()=>new Promise(resolve=>finish=resolve)}})
+  h.state.selected.value={project:{id:'project-a',name:'项目A'},permissions:['project.member.update'],roles:[],members:[],users:[{id:'member-a',username:'member_a',nickname:'成员A'}]}
+  h.state.member.user_id='member-a';h.state.addMember();assert.equal(writes(h).length,0)
+  h.state.selected.value={project:{id:'project-b',name:'项目B'},permissions:['project.member.update'],roles:[],members:[],users:[]}
+  h.state.member.user_id='member-b'
+  const first=h.confirmations[0].onOk()
+  assert.equal(h.state.saving.value,true)
   await h.confirmations[0].onOk()
-  assert.deepEqual(writes(h)[0],{method:'put',path:'/projects/project-a/members/member-a',body:{role_id:'reader'},options:undefined})
+  assert.deepEqual(writes(h),[{method:'put',path:'/projects/project-a/members/member-a',body:undefined,options:undefined}])
+  finish({data:{}});await first
+  assert.equal(h.state.saving.value,false)
 })
