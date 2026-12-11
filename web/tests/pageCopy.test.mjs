@@ -55,6 +55,7 @@ test('集群工作台不再保留重复的集群上下文条，项目页搜索�
   const projects = source('ProjectsView.vue')
   const toolbar = projects.match(/<PageToolbar>[\s\S]*?<\/PageToolbar>/)?.[0] || ''
   assert.ok(toolbar.includes('workspace-search'), '项目搜索放在操作栏内')
+  assert.match(toolbar, /<template #filters>[\s\S]*?class="workspace-search"[\s\S]*?<\/template>/, '搜索进入共用左侧筛选区，不和右侧操作挤在一起')
   assert.ok(!/<div class="workspace-search">/.test(projects), '项目页不再单独占用一行搜索')
 })
 test('列表页操作栏并入内容卡片，页面上方不再留出空白带', () => {
