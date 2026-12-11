@@ -28,10 +28,13 @@
 
 ## 执行记录
 
-- 使用 `deply/authz-validation/` 下的隔离数据库、Redis、NATS、API（18888）与 Web（18889）执行，不读取开发机 Kubernetes 配置，不修改既有 18081 实例、根 `.env` 或业务卷。隔离实例未连接 Docker Socket。
+- 使用 `deply/authz-validation/` 下的隔离数据库、Redis、NATS、API（18888）与 Web（18889）执行，不读取开发机 Kubernetes 配置，不修改既有 18081 实例、根 `.env` 或业务卷。隔离实例未连接 Docker Socket。页面与数据库验收后，已按记录的进程身份和测试标签清理隔离进程、四个容器、网络及专用 MySQL 卷，并移除临时密钥；原 18081 实例的 API、数据库、Redis、NATS 与构建器健康均正常。
 - 页面截图：`role-reopened-dark.png`、`role-reopened-narrow.png`、`role-conflict-preserves-draft.png`、`infrastructure-confirmation.png`、`infrastructure-dark-empty-confirmation.png`、`infrastructure-narrow.png`。截图和运行日志保留在上述已忽略目录，不提交账户密码或数据库凭据。
 - 正常业务 API 及数据库证据：`ui-api-result.json`、`ui-business-write-result.json`、`ui-business-write-db.txt`。应用使用明确标记的合成仓库配置和空流水线，不代表真实检出、构建或发布通过。
-- 前端相关组件/事件回归 155 项通过（`frontend-integration-final.log`）；`npm run build` 包含 TypeScript 检查并通过（`web-build-final.log`）。
+- 前端相关组件/事件回归 155 项通过（`frontend-integration-final.log`）；`npm run build` 包含 TypeScript 检查并通过（`web-build-final.log`）。Go API 最终源码编译通过（`go-build-final.log`）。
+- Go 竞态回归使用有界包并行。非 HTTP 包通过；首轮中已修复的包分别完整重跑。HTTP 按固定测试清单分批覆盖全部顶层用例，汇总见 `go-regression-aggregate.json`：首轮 `go-full-final.log`、后续 `http-remainder-final.log` / `http-last-final.log`、最终 `stream-authorization-final.log`。初次总时限中断、修复前连接等待和旧夹具失败原样保留，不把原始全量命令改称一次通过。
+- 长连接撤权夹具明确用 `HasCasbinPermission` 检查旧策略，再按动作所属的平台/项目范围检查真实数据库拒绝；保留撤权前允许及撤权后立即拒绝断言，不用已经收紧的公共鉴权入口冒充旧策略。相关竞态回归通过。
+- 未配置的可选 Docker/Compose 真执行、官方 k3d 工具、Linux 专有脚本和其他外部服务联调保留原跳过记录，不计入本批通过；本次三种数据库真实授权迁移另有上述独立证据。
 - 真实数据库升级最终记录：`sqlite-authorization-upgrade-final.log`、`postgres-authorization-upgrade-final.log`、`mysql-authorization-upgrade-final.log`。另运行独立业务角色的专用空库新建/升级，以及真实 MySQL 角色、应用分配与基础设施授权测试。
 - 实际页面验收发现等价用户资料替换会清除基础设施抽屉草稿及确认，已修正为按身份字段比较；新增回归先复现失败，再验证修复。短暂核验仍暂停写入，真实身份/权限变化仍清理旧上下文。
 - 完整回归中同步修复监控规则的来源项目丢失：创建时核验显式来源，渠道、后台任务和通知沿用规则保存的原项目及部门；切换当前项目不迁移规则。保留部门可见范围及跨部门拒绝。

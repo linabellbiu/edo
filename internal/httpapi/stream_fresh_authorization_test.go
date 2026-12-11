@@ -25,11 +25,16 @@ func revokeStreamGrantWithoutPolicyReload(t *testing.T, f *streamBoundaryFixture
 	} else if err := f.db.Create(&model.UserPermission{UserID: f.user.ID, Permission: permission, Effect: model.PermissionDeny}).Error; err != nil {
 		t.Fatal(err)
 	}
-	stale, err := f.deps.Access.HasPermission(f.scope(), f.user, permission)
+	stale, err := f.deps.Access.HasCasbinPermission(f.scope(), f.user, permission)
 	if err != nil || !stale {
 		t.Fatalf("夹具必须保留尚未重载的 Casbin 允许: allowed=%v err=%v", stale, err)
 	}
-	fresh, err := access.FreshProjectPermissions(f.db, f.scope(), f.user.ID, f.project.ID)
+	var fresh *access.FreshProjectAuthorization
+	if access.ProjectPermission(permission) {
+		fresh, err = access.FreshProjectPermissions(f.db, f.scope(), f.user.ID, f.project.ID)
+	} else {
+		fresh, err = access.FreshPlatformPermissions(f.db, f.scope(), f.user.ID)
+	}
 	if err != nil || fresh.Permissions[permission] {
 		t.Fatalf("测试库的当前有效权限必须已经拒绝动作: permission=%s fresh=%+v err=%v", permission, fresh, err)
 	}
