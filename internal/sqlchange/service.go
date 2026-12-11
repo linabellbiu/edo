@@ -100,7 +100,16 @@ func (s *Service) requireCurrentPermissions(ctx context.Context, db *gorm.DB, us
 	}
 	var current *access.FreshProjectAuthorization
 	for _, permission := range permissions {
-		allowed, err := s.permissions.HasPermission(ctx, user, permission)
+		var allowed bool
+		var err error
+		if policy, ok := s.permissions.(interface {
+			HasCasbinPermission(context.Context, *model.User, string) (bool, error)
+		}); ok && access.ProjectPermission(permission) {
+			// 当前权限在调用方事务中复核，不能回到根连接读取模式而等待自己释放事务。
+			allowed, err = policy.HasCasbinPermission(ctx, user, permission)
+		} else {
+			allowed, err = s.permissions.HasPermission(ctx, user, permission)
+		}
 		if err != nil {
 			return fail(permission, err, ErrUnavailable)
 		}

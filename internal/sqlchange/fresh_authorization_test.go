@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 
 	"edo/internal/access"
@@ -63,7 +64,7 @@ func (f *freshSQLAuthorizationFixture) revokeWithoutReload(t *testing.T, actorID
 	if err := f.s.db.First(&user, "uuid = ?", actorID).Error; err != nil {
 		t.Fatal(err)
 	}
-	stale, err := f.access.HasPermission(f.actor(actorID), &user, permission)
+	stale, err := f.access.HasCasbinPermission(f.actor(actorID), &user, permission)
 	if err != nil || !stale {
 		t.Fatalf("夹具必须保留尚未重载的 Casbin 允许: permission=%s allowed=%v err=%v", permission, stale, err)
 	}
@@ -75,16 +76,61 @@ func (f *freshSQLAuthorizationFixture) revokeWithoutReload(t *testing.T, actorID
 }
 
 func TestSQLChangeFreshAuthorizationPositiveLifecycleUsesRealCasbin(t *testing.T) {
-	f := newFreshSQLAuthorizationFixture(t)
-	d := f.approved(t)
-	if _, err := f.s.Execute(f.ctx, f.owner, d.Change.ID, ActionInput{ExpectedVersion: d.Change.Version, ConfirmDigest: d.Change.Digest}); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.s.HandleExecute(context.Background(), f.message(t, "sql_change.execute")); err != nil {
-		t.Fatal(err)
-	}
-	if f.runner.checks.Load() != 1 || f.runner.executions.Load() != 1 {
-		t.Fatalf("真实授权正向控制未完成正常检查和执行: checks=%d executions=%d", f.runner.checks.Load(), f.runner.executions.Load())
+	for _, mode := range []string{"inherited", "independent"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFreshSQLAuthorizationFixture(t)
+			ctx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
+			defer cancel()
+			f.ctx = ctx
+			if mode == "independent" {
+				scope, _ := scopeFrom(f.ctx)
+				if err := f.s.db.Create(&model.ProjectAuthorization{ID: uuid.NewString(), ProjectID: scope.ProjectID, Revision: uuid.NewString(), UpdatedAt: time.Now().UTC()}).Error; err != nil {
+					t.Fatal(err)
+				}
+				for actorID, roleID := range f.roleIDs {
+					if err := f.s.db.Create(&model.ProjectMemberRole{ID: uuid.NewString(), ProjectID: scope.ProjectID, UserID: actorID, RoleID: roleID, CreatedAt: time.Now().UTC()}).Error; err != nil {
+						t.Fatal(err)
+					}
+				}
+				var err error
+				f.access, err = access.NewService(f.s.db)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.s.permissions = f.access
+			}
+			d := f.approved(t)
+			if _, err := f.s.Execute(f.ctx, f.owner, d.Change.ID, ActionInput{ExpectedVersion: d.Change.Version, ConfirmDigest: d.Change.Digest}); err != nil {
+				t.Fatal(err)
+			}
+			executionContext, cancelExecution := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancelExecution()
+			if err := f.s.HandleExecute(executionContext, f.message(t, "sql_change.execute")); err != nil {
+				t.Fatal(err)
+			}
+			if f.runner.checks.Load() != 1 || f.runner.executions.Load() != 1 {
+				t.Fatalf("真实授权正向控制未完成正常检查和执行: checks=%d executions=%d", f.runner.checks.Load(), f.runner.executions.Load())
+			}
+			if mode == "independent" {
+				scope, _ := scopeFrom(f.ctx)
+				if err := f.s.db.Create(&model.ProjectMemberPermission{ID: uuid.NewString(), ProjectID: scope.ProjectID, UserID: f.reviewer, Permission: "sql_change.review", Effect: model.PermissionDeny, CreatedAt: time.Now().UTC()}).Error; err != nil {
+					t.Fatal(err)
+				}
+				var reviewer model.User
+				if err := f.s.db.First(&reviewer, "uuid = ?", f.reviewer).Error; err != nil {
+					t.Fatal(err)
+				}
+				if allowed, err := f.access.HasCasbinPermission(f.actor(f.reviewer), &reviewer, "sql_change.review"); err != nil || !allowed {
+					t.Fatal("回归必须保留旧 Casbin 允许，以验证事务内拒绝优先")
+				}
+				err := f.s.db.WithContext(f.ctx).Transaction(func(tx *gorm.DB) error {
+					return f.s.requireCurrentPermissions(f.actor(f.reviewer), tx, &reviewer, "sql_change.review", "sql_change.read")
+				})
+				if !errors.Is(err, ErrForbidden) {
+					t.Fatalf("事务内必须复核项目个人拒绝，不能只认 Casbin 允许：%v", err)
+				}
+			}
+		})
 	}
 }
 
