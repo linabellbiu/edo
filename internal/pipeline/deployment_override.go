@@ -72,7 +72,7 @@ func (s *Service) validateDeploymentOverrideNetworkPermission(ctx context.Contex
 		s.logger.WarnContext(ctx, "修改部署阶段网络配置缺少操作者范围", "operation", "workflow_deployment_override_network", "deployment_plan_id", base.ID, "err", ErrKubernetesTemplatePermission)
 		return ErrKubernetesTemplatePermission
 	}
-	fresh, err := access.FreshProjectPermissions(db, ctx, scope.UserID, scope.ProjectID)
+	fresh, err := workflowInfrastructurePermissions(db, ctx, scope.UserID)
 	if err != nil || !fresh.Permissions["kubernetes.network.update"] {
 		if err == nil {
 			err = access.ErrAccessDelegationDenied
@@ -220,7 +220,7 @@ func (s *Service) validateDeploymentOverridePatchPermission(ctx context.Context,
 	_, nodePort := patch["node_port"]
 	_, serviceType := patch["service_type"]
 	_, externalName := patch["external_name"]
-	fresh, err := access.FreshProjectPermissions(db, ctx, scope.UserID, scope.ProjectID)
+	fresh, err := workflowInfrastructurePermissions(db, ctx, scope.UserID)
 	if err != nil || !fresh.Permissions["kubernetes.workload.update"] || ((ports || nodePort || serviceType || externalName) && !fresh.Permissions["kubernetes.network.update"]) {
 		if err == nil {
 			err = access.ErrAccessDelegationDenied
@@ -252,7 +252,7 @@ func (s *Service) requireWorkflowOverrideWorkloadPermission(ctx context.Context,
 		s.logger.WarnContext(ctx, "修改已保存的阶段资源覆盖缺少操作者范围", "operation", "workflow_deployment_override_resource_change", "err", ErrKubernetesTemplatePermission)
 		return ErrKubernetesTemplatePermission
 	}
-	fresh, err := access.FreshProjectPermissions(db, ctx, scope.UserID, scope.ProjectID)
+	fresh, err := workflowInfrastructurePermissions(db, ctx, scope.UserID)
 	if err != nil || !fresh.Permissions["kubernetes.workload.update"] {
 		if err == nil {
 			err = access.ErrAccessDelegationDenied

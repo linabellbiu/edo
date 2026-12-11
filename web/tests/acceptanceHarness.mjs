@@ -10,7 +10,7 @@ export function loadFrontend(path, modules = {}, globals = {}) {
   const script = path.endsWith('.vue') ? compileScript(parse(source).descriptor, {id:'acceptance-test'}).content : source
   const output = ts.transpileModule(script, {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText
   const module = {exports:{}}
-  new Function('require','module','exports',...Object.keys(globals),output)(name => modules[name] ?? (name === '@/composables/useApplicationOperationResources' ? loadFrontend('../src/composables/useApplicationOperationResources.ts', {...modules, vue: {...vue, ...modules.vue, inject:()=>undefined, provide(){}}}, globals) : name === 'uuid' ? uuid : name === '@/utils/deploymentCommandPreview' ? loadFrontend('../src/utils/deploymentCommandPreview.ts') : name === '@/utils/kubernetesPlanOverride' ? loadFrontend('../src/utils/kubernetesPlanOverride.ts') : name === '@/utils/kubernetesCommonOptions' ? loadFrontend('../src/utils/kubernetesCommonOptions.ts') : name === '@/utils/deploymentHostAvailability' ? loadFrontend('../src/utils/deploymentHostAvailability.ts') : name === '@/utils/kubernetesDeployment' ? loadFrontend('../src/utils/kubernetesDeployment.ts') : name === '@/utils/buildTarget' ? loadFrontend('../src/utils/buildTarget.ts') : name === '@/utils/pipelineRunFilters' ? runFilterModule : {}),module,module.exports,...Object.values(globals))
+  new Function('require','module','exports',...Object.keys(globals),output)(name => modules[name] ?? (name === '@/api/projectInfrastructureAuthorization' ? loadFrontend('../src/api/projectInfrastructureAuthorization.ts', modules, globals) : name === '@/composables/useApplicationOperationResources' ? loadFrontend('../src/composables/useApplicationOperationResources.ts', {...modules, vue: {...vue, ...modules.vue, inject:()=>undefined, provide(){}}}, globals) : name === 'uuid' ? uuid : name === '@/utils/deploymentCommandPreview' ? loadFrontend('../src/utils/deploymentCommandPreview.ts') : name === '@/utils/kubernetesPlanOverride' ? loadFrontend('../src/utils/kubernetesPlanOverride.ts') : name === '@/utils/kubernetesCommonOptions' ? loadFrontend('../src/utils/kubernetesCommonOptions.ts') : name === '@/utils/deploymentHostAvailability' ? loadFrontend('../src/utils/deploymentHostAvailability.ts') : name === '@/utils/kubernetesDeployment' ? loadFrontend('../src/utils/kubernetesDeployment.ts') : name === '@/utils/buildTarget' ? loadFrontend('../src/utils/buildTarget.ts') : name === '@/utils/pipelineRunFilters' ? runFilterModule : {}),module,module.exports,...Object.values(globals))
   return module.exports
 }
 
@@ -21,6 +21,7 @@ export function componentHarness(path, {codes = [], superuser = false, query = {
   const route=vue.reactive({path:'/test',fullPath:'/test',query:{...query}})
   const dataFor = path => ({
     '/users':{users:[]},'/roles':{roles:[]},'/departments':{departments:[]},'/permissions':{permissions:[]},
+    '/deployment-plans/infrastructure-options':{hosts:[],environments:[],clusters:[],endpoints:[]},
     '/audit-logs':{audit_logs:[]},'/identity-providers':{providers:[]},'/projects':{projects:[]},
   })[path.split('?')[0]] || {}
   const client=Object.fromEntries(['get','post','put','patch','delete'].map(method=>[method,async(path,body,options)=>{

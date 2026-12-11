@@ -26,7 +26,7 @@ func (s *Service) validateKubernetesTemplateConfiguration(ctx context.Context, d
 		s.logger.WarnContext(ctx, "Kubernetes 模板修改缺少操作者范围", "operation", "kubernetes_template_config_authorization", "err", ErrKubernetesTemplatePermission)
 		return ErrKubernetesTemplatePermission
 	}
-	fresh, err := access.FreshApplicationExecutionPermissions(db, ctx, scope.UserID, access.ApplicationExecutionAccessFromContext(ctx))
+	fresh, err := workflowInfrastructurePermissions(db, ctx, scope.UserID)
 	if err != nil || !fresh.Permissions["kubernetes.workload.update"] || (networkChanged && !fresh.Permissions["kubernetes.network.update"]) {
 		if err == nil {
 			err = access.ErrAccessDelegationDenied
@@ -35,6 +35,22 @@ func (s *Service) validateKubernetesTemplateConfiguration(ctx context.Context, d
 		return ErrKubernetesTemplatePermission
 	}
 	return nil
+}
+
+// 项目准入与基础设施动作分别复核；项目角色不能授予 Kubernetes 管理权限。
+func workflowInfrastructurePermissions(db *gorm.DB, ctx context.Context, userID string) (*access.FreshProjectAuthorization, error) {
+	project, err := access.FreshApplicationExecutionPermissions(db, ctx, userID, access.ApplicationExecutionAccessFromContext(ctx))
+	if err != nil {
+		return nil, err
+	}
+	platform, err := access.FreshPlatformPermissions(db, ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if project.User.AuthVersion != platform.User.AuthVersion || project.User.DepartmentID != platform.User.DepartmentID || project.User.IsSuperuser != platform.User.IsSuperuser {
+		return nil, access.ErrAccessDelegationDenied
+	}
+	return platform, nil
 }
 
 func checkDuplicateKubernetesTargets(stages []model.WorkflowStage, plans map[string]model.DeploymentPlan, targets map[string]model.DeploymentTarget) []WorkflowIssue {

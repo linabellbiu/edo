@@ -97,21 +97,23 @@ func TestK3sHTTPStandaloneCheckRequiresPermissionsBeforeSSH(t *testing.T) {
 	}
 }
 
-func TestK3sHTTPStandaloneCheckRejectsOtherProjectHostWithoutProbe(t *testing.T) {
+func TestK3sHTTPStandaloneCheckRejectsOtherDepartmentHostWithoutProbe(t *testing.T) {
 	transport := &k3sHTTPTestTransport{}
 	router, cleanup, db := newK3sHTTPTestRouterAndDB(t, transport)
 	defer cleanup()
 	admin := loginForDepartmentTest(t, router, "admin")
-	other := model.Project{ID: "check-other-project", DepartmentID: database.DefaultDepartmentID, Name: "另一个检测项目", IsActive: true}
+	departmentID := createDepartmentForHTTPTest(t, router, admin, "独立检测其他部门")
+	actor := k3sDepartmentManagerForTest(t, router, admin)
+	other := model.Project{ID: "check-other-project", DepartmentID: departmentID, Name: "另一个检测项目", IsActive: true}
 	if err := db.Create(&other).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Model(&model.Host{}).Where("uuid = ?", "httpapi-deployment-host").Update("project_id", other.ID).Error; err != nil {
+	if err := db.Model(&model.Host{}).Where("uuid = ?", "httpapi-deployment-host").Updates(map[string]any{"project_id": other.ID, "department_id": departmentID}).Error; err != nil {
 		t.Fatal(err)
 	}
-	response := performJSONRequest(t, router, http.MethodPost, "/api/v1/kubernetes/k3s/preflight", k3dHTTPInput("项目检测"), admin)
+	response := performJSONRequest(t, router, http.MethodPost, "/api/v1/kubernetes/k3s/preflight", k3dHTTPInput("部门检测"), actor)
 	if response.Code != http.StatusConflict || transport.reads.Load() != 0 || transport.runs.Load() != 0 || transport.privilegeCalls.Load() != 0 {
-		t.Fatalf("跨项目主机被检测: %d", response.Code)
+		t.Fatalf("跨部门主机被检测: %d", response.Code)
 	}
 }
 

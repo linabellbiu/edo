@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"edo/internal/database"
 	"edo/internal/model"
 	"edo/internal/netguard"
 	"edo/internal/notification"
@@ -127,6 +128,7 @@ func (s *Service) List(ctx context.Context) ([]View, error) {
 }
 
 func (s *Service) Create(ctx context.Context, actorID string, input Input) (*View, error) {
+	ctx = ruleContext(ctx, nil)
 	id := uuid.NewString()
 	normalized, endpointCiphertext, endpointDisplay, err := s.normalize(ctx, id, nil, input)
 	if err != nil {
@@ -316,6 +318,7 @@ func (s *Service) Run(ctx context.Context, pollInterval time.Duration) {
 }
 
 func (s *Service) enqueueOne(ctx context.Context, rule *model.MonitorRule, now time.Time) error {
+	ctx = ruleContext(ctx, rule)
 	scheduledAt := rule.NextRunAt.UTC()
 	nextRunAt := now.Add(time.Duration(rule.IntervalSeconds) * time.Second)
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -429,7 +432,7 @@ func (s *Service) deliverPendingAlert(ctx context.Context, check *model.MonitorC
 		message = "监控目标已连续探测成功，状态已恢复正常。"
 		severity = model.NotificationInfo
 	}
-	item, err := s.notifier.Enqueue(ctx, notification.EnqueueInput{
+	item, err := s.notifier.Enqueue(ruleContext(ctx, &rule), notification.EnqueueInput{
 		ChannelID: rule.NotificationChannelID, Title: title, Message: message,
 		Severity: severity, Source: "monitor", SourceID: check.ID,
 		DedupeKey: "monitor:" + check.ID + ":" + check.AlertType,
@@ -456,7 +459,7 @@ func (s *Service) normalize(ctx context.Context, id string, existing *model.Moni
 	}
 	if input.NotificationChannelID != "" {
 		var count int64
-		if err := s.db.WithContext(ctx).Model(&model.NotificationChannel{}).
+		if err := s.db.WithContext(ruleContext(ctx, existing)).Model(&model.NotificationChannel{}).
 			Where(&model.NotificationChannel{ID: input.NotificationChannelID, IsActive: true}).Count(&count).Error; err != nil {
 			return Input{}, "", "", fmt.Errorf("校验监控通知渠道失败: %w", err)
 		}
@@ -489,6 +492,22 @@ func (s *Service) normalize(ctx context.Context, id string, existing *model.Moni
 		return Input{}, "", "", ErrInvalidRule
 	}
 	return input, endpointCiphertext, endpointDisplay, nil
+}
+
+// ruleContext 让项目内通知和派生任务跟随已授权规则的来源，不随当前浏览项目改变。
+func ruleContext(ctx context.Context, rule *model.MonitorRule) context.Context {
+	scope, scoped := database.DepartmentScopeFromContext(ctx)
+	if rule != nil {
+		scope.ProjectID, scope.DepartmentID = rule.ProjectID, rule.DepartmentID
+	}
+	if !scoped && rule == nil {
+		scope.DepartmentID = database.DefaultDepartmentID
+	}
+	if scope.ProjectID == "" && scope.DepartmentID != "" {
+		scope.ProjectID = database.DefaultProjectID(scope.DepartmentID)
+	}
+	scope.AllDepartments = false
+	return database.WithDepartmentScope(ctx, scope)
 }
 
 func toView(rule *model.MonitorRule) View {

@@ -1,0 +1,39 @@
+import client from '@/api/client'
+import type { InfrastructureHost, InfrastructureEnvironment, InfrastructureCluster } from '@/api/infrastructure'
+
+export interface InfrastructureHostGrant { id: string; name: string; selected: boolean; available: boolean }
+export interface InfrastructureClusterGrant extends InfrastructureHostGrant { all_namespaces: boolean; namespaces: string[] }
+export interface InfrastructureAuthorization {
+  project_id: string; revision: string; mode: 'inherited' | 'independent'
+  hosts: InfrastructureHostGrant[]; clusters: InfrastructureClusterGrant[]
+  can_assign_hosts: boolean; can_assign_clusters: boolean
+}
+export interface InfrastructureAuthorizationInput {
+  revision: string; hosts: string[]; clusters: Array<{ id: string; all_namespaces: boolean; namespaces: string[] }>
+}
+export const getInfrastructureAuthorization = async (project: string, signal: AbortSignal) => (await client.get<InfrastructureAuthorization>(`/projects/${encodeURIComponent(project)}/infrastructure-authorization`, { signal })).data
+export const saveInfrastructureAuthorization = async (project: string, value: InfrastructureAuthorizationInput, signal: AbortSignal) => client.put(`/projects/${encodeURIComponent(project)}/infrastructure-authorization`, value, { signal })
+
+export interface DeploymentInfrastructureOptions {
+  hosts: InfrastructureHost[]; environments: InfrastructureEnvironment[]; clusters: InfrastructureCluster[]
+  endpoints: Array<{ id: string; name: string; host_id: string; is_active: boolean }>
+}
+// 同一读取批次共用一次候选快照；完成后立即释放，不缓存授权结果。
+const pending = new Map<string, Promise<DeploymentInfrastructureOptions>>()
+export function deploymentInfrastructureOptions(signal?: AbortSignal): Promise<DeploymentInfrastructureOptions> {
+  const project = typeof localStorage === 'undefined' ? '' : localStorage.getItem('edo.project') || ''
+  let request = pending.get(project)
+  if (!request) {
+    request = client.get<DeploymentInfrastructureOptions>('/deployment-plans/infrastructure-options', { headers: { 'X-EDO-Project-ID': project } }).then(response => response.data)
+    pending.set(project, request)
+    const clear = () => { if (pending.get(project) === request) pending.delete(project) }
+    void request.then(clear, clear)
+  }
+  // 各使用者独立取消，不让一个辅助目录取消其他并发读取。
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(new DOMException('请求已取消', 'AbortError'))
+    if (signal?.aborted) { abort(); return }
+    signal?.addEventListener('abort', abort, { once: true })
+    void request!.then(value => { if (!signal?.aborted) resolve(value) }, reject).finally(() => signal?.removeEventListener('abort', abort))
+  })
+}

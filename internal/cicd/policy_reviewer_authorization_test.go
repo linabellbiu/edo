@@ -69,6 +69,25 @@ func TestEnvironmentPolicyReviewerWithProjectReviewPermissionCanBeSelectedAndSav
 	}
 }
 
+func TestEnvironmentPolicyReviewerExplicitMembershipSurvivesDepartmentTransfer(t *testing.T) {
+	f := newPolicyReviewerFixture(t)
+	department := model.Department{ID: uuid.NewString(), Name: "协作审批部门", IsActive: true}
+	if err := f.service.db.Create(&department).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.db.Model(&model.User{}).Where("uuid = ?", f.reviewer.ID).Update("department_id", department.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	choices, err := f.service.Reviewers(f.ctx)
+	if err != nil || !slices.ContainsFunc(choices, func(choice ReviewerChoice) bool { return choice.ID == f.reviewer.ID }) {
+		t.Fatalf("部门调动不应隐式撤销仍有效的项目成员及审批授权：%+v %v", choices, err)
+	}
+	policy, err := f.service.SavePolicy(f.ctx, "variable-owner", f.environment.ID, f.input())
+	if err != nil || policy == nil || policy.ProjectID != f.project.ID || policy.DepartmentID != f.project.DepartmentID || !slices.Equal(policy.ReviewerIDs, []string{f.reviewer.ID}) {
+		t.Fatalf("跨部门项目成员可作为审核人，但不得迁移保护规则归属：%+v %v", policy, err)
+	}
+}
+
 func TestEnvironmentPolicyReviewerAllowsCurrentPersonalGrantAndSuperuserRecovery(t *testing.T) {
 	for _, name := range []string{"personal_allow", "member_superuser", "nonmember_superuser", "cross_department_superuser"} {
 		t.Run(name, func(t *testing.T) {
@@ -165,13 +184,16 @@ func TestEnvironmentPolicyReviewerMustRetainCurrentProjectReviewPermission(t *te
 				t.Fatal(err)
 			}
 		}},
-		{"reviewer_moved_to_other_department", func(t *testing.T, f policyReviewerFixture) {
+		{"cross_department_nonmember", func(t *testing.T, f policyReviewerFixture) {
 			t.Helper()
 			department := model.Department{ID: uuid.NewString(), Name: "其他审批部门", IsActive: true}
 			if err := f.service.db.Create(&department).Error; err != nil {
 				t.Fatal(err)
 			}
 			if err := f.service.db.Model(&model.User{}).Where("uuid = ?", f.reviewer.ID).Update("department_id", department.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := f.service.db.Where("project_id = ? AND user_id = ?", f.project.ID, f.reviewer.ID).Delete(&model.ProjectMember{}).Error; err != nil {
 				t.Fatal(err)
 			}
 		}},

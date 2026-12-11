@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import client from '@/api/client'
+import { deploymentInfrastructureOptions } from '@/api/projectInfrastructureAuthorization'
 import KubernetesDeploymentTemplateFields from '@/components/KubernetesDeploymentTemplateFields.vue'
 import DeploymentExecutionFields from '@/components/DeploymentExecutionFields.vue'
 import { deploymentExecution } from '@/utils/deploymentExecution'
@@ -34,10 +34,10 @@ watch(() => [props.plan.id, target.value?.environment_id, auth.user?.id, auth.us
   if (props.plan.kind==='kubernetes' || !project || !canReadEnvironment.value || localStorage.getItem('edo.project') !== project) return
   loading.value = true
   try {
-    const [groups,hosts] = await Promise.all([client.get<{environments:Array<{id:string;name:string}>}>('/environments',{signal}),client.get<{hosts:Array<{id:string;name:string}>}>('/hosts',{signal})])
+    const infrastructure = await deploymentInfrastructureOptions(signal)
     if (signal.aborted || auth.user?.project_id !== project || localStorage.getItem('edo.project') !== project) return
-    const group=groups.data.environments.find(item => item.id === target.value?.environment_id)
-    environmentName.value = group?.name || '';environmentHosts.value=hosts.data.hosts||[]
+    const group=infrastructure.environments.find(item => item.id === target.value?.environment_id)
+    environmentName.value = group?.name || '';environmentHosts.value=infrastructure.hosts||[]
   } catch (error) {
     if (!signal.aborted) environmentError.value = apiErrorMessage(error)
   } finally {

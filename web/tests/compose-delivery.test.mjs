@@ -12,7 +12,7 @@ function harness(post){
  const requests=[],events=[],notifications=[],unmounts=[]
  const storage={project:'project-a'}
  const auth=vue.reactive({user:{id:'operator',project_id:'project-a',permissions:['workflow.create','deployment_plan.create']},canAny(codes){return codes.some(code=>this.user.permissions.includes(code))}})
- const client={get:async(path,options)=>({data:{deployment_plans:[],workflow_templates:[],build_plans:[],applications:[],clusters:[]}}),post:async(path,body,options)=>{requests.push({path,body:JSON.parse(JSON.stringify(body)),options});return post?post():{data:{workflow:{id:'created'}}}}}
+ const client={get:async(path,options)=>({data:{deployment_plans:[],workflow_templates:[],build_plans:[],applications:[],clusters:[],hosts:[],environments:[],endpoints:[]}}),post:async(path,body,options)=>{requests.push({path,body:JSON.parse(JSON.stringify(body)),options});return post?post():{data:{workflow:{id:'created'}}}}}
  const props=vue.reactive({open:true,applicationId:'application-a'})
  const component=loadFrontend('../src/components/DeliveryWorkflowDrawer.vue',{
   vue:{...vue,onMounted(){},onBeforeUnmount:fn=>unmounts.push(fn)},'vue-i18n':{useI18n:()=>({t:key=>key})},

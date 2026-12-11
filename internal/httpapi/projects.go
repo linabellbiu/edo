@@ -30,7 +30,9 @@ func projectScope(service *access.Service, logger *slog.Logger) gin.HandlerFunc 
 			return
 		}
 		path := strings.TrimPrefix(c.Request.URL.Path, "/api/v1")
-		business := path == "/sql-changes" || strings.HasPrefix(path, "/sql-changes/") || path == "/delivery-variables" || strings.HasPrefix(path, "/delivery-variables/") || path == "/application-databases" || strings.HasPrefix(path, "/application-databases/") || path == "/environment-policies" || strings.HasPrefix(path, "/environment-policies/")
+		// 监控目录按部门共享；仅创建时校验可选的业务来源项目，不以它过滤目录。
+		monitorSource := path == "/monitor-rules" && c.Request.Method == http.MethodPost && (c.GetHeader("X-EDO-Project-ID") != "" || c.Query("project_id") != "")
+		business := monitorSource || path == "/sql-changes" || strings.HasPrefix(path, "/sql-changes/") || path == "/delivery-variables" || strings.HasPrefix(path, "/delivery-variables/") || path == "/application-databases" || strings.HasPrefix(path, "/application-databases/") || path == "/environment-policies" || strings.HasPrefix(path, "/environment-policies/")
 		business = business || path == "/project-resource-transfers" || strings.HasPrefix(path, "/project-resource-transfers/") || path == "/hosts/workflows"
 		for _, prefix := range []string{"/delivery-defaults", "/repositories", "/applications", "/workflows", "/workflow-templates", "/workflow-presets", "/workflow-runtime-versions", "/build-plans", "/image-registries", "/deployment-plans", "/release-plans", "/pipeline-runs", "/artifacts", "/deployments", "/notification-channels", "/notifications", "/schedules", "/tasks", "/events", "/assistant"} {
 			if path == prefix || strings.HasPrefix(path, prefix+"/") {
@@ -73,7 +75,7 @@ func projectScope(service *access.Service, logger *slog.Logger) gin.HandlerFunc 
 			c.Abort()
 			return
 		}
-		if err != nil || !project.IsActive {
+		if err != nil || !project.IsActive || monitorSource && !user.IsSuperuser && project.DepartmentID != user.DepartmentID {
 			if platformContext {
 				logger.Debug("平台操作不采用不可访问的项目上下文", "operation", "platform_scope", "project_id", projectAuditUUID(id), "err", err)
 				return
@@ -97,13 +99,15 @@ func projectScope(service *access.Service, logger *slog.Logger) gin.HandlerFunc 
 func (h projectHandler) fail(c *gin.Context, operation string, err error) {
 	h.logger.Warn("项目或组织操作失败", "operation", operation, "project_id", c.Param("id"), "err", err)
 	switch {
+	case errors.Is(err, access.ErrProjectAuthorizationSync), errors.Is(err, access.ErrProjectAuthorizationUnavailable):
+		writeError(c, 503, "project_authorization_unavailable", err.Error())
 	case errors.Is(err, access.ErrProjectNotFound):
 		writeError(c, 404, "project_not_found", access.ErrProjectNotFound.Error())
 	case errors.Is(err, access.ErrAccessDelegationDenied), errors.Is(err, access.ErrSelfAccessUpdate):
 		writeError(c, 403, "permission_denied", err.Error())
-	case errors.Is(err, access.ErrProjectInvalid), errors.Is(err, access.ErrProjectMember):
+	case errors.Is(err, access.ErrProjectAuthorizationInvalid), errors.Is(err, access.ErrProjectInvalid), errors.Is(err, access.ErrProjectMember):
 		writeError(c, 400, "invalid_project", err.Error())
-	case errors.Is(err, access.ErrProjectConflict), errors.Is(err, access.ErrProjectInUse), errors.Is(err, access.ErrProjectDefault), errors.Is(err, access.ErrProjectLastOwner):
+	case errors.Is(err, access.ErrProjectAuthorizationConflict), errors.Is(err, access.ErrProjectConflict), errors.Is(err, access.ErrProjectInUse), errors.Is(err, access.ErrProjectDefault), errors.Is(err, access.ErrProjectLastOwner):
 		writeError(c, 409, "project_conflict", err.Error())
 	default:
 		writeInternalError(c)

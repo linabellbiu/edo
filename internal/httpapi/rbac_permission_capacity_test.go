@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 
 	"edo/internal/access"
@@ -28,7 +29,19 @@ func rbacCapacityCatalog(t *testing.T, router http.Handler, admin *http.Cookie) 
 	}
 	slices.Sort(all)
 	slices.Sort(project)
-	if len(project) <= 100 || len(all) > 512 {
+	known, projected := []string{}, []string{}
+	for _, permission := range access.Catalog() {
+		known = append(known, permission.Code)
+		if permission.Scope == "project" {
+			projected = append(projected, permission.Code)
+		}
+	}
+	slices.Sort(known)
+	slices.Sort(projected)
+	if !slices.Equal(all, known) || !slices.Equal(project, projected) || len(all) != len(slices.Compact(slices.Clone(all))) {
+		t.Fatal("HTTP 权限目录必须完整且无重复，项目投影必须只包含真实业务权限")
+	}
+	if len(all) <= 100 || len(project) == 0 || len(all) > 512 {
 		t.Fatalf("权限目录未覆盖历史容量边界或已超过当前上限: project=%d all=%d", len(project), len(all))
 	}
 	return all, project
@@ -38,30 +51,33 @@ func TestRBACPermissionCapacityFullProjectRoleHTTP(t *testing.T) {
 	router, cleanup := newAuthTestRouter(t)
 	defer cleanup()
 	admin := loginForDepartmentTest(t, router, "admin")
-	_, project := rbacCapacityCatalog(t, router, admin)
-	for _, operation := range []string{"创建", "整包更新", "权限更新"} {
-		t.Run(operation, func(t *testing.T) {
-			name, method, path, status := "capacity-project-create", http.MethodPost, "/api/v1/roles", http.StatusCreated
-			body := map[string]any{"name": name, "display_name": name, "permissions": project}
-			if operation != "创建" {
-				name = "capacity-project-update"
-				if operation == "权限更新" {
-					name = "capacity-project-permissions"
+	all, project := rbacCapacityCatalog(t, router, admin)
+	for index, permissions := range [][]string{all, project} {
+		for _, operation := range []string{"创建", "整包更新", "权限更新"} {
+			t.Run(operation, func(t *testing.T) {
+				name, method, path, status := "capacity-project-create", http.MethodPost, "/api/v1/roles", http.StatusCreated
+				name += "-" + strconv.Itoa(index)
+				body := map[string]any{"name": name, "display_name": name, "permissions": permissions}
+				if operation != "创建" {
+					name = "capacity-project-update-" + strconv.Itoa(index)
+					if operation == "权限更新" {
+						name = "capacity-project-permissions-" + strconv.Itoa(index)
+					}
+					roleID := createRoleForHTTPTest(t, router, admin, name, []string{"project.read"})
+					method, path, status = http.MethodPut, "/api/v1/roles/"+roleID, http.StatusOK
+					body["name"], body["display_name"] = name, name
+					if operation == "权限更新" {
+						path += "/permissions"
+						body = map[string]any{"permissions": permissions}
+					}
 				}
-				roleID := createRoleForHTTPTest(t, router, admin, name, []string{"project.read"})
-				method, path, status = http.MethodPut, "/api/v1/roles/"+roleID, http.StatusOK
-				body["name"], body["display_name"] = name, name
-				if operation == "权限更新" {
-					path += "/permissions"
-					body = map[string]any{"permissions": project}
+				response := performJSONRequest(t, router, method, path, body, admin)
+				if response.Code != status {
+					t.Fatalf("完整项目权限角色%s失败: permissions=%d status=%d body=%s", operation, len(permissions), response.Code, response.Body.String())
 				}
-			}
-			response := performJSONRequest(t, router, method, path, body, admin)
-			if response.Code != status {
-				t.Fatalf("完整项目权限角色%s失败: permissions=%d status=%d body=%s", operation, len(project), response.Code, response.Body.String())
-			}
-			assertRoleHTTPPayload(t, response.Body.Bytes(), name, name, project)
-		})
+				assertRoleHTTPPayload(t, response.Body.Bytes(), name, name, permissions)
+			})
+		}
 	}
 }
 
@@ -69,7 +85,7 @@ func TestRBACPermissionCapacityRejectsInvalidRoleWritesHTTP(t *testing.T) {
 	router, cleanup := newAuthTestRouter(t)
 	defer cleanup()
 	admin := loginForDepartmentTest(t, router, "admin")
-	_, project := rbacCapacityCatalog(t, router, admin)
+	all, _ := rbacCapacityCatalog(t, router, admin)
 	roleID := createRoleForHTTPTest(t, router, admin, "capacity-unchanged", []string{"project.read"})
 	before := listRoleRowsForTest(t, router, admin)
 	for _, invalid := range []struct {
@@ -77,7 +93,7 @@ func TestRBACPermissionCapacityRejectsInvalidRoleWritesHTTP(t *testing.T) {
 		permissions []string
 		code        string
 	}{
-		{"未知权限", append(slices.Clone(project), "unknown.capacity.execute"), "invalid_permission"},
+		{"未知权限", append(slices.Clone(all), "unknown.capacity.execute"), "invalid_permission"},
 		{"超过容量", slices.Repeat([]string{"project.read"}, 513), "invalid_request"},
 	} {
 		for _, operation := range []string{"创建", "整包更新", "权限更新"} {
@@ -104,12 +120,12 @@ func TestRBACPermissionCapacityRejectsInvalidRoleWritesHTTP(t *testing.T) {
 		}
 	}
 	boundary := performJSONRequest(t, router, http.MethodPut, "/api/v1/roles/"+roleID+"/permissions", map[string]any{
-		"permissions": slices.Repeat([]string{"project.read"}, 512),
+		"permissions": append(slices.Clone(all), slices.Repeat([]string{"project.read"}, 512-len(all))...),
 	}, admin)
 	if boundary.Code != http.StatusOK {
 		t.Fatalf("权限数组固定上限内的有效权限被拒绝: status=%d body=%s", boundary.Code, boundary.Body.String())
 	}
-	assertRoleHTTPPayload(t, boundary.Body.Bytes(), "capacity-unchanged", "capacity-unchanged", []string{"project.read"})
+	assertRoleHTTPPayload(t, boundary.Body.Bytes(), "capacity-unchanged", "capacity-unchanged", all)
 }
 
 func rbacCapacityUserRow(t *testing.T, router http.Handler, admin *http.Cookie, userID string) map[string]any {

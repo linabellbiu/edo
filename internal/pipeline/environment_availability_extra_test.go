@@ -12,6 +12,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"gorm.io/gorm"
 
+	"edo/internal/infrastructure"
 	"edo/internal/model"
 	"edo/internal/testutil"
 )
@@ -68,6 +69,7 @@ func TestDeploymentEnvironmentAvailabilityUsesSuppliedDatabaseAndSafeFailure(t *
 			var log bytes.Buffer
 			service.logger = slog.New(slog.NewJSONHandler(&log, nil))
 			canary := errors.New("ONLY_INTERNAL_ENVIRONMENT_LOOKUP_CANARY")
+			mock.ExpectQuery(`SELECT .* FROM "project_infrastructure_authorizations"`).WithArgs(target.ProjectID, 1).WillReturnRows(sqlmock.NewRows([]string{"uuid"}))
 			query := mock.ExpectQuery(`SELECT .* FROM "hosts"`).WithArgs(target.HostID, target.DepartmentID, true)
 			if fail {
 				query.WillReturnError(canary)
@@ -208,6 +210,7 @@ func TestKubernetesTargetAvailabilityWithoutEnvironmentUsesExactClusterScope(t *
 			var log bytes.Buffer
 			service.logger = slog.New(slog.NewJSONHandler(&log, nil))
 			canary := errors.New("ONLY_INTERNAL_CLUSTER_LOOKUP_CANARY")
+			mock.ExpectQuery(`SELECT .* FROM "project_infrastructure_authorizations"`).WithArgs(target.ProjectID, 1).WillReturnRows(sqlmock.NewRows([]string{"uuid"}))
 			query := mock.ExpectQuery(`SELECT .* FROM "kubernetes_clusters"`).WithArgs(target.RuntimeID, target.DepartmentID, true, 1)
 			rows := sqlmock.NewRows([]string{"uuid", "project_id", "department_id", "is_active"})
 			if scenario == "database-failed" {
@@ -234,5 +237,22 @@ func TestKubernetesTargetAvailabilityWithoutEnvironmentUsesExactClusterScope(t *
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestDeploymentInfrastructureModeLookupUsesSuppliedDatabaseAndSafeFailure(t *testing.T) {
+	service, _ := newPipelineMockService(t)
+	db, mock := testutil.NewSQLMock(t)
+	target := model.DeploymentTarget{ID: "target", ProjectID: "project", DepartmentID: "department", HostID: "host", Platform: model.DeploymentSSH}
+	var log bytes.Buffer
+	service.logger = slog.New(slog.NewJSONHandler(&log, nil))
+	canary := errors.New("ONLY_INTERNAL_INFRASTRUCTURE_MODE_CANARY")
+	mock.ExpectQuery(`SELECT .* FROM "project_infrastructure_authorizations"`).WithArgs(target.ProjectID, 1).WillReturnError(canary)
+	available, err := service.deploymentEnvironmentAvailable(context.Background(), db, target, "mode_lookup_failure")
+	if available || !errors.Is(err, infrastructure.ErrUnavailable) || errors.Is(err, canary) || bytes.Contains([]byte(err.Error()), []byte(canary.Error())) {
+		t.Fatalf("模式查询失败泄漏或被伪装为空: %v %v", available, err)
+	}
+	if !bytes.Contains(log.Bytes(), []byte(canary.Error())) || !bytes.Contains(log.Bytes(), []byte("infrastructure_use_load")) || !bytes.Contains(log.Bytes(), []byte(target.ProjectID)) {
+		t.Fatalf("模式读取缺少原始诊断: %s", log.Bytes())
 	}
 }

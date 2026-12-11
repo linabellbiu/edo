@@ -120,19 +120,24 @@ func TestPlatformPermissionDoesNotExpandCasbinOrChangeProjectAndSuperuserPaths(t
 	}
 	queries := 0
 	const callback = "test:platform_candidate_query_count"
-	if err := f.db.Callback().Query().Before("gorm:query").Register(callback, func(*gorm.DB) { queries++ }); err != nil {
+	if err := f.db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+		queries++
+		if tx.Statement.Table != "project_authorizations" {
+			t.Errorf("项目候选路径加入了非模式查询: %s", tx.Statement.Table)
+		}
+	}); err != nil {
 		t.Fatal(err)
 	}
 	defer f.db.Callback().Query().Remove(callback)
 	if allowed, err := f.service.HasPermission(f.ctx, f.user, PermissionSystemRead); err != nil || allowed || queries != 0 {
 		t.Fatal("新的存储授权不得绕过旧Casbin拒绝")
 	}
-	if allowed, err := f.service.HasPermission(f.ctx, f.user, "application.read"); err != nil || !allowed || queries != 0 {
-		t.Fatal("项目候选路径不应加入平台查询")
+	if allowed, err := f.service.HasPermission(f.ctx, f.user, "application.read"); err != nil || !allowed || queries != 1 {
+		t.Fatal("项目候选路径只能读取一次项目授权模式")
 	}
 	admin := *f.user
 	admin.IsSuperuser = true
-	if allowed, err := f.service.HasPermission(f.ctx, &admin, PermissionSystemRead); err != nil || !allowed || queries != 0 {
+	if allowed, err := f.service.HasPermission(f.ctx, &admin, PermissionSystemRead); err != nil || !allowed || queries != 1 {
 		t.Fatal("管理员恢复路径被额外查询改变")
 	}
 }

@@ -7,7 +7,7 @@ const settle=async()=>{await vue.nextTick();await new Promise(resolve=>setImmedi
 function harness({codes=['workflow.read','workflow.update','cluster.read'],selected='',kind='kubernetes'}={}){
  const lookups=[]
  const props=vue.reactive({node:{id:'deploy',type:'deploy',name:'部署',config:{inline_deployment_plan:{name:'部署',kind,timeout_seconds:600,deployment_target:{platform:kind==='kubernetes'?'kubernetes':'ssh',environment_id:'',runtime_id:selected}}}},disabled:false,buildNodes:[],buildPlans:[],buildTaskLabels:{}})
- const h=componentHarness('../src/components/PipelineDeployFields.vue',{props,codes,api:{get:async path=>({data:{clusters:path==='/kubernetes/clusters'?[{id:'ready',name:'可用集群',is_active:true},{id:'inactive',name:'已停用集群',is_active:false}]:[]}})},modules:{'@/api/infrastructure':{listEnvironments:async()=>{lookups.push('groups');return []},listHosts:async()=>{lookups.push('hosts');return []},environmentIDsOf:host=>host.environment_ids||[]}},globals:{localStorage:{getItem:()=>null},setTimeout:()=>1,clearTimeout(){}}})
+ const h=componentHarness('../src/components/PipelineDeployFields.vue',{props,codes,api:{get:async path=>({data:{environments:[{id:'allowed-group',name:'明确授权主机组',is_active:true,hosts:[]}],hosts:[],endpoints:[],clusters:path==='/deployment-plans/infrastructure-options'?[{id:'ready',name:'可用集群',is_active:true},{id:'inactive',name:'已停用集群',is_active:false}]:[]}})},modules:{'@/api/infrastructure':{listEnvironments:async()=>{lookups.push('groups');return []},listHosts:async()=>{lookups.push('hosts');return []},environmentIDsOf:host=>host.environment_ids||[]}},globals:{localStorage:{getItem:()=>null},setTimeout:()=>1,clearTimeout(){}}})
  return {...h,props,lookups}
 }
 test('部署目标、参数和读取异常独立汇总，修复一项不清除其他错误，汇报绑定准确任务',async t=>{
@@ -33,7 +33,7 @@ test('部署目标、参数和读取异常独立汇总，修复一项不清除�
 test('Kubernetes直接读取集群，不查询主机组或主机，不生成虚构的执行主机',async t=>{
  const h=harness();t.after(h.stop);await settle()
  assert.deepEqual(h.lookups,[])
- assert.deepEqual(h.requests.map(row=>row.path),['/kubernetes/clusters'])
+ assert.deepEqual(h.requests.map(row=>row.path),['/deployment-plans/infrastructure-options'])
  assert.deepEqual(h.state.clusterOptions.value,[{value:'ready',label:'可用集群',disabled:false}])
  assert.deepEqual(mutationEvents(h),[])
  h.state.target({runtime_id:'ready',environment_id:'',host_ids:undefined,host_id:undefined})
@@ -48,7 +48,10 @@ test('已停用或不可读的原集群保留禁用名称，无权限不查询�
  assert.deepEqual(denied.requests,[]);assert.match(denied.state.error.value,/集群查看权限/)
  assert.deepEqual(denied.state.clusterOptions.value,[{value:'old',label:'原集群不可用，请重新选择',disabled:true}])
  h.props.node.config.inline_deployment_plan.kind='script';await settle()
- assert.deepEqual(h.lookups,['groups','hosts'])
+ assert.deepEqual(h.lookups,[])
+ assert.equal(h.state.projectGroupsReady.value,true)
+ assert.equal(h.state.environments.value[0].id,'allowed-group')
+ assert.deepEqual(h.requests.map(row=>row.path),['/deployment-plans/infrastructure-options','/deployment-plans/infrastructure-options'])
 })
 test('显式仓库镜像决定容器名称，不从前序构建推断部署仓库',async t=>{
  const h=harness();t.after(h.stop);await settle()

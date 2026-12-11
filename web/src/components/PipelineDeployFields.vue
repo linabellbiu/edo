@@ -5,7 +5,8 @@ import client from '@/api/client'
 import { useApplicationOperationResources, mergeApplicationResourceOptions } from '@/composables/useApplicationOperationResources'
 import {apiErrorMessage} from '@/api/resources'
 import {useAuthStore} from '@/stores/auth'
-import {listEnvironments,listHosts,environmentIDsOf,type InfrastructureHost,type InfrastructureHostOption,type InfrastructureEnvironment,type InfrastructureCluster} from '@/api/infrastructure'
+import {deploymentInfrastructureOptions} from '@/api/projectInfrastructureAuthorization'
+import {environmentIDsOf,type InfrastructureHost,type InfrastructureHostOption,type InfrastructureEnvironment,type InfrastructureCluster} from '@/api/infrastructure'
 import DeploymentConfigurationFields from '@/components/DeploymentConfigurationFields.vue'
 import DeploymentExecutionFields from '@/components/DeploymentExecutionFields.vue'
 import KubernetesDeploymentTemplateFields from '@/components/KubernetesDeploymentTemplateFields.vue'
@@ -103,10 +104,10 @@ watch(targetIdentity,async()=>{
  projectEnvironments.value=[];projectHosts.value=[];projectConfigs.value=[];projectClusters.value=[];error.value='';projectGroupsReady.value=false
  if(operationResources?.restricts(props.applicationID))return
  const results=await Promise.allSettled([
-  isKubernetes?Promise.resolve([]):listEnvironments(signal),
-  isKubernetes?Promise.resolve([]):listHosts(signal),
+  isKubernetes?Promise.resolve([]):deploymentInfrastructureOptions(signal).then(data=>data.environments),
+  isKubernetes?Promise.resolve([]):deploymentInfrastructureOptions(signal).then(data=>data.hosts),
   !isKubernetes&&auth.canAny(['delivery_variable.read'])?client.get('/delivery-variables',{signal}):Promise.resolve({data:{variables:[]}}),
-  isKubernetes&&auth.canAny(['cluster.read'])?client.get('/kubernetes/clusters',{signal}):Promise.resolve({data:{clusters:[]}}),
+  isKubernetes&&auth.canAny(['cluster.read'])?deploymentInfrastructureOptions(signal).then(data=>({data:{clusters:data.clusters}})):Promise.resolve({data:{clusters:[]}}),
  ])
  if(signal.aborted||current!==targetIdentity())return
  for(const [i,result] of results.entries()){

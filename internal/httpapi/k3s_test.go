@@ -422,31 +422,33 @@ func TestK3sHTTPIndependentFailedPreflightReturnsCompleteReportWithoutCreatingPl
 	}
 }
 
-func TestK3sHTTPCrossProjectPreflightRejectsHostBeforeSSH(t *testing.T) {
+func TestK3sHTTPCrossDepartmentPreflightRejectsHostBeforeSSH(t *testing.T) {
 	transport := &k3sHTTPTestTransport{}
 	router, cleanup, db := newK3sHTTPTestRouterAndDB(t, transport)
 	defer cleanup()
 	admin := loginForDepartmentTest(t, router, "admin")
-	other := model.Project{ID: "k3s-other-project", DepartmentID: database.DefaultDepartmentID, Name: "Other K3s project", IsActive: true}
+	departmentID := createDepartmentForHTTPTest(t, router, admin, "K3s 其他部门")
+	actor := k3sDepartmentManagerForTest(t, router, admin, "kubernetes.node.create")
+	other := model.Project{ID: "k3s-other-project", DepartmentID: departmentID, Name: "Other K3s project", IsActive: true}
 	if err := db.Create(&other).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Model(&model.Host{}).Where("uuid = ?", "httpapi-deployment-host").Update("project_id", other.ID).Error; err != nil {
+	if err := db.Model(&model.Host{}).Where("uuid = ?", "httpapi-deployment-host").Updates(map[string]any{"project_id": other.ID, "department_id": departmentID}).Error; err != nil {
 		t.Fatal(err)
 	}
 	before := k3sHTTPPreflightState(t, db)
 	response := performJSONRequest(t, router, http.MethodPost, "/api/v1/kubernetes/k3s/plans", map[string]any{
-		"action": "create", "profile": "default", "name": "K3s cross-project preflight", "server_host_id": "httpapi-deployment-host",
-	}, admin)
+		"action": "create", "profile": "default", "name": "K3s cross-department preflight", "server_host_id": "httpapi-deployment-host",
+	}, actor)
 	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"k3s_host_changed"`) {
-		t.Fatalf("cross-project host was not rejected by the saved host scope: %d %s", response.Code, response.Body.String())
+		t.Fatalf("cross-department host was not rejected by the saved host scope: %d %s", response.Code, response.Body.String())
 	}
-	if transport.reads.Load() != 0 || transport.runs.Load() != 0 {
-		t.Fatal("cross-project host was probed by SSH before checking project scope")
+	if transport.reads.Load() != 0 || transport.runs.Load() != 0 || transport.privilegeCalls.Load() != 0 {
+		t.Fatal("cross-department host was probed by SSH before checking department scope")
 	}
 	for name, count := range k3sHTTPPreflightState(t, db) {
 		if count != before[name] {
-			t.Fatalf("cross-project request created %s", name)
+			t.Fatalf("cross-department request created %s", name)
 		}
 	}
 }
@@ -582,6 +584,67 @@ func TestK3sHTTPIndependentSudoDiagnosticDoesNotGateNativePlan(t *testing.T) {
 			var saved model.Host
 			if err := db.First(&saved, "uuid = ?", "httpapi-deployment-host").Error; err != nil || saved.SSHCredentialCiphertext != ciphertext {
 				t.Fatal("检测或计划修改了原凭据")
+			}
+		})
+	}
+}
+
+func k3sDepartmentManagerForTest(t *testing.T, router http.Handler, admin *http.Cookie, extra ...string) *http.Cookie {
+	t.Helper()
+	role := createRoleForHTTPTest(t, router, admin, "department-k3s-manager", append([]string{
+		access.PermissionClusterRead, access.PermissionClusterCreate, access.PermissionClusterUpdate, access.PermissionClusterExecute,
+	}, extra...))
+	createUserForHTTPTest(t, router, admin, "department-k3s-manager", "", []string{role})
+	return loginForDepartmentTest(t, router, "department-k3s-manager")
+}
+
+func TestK3sHTTPDepartmentManagementSharesHostsAcrossProjects(t *testing.T) {
+	for _, mode := range []string{"native-plan", "native-without-node-permission", "k3d-plan", "standalone-check"} {
+		t.Run(mode, func(t *testing.T) {
+			transport := &k3sHTTPTestTransport{}
+			router, cleanup, db := newK3sHTTPTestRouterAndDB(t, transport)
+			defer cleanup()
+			admin := loginForDepartmentTest(t, router, "admin")
+			var extra []string
+			if mode == "native-plan" {
+				extra = []string{"kubernetes.node.create"}
+			}
+			actor := k3sDepartmentManagerForTest(t, router, admin, extra...)
+			other := model.Project{ID: "shared-host-source-project", DepartmentID: database.DefaultDepartmentID, Name: "同部门来源项目", IsActive: true}
+			if err := db.Create(&other).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Model(&model.Host{}).Where("uuid = ?", "httpapi-deployment-host").Update("project_id", other.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			input := k3dHTTPInput("同部门管理")
+			path, want := "/api/v1/kubernetes/k3s/plans", http.StatusCreated
+			if strings.HasPrefix(mode, "native") {
+				input = map[string]any{"action": "create", "profile": "default", "name": "同部门原生安装", "server_host_id": "httpapi-deployment-host"}
+			}
+			if mode == "standalone-check" {
+				path, want = "/api/v1/kubernetes/k3s/preflight", http.StatusOK
+			}
+			response := performJSONRequest(t, router, http.MethodPost, path, input, actor)
+			if mode == "native-without-node-permission" {
+				if response.Code != http.StatusForbidden || transport.reads.Load() != 0 || transport.runs.Load() != 0 || transport.privilegeCalls.Load() != 0 {
+					t.Fatalf("缺少节点创建权限必须在远程调用前拒绝: status=%d body=%s", response.Code, response.Body.String())
+				}
+				var count int64
+				if err := db.Model(&model.K3sInstallation{}).Count(&count).Error; err != nil || count != 0 {
+					t.Fatalf("无权限原生请求不应保存计划: count=%d err=%v", count, err)
+				}
+				return
+			}
+			if response.Code != want || transport.runs.Load() != 0 {
+				t.Fatalf("部门管理不能依赖来源项目成员或部署 use 授权: status=%d body=%s", response.Code, response.Body.String())
+			}
+			if mode != "native-plan" && transport.reads.Load() == 0 {
+				t.Fatal("共享主机没有执行真实只读夹具检测")
+			}
+			var saved model.Host
+			if err := db.First(&saved, "uuid = ?", "httpapi-deployment-host").Error; err != nil || saved.ProjectID != other.ID || saved.DepartmentID != other.DepartmentID {
+				t.Fatalf("共享管理改写主机归属: %+v err=%v", saved, err)
 			}
 		})
 	}

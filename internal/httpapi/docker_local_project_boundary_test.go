@@ -27,7 +27,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestDockerLocalProjectBoundaryRejectsBeforeDaemonAndPreservesOwner(t *testing.T) {
+func TestDockerLocalDepartmentBoundaryRejectsBeforeDaemonAndPreservesOwner(t *testing.T) {
 	// 只连接本测试的空 Unix HTTP 服务，不读取开发机 Docker 或真实容器。
 	directory, err := os.MkdirTemp("/tmp", "edo-rbac-docker-")
 	if err != nil {
@@ -99,10 +99,16 @@ func TestDockerLocalProjectBoundaryRejectsBeforeDaemonAndPreservesOwner(t *testi
 		t.Fatal(err)
 	}
 	cookie := loginForDepartmentTest(t, router, user.Username)
+	adminCookie := loginForDepartmentTest(t, router, "admin")
+	foreignDepartment := createDepartmentForHTTPTest(t, router, adminCookie, "无内置主机部门")
+	foreignUser := createUserForHTTPTest(t, router, adminCookie, "docker-foreign-department", foreignDepartment, []string{adminRole})
+	foreignCookie := loginForDepartmentTest(t, router, "docker-foreign-department")
+	foreignProject := database.DefaultProjectID(foreignDepartment)
+	requestCookie := foreignCookie
 	containerID := strings.Repeat("a", 64)
 	request := func(method, path, projectID, body, protocol string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "/api/v1"+path, strings.NewReader(body))
-		r.AddCookie(cookie)
+		r.AddCookie(requestCookie)
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("X-EDO-Project-ID", projectID)
 		if protocol != "" {
@@ -121,31 +127,32 @@ func TestDockerLocalProjectBoundaryRejectsBeforeDaemonAndPreservesOwner(t *testi
 		{"运行时检测", "POST", "/docker/endpoints/edo-local-docker/ping", "{}", "", http.StatusNotFound},
 		{"容器日志", "GET", "/docker/endpoints/edo-local-docker/containers/" + containerID + "/logs/ws?tail=10&follow=false", "", containerLogSubprotocol, http.StatusNotFound},
 		{"容器文件", "GET", "/terminals/docker/edo-local-docker/containers/" + containerID + "/files?path=/", "", "", http.StatusNotFound},
-		{"内置连接改名", "PATCH", "/docker/endpoints/edo-local-docker/name", `{"name":"不允许其他项目改名"}`, "", http.StatusNotFound},
+		{"内置连接改名", "PATCH", "/docker/endpoints/edo-local-docker/name", `{"name":"不允许其他部门改名"}`, "", http.StatusNotFound},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			daemonCalls.Store(0)
 			logCalls.Store(0)
 			execCalls.Store(0)
-			response := request(test.method, test.path, project.ID, test.body, test.protocol)
+			response := request(test.method, test.path, foreignProject, test.body, test.protocol)
 			if response.Code != test.status {
-				t.Errorf("本地运行时没有按目标项目边界拒绝: status=%d want=%d", response.Code, test.status)
+				t.Errorf("本地运行时没有按部门边界拒绝: status=%d want=%d", response.Code, test.status)
 			}
 			if test.name == "目标列表" && strings.Contains(response.Body.String(), dockerengine.LocalEndpointID) {
-				t.Fatal("未授权项目列出了内置运行时")
+				t.Fatal("未授权部门列出了内置运行时")
 			}
 			if daemonCalls.Load() != 0 || logCalls.Load() != 0 || execCalls.Load() != 0 {
 				t.Fatal("拒绝前已访问 Docker、日志或 Exec")
 			}
 		})
 	}
-	scope := database.WithDepartmentScope(context.Background(), database.DepartmentScope{UserID: user.ID, DepartmentID: project.DepartmentID, ProjectID: project.ID})
+	scope := database.WithDepartmentScope(context.Background(), database.DepartmentScope{UserID: foreignUser, DepartmentID: foreignDepartment, ProjectID: foreignProject})
 	if _, err := deps.Terminal.OpenDocker(scope, dockerengine.LocalEndpointID, containerID, "sh", terminalservice.Size{Columns: 80, Rows: 24}); !errors.Is(err, dockerengine.ErrEndpointNotFound) {
 		t.Fatalf("直接容器终端未在 Exec 前拒绝: %v", err)
 	}
 	if daemonCalls.Load() != 0 || execCalls.Load() != 0 {
 		t.Fatal("未授权终端接触了 Docker 传输")
 	}
+	requestCookie = cookie
 	ownerProject := database.DefaultProjectID(user.DepartmentID)
 	if err := grantProjectRole(context.Background(), deps.Access, admin, ownerProject, user.ID, adminRole); err != nil {
 		t.Fatal(err)
@@ -187,10 +194,24 @@ func TestDockerLocalProjectBoundaryRejectsBeforeDaemonAndPreservesOwner(t *testi
 		syncedCalls == baseline || daemonCalls.Load() != syncedCalls {
 		t.Fatalf("原本拥有内置主机的项目无法从后台快照读取容器: status=%d count=%d err=%v", positive.Code, len(payload.Containers), err)
 	}
-	foreign := request(http.MethodGet, listPath, project.ID, "", "")
-	if foreign.Code != http.StatusNotFound || strings.Contains(foreign.Body.String(), "owner-fixture") || daemonCalls.Load() != syncedCalls {
-		t.Fatalf("后台快照不能越过项目范围: status=%d", foreign.Code)
+	shared := request(http.MethodGet, listPath, project.ID, "", "")
+	if shared.Code != http.StatusOK || !strings.Contains(shared.Body.String(), "owner-fixture") || daemonCalls.Load() != syncedCalls {
+		t.Fatalf("同部门跨项目应读取已有快照: status=%d", shared.Code)
 	}
+	renamed := request(http.MethodPatch, "/docker/endpoints/edo-local-docker/name", project.ID, `{"name":"部门共享运行时"}`, "")
+	if renamed.Code != http.StatusOK {
+		t.Fatalf("同部门管理应允许改名: status=%d body=%s", renamed.Code, renamed.Body.String())
+	}
+	var savedHost model.Host
+	if err := db.First(&savedHost, "uuid = ?", model.BuiltinLocalHostID).Error; err != nil || savedHost.ProjectID != ownerProject || savedHost.DepartmentID != user.DepartmentID {
+		t.Fatalf("共享管理重写主机来源: %+v err=%v", savedHost, err)
+	}
+	requestCookie = foreignCookie
+	foreign := request(http.MethodGet, listPath, foreignProject, "", "")
+	if foreign.Code != http.StatusNotFound || strings.Contains(foreign.Body.String(), "owner-fixture") || daemonCalls.Load() != syncedCalls {
+		t.Fatalf("后台快照不能越过部门范围: status=%d", foreign.Code)
+	}
+	requestCookie = cookie
 	failLogs.Store(true)
 	failedLogs := request(http.MethodGet, "/docker/endpoints/edo-local-docker/containers/"+containerID+"/logs/ws?tail=10&follow=false", ownerProject, "", containerLogSubprotocol)
 	if failedLogs.Code != http.StatusBadGateway || !strings.Contains(failedLogs.Body.String(), `"code":"container_logs_unavailable"`) || logCalls.Load() != 1 || execCalls.Load() != 0 {
@@ -200,8 +221,8 @@ func TestDockerLocalProjectBoundaryRejectsBeforeDaemonAndPreservesOwner(t *testi
 		t.Fatal("Docker 诊断信息泄露到客户端")
 	}
 	var untouched model.DockerEndpoint
-	if err := db.First(&untouched, "uuid = ?", dockerengine.LocalEndpointID).Error; err == nil && untouched.Name == "不允许其他项目改名" {
-		t.Fatal("未授权项目改写了其他项目的内置连接名称")
+	if err := db.First(&untouched, "uuid = ?", dockerengine.LocalEndpointID).Error; err == nil && untouched.Name == "不允许其他部门改名" {
+		t.Fatal("未授权部门改写了其他项目的内置连接名称")
 	}
 }
 

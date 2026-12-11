@@ -129,8 +129,32 @@ func NewDistributedService(
 
 func (s *Service) HasPermission(ctx context.Context, user *model.User, permission string) (bool, error) {
 	allowed, err := s.casbinPermission(ctx, user, permission)
-	if err != nil || !allowed || user.IsSuperuser || ProjectPermission(permission) {
+	if err != nil || !allowed {
 		return allowed, err
+	}
+	if ProjectPermission(permission) {
+		scope, _ := database.DepartmentScopeFromContext(ctx)
+		independent, err := independentProjectAuthorization(s.db.WithContext(ctx), scope.ProjectID)
+		if err != nil {
+			return false, s.projectAuthorizationError(ctx, user, scope.ProjectID, "project_permission_mode", err)
+		}
+		if independent {
+			fresh, err := FreshProjectPermissions(s.db, ctx, user.ID, scope.ProjectID)
+			if errors.Is(err, ErrAccessDelegationDenied) {
+				return false, nil
+			}
+			if err != nil {
+				return false, s.projectAuthorizationError(ctx, user, scope.ProjectID, "project_permission_recheck", err)
+			}
+			if fresh.User.AuthVersion != user.AuthVersion || fresh.User.DepartmentID != user.DepartmentID || fresh.User.IsSuperuser != user.IsSuperuser {
+				return false, nil
+			}
+			return fresh.Permissions[permission], nil
+		}
+		return allowed, nil
+	}
+	if user.IsSuperuser {
+		return allowed, nil
 	}
 	return s.currentPlatformPermission(ctx, user, permission)
 }
@@ -244,6 +268,11 @@ func (s *Service) roleMemberSummary(
 		}
 		usedRoleIDs = append(usedRoleIDs, grantRoles...)
 	}
+	var projectRoleIDs []string
+	if err := s.db.WithContext(ctx).Table("project_member_roles").Where("role_id IN ?", roleIDs).Distinct().Pluck("role_id", &projectRoleIDs).Error; err != nil {
+		return nil, nil, err
+	}
+	usedRoleIDs = append(usedRoleIDs, projectRoleIDs...)
 	for _, roleID := range usedRoleIDs {
 		inUse[roleID] = true
 	}
@@ -254,10 +283,10 @@ func (s *Service) roleMemberSummary(
 	var rows []roleMemberCount
 	// 以 users 为查询模型，使数据库层的 DepartmentScope 自动限制为当前调用者可见用户。
 	if err := s.db.WithContext(ctx).Model(&model.User{}).
-		Select("user_roles.role_id AS role_id, COUNT(DISTINCT users.uuid) AS member_count").
-		Joins("JOIN user_roles ON user_roles.user_id = users.uuid").
-		Where("user_roles.role_id IN ?", roleIDs).
-		Group("user_roles.role_id").
+		Select("role_members.role_id AS role_id, COUNT(DISTINCT users.uuid) AS member_count").
+		Joins("JOIN (SELECT user_id, role_id FROM user_roles UNION SELECT user_id, role_id FROM project_member_roles) AS role_members ON role_members.user_id = users.uuid").
+		Where("role_members.role_id IN ?", roleIDs).
+		Group("role_members.role_id").
 		Scan(&rows).Error; err != nil {
 		return nil, nil, fmt.Errorf("统计可见角色成员失败: %w", err)
 	}
@@ -500,6 +529,12 @@ func (s *Service) DeleteRole(ctx context.Context, roleID string) error {
 		if count > 0 {
 			return ErrRoleInUse
 		}
+		if err := tx.Table("project_member_roles").Where("role_id = ?", roleID).Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			return ErrRoleInUse
+		}
 		// As in roleMemberSummary, this role reference is global. Using Table
 		// deliberately avoids project/department callbacks on the grant model.
 		if err := tx.Table("kubernetes_role_grants").Where("role_id = ?", roleID).Count(&count).Error; err != nil {
@@ -547,6 +582,9 @@ func (s *Service) DeleteUser(ctx context.Context, userID string) error {
 		}
 		if err := tx.Where("user_id = ?", user.ID).Delete(&model.UserPermission{}).Error; err != nil {
 			return fmt.Errorf("删除用户权限覆盖失败: %w", err)
+		}
+		if err := deleteProjectMemberAuthorization(tx, "", user.ID); err != nil {
+			return err
 		}
 		if err := tx.Where("user_id = ?", user.ID).Delete(&model.ProjectMember{}).Error; err != nil {
 			return fmt.Errorf("删除用户项目成员关系失败: %w", err)
@@ -1065,7 +1103,11 @@ func (s *Service) roleUserIDs(ctx context.Context, roleID string) ([]string, err
 	if err := s.db.WithContext(ctx).Model(&model.UserRole{}).Where("role_id = ?", roleID).Order("user_id ASC").Pluck("user_id", &ids).Error; err != nil {
 		return nil, fmt.Errorf("查询角色成员失败: %w", err)
 	}
-	return ids, nil
+	var projectIDs []string
+	if err := s.db.WithContext(ctx).Table("project_member_roles").Where("role_id = ?", roleID).Distinct().Pluck("user_id", &projectIDs).Error; err != nil {
+		return nil, err
+	}
+	return uniqueSorted(append(ids, projectIDs...)), nil
 }
 
 func uniqueSorted(values []string) []string {

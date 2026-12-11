@@ -5,7 +5,8 @@ import {message} from 'ant-design-vue'
 import client from '@/api/client'
 import {apiErrorMessage} from '@/api/resources'
 import {deliveryKinds,getDeliveryDefaults,oneDeliveryTask,type DeliveryKind,type DeliveryDefault,type DeliveryPlan,type DeliveryTemplate} from '@/api/delivery'
-import {listHosts,listEnvironments,environmentIDsOf,type InfrastructureHost,type InfrastructureEnvironment} from '@/api/infrastructure'
+import {deploymentInfrastructureOptions} from '@/api/projectInfrastructureAuthorization'
+import {environmentIDsOf,type InfrastructureHost,type InfrastructureEnvironment} from '@/api/infrastructure'
 import type {WorkflowResponse} from '@/types/pipeline'
 import ComposeDeliveryFields from '@/components/ComposeDeliveryFields.vue'
 import KubernetesClusterSelect from '@/components/KubernetesClusterSelect.vue'
@@ -45,9 +46,9 @@ async function load(){
  const options={headers:{'X-EDO-Project-ID':project},signal:controller.signal}
  loading.value=true;ready.value=false
  try{
-  const [d,p,w,b,a,e,h,c]=await Promise.all([getDeliveryDefaults(options),client.get<{deployment_plans:DeliveryPlan[]}>('/deployment-plans',options),client.get<{workflow_templates:DeliveryTemplate[]}>('/workflow-templates',options),client.get<{build_plans:typeof builds.value}>('/build-plans',options),props.applicationId?Promise.resolve({data:{applications:[]}}):client.get<{applications:typeof applications.value}>('/applications',options),listEnvironments(options.signal),listHosts(options.signal),client.get<{clusters:typeof clusters.value}>('/kubernetes/clusters',options)])
+  const [d,p,w,b,a,infra]=await Promise.all([getDeliveryDefaults(options),client.get<{deployment_plans:DeliveryPlan[]}>('/deployment-plans',options),client.get<{workflow_templates:DeliveryTemplate[]}>('/workflow-templates',options),client.get<{build_plans:typeof builds.value}>('/build-plans',options),props.applicationId?Promise.resolve({data:{applications:[]}}):client.get<{applications:typeof applications.value}>('/applications',options),deploymentInfrastructureOptions(options.signal)])
   if(disposed||request!==epoch||scope!==identity()||!props.open)return
-  defaults.value=d;plans.value=p.data.deployment_plans;templates.value=w.data.workflow_templates;builds.value=b.data.build_plans;applications.value=a.data.applications;environments.value=e;hosts.value=h;clusters.value=c.data.clusters
+  defaults.value=d;plans.value=p.data.deployment_plans;templates.value=w.data.workflow_templates;builds.value=b.data.build_plans;applications.value=a.data.applications;environments.value=infra.environments;hosts.value=infra.hosts;clusters.value=infra.clusters
   Object.assign(form,{application:props.applicationId||'',kind:props.initialKind&&deliveryKinds.includes(props.initialKind)?props.initialKind:'docker',name:'',environment:'',namespace:props.initialNamespace||'default',workload:props.initialWorkload||'',container:props.initialContainer||'',directory:''})
   selectKind();form.cluster=props.initialCluster||''
   if(form.cluster){const found=hosts.value.find(host=>host.is_active&&host.capabilities.some(cap=>cap.kind==='kubernetes'&&cap.runtime_id===form.cluster));form.environment=found?environmentIDsOf(found)[0]||'':''}

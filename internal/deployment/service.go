@@ -27,6 +27,7 @@ import (
 	"edo/internal/database"
 	"edo/internal/dockerengine"
 	"edo/internal/envtext"
+	"edo/internal/infrastructure"
 	"edo/internal/kube"
 	"edo/internal/model"
 	"edo/internal/sshdeploy"
@@ -294,6 +295,10 @@ func (s *Service) Request(ctx context.Context, actorID string, input RequestInpu
 	}
 	if target.Platform == model.DeploymentSSH {
 		return nil, ErrCommandPipelineRequired
+	}
+	scope, _ := database.DepartmentScopeFromContext(ctx)
+	if err := infrastructure.RequireTarget(s.db, ctx, *target, scope.UserID); err != nil {
+		return nil, err
 	}
 	image, err := validateImage(input.Image, true)
 	if err != nil {
@@ -599,6 +604,18 @@ func (s *Service) createPipelineReleaseRecord(
 		record.Operation != model.DeploymentRelease {
 		s.logger.Error("创建流水线发布记录时幂等上下文无效", "operation", "pipeline_release_create", "err", ErrPipelineReleaseIdentity)
 		return nil, false, ErrPipelineReleaseIdentity
+	}
+	var infrastructureConfig model.ProjectInfrastructureAuthorization
+	neutral := database.WithDepartmentScope(ctx, database.DepartmentScope{AllDepartments: true})
+	check := s.db.WithContext(neutral).Where("project_id = ?", record.ProjectID).Limit(1).Find(&infrastructureConfig)
+	if check.Error != nil {
+		s.logger.ErrorContext(ctx, "读取发布目标使用授权失败", "operation", "pipeline_release_infrastructure", "err", check.Error)
+		return nil, false, infrastructure.ErrUnavailable
+	}
+	if check.RowsAffected > 0 {
+		if _, err := s.executionAuthority(ctx, record); err != nil {
+			return nil, false, err
+		}
 	}
 	if err := s.db.WithContext(ctx).Create(record).Error; err == nil {
 		return record, true, nil
@@ -1716,6 +1733,11 @@ func (s *Service) normalizeTarget(ctx context.Context, input TargetInput) (Targe
 		input.WorkingDirectory = ""
 	default:
 		return TargetInput{}, ErrInvalidTarget
+	}
+	scope, _ := database.DepartmentScopeFromContext(ctx)
+	if err := infrastructure.RequireTarget(s.db, ctx, model.DeploymentTarget{ProjectID: scope.ProjectID, Platform: input.Platform, HostIDs: input.HostIDs, HostID: input.HostID, RuntimeID: input.RuntimeID, Namespace: input.Namespace}, scope.UserID); err != nil {
+		s.logger.WarnContext(ctx, "部署目标不在项目使用授权范围内", "operation", "deployment_target_infrastructure", "project_id", scope.ProjectID, "host_id", input.HostID, "cluster_id", input.RuntimeID, "namespace", input.Namespace, "err", err)
+		return TargetInput{}, fmt.Errorf("%w：%s", ErrInvalidTarget, err.Error())
 	}
 	return input, nil
 }

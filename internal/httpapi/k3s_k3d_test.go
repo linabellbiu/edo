@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"edo/internal/access"
-	"edo/internal/database"
 	"edo/internal/k3s"
 	"edo/internal/model"
 )
@@ -107,8 +106,8 @@ func TestK3dHTTPImageCatalogRejectsArbitrarySourcesWithoutSSH(t *testing.T) {
 	}
 }
 
-func TestK3dHTTPRejectsInvalidOrCrossProjectHostsBeforeSSH(t *testing.T) {
-	for _, scenario := range []string{"native-options", "extra-host", "join", "wildcard", "invalid-server-resources", "invalid-worker-resources", "fractional-cpu-millis", "cross-project", "preflight-failed"} {
+func TestK3dHTTPRejectsInvalidOrCrossDepartmentHostsBeforeSSH(t *testing.T) {
+	for _, scenario := range []string{"native-options", "extra-host", "join", "wildcard", "invalid-server-resources", "invalid-worker-resources", "fractional-cpu-millis", "cross-department", "preflight-failed"} {
 		t.Run(scenario, func(t *testing.T) {
 			transport := &k3sHTTPTestTransport{}
 			router, cleanup, db := newK3sHTTPTestRouterAndDB(t, transport)
@@ -131,14 +130,16 @@ func TestK3dHTTPRejectsInvalidOrCrossProjectHostsBeforeSSH(t *testing.T) {
 				input["k3d"].(map[string]any)["worker_resources"] = map[string]any{"cpu_millis": 1000, "memory_mib": 5}
 			case "fractional-cpu-millis":
 				input["k3d"].(map[string]any)["server_resources"] = map[string]any{"cpu_millis": 10.5, "memory_mib": 1024}
-			case "cross-project":
-				other := model.Project{ID: "k3d-other-project", DepartmentID: database.DefaultDepartmentID, Name: "k3d other", IsActive: true}
+			case "cross-department":
+				departmentID := createDepartmentForHTTPTest(t, router, admin, "k3d 其他部门")
+				other := model.Project{ID: "k3d-other-project", DepartmentID: departmentID, Name: "k3d other", IsActive: true}
 				if err := db.Create(&other).Error; err != nil {
 					t.Fatal(err)
 				}
-				if err := db.Model(&model.Host{}).Where(&model.Host{ID: "httpapi-deployment-host"}).Update("project_id", other.ID).Error; err != nil {
+				if err := db.Model(&model.Host{}).Where(&model.Host{ID: "httpapi-deployment-host"}).Updates(map[string]any{"project_id": other.ID, "department_id": departmentID}).Error; err != nil {
 					t.Fatal(err)
 				}
+				admin = k3sDepartmentManagerForTest(t, router, admin)
 				want = http.StatusConflict
 			case "preflight-failed":
 				transport.statuses = map[string]string{"docker": "failed"}

@@ -304,13 +304,13 @@ func (s *Service) ProjectAccess(ctx context.Context, user *model.User, id string
 	return result, nil
 }
 
-// AddProjectMember 只建立项目访问关系。角色与项目互不绑定：
-// 用户在该项目的权限来自其全局角色和个人例外，并始终要求成员资格。
+// AddProjectMember 只建立项目访问关系，不分配角色。
+// 独立模式中新成员需要显式授权；继承模式继续使用全局业务角色与个人例外。
 func (s *Service) AddProjectMember(ctx context.Context, user *model.User, projectID, userID string) error {
 	return s.changeProjectMember(ctx, user, projectID, userID, true)
 }
 
-// RemoveProjectMember 移除项目访问关系；移除后该用户的全局角色不再在该项目生效。
+// RemoveProjectMember 移除项目访问关系及项目授权，不影响其他项目或全局角色。
 func (s *Service) RemoveProjectMember(ctx context.Context, user *model.User, projectID, userID string) error {
 	return s.changeProjectMember(ctx, user, projectID, userID, false)
 }
@@ -377,6 +377,9 @@ func (s *Service) changeProjectMember(ctx context.Context, user *model.User, pro
 				if err := preserveProjectManager(tx, project, userID); err != nil {
 					return err
 				}
+			}
+			if err := deleteProjectMemberAuthorization(tx, projectID, userID); err != nil {
+				return err
 			}
 			return tx.Where("project_id = ? AND user_id = ?", projectID, userID).Delete(&model.ProjectMember{}).Error
 		}
@@ -449,6 +452,12 @@ func (s *Service) DeleteProject(ctx context.Context, user *model.User, id string
 		if activeAssistant > 0 {
 			return ErrProjectInUse
 		}
+		if err := deleteProjectMemberAuthorization(tx, id, ""); err != nil {
+			return err
+		}
+		if err := tx.Where("project_id = ?", id).Delete(&model.ProjectAuthorization{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Where("project_id = ?", id).Delete(&model.ProjectMember{}).Error; err != nil {
 			return err
 		}
@@ -516,42 +525,12 @@ func platformPermissionSetFromDB(tx *gorm.DB, userID string) (map[string]bool, e
 }
 
 func projectPermissionSetFromDB(tx *gorm.DB, userID, projectID string) (map[string]bool, error) {
-	result := make(map[string]bool)
-	if userID == "" || projectID == "" {
-		return result, nil
+	sets, err := ProjectPermissionSetsFromDB(tx, userID, []string{projectID})
+	if err != nil {
+		return nil, err
 	}
-	var membership int64
-	if err := tx.Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", projectID, userID).Count(&membership).Error; err != nil {
-		return nil, fmt.Errorf("读取项目成员资格失败: %w", err)
+	if set := sets[projectID]; set != nil {
+		return set, nil
 	}
-	// 项目权限必须同时具备项目成员资格；角色本身不携带任何项目范围。
-	if membership == 0 {
-		return result, nil
-	}
-	var codes []string
-	if err := tx.Model(&model.RolePermission{}).Select("role_permissions.permission").
-		Joins("JOIN user_roles ON user_roles.role_id = role_permissions.role_id").
-		Where("user_roles.user_id = ?", userID).Pluck("role_permissions.permission", &codes).Error; err != nil {
-		return nil, fmt.Errorf("读取用户角色项目权限失败: %w", err)
-	}
-	for _, code := range codes {
-		if ProjectPermission(code) {
-			result[code] = true
-		}
-	}
-	var overrides []model.UserPermission
-	if err := tx.Where("user_id = ?", userID).Find(&overrides).Error; err != nil {
-		return nil, fmt.Errorf("读取项目委派例外失败: %w", err)
-	}
-	for _, item := range overrides {
-		if item.Effect == model.PermissionAllow && ProjectPermission(item.Permission) {
-			result[item.Permission] = true
-		}
-	}
-	for _, item := range overrides {
-		if item.Effect == model.PermissionDeny {
-			delete(result, item.Permission)
-		}
-	}
-	return result, nil
+	return map[string]bool{}, nil
 }

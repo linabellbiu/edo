@@ -1,0 +1,14 @@
+export const projectInfrastructureAuthorizationZh = {
+  title: '基础设施使用授权', inherited: '当前继承部门范围，保存后启用独立授权。', independent: '当前使用独立授权，未勾选的目标不能用于后续部署及实例写操作。',
+  hosts: '主机', clusters: 'Kubernetes 集群', noHosts: '暂无可授权主机', noClusters: '暂无可授权集群', unavailable: '不可用，请取消勾选后保存',
+  allNamespaces: '全部命名空间', namespaces: '命名空间', namespacePlaceholder: '每行一个，或使用逗号分隔', namespaceRequired: '请至少填写一个命名空间，或明确选择全部命名空间', namespaceInvalid: '命名空间只能使用小写字母、数字和连字符，长度不能超过 63 个字符', fixNamespaces: '请修正命名空间范围',
+  loading: '正在读取授权…', checking: '正在核验当前权限…', projectChanged: '项目已变化，请关闭后重新打开', saved: '基础设施使用授权已保存', cancel: '取消', reload: '重新读取', save: '保存',
+  enable: '启用独立授权', confirmEnable: '确认启用并保存', impact: '保存后，仅允许项目使用本次勾选的主机、集群及命名空间。未选择任何目标时，普通成员不能执行后续部署或实例写操作。', runningImpact: '正在运行的服务和历史记录保留；排队任务和后续操作按新授权核验。此授权不提供主机管理、终端、日志或凭据访问权限。', writeUnknown: '保存结果尚未确认，请重新读取当前授权，勿重复提交。',
+}
+export const projectInfrastructureAuthorizationEn = {
+  title: 'Infrastructure usage authorization', inherited: 'This project inherits its department scope. Saving enables independent authorization.', independent: 'Independent authorization is enabled. Unselected targets cannot be used for subsequent deployments or instance changes.',
+  hosts: 'Hosts', clusters: 'Kubernetes clusters', noHosts: 'No hosts available to authorize', noClusters: 'No clusters available to authorize', unavailable: 'Unavailable; deselect before saving',
+  allNamespaces: 'All namespaces', namespaces: 'Namespaces', namespacePlaceholder: 'One per line, or separated by commas', namespaceRequired: 'Enter at least one namespace or explicitly select all namespaces', namespaceInvalid: 'Use lowercase letters, numbers and hyphens, up to 63 characters per namespace', fixNamespaces: 'Correct the namespace scope',
+  loading: 'Loading authorization…', checking: 'Checking current permissions…', projectChanged: 'The project changed. Close and reopen this drawer.', saved: 'Infrastructure usage authorization saved', cancel: 'Cancel', reload: 'Reload', save: 'Save',
+  enable: 'Enable independent authorization', confirmEnable: 'Enable and save', impact: 'The project will only be allowed to use the selected hosts, clusters and namespaces. If no targets are selected, ordinary members cannot perform subsequent deployments or instance changes.', runningImpact: 'Running services and history are preserved. Queued jobs and later operations use the new authorization. This does not grant host management, terminal, log or credential access.', writeUnknown: 'The save result is unconfirmed. Reload current authorization before submitting again.',
+}

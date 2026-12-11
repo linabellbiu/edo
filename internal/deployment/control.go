@@ -15,6 +15,7 @@ import (
 	"edo/internal/access"
 	"edo/internal/database"
 	"edo/internal/dockerengine"
+	"edo/internal/infrastructure"
 	"edo/internal/kube"
 	"edo/internal/model"
 	"edo/internal/sshdeploy"
@@ -104,6 +105,10 @@ func (s *Service) SaveRuntimeConfiguration(
 	}
 	if !isShellRuntime(record) {
 		return nil, ErrRuntimeControlUnsupported
+	}
+	scope, _ := database.DepartmentScopeFromContext(ctx)
+	if err := infrastructure.RequireTarget(s.db, ctx, model.DeploymentTarget{ProjectID: record.ProjectID, Platform: record.Platform, HostID: record.HostID, RuntimeID: record.RuntimeID, Namespace: record.Namespace}, scope.UserID); err != nil {
+		return nil, s.executionAuthorizationDenied(ctx, record, "deployment_runtime_configuration_infrastructure", actorID, access.PermissionDeploymentExecute, err)
 	}
 	now := time.Now().UTC()
 	configuration, err := s.findInstanceControl(ctx, record)

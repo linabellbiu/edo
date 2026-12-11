@@ -160,7 +160,7 @@ func (s *Service) run(ctx context.Context, applicationID string, actor *model.Us
 		if input != nil && slices.Contains(input.ProjectIDs, app.ProjectID) {
 			return ErrInvalid
 		}
-		allowed, err := s.access.HasPermission(ownerContext, &current.User, access.PermissionApplicationAssign)
+		allowed, err := s.access.HasCasbinPermission(ownerContext, &current.User, access.PermissionApplicationAssign)
 		if err != nil {
 			return err
 		}
@@ -290,14 +290,9 @@ func (s *Service) snapshot(ctx context.Context, tx *gorm.DB, app model.Applicati
 	args := []any{true, true}
 	if !actor.IsSuperuser {
 		predicate += ` AND p.department_id = ? AND EXISTS (
-			SELECT 1 FROM project_members pm WHERE pm.project_id = p.uuid AND pm.user_id = ?
-		) AND (EXISTS (
-			SELECT 1 FROM role_permissions rp JOIN user_roles ur ON ur.role_id = rp.role_id
-			WHERE ur.user_id = ? AND rp.permission = ?
-		) OR EXISTS (SELECT 1 FROM user_permissions up WHERE up.user_id = ? AND up.permission = ? AND up.effect = ?))
-		AND NOT EXISTS (SELECT 1 FROM user_permissions denied WHERE denied.user_id = ? AND denied.permission = ? AND denied.effect = ?)`
-		args = append(args, actor.DepartmentID, actor.ID, actor.ID, access.PermissionApplicationAssign, actor.ID, access.PermissionApplicationAssign, model.PermissionAllow,
-			actor.ID, access.PermissionApplicationAssign, model.PermissionDeny)
+   SELECT 1 FROM project_members pm WHERE pm.project_id = p.uuid AND pm.user_id = ?
+  )`
+		args = append(args, actor.DepartmentID, actor.ID)
 	}
 	whereArgs := append(slices.Clone(args), result.AssignedProjectIDs)
 	if err := query.Session(&gorm.Session{}).
@@ -305,13 +300,31 @@ func (s *Service) snapshot(ctx context.Context, tx *gorm.DB, app model.Applicati
 		Where("p.uuid <> ?", app.ProjectID).Where("("+predicate+") OR p.uuid IN ?", whereArgs...).Order("p.name, p.uuid").Find(&result.Projects).Error; err != nil {
 		return result, err
 	}
+	// 角色和个人例外统一由 access 批量计算，不随项目数量逐项读取授权。
+	sets := map[string]map[string]bool{}
+	if !actor.IsSuperuser {
+		candidateIDs := make([]string, 0, len(result.Projects))
+		for _, project := range result.Projects {
+			if project.Assignable {
+				candidateIDs = append(candidateIDs, project.ID)
+			}
+		}
+		var err error
+		sets, err = access.ProjectPermissionSetsFromDB(tx.WithContext(neutral), actor.ID, candidateIDs)
+		if err != nil {
+			return result, err
+		}
+	}
 	known := make(map[string]bool, len(result.Projects))
 	for index := range result.Projects {
 		project := &result.Projects[index]
 		known[project.ID] = true
+		if project.Assignable && !actor.IsSuperuser {
+			project.Assignable = sets[project.ID][access.PermissionApplicationAssign]
+		}
 		if project.Assignable {
 			target := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: actor.ID, DepartmentID: project.DepartmentID, ProjectID: project.ID, AllDepartments: actor.IsSuperuser})
-			allowed, err := s.access.HasPermission(target, &actor, access.PermissionApplicationAssign)
+			allowed, err := s.access.HasCasbinPermission(target, &actor, access.PermissionApplicationAssign)
 			if err != nil {
 				return result, err
 			}

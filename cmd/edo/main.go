@@ -44,6 +44,7 @@ import (
 	hostmanager "edo/internal/host"
 	"edo/internal/httpapi"
 	"edo/internal/identity"
+	"edo/internal/infrastructure"
 	"edo/internal/k3s"
 	"edo/internal/kube"
 	"edo/internal/legacyimport"
@@ -661,6 +662,7 @@ func runServer(ctx context.Context, cfg config.Config, logger *slog.Logger, runt
 		Pipelines:              pipelineService,
 		ProjectTransfers:       projecttransfer.New(resources.Database, logger),
 		ProjectResources:       projectresource.New(resources.Database, accessService, logger),
+		ProjectInfrastructure:  infrastructure.New(resources.Database, accessService, logger, cfg.Secrets.Key),
 		ApplicationAssignments: applicationassignment.New(resources.Database, accessService, logger),
 		SQLChanges:             sqlChanges,
 		Realtime:               realtimeBus,

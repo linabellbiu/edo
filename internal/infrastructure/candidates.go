@@ -1,0 +1,192 @@
+package infrastructure
+
+import (
+	"context"
+	"edo/internal/access"
+	"edo/internal/database"
+	"edo/internal/model"
+)
+
+type CapabilityOption struct {
+	Kind      model.HostCapabilityKind   `json:"kind"`
+	RuntimeID string                     `json:"runtime_id"`
+	Status    model.HostCapabilityStatus `json:"status"`
+	Version   string                     `json:"version"`
+	UseSudo   bool                       `json:"use_sudo"`
+}
+
+type HostOption struct {
+	ID             string                 `json:"id"`
+	Name           string                 `json:"name"`
+	Mode           model.HostMode         `json:"mode"`
+	IsBuiltin      bool                   `json:"is_builtin"`
+	IsActive       bool                   `json:"is_active"`
+	Architecture   model.HostArchitecture `json:"architecture"`
+	EnvironmentIDs []string               `json:"environment_ids"`
+	Capabilities   []CapabilityOption     `json:"capabilities"`
+	UseSudo        bool                   `json:"use_sudo"`
+}
+type GroupOption struct {
+	ID       string       `json:"id"`
+	Name     string       `json:"name"`
+	ParentID string       `json:"parent_id"`
+	IsActive bool         `json:"is_active"`
+	Hosts    []HostOption `json:"hosts"`
+}
+type ClusterOption struct {
+	ID               string   `json:"id"`
+	Name             string   `json:"name"`
+	IsActive         bool     `json:"is_active"`
+	DefaultNamespace string   `json:"default_namespace"`
+	AllNamespaces    bool     `json:"all_namespaces"`
+	Namespaces       []string `json:"namespaces"`
+}
+type DockerOption struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	HostID   string `json:"host_id"`
+	IsActive bool   `json:"is_active"`
+}
+type Candidates struct {
+	Hosts        []HostOption    `json:"hosts"`
+	Environments []GroupOption   `json:"environments"`
+	Clusters     []ClusterOption `json:"clusters"`
+	Endpoints    []DockerOption  `json:"endpoints"`
+}
+
+// Candidates 按当前项目的真实归属取部门资源，独立模式再取显式授权的交集。
+// 仅返回选择目标所需元数据，不能从中获取终端、凭据或管理权限。
+func (s *Service) Candidates(ctx context.Context, actor *model.User) (result Candidates, err error) {
+	scope, _ := database.DepartmentScopeFromContext(ctx)
+	defer func() {
+		if err != nil {
+			err = s.fail(ctx, "infrastructure_candidates", scope.ProjectID, err)
+		}
+	}()
+	result = Candidates{Hosts: []HostOption{}, Environments: []GroupOption{}, Clusters: []ClusterOption{}, Endpoints: []DockerOption{}}
+	if actor == nil || scope.UserID != actor.ID || scope.ProjectID == "" || s.access == nil {
+		return result, ErrForbidden
+	}
+	current, e := access.FreshProjectPermissions(s.db, ctx, actor.ID, scope.ProjectID)
+	if e != nil {
+		return result, e
+	}
+	if current.User.AuthVersion != actor.AuthVersion || current.User.IsSuperuser != actor.IsSuperuser || current.User.DepartmentID != actor.DepartmentID {
+		return result, ErrForbidden
+	}
+	allowed := false
+	for _, permission := range []string{"deployment.read", "deployment_plan.read", "workflow.update", "workflow.create"} {
+		if !current.Permissions[permission] {
+			continue
+		}
+		yes, e := s.access.HasCasbinPermission(ctx, &current.User, permission)
+		if e != nil {
+			return result, e
+		}
+		if yes {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return result, ErrForbidden
+	}
+	policy, e := LoadUsePolicy(s.db, ctx, scope.ProjectID, actor.ID)
+	if e != nil {
+		return result, e
+	}
+	q := s.db.WithContext(neutralContext(ctx, actor.ID))
+	var project model.Project
+	if e = q.First(&project, "uuid = ? AND is_active = ?", scope.ProjectID, true).Error; e != nil {
+		return result, e
+	}
+	var hosts []model.Host
+	if e = q.Select("uuid", "name", "mode", "is_builtin", "is_active", "architecture").Where("department_id = ? AND is_active = ?", project.DepartmentID, true).Find(&hosts).Error; e != nil {
+		return result, e
+	}
+	ids := []string{}
+	byID := map[string]int{}
+	// 归属字段不进入响应，但仍参与判定。
+	for _, h := range hosts {
+		h.DepartmentID = project.DepartmentID
+		if !policy.AllowsHost(h) {
+			continue
+		}
+		byID[h.ID] = len(result.Hosts)
+		ids = append(ids, h.ID)
+		result.Hosts = append(result.Hosts, HostOption{ID: h.ID, Name: h.Name, Mode: h.Mode, IsBuiltin: h.IsBuiltin, IsActive: h.IsActive, Architecture: h.Architecture, EnvironmentIDs: []string{}, Capabilities: []CapabilityOption{}})
+	}
+	var caps []model.HostCapability
+	if len(ids) > 0 {
+		if e = q.Where("host_id IN ?", ids).Find(&caps).Error; e != nil {
+			return result, e
+		}
+	}
+	for _, c := range caps {
+		if c.Kind == model.HostCapabilityKubernetes && policy.Independent && !policy.Superuser {
+			if _, ok := policy.Clusters[c.RuntimeID]; !ok {
+				continue
+			}
+		}
+		i := byID[c.HostID]
+		result.Hosts[i].Capabilities = append(result.Hosts[i].Capabilities, CapabilityOption{c.Kind, c.RuntimeID, c.Status, c.Version, c.UseSudo})
+		if c.Kind == model.HostCapabilitySSH || c.Kind == model.HostCapabilityLocalExec {
+			result.Hosts[i].UseSudo = c.UseSudo
+		}
+	}
+	var links []model.EnvironmentHost
+	if len(ids) > 0 {
+		if e = q.Where("host_id IN ?", ids).Find(&links).Error; e != nil {
+			return result, e
+		}
+	}
+	groupIDs := []string{}
+	groupHosts := map[string][]string{}
+	for _, l := range links {
+		if _, ok := groupHosts[l.EnvironmentID]; !ok {
+			groupIDs = append(groupIDs, l.EnvironmentID)
+		}
+		groupHosts[l.EnvironmentID] = append(groupHosts[l.EnvironmentID], l.HostID)
+		i := byID[l.HostID]
+		result.Hosts[i].EnvironmentIDs = append(result.Hosts[i].EnvironmentIDs, l.EnvironmentID)
+	}
+	var groups []model.Environment
+	if len(groupIDs) > 0 {
+		if e = q.Where("uuid IN ? AND department_id = ? AND is_active = ?", groupIDs, project.DepartmentID, true).Find(&groups).Error; e != nil {
+			return result, e
+		}
+	}
+	for _, g := range groups {
+		item := GroupOption{g.ID, g.Name, g.ParentID, g.IsActive, []HostOption{}}
+		for _, id := range groupHosts[g.ID] {
+			item.Hosts = append(item.Hosts, result.Hosts[byID[id]])
+		}
+		result.Environments = append(result.Environments, item)
+	}
+	var clusters []model.KubernetesCluster
+	if e = q.Select("uuid", "name", "department_id", "is_active", "default_namespace").Where("department_id = ? AND is_active = ?", project.DepartmentID, true).Find(&clusters).Error; e != nil {
+		return result, e
+	}
+	for _, c := range clusters {
+		grant, selected := policy.Clusters[c.ID]
+		if policy.Independent && !policy.Superuser && !selected {
+			continue
+		}
+		all := !policy.Independent || policy.Superuser || grant.AllNamespaces
+		names := grant.Namespaces
+		if names == nil {
+			names = []string{}
+		}
+		result.Clusters = append(result.Clusters, ClusterOption{c.ID, c.Name, c.IsActive, c.DefaultNamespace, all, names})
+	}
+	var endpoints []model.DockerEndpoint
+	if len(ids) > 0 {
+		if e = q.Select("uuid", "name", "host_id", "is_active").Where("host_id IN ? AND department_id = ? AND is_active = ?", ids, project.DepartmentID, true).Find(&endpoints).Error; e != nil {
+			return result, e
+		}
+	}
+	for _, ep := range endpoints {
+		result.Endpoints = append(result.Endpoints, DockerOption{ep.ID, ep.Name, ep.HostID, ep.IsActive})
+	}
+	return result, nil
+}

@@ -75,6 +75,7 @@ func TestPipelineDockerSnapshotNameValidationBeforePersistence(t *testing.T) {
 			}
 			// 存储哨兵保证测试停在快照边界，不进入任何 Docker 或 Kubernetes 执行器。
 			storageErr := errors.New("模拟发布快照写入失败")
+			mock.ExpectQuery(`SELECT .* FROM "project_infrastructure_authorizations"`).WithArgs(target.ProjectID, 1).WillReturnRows(sqlmock.NewRows([]string{"uuid"}))
 			mock.ExpectBegin()
 			mock.ExpectExec(`INSERT INTO "deployment_records"`).WillReturnError(storageErr)
 			mock.ExpectRollback()

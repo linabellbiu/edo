@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"github.com/google/uuid"
 	"strings"
 	"testing"
 	"time"
@@ -261,7 +262,10 @@ func TestDeliveryCustomDefaultCopiesRulesWithoutOriginalTarget(t *testing.T) {
 	}
 	var before, after int64
 	db.Model(&model.DeploymentPlan{}).Count(&before)
-	nextTarget.EnvironmentID = "missing"
+	// 固定主机不受分组删除影响；真实无效目标应使用已移出当前部门的准确主机。
+	if err := db.Model(&model.Host{}).Where("uuid = ?", nextTarget.HostID).Update("department_id", uuid.NewString()).Error; err != nil {
+		t.Fatal(err)
+	}
 	if _, err := service.CreateDeliveryWorkflow(ctx, app.ID, "admin", DeliveryWorkflowInput{Kind: model.DeploymentPlanDocker, BuildPlanID: build.ID, Target: nextTarget, ExpectedDefaultVersion: 2}); err == nil {
 		t.Fatal("无效目标应拒绝")
 	}

@@ -1,0 +1,88 @@
+package httpapi
+
+import (
+	"edo/internal/access"
+	"edo/internal/audit"
+	"edo/internal/infrastructure"
+	"edo/internal/model"
+	"errors"
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"net/http"
+)
+
+// RegisterInfrastructureAuthorizationRoutes 由总路由装配独立服务，不修改部门基础设施管理接口。
+func RegisterInfrastructureAuthorizationRoutes(group *gin.RouterGroup, service *infrastructure.Service, deps Dependencies) {
+	h := infrastructureAuthorizationHandler{service, deps}
+	group.GET("/projects/:id/infrastructure-authorization", requirePermission(deps.Access, deps.Logger, access.PermissionProjectResourceRead), h.get)
+	group.PUT("/projects/:id/infrastructure-authorization", auditAction(deps.Audits, deps.Logger, access.PermissionProjectResourceAssign, "project_infrastructure_authorization"), requirePermission(deps.Access, deps.Logger, access.PermissionProjectResourceAssign), h.put)
+	group.GET("/deployment-plans/infrastructure-options", h.candidates)
+}
+
+type infrastructureAuthorizationHandler struct {
+	service *infrastructure.Service
+	deps    Dependencies
+}
+
+func (h infrastructureAuthorizationHandler) fail(c *gin.Context, operation string, err error) {
+	h.deps.Logger.WarnContext(c.Request.Context(), "项目基础设施授权请求失败", "operation", operation, "project_id", c.Param("id"), "err", err)
+	switch {
+	case errors.Is(err, infrastructure.ErrInvalid):
+		writeError(c, 400, "infrastructure_authorization_invalid", infrastructure.ErrInvalid.Error())
+	case errors.Is(err, infrastructure.ErrForbidden), errors.Is(err, infrastructure.ErrDenied), errors.Is(err, access.ErrAccessDelegationDenied):
+		writeError(c, 403, "infrastructure_authorization_denied", infrastructure.ErrForbidden.Error())
+	case errors.Is(err, infrastructure.ErrNotFound):
+		writeError(c, 404, "infrastructure_authorization_not_found", infrastructure.ErrNotFound.Error())
+	case errors.Is(err, infrastructure.ErrConflict):
+		writeError(c, 409, "infrastructure_authorization_conflict", infrastructure.ErrConflict.Error())
+	default:
+		writeError(c, 503, "infrastructure_authorization_unavailable", infrastructure.ErrUnavailable.Error())
+	}
+}
+func (h infrastructureAuthorizationHandler) get(c *gin.Context) {
+	actor, _ := currentUser(c)
+	result, err := h.service.Get(c.Request.Context(), c.Param("id"), actor)
+	if err != nil {
+		h.fail(c, "infrastructure_authorization_preview", err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, result)
+}
+func (h infrastructureAuthorizationHandler) put(c *gin.Context) {
+	var input infrastructure.Input
+	if err := c.ShouldBindJSON(&input); err != nil {
+		h.deps.Logger.WarnContext(c.Request.Context(), "基础设施授权参数无效", "operation", "infrastructure_authorization_bind", "err", err)
+		h.fail(c, "infrastructure_authorization_bind", infrastructure.ErrInvalid)
+		return
+	}
+	actor, _ := currentUser(c)
+	err := h.service.Put(c.Request.Context(), c.Param("id"), actor, input, func(tx *gorm.DB, before infrastructure.Catalog, after infrastructure.Input) error {
+		return audit.NewService(tx).Record(c.Request.Context(), audit.RecordInput{ActorUserID: actor.ID, Action: access.PermissionProjectResourceAssign, ResourceType: "project_infrastructure_authorization", ResourceID: c.Param("id"), Result: model.AuditSucceeded, RequestID: requestIDFrom(c), ClientIP: c.ClientIP(), UserAgent: truncateText(c.Request.UserAgent(), 512), Metadata: map[string]any{"project_id": c.Param("id"), "before": before, "after": after}})
+	})
+	if err != nil {
+		h.fail(c, "infrastructure_authorization_save", err)
+		return
+	}
+	c.Set(auditCommittedKey, true)
+	if err = h.deps.Access.NotifyInfrastructureAuthorizationChanged(c.Request.Context(), c.Param("id")); err != nil {
+		h.deps.Logger.ErrorContext(c.Request.Context(), "基础设施授权已保存但策略通知失败", "operation", "infrastructure_authorization_notify", "project_id", c.Param("id"), "err", err)
+		c.JSON(202, gin.H{"saved": true, "message": "授权已保存，请重新读取当前权限"})
+		return
+	}
+	if h.deps.Realtime != nil {
+		h.deps.Realtime.Changed(c.Request.Context(), "projects", c.Param("id"))
+		h.deps.Realtime.Changed(c.Request.Context(), "deployment_plans", "")
+	}
+	c.Status(http.StatusNoContent)
+}
+func (h infrastructureAuthorizationHandler) candidates(c *gin.Context) {
+	actor, _ := currentUser(c)
+	result, err := h.service.Candidates(c.Request.Context(), actor)
+	if err != nil {
+		h.fail(c, "infrastructure_candidates", err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(200, result)
+}

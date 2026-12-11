@@ -10,6 +10,7 @@ import (
 	"edo/internal/configfile"
 	"edo/internal/database"
 	"edo/internal/dockerengine"
+	"edo/internal/infrastructure"
 	"edo/internal/model"
 )
 
@@ -429,8 +430,8 @@ func (s *Service) applicationResourceSnapshot(ctx context.Context, appID string)
 	}{
 		{"repository", &d.repositories, "uuid,name,provider,default_branch"},
 		{"image_registry", &d.registries, "uuid,name,provider,endpoint,namespace,is_active,project_id"},
-		{"cluster", &d.clusters, "uuid,name,default_namespace,is_active"},
-		{"host", &d.hosts, "uuid,name,mode,is_builtin,is_active,architecture"},
+		{"cluster", &d.clusters, "uuid,name,department_id,default_namespace,is_active"},
+		{"host", &d.hosts, "uuid,name,department_id,mode,is_builtin,is_active,architecture"},
 		{"notification_channel", &d.channels, "uuid,name,type,is_active"},
 	} {
 		ids := d.refs.ids.ids(item.kind)
@@ -478,8 +479,8 @@ func (s *Service) applicationOwnerResourceSnapshot(ctx context.Context, d *appli
 		{&d.builds, "*"}, {&d.plans, "*"}, {&d.targets, "*"},
 		{&d.registries, "uuid,name,provider,endpoint,namespace,is_active,project_id"},
 		{&d.environments, "*"},
-		{&d.clusters, "uuid,name,default_namespace,is_active"},
-		{&d.hosts, "uuid,name,mode,is_builtin,is_active,architecture"},
+		{&d.clusters, "uuid,name,department_id,default_namespace,is_active"},
+		{&d.hosts, "uuid,name,department_id,mode,is_builtin,is_active,architecture"},
 		{&d.channels, "uuid,name,type,is_active"},
 	} {
 		if err := db.Select(item.columns).Order("name, uuid").Find(item.dst).Error; err != nil {
@@ -631,6 +632,28 @@ func (s *Service) ListApplicationOperationResources(ctx context.Context, appID s
 	if resource, superuser := ctx.Value(applicationSuperuserKey{}).(ApplicationResourceAccess); superuser {
 		result.AccessProjectID = resource.AccessProjectID
 	}
+	scope, _ := database.DepartmentScopeFromContext(ctx)
+	infrastructurePolicy, err := infrastructure.LoadUsePolicy(s.db, ctx, d.app.ProjectID, scope.UserID)
+	if err != nil {
+		return result, err
+	}
+	platform, err := access.FreshPlatformPermissions(s.db, ctx, auth.User.ID)
+	if err != nil {
+		return result, err
+	}
+	if platform.User.AuthVersion != auth.User.AuthVersion || platform.User.DepartmentID != auth.User.DepartmentID || platform.User.IsSuperuser != auth.User.IsSuperuser {
+		return result, access.ErrAccessDelegationDenied
+	}
+	canReadInfrastructure := platform.Permissions[access.PermissionClusterRead]
+	if canReadInfrastructure {
+		if s.deliveryAccess == nil {
+			return result, access.ErrAccessDelegationDenied
+		}
+		canReadInfrastructure, err = s.deliveryAccess.HasCasbinPermission(ctx, &platform.User, access.PermissionClusterRead)
+		if err != nil {
+			return result, err
+		}
+	}
 	p := auth.Permissions
 	if p["repository.read"] {
 		for _, r := range d.repositories {
@@ -661,8 +684,11 @@ func (s *Service) ListApplicationOperationResources(ctx context.Context, appID s
 		}
 	}
 	hostItems := map[string]map[string]any{}
-	if p["cluster.read"] || p["deployment.read"] {
+	if canReadInfrastructure || p["deployment.read"] {
 		for _, r := range d.hosts {
+			if !infrastructurePolicy.AllowsHost(r) {
+				continue
+			}
 			envIDs := []string{}
 			for _, link := range d.environmentHosts {
 				if link.HostID == r.ID && d.allowed["environment"][link.EnvironmentID] {
@@ -693,11 +719,19 @@ func (s *Service) ListApplicationOperationResources(ctx context.Context, appID s
 			result.Environments = append(result.Environments, map[string]any{"id": r.ID, "name": r.Name, "description": r.Description, "parent_id": r.ParentID, "is_active": r.IsActive, "hosts": hosts})
 		}
 	}
-	if p["cluster.read"] {
+	if canReadInfrastructure {
 		for _, r := range d.dockerEndpoints {
+			if infrastructurePolicy.Independent && !infrastructurePolicy.Superuser && hostItems[r.HostID] == nil {
+				continue
+			}
 			result.DockerEndpoints = append(result.DockerEndpoints, map[string]any{"id": r.ID, "name": r.Name, "is_active": r.IsActive})
 		}
 		for _, r := range d.clusters {
+			if infrastructurePolicy.Independent && !infrastructurePolicy.Superuser {
+				if _, ok := infrastructurePolicy.Clusters[r.ID]; !ok || r.DepartmentID != infrastructurePolicy.DepartmentID || !r.IsActive {
+					continue
+				}
+			}
 			result.Clusters = append(result.Clusters, map[string]any{"id": r.ID, "name": r.Name, "default_namespace": r.DefaultNamespace, "is_active": r.IsActive})
 		}
 	}

@@ -19,7 +19,7 @@ test('空仓库路径自动填入检测到的真实文件名，只改任务草�
  assert.equal(h.detections().length,1)
  assert.deepEqual(h.detections()[0].body,{ref:'main'})
  assert.deepEqual(mutationEvents(h),[{name:'change',args:[{compose_source:{kind:'repository',path:'docker-compose.yaml'}}]}])
- assert.equal(h.requests.some(request=>/pipeline-runs|deployment-plans|\/workflows\//.test(request.path)),false)
+ assert.equal(h.requests.some(request=>request.method!=='get'&&/pipeline-runs|deployment-plans|\/workflows\//.test(request.path)),false)
 })
 
 test('已有路径保持原值；切换仓库来源先留空再检测，不猜测compose.yaml',async t=>{

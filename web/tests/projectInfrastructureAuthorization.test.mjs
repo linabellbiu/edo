@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict'
+import {test} from 'node:test'
+import * as vue from 'vue'
+import axios from 'axios'
+import {loadFrontend} from './acceptanceHarness.mjs'
+
+const settle=async()=>{for(let i=0;i<8;i++)await Promise.resolve();await vue.nextTick()}
+const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no});return {promise,resolve,reject}}
+const snapshot=(project='project-a',mode='inherited')=>({project_id:project,revision:'a'.repeat(64),mode,hosts:[{id:'host-a',name:'主机A',selected:true,available:true}],clusters:[{id:'cluster-a',name:'集群A',selected:true,available:true,all_namespaces:false,namespaces:['dev']}],can_assign_hosts:true,can_assign_clusters:true})
+function harness(t,{get,put,mode='inherited'}={}){
+ const requests=[],events=[],notifications=[],closes=[]
+ const auth=vue.reactive({user:{id:'operator',project_id:'access-project',department_id:'department',is_superuser:false,permissions:['project.resource.read','project.resource.assign','cluster.update']},authorizationState:'ready'})
+ const props=vue.reactive({open:true,projectId:'project-a'})
+ const client={get:async(path,options)=>{requests.push({method:'get',path,options});return get?get(path,options):{data:snapshot(decodeURIComponent(path.split('/')[2]),mode)}},put:async(path,body,options)=>{requests.push({method:'put',path,body:structuredClone(body),options});return put?put(path,body,options):{data:{}}}}
+ const api=loadFrontend('../src/api/projectInfrastructureAuthorization.ts',{'@/api/client':{__esModule:true,default:client}})
+ const component=loadFrontend('../src/components/projects/ProjectInfrastructureAuthorizationDrawer.vue',{
+  vue:{...vue,onBeforeUnmount:fn=>closes.push(fn)},axios:{isAxiosError:axios.isAxiosError},'vue-i18n':{useI18n:()=>({t:key=>key})},
+  'ant-design-vue':{message:{success:value=>notifications.push(value)}},'@/stores/auth':{useAuthStore:()=>auth},
+  '@/api/resources':{apiErrorMessage:error=>error.message,isMutationAcknowledged:error=>error.code==='EDO_MUTATION_ACKNOWLEDGED'},
+  '@/api/projectInfrastructureAuthorization':api,
+ },{window:new EventTarget(),localStorage:{getItem:()=>auth.user.project_id}}).default
+ const scope=vue.effectScope();const state=scope.run(()=>component.setup(props,{expose(){},emit:(...event)=>events.push(event)}))
+ t.after(()=>{closes.forEach(fn=>fn());scope.stop()})
+ return {state,auth,props,requests,events,notifications}
+}
+test('首次启用需受控确认，精确主机和命名空间进入完整替换请求',async t=>{
+ const h=harness(t);await settle();h.state.namespaceText.value['cluster-a']='dev\nqa'
+ h.state.requestSave();assert.equal(h.state.confirming.value,true);assert.equal(h.requests.filter(row=>row.method==='put').length,0)
+ await h.state.save()
+ const request=h.requests.find(row=>row.method==='put')
+ assert.deepEqual(request.body,{revision:'a'.repeat(64),hosts:['host-a'],clusters:[{id:'cluster-a',all_namespaces:false,namespaces:['dev','qa']}]})
+ assert.equal(h.events.some(event=>event[0]==='saved'),true)
+})
+test('空命名空间不能冒充全部，明确全部时只提交显式标记',async t=>{
+ const h=harness(t);await settle();h.state.namespaceText.value['cluster-a']=''
+ h.state.requestSave();assert.equal(h.state.confirming.value,false);assert.equal(h.requests.filter(row=>row.method==='put').length,0)
+ h.state.preview.value.clusters[0].all_namespaces=true;h.state.requestSave();await h.state.save()
+ assert.deepEqual(h.requests.find(row=>row.method==='put').body.clusters,[{id:'cluster-a',all_namespaces:true,namespaces:[]}])
+})
+test('同身份短暂核验权限禁用保存并保留勾选和命名空间草稿',async t=>{
+ const h=harness(t);await settle();h.state.preview.value.hosts[0].selected=false;h.state.namespaceText.value['cluster-a']='draft-namespace'
+ const original=h.state.preview.value,reads=h.requests.length
+ h.auth.authorizationState='checking';await settle();assert.equal(h.state.canSave.value,false)
+ h.auth.authorizationState='ready';await settle()
+ assert.equal(h.state.preview.value,original);assert.equal(h.state.preview.value.hosts[0].selected,false)
+ assert.equal(h.state.namespaceText.value['cluster-a'],'draft-namespace');assert.equal(h.requests.length,reads)
+})
+test('等价用户资料替换与权限重排不清除草稿或关闭启用确认',async t=>{
+ const h=harness(t);await settle();h.state.preview.value.hosts[0].selected=false;h.state.namespaceText.value['cluster-a']='draft-namespace'
+ h.state.requestSave();assert.equal(h.state.confirming.value,true)
+ const original=h.state.preview.value,reads=h.requests.length
+ h.auth.user={...h.auth.user,permissions:[...h.auth.user.permissions].reverse()};await settle()
+ assert.equal(h.state.preview.value,original);assert.equal(h.state.preview.value.hosts[0].selected,false)
+ assert.equal(h.state.namespaceText.value['cluster-a'],'draft-namespace');assert.equal(h.state.confirming.value,true)
+ assert.equal(h.requests.length,reads);assert.equal(h.requests.filter(row=>row.method==='put').length,0)
+})
+test('409保留草稿并阻止重复写，只有主动重读才覆盖',async t=>{
+ const error=new axios.AxiosError('授权已变化',undefined,undefined,undefined,{status:409})
+ const h=harness(t,{mode:'independent',put:async()=>{throw error}});await settle();h.state.namespaceText.value['cluster-a']='draft'
+ await h.state.save();assert.equal(h.state.conflict.value,true);assert.equal(h.state.namespaceText.value['cluster-a'],'draft')
+ await h.state.save();assert.equal(h.requests.filter(row=>row.method==='put').length,1)
+ await h.state.load();assert.equal(h.state.conflict.value,false);assert.equal(h.state.namespaceText.value['cluster-a'],'dev')
+})
+test('保存结果不明或核验中取消写请求，保留草稿并提示重读，不应用迟到成功',async t=>{
+ const pending=deferred();const h=harness(t,{mode:'independent',put:()=>pending.promise});await settle()
+ h.state.namespaceText.value['cluster-a']='draft';const writing=h.state.save();await settle()
+ h.auth.authorizationState='checking';await settle();assert.equal(h.requests.find(row=>row.method==='put').options.signal.aborted,true)
+ h.auth.authorizationState='ready';await settle();pending.resolve({data:{}});await writing
+ assert.equal(h.state.conflict.value,true);assert.equal(h.state.namespaceText.value['cluster-a'],'draft');assert.equal(h.events.some(event=>event[0]==='saved'),false)
+ assert.equal(h.state.canSave.value,false);assert.equal(h.requests.filter(row=>row.method==='put').length,1)
+})
+test('项目切换取消旧读取并清草稿，迟到旧项目响应不回填',async t=>{
+ const first=deferred();const h=harness(t,{get:path=>path.includes('/project-a/')?first.promise:Promise.resolve({data:snapshot('project-b')})})
+ h.props.projectId='project-b';await settle();assert.equal(h.requests[0].options.signal.aborted,true)
+ first.resolve({data:snapshot('project-a')});await settle()
+ assert.equal(h.state.preview.value.project_id,'project-b');assert.equal(h.requests.filter(row=>row.method==='put').length,0)
+})

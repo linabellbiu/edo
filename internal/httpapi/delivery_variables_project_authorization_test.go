@@ -399,7 +399,7 @@ func TestDeliveryHTTPAnyProjectPermissionRechecksEachCurrentGrant(t *testing.T) 
 			if err := f.db.Where("role_id = ? AND permission = ?", roleID, step.revoke).Delete(&model.RolePermission{}).Error; err != nil {
 				t.Fatal(err)
 			}
-			if allowed, err := f.deps.Access.HasPermission(f.scope(), f.user, step.revoke); err != nil || !allowed {
+			if allowed, err := f.deps.Access.HasCasbinPermission(f.scope(), f.user, step.revoke); err != nil || !allowed {
 				t.Fatalf("未保留过期的多选读取策略: allowed=%v err=%v", allowed, err)
 			}
 		}

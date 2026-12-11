@@ -1897,7 +1897,7 @@ func (s *Service) newStageResolvedWorkflowRunWithDatabase(
 						// 不在创建整条流水线时重复探测下游集群。
 					}
 					resource = "执行主机或集群"
-					available, environmentErr := s.deploymentEnvironmentAvailable(ctx, database, target, "pipeline_run_environment_validate")
+					available, environmentErr := s.deploymentEnvironmentAvailable(variableContext, database, target, "pipeline_run_environment_validate")
 					if environmentErr != nil {
 						return environmentErr
 					}

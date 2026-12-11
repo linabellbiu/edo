@@ -6,6 +6,8 @@ import (
 
 	"gorm.io/gorm"
 
+	"edo/internal/database"
+	"edo/internal/infrastructure"
 	"edo/internal/model"
 )
 
@@ -16,16 +18,20 @@ var errDeploymentClusterCheckFailed = errors.New("校验 Kubernetes 集群失败
 // 基础设施按部门共享，业务方案和运行的项目权限仍由调用边界校验。
 func (s *Service) deploymentEnvironmentAvailable(
 	ctx context.Context,
-	database *gorm.DB,
+	queryDB *gorm.DB,
 	target model.DeploymentTarget,
 	operation string,
 ) (bool, error) {
+	scope, _ := database.DepartmentScopeFromContext(ctx)
+	if err := infrastructure.RequireTarget(queryDB, ctx, target, scope.UserID, s.logger); err != nil {
+		return false, err
+	}
 	if target.DepartmentID == "" {
 		return false, nil
 	}
 	if target.Platform == model.DeploymentKubernetes {
 		var cluster model.KubernetesCluster
-		err := database.WithContext(ctx).First(&cluster, "uuid = ? AND department_id = ? AND is_active = ?", target.RuntimeID, target.DepartmentID, true).Error
+		err := queryDB.WithContext(ctx).First(&cluster, "uuid = ? AND department_id = ? AND is_active = ?", target.RuntimeID, target.DepartmentID, true).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return false, nil
 		}
@@ -52,7 +58,7 @@ func (s *Service) deploymentEnvironmentAvailable(
 		selected[id] = true
 	}
 	var hosts []model.Host
-	if err := database.WithContext(ctx).Where("uuid IN ? AND department_id = ? AND is_active = ?", hostIDs, target.DepartmentID, true).Find(&hosts).Error; err != nil {
+	if err := queryDB.WithContext(ctx).Where("uuid IN ? AND department_id = ? AND is_active = ?", hostIDs, target.DepartmentID, true).Find(&hosts).Error; err != nil {
 		if s.logger != nil {
 			s.logger.ErrorContext(ctx, "校验执行主机失败", "operation", operation, "deployment_target_id", target.ID, "host_ids", hostIDs, "project_id", target.ProjectID, "department_id", target.DepartmentID, "err", err)
 		}

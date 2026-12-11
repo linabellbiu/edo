@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"gorm.io/gorm"
@@ -63,6 +64,16 @@ func (s *Service) replaceUserProjects(tx *gorm.DB, user *model.User, projectIDs 
 	if err := allDeptTx.Model(&model.ProjectMember{}).Where("user_id = ?", user.ID).Pluck("project_id", &current).Error; err != nil {
 		return fmt.Errorf("查询用户当前项目访问失败: %w", err)
 	}
+	lockedIDs := uniqueSorted(append(append([]string{}, current...), wanted...))
+	sort.Strings(lockedIDs)
+	for _, id := range lockedIDs {
+		if _, err := lockProjectMembers(allDeptTx, id); err != nil {
+			if errors.Is(err, ErrProjectNotFound) {
+				return ErrUserProjectInvalid
+			}
+			return err
+		}
+	}
 	before := make(map[string]struct{}, len(current))
 	for _, id := range current {
 		before[id] = struct{}{}
@@ -98,6 +109,11 @@ func (s *Service) replaceUserProjects(tx *gorm.DB, user *model.User, projectIDs 
 		}
 		if permissions["project.member.update"] {
 			lostManager = append(lostManager, removed...)
+		}
+	}
+	for _, id := range removed {
+		if err := deleteProjectMemberAuthorization(allDeptTx, id, user.ID); err != nil {
+			return err
 		}
 	}
 	if err := allDeptTx.Where("user_id = ?", user.ID).Delete(&model.ProjectMember{}).Error; err != nil {

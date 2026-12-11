@@ -136,8 +136,10 @@ func freshProjectPermissions(db *gorm.DB, ctx context.Context, userID, projectID
 			return ErrAccessDelegationDenied
 		}
 		if err == nil {
-			if err := tx.Model(&model.UserRole{}).Where("user_id = ?", userID).Order("role_id ASC").Pluck("role_id", &result.Roles).Error; err != nil {
-				return err
+			var roleErr error
+			result.Roles, roleErr = projectRoleIDs(tx, userID, projectID)
+			if roleErr != nil {
+				return roleErr
 			}
 		}
 		if result.User.IsSuperuser {

@@ -9,6 +9,7 @@ import (
 
 	"edo/internal/access"
 	"edo/internal/database"
+	"edo/internal/infrastructure"
 	"edo/internal/model"
 )
 
@@ -94,6 +95,9 @@ func (s *Service) requireActorPermission(ctx context.Context, record *model.Depl
 	authorization, err := access.FreshApplicationExecutionPermissions(s.db, ctx, actorID, grant)
 	if err != nil || !authorization.Permissions[permission] {
 		return s.executionAuthorizationDenied(ctx, record, "deployment_execution_permission", actorID, permission, err)
+	}
+	if err := infrastructure.RequireTarget(s.db, ctx, model.DeploymentTarget{ProjectID: record.ProjectID, Platform: record.Platform, HostID: record.HostID, RuntimeID: record.RuntimeID, Namespace: record.Namespace}, actorID); err != nil {
+		return s.executionAuthorizationDenied(ctx, record, "deployment_infrastructure_use", actorID, permission, err)
 	}
 	return nil
 }

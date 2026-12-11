@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, h, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { Modal, message } from 'ant-design-vue'
+import axios from 'axios'
 import { FolderInput, Plus, RefreshCw } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import client from '@/api/client'
 import { apiErrorMessage, isMutationAcknowledged, type ResourceRecord } from '@/api/resources'
+import { getProjectAuthorization, updateProjectAuthorization } from '@/api/projectAuthorization'
+import type { ProjectAuthorization, ProjectMemberAuthorization } from '@/types/projectAuthorization'
 import { useAuthStore } from '@/stores/auth'
 import PageToolbar from '@/components/PageToolbar.vue'
 import ResourceTable from '@/components/ResourceTable.vue'
@@ -12,6 +15,7 @@ import ResourceDetailDrawer from '@/components/ResourceDetailDrawer.vue'
 import PermissionPreview from '@/components/PermissionPreview.vue'
 import ApplicationProjectAssignmentModal from '@/components/ApplicationProjectAssignmentModal.vue'
 import ProjectResourcesDrawer from '@/components/ProjectResourcesDrawer.vue'
+import ProjectInfrastructureAuthorizationDrawer from '@/components/projects/ProjectInfrastructureAuthorizationDrawer.vue'
 interface Project extends ResourceRecord {id:string;name:string;description:string;department_id:string;department_name?:string;is_active:boolean;is_default:boolean;updated_at:string}
 interface Role {id:string;display_name:string;permissions:string[]}
 interface Member extends ResourceRecord {user_id:string;username:string;nickname:string;department_name?:string}
@@ -19,15 +23,31 @@ interface Detail {project:Project;members:Member[];users:Array<{id:string;userna
 const {t}=useI18n(),auth=useAuthStore()
 const rows=ref<Project[]>([]),departments=ref<Array<{id:string;name:string}>>([]),query=ref(''),loading=ref(false),saving=ref(false),open=ref(false),formOpen=ref(false),editingID=ref(''),selected=ref<Detail|null>(null)
 const assignmentOpen=ref(false),resourcesOpen=ref(false),resourcesProject=ref<Project>()
+const infrastructureOpen=ref(false),infrastructureProjectID=ref('')
+const infrastructureSavedHandler=ref<()=>void>(()=>{})
+let infrastructureEpoch=0
+const canReadInfrastructureAuthorization=computed(()=>auth.authorizationState==='ready'&&!!selected.value&&!!can('project.resource.read'))
+function closeInfrastructureAuthorization(){infrastructureEpoch++;infrastructureOpen.value=false;infrastructureProjectID.value=''}
+function showInfrastructureAuthorization(){
+ if(!canReadInfrastructureAuthorization.value||!selected.value||infrastructureOpen.value)return
+ const id=selected.value.project.id,scope=identity(),epoch=++infrastructureEpoch
+ infrastructureProjectID.value=id;infrastructureOpen.value=true
+ infrastructureSavedHandler.value=()=>{
+  if(epoch!==infrastructureEpoch||scope!==identity()||!infrastructureOpen.value||!canReadInfrastructureAuthorization.value||id!==selected.value?.project.id)return
+  void load();void detail(id)
+ }
+}
 function showResources(project:Project){if(auth.authorizationState!=='ready')return;resourcesProject.value={...project};resourcesOpen.value=true}
 const canAssignApplications=computed(()=>auth.authorizationState==='ready'&&auth.canAny(['application.assign'])&&auth.canAny(['application.read']))
 const form=reactive({name:'',description:'',department_id:'',is_active:true}),member=reactive({user_id:''})
 const filtered=computed(()=>rows.value.filter(item=>`${item.name} ${item.description}`.toLowerCase().includes(query.value.toLowerCase())))
 const columns=computed(()=>[{key:'name',label:t('workspace.name')},{key:'department_id',label:t('workspace.department'),width:'180px'},{key:'is_active',label:t('workspace.status'),width:'110px'},{key:'updated_at',label:t('workspace.updated'),width:'190px'}])
-const can=(code:string)=>auth.authorizationState !== 'checking' && auth.authorizationState !== 'unavailable' && (auth.user?.is_superuser||selected.value?.permissions.includes(code)||selected.value?.permissions.includes('*'))
+const hasDetailPermission=(code:string)=>auth.user?.is_superuser||selected.value?.permissions.includes(code)||selected.value?.permissions.includes('*')
+const can=(code:string)=>auth.authorizationState !== 'checking' && auth.authorizationState !== 'unavailable' && hasDetailPermission(code)
 const authorizationAvailable=()=>auth.authorizationState!=='checking'&&auth.authorizationState!=='unavailable'
 const identity=()=>JSON.stringify([auth.user?.id,auth.user?.department_id,auth.user?.project_id,auth.user?.is_superuser,[...(auth.user?.permissions??[])].sort()])
 let revision=0,loadRevision=0,disposed=false
+let detailController:AbortController|undefined,loadController:AbortController|undefined
 const mutationIdentity=()=>JSON.stringify([auth.user?.id,auth.user?.department_id,auth.user?.project_id,typeof localStorage==='undefined'?'':localStorage.getItem('edo.project')??''])
 let mutationIdentityRevision=0
 watch(mutationIdentity,()=>{mutationIdentityRevision++},{flush:'sync'})
@@ -39,20 +59,134 @@ function mutationError(error:unknown,current:()=>boolean){
  else message.error(apiErrorMessage(error))
  return acknowledged
 }
+const authorizationOpen=ref(false),authorizationLoading=ref(false),authorizationSaving=ref(false),authorizationConfirming=ref(false)
+const authorizationProject=ref<Project>(),authorizationSnapshot=ref<ProjectAuthorization>(),authorizationDraft=ref<ProjectMemberAuthorization[]>([])
+const authorizationError=ref(''),authorizationConflict=ref(false)
+let authorizationReloadPending=false
+const canManageAuthorization=computed(()=>auth.authorizationState==='ready'&&!!selected.value&&!!can('project.member.update'))
+const authorizationDirty=computed(()=>!!authorizationSnapshot.value&&JSON.stringify(authorizationDraft.value)!==JSON.stringify(authorizationSnapshot.value.members))
+const authorizationRoleOptions=computed(()=>authorizationSnapshot.value?.roles.map(role=>({value:role.id,label:role.display_name||role.name}))??[])
+const authorizationPermissionOptions=computed(()=>authorizationSnapshot.value?.catalog.map(item=>({value:item.code,label:`${item.resource_name} · ${item.action_name}`}))??[])
+let authorizationEpoch=0,authorizationSession=0,authorizationController:AbortController|undefined,authorizationConfirmation:ReturnType<typeof Modal.confirm>|undefined
+function invalidateAuthorization(){
+ authorizationEpoch++;authorizationController?.abort();authorizationController=undefined
+ authorizationConfirmation?.destroy();authorizationConfirmation=undefined
+ authorizationLoading.value=false;authorizationSaving.value=false;authorizationConfirming.value=false
+}
+function closeAuthorization(){
+ authorizationSession++
+ invalidateAuthorization();authorizationOpen.value=false;authorizationProject.value=undefined;authorizationSnapshot.value=undefined
+ authorizationDraft.value=[];authorizationError.value='';authorizationConflict.value=false
+ authorizationReloadPending=false
+}
+function pauseAuthorization(){
+ // 中止写请求不能证明服务端未写入，旧版本必须在显式重读后才可再次保存。
+ if(authorizationSaving.value){authorizationConflict.value=true;authorizationError.value=t('projectInfrastructureAuthorization.writeUnknown')}
+ invalidateAuthorization()
+}
+function authorizationContext(){
+ const epoch=authorizationEpoch,scope=mutationIdentity(),subject=identity(),id=authorizationProject.value?.id
+ return()=>!disposed&&authorizationOpen.value&&epoch===authorizationEpoch&&scope===mutationIdentity()&&subject===identity()&&canManageAuthorization.value&&id===authorizationProject.value?.id&&id===selected.value?.project.id
+}
+function reportAuthorizationError(error:unknown,current:()=>boolean,subject:string,scope:string,session:number){
+ if(axios.isCancel(error))return
+ if(current())authorizationError.value=apiErrorMessage(error)
+ // 真实拒绝可能先触发公共客户端重新核验；同一身份仍需看到本次拒绝。
+ else if(!disposed&&session===authorizationSession&&authorizationOpen.value&&subject===identity()&&scope===mutationIdentity()&&auth.authorizationState!=='ready'&&axios.isAxiosError(error)&&error.response?.status===403)authorizationError.value=apiErrorMessage(error)
+}
+async function loadAuthorization(){
+ if(!authorizationOpen.value||!authorizationProject.value||!canManageAuthorization.value||authorizationSaving.value)return
+ invalidateAuthorization()
+ authorizationReloadPending=false
+ const id=authorizationProject.value.id,current=authorizationContext(),controller=new AbortController(),subject=identity(),scope=mutationIdentity(),session=authorizationSession
+ authorizationController=controller;authorizationLoading.value=true;authorizationError.value=''
+ if(authorizationSnapshot.value)authorizationConflict.value=true
+ try{
+  const value=await getProjectAuthorization(id,controller.signal)
+  if(!current())return
+  authorizationSnapshot.value=value
+  authorizationDraft.value=value.members.map(item=>({...item,role_ids:[...item.role_ids],allow:[...item.allow],deny:[...item.deny]}))
+  authorizationConflict.value=false
+ }catch(error){reportAuthorizationError(error,current,subject,scope,session)}
+ finally{if(current())authorizationLoading.value=false}
+}
+function showAuthorization(){
+ if(!canManageAuthorization.value||!selected.value||authorizationOpen.value)return
+ authorizationProject.value={...selected.value.project};authorizationOpen.value=true;void loadAuthorization()
+}
+function reloadAuthorization(){
+ if(!canManageAuthorization.value||!authorizationOpen.value||authorizationLoading.value||authorizationSaving.value||authorizationConfirming.value)return
+ if(!authorizationDirty.value){void loadAuthorization();return}
+ const current=authorizationContext()
+ authorizationConfirming.value=true
+ authorizationConfirmation=Modal.confirm({centered:true,title:t('projectAuthorization.confirmReload'),content:t('projectAuthorization.reloadHint'),okText:t('projectAuthorization.reload'),cancelText:t('workspace.cancel'),
+  onOk(){if(!current())return;authorizationConfirming.value=false;authorizationConfirmation=undefined;return loadAuthorization()},
+  onCancel(){if(!current())return;authorizationConfirming.value=false;authorizationConfirmation=undefined},
+ })
+}
+function authorizationMemberLabel(userID:string){
+ const item=selected.value?.members.find(item=>item.user_id===userID)??selected.value?.users.find(item=>item.id===userID)
+ return item?memberOptionLabel(item):userID
+}
+function saveAuthorization(){
+ if(!canManageAuthorization.value||!authorizationProject.value||!authorizationSnapshot.value||authorizationLoading.value||authorizationSaving.value||authorizationConfirming.value||authorizationConflict.value)return
+ const id=authorizationProject.value.id,current=authorizationContext(),inherited=authorizationSnapshot.value.mode==='inherited',subject=identity(),scope=mutationIdentity(),session=authorizationSession
+ const payload={revision:authorizationSnapshot.value.revision,members:authorizationDraft.value.map(item=>({...item,role_ids:[...item.role_ids],allow:[...item.allow],deny:[...item.deny]}))}
+ authorizationConfirming.value=true
+ authorizationConfirmation=Modal.confirm({centered:true,title:t(inherited?'projectAuthorization.enable':'projectAuthorization.confirmSave'),
+  content:h('div',[h('p',authorizationProject.value.name),h('p',t(inherited?'projectAuthorization.enableHint':'projectAuthorization.saveHint'))]),
+  okText:t(inherited?'projectAuthorization.enable':'workspace.save'),cancelText:t('workspace.cancel'),
+  onCancel(){if(!current())return;authorizationConfirming.value=false;authorizationConfirmation=undefined},
+  async onOk(){
+   if(!current()||authorizationSaving.value)return
+   const controller=new AbortController();authorizationController=controller;authorizationSaving.value=true;authorizationError.value=''
+   authorizationConfirmation?.update({closable:false,maskClosable:false,keyboard:false,cancelButtonProps:{disabled:true}})
+   try{
+    await updateProjectAuthorization(id,payload,controller.signal)
+    if(!current())return
+    closeAuthorization();message.success(t('projectAuthorization.saved'))
+    window.dispatchEvent(new CustomEvent('edo:permissions-stale',{detail:{project:typeof localStorage==='undefined'?'':localStorage.getItem('edo.project')??''}}))
+   }catch(error){
+    reportAuthorizationError(error,current,subject,scope,session)
+    if(!current())return
+    if(axios.isCancel(error)){authorizationConflict.value=true;authorizationError.value=t('projectInfrastructureAuthorization.writeUnknown');return}
+    if(axios.isAxiosError(error)&&error.response?.status===409)authorizationConflict.value=true
+    if(isMutationAcknowledged(error))authorizationConflict.value=true
+   }finally{
+    if(current()){authorizationSaving.value=false;authorizationConfirming.value=false;authorizationConfirmation=undefined}
+   }
+  },
+ })
+}
+watch(()=>[selected.value?.project.id,selected.value?.members.map(item=>item.user_id).sort().join('\n')] as const,([id,members],[oldID,oldMembers])=>{
+ if(!authorizationOpen.value)return
+ if(id!==oldID){closeAuthorization();return}
+ if(members!==oldMembers){pauseAuthorization();authorizationReloadPending=true;authorizationConflict.value=true;void loadAuthorization()}
+},{flush:'sync'})
+const detailAuthorizationIdentity=()=>JSON.stringify([selected.value?.project.id,[...(selected.value?.permissions??[])].sort()])
+watch([identity,mutationIdentity,detailAuthorizationIdentity],()=>{closeAuthorization();closeInfrastructureAuthorization();detailController?.abort();detailController=undefined;revision++},{flush:'sync'})
 async function load(){
  if(disposed||!authorizationAvailable())return
+ loadController?.abort();const controller=new AbortController();loadController=controller
  const request=++loadRevision,scope=identity(),current=()=>!disposed&&request===loadRevision&&authorizationAvailable()&&scope===identity()
  loading.value=true
  try{
-  const projects=(await client.get<{projects:Project[]}>('/projects?scope=manage')).data.projects
+  const projects=(await client.get<{projects:Project[]}>('/projects?scope=manage',{signal:controller.signal})).data.projects
   if(!current())return
-  const items=auth.canAny(['department.read'])?(await client.get<{departments:typeof departments.value}>('/departments')).data.departments:[]
+  const items=auth.canAny(['department.read'])?(await client.get<{departments:typeof departments.value}>('/departments',{signal:controller.signal})).data.departments:[]
   if(!current())return
   rows.value=projects;departments.value=items
- }catch(error){if(current())message.error(apiErrorMessage(error))}finally{if(request===loadRevision)loading.value=false}
+ }catch(error){if(current()&&!axios.isCancel(error))message.error(apiErrorMessage(error))}finally{if(request===loadRevision){loading.value=false;loadController=undefined}}
 }
-async function detail(id:string){const request=++revision;try{const value=(await client.get<Detail>(`/projects/${encodeURIComponent(id)}`)).data;if(request!==revision)return;selected.value=value;member.user_id='';open.value=true}catch(error){if(request===revision)message.error(apiErrorMessage(error))}}
-function closeDetail(){revision++;open.value=false;selected.value=null}
+async function detail(id:string){
+ if(disposed||!authorizationAvailable())return
+ detailController?.abort();const controller=new AbortController();detailController=controller
+ const request=++revision,scope=identity(),current=()=>!disposed&&request===revision&&authorizationAvailable()&&scope===identity()
+ try{const value=(await client.get<Detail>(`/projects/${encodeURIComponent(id)}`,{signal:controller.signal})).data;if(!current())return;selected.value=value;member.user_id='';open.value=true}
+ catch(error){if(current()&&!axios.isCancel(error))message.error(apiErrorMessage(error))}
+ finally{if(request===revision)detailController=undefined}
+}
+function closeDetail(){closeAuthorization();closeInfrastructureAuthorization();detailController?.abort();detailController=undefined;revision++;open.value=false;selected.value=null}
 function edit(item?:Project){editingID.value=item?.id||'';Object.assign(form,{name:item?.name||'',description:item?.description||'',department_id:item?.department_id||auth.user?.department_id||'',is_active:item?.is_active??true});formOpen.value=true}
 async function save(){
  if(!authorizationAvailable()||!form.name.trim()||saving.value)return
@@ -112,15 +246,68 @@ function remove(item:Project){const current=beginMutation();Modal.confirm({title
 }})}
 function useProject(item:Project){localStorage.setItem('edo.project',item.id);window.location.assign('/applications')}
 watch([()=>auth.authorizationState,identity],([state,scope],[previous,oldScope])=>{
- if(state==='checking'||state==='unavailable'||scope!==oldScope){loadRevision++;loading.value=false;closeDetail();formOpen.value=false;assignmentOpen.value=false;resourcesOpen.value=false;resourcesProject.value=undefined;rows.value=[];departments.value=[]}
+ if(state==='checking'||state==='unavailable'||scope!==oldScope){loadController?.abort();loadController=undefined;loadRevision++;loading.value=false;detailController?.abort();detailController=undefined;revision++}
+ if(scope!==oldScope){closeDetail();formOpen.value=false;assignmentOpen.value=false;resourcesOpen.value=false;resourcesProject.value=undefined;rows.value=[];departments.value=[]}
+ else if(state==='checking'||state==='unavailable')pauseAuthorization()
  if(authorizationAvailable()&&(previous==='checking'||previous==='unavailable'||scope!==oldScope))void load()
+ if(state==='ready'&&authorizationOpen.value&&(!authorizationSnapshot.value||authorizationReloadPending))void loadAuthorization()
 }, {flush:'sync'})
-onBeforeUnmount(()=>{disposed=true;revision++;loadRevision++})
+onBeforeUnmount(()=>{disposed=true;closeDetail();loadController?.abort();loadRevision++})
 onMounted(load)
 </script>
 <template><section><div class="vben-card projects-card"><PageToolbar><a-input-search v-model:value="query" class="workspace-search" allow-clear :placeholder="t('workspace.search')" :aria-label="t('workspace.search')"/><a-button @click="load" :aria-label="t('workspace.refresh')" :class="{ 'is-busy': loading }" :aria-busy="loading"><RefreshCw :size="15"/></a-button><a-button v-if="canAssignApplications" @click="assignmentOpen=true"><FolderInput :size="15" aria-hidden="true"/>{{t('applicationAssignment.title')}}</a-button><a-button v-if="auth.canAny(['project.create'])" type="primary" @click="edit()"><Plus :size="15"/>{{t('workspace.create')}}</a-button></PageToolbar><ResourceTable :rows="filtered" :columns="columns" :loading="loading" :details="false"><template #cell-name="{row}"><button class="project-name" @click="detail(String(row.id))">{{row.name}}</button><a-tag v-if="row.is_default&&row.name!==t('workspace.default')" class="default-tag">{{t('workspace.default')}}</a-tag><p class="muted">{{row.description||'—'}}</p></template><template #cell-department_id="{row}">{{row.department_name||departments.find(item=>item.id===row.department_id)?.name||auth.user?.department_name||'—'}}</template><template #cell-is_active="{row}"><a-tag :color="row.is_active?'success':'default'">{{row.is_active?t('workspace.enabled'):t('workspace.disabled')}}</a-tag></template><template #cell-updated_at="{row}"><time>{{new Date(String(row.updated_at)).toLocaleString()}}</time></template><template #actions="{row}"><a-button size="small" @click="detail(String(row.id))">{{t('workspace.details')}}</a-button><a-button v-if="row.is_active&&auth.authorizationState==='ready'" size="small" class="edo-button-soft" @click="showResources(row as Project)">{{t('projectResources.entry')}}</a-button><a-button v-if="row.is_active" size="small" @click="useProject(row as Project)">{{t('workspace.useProject')}}</a-button></template></ResourceTable></div>
 <ProjectResourcesDrawer v-if="resourcesOpen" v-model:open="resourcesOpen" :project="resourcesProject"/>
 <ApplicationProjectAssignmentModal v-if="assignmentOpen" v-model:open="assignmentOpen" @completed="load"/>
-<ResourceDetailDrawer v-model:open="open" :title="selected?.project.name" @close="closeDetail"><template #actions><a-button v-if="selected&&can('project.update')" @click="edit(selected.project)">{{t('workspace.edit')}}</a-button><a-button v-if="selected&&!selected.project.is_default&&can('project.delete')" danger @click="remove(selected.project)">{{t('workspace.remove')}}</a-button></template><template v-if="selected"><a-alert :message="selected.project.is_default?t('workspace.defaultHint'):t('workspace.note')" type="info" show-icon/><section class="resource-detail-section"><h4>{{t('workspace.members')}}</h4><template v-if="can('project.member.update')"><p class="muted">{{t('workspace.scopedHint')}}</p><div class="member-add"><a-select :value="member.user_id||undefined" @update:value="member.user_id=String($event||'')" :aria-label="t('workspace.user')" show-search option-filter-prop="label" :placeholder="t('workspace.user')" :options="selected.users.map(item=>({value:item.id,label:memberOptionLabel(item)}))"/><a-button type="primary" :disabled="!member.user_id||saving" @click="addMember()">{{t('workspace.addMember')}}</a-button></div><div class="project-members"><ResourceTable :rows="selected.members" row-key="user_id" :columns="[{key:'nickname',label:t('workspace.user')},{key:'department_name',label:t('workspace.department'),width:'150px'}]" :details="false"><template #actions="{row}"><a-button size="small" danger :disabled="saving||(!auth.user?.is_superuser&&row.user_id===auth.user?.id)" @click="removeMember(String(row.user_id))">{{t('workspace.removeMember')}}</a-button></template></ResourceTable></div></template><a-alert v-else :message="t('workspace.noMemberAccess')" type="info"/></section><section class="resource-detail-section"><h4>{{t('workspace.effective')}}</h4><PermissionPreview :codes="selected.permissions" :catalog="selected.catalog"/></section></template></ResourceDetailDrawer>
-<a-drawer v-model:open="formOpen" :title="editingID?t('workspace.edit'):t('workspace.create')" width="min(620px, 94vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving"><a-form layout="vertical" @finish="save"><a-form-item :label="t('workspace.name')" required><a-input v-model:value="form.name" :maxlength="96"/></a-form-item><a-form-item :label="t('workspace.department')"><a-select v-if="auth.user?.is_superuser&&!editingID" v-model:value="form.department_id" :options="departments.map(item=>({value:item.id,label:item.name}))"/><a-input v-else :value="departments.find(item=>item.id===form.department_id)?.name||rows.find(item=>item.department_id===form.department_id)?.department_name||auth.user?.department_name" disabled/></a-form-item><a-form-item :label="t('workspace.descriptionField')"><a-textarea v-model:value="form.description" :maxlength="255" :rows="3"/></a-form-item><a-form-item v-if="editingID" :label="t('workspace.status')"><a-switch v-model:checked="form.is_active" :disabled="selected?.project.is_default"/></a-form-item></a-form><template #footer><div class="drawer-actions"><a-button :disabled="saving" @click="formOpen=false">{{t('workspace.cancel')}}</a-button><a-button type="primary" :loading="saving" @click="save">{{t('workspace.save')}}</a-button></div></template></a-drawer></section></template>
-<style scoped>.projects-card{overflow:hidden}.workspace-search{width:300px;flex:0 1 300px}@media(max-width:560px){.workspace-search{width:100%;flex:1 1 100%}}.project-name{border:0;background:none;color:var(--edo-primary);font-weight:600;padding:0;cursor:pointer;font-size:14px}.muted{font-size:12px;color:var(--edo-muted);margin:6px 0;max-width:560px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.default-tag{margin-inline-start:10px}.member-add{display:flex;gap:10px;margin:14px 0;flex-wrap:wrap}.member-add .ant-select{min-width:200px;flex:1}.drawer-actions{display:flex;justify-content:flex-end;gap:8px}.project-members :deep(.resource-table){min-width:620px}</style>
+<ResourceDetailDrawer v-model:open="open" :title="selected?.project.name" @close="closeDetail"><template #actions><a-button v-if="canReadInfrastructureAuthorization" @click="showInfrastructureAuthorization">{{t('projectInfrastructureAuthorization.title')}}</a-button><a-button v-if="selected&&can('project.update')" @click="edit(selected.project)">{{t('workspace.edit')}}</a-button><a-button v-if="selected&&!selected.project.is_default&&can('project.delete')" danger @click="remove(selected.project)">{{t('workspace.remove')}}</a-button></template><template v-if="selected"><section class="resource-detail-section"><div class="project-members-heading"><h4>{{t('workspace.members')}}</h4><a-button v-if="hasDetailPermission('project.member.update')" :disabled="!canManageAuthorization" size="small" @click="showAuthorization">{{t('projectAuthorization.title')}}</a-button></div><template v-if="hasDetailPermission('project.member.update')"><div class="member-add"><a-select :disabled="!authorizationAvailable()||saving" :value="member.user_id||undefined" @update:value="member.user_id=String($event||'')" :aria-label="t('workspace.user')" show-search option-filter-prop="label" :placeholder="t('workspace.user')" :options="selected.users.map(item=>({value:item.id,label:memberOptionLabel(item)}))"/><a-button type="primary" :disabled="!authorizationAvailable()||!member.user_id||saving" @click="addMember()">{{t('workspace.addMember')}}</a-button></div><div class="project-members"><ResourceTable :rows="selected.members" row-key="user_id" :columns="[{key:'nickname',label:t('workspace.user')},{key:'department_name',label:t('workspace.department'),width:'150px'}]" :details="false"><template #actions="{row}"><a-button size="small" danger :disabled="!authorizationAvailable()||saving||(!auth.user?.is_superuser&&row.user_id===auth.user?.id)" @click="removeMember(String(row.user_id))">{{t('workspace.removeMember')}}</a-button></template></ResourceTable></div></template><a-alert v-else :message="t('workspace.noMemberAccess')" type="info"/></section><section class="resource-detail-section"><h4>{{t('workspace.effective')}}</h4><PermissionPreview :codes="selected.permissions" :catalog="selected.catalog"/></section></template></ResourceDetailDrawer>
+<ProjectInfrastructureAuthorizationDrawer v-if="infrastructureOpen&&infrastructureProjectID===selected?.project.id" v-model:open="infrastructureOpen" :project-id="infrastructureProjectID" @saved="infrastructureSavedHandler"/>
+<a-drawer :open="authorizationOpen" :title="t('projectAuthorization.title')" width="min(760px, 100vw)" :closable="!authorizationSaving" :mask-closable="!authorizationSaving" :keyboard="!authorizationSaving" :body-style="{overflow:'auto'}" @close="closeAuthorization">
+  <div class="project-authorization-summary">
+    <strong>{{authorizationProject?.name}}</strong>
+    <a-tag v-if="authorizationSnapshot">{{t(`projectAuthorization.${authorizationSnapshot.mode}`)}}</a-tag>
+    <a-button size="small" :loading="authorizationLoading" :disabled="!canManageAuthorization||authorizationLoading||authorizationSaving||authorizationConfirming" @click="reloadAuthorization">{{t('projectAuthorization.reload')}}</a-button>
+  </div>
+  <div class="project-authorization-feedback" role="status" aria-live="polite">
+    <span v-if="authorizationLoading">{{t('projectAuthorization.loading')}}</span>
+    <a-alert v-if="authorizationError" type="error" show-icon :message="authorizationError"/>
+    <a-alert v-if="authorizationConflict&&!authorizationLoading" type="warning" show-icon :message="t('projectAuthorization.conflict')"/>
+  </div>
+  <template v-if="authorizationSnapshot">
+    <p class="project-authorization-hint">{{t(authorizationSnapshot.mode==='inherited'?'projectAuthorization.inheritedHint':'projectAuthorization.independentHint')}}</p>
+    <p class="project-authorization-hint">{{t('projectAuthorization.denyHint')}}</p>
+    <a-collapse :bordered="false" class="project-authorization-roles">
+      <a-collapse-panel key="roles" :header="t('projectAuthorization.rolePermissions')">
+        <a-collapse :bordered="false">
+          <a-collapse-panel v-for="role in authorizationSnapshot.roles" :key="role.id" :header="role.display_name||role.name">
+            <PermissionPreview :codes="role.permissions" :catalog="authorizationSnapshot.catalog"/>
+          </a-collapse-panel>
+        </a-collapse>
+      </a-collapse-panel>
+    </a-collapse>
+    <a-empty v-if="!authorizationDraft.length" :description="t('projectAuthorization.empty')"/>
+    <a-form layout="vertical" :disabled="authorizationLoading||authorizationSaving||authorizationConfirming||authorizationConflict||!canManageAuthorization">
+      <section v-for="item in authorizationDraft" :key="item.user_id" class="project-authorization-member">
+        <h4 class="edo-drawer-section-heading">{{authorizationMemberLabel(item.user_id)}}</h4>
+        <a-form-item :label="t('projectAuthorization.roles')">
+          <a-select v-model:value="item.role_ids" mode="multiple" show-search option-filter-prop="label" :aria-label="`${authorizationMemberLabel(item.user_id)} · ${t('projectAuthorization.roles')}`" :placeholder="t('projectAuthorization.noRoles')" :options="authorizationRoleOptions"/>
+        </a-form-item>
+        <a-collapse :bordered="false">
+          <a-collapse-panel key="overrides" :header="t('projectAuthorization.overrides')">
+            <a-form-item :label="t('projectAuthorization.allow')">
+              <a-select v-model:value="item.allow" mode="multiple" show-search option-filter-prop="label" :aria-label="`${authorizationMemberLabel(item.user_id)} · ${t('projectAuthorization.allow')}`" :options="authorizationPermissionOptions.map(option=>({...option,disabled:item.deny.includes(option.value)}))"/>
+            </a-form-item>
+            <a-form-item :label="t('projectAuthorization.deny')">
+              <a-select v-model:value="item.deny" mode="multiple" show-search option-filter-prop="label" :aria-label="`${authorizationMemberLabel(item.user_id)} · ${t('projectAuthorization.deny')}`" :options="authorizationPermissionOptions.map(option=>({...option,disabled:item.allow.includes(option.value)}))"/>
+            </a-form-item>
+          </a-collapse-panel>
+        </a-collapse>
+      </section>
+    </a-form>
+  </template>
+  <template #footer><div class="edo-drawer-actions">
+    <a-button :disabled="authorizationSaving" @click="closeAuthorization">{{t('workspace.cancel')}}</a-button>
+    <a-button type="primary" :loading="authorizationSaving" :disabled="!authorizationSnapshot||!canManageAuthorization||authorizationLoading||authorizationSaving||authorizationConfirming||authorizationConflict" @click="saveAuthorization">{{t(authorizationSnapshot?.mode==='inherited'?'projectAuthorization.enable':'workspace.save')}}</a-button>
+  </div></template>
+</a-drawer>
+<a-drawer v-model:open="formOpen" :title="editingID?t('workspace.edit'):t('workspace.create')" width="min(620px, 94vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving"><a-form layout="vertical" :disabled="!authorizationAvailable()||saving" @finish="save"><a-form-item :label="t('workspace.name')" required><a-input v-model:value="form.name" :maxlength="96"/></a-form-item><a-form-item :label="t('workspace.department')"><a-select v-if="auth.user?.is_superuser&&!editingID" v-model:value="form.department_id" :options="departments.map(item=>({value:item.id,label:item.name}))"/><a-input v-else :value="departments.find(item=>item.id===form.department_id)?.name||rows.find(item=>item.department_id===form.department_id)?.department_name||auth.user?.department_name" disabled/></a-form-item><a-form-item :label="t('workspace.descriptionField')"><a-textarea v-model:value="form.description" :maxlength="255" :rows="3"/></a-form-item><a-form-item v-if="editingID" :label="t('workspace.status')"><a-switch v-model:checked="form.is_active" :disabled="selected?.project.is_default"/></a-form-item></a-form><template #footer><div class="drawer-actions"><a-button :disabled="saving" @click="formOpen=false">{{t('workspace.cancel')}}</a-button><a-button type="primary" :loading="saving" :disabled="!authorizationAvailable()" @click="save">{{t('workspace.save')}}</a-button></div></template></a-drawer></section></template>
+<style scoped>.projects-card{overflow:hidden}.workspace-search{width:300px;flex:0 1 300px}@media(max-width:560px){.workspace-search{width:100%;flex:1 1 100%}}.project-name{border:0;background:none;color:var(--edo-primary);font-weight:600;padding:0;cursor:pointer;font-size:14px}.muted{font-size:12px;color:var(--edo-muted);margin:6px 0;max-width:560px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.default-tag{margin-inline-start:10px}.member-add{display:flex;gap:10px;margin:14px 0;flex-wrap:wrap}.member-add .ant-select{min-width:200px;flex:1}.drawer-actions{display:flex;justify-content:flex-end;gap:8px}.project-members :deep(.resource-table){min-width:620px}.project-members-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}.project-members-heading h4{margin:0}.project-authorization-summary{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.project-authorization-summary strong{overflow-wrap:anywhere;min-width:0}.project-authorization-summary .ant-btn{margin-inline-start:auto}.project-authorization-feedback{min-height:24px;padding-block:6px}.project-authorization-feedback .ant-alert+.ant-alert{margin-top:8px}.project-authorization-hint{color:var(--edo-muted);font-size:13px;line-height:1.6;margin:8px 0}.project-authorization-roles{margin-block:12px}.project-authorization-member{min-width:0;margin-top:16px}.project-authorization-member .ant-select{width:100%;min-width:0}.project-authorization-member .edo-drawer-section-heading{overflow-wrap:anywhere}.project-authorization-member :deep(.ant-select-selection-item-content){overflow:hidden;text-overflow:ellipsis}@media(max-width:560px){.project-authorization-member :deep(.ant-collapse-content-box){padding-inline:8px}}
+</style>

@@ -12,7 +12,8 @@ import { useApplicationOperationResources, mergeApplicationResourceOptions } fro
 import DeploymentFieldHelp from '@/components/DeploymentFieldHelp.vue'
 import DeploymentExecutionFields from '@/components/DeploymentExecutionFields.vue'
 import DeploymentScriptEditor from '@/components/DeploymentScriptEditor.vue'
-import { environmentIDsOf, listEnvironments, listHosts, type InfrastructureEnvironment, type InfrastructureHost, type InfrastructureHostOption } from '@/api/infrastructure'
+import { deploymentInfrastructureOptions } from '@/api/projectInfrastructureAuthorization'
+import { environmentIDsOf, type InfrastructureEnvironment, type InfrastructureHost, type InfrastructureHostOption } from '@/api/infrastructure'
 import DeploymentHostSelection from '@/components/DeploymentHostSelection.vue'
 import {deploymentHostUnavailableReason} from '@/utils/deploymentHostAvailability'
 import { savedDeploymentRegistry } from '@/utils/deploymentExecution'
@@ -515,10 +516,10 @@ function readPlanResource(key:PlanResource):Promise<void>{
     try{
       switch(key){
         case 'plans':{const data=props.inline?await Promise.resolve([]):(await client.get<{deployment_plans:DeploymentPlan[]}>('/deployment-plans',options)).data.deployment_plans;if(current()){plans.value=data||[];loadedPlanScope.value=scope}break}
-        case 'hosts':{const data=await listHosts(controller.signal);if(current())projectHosts.value=data;break}
-        case 'environments':{const data=await listEnvironments(controller.signal);if(current())projectEnvironments.value=data;break}
-        case 'docker':{const data=(await client.get<{endpoints:Runtime[]}>('/docker/endpoints',options)).data.endpoints;if(current())projectDocker.value=data||[];break}
-        case 'clusters':{const data=(await client.get<{clusters:Runtime[]}>('/kubernetes/clusters',options)).data.clusters;if(current())projectClusters.value=data||[];break}
+        case 'hosts':{const data=(await deploymentInfrastructureOptions(controller.signal)).hosts;if(current())projectHosts.value=data;break}
+        case 'environments':{const data=(await deploymentInfrastructureOptions(controller.signal)).environments;if(current())projectEnvironments.value=data;break}
+        case 'docker':{const data=(await deploymentInfrastructureOptions(controller.signal)).endpoints;if(current())projectDocker.value=data||[];break}
+        case 'clusters':{const data=(await deploymentInfrastructureOptions(controller.signal)).clusters;if(current())projectClusters.value=data||[];break}
       }
     }catch(error){if(current())resourceErrors.value[key]=apiErrorMessage(error)}
     finally{const request=resourceRequests.get(key);if(request?.controller===controller){const again=current()&&request.again;resourceRequests.delete(key);delete resourcePending.value[key];if(again)void readPlanResource(key)}}

@@ -53,17 +53,22 @@ func TestApplicationSuperuserReadsOwnerCatalogWithoutAssignment(t *testing.T) {
 	ownerChannel := model.NotificationChannel{ID: uuid.NewString(), Name: "未关联的原项目通知"}
 	ownerDocker := model.DockerEndpoint{ID: uuid.NewString(), Name: "未关联的原项目Docker", Host: "unix:///owner.sock"}
 	f.put(t, &ownerRepository, &ownerBuild, &ownerRegistry, &ownerPlan, &ownerEnvironment, &ownerCluster, &ownerVariable, &ownerDatabase, &ownerHost, &ownerChannel, &ownerDocker)
+	// 基础设施按部门共享，访问项目同部门的主机与集群仍是合法候选；业务资源继续按原项目隔离。
+	sharedGroup := model.Environment{ID: uuid.NewString(), Name: "department-shared-group"}
+	sharedCluster := model.KubernetesCluster{ID: uuid.NewString(), Name: "department-shared-cluster"}
+	sharedHost := model.Host{ID: uuid.NewString(), Name: "department-shared-host", Mode: model.HostModeSSH}
+	sharedDocker := model.DockerEndpoint{ID: uuid.NewString(), Name: "department-shared-docker", Host: "unix:///shared.sock"}
 	targetRows := []any{
 		&model.GitRepository{ID: uuid.NewString(), Name: "target-only-repository"},
 		&model.BuildPlan{ID: uuid.NewString(), Name: "target-only-build"},
 		&model.ImageRegistry{ID: uuid.NewString(), Name: "target-only-registry"},
 		&model.DeploymentPlan{ID: uuid.NewString(), Name: "target-only-plan"},
-		&model.Environment{ID: uuid.NewString(), Name: "target-only-environment"},
-		&model.KubernetesCluster{ID: uuid.NewString(), Name: "target-only-cluster"},
+		&sharedGroup,
+		&sharedCluster,
 		&model.DeliveryVariable{ID: uuid.NewString(), Name: "target-only-variable", Kind: "plain", Usage: "deploy", ScopeKey: uuid.NewString()},
-		&model.Host{ID: uuid.NewString(), Name: "target-only-host", Mode: model.HostModeSSH},
+		&sharedHost,
 		&model.NotificationChannel{ID: uuid.NewString(), Name: "target-only-channel"},
-		&model.DockerEndpoint{ID: uuid.NewString(), Name: "target-only-docker", Host: "unix:///target.sock"},
+		&sharedDocker,
 	}
 	for _, row := range targetRows {
 		if err := f.db.WithContext(ctx).Create(row).Error; err != nil {
@@ -92,6 +97,18 @@ func TestApplicationSuperuserReadsOwnerCatalogWithoutAssignment(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("超管应能选择未关联的原项目%s：%+v", group.name, group.rows)
+		}
+	}
+	for _, shared := range []struct {
+		id   string
+		rows []map[string]any
+	}{{sharedGroup.ID, result.Environments}, {sharedCluster.ID, result.Clusters}, {sharedHost.ID, result.Hosts}, {sharedDocker.ID, result.DockerEndpoints}} {
+		found := false
+		for _, row := range shared.rows {
+			found = found || row["id"] == shared.id
+		}
+		if !found {
+			t.Errorf("同部门基础设施不应因项目不同而隐藏：%s", shared.id)
 		}
 	}
 	encoded, err := json.Marshal(result)

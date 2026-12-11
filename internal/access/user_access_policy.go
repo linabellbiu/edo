@@ -131,7 +131,7 @@ func effectivePermissionSetFromDB(tx *gorm.DB, userID string) (map[string]struct
 		return nil, fmt.Errorf("查询操作者权限例外失败: %w", err)
 	}
 	for _, item := range overrides {
-		if item.Effect == model.PermissionAllow && (!ProjectPermission(item.Permission) || scope.ProjectID != "") {
+		if item.Effect == model.PermissionAllow && !ProjectPermission(item.Permission) {
 			for _, code := range []string{item.Permission} {
 				result[code] = struct{}{}
 			}

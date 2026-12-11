@@ -1,0 +1,484 @@
+package infrastructure
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"edo/internal/access"
+	"edo/internal/database"
+	"edo/internal/model"
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	"k8s.io/apimachinery/pkg/util/validation"
+)
+
+var (
+	ErrInvalid   = errors.New("基础设施授权参数无效，请核对主机、集群及命名空间")
+	ErrForbidden = errors.New("没有管理此项目基础设施授权的权限")
+	ErrConflict  = errors.New("项目授权或可用资源已变化，请重新读取后确认")
+	ErrNotFound  = errors.New("项目不存在或已停用")
+)
+
+type HostItem struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Selected  bool   `json:"selected"`
+	Available bool   `json:"available"`
+}
+type ClusterItem struct {
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Selected      bool     `json:"selected"`
+	Available     bool     `json:"available"`
+	AllNamespaces bool     `json:"all_namespaces"`
+	Namespaces    []string `json:"namespaces"`
+}
+type Catalog struct {
+	ProjectID         string        `json:"project_id"`
+	Revision          string        `json:"revision"`
+	Mode              string        `json:"mode"`
+	Hosts             []HostItem    `json:"hosts"`
+	Clusters          []ClusterItem `json:"clusters"`
+	CanAssignHosts    bool          `json:"can_assign_hosts"`
+	CanAssignClusters bool          `json:"can_assign_clusters"`
+}
+type ClusterInput struct {
+	ID            string   `json:"id"`
+	AllNamespaces bool     `json:"all_namespaces"`
+	Namespaces    []string `json:"namespaces"`
+}
+type Input struct {
+	Revision string         `json:"revision"`
+	Hosts    []string       `json:"hosts"`
+	Clusters []ClusterInput `json:"clusters"`
+}
+type Service struct {
+	db     *gorm.DB
+	access *access.Service
+	logger *slog.Logger
+	key    [32]byte
+}
+
+func New(db *gorm.DB, permissions *access.Service, logger *slog.Logger, signingKey ...string) *Service {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	s := &Service{db: db, access: permissions, logger: logger}
+	rand.Read(s.key[:])
+	if len(signingKey) > 0 && signingKey[0] != "" {
+		mac := hmac.New(sha256.New, []byte(signingKey[0]))
+		mac.Write([]byte("edo:project-infrastructure-preview:v1"))
+		copy(s.key[:], mac.Sum(nil))
+	}
+	return s
+}
+func neutralContext(ctx context.Context, actorID string) context.Context {
+	return database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: actorID, AllDepartments: true})
+}
+func (s *Service) fail(ctx context.Context, operation, projectID string, err error) error {
+	s.logger.WarnContext(ctx, "项目基础设施授权操作失败", "operation", operation, "project_id", projectID, "err", err)
+	for _, known := range []error{ErrInvalid, ErrForbidden, ErrConflict, ErrNotFound, ErrDenied} {
+		if errors.Is(err, known) {
+			return known
+		}
+	}
+	if errors.Is(err, access.ErrAccessDelegationDenied) {
+		return ErrForbidden
+	}
+	return ErrUnavailable
+}
+func (s *Service) authorize(ctx context.Context, tx *gorm.DB, projectID string, actor *model.User, permission string) (model.Project, *access.FreshProjectAuthorization, bool, bool, error) {
+	var project model.Project
+	scope, _ := database.DepartmentScopeFromContext(ctx)
+	if actor == nil || actor.ID == "" || scope.UserID != actor.ID || s.access == nil {
+		return project, nil, false, false, ErrForbidden
+	}
+	if _, e := uuid.Parse(projectID); e != nil {
+		return project, nil, false, false, ErrInvalid
+	}
+	neutral := neutralContext(ctx, actor.ID)
+	if err := tx.WithContext(neutral).First(&project, "uuid = ?", projectID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			err = ErrNotFound
+		}
+		return project, nil, false, false, err
+	}
+	if !project.IsActive {
+		return project, nil, false, false, ErrNotFound
+	}
+	current, err := access.FreshPlatformPermissions(tx, neutral, actor.ID)
+	if err != nil {
+		return project, nil, false, false, err
+	}
+	if current.User.AuthVersion != actor.AuthVersion || current.User.DepartmentID != actor.DepartmentID || current.User.IsSuperuser != actor.IsSuperuser || !current.Permissions[permission] {
+		return project, nil, false, false, ErrForbidden
+	}
+	if !current.User.IsSuperuser && project.DepartmentID != current.User.DepartmentID {
+		return project, nil, false, false, ErrForbidden
+	}
+	allowed, err := s.access.HasCasbinPermission(neutral, &current.User, permission)
+	if err != nil {
+		return project, nil, false, false, err
+	}
+	if !allowed {
+		return project, nil, false, false, ErrForbidden
+	}
+	can := func(code string) (bool, error) {
+		if !current.Permissions[code] {
+			return false, nil
+		}
+		return s.access.HasCasbinPermission(neutral, &current.User, code)
+	}
+	hosts, err := can(access.PermissionClusterUpdate)
+	if err != nil {
+		return project, nil, false, false, err
+	}
+	clusters, err := can(access.PermissionClusterUpdate)
+	if err != nil {
+		return project, nil, false, false, err
+	}
+	if !hosts && !clusters {
+		return project, nil, false, false, ErrForbidden
+	}
+	return project, current, hosts, clusters, nil
+}
+func (s *Service) Get(ctx context.Context, projectID string, actor *model.User) (result Catalog, err error) {
+	defer func() {
+		if err != nil {
+			err = s.fail(ctx, "infrastructure_authorization_preview", projectID, err)
+		}
+	}()
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		project, current, ch, cc, e := s.authorize(ctx, tx, projectID, actor, access.PermissionProjectResourceRead)
+		if e != nil {
+			return e
+		}
+		result, e = s.catalog(ctx, tx, project, current, ch, cc)
+		return e
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	return
+}
+
+// catalog 只读数据库快照，不连接主机、不读取集群目录或凭据。
+func (s *Service) catalog(ctx context.Context, tx *gorm.DB, project model.Project, current *access.FreshProjectAuthorization, ch, cc bool, lock ...bool) (result Catalog, err error) {
+	q := tx.WithContext(neutralContext(ctx, current.User.ID))
+	if len(lock) > 0 && lock[0] {
+		q = q.Clauses(clause.Locking{Strength: "UPDATE"}).Session(&gorm.Session{})
+	}
+	result = Catalog{ProjectID: project.ID, Mode: "inherited", Hosts: []HostItem{}, Clusters: []ClusterItem{}, CanAssignHosts: ch && current.Permissions[access.PermissionProjectResourceAssign], CanAssignClusters: cc && current.Permissions[access.PermissionProjectResourceAssign]}
+	var config model.ProjectInfrastructureAuthorization
+	if err = q.First(&config, "project_id = ?", project.ID).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return result, err
+	}
+	if err == nil {
+		result.Mode = "independent"
+	}
+	var hg []model.ProjectInfrastructureHostGrant
+	var cg []model.ProjectInfrastructureClusterGrant
+	if err = q.Where("project_id = ?", project.ID).Order("host_id").Find(&hg).Error; err != nil {
+		return result, err
+	}
+	if err = q.Where("project_id = ?", project.ID).Order("cluster_id").Find(&cg).Error; err != nil {
+		return result, err
+	}
+	hgrants := map[string]bool{}
+	cgrants := map[string]model.ProjectInfrastructureClusterGrant{}
+	for _, g := range hg {
+		hgrants[g.HostID] = true
+	}
+	for _, g := range cg {
+		cgrants[g.ClusterID] = g
+	}
+	var hosts []model.Host
+	var clusters []model.KubernetesCluster
+	if ch {
+		if err = q.Select("uuid", "name", "department_id", "is_active", "updated_at").Where("department_id = ?", project.DepartmentID).Order("uuid").Find(&hosts).Error; err != nil {
+			return result, err
+		}
+	}
+	if cc {
+		if err = q.Select("uuid", "name", "department_id", "is_active", "updated_at").Where("department_id = ?", project.DepartmentID).Order("uuid").Find(&clusters).Error; err != nil {
+			return result, err
+		}
+	}
+	for _, h := range hosts {
+		if !h.IsActive && !hgrants[h.ID] {
+			continue
+		}
+		result.Hosts = append(result.Hosts, HostItem{h.ID, h.Name, hgrants[h.ID] || result.Mode == "inherited" && h.IsActive, h.IsActive})
+		delete(hgrants, h.ID)
+	}
+	for id := range hgrants {
+		result.Hosts = append(result.Hosts, HostItem{id, "已失效或无管理权限的主机", true, false})
+	}
+	for _, c := range clusters {
+		g, selected := cgrants[c.ID]
+		if !c.IsActive && !selected {
+			continue
+		}
+		names := slices.Clone(g.Namespaces)
+		if names == nil {
+			names = []string{}
+		}
+		all := g.AllNamespaces
+		if result.Mode == "inherited" {
+			selected = c.IsActive
+			all = true
+		}
+		result.Clusters = append(result.Clusters, ClusterItem{c.ID, c.Name, selected, c.IsActive, all, names})
+		delete(cgrants, c.ID)
+	}
+	for id, g := range cgrants {
+		names := slices.Clone(g.Namespaces)
+		if names == nil {
+			names = []string{}
+		}
+		result.Clusters = append(result.Clusters, ClusterItem{id, "已失效或无管理权限的集群", true, false, g.AllNamespaces, names})
+	}
+	sort.Slice(result.Hosts, func(i, j int) bool { return result.Hosts[i].ID < result.Hosts[j].ID })
+	sort.Slice(result.Clusters, func(i, j int) bool { return result.Clusters[i].ID < result.Clusters[j].ID })
+	// 预览绑定当前操作者、成员状态、真实资源版本及已保存授权，不能伪造或跨项目复用。
+	var members []model.ProjectMember
+	if err = q.Where("project_id = ?", project.ID).Order("user_id").Find(&members).Error; err != nil {
+		return result, err
+	}
+	var users []struct {
+		ID          string
+		IsActive    bool
+		AuthVersion uint64
+	}
+	if err = q.Table("users").Select("uuid AS id, is_active, auth_version").Where("uuid IN (?)", q.Model(&model.ProjectMember{}).Select("user_id").Where("project_id = ?", project.ID)).Order("uuid").Scan(&users).Error; err != nil {
+		return result, err
+	}
+	// 成员角色和个人拒绝也进入预览签名，角色配置变化后必须重新确认资源委派。
+	memberIDs := make([]string, 0, len(members))
+	for _, m := range members {
+		memberIDs = append(memberIDs, m.UserID)
+	}
+	var projectAuthorization []model.ProjectAuthorization
+	var projectRoles []model.ProjectMemberRole
+	var projectPermissions []model.ProjectMemberPermission
+	if err = q.Where("project_id = ?", project.ID).Find(&projectAuthorization).Error; err != nil {
+		return result, err
+	}
+	if err = q.Where("project_id = ?", project.ID).Order("user_id,role_id").Find(&projectRoles).Error; err != nil {
+		return result, err
+	}
+	if err = q.Where("project_id = ?", project.ID).Order("user_id,permission").Find(&projectPermissions).Error; err != nil {
+		return result, err
+	}
+	var userRoles []model.UserRole
+	var userPermissions []model.UserPermission
+	if len(memberIDs) > 0 {
+		if err = q.Where("user_id IN ?", memberIDs).Order("user_id,role_id").Find(&userRoles).Error; err != nil {
+			return result, err
+		}
+		if err = q.Where("user_id IN ?", memberIDs).Order("user_id,permission").Find(&userPermissions).Error; err != nil {
+			return result, err
+		}
+	}
+	roleSet := map[string]bool{}
+	roleIDs := []string{}
+	for _, r := range userRoles {
+		if !roleSet[r.RoleID] {
+			roleSet[r.RoleID] = true
+			roleIDs = append(roleIDs, r.RoleID)
+		}
+	}
+	for _, r := range projectRoles {
+		if !roleSet[r.RoleID] {
+			roleSet[r.RoleID] = true
+			roleIDs = append(roleIDs, r.RoleID)
+		}
+	}
+	var rolePermissions []model.RolePermission
+	if len(roleIDs) > 0 {
+		if err = q.Where("role_id IN ?", roleIDs).Order("role_id,permission").Find(&rolePermissions).Error; err != nil {
+			return result, err
+		}
+	}
+	data, e := json.Marshal([]any{project, config, current.Digest, result, hosts, clusters, hg, cg, members, users, projectAuthorization, projectRoles, projectPermissions, userRoles, userPermissions, rolePermissions})
+	if e != nil {
+		return result, e
+	}
+	mac := hmac.New(sha256.New, s.key[:])
+	mac.Write(data)
+	result.Revision = hex.EncodeToString(mac.Sum(nil))
+	return result, nil
+}
+func normalize(input *Input) error {
+	if len(input.Revision) != 64 || len(input.Hosts) > 1000 || len(input.Clusters) > 1000 {
+		return ErrInvalid
+	}
+	seen := map[string]bool{}
+	for _, id := range input.Hosts {
+		if id == "" || len(id) > 36 || seen[id] {
+			return ErrInvalid
+		}
+		seen[id] = true
+	}
+	sort.Strings(input.Hosts)
+	seen = map[string]bool{}
+	for i := range input.Clusters {
+		c := &input.Clusters[i]
+		if _, err := uuid.Parse(c.ID); err != nil || seen[c.ID] {
+			return ErrInvalid
+		}
+		seen[c.ID] = true
+		if c.AllNamespaces && len(c.Namespaces) > 0 || !c.AllNamespaces && len(c.Namespaces) == 0 || len(c.Namespaces) > 1000 {
+			return ErrInvalid
+		}
+		ns := map[string]bool{}
+		for _, n := range c.Namespaces {
+			if strings.TrimSpace(n) != n || len(validation.IsDNS1123Label(n)) > 0 || ns[n] {
+				return ErrInvalid
+			}
+			ns[n] = true
+		}
+		sort.Strings(c.Namespaces)
+		if c.Namespaces == nil {
+			c.Namespaces = []string{}
+		}
+	}
+	sort.Slice(input.Clusters, func(i, j int) bool { return input.Clusters[i].ID < input.Clusters[j].ID })
+	return nil
+}
+
+// Put 在项目行锁内复核签名、当前身份、资源归属与委派能力，并将审计和变更原子提交。
+func (s *Service) Put(ctx context.Context, projectID string, actor *model.User, input Input, recordAudit func(*gorm.DB, Catalog, Input) error) (err error) {
+	defer func() {
+		if err != nil {
+			err = s.fail(ctx, "infrastructure_authorization_save", projectID, err)
+		}
+	}()
+	if err = normalize(&input); err != nil {
+		return err
+	}
+	if actor == nil || recordAudit == nil {
+		return ErrForbidden
+	}
+	if _, _, _, _, err = s.authorize(ctx, s.db, projectID, actor, access.PermissionProjectResourceAssign); err != nil {
+		return err
+	}
+	err = s.db.WithContext(neutralContext(ctx, actor.ID)).Transaction(func(tx *gorm.DB) error {
+		locked := tx.Model(&model.Project{}).Where("uuid = ?", projectID).UpdateColumn("updated_at", gorm.Expr("updated_at"))
+		if locked.Error != nil {
+			return locked.Error
+		}
+		// MySQL 默认报告实际改变的行数；无变化更新仍取得行锁，存在性由下方 First 核验。
+		project, current, ch, cc, e := s.authorize(ctx, tx, projectID, actor, access.PermissionProjectResourceAssign)
+		if e != nil {
+			return e
+		}
+		// PUT 也须拥有读取预览所需权限。
+		if !current.Permissions[access.PermissionProjectResourceRead] {
+			return ErrForbidden
+		}
+		allowed, e := s.access.HasCasbinPermission(ctx, &current.User, access.PermissionProjectResourceRead)
+		if e != nil {
+			return e
+		}
+		if !allowed {
+			return ErrForbidden
+		}
+		before, e := s.catalog(ctx, tx, project, current, ch, cc, true)
+		if e != nil {
+			return e
+		}
+		if before.Mode == "inherited" && (!ch || !cc) {
+			return ErrForbidden
+		}
+		if !hmac.Equal([]byte(before.Revision), []byte(input.Revision)) {
+			return ErrConflict
+		}
+		availableHosts := map[string]bool{}
+		availableClusters := map[string]bool{}
+		previousHosts := []string{}
+		previousClusters := []ClusterInput{}
+		for _, h := range before.Hosts {
+			availableHosts[h.ID] = h.Available
+			if h.Selected {
+				previousHosts = append(previousHosts, h.ID)
+			}
+		}
+		for _, c := range before.Clusters {
+			availableClusters[c.ID] = c.Available
+			if c.Selected {
+				previousClusters = append(previousClusters, ClusterInput{c.ID, c.AllNamespaces, c.Namespaces})
+			}
+		}
+		if !ch && !slices.Equal(previousHosts, input.Hosts) {
+			return ErrForbidden
+		}
+		if !cc {
+			a, _ := json.Marshal(previousClusters)
+			b, _ := json.Marshal(input.Clusters)
+			if string(a) != string(b) {
+				return ErrForbidden
+			}
+		}
+		for _, id := range input.Hosts {
+			if ch && !availableHosts[id] {
+				return ErrInvalid
+			}
+		}
+		for _, c := range input.Clusters {
+			if cc && !availableClusters[c.ID] {
+				return ErrInvalid
+			}
+		}
+		var config model.ProjectInfrastructureAuthorization
+		e = tx.First(&config, "project_id = ?", projectID).Error
+		now := time.Now().UTC()
+		if errors.Is(e, gorm.ErrRecordNotFound) {
+			config = model.ProjectInfrastructureAuthorization{ID: uuid.NewString(), ProjectID: projectID, Revision: 1, UpdatedBy: actor.ID, UpdatedAt: now}
+			if e = tx.Create(&config).Error; e != nil {
+				return e
+			}
+		} else if e != nil {
+			return e
+		} else {
+			if e = tx.Model(&config).Updates(map[string]any{"revision": gorm.Expr("revision + 1"), "updated_by": actor.ID, "updated_at": now}).Error; e != nil {
+				return e
+			}
+		}
+		if e = tx.Where("project_id = ?", projectID).Delete(&model.ProjectInfrastructureHostGrant{}).Error; e != nil {
+			return e
+		}
+		if e = tx.Where("project_id = ?", projectID).Delete(&model.ProjectInfrastructureClusterGrant{}).Error; e != nil {
+			return e
+		}
+		hosts := make([]model.ProjectInfrastructureHostGrant, 0, len(input.Hosts))
+		for _, id := range input.Hosts {
+			hosts = append(hosts, model.ProjectInfrastructureHostGrant{ID: uuid.NewString(), ProjectID: projectID, HostID: id})
+		}
+		clusters := make([]model.ProjectInfrastructureClusterGrant, 0, len(input.Clusters))
+		for _, c := range input.Clusters {
+			clusters = append(clusters, model.ProjectInfrastructureClusterGrant{ID: uuid.NewString(), ProjectID: projectID, ClusterID: c.ID, AllNamespaces: c.AllNamespaces, Namespaces: c.Namespaces})
+		}
+		if len(hosts) > 0 {
+			if e = tx.CreateInBatches(hosts, 200).Error; e != nil {
+				return e
+			}
+		}
+		if len(clusters) > 0 {
+			if e = tx.CreateInBatches(clusters, 200).Error; e != nil {
+				return e
+			}
+		}
+		return recordAudit(tx, before, input)
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	return err
+}

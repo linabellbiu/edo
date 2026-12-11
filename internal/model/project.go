@@ -29,7 +29,7 @@ type Project struct {
 func (Project) TableName() string { return "projects" }
 
 // ProjectMember 只表达“该用户可访问该项目”的访问范围，不携带任何角色。
-// 用户在项目内的权限由全局用户角色（user_roles）加项目成员资格共同决定。
+// 继承模式使用全局授权，独立模式使用该项目的成员角色和例外；成员资格本身不授予业务权限。
 type ProjectMember struct {
 	RowID     uint64    `gorm:"column:id;primaryKey;autoIncrement" json:"row_id"`
 	ProjectID string    `gorm:"type:varchar(36);not null;uniqueIndex:ux_project_member_identity" json:"project_id"`

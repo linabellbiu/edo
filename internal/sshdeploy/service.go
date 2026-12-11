@@ -26,7 +26,9 @@ import (
 	"gorm.io/gorm"
 
 	"edo/internal/config"
+	"edo/internal/database"
 	"edo/internal/hostcredential"
+	"edo/internal/infrastructure"
 	"edo/internal/model"
 	"edo/internal/secret"
 	"edo/internal/sshclient"
@@ -367,6 +369,10 @@ func withArtifactEnvironment(environment map[string]string, artifactPath, digest
 }
 
 func (s *Service) loadHost(ctx context.Context, input Input) (model.Host, sshclient.Bundle, error) {
+	scope, _ := database.DepartmentScopeFromContext(ctx)
+	if err := infrastructure.RequireHost(s.db, ctx, scope.ProjectID, scope.UserID, input.HostID); err != nil {
+		return model.Host{}, sshclient.Bundle{}, err
+	}
 	var host model.Host
 	if err := s.db.WithContext(ctx).First(&host, "uuid = ? AND is_active = ?", input.HostID, true).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {

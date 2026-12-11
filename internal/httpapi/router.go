@@ -25,6 +25,7 @@ import (
 	environmentmanager "edo/internal/environment"
 	hostmanager "edo/internal/host"
 	"edo/internal/identity"
+	"edo/internal/infrastructure"
 	"edo/internal/k3s"
 	"edo/internal/kube"
 	"edo/internal/logging"
@@ -63,6 +64,7 @@ type Dependencies struct {
 	Repositories           *repository.Service
 	ProjectTransfers       *projecttransfer.Service
 	ProjectResources       *projectresource.Service
+	ProjectInfrastructure  *infrastructure.Service
 	ApplicationAssignments *applicationassignment.Service
 	Pipelines              *pipeline.Service
 	SQLChanges             *sqlchange.Service
@@ -136,6 +138,8 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	protected.GET("/projects", projectAPI.list)
 	protected.POST("/projects", auditAction(deps.Audits, deps.Logger, "project.create", "project"), requirePermission(deps.Access, deps.Logger, "project.create"), projectAPI.create)
 	protected.GET("/projects/:id", projectAPI.detail)
+	protected.GET("/projects/:id/authorization", requirePermission(deps.Access, deps.Logger, "project.member.update"), projectAPI.authorization)
+	protected.PUT("/projects/:id/authorization", auditAction(deps.Audits, deps.Logger, "project.member.update", "project"), requirePermission(deps.Access, deps.Logger, "project.member.update"), projectAPI.saveAuthorization)
 	protected.PUT("/projects/:id", auditAction(deps.Audits, deps.Logger, "project.update", "project"), projectAPI.update)
 	protected.DELETE("/projects/:id", auditAction(deps.Audits, deps.Logger, "project.delete", "project"), projectAPI.remove)
 	protected.PUT("/projects/:id/members/:user_id", auditAction(deps.Audits, deps.Logger, "project.member.update", "project"), projectAPI.addMember)
@@ -145,6 +149,9 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	protected.Use(realtimeMutation(deps.Realtime))
 	protected.Use(projectResourceAccess(deps))
 	registerProjectResourceRoutes(protected, deps)
+	if deps.ProjectInfrastructure != nil {
+		RegisterInfrastructureAuthorizationRoutes(protected, deps.ProjectInfrastructure, deps)
+	}
 	registerProjectTransferRoutes(protected, deps)
 	registerApplicationAssignmentRoutes(protected, deps)
 	registerK3sRoutes(protected, deps)

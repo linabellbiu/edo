@@ -13,6 +13,7 @@ import (
 	"edo/internal/cicd"
 	"edo/internal/configfile"
 	"edo/internal/deployment"
+	"edo/internal/infrastructure"
 	"edo/internal/kube"
 	"edo/internal/model"
 	"edo/internal/pipeline"
@@ -812,6 +813,10 @@ func (h pipelineHandler) getRun(c *gin.Context) {
 func (h pipelineHandler) writeError(c *gin.Context, operation string, err error) {
 	h.logger.Warn("持续交付操作失败", "operation", operation, "request_id", requestIDFrom(c), "resource_id", c.Param("id"), "err", err)
 	switch {
+	case errors.Is(err, infrastructure.ErrDenied):
+		writeError(c, http.StatusForbidden, "project_infrastructure_denied", infrastructure.ErrDenied.Error())
+	case errors.Is(err, infrastructure.ErrUnavailable):
+		writeError(c, http.StatusServiceUnavailable, "project_infrastructure_unavailable", infrastructure.ErrUnavailable.Error())
 	case errors.Is(err, pipeline.ErrApplicationProjectResourceRemoved):
 		writeError(c, http.StatusForbidden, "application_project_resource_removed", pipeline.ErrApplicationProjectResourceRemoved.Error())
 	case errors.Is(err, pipeline.ErrApplicationProjectResourceUnavailable):
