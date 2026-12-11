@@ -271,15 +271,19 @@ for(const [page,path]of pages)test(`${page}确认的真实403继续reject，不�
  assert.equal(h.calls.filter(item=>item.method!=='get').length,1)
 })
 
-test('项目成员权限确认收到ACK后resolve且不恢复旧详情',async t=>{
+test('项目成员确认收到ACK后保留同身份只读快照，不回填受理正文或重放写入',async t=>{
  const h=view(t,'../src/views/ProjectsView.vue')
  h.state.selected.value={project:{id:'project-a',name:'合成项目'},members:[{user_id:'target',username:'合成成员',nickname:'合成成员'}],users:[{id:'target',username:'合成成员',nickname:'合成成员'}],roles:[],permissions:[],catalog:[]}
+ const original=h.state.selected.value
  h.state.removeMember('target')
  const saving=h.confirmations[0].onOk();await tick();h.stale();h.respond(204)
  await assert.doesNotReject(saving)
- assert.equal(h.state.selected.value,null)
+ assert.equal(h.state.selected.value,original)
+ assert.equal(h.state.can('project.member.update'),false)
+ assert.equal(JSON.stringify(h.state.selected.value).includes('synthetic-old-response-not-for-ui'),false)
  assert.deepEqual(h.notifications.map(item=>item.kind),['info'])
  assert.equal(h.calls.filter(item=>item.method!=='get').length,1)
+ h.identity.user.id='other';assert.equal(h.state.selected.value,null)
 })
 
 test('Organization ACK后只在ready恢复有界只读目录，不留下已删除旧行',async t=>{

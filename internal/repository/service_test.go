@@ -180,7 +180,7 @@ func TestRepositoryDeleteBlocksFrozenRunAndPendingWriteback(t *testing.T) {
 	if err := db.Model(&run).Update("repository_check_state", "success").Error; err != nil {
 		t.Fatal(err)
 	}
-	check := model.RepositoryCheckDelivery{ID: "report-frozen-repo", DeliveryKey: "report-frozen-repo", PipelineRunID: run.ID, RepositoryID: old.ID, Status: "pending"}
+	check := model.RepositoryCheckDelivery{ID: "report-frozen-repo", DeliveryKey: "report-frozen-repo", PipelineRunID: run.ID, RepositoryID: old.ID, Status: "pending", NextAttemptAt: time.Now().UTC()}
 	if err := db.Create(&check).Error; err != nil {
 		t.Fatal(err)
 	}

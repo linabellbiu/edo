@@ -56,7 +56,7 @@ test('项目详情快速切换丢弃迟到响应，关闭后也不会重新打�
  const c=state.detail('c');state.closeDetail();pending[2](detail('c'));await c
  assert.equal(state.open.value,false);assert.equal(state.selected.value,null)
 })
-test('项目详情检查态关闭编辑层且阻止旧超级管理员授权与迟到详情恢复',async t=>{
+test('项目详情临时核验保留同身份草稿，真实失权才清理且迟到响应不能恢复',async t=>{
  const pending=[],auth=vue.reactive({authorizationState:'ready',user:{id:'me',is_superuser:true},canAny:()=>true})
  const component=load('../src/views/ProjectsView.vue',{vue:{...vue,onMounted(){},onBeforeUnmount(){}},'vue-i18n':{useI18n:()=>({t:key=>key})},'@/stores/auth':{useAuthStore:()=>auth},'@/api/client':{__esModule:true,default:{get:()=>new Promise(resolve=>pending.push(resolve))}},'ant-design-vue':{message:{error:assert.fail}}}).default
  const scope=vue.effectScope();let state
@@ -64,14 +64,18 @@ test('项目详情检查态关闭编辑层且阻止旧超级管理员授权与�
  const first=state.detail('a');pending[0]({data:{project:{id:'a'},members:[],users:[],roles:[],permissions:[],catalog:[]}});await first
  state.formOpen.value=true
  assert.equal(state.can('project.member.update'),true)
- const old=state.detail('b')
+ const original=state.selected.value,old=state.detail('b')
  auth.authorizationState='checking'
+ assert.equal(state.open.value,true);assert.equal(state.formOpen.value,true)
+ assert.equal(state.selected.value,original);assert.equal(state.can('project.member.update'),false)
+ await state.detail('c');assert.equal(pending.length,2)
+ pending[1]({data:{project:{id:'b'},members:[],users:[],roles:[],permissions:['project.member.update'],catalog:[]}});await old
+ assert.equal(state.selected.value,original);assert.equal(state.selected.value.project.id,'a')
+ auth.authorizationState='unavailable'
+ assert.equal(state.can('project.member.update'),false);assert.equal(state.selected.value,original)
+ auth.user={...auth.user,is_superuser:false,permissions:[]}
  assert.equal(state.open.value,false);assert.equal(state.formOpen.value,false)
  assert.equal(state.selected.value,null);assert.equal(state.can('project.member.update'),false)
- pending[1]({data:{project:{id:'b'},members:[],users:[],roles:[],permissions:['project.member.update'],catalog:[]}});await old
- assert.equal(state.selected.value,null)
- auth.authorizationState='unavailable'
- assert.equal(state.can('project.member.update'),false)
 })
 test('项目目录恢复时只读重取，检查前的豁免GET和换用户旧响应不能恢复旧目录',async t=>{
  const pending=[],unmount=[],auth=vue.reactive({authorizationState:'ready',user:{id:'me',permissions:[]},canAny:()=>false})
