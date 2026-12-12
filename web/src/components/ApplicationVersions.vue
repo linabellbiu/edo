@@ -171,19 +171,20 @@ void load()
       <article v-for="row in rows" :key="row.id" class="version-row">
         <div class="version-head">
           <a-checkbox :value="row.id" :disabled="selected.length===2&&!selected.includes(row.id)" :aria-label="'比较版本 #'+row.number">#{{ row.number }}</a-checkbox>
-          <a-tag v-if="current.has(row.id)" color="success">当前位置</a-tag>
+          <a-tag v-if="current.has(row.id)" color="success">当前版本</a-tag>
           <a-tag v-if="row.operation==='rollback'">回退</a-tag>
           <time>{{ formatDateTime(row.finished_at||row.created_at) }}</time>
         </div>
         <div class="version-data">
           <strong v-copy-full-text tabindex="0" :title="location(row)">{{ location(row) }}</strong>
           <span v-copy-full-text tabindex="0">{{ row.workflow_name }} · {{ row.ref || '—' }} {{ row.commit_sha }}</span>
+          <span v-if="row.deployment_plan_kind==='compose_stack'" class="version-stack">Compose 项目包含多项服务，不能按单个制品晋级或回退。</span>
           <code v-if="row.artifact_name || row.image" v-copy-full-text tabindex="0">{{ row.artifact_name || row.image }}</code>
           <code v-if="row.digest" v-copy-full-text tabindex="0">{{ row.digest }}</code>
         </div>
         <div class="version-actions">
           <a-button size="small" @click="showRun(row.pipeline_run_id)">运行记录</a-button>
-          <a-button v-if="canPromote&&row.artifact_id&&row.digest&&row.artifact_status==='available'" size="small" type="primary" @click="source=row">晋级</a-button>
+          <a-button v-if="canPromote&&row.deployment_plan_kind!=='compose_stack'&&row.artifact_id&&row.digest&&row.artifact_status==='available'" size="small" type="primary" @click="source=row">晋级</a-button>
           <a-button v-if="canRollback&&current.has(row.id)&&['docker','compose','kubernetes'].includes(row.deployment_plan_kind)&&row.previous_image" size="small" @click="emit('rollback',row.id)">回退上一镜像</a-button>
         </div>
       </article>
@@ -229,6 +230,7 @@ void load()
 .version-head time, .version-data span, .version-data code { color:var(--edo-muted); }
 .version-data { gap:3px; }
 .version-data > * { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.version-data > .version-stack { white-space:normal; }
 .version-error { color:var(--edo-danger,#c63858); }
 .version-comparison { width:100%; border-collapse:collapse; table-layout:fixed; font-size:13px; }
 .version-comparison td, .version-comparison th { padding:8px; border-bottom:1px solid var(--edo-border); text-align:left; overflow-wrap:anywhere; }

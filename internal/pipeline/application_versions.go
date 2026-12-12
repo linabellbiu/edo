@@ -11,6 +11,8 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"edo/internal/artifact"
+	"edo/internal/dockerengine"
 	"edo/internal/model"
 )
 
@@ -156,6 +158,43 @@ func promotionPlan(snapshot *workflowSnapshot, source model.DeploymentRecord, st
 	return preview, build, nil
 }
 
+// 发布历史与制品都必须指向同一份不可变内容。不能仅凭一个仍可用的制品 UUID 晋级。
+func (s *Service) checkPromotionArtifact(ctx context.Context, source model.DeploymentRecord, stored model.Artifact) error {
+	if source.DeploymentPlanKind == model.DeploymentPlanComposeStack || stored.ID == "" || source.ArtifactID != stored.ID || !dockerengine.IsValidImageID(stored.Digest) {
+		return ErrPromotionUnavailable
+	}
+	switch stored.StorageKind {
+	case model.ArtifactStorageKindRegistry:
+		if stored.Kind != model.ArtifactKindOCIImage || stored.ImageRegistryID == "" || source.ExpectedImageID != "" {
+			return ErrPromotionUnavailable
+		}
+		var registry model.ImageRegistry
+		err := s.db.WithContext(ctx).Select("endpoint", "namespace").Where("uuid = ? AND is_active = ? AND project_id = ? AND department_id = ?", stored.ImageRegistryID, true, stored.ProjectID, stored.DepartmentID).First(&registry).Error
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrPromotionUnavailable
+			}
+			return err
+		}
+		if !artifact.RegistryImageMatches(stored.ImageRef, stored.Digest, registry.Endpoint, registry.Namespace) ||
+			!artifact.RegistryImageMatches(source.Image, stored.Digest, registry.Endpoint, registry.Namespace) {
+			return ErrPromotionUnavailable
+		}
+	case model.ArtifactStorageKindDockerDaemon:
+		if stored.Kind != model.ArtifactKindOCIImage || stored.LocalImageID != stored.Digest || source.ExpectedImageID != stored.Digest ||
+			stored.RuntimeID != dockerengine.LocalEndpointID || !dockerengine.IsEDOLocalImage(stored.ImageRef) {
+			return ErrPromotionUnavailable
+		}
+	case model.ArtifactStorageKindLocalFile:
+		if stored.Kind != model.ArtifactKindFileBundle || source.Image != "" || source.ExpectedImageID != "" {
+			return ErrPromotionUnavailable
+		}
+	default:
+		return ErrPromotionUnavailable
+	}
+	return nil
+}
+
 func (s *Service) PromoteVersion(ctx context.Context, appID, deploymentID, actorID string, input VersionPromotion, previewOnly bool) (*PromotionPreview, *model.PipelineRun, error) {
 	app, err := s.FindApplication(ctx, appID)
 	if err != nil {
@@ -173,7 +212,9 @@ func (s *Service) PromoteVersion(ctx context.Context, appID, deploymentID, actor
 		return nil, nil, ErrPromotionTarget
 	}
 	var source model.DeploymentRecord
-	if err := s.db.WithContext(ctx).Select("uuid", "application_id", "artifact_id", "target_id", "host_id", "runtime_id", "namespace", "workload_name", "container_name", "working_directory", "updated_at").
+	runs := s.db.WithContext(ctx).Model(&model.PipelineRun{}).Select("uuid").Where("application_id = ? AND department_id = ? AND project_id = ?", app.ID, app.DepartmentID, app.ProjectID)
+	if err := s.db.WithContext(ctx).Select("uuid", "application_id", "artifact_id", "image", "expected_image_id", "deployment_plan_kind", "target_id", "host_id", "runtime_id", "namespace", "workload_name", "container_name", "working_directory", "updated_at").
+		Where("pipeline_run_id IN (?)", runs).
 		Where("uuid = ? AND application_id = ? AND department_id = ? AND project_id = ? AND status = ?", deploymentID, app.ID, app.DepartmentID, app.ProjectID, model.DeploymentSucceeded).First(&source).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil, ErrPromotionUnavailable
@@ -188,6 +229,9 @@ func (s *Service) PromoteVersion(ctx context.Context, appID, deploymentID, actor
 	if stored.ProjectID != app.ProjectID || stored.DepartmentID != app.DepartmentID || producer.ProjectID != app.ProjectID || producer.DepartmentID != app.DepartmentID ||
 		stored.Digest == "" || producer.CommitSHA == "" || producer.Ref == "" || source.TargetID == "" {
 		return nil, nil, ErrPromotionUnavailable
+	}
+	if err := s.checkPromotionArtifact(ctx, source, stored); err != nil {
+		return nil, nil, err
 	}
 	trigger := manualWorkflowSource(workflow, producer.Ref, "")
 	if trigger == nil {
@@ -263,7 +307,14 @@ func (s *Service) PromoteVersion(ctx context.Context, appID, deploymentID, actor
 		if count != 1 {
 			return ErrPromotionChanged
 		}
-		if err := tx.Model(&model.Artifact{}).Where("uuid = ? AND application_id = ? AND digest = ? AND status = ?", stored.ID, app.ID, stored.Digest, model.ArtifactStatusAvailable).Count(&count).Error; err != nil {
+		if err := tx.Model(&model.DeploymentRecord{}).Where("uuid = ? AND application_id = ? AND status = ? AND target_id = ? AND artifact_id = ? AND image = ? AND expected_image_id = ?", source.ID, app.ID, model.DeploymentSucceeded, source.TargetID, stored.ID, source.Image, source.ExpectedImageID).Count(&count).Error; err != nil {
+			return err
+		}
+		if count != 1 {
+			return ErrPromotionChanged
+		}
+		if err := tx.Model(&model.Artifact{}).Where("uuid = ? AND application_id = ? AND digest = ? AND status = ?", stored.ID, app.ID, stored.Digest, model.ArtifactStatusAvailable).
+			Where("build_run_id = ? AND storage_kind = ? AND image_ref = ? AND image_registry_id = ? AND local_image_id = ?", stored.BuildRunID, stored.StorageKind, stored.ImageRef, stored.ImageRegistryID, stored.LocalImageID).Count(&count).Error; err != nil {
 			return err
 		}
 		if count != 1 {

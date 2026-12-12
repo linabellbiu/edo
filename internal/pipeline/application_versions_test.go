@@ -26,7 +26,7 @@ func TestVersionPromotionPreservesGatesAndArtifact(t *testing.T) {
 	}
 	stored.StorageKind = model.ArtifactStorageKindRegistry
 	stored.ImageRegistryID = registry.ID
-	stored.ImageRef = "registry.example.com/repo/app@" + stored.Digest
+	stored.ImageRef = "registry.example.com/edo/app@" + stored.Digest
 	stored.RuntimeID, stored.LocalImageID = "", ""
 	if err := db.Save(stored).Error; err != nil {
 		t.Fatal(err)
@@ -64,6 +64,20 @@ func TestVersionPromotionPreservesGatesAndArtifact(t *testing.T) {
 	_, again, err := s.PromoteVersion(ctx, app.ID, source.ID, "admin", req, false)
 	if err != nil || again.ID != created.ID {
 		t.Fatalf("重复提交未复用运行 %+v %v", again, err)
+	}
+	for _, kind := range []string{"compose_stack", "image", "tag"} {
+		broken := source
+		switch kind {
+		case "compose_stack":
+			broken.DeploymentPlanKind = model.DeploymentPlanComposeStack
+		case "image":
+			broken.Image = "registry.example.com/edo/app@sha256:" + strings.Repeat("c", 64)
+		case "tag":
+			broken.Image = "registry.example.com/edo/app:latest"
+		}
+		if err := s.checkPromotionArtifact(ctx, broken, *stored); !errors.Is(err, ErrPromotionUnavailable) {
+			t.Fatalf("来源异常未阻断 %s %v", kind, err)
+		}
 	}
 	if err := db.Model(&source).Update("target_id", preview.Targets[0].ID).Error; err != nil {
 		t.Fatal(err)
