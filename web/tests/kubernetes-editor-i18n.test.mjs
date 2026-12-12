@@ -101,7 +101,9 @@ for (const locale of Object.keys(expected)) {
 
 test('生产编辑器随全局语言切换更新两组翻译，不保留旧语言或局部回退', async t => {
   const h = mountEditor(t, 'zh-CN')
+  assert.equal(h.state.editorTitle.value, '编辑路由')
   h.i18n.global.locale.value = 'en-US'; await vue.nextTick()
+  assert.equal(h.state.editorTitle.value, 'Edit Ingress')
   assert.deepEqual(h.text(), Object.values(expected['en-US']))
   h.i18n.global.locale.value = 'zh-CN'; await vue.nextTick()
   assert.deepEqual(h.text(), Object.values(expected['zh-CN']))

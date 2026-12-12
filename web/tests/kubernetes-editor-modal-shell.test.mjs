@@ -24,7 +24,7 @@ const settle=async()=>{await vue.nextTick();await Promise.resolve();await vue.ne
 function editor(){
  const events=[],dialogs=[],calls=[],props=vue.reactive({open:true,cluster:'local-test',namespace:'team',type:api.kubeTypes.find(item=>item.resource==='configmaps'),object:object()})
  const component=load('../src/components/KubeResourceEditor.vue',{
-  vue,'vue-i18n':{useI18n:()=>({t:key=>key})},
+  vue,'vue-i18n':{useI18n:()=>({t:(key,args)=>key==='k8s.editorTitle'?args.action+args.resource:key})},
   'ant-design-vue':{Modal:{confirm:options=>{const dialog={...options,destroy(){},update(){}};dialogs.push(dialog);return dialog}},message:{success:value=>events.push(['success',value])}},
   '@/api/kubernetes':api,'@/api/client':{__esModule:true,default:Object.fromEntries(['get','post','request'].map(method=>[method,async()=>{calls.push(method);throw new Error('外壳测试不应发起请求')}]))},
   '@/utils/kubernetesWorkloadForm':load('../src/utils/kubernetesWorkloadForm.ts',{'@/api/kubernetes':api}),
@@ -134,4 +134,20 @@ test('窄屏面板内边距与吸顶偏移一致，内容不从导航上方露�
  assert.deepEqual(shellCSS.errors,[]);assert.deepEqual(tabsCSS.errors,[])
  assert.match(shellCSS.code,/@media\s*\(max-width:\s*760px\)\s*\{\s*\.kube-resource-editor-modal \.ant-modal-body\s*\{\s*padding:\s*16px/)
  assert.match(tabsCSS.code,/@media\s*\(max-width:\s*760px\)[\s\S]*\.workload-editor-tabs[^}]*top:\s*-16px/)
+})
+
+test('工作负载两层页签为更多菜单保留固定空间，折叠与展开不改变已测量的宽度', () => {
+ const tabs = descriptor.styles.find(item => item.content.includes('.pod-template-tabs > :deep(.ant-tabs-nav)'))
+ const css = compileStyle({source:tabs.content,filename:'KubeResourceEditor.vue',id:'data-v-kube-modal-shell',scoped:tabs.scoped})
+ assert.deepEqual(css.errors, [])
+ const nav = css.code.match(/\.workload-editor-tabs[^{}]+\.ant-tabs-nav,\s*\.pod-template-tabs[^{}]+\.ant-tabs-nav\s*\{([^}]+)\}/)
+ assert.match(nav?.[1] ?? '', /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+32px/)
+ assert.match(css.code, /\.ant-tabs-nav-more\s*\{[^}]*width:\s*32px/)
+})
+
+test('容器导航选中只改变底色和文字，保留键盘焦点', () => {
+ const active = source.match(/\.container-navigation-item\.active\s*\{([^}]+)\}/)?.[1] ?? ''
+ assert.match(active, /background: var\(--edo-tabs-selected-bg\)/)
+ assert.doesNotMatch(active, /inset|border|outline/)
+ assert.match(source, /\.container-navigation-item:focus-visible/)
 })

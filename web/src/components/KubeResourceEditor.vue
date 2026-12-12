@@ -18,10 +18,14 @@ import { namespaceResourcePatch, readNamespaceResourceDraft, type NamespaceResou
 
 const props = defineProps<{open:boolean; cluster:string; type:KubeType; namespace:string; object?:KubeObject; returnToDetails?:boolean; clusterName?:string; namespaceOptions?:string[]; resourceTarget?:{container:string;writable:boolean}}>()
 const emit = defineEmits<{'update:open':[value:boolean]; saved:[updated?:KubeObject]}>()
-const { t } = useI18n({ useScope: 'global' })
+const { t, locale } = useI18n({ useScope: 'global' })
 const saving = ref(false), confirming=ref(false),error = ref('')
 const editorActive=computed(()=>props.open&&!saving.value&&!confirming.value)
 const editing = computed(() => Boolean(props.object))
+const editorTitle = computed(() => props.resourceTarget ? t('k8s.appPodResources') : t('k8s.editorTitle', {
+  action: t(editing.value ? 'k8s.edit' : 'k8s.create'),
+  resource: locale?.value === 'en-US' ? props.type.kind : t(`k8s.type_${props.type.resource}`),
+}))
 const workload = computed(() => ['Deployment','StatefulSet','DaemonSet','Job','CronJob','Pod'].includes(props.type.kind))
 const configuration = computed(() => ['ConfigMap','Secret'].includes(props.type.kind))
 const namespaceManagement = computed(() => props.type.group === 'namespaces')
@@ -335,7 +339,7 @@ async function submit(url:string,namespace:string,method:string,object:KubeObjec
 
 <template>
   <!-- 复用 Modal 的焦点管理与关闭恢复；非空动效名保留首次开窗的焦点生命周期。 -->
-  <a-modal :open="open" :title="resourceTarget?t('k8s.appPodResources'):`${t(editing?'k8s.edit':'k8s.create')}${t(`k8s.type_${type.resource}`)}`" :width="resourceTarget?'min(560px,96vw)':workload?'min(960px,96vw)':'min(800px,94vw)'" wrap-class-name="kube-resource-editor-modal" :focus-trigger-after-close="true" transition-name="kube-resource-editor-slide" mask-transition-name="" :mask-closable="!saving&&!confirming" :closable="!saving&&!confirming" :keyboard="!saving&&!confirming" @cancel="closeEditor">
+  <a-modal :open="open" :title="editorTitle" :width="resourceTarget?'min(560px,96vw)':workload?'min(960px,96vw)':'min(800px,94vw)'" wrap-class-name="kube-resource-editor-modal" :focus-trigger-after-close="true" transition-name="kube-resource-editor-slide" mask-transition-name="" :mask-closable="!saving&&!confirming" :closable="!saving&&!confirming" :keyboard="!saving&&!confirming" @cancel="closeEditor">
     <div class="editor-context">
       <span class="editor-kind">{{ type.kind }}</span>
       <span v-if="clusterName" class="editor-target-name">{{ clusterName }}</span>
@@ -589,6 +593,13 @@ async function submit(url:string,namespace:string,method:string,object:KubeObjec
 :is(.workload-editor-tabs,.config-editor-tabs) :deep(.ant-tabs-tab) { font-size: 13px; padding: 8px 0; }
 :is(.workload-editor-tabs,.config-editor-tabs) :deep(.ant-tabs-tab + .ant-tabs-tab) { margin-inline-start: 24px; }
 :is(.workload-editor-tabs,.config-editor-tabs) :deep(.ant-tabs-tab-active .ant-tabs-tab-btn) { color: var(--edo-tabs-selected-color); font-weight: 600; }
+/* 给折叠菜单保留同一列，避免显示“更多”后再次挤压被观测的页签区域。 */
+.workload-editor-tabs > :deep(.ant-tabs-nav),
+.pod-template-tabs > :deep(.ant-tabs-nav) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 32px;
+}
+.workload-editor-tabs :deep(.ant-tabs-nav-more) { width: 32px; padding: 0; }
 .pod-template-tabs > :deep(.ant-tabs-nav) { margin-bottom: 14px; }
 .pod-template-tabs > :deep(.ant-tabs-nav)::before { border: 0; }
 .pod-template-tabs > :deep(.ant-tabs-nav .ant-tabs-nav-list) { gap: var(--edo-tabs-item-gap); padding: 3px; border-radius: var(--edo-tabs-radius); background: var(--edo-surface-soft); }
@@ -643,7 +654,7 @@ async function submit(url:string,namespace:string,method:string,object:KubeObjec
 .container-navigation-item span { font-weight: 600; font-size: 13px; }
 .container-navigation-item small { font-size: 12px; color: var(--kube-input-muted); }
 .container-navigation .container-navigation-item:hover:not(:disabled) { background: var(--edo-primary-soft); }
-.container-navigation .container-navigation-item.active { color: var(--edo-tabs-selected-color); background: var(--edo-tabs-selected-bg); box-shadow: inset 3px 0 var(--edo-primary); }
+.container-navigation .container-navigation-item.active { color: var(--edo-tabs-selected-color); background: var(--edo-tabs-selected-bg); box-shadow: none; }
 .container-navigation .container-navigation-item:focus-visible { outline-offset: -2px; }
 .container-editor-panel > .section-heading, .editor-band, .network-rule-heading, .service-editor-section > header, .resource-fields h4 {
   margin: 0 0 12px;
@@ -683,6 +694,7 @@ async function submit(url:string,namespace:string,method:string,object:KubeObjec
   .numeric-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 126px), 1fr)); }
   .strategy-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 138px), 1fr)); gap: 0 10px; }
   .container-navigation-heading { align-content: start; }
+  .pod-template-tabs > :deep(.ant-tabs-nav .ant-tabs-tab) { padding-inline: 6px; }
   .storage-fields :deep(.ant-input) { max-width: 136px; }
 }
 </style>
