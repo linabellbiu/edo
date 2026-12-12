@@ -37,9 +37,12 @@ type applicationRequest struct {
 }
 
 type workflowCreateRequest struct {
-	Name               string `json:"name" binding:"max=128"`
-	WorkflowTemplateID string `json:"workflow_template_id" binding:"max=36"`
-	PresetKey          string `json:"preset_key" binding:"max=32"`
+	Name                     string `json:"name" binding:"max=128"`
+	WorkflowTemplateID       string `json:"workflow_template_id" binding:"max=36"`
+	PresetKey                string `json:"preset_key" binding:"max=32"`
+	Draft                    bool   `json:"draft"`
+	ComposePath              string `json:"compose_path" binding:"max=64"`
+	ExpectedTemplateRevision uint64 `json:"expected_template_revision"`
 }
 
 type workflowRequest struct {
@@ -253,6 +256,7 @@ func (h pipelineHandler) listWorkflows(c *gin.Context) {
 func (h pipelineHandler) createWorkflow(c *gin.Context) {
 	var request workflowCreateRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
+		h.logger.WarnContext(c.Request.Context(), "创建流水线请求无效", "operation", "workflow_create_bind", "application_id", c.Param("id"), "err", err)
 		writeError(c, http.StatusBadRequest, "invalid_workflow", pipeline.ErrInvalidWorkflow.Error())
 		return
 	}
@@ -264,6 +268,7 @@ func (h pipelineHandler) createWorkflow(c *gin.Context) {
 	}
 	result, err := h.service.CreateApplicationWorkflow(pipelineRequestContext(c), c.Param("id"), actor.ID, pipeline.WorkflowCreateInput{
 		Name: request.Name, WorkflowTemplateID: request.WorkflowTemplateID, PresetKey: request.PresetKey,
+		Draft: request.Draft, ComposePath: request.ComposePath, ExpectedTemplateRevision: request.ExpectedTemplateRevision,
 	})
 	if err != nil {
 		h.writeError(c, "workflow_create", err)

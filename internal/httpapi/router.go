@@ -267,6 +267,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	protected.POST("/applications/:id/artifacts/upload", auditAction(deps.Audits, deps.Logger, "artifact.upload", "artifact"), requirePermission(deps.Access, deps.Logger, "artifact.create"), sharedApplicationAccess(deps), artifactAPI.upload)
 	protected.POST("/workflows/compose-services", requirePermission(deps.Access, deps.Logger, "workflow.read"), sharedApplicationAccess(deps), pipelineAPI.composeServices)
 	protected.POST("/applications/:id/compose-file", requirePermission(deps.Access, deps.Logger, "workflow.read"), requirePermission(deps.Access, deps.Logger, "repository.read"), sharedApplicationAccess(deps), pipelineAPI.detectComposeFile)
+	protected.POST("/applications/:id/delivery-profile", requirePermission(deps.Access, deps.Logger, "workflow.read"), requirePermission(deps.Access, deps.Logger, "repository.read"), sharedApplicationAccess(deps), pipelineAPI.detectDeliveryProfile)
 	protected.POST("/applications/:id/compose-services", requirePermission(deps.Access, deps.Logger, "workflow.read"), sharedApplicationAccess(deps), pipelineAPI.composeServices)
 	protected.GET("/applications/:id/workflows", requirePermission(deps.Access, deps.Logger, "workflow.read"), sharedApplicationAccess(deps), pipelineAPI.listWorkflows)
 	protected.POST("/applications/:id/workflows", auditAction(deps.Audits, deps.Logger, "workflow.create", "release_workflow"), requirePermission(deps.Access, deps.Logger, "workflow.create"), sharedApplicationAccess(deps), pipelineAPI.createWorkflow)

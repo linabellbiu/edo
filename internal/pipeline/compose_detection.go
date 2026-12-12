@@ -21,11 +21,27 @@ type ComposeFileDetection struct {
 
 // DetectRepositoryComposeFile 只检测固定 Commit 的仓库根目录；不返回正文，也不执行 Compose。
 func (s *Service) DetectRepositoryComposeFile(ctx context.Context, applicationID, requestedRef string) (*ComposeFileDetection, error) {
+	profile, err := s.DetectDeliveryProfile(ctx, applicationID, requestedRef)
+	if err != nil {
+		return nil, err
+	}
+	return &ComposeFileDetection{CommitSHA: profile.CommitSHA, Path: profile.ComposePath}, nil
+}
+
+// DeliveryProfile 只公开已登记的构建标志和 Compose 文件名，不返回其他文件及文件内容。
+type DeliveryProfile struct {
+	CommitSHA   string   `json:"commit_sha"`
+	Ref         string   `json:"ref"`
+	ComposePath string   `json:"compose_path,omitempty"`
+	Markers     []string `json:"markers"`
+}
+
+func (s *Service) DetectDeliveryProfile(ctx context.Context, applicationID, requestedRef string) (*DeliveryProfile, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	app, err := s.FindApplication(ctx, applicationID)
 	if err != nil {
-		s.logger.WarnContext(ctx, "检测 Compose 文件时读取应用失败", "operation", "compose_file_detect_application", "application_id", applicationID, "err", err)
+		s.logger.WarnContext(ctx, "识别仓库文件时读取应用失败", "operation", "compose_file_detect_application", "application_id", applicationID, "err", err)
 		return nil, err
 	}
 	scope, err := s.deliveryScope(ctx)
@@ -55,11 +71,16 @@ func (s *Service) DetectRepositoryComposeFile(ctx context.Context, applicationID
 			regular[entry.Name()] = true
 		}
 	}
-	result := &ComposeFileDetection{CommitSHA: commit}
+	result := &DeliveryProfile{CommitSHA: commit, Ref: ref, Markers: []string{}}
+	for _, marker := range []string{"go.mod", "package.json", "pyproject.toml", "requirements.txt", "setup.py", "Dockerfile", "Chart.yaml"} {
+		if regular[marker] {
+			result.Markers = append(result.Markers, marker)
+		}
+	}
 	// 仅采用官方文件名优先级，避免默认 CLI 搜索父目录的行为。
 	for _, name := range composeRootFileNames {
 		if regular[name] {
-			result.Path = name
+			result.ComposePath = name
 			break
 		}
 	}

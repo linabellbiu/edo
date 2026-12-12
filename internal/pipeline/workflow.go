@@ -63,9 +63,12 @@ type WorkflowInput struct {
 }
 
 type WorkflowCreateInput struct {
-	Name               string
-	WorkflowTemplateID string
-	PresetKey          string
+	Name                     string
+	WorkflowTemplateID       string
+	PresetKey                string
+	Draft                    bool
+	ComposePath              string
+	ExpectedTemplateRevision uint64
 }
 
 type WorkflowIssue struct {
@@ -281,6 +284,9 @@ func (s *Service) CreateApplicationWorkflow(
 			return nil, err
 		}
 	}
+	if err := s.configureDeliveryDraft(ctx, applicationID, workflow, input); err != nil {
+		return nil, err
+	}
 	if err := s.freezeWorkflowPlanDefaults(ctx, s.db, workflow.Stages); err != nil {
 		return nil, err
 	}
@@ -298,6 +304,18 @@ func (s *Service) CreateApplicationWorkflow(
 		}
 		if err := (&Service{db: tx, logger: s.logger}).ValidateApplicationProjectResourceInputs(ctx, applicationID, map[string][]string{"workflow_template": {input.WorkflowTemplateID}}); err != nil {
 			return err
+		}
+		if input.ExpectedTemplateRevision != 0 {
+			var current model.ReleaseWorkflowTemplate
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("revision").Where("uuid = ? AND is_active = ?", input.WorkflowTemplateID, true).First(&current).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrWorkflowRevisionConflict
+				}
+				return err
+			}
+			if current.Revision != input.ExpectedTemplateRevision {
+				return ErrWorkflowRevisionConflict
+			}
 		}
 		if err := lockApplicationProjectReferences(ctx, tx); err != nil {
 			return err

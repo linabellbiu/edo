@@ -110,6 +110,13 @@ func TestDetectComposeFileHTTPMetadataAndAuthorization(t *testing.T) {
 		if response.Code != tc.status {
 			t.Fatalf("检测权限错误: %s %d %s", tc.name, response.Code, response.Body.String())
 		}
+		profile := performJSONRequest(t, f.router, http.MethodPost, "/api/v1/applications/"+app.ID+"/delivery-profile", map[string]any{}, reader)
+		if profile.Code != tc.status || strings.Contains(profile.Body.String(), "private-image") {
+			t.Fatalf("仓库识别权限或脱敏错误: %s %d %s", tc.name, profile.Code, profile.Body.String())
+		}
+		if tc.status == http.StatusOK && !strings.Contains(profile.Body.String(), `"compose_path":"docker-compose.yaml"`) {
+			t.Fatal("未返回可选的 Compose 路径")
+		}
 	}
 	calls := checkout.calls
 	if err := f.db.Model(&model.Application{}).Where("uuid = ?", app.ID).Update("project_id", "foreign-project").Error; err != nil {
