@@ -682,9 +682,9 @@ func dockerBuildEnvironment(host, tlsCertPath, configDirectory string, buildArgs
 			continue
 		}
 		switch strings.ToUpper(name) {
-		case "DOCKER_BUILDKIT", "DOCKER_AUTH_CONFIG":
+		case "DOCKER_BUILDKIT", "DOCKER_AUTH_CONFIG", "EDO_DOCKER_BUILDER_POOLS":
 			continue
-		case "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH":
+		case "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_TLS", "BUILDX_BUILDER", "BUILDKIT_HOST", "BUILDX_CONFIG":
 			if host != "" {
 				continue
 			}

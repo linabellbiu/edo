@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -47,6 +46,7 @@ type Worker struct {
 	config    config.Worker
 	ownerID   string
 	active    atomic.Int64
+	waiting   atomic.Int64
 	executed  atomic.Uint64
 	succeeded atomic.Uint64
 	failed    atomic.Uint64
@@ -65,6 +65,7 @@ type RuntimeStats struct {
 	Consumer  string `json:"consumer"`
 	Capacity  int    `json:"capacity"`
 	Active    int64  `json:"active"`
+	Waiting   int64  `json:"waiting"`
 	Executed  uint64 `json:"executed"`
 	Succeeded uint64 `json:"succeeded"`
 	Failed    uint64 `json:"failed"`
@@ -123,13 +124,10 @@ func (w *Worker) Run(ctx context.Context) error {
 	processorsDone := w.startProcessors(executionCtx, workQueue)
 	consumeContext, err := consumer.Consume(
 		func(message jetstream.Msg) {
-			select {
-			case workQueue <- message:
-			case <-ctx.Done():
-				w.nak(message, 5*time.Second, "shutdown")
-			}
+			w.enqueue(ctx, workQueue, message)
 		},
-		jetstream.PullMaxMessages(w.config.Concurrency),
+		// 未进入有界队列的消息应留在服务端，防止本地预取积压耗尽确认期限。
+		jetstream.PullMaxMessages(1),
 		jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
 			w.logger.Error("NATS Consumer 接收消息失败", "operation", "worker_consume", "consumer", ConsumerName, "err", err)
 		}),
@@ -170,25 +168,6 @@ func (w *Worker) Run(ctx context.Context) error {
 		}
 		return errors.New("NATS Consumer 意外停止")
 	}
-}
-
-func (w *Worker) startProcessors(ctx context.Context, workQueue <-chan queueMessage) <-chan struct{} {
-	done := make(chan struct{})
-	var processors sync.WaitGroup
-	processors.Add(w.config.Concurrency)
-	for range w.config.Concurrency {
-		go func() {
-			defer processors.Done()
-			for message := range workQueue {
-				w.process(ctx, message)
-			}
-		}()
-	}
-	go func() {
-		processors.Wait()
-		close(done)
-	}()
-	return done
 }
 
 func (w *Worker) process(runContext context.Context, message queueMessage) {
@@ -300,6 +279,7 @@ func (w *Worker) RuntimeStats() RuntimeStats {
 		Consumer:  ConsumerName,
 		Capacity:  w.config.Concurrency,
 		Active:    w.active.Load(),
+		Waiting:   w.waiting.Load(),
 		Executed:  w.executed.Load(),
 		Succeeded: w.succeeded.Load(),
 		Failed:    w.failed.Load(),

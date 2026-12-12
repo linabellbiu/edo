@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +24,8 @@ import (
 	"edo/internal/model"
 	"edo/internal/repository"
 )
+
+var errProjectBuild = errors.New("项目构建器执行失败，请检查构建日志")
 
 type buildExecutionContext struct {
 	run                  model.PipelineRun
@@ -148,6 +151,10 @@ func (s *Service) executeBuildTask(ctx context.Context, payload BuildTaskPayload
 		err = ErrPipelineExecutionConfig
 	}
 	if err != nil {
+		if errors.Is(err, dockerengine.ErrProjectBuilderUnavailable) || errors.Is(err, errProjectBuild) {
+			// 已选定的项目构建器失败后不能把同一任务自动发送至其他端点。
+			return s.finishBuildTaskFailure(ctx, runningState, false, "项目构建器排队或执行失败，请检查构建日志", err)
+		}
 		if errors.Is(err, cicd.ErrExecutionAuthorization) {
 			return s.finishBuildTaskFailure(ctx, runningState, false, "流水线执行授权已失效，请检查当前项目角色权限", err)
 		}
@@ -507,6 +514,21 @@ func (s *Service) executePipelineBuild(ctx context.Context, prepared *buildExecu
 			return nil, err
 		}
 		metadata.ProducerKind = model.BuildRunProducerDockerfile
+		var builder *dockerengine.BuilderLease
+		if prepared.plan.ImageRegistryID != "" && s.docker.HasProjectBuilders(prepared.run.ProjectID) {
+			if err = s.updateExecutionPhase(ctx, &prepared.run, "build", "正在等待项目构建器"); err != nil {
+				return nil, err
+			}
+			waitCtx, cancel := context.WithTimeout(ctx, min(90*time.Second, time.Duration(prepared.plan.TimeoutSeconds)*time.Second))
+			builder, err = s.docker.AcquireProjectBuilder(waitCtx, prepared.run.ProjectID)
+			cancel()
+			if err != nil {
+				return nil, errors.Join(dockerengine.ErrProjectBuilderUnavailable, err)
+			}
+			defer builder.Release(nil)
+			prepared.diagnosticRedactions = append(prepared.diagnosticRedactions, builder.ConnectionRedactions()...)
+			s.appendRunLog(ctx, prepared.run.ID, "build", "info", "已分配项目构建器 #"+strconv.Itoa(builder.Number()))
+		}
 		buildArgs := effectiveDockerBuildArgs(prepared.node.Config, prepared.plan.BuildArgs)
 		if len(prepared.snapshot.VariableBindings[prepared.node.ID]) > 0 {
 			if err := s.requireDeliveryPermission(ctx, prepared.snapshot.AuthorityID, "delivery_variable.execute"); err != nil {
@@ -596,6 +618,9 @@ func (s *Service) executePipelineBuild(ctx context.Context, prepared *buildExecu
 			})
 		}
 		redactions := append(sensitiveVariableValues(buildArgs), variableRedactions...)
+		if builder != nil {
+			redactions = append(redactions, builder.ConnectionRedactions()...)
+		}
 		if auth.Credential != "" {
 			redactions = append(redactions, auth.Credential)
 		}
@@ -607,9 +632,17 @@ func (s *Service) executePipelineBuild(ctx context.Context, prepared *buildExecu
 		if err := s.requirePipelineExecutionPermission(ctx, prepared.run, prepared.snapshot); err != nil {
 			return nil, err
 		}
-		builtImage, err := s.docker.BuildAndPushArtifactWithOptions(
-			ctx, contextDirectory, dockerfile, image, auth, options, timeout, output,
-		)
+		build := s.docker.BuildAndPushArtifactWithOptions
+		if builder != nil {
+			build = builder.BuildAndPushArtifactWithOptions
+		}
+		builtImage, err := build(ctx, contextDirectory, dockerfile, image, auth, options, timeout, output)
+		if builder != nil {
+			builder.Release(err)
+			if err != nil {
+				return nil, errors.Join(errProjectBuild, err)
+			}
+		}
 		if err != nil {
 			return nil, err
 		}

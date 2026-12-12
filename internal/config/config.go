@@ -135,6 +135,7 @@ type Runtime struct {
 	TerminalMaxDuration      time.Duration `env:"EDO_RUNTIME_TERMINAL_MAX_DURATION"`
 	DockerBuilderHost        string        `env:"EDO_DOCKER_BUILDER_HOST"`
 	DockerBuilderTLSCertPath string        `env:"EDO_DOCKER_BUILDER_TLS_CERT_PATH"`
+	DockerBuilderPools       string        `env:"EDO_DOCKER_BUILDER_POOLS" json:"-"`
 	// 构建器存储回收：只回收 EDO 自己管理的构建器，间隔为 0 时关闭。
 	BuilderGCInterval time.Duration `env:"EDO_DOCKER_BUILDER_GC_INTERVAL"`
 	BuilderGCKeep     time.Duration `env:"EDO_DOCKER_BUILDER_GC_KEEP"`
@@ -375,6 +376,9 @@ func (c Config) Validate() error {
 	}
 	if !validDockerBuilderRuntime(c.Runtime.DockerBuilderHost, c.Runtime.DockerBuilderTLSCertPath) {
 		return errors.New("Docker 构建运行时地址无效")
+	}
+	if _, err := c.Runtime.ProjectBuilders(); err != nil {
+		return err
 	}
 	if c.Runtime.BuilderGCInterval < 0 || c.Runtime.BuilderGCKeep < 0 || c.Runtime.BuilderGCMaxBytes < 0 {
 		return errors.New("Docker 构建器存储回收配置无效")

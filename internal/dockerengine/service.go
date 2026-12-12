@@ -102,7 +102,8 @@ type Service struct {
 	monitorClients     map[string]monitorClientEntry
 	containerSnapshots *cache.SnapshotStore[[]Container]
 	// 构建器存储回收要避开正在运行的构建，计数与时间在克隆之间共享。
-	builderBuilds *builderBuildState
+	builderBuilds   *builderBuildState
+	projectBuilders *builderScheduler
 }
 
 type builderBuildState struct {
@@ -138,6 +139,7 @@ func NewService(db *gorm.DB, secrets *secret.Manager, cfg config.Runtime) *Servi
 		monitorClients:     make(map[string]monitorClientEntry),
 		containerSnapshots: cache.NewSnapshotStore[[]Container](128, time.Minute, 10*time.Minute),
 		builderBuilds:      &builderBuildState{},
+		projectBuilders:    newBuilderScheduler(cfg),
 	}
 }
 

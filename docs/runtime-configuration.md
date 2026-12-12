@@ -64,6 +64,7 @@ EDO_RUNTIME_TERMINAL_MAX_DURATION=1h
 | `EDO_WORKER_CONCURRENCY`、`EDO_WORKER_TASK_TIMEOUT`、`EDO_WORKER_LEASE_DURATION`、`EDO_WORKER_SHUTDOWN_TIMEOUT` | `8`、`30m`、`45s`、`30s` |
 | `EDO_GIT_TIMEOUT`、`EDO_GIT_KNOWN_HOSTS_FILE` | `30s`、空。使用 SSH 时提供受信任的 known_hosts 文件 |
 | `EDO_RUNTIME_CONNECT_TIMEOUT`、`EDO_RUNTIME_REQUEST_TIMEOUT`、`EDO_RUNTIME_TERMINAL_MAX_DURATION` | `10s`、`30s`、`2h` |
+| `EDO_DOCKER_BUILDER_POOLS` | 可选，按项目 UUID 分配专用 Docker 构建器。默认空，配置示例见下方 |
 | `EDO_DOCKER_BUILDER_HOST`、`EDO_DOCKER_BUILDER_TLS_CERT_PATH` | 宿主机默认由 Docker 环境决定。Compose 使用隔离构建器及只读 mTLS 客户端证书 |
 | `EDO_DOCKER_BUILDER_GC_INTERVAL`、`EDO_DOCKER_BUILDER_GC_KEEP`、`EDO_DOCKER_BUILDER_GC_MAX_BYTES` | `24h`、`168h`、`5368709120`。只回收 EDO 管理的构建器：构建缓存按时间和大小保留，悬空镜像层一并清理；间隔设为 `0s` 关闭。使用宿主机 Docker 时不清理由用户共用的缓存 |
 | `EDO_SCHEDULER_POLL_INTERVAL` | `15s` |
@@ -71,3 +72,26 @@ EDO_RUNTIME_TERMINAL_MAX_DURATION=1h
 | `EDO_GIT_DIRECTORY`、`EDO_GIT_CACHE_DIRECTORY`、`EDO_BUILD_DIRECTORY`、`EDO_ARTIFACTS_DIRECTORY`、`EDO_ARTIFACTS_MAX_BYTES` | 存储设置的启动默认值，见上文。大小使用字节 |
 
 Docker 内部连接和密钥文件路径由 Compose 提供，优先于 `.env.runtime` 中的同名键。数据库、认证 Cookie 和可信代理的 Compose 覆盖项使用上一节指定的 `.env` 变量。数据库大版本迁移按独立迁移流程处理，保持原加密密钥和数据卷可用。[数据库与部署说明](deployment.md#更新发布)
+
+## 项目分布式构建
+
+仅在项目需要专用构建器时配置 `EDO_DOCKER_BUILDER_POOLS`。将下例中的 UUID、主机与证书路径换为实际值。每个项目可配置多个专用端点。只向可信、隔离的构建器发送项目代码、构建参数和仓库授权。请勿将业务主机、部署连接或其他项目构建器作为端点，也不要用别名重复登记同一个 Docker 实例。
+
+```dotenv
+EDO_DOCKER_BUILDER_POOLS='[{"project_id":"eed6602f-ee30-4817-bc76-6596614697be","host":"tcp://build-a.example.org:2376","tls_cert_path":"/certs/build-a","capacity":2},{"project_id":"eed6602f-ee30-4817-bc76-6596614697be","host":"tcp://build-b.example.org:2376","tls_cert_path":"/certs/build-b","capacity":1}]'
+```
+
+TCP 连接必须启用双向 TLS，证书目录需包含 `ca.pem`、`cert.pem` 和 `key.pem`。使用 Compose 时，将每个端点的客户端证书单独只读挂载到 API 容器，例如在配套的 Compose 覆盖文件中设置以下内容。只使用本机专用 Unix Socket 时，填写 `unix:///绝对路径` 并省略证书路径。
+
+```yaml
+services:
+  api:
+    volumes:
+      - /srv/edo-builder-a/client:/certs/build-a:ro
+      - /srv/edo-builder-b/client:/certs/build-b:ro
+```
+
+- 每个条目的 `capacity` 为 1 至 32，表示单个 EDO 后端进程对该端点的并行构建上限。总并发仍受后台任务数量约束。多进程部署需要按进程数分摊容量。构建器编号按该项目在数组中的顺序从 1 起算，显示在运行日志里。
+- 配置仅影响推送到镜像仓库的 Dockerfile 构建。未配置项目、脚本执行和保存在本机的镜像仍沿用原构建方式。构建器应支持目标平台与项目所需的 BuildKit 功能。项目专用构建器的存储回收由其维护者配置。
+- 按空闲容量分配任务，负载相同的节点轮转。排队受任务剩余时间、构建超时和 90 秒上限约束。临时故障节点暂停接单 15 秒。已分配的构建失败后保留日志，不会自动切换端点重新构建。
+- 修改后重建 API 容器使配置生效。移除配置前先等该项目正在执行的任务完成。默认构建器仍由原有 Compose 配置管理。

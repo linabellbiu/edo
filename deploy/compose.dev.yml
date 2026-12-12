@@ -54,6 +54,7 @@ services:
       # Compose 内置构建器固定使用自动签发的 mTLS，禁止被 .env 降级为明文 2375。
       EDO_DOCKER_BUILDER_HOST: tcp://docker-builder:2376
       EDO_DOCKER_BUILDER_TLS_CERT_PATH: /certs/client
+      EDO_DOCKER_BUILDER_POOLS: ${EDO_DOCKER_BUILDER_POOLS:-}
     command: ["/out/edo", "server"]
     volumes:
       - ../data:/app/data
