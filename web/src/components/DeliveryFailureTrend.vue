@@ -5,10 +5,9 @@ import { init, use, type EChartsType } from 'echarts/core'
 import { BarChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
-import client from '@/api/client'
-import { apiErrorMessage } from '@/api/resources'
+import { useOverviewData } from '@/composables/useOverviewData'
 import { useAuthStore } from '@/stores/auth'
-import { buildDailyFailureBuckets, type FailureRun, type FailureSummary } from '@/utils/deliveryFailures'
+import { failureSummary, type RunOverview } from '@/utils/deliveryOverview'
 
 const props = withDefaults(defineProps<{ height?: number }>(), { height: 132 })
 const router = useRouter()
@@ -16,37 +15,27 @@ const auth = useAuthStore()
 const canReadRuns = computed(() => auth.canAny(['pipeline_run.read']))
 const days = ref(7)
 const ranges = [7, 30, 90].map(value => ({ value, label: value + ' 天' }))
-const summary = ref<FailureSummary | null>(null)
-const recent = ref<FailureRun | null>(null)
-const error = ref('')
-const loading = ref(false)
+const { data, error, loading, load } = useOverviewData<RunOverview>('/pipeline-runs/overview', () => canReadRuns.value, () => days.value)
+const summary = computed(() => data.value ? failureSummary(data.value.failures) : null)
 const canvas = ref<HTMLElement>()
 let plot: EChartsType | undefined, observer: ResizeObserver | undefined
-let controller: AbortController | undefined, revision = 0
+
 
 use([BarChart, GridComponent, TooltipComponent, CanvasRenderer])
 
 const hasFailures = computed(() => Boolean(summary.value && (summary.value.pipelineTotal + summary.value.releasePlanTotal) > 0))
 const runsTarget = { path: '/release-plans', query: { view: 'runs', status: 'failed' } }
-const failureWindow = () => {
-  const todayStart = new Date()
-  todayStart.setHours(0, 0, 0, 0)
-  return { from: new Date(todayStart.getTime() - (days.value - 1) * 86_400_000), to: new Date() }
+const openPipelineFailures = () => {
+  const buckets = summary.value?.buckets
+  if (!buckets?.length) return
+  void router.push({ ...runsTarget, query: { ...runsTarget.query, from: new Date(buckets[0].start).toISOString(), to: new Date(buckets[buckets.length - 1].end).toISOString() } })
 }
-const openPipelineFailures = () => void router.push(runsTarget)
 const openReleasePlanFailures = () => void router.push({ path: '/release-plans', query: { view: 'plans' } })
 const openDay = (index: number) => {
   const bucket = summary.value?.buckets[index]
   if (!bucket) return
   void router.push({ path: '/release-plans', query: { view: 'runs', status: 'failed', from: new Date(bucket.start).toISOString(), to: new Date(bucket.end).toISOString() } })
 }
-const recentLabel = computed(() => {
-  if (!recent.value) return ''
-  const time = new Date(recent.value.created_at).toLocaleString('zh-CN', { hour12: false })
-  const application = recent.value.application?.name
-  return application ? time + ' · ' + application : time
-})
-
 function seriesColor(name: string, fallback: string) {
   const style = canvas.value ? getComputedStyle(canvas.value) : null
   return style?.getPropertyValue(name).trim() || fallback
@@ -84,42 +73,22 @@ function render() {
   }, { notMerge: true, silent: true })
 }
 
-async function load() {
-  if (!canReadRuns.value) return
-  controller?.abort()
-  const current = new AbortController()
-  controller = current
-  const request = ++revision
-  loading.value = true
-  const { from, to } = failureWindow()
-  try {
-    const { data } = await client.get<{ pipeline_runs: FailureRun[] }>('/pipeline-runs', {
-      params: { status: 'failed', from: from.toISOString(), to: to.toISOString(), order: 'desc', page_size: 200 },
-      signal: current.signal,
-    })
-    if (request !== revision || current.signal.aborted) return
-    const runs = data.pipeline_runs || []
-    summary.value = buildDailyFailureBuckets(runs, days.value, Date.now())
-    recent.value = runs.find(run => Number.isFinite(Date.parse(run.created_at))) ?? null
-    error.value = ''
-    await nextTick()
-    render()
-  } catch (cause) {
-    if (request === revision && !current.signal.aborted) error.value = apiErrorMessage(cause)
-  } finally {
-    if (request === revision) loading.value = false
-  }
-}
-
 onMounted(() => {
   observer = new ResizeObserver(() => render())
   if (canvas.value) observer.observe(canvas.value)
-  void load()
 })
-watch(days, () => void load())
+watch(canvas, (element, previous) => {
+  if (previous) observer?.unobserve(previous)
+  plot?.dispose()
+  plot = undefined
+  if (element) observer?.observe(element)
+})
+watch(summary, async () => {
+  await nextTick()
+  if (summary.value) render()
+  else plot?.clear()
+})
 onBeforeUnmount(() => {
-  revision += 1
-  controller?.abort()
   observer?.disconnect()
   plot?.dispose()
   plot = undefined
@@ -135,18 +104,19 @@ onBeforeUnmount(() => {
         <button type="button" class="failure-chip pipeline" :disabled="!summary" @click="openPipelineFailures">
           流水线失败 <strong>{{ summary ? summary.pipelineTotal : '—' }}</strong>
         </button>
-        <button type="button" class="failure-chip release" :disabled="!summary" @click="openReleasePlanFailures">
+        <button type="button" class="failure-chip release" :disabled="!summary || !auth.canAny(['release_plan.read'])" @click="openReleasePlanFailures">
           发布计划失败 <strong>{{ summary ? summary.releasePlanTotal : '—' }}</strong>
         </button>
       </div>
     </header>
     <a-alert v-if="!canReadRuns" type="info" show-icon message="缺少流水线读取权限，无法统计交付失败" />
-    <a-alert v-else-if="error" type="warning" show-icon :message="error"><template #action><a-button size="small" @click="load">重试</a-button></template></a-alert>
+    <a-alert v-else-if="error && !summary" type="warning" show-icon :message="error"><template #action><a-button size="small" @click="load">重试</a-button></template></a-alert>
     <a-spin v-else :spinning="loading && !summary">
       <p v-if="summary && !hasFailures" class="failure-empty">最近 {{ days }} 天没有失败记录</p>
-      <div v-else ref="canvas" class="failure-chart" :style="{ height: props.height + 'px' }" />
+      <div v-show="!summary || hasFailures" ref="canvas" class="failure-chart" :style="{ height: props.height + 'px' }" />
       <p class="failure-note">
-        按自然日统计，最多取最近 200 条失败记录；点击柱子查看当天失败运行{{ recentLabel ? '，最近一次 ' + recentLabel : '' }}。
+        按北京时间统计全部失败运行。发布计划按执行批次去重，计入最后失败日。
+        <a-button v-if="error" size="small" @click="load">更新失败，重试</a-button>
       </p>
     </a-spin>
   </article>

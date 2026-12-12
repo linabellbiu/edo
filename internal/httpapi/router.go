@@ -164,6 +164,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	protected.GET("/system/info", requirePermission(deps.Access, deps.Logger, access.PermissionSystemRead), func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"name": "EDO", "version": deps.Version})
 	})
+	registerDeliveryOverview(protected, deps)
 	systemMetricsAPI := systemMetricsHandler{service: deps.SystemMetrics, logger: deps.Logger}
 	protected.GET("/system/metrics", requirePermission(deps.Access, deps.Logger, access.PermissionMonitorRead), systemMetricsAPI.snapshot)
 	protected.GET("/system/metrics/history", requirePermission(deps.Access, deps.Logger, access.PermissionMonitorRead), systemMetricsAPI.history)
