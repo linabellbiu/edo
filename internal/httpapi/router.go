@@ -194,6 +194,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	), accessAPI.listUsers)
 	protected.POST("/users", auditAction(deps.Audits, deps.Logger, "user.create", "user"), requirePermission(deps.Access, deps.Logger, access.PermissionUserCreate), accessAPI.createUser)
 	protected.PATCH("/users/:id/status", auditAction(deps.Audits, deps.Logger, "user.status.update", "user"), requirePermission(deps.Access, deps.Logger, access.PermissionUserUpdate), accessAPI.setUserStatus)
+	protected.PUT("/users/:id/password", auditAction(deps.Audits, deps.Logger, access.PermissionUserPasswordReset, "user"), requirePermission(deps.Access, deps.Logger, access.PermissionUserPasswordReset), accessAPI.resetUserPassword)
 	protected.PUT("/users/:id/department", auditAction(deps.Audits, deps.Logger, "user.department.update", "user"), requirePermission(deps.Access, deps.Logger, access.PermissionUserUpdate), accessAPI.setUserDepartment)
 	protected.PUT("/users/:id/roles", auditAction(deps.Audits, deps.Logger, "user.roles.update", "user"), requirePermission(deps.Access, deps.Logger, access.PermissionUserUpdate), accessAPI.setUserRoles)
 	protected.PUT("/users/:id/permissions", auditAction(deps.Audits, deps.Logger, "user.permissions.update", "user"), requirePermission(deps.Access, deps.Logger, access.PermissionUserUpdate), accessAPI.setUserPermissions)

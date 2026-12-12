@@ -21,10 +21,11 @@ const (
 	PermissionAssistantExecute      = "assistant.execute"
 	PermissionAssistantPlatformRead = "assistant.platform.read"
 
-	PermissionUserRead   = "user.read"
-	PermissionUserCreate = "user.create"
-	PermissionUserUpdate = "user.update"
-	PermissionUserDelete = "user.delete"
+	PermissionUserRead          = "user.read"
+	PermissionUserCreate        = "user.create"
+	PermissionUserUpdate        = "user.update"
+	PermissionUserDelete        = "user.delete"
+	PermissionUserPasswordReset = "user.password.reset"
 
 	PermissionRoleRead   = "role.read"
 	PermissionRoleCreate = "role.create"
@@ -223,6 +224,9 @@ var catalog = append([]Permission{
 	permission(PermissionUserRead, "组织与项目", "user", "用户管理", "read", "查看", "在「组织与部门」中查看当前权限范围内的用户", false),
 	permission(PermissionUserCreate, "组织与项目", "user", "用户管理", "create", "创建", "在「组织与部门」中创建用户", false),
 	permission(PermissionUserUpdate, "组织与项目", "user", "用户管理", "update", "修改", "修改用户、启停状态、所属部门、角色和权限", true),
+	{Code: PermissionUserPasswordReset, Group: "组织与项目", Resource: "user", ResourceName: "用户管理",
+		Action: "password.reset", ActionName: "修改密码", Name: "修改用户密码", Dangerous: true,
+		Description: "为其他本地用户设置新密码，并使其现有登录会话失效"},
 	permission(PermissionUserDelete, "组织与项目", "user", "用户管理", "delete", "删除", "删除用户", true),
 
 	// 6. 系统与安全

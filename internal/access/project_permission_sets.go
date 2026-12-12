@@ -20,27 +20,49 @@ func projectPermissionSets(tx *gorm.DB, userID string, projectIDs []string, trac
 	if userID == "" || len(projectIDs) == 0 {
 		return result, nil
 	}
-	// 显式项目列表来自调用方已核验的目录；Table 避免当前单项目回调截断批量结果。
-	var memberships []string
-	if err := database.EffectiveProjectMembers(tx).Where("user_id = ? AND project_id IN ?", userID, projectIDs).Pluck("project_id", &memberships).Error; err != nil {
+	sets, err := memberProjectPermissions(tx, []string{userID}, projectIDs, trace)
+	if err != nil {
+		return nil, err
+	}
+	for member, set := range sets {
+		result[member.ProjectID] = set
+	}
+	return result, nil
+}
+
+type memberProject struct{ UserID, ProjectID string }
+
+// memberProjectPermissions 在同一批查询中按用户和项目分别计算权限。仅管理账号时需要比较全部项目。
+func memberProjectPermissions(tx *gorm.DB, userIDs, projectIDs []string, trace *PermissionDiagnosis) (map[memberProject]map[string]bool, error) {
+	result := make(map[memberProject]map[string]bool)
+	query := database.EffectiveProjectMembers(tx).Select("user_id", "project_id").Where("user_id IN ?", userIDs)
+	if len(projectIDs) > 0 {
+		query = query.Where("project_id IN ?", projectIDs)
+	}
+	var memberships []memberProject
+	if err := query.Scan(&memberships).Error; err != nil {
 		return nil, err
 	}
 	if len(memberships) == 0 {
 		return result, nil
 	}
+	projects := make([]string, 0, len(memberships))
+	for _, member := range memberships {
+		result[member] = map[string]bool{}
+		projects = append(projects, member.ProjectID)
+	}
 	var independentIDs []string
-	if err := tx.Table("project_authorizations").Where("project_id IN ?", memberships).Pluck("project_id", &independentIDs).Error; err != nil {
+	if err := tx.Table("project_authorizations").Where("project_id IN ?", uniqueSorted(projects)).Pluck("project_id", &independentIDs).Error; err != nil {
 		return nil, err
 	}
 	independent := map[string]bool{}
 	for _, id := range independentIDs {
 		independent[id] = true
 	}
-	inherited := []string{}
-	for _, id := range memberships {
-		result[id] = map[string]bool{}
-		if !independent[id] {
-			inherited = append(inherited, id)
+	inherited := map[string][]map[string]bool{}
+	for member, set := range result {
+		if !independent[member.ProjectID] {
+			inherited[member.UserID] = append(inherited[member.UserID], set)
 		}
 	}
 	fields := "role_permissions.permission"
@@ -48,18 +70,17 @@ func projectPermissionSets(tx *gorm.DB, userID string, projectIDs []string, trac
 		fields += ", role_permissions.role_id"
 	}
 	if len(inherited) > 0 {
-		var rules []struct{ RoleID, Permission string }
-		if err := tx.Model(&model.RolePermission{}).Select(fields).Joins("JOIN user_roles ON user_roles.role_id = role_permissions.role_id").Where("user_roles.user_id = ?", userID).Find(&rules).Error; err != nil {
+		var rules []struct{ UserID, RoleID, Permission string }
+		if err := tx.Model(&model.RolePermission{}).Select("user_roles.user_id, "+fields).Joins("JOIN user_roles ON user_roles.role_id = role_permissions.role_id").Where("user_roles.user_id IN ?", userIDs).Find(&rules).Error; err != nil {
 			return nil, err
 		}
-		for _, id := range inherited {
-			for _, rule := range rules {
-				code := rule.Permission
-				if trace != nil && code == trace.Permission {
-					trace.RoleIDs = append(trace.RoleIDs, rule.RoleID)
-				}
-				if ProjectPermission(code) {
-					result[id][code] = true
+		for _, rule := range rules {
+			if trace != nil && rule.Permission == trace.Permission {
+				trace.RoleIDs = append(trace.RoleIDs, rule.RoleID)
+			}
+			if ProjectPermission(rule.Permission) {
+				for _, set := range inherited[rule.UserID] {
+					set[rule.Permission] = true
 				}
 			}
 		}
@@ -68,38 +89,39 @@ func projectPermissionSets(tx *gorm.DB, userID string, projectIDs []string, trac
 		if trace != nil {
 			trace.Mode = "independent"
 		}
-		var rules []struct{ ProjectID, RoleID, Permission string }
-		if err := tx.Model(&model.RolePermission{}).Select("project_member_roles.project_id, "+fields).Joins("JOIN project_member_roles ON project_member_roles.role_id = role_permissions.role_id").Where("project_member_roles.user_id = ? AND project_member_roles.project_id IN ?", userID, independentIDs).Find(&rules).Error; err != nil {
+		var rules []struct{ UserID, ProjectID, RoleID, Permission string }
+		if err := tx.Model(&model.RolePermission{}).Select("project_member_roles.user_id, project_member_roles.project_id, "+fields).Joins("JOIN project_member_roles ON project_member_roles.role_id = role_permissions.role_id").Where("project_member_roles.user_id IN ? AND project_member_roles.project_id IN ?", userIDs, independentIDs).Find(&rules).Error; err != nil {
 			return nil, err
 		}
 		for _, rule := range rules {
 			if trace != nil && rule.Permission == trace.Permission {
 				trace.RoleIDs = append(trace.RoleIDs, rule.RoleID)
 			}
-			if ProjectPermission(rule.Permission) {
-				result[rule.ProjectID][rule.Permission] = true
+			if set := result[memberProject{rule.UserID, rule.ProjectID}]; set != nil && ProjectPermission(rule.Permission) {
+				set[rule.Permission] = true
 			}
 		}
 		var overrides []model.ProjectMemberPermission
-		if err := tx.Table("project_member_permissions").Where("user_id = ? AND project_id IN ?", userID, independentIDs).Scan(&overrides).Error; err != nil {
+		if err := tx.Table("project_member_permissions").Where("user_id IN ? AND project_id IN ?", userIDs, independentIDs).Scan(&overrides).Error; err != nil {
 			return nil, err
 		}
 		for _, item := range overrides {
 			if trace != nil && item.Permission == trace.Permission {
 				trace.ProjectEffect = string(item.Effect)
 			}
-			if item.Effect == model.PermissionAllow && ProjectPermission(item.Permission) {
-				result[item.ProjectID][item.Permission] = true
+			set := result[memberProject{item.UserID, item.ProjectID}]
+			if set != nil && item.Effect == model.PermissionAllow && ProjectPermission(item.Permission) {
+				set[item.Permission] = true
 			}
 		}
 		for _, item := range overrides {
 			if item.Effect == model.PermissionDeny {
-				delete(result[item.ProjectID], item.Permission)
+				delete(result[memberProject{item.UserID, item.ProjectID}], item.Permission)
 			}
 		}
 	}
 	var globalOverrides []model.UserPermission
-	if err := tx.Where("user_id = ?", userID).Find(&globalOverrides).Error; err != nil {
+	if err := tx.Where("user_id IN ?", userIDs).Find(&globalOverrides).Error; err != nil {
 		return nil, err
 	}
 	for _, item := range globalOverrides {
@@ -107,16 +129,20 @@ func projectPermissionSets(tx *gorm.DB, userID string, projectIDs []string, trac
 			trace.GlobalEffect = string(item.Effect)
 		}
 		if item.Effect == model.PermissionAllow && ProjectPermission(item.Permission) {
-			for _, id := range inherited {
-				result[id][item.Permission] = true
+			for _, set := range inherited[item.UserID] {
+				set[item.Permission] = true
 			}
 		}
 	}
+	denied := map[string][]string{}
 	for _, item := range globalOverrides {
 		if item.Effect == model.PermissionDeny {
-			for _, set := range result {
-				delete(set, item.Permission)
-			}
+			denied[item.UserID] = append(denied[item.UserID], item.Permission)
+		}
+	}
+	for member, set := range result {
+		for _, code := range denied[member.UserID] {
+			delete(set, code)
 		}
 	}
 	return result, nil

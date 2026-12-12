@@ -848,6 +848,10 @@ func (s *Service) UserPermissionOverrides(ctx context.Context, userID string) (U
 	if err := s.db.WithContext(ctx).Where("user_id = ?", userID).Order("permission ASC").Find(&items).Error; err != nil {
 		return UserPermissionOverrides{}, fmt.Errorf("查询用户权限覆盖失败: %w", err)
 	}
+	return userPermissionOverrides(items), nil
+}
+
+func userPermissionOverrides(items []model.UserPermission) UserPermissionOverrides {
 	result := UserPermissionOverrides{Allow: []string{}, Deny: []string{}}
 	for _, item := range items {
 		if item.Effect == model.PermissionAllow {
@@ -867,7 +871,7 @@ func (s *Service) UserPermissionOverrides(ctx context.Context, userID string) (U
 	}
 	result.Allow = uniqueSorted(filtered)
 	result.Deny = uniqueSorted(result.Deny)
-	return result, nil
+	return result
 }
 
 func (s *Service) ValidateRoleIDs(ctx context.Context, roleIDs []string) error {

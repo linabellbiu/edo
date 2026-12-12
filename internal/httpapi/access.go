@@ -91,7 +91,8 @@ type managedUserResponse struct {
 
 type listedUserResponse struct {
 	managedUserResponse
-	RoleNames map[string]string `json:"role_names"`
+	RoleNames        map[string]string `json:"role_names"`
+	CanResetPassword bool              `json:"can_reset_password"`
 }
 
 func (h accessHandler) listUsers(c *gin.Context) {
@@ -128,38 +129,28 @@ func (h accessHandler) listUsers(c *gin.Context) {
 			departmentNames[items[i].ID] = items[i].Name
 		}
 	}
+	actor, _ := currentUser(c)
+	directory, err := h.access.UserDirectoryAccess(c.Request.Context(), actor, users)
+	if err != nil {
+		h.logger.Error("查询用户授权信息失败", "operation", "user_list_access", "request_id", requestIDFrom(c), "err", err)
+		writeInternalError(c)
+		return
+	}
 	for i := range users {
-		roleIDs, err := h.access.UserRoleIDs(c.Request.Context(), users[i].ID)
-		if err != nil {
-			h.logger.Error("查询用户角色失败", "operation", "user_list_roles", "request_id", requestIDFrom(c), "user_id", users[i].ID, "err", err)
-			writeInternalError(c)
-			return
-		}
-		overrides, err := h.access.UserPermissionOverrides(c.Request.Context(), users[i].ID)
-		if err != nil {
-			h.logger.Error("查询用户权限覆盖失败", "operation", "user_list_permissions", "request_id", requestIDFrom(c), "user_id", users[i].ID, "err", err)
-			writeInternalError(c)
-			return
-		}
+		entry := directory[users[i].ID]
 		effective, err := h.access.UserPermissions(c.Request.Context(), &users[i])
 		if err != nil {
 			h.logger.Error("查询用户有效权限失败", "operation", "user_list_effective_permissions", "request_id", requestIDFrom(c), "user_id", users[i].ID, "err", err)
 			writeInternalError(c)
 			return
 		}
-		projectIDs, err := h.access.UserProjectIDs(c.Request.Context(), users[i].ID)
-		if err != nil {
-			h.logger.Error("查询用户项目访问失败", "operation", "user_list_projects", "request_id", requestIDFrom(c), "user_id", users[i].ID, "err", err)
-			writeInternalError(c)
-			return
-		}
 		userView := toUserResponse(&users[i])
 		userView.DepartmentName = departmentNames[users[i].DepartmentID]
 		result = append(result, listedUserResponse{managedUserResponse: managedUserResponse{
-			userResponse: userView, IsActive: users[i].IsActive, RoleIDs: roleIDs, ProjectIDs: projectIDs,
-			PermissionOverrides: overrides, EffectivePermissions: effective,
-		}})
-		for _, roleID := range roleIDs {
+			userResponse: userView, IsActive: users[i].IsActive, RoleIDs: entry.RoleIDs, ProjectIDs: entry.ProjectIDs,
+			PermissionOverrides: entry.Overrides, EffectivePermissions: effective,
+		}, CanResetPassword: entry.CanResetPassword})
+		for _, roleID := range entry.RoleIDs {
 			if !seenRoleIDs[roleID] {
 				seenRoleIDs[roleID] = true
 				roleIDsToLoad = append(roleIDsToLoad, roleID)
@@ -280,6 +271,42 @@ func (h accessHandler) setUserDepartment(c *gin.Context) {
 		}
 		return
 	}
+	c.Status(http.StatusNoContent)
+}
+
+func (h accessHandler) resetUserPassword(c *gin.Context) {
+	var request struct {
+		NewPassword string `json:"new_password" binding:"required,max=128"`
+	}
+	target := projectAuditUUID(c.Param("id"))
+	setAuditResourceID(c, target)
+	if target == "" {
+		h.logger.Warn("修改密码的用户标识无效", "operation", "user_password_reset_target", "request_id", requestIDFrom(c), "err", account.ErrInvalidUser)
+		writeError(c, http.StatusBadRequest, "invalid_user", "请选择有效的用户")
+		return
+	}
+	if err := c.ShouldBindJSON(&request); err != nil {
+		h.logger.Warn("修改用户密码参数无效", "operation", "user_password_reset_bind", "request_id", requestIDFrom(c), "user_id", target, "err", err)
+		writeError(c, http.StatusBadRequest, "invalid_password_request", "请输入新密码，最多 128 个字符")
+		return
+	}
+	actor, _ := currentUser(c)
+	err := h.access.ResetUserPassword(c.Request.Context(), actor, target, request.NewPassword, audit.RecordInput{
+		RequestID: requestIDFrom(c), ClientIP: c.ClientIP(), UserAgent: truncateText(c.Request.UserAgent(), 512),
+	})
+	if err != nil {
+		h.logger.Warn("修改用户密码失败", "operation", "user_password_reset", "request_id", requestIDFrom(c), "user_id", target, "err", err)
+		switch {
+		case errors.Is(err, access.ErrUserPasswordDenied):
+			writeError(c, http.StatusForbidden, "user_password_denied", access.ErrUserPasswordDenied.Error())
+		case errors.Is(err, account.ErrInvalidPassword):
+			writeError(c, http.StatusBadRequest, "invalid_new_password", err.Error())
+		default:
+			writeInternalError(c)
+		}
+		return
+	}
+	c.Set(auditCommittedKey, true)
 	c.Status(http.StatusNoContent)
 }
 

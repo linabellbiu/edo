@@ -36,7 +36,7 @@ func TestPermissionCatalogContainsOnlyImplementedCapabilities(t *testing.T) {
 	// 可以由同一权限保护多个实体，但不能加入当前没有 API 的幽灵动作。
 	want := []string{
 		PermissionSystemRead,
-		PermissionUserRead, PermissionUserCreate, PermissionUserUpdate, PermissionUserDelete,
+		PermissionUserRead, PermissionUserCreate, PermissionUserUpdate, PermissionUserDelete, PermissionUserPasswordReset,
 		PermissionRoleRead, PermissionRoleCreate, PermissionRoleUpdate, PermissionRoleDelete,
 		PermissionDepartmentRead, PermissionDepartmentCreate, PermissionDepartmentUpdate, PermissionDepartmentDelete,
 		PermissionAuditRead,
@@ -117,6 +117,7 @@ func TestPermissionCatalogAlignsWithNavigationFeatures(t *testing.T) {
 		PermissionRoleRead:       {"系统与安全", "查看角色与权限"},
 		PermissionAuditRead:      {"系统与安全", "查看审计日志"},
 		PermissionUserRead:       {"组织与项目", "查看用户管理"},
+		PermissionUserPasswordReset: {"组织与项目", "修改用户密码"},
 		PermissionDepartmentRead: {"组织与项目", "查看组织与部门"},
 		PermissionCredentialRead: {"持续交付", "查看我的令牌"},
 		"delivery_variable.read": {"持续交付", "查看配置和秘钥"},

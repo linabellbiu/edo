@@ -17,6 +17,7 @@ interface DepartmentMember {
  department_name?:string
  is_active:boolean
  is_superuser?:boolean
+ can_reset_password?:boolean
  role_ids?:string[]
  project_ids?:string[]
  role_names?:Record<string,string>
@@ -52,6 +53,8 @@ const createUserSelectOpen=reactive({department:false,roles:false})
 const addUserForm=reactive({department_id:'',user_ids:[] as string[]})
 const createUserForm=reactive({username:'',nickname:'',password:'',department_id:'',role_ids:[] as string[]})
 const userDepartmentForm=reactive({department_id:''})
+const passwordTarget=ref<{id:string;username:string;department_id:string;scope:string}|null>(null)
+const userPasswordForm=reactive({next:'',confirm:''})
 const editingUser=ref<DepartmentMember|null>(null)
 const accessForm=reactive({role_ids:[] as string[],project_ids:[] as string[],effects:{} as Record<string,'inherit'|'allow'|'deny'>})
 const accessPermissionQuery=ref(''),accessOnlyChanged=ref(false)
@@ -82,6 +85,7 @@ watch([createUserOpen,()=>auth.user?.is_superuser],([open,superuser])=>{
 const canCreateUser=computed(()=>authorizationAvailable()&&auth.canAny(['user.create']))
 const canUpdateUser=computed(()=>authorizationAvailable()&&auth.canAny(['user.update']))
 const canDeleteUser=computed(()=>authorizationAvailable()&&auth.canAny(['user.delete']))
+const canResetPasswords=computed(()=>auth.authorizationState==='ready'&&Boolean(auth.user?.id)&&canReadMembers.value&&auth.canAny(['user.password.reset']))
 const canAddUser=computed(()=>authorizationAvailable()&&Boolean(auth.user?.is_superuser)&&auth.canAny(['user.update'])&&canReadMembers.value)
 const knownCanReadRoles=computed(()=>Boolean(auth.user?.is_superuser||['role.read','role.create','role.update','role.delete','user.create','user.update'].some(code=>auth.permissions.has(code))))
 const canReadRoles=computed(()=>authorizationAvailable()&&auth.canAny(['role.read','role.create','role.update','role.delete','user.create','user.update']))
@@ -118,6 +122,9 @@ function canManageUserAccess(item:DepartmentMember){
 }
 function canChangeUserDepartment(item:DepartmentMember){
  return authorizationAvailable()&&Boolean(auth.user?.is_superuser)&&auth.canAny(['user.update'])&&!item.is_superuser&&rows.value.length>0
+}
+function canResetUserPassword(item:DepartmentMember){
+ return canResetPasswords.value&&item.can_reset_password===true&&!item.is_superuser&&!!item.id&&item.id!==auth.user?.id
 }
 function canToggleUser(item:DepartmentMember){
  return authorizationAvailable()&&auth.canAny(['user.update'])&&!item.is_superuser&&item.id!==auth.user?.id
@@ -194,7 +201,7 @@ const filteredMembers=computed(()=>{
  })
 })
 const membersMissing=computed(()=>rows.value.length>0&&membersLoaded.value&&!scopedMembers.value.length&&(selected.value?selected.value.member_count>0:rows.value.some(row=>row.member_count>0)))
-const showMemberActions=computed(()=>canUpdateUser.value||canDeleteUser.value)
+const showMemberActions=computed(()=>canUpdateUser.value||canDeleteUser.value||canResetPasswords.value)
 const memberColumns=computed(()=>[
  {title:t('workspace.memberName'),key:'name',width:210},
  {title:t('workspace.department'),key:'department',width:140},
@@ -424,6 +431,55 @@ function openUserDepartment(item:DepartmentMember){
  userDepartmentOpen.value=true
 }
 function closeUserDepartment(){if(!saving.value){userDepartmentOpen.value=false;editingUser.value=null;userDepartmentForm.department_id=''}}
+const passwordTooLong=computed(()=>Array.from(userPasswordForm.next).length>128)
+const passwordMismatch=computed(()=>Boolean(userPasswordForm.confirm)&&userPasswordForm.next!==userPasswordForm.confirm)
+const passwordValid=computed(()=>Boolean(userPasswordForm.next&&userPasswordForm.confirm)&&!passwordTooLong.value&&!passwordMismatch.value)
+function passwordTargetCurrent(){
+ const target=passwordTarget.value
+ if(!target||disposed||target.scope!==scopeIdentity())return false
+ const member=members.value.find(row=>row.id===target.id)
+ return !!member&&member.username===target.username&&member.department_id===target.department_id&&canResetUserPassword(member)
+}
+function clearUserPassword(){
+ passwordTarget.value=null
+ userPasswordForm.next=userPasswordForm.confirm=''
+}
+watch(passwordTargetCurrent,current=>{if(!current)clearUserPassword()},{flush:'sync'})
+function openUserPassword(item:DepartmentMember){
+ if(disposed||saving.value||passwordTarget.value||!canResetUserPassword(item))return
+ const member=members.value.find(row=>row.id===item.id)
+ if(!member||!canResetUserPassword(member)||member.username!==item.username||member.department_id!==item.department_id)return
+ passwordTarget.value={id:member.id,username:member.username,department_id:member.department_id,scope:scopeIdentity()}
+}
+function closeUserPassword(){if(!saving.value)clearUserPassword()}
+async function saveUserPassword(){
+ if(saving.value)return
+ const target=passwordTarget.value
+ if(!target||!passwordTargetCurrent()){clearUserPassword();return}
+ if(!passwordValid.value)return
+ const identityCurrent=beginMutation()
+ const current=()=>identityCurrent()&&passwordTarget.value===target&&passwordTargetCurrent()
+ saving.value=true
+ try{
+  await client.put(`/users/${encodeURIComponent(target.id)}/password`,{new_password:userPasswordForm.next})
+  if(!current())return
+  clearUserPassword()
+  message.success(t('workspace.passwordChanged'))
+ }catch(error){
+  // 403 会先触发权限复核并清空弹窗。仅向原操作者和原项目反馈本次结果，不恢复旧表单。
+  if(!identityCurrent())return
+  if(isMutationAcknowledged(error)){
+   clearUserPassword()
+   message.info(apiErrorMessage(error))
+  }else if((error as {response?:{status?:number}})?.response?.status===403){
+   clearUserPassword()
+   message.error(t('workspace.passwordChangeDenied'))
+  }else if(current())message.error(apiErrorMessage(error))
+ }finally{
+  if(passwordTarget.value===target)userPasswordForm.next=userPasswordForm.confirm=''
+  saving.value=false
+ }
+}
 function openAccess(item:DepartmentMember){
  if(!canManageUserAccess(item)||saving.value)return
  const revision=++drawerRevision,scope=scopeIdentity()
@@ -620,7 +676,7 @@ watch([()=>auth.authorizationState,scopeIdentity],([state,scope],[previous,oldSc
  }
  if(authorizationAvailable()&&(previous==='checking'||previous==='unavailable'||scopeChanged))void load()
 },{flush:'sync'})
-onBeforeUnmount(()=>{disposed=true;loadRevision++;drawerRevision++})
+onBeforeUnmount(()=>{disposed=true;loadRevision++;drawerRevision++;clearUserPassword()})
 onMounted(load)
 </script>
 <template><section class="organization-directory" :aria-label="t('workspace.organization')">
@@ -695,12 +751,13 @@ onMounted(load)
      <span v-if="record.is_superuser" class="directory-muted">{{t('workspace.protectedAccount')}}</span>
      <template v-else>
       <a-button v-if="canUpdateUser" type="link" size="small" :disabled="!canManageUserAccess(record)" :title="record.id===auth.user?.id?t('workspace.selfAccessDenied'):canManageUserAccess(record)?t('workspace.configureAccess'):t('workspace.outOfScopeAccess')" @click="openAccess(record)">{{t('workspace.configureAccess')}}</a-button>
-      <a-dropdown v-if="canChangeUserDepartment(record)||canToggleUser(record)||canRemoveUser(record)" :trigger="['click']">
+      <a-dropdown v-if="canChangeUserDepartment(record)||canResetUserPassword(record)||canToggleUser(record)||canRemoveUser(record)" :trigger="['click']">
        <a-button type="text" size="small" :aria-label="`${t('workspace.more')} ${record.nickname||record.username}`"><MoreHorizontal :size="15"/></a-button>
        <template #overlay><a-menu>
         <a-menu-item v-if="canChangeUserDepartment(record)" key="department" @click="openUserDepartment(record)">{{t('workspace.changeDepartment')}}</a-menu-item>
+        <a-menu-item v-if="canResetUserPassword(record)" key="password" @click="openUserPassword(record)">{{t('workspace.changePassword')}}</a-menu-item>
         <a-menu-item v-if="canToggleUser(record)" key="status" @click="toggleUser(record)">{{record.is_active?t('workspace.disableUser'):t('workspace.enableUser')}}</a-menu-item>
-        <a-menu-divider v-if="(canChangeUserDepartment(record)||canToggleUser(record))&&canRemoveUser(record)"/>
+        <a-menu-divider v-if="(canChangeUserDepartment(record)||canResetUserPassword(record)||canToggleUser(record))&&canRemoveUser(record)"/>
         <a-menu-item v-if="canRemoveUser(record)" key="delete" danger @click="removeUser(record)">{{t('workspace.deleteUser')}}</a-menu-item>
        </a-menu></template>
       </a-dropdown>
@@ -732,6 +789,20 @@ onMounted(load)
  </a-form>
  <template #footer><div class="drawer-actions"><a-button :disabled="saving" @click="closeCreateUser">{{t('workspace.cancel')}}</a-button><a-button type="primary" :loading="saving" :disabled="!authorizationAvailable()||!createUserForm.username.trim()||!createUserForm.password||!createUserForm.department_id" @click="submitCreateUser">{{t('workspace.createUser')}}</a-button></div></template>
 </a-drawer>
+<a-modal v-if="passwordTarget" :open="true" :title="t('workspace.changePassword')" width="min(420px,94vw)" centered
+ :closable="!saving" :mask-closable="!saving" :keyboard="!saving" :confirm-loading="saving"
+ :ok-text="t('workspace.save')" :cancel-text="t('workspace.cancel')" :ok-button-props="{disabled:!passwordValid||saving}" :cancel-button-props="{disabled:saving}"
+ @ok="saveUserPassword" @cancel="closeUserPassword">
+ <p class="password-impact">{{t('workspace.passwordChangeImpact',{username:passwordTarget.username})}}</p>
+ <a-form name="org-user-password" :model="userPasswordForm" layout="vertical" :disabled="saving" @finish="saveUserPassword">
+  <a-form-item name="next" :label="t('workspace.newPassword')" required :validate-status="passwordTooLong?'error':undefined" :help="passwordTooLong?t('workspace.passwordTooLong'):undefined">
+   <a-input-password v-model:value="userPasswordForm.next" autocomplete="new-password"/>
+  </a-form-item>
+  <a-form-item name="confirm" :label="t('workspace.confirmPassword')" required :validate-status="passwordMismatch?'error':undefined" :help="passwordMismatch?t('workspace.passwordMismatch'):undefined">
+   <a-input-password v-model:value="userPasswordForm.confirm" autocomplete="new-password" @press-enter.prevent="saveUserPassword"/>
+  </a-form-item>
+ </a-form>
+</a-modal>
 <a-drawer :open="userDepartmentOpen" :title="`${t('workspace.changeDepartment')} · ${editingUser?.nickname||editingUser?.username||''}`" width="min(520px,94vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving" @close="closeUserDepartment">
  <a-alert type="warning" show-icon :message="t('workspace.departmentTransferImpact')" class="drawer-alert"/>
  <a-form layout="vertical" :disabled="saving||!authorizationAvailable()">
@@ -821,6 +892,7 @@ onMounted(load)
 .directory-nav-heading h2{margin:0;font-size:14px;font-weight:600}
 .directory-nav-heading>span{padding:0 7px;border-radius:9px;color:var(--edo-muted);background:var(--edo-surface);font-size:12px;font-variant-numeric:tabular-nums}
 .directory-refresh{margin-inline-start:auto}
+.password-impact{overflow-wrap:anywhere;color:var(--edo-text);margin:0 0 16px}
 .directory-tree-search{display:block;width:calc(100% - 32px);margin:0 16px 14px}
 .directory-tree-area{display:block;padding:0 10px 20px}
 .directory-nav :deep(.directory-tree){background:transparent;color:var(--edo-text)}
