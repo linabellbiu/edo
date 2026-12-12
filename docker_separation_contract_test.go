@@ -154,6 +154,33 @@ func TestSourceBuildComposeUsesDefaultBuild(t *testing.T) {
 	}
 }
 
+func TestReleaseWaitsForImagesAndExcludesBuildRecords(t *testing.T) {
+	var workflow struct {
+		Jobs map[string]struct {
+			Needs []string
+			Steps []struct {
+				Uses string
+				With map[string]string
+			}
+		}
+	}
+	if err := yaml.Unmarshal([]byte(separationReadFile(t, ".github/workflows/release.yml")), &workflow); err != nil {
+		t.Fatalf("解析标签发布配置失败：%v", err)
+	}
+	release := workflow.Jobs["release"]
+	for _, job := range []string{"images", "binaries", "web-dist"} {
+		if _, ok := workflow.Jobs[job]; !ok || !slices.Contains(release.Needs, job) {
+			t.Fatalf("创建 Release 前必须等待 %s 成功", job)
+		}
+	}
+	for _, step := range release.Steps {
+		if strings.HasPrefix(step.Uses, "actions/download-artifact@") && step.With["pattern"] == "!*.dockerbuild" {
+			return
+		}
+	}
+	t.Fatal("下载发布包时必须排除 Docker 构建记录")
+}
+
 func TestPostgresTemplatesMatchComposeVersion(t *testing.T) {
 	value := separationComposeServices(t, "docker-compose.yml")["postgres"].Image
 	image := strings.TrimSuffix(strings.TrimPrefix(value, "${EDO_POSTGRES_IMAGE:-"), "}")

@@ -9,7 +9,7 @@ EDO 的 Web 与 Go API 分别构建和运行，API 一个进程同时处理 HTTP
 ```bash
 git clone --branch main https://github.com/linabellbiu/edo.git
 cd edo
-docker compose up -d
+docker compose up -d --build
 ```
 
 默认配置面向 Linux amd64。ARM64 宿主机（包括 Apple Silicon）首次安装时先执行 `cp .env.arm64.example .env`，再启动 Compose。该模板通过标准 `COMPOSE_FILE` 自动合并 `docker-compose.arm64.yml`，应用数据、部署文件、Redis 和 NATS 随 Linux 卷持久化。首次启动会在本机分别构建 Web 与 API 镜像，并初始化 PostgreSQL 18、Redis、NATS JetStream 和隔离构建器。迁移成功且 API 健康后，Web 可通过 `http://localhost:8080` 或服务器的相同端口访问。ARM64 卷布局要求 Docker 与 Compose 支持卷子路径挂载。[Docker 文档](https://docs.docker.com/engine/storage/volumes/#mount-a-volume-subdirectory)

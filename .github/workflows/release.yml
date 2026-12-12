@@ -1,6 +1,6 @@
 name: EDO Release
 
-# 打 tag 时构建并发布产物，用户不需要在本地编译 EDO 本身。
+# 标签发布提供可选的多架构镜像和安装包。首次安装仍使用本地 Compose 构建。
 # 推送 v* 标签前先确认 CI 全部通过；本流程只发布，不改代码、不改服务器。
 on:
   push:
@@ -36,7 +36,7 @@ jobs:
         with:
           ref: ${{ env.VERSION }}
 
-      # arm64 通过 QEMU 模拟构建，比原生慢，但用户首次启动只需拉取。
+      # arm64 通过 QEMU 模拟构建。
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
 
@@ -156,13 +156,15 @@ jobs:
     name: 发布说明与产物
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: [binaries, web-dist]
+    needs: [images, binaries, web-dist]
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.VERSION }}
       - uses: actions/download-artifact@v4
         with:
+          # Buildx 的构建记录不是安装包，不能混入 Release。
+          pattern: "!*.dockerbuild"
           path: artifacts
           merge-multiple: true
 
