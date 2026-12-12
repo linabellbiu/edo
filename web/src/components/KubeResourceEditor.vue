@@ -16,7 +16,7 @@ import { ingressForm, ingressFormPatch, networkPolicyForm, networkPolicyFormPatc
 import { namespaceResourcePatch, readNamespaceResourceDraft, type NamespaceResourceDraft } from '@/utils/kubernetesNamespaceResources'
 
 const props = defineProps<{open:boolean; cluster:string; type:KubeType; namespace:string; object?:KubeObject; returnToDetails?:boolean; clusterName?:string; namespaceOptions?:string[]; resourceTarget?:{container:string;writable:boolean}}>()
-const emit = defineEmits<{'update:open':[value:boolean]; saved:[]}>()
+const emit = defineEmits<{'update:open':[value:boolean]; saved:[updated?:KubeObject]}>()
 const { t } = useI18n({ useScope: 'global' })
 const saving = ref(false), confirming=ref(false),error = ref('')
 const editorActive=computed(()=>props.open&&!saving.value&&!confirming.value)
@@ -317,10 +317,13 @@ async function submit(url:string,namespace:string,method:string,object:KubeObjec
       if(!isCurrent())return
       return client.request({method,url,data,...options})
     }
-    if (method==='PATCH'&&context.original) await withFreshKubeResource(context.cluster,context.type,context.original,t('k8s.resourceChanged'),fresh=>send({...payload,metadata:{...payload.metadata,resourceVersion:fresh.metadata.resourceVersion}}),request.signal)
-    else await send(payload)
+    const response = method==='PATCH'&&context.original
+      ? await withFreshKubeResource(context.cluster,context.type,context.original,t('k8s.resourceChanged'),fresh=>send({...payload,metadata:{...payload.metadata,resourceVersion:fresh.metadata.resourceVersion}}),request.signal)
+      : await send(payload)
     if(!isCurrent())return
-    message.success(t('k8s.saved')); emit('update:open',false); emit('saved')
+    message.success(t('k8s.saved')); emit('update:open',false)
+    if(props.resourceTarget&&response?.data?.object)emit('saved',response.data.object)
+    else emit('saved')
   } catch (err) { if(isCurrent()){error.value=kubeErrorMessage(err);throw err} } finally { if(current===submitRevision){saving.value=false;submitController=undefined} }
 }
 </script>

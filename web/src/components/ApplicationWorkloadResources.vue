@@ -4,7 +4,7 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { Boxes, RefreshCw } from 'lucide-vue-next'
-import { kubeErrorMessage, kubeSnapshotPending } from '@/api/kubernetes'
+import { kubeErrorMessage, kubeSnapshotPending, type KubeObject } from '@/api/kubernetes'
 import {
   applicationPodLogPath, deploymentType, readApplicationPods, readApplicationWorkload, workloadIdentity,
   type ApplicationPod, type ApplicationWorkload,
@@ -27,12 +27,46 @@ const detail = shallowRef<Awaited<ReturnType<typeof readApplicationWorkload>>>()
 const pods = shallowRef<Awaited<ReturnType<typeof readApplicationPods>>>()
 const loading = ref(false), loadingPods = ref(false), podError = ref('')
 const stream = ref({open: false, path:'', title:''})
+const pendingWrite = shallowRef<KubeObject>()
+const waitingPods = ref(false)
+let retries = 0, timer: ReturnType<typeof setTimeout> | undefined
 let request: AbortController | undefined, podsRequest: AbortController | undefined
 const stale = computed(() => detail.value?.stale || pods.value?.stale)
+const writable = computed(() => props.writable && !!detail.value && !pendingWrite.value && !detail.value.stale && !props.disabled)
 const status: Record<string,string> = {Running:'state_running', Succeeded:'state_completed', Pending:'state_pending', Failed:'state_failed'}
 const errorText = (err: unknown) => kubeSnapshotPending(err) ? t('k8s.snapshotPending') : kubeErrorMessage(err)
 
+// 仅保留本次写回的版本和容器资源。后台快照追上之前，用回执只读展示，不缓存完整工作负载配置。
+function saved(updated?: KubeObject) {
+  const metadata = updated?.metadata
+  const container = updated?.spec?.template?.spec?.containers?.find((item: KubeObject) => item.name === props.record.container_name)
+  if (metadata?.uid === props.record.kubernetes_uid && metadata?.name === props.record.workload_name &&
+      metadata.namespace === props.record.namespace && metadata.resourceVersion && container) {
+    const {name, namespace, uid, generation, resourceVersion} = metadata
+    pendingWrite.value = {kind:deploymentType.kind, metadata:{name, namespace, uid, generation, resourceVersion},
+      spec:{template:{spec:{containers:[{name:container.name, resources:container.resources}]}}}}
+    waitingPods.value = true
+  }
+  emit('saved')
+}
+
+function retrySync() {
+  clearTimeout(timer)
+  if (!detail.value || retries >= 12 || !pendingWrite.value && !waitingPods.value) return
+  retries++
+  timer = setTimeout(() => {
+    if (document.hidden) retrySync()
+    else refresh()
+  }, 5000)
+}
+function refresh() {
+  clearTimeout(timer)
+  if (pendingWrite.value) void loadWorkload()
+  else void loadPods()
+}
+
 function close() {
+  clearTimeout(timer)
   request?.abort()
   podsRequest?.abort()
   detail.value = pods.value = undefined
@@ -50,15 +84,36 @@ onBeforeUnmount(close)
 async function open() {
   if (loading.value || detail.value || props.disabled) return
   if (!workloadIdentity(props.record) || !props.project) { message.warning(t('k8s.appPodUnavailable')); return }
+  retries = 0
+  if (!pendingWrite.value && !waitingPods.value) void loadPods()
+  await loadWorkload()
+}
+
+async function loadWorkload() {
+  request?.abort()
   const controller = new AbortController()
   request = controller
   loading.value = true
-  void loadPods()
   try {
     const result = await readApplicationWorkload(props.record, controller.signal, t('k8s.resourceChanged'))
-    if (!controller.signal.aborted) detail.value = result
+    if (controller.signal.aborted) return
+    const saved = pendingWrite.value, current = result.object.metadata
+    // resourceVersion 只做相等比较。控制器更新状态也会更换版本，配置进度按 generation 核对。
+    if (saved && (result.stale || (current.resourceVersion !== saved.metadata.resourceVersion &&
+        !(Number.isSafeInteger(current.generation) && current.generation >= saved.metadata.generation)))) {
+      detail.value = {object:saved}
+      retrySync()
+      return
+    }
+    pendingWrite.value = undefined
+    detail.value = result
+    if (waitingPods.value) void loadPods()
   } catch (err) {
-    if (!controller.signal.aborted) { close(); message.warning(errorText(err)) }
+    if (controller.signal.aborted) return
+    if (pendingWrite.value && kubeSnapshotPending(err)) {
+      detail.value = {object:pendingWrite.value}
+      retrySync()
+    } else { close(); message.warning(errorText(err)) }
   } finally {
     if (request === controller) loading.value = false
   }
@@ -74,11 +129,18 @@ async function loadPods() {
     const result = await readApplicationPods(props.record, controller.signal, t('k8s.resourceChanged'))
     if (controller.signal.aborted) return
     pods.value = result
+    if (waitingPods.value) {
+      waitingPods.value = !result.items.some(item => item.current) && detail.value?.object.spec?.replicas !== 0
+      if (result.state === 'ok' || result.state === 'pending') retrySync()
+    }
     if (result.state === 'pods_unavailable') podError.value = t('k8s.unavailable')
     else if (result.state === 'partial') podError.value = t('k8s.relatedPartial')
     else if (result.state === 'pending') podError.value = t('k8s.snapshotPending')
   } catch (err) {
-    if (!controller.signal.aborted) podError.value = errorText(err)
+    if (!controller.signal.aborted) {
+      podError.value = errorText(err)
+      if (kubeSnapshotPending(err)) retrySync()
+    }
   } finally {
     if (podsRequest === controller) loadingPods.value = false
   }
@@ -101,18 +163,19 @@ function logs(pod: ApplicationPod) {
   </a-button>
   <KubeResourceEditor v-if="detail" ref="editor" open :cluster="record.runtime_id" :cluster-name="clusterName || record.runtime_id"
     :namespace="record.namespace" :type="deploymentType" :object="detail.object"
-    :resource-target="{ container:record.container_name, writable:writable && !detail.stale && !disabled }"
-    @update:open="!$event && close()" @saved="emit('saved')">
+    :resource-target="{ container:record.container_name, writable }"
+    @update:open="!$event && close()" @saved="saved">
     <template #pods="{ disabled: busy }">
       <section class="application-pods">
         <header>
           <strong>{{ t('k8s.relatedPods') }}</strong>
-          <a-button size="small" type="text" :disabled="busy || loadingPods" :aria-label="t('k8s.refresh')" @click="loadPods">
+          <a-button size="small" type="text" :disabled="busy || loading || loadingPods" :aria-label="t('k8s.refresh')" @click="refresh">
             <RefreshCw :size="14" />
           </a-button>
         </header>
         <p v-if="stale" role="status">{{ t('k8s.snapshotStale') }}</p>
         <p v-if="podError" role="status">{{ podError }}</p>
+        <p v-else-if="waitingPods || pendingWrite" role="status">{{ t('k8s.snapshotPending') }}</p>
         <p v-else-if="!pods?.items.length" role="status">{{ t(loadingPods?'k8s.loading':'k8s.noPods') }}</p>
         <div v-for="pod in pods?.items" :key="pod.uid" class="pod-row">
           <span>{{ pod.name }} <small v-if="!pod.current">{{ t('k8s.appPodPrevious') }}</small></span>

@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bsm/redislock"
@@ -100,25 +101,26 @@ type RequestInput struct {
 }
 
 type CommandRequestInput struct {
-	UsesDeliveryVariables bool
-	TargetID              string
-	ApplicationID         string
-	ArtifactID            string
-	Image                 string
-	PipelineRunID         string
-	WorkflowNodeID        string
-	ApprovedBy            string
-	DeploymentPlanID      string
-	PlanKind              model.DeploymentPlanKind
-	Script                string
-	ScriptDigest          string
-	TimeoutSeconds        int
-	Environment           map[string]string
-	Artifact              io.Reader
-	ArtifactName          string
-	ArtifactDigest        string
-	Stdout                io.Writer
-	Stderr                io.Writer
+	ManagedWorkingDirectory bool
+	UsesDeliveryVariables   bool
+	TargetID                string
+	ApplicationID           string
+	ArtifactID              string
+	Image                   string
+	PipelineRunID           string
+	WorkflowNodeID          string
+	ApprovedBy              string
+	DeploymentPlanID        string
+	PlanKind                model.DeploymentPlanKind
+	Script                  string
+	ScriptDigest            string
+	TimeoutSeconds          int
+	Environment             map[string]string
+	Artifact                io.Reader
+	ArtifactName            string
+	ArtifactDigest          string
+	Stdout                  io.Writer
+	Stderr                  io.Writer
 }
 
 type TaskPayload struct {
@@ -138,6 +140,7 @@ type Service struct {
 	locks            *redislock.Client
 	lockKeyPrefix    string
 	logger           *slog.Logger
+	runtimePublishMu *sync.Mutex
 	runtimeSnapshots *cache.SnapshotStore[*RuntimeState]
 	runtimeUsage     *cache.SnapshotStore[[]model.RuntimeUsageSample]
 }
@@ -162,6 +165,7 @@ func NewService(
 		locks:            locks,
 		lockKeyPrefix:    strings.TrimSuffix(strings.TrimSpace(lockKeyPrefix), ":"),
 		logger:           logger,
+		runtimePublishMu: &sync.Mutex{},
 		runtimeSnapshots: cache.NewSnapshotStore[*RuntimeState](2048, 45*time.Second, 5*time.Minute),
 		runtimeUsage:     cache.NewSnapshotStore[[]model.RuntimeUsageSample](2048, time.Minute, 5*time.Minute),
 	}
@@ -450,16 +454,22 @@ func (s *Service) requestAndRun(
 }
 
 type commandExecution struct {
-	environment    map[string]string
-	artifact       io.Reader
-	artifactName   string
-	artifactDigest string
-	stdout         io.Writer
-	stderr         io.Writer
-	registryAuth   dockerengine.RegistryAuth
+	managedWorkingDirectory bool
+	environment             map[string]string
+	artifact                io.Reader
+	artifactName            string
+	artifactDigest          string
+	stdout                  io.Writer
+	stderr                  io.Writer
+	registryAuth            dockerengine.RegistryAuth
 }
 
 func (s *Service) RequestCommandAndRun(ctx context.Context, actorID string, input CommandRequestInput) (*model.DeploymentRecord, error) {
+	// 只有流水线冻结的 Compose 自动目录允许创建，手动目标始终要求目录已存在。
+	if input.ManagedWorkingDirectory {
+		s.logger.ErrorContext(ctx, "手动部署目标不允许自动创建工作目录", "operation", "deployment_directory_validate", "target_id", input.TargetID, "err", ErrInvalidTarget)
+		return nil, ErrInvalidTarget
+	}
 	target, err := s.findTarget(ctx, input.TargetID)
 	if err != nil {
 		return nil, err
@@ -487,6 +497,10 @@ func (s *Service) requestCommandAndRun(
 		return nil, ErrInvalidTarget
 	}
 	input.ScriptDigest = strings.TrimSpace(input.ScriptDigest)
+	if input.ManagedWorkingDirectory && (input.PlanKind != model.DeploymentPlanComposeStack || !validWorkingDirectory(target.WorkingDirectory)) {
+		s.logger.ErrorContext(ctx, "自动部署目录快照无效", "operation", "deployment_directory_validate", "target_id", input.TargetID, "err", ErrInvalidTarget)
+		return nil, ErrInvalidTarget
+	}
 	input.DeploymentPlanID = strings.TrimSpace(input.DeploymentPlanID)
 	expectedDigest := model.DeploymentPlanExecutionDigest(input.PlanKind, input.Script, input.TimeoutSeconds)
 	if (input.PlanKind == model.DeploymentPlanComposeStack && ((input.Image != "" || input.ArtifactID != "") && (!immutableImageReference(input.Image) || input.ArtifactID == ""))) || (input.PlanKind == model.DeploymentPlanScript && input.Image != "") {
@@ -534,7 +548,8 @@ func (s *Service) requestCommandAndRun(
 	}
 	environment["EDO_DEPLOYMENT_ID"] = record.ID
 	executionErr := s.run(ctx, record.ID, "", &commandExecution{
-		environment: environment, artifact: input.Artifact, artifactName: input.ArtifactName,
+		managedWorkingDirectory: input.ManagedWorkingDirectory,
+		environment:             environment, artifact: input.Artifact, artifactName: input.ArtifactName,
 		artifactDigest: input.ArtifactDigest, stdout: input.Stdout, stderr: input.Stderr,
 	})
 	return s.loadPipelineReleaseResult(ctx, record, executionErr)
@@ -658,6 +673,17 @@ func (s *Service) createPipelineReleaseRecord(
 	return &existing, false, conflict
 }
 
+func isRegistryDockerRelease(record *model.DeploymentRecord) bool {
+	return record.Platform == model.DeploymentDocker && record.DeploymentPlanKind == model.DeploymentPlanDocker &&
+		record.Operation == model.DeploymentRelease && immutableImageReference(record.Image) && !dockerengine.IsEDOLocalImage(record.Image)
+}
+
+// HasResolvedRegistryImageID 判断镜像 ID 是否是仓库发布成功后核验的运行结果，避免把它当作本地构建输入。
+func HasResolvedRegistryImageID(record *model.DeploymentRecord) bool {
+	return record != nil && record.Status == model.DeploymentSucceeded && dockerengine.IsValidImageID(record.ExpectedImageID) &&
+		isRegistryDockerRelease(record)
+}
+
 func samePipelineReleaseSemantics(existing, requested *model.DeploymentRecord) bool {
 	if existing == nil || requested == nil {
 		return false
@@ -671,7 +697,7 @@ func samePipelineReleaseSemantics(existing, requested *model.DeploymentRecord) b
 		existing.Namespace == requested.Namespace && existing.WorkloadName == requested.WorkloadName &&
 		existing.ContainerName == requested.ContainerName && existing.RolloutTimeout == requested.RolloutTimeout &&
 		existing.Image == requested.Image && existing.ImageDisplay == requested.ImageDisplay &&
-		existing.ExpectedImageID == requested.ExpectedImageID &&
+		(existing.ExpectedImageID == requested.ExpectedImageID || requested.ExpectedImageID == "" && HasResolvedRegistryImageID(existing)) &&
 		existing.DeploymentPlanID == requested.DeploymentPlanID && existing.DeploymentPlanKind == requested.DeploymentPlanKind &&
 		existing.CommandScript == requested.CommandScript && existing.CommandDigest == requested.CommandDigest &&
 		existing.CommandTimeout == requested.CommandTimeout && existing.ComposeYAML == requested.ComposeYAML &&
@@ -1089,7 +1115,11 @@ func (s *Service) run(ctx context.Context, deploymentID, expectedImageID string,
 		if s.ssh == nil {
 			return s.markFailed(ctx, record.ID, "input_transport_unavailable", "部署文件传输服务不可用", ErrInvalidTarget, "", nil)
 		}
-		_, prepareErr := s.ssh.RunHostDeploymentScript(ctx, sshdeploy.Input{HostID: record.HostID, EnvironmentID: record.EnvironmentID, WorkingDirectory: record.WorkingDirectory, Script: ":", Timeout: time.Duration(record.RolloutTimeout) * time.Second, Files: files})
+		_, prepareErr := s.ssh.RunHostDeploymentScript(ctx, sshdeploy.Input{
+			HostID: record.HostID, EnvironmentID: record.EnvironmentID, WorkingDirectory: record.WorkingDirectory,
+			ManagedWorkingDirectory: command != nil && command.managedWorkingDirectory,
+			Script:                  ":", Timeout: time.Duration(record.RolloutTimeout) * time.Second, Files: files,
+		})
 		if prepareErr != nil {
 			return s.markFailed(ctx, record.ID, "deployment_input_transfer_failed", "下载部署文件失败，请检查文件来源和目标主机", prepareErr, "", nil)
 		}
@@ -1149,7 +1179,8 @@ func (s *Service) run(ctx context.Context, deploymentID, expectedImageID string,
 		}
 		result, commandErr := s.ssh.RunHostDeploymentScript(ctx, sshdeploy.Input{
 			HostID: record.HostID, EnvironmentID: record.EnvironmentID,
-			WorkingDirectory: record.WorkingDirectory, Script: record.CommandScript,
+			ManagedWorkingDirectory: command.managedWorkingDirectory,
+			WorkingDirectory:        record.WorkingDirectory, Script: record.CommandScript,
 			Timeout: commandTimeout, Environment: command.environment,
 			Artifact: command.artifact, ArtifactName: command.artifactName, ArtifactDigest: command.artifactDigest,
 			Stdout: command.stdout, Stderr: command.stderr,
@@ -1224,21 +1255,24 @@ func (s *Service) run(ctx context.Context, deploymentID, expectedImageID string,
 					record.ID, timeout, dockerConfig,
 					executionRegistryAuth(command), executionOutput(command, true), executionOutput(command, false),
 				)
-				previousImage, previousImageID, warning, err = previous.Reference, previous.ID, deployWarning, deployErr
+				previousImage, previousImageID, warning, err = previous.PreviousReference, previous.PreviousID, deployWarning, deployErr
+				if deployErr == nil && isRegistryDockerRelease(&record) {
+					record.ExpectedImageID = previous.CurrentID
+				}
 			} else if rollbackIdentity != nil {
 				previous, deployWarning, deployErr := s.docker.DeployPreparedContainerIfCurrent(
 					ctx, record.RuntimeID, record.TargetID, record.WorkloadName, record.Image, record.ImageDisplay,
 					expectedImageID, record.ID, timeout, dockerConfig, *rollbackIdentity,
 					executionRegistryAuth(command), executionOutput(command, true), executionOutput(command, false),
 				)
-				previousImage, previousImageID, warning, err = previous.Reference, previous.ID, deployWarning, deployErr
+				previousImage, previousImageID, warning, err = previous.PreviousReference, previous.PreviousID, deployWarning, deployErr
 			} else {
 				previous, deployWarning, deployErr := s.docker.DeployPreparedContainer(
 					ctx, record.RuntimeID, record.TargetID, record.WorkloadName, record.Image, record.ImageDisplay,
 					expectedImageID, record.ID, timeout, dockerConfig,
 					executionRegistryAuth(command), executionOutput(command, true), executionOutput(command, false),
 				)
-				previousImage, previousImageID, warning, err = previous.Reference, previous.ID, deployWarning, deployErr
+				previousImage, previousImageID, warning, err = previous.PreviousReference, previous.PreviousID, deployWarning, deployErr
 			}
 		}
 	case record.Platform == model.DeploymentKubernetes:
@@ -1315,7 +1349,8 @@ func (s *Service) run(ctx context.Context, deploymentID, expectedImageID string,
 	finishedAt := time.Now().UTC()
 	if err := s.db.WithContext(ctx).Model(&model.DeploymentRecord{}).Where("uuid = ?", deploymentID).
 		Updates(map[string]any{
-			"status": model.DeploymentSucceeded, "previous_image": previousImage, "previous_image_id": previousImageID,
+			"status": model.DeploymentSucceeded, "expected_image_id": record.ExpectedImageID,
+			"previous_image": previousImage, "previous_image_id": previousImageID,
 			"finished_at": finishedAt, "updated_at": finishedAt,
 			"error_code": "", "error_message": "", "warning_message": warningMessage,
 			"command_exit_code": commandExitCode,

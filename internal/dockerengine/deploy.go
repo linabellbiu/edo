@@ -22,11 +22,11 @@ import (
 	"edo/internal/model"
 )
 
-// ImageSnapshot 保存被替换容器实际使用的镜像引用和本地 Image ID。
-// 引用用于展示，Image ID 用于后续回滚时阻止同名标签漂移到其他内容。
+// ImageSnapshot 保存替换前后的本地镜像身份。只有新容器核验并就绪后才设置 CurrentID。
 type ImageSnapshot struct {
-	Reference string
-	ID        string
+	PreviousReference string
+	PreviousID        string
+	CurrentID         string
 }
 
 var (
@@ -126,22 +126,11 @@ func (s *Service) deployContainer(
 	if expectedImageID != "" {
 		// expectedImageID 已由构建或 SSH 导入阶段固定。校验和创建都直接按 ID
 		// 执行，不能再次读取可能被其他构建覆盖的展示标签。
-		localImage, err := apiClient.ImageInspect(deployContext, expectedImageID)
-		if err != nil {
-			return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerImageUnavailable, fmt.Errorf("目标主机上找不到待发布的 Docker 镜像: %w", err))
-		}
-		if localImage.ID != expectedImageID {
-			return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerImageMismatch, errors.New("目标主机上的 Docker 镜像与固定结果不一致"))
-		}
 		executionImage = expectedImageID
-	} else if IsEDOLocalImage(image) {
-		if _, err := apiClient.ImageInspect(deployContext, image); err != nil {
-			return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerImageUnavailable, fmt.Errorf("目标主机上找不到待发布的 Docker 镜像: %w", err))
-		}
-	} else if _, inspectErr := apiClient.ImageInspect(deployContext, image); inspectErr != nil {
-		if !errdefs.IsNotFound(inspectErr) {
-			return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerImageUnavailable, fmt.Errorf("检查目标主机 Docker 镜像失败: %w", inspectErr))
-		}
+	}
+	// 仓库摘要标识清单，Docker 容器的 Image 字段则是本机镜像 ID，两者不能互用。
+	localImage, inspectErr := apiClient.ImageInspect(deployContext, executionImage)
+	if errdefs.IsNotFound(inspectErr) && expectedImageID == "" && !IsEDOLocalImage(image) {
 		pulledWithSSH, err := s.pullImageWithSSH(deployContext, endpointID, image, registry, stdout, stderr)
 		if err != nil {
 			return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerImageUnavailable, err)
@@ -159,11 +148,18 @@ func (s *Service) deployContainer(
 				return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerImageUnavailable, fmt.Errorf("等待 Docker 镜像拉取完成失败: %w", err))
 			}
 		}
+		localImage, inspectErr = apiClient.ImageInspect(deployContext, executionImage)
+	}
+	if inspectErr != nil {
+		return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerImageUnavailable, fmt.Errorf("检查目标主机 Docker 镜像失败: %w", inspectErr))
+	}
+	if !IsValidImageID(localImage.ID) || (expectedImageID != "" && localImage.ID != expectedImageID) {
+		return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerImageMismatch, errors.New("目标主机上的 Docker 镜像与固定结果不一致"))
 	}
 	if configuration.DeploymentScript != "" {
 		return s.deployContainerWithHostCommand(
 			deployContext, apiClient, endpointID, targetID, containerName, executionImage, imageDisplay,
-			deploymentID, configuration.DeploymentScript, stdout, stderr,
+			deploymentID, configuration.DeploymentScript, localImage.ID, stdout, stderr,
 		)
 	}
 	if stdout != nil {
@@ -180,7 +176,7 @@ func (s *Service) deployContainer(
 			return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerOwnershipConflict, fmt.Errorf("读取回退容器失败: %w", err))
 		}
 		if errdefs.IsNotFound(err) {
-			return createInitialContainer(deployContext, apiClient, targetID, containerName, executionImage, imageDisplay, deploymentID, configuration)
+			return createInitialContainer(deployContext, apiClient, targetID, containerName, executionImage, imageDisplay, deploymentID, localImage.ID, configuration)
 		}
 		return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerInspectFailed, fmt.Errorf("读取待更新 Docker 容器失败: %w", err))
 	}
@@ -194,7 +190,7 @@ func (s *Service) deployContainer(
 		inspect.Container.Config.Labels["edo.deployment.target.id"] != targetID {
 		return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerOwnershipConflict, errors.New("同名 Docker 容器不属于当前 EDO 部署目标"))
 	}
-	previousImage := ImageSnapshot{Reference: inspect.Container.Config.Image, ID: inspect.Container.Image}
+	previousImage := ImageSnapshot{PreviousReference: inspect.Container.Config.Image, PreviousID: inspect.Container.Image}
 	oldID := inspect.Container.ID
 	canonicalName := strings.TrimPrefix(inspect.Container.Name, "/")
 	if canonicalName == "" {
@@ -258,9 +254,10 @@ func (s *Service) deployContainer(
 			containerDeploymentError(ErrContainerStartFailed, fmt.Errorf("启动新 Docker 容器失败: %w", classifyContainerStartError(err))), rollbackNew(),
 		)
 	}
-	if err := waitContainerHealthy(deployContext, apiClient, newID); err != nil {
+	if err := waitDeployedContainer(deployContext, apiClient, newID, localImage.ID, targetID, deploymentID); err != nil {
 		return previousImage, nil, deploymentErrorWithRollback(err, rollbackNew())
 	}
+	previousImage.CurrentID = localImage.ID
 	if _, err := apiClient.ContainerRemove(deployContext, oldID, client.ContainerRemoveOptions{}); err != nil {
 		newCreated = false
 		oldStopped = false
@@ -358,13 +355,9 @@ func containerDeploymentError(category error, cause error) error {
 func (s *Service) deployContainerWithHostCommand(
 	ctx context.Context,
 	apiClient *client.Client,
-	endpointID, targetID, containerName, image, imageDisplay, deploymentID, commandTemplate string,
+	endpointID, targetID, containerName, image, imageDisplay, deploymentID, commandTemplate, imageID string,
 	stdout, stderr io.Writer,
 ) (ImageSnapshot, error, error) {
-	imageInspect, err := apiClient.ImageInspect(ctx, image)
-	if err != nil || imageInspect.ID == "" {
-		return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerImageUnavailable, errors.New("目标主机上找不到待发布的 Docker 镜像"))
-	}
 	arguments, err := dockerRunCommandArguments(
 		commandTemplate, image, imageDisplay, strings.TrimPrefix(containerName, "/"), targetID, deploymentID,
 	)
@@ -389,7 +382,7 @@ func (s *Service) deployContainerWithHostCommand(
 			return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerOwnershipConflict, errors.New("同名 Docker 容器不属于当前 EDO 部署目标"))
 		}
 		oldID = inspect.Container.ID
-		previous = ImageSnapshot{Reference: inspect.Container.Config.Image, ID: inspect.Container.Image}
+		previous = ImageSnapshot{PreviousReference: inspect.Container.Config.Image, PreviousID: inspect.Container.Image}
 	} else if !errdefs.IsNotFound(inspectErr) {
 		return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerInspectFailed, fmt.Errorf("读取待更新 Docker 容器失败: %w", inspectErr))
 	}
@@ -448,13 +441,14 @@ func (s *Service) deployContainerWithHostCommand(
 
 	created, err := apiClient.ContainerInspect(ctx, canonicalName, client.ContainerInspectOptions{})
 	if err != nil || created.Container.Config == nil || created.Container.Config.Labels["edo.managed"] != "true" ||
-		created.Container.Config.Labels["edo.deployment.target.id"] != targetID || created.Container.Image != imageInspect.ID {
+		created.Container.Config.Labels["edo.deployment.target.id"] != targetID || created.Container.Image != imageID {
 		deployErr := containerDeploymentError(ErrContainerVerificationFailed, errors.New("Docker 部署命令没有创建可验证的目标容器"))
 		return previous, nil, deploymentErrorWithRollback(deployErr, errors.Join(cleanupNew(), rollbackOld()))
 	}
-	if err := waitContainerHealthy(ctx, apiClient, created.Container.ID); err != nil {
+	if err := waitDeployedContainer(ctx, apiClient, created.Container.ID, imageID, targetID, deploymentID); err != nil {
 		return previous, nil, deploymentErrorWithRollback(err, errors.Join(cleanupNew(), rollbackOld()))
 	}
+	previous.CurrentID = imageID
 	if oldID != "" {
 		if _, err := apiClient.ContainerRemove(ctx, oldID, client.ContainerRemoveOptions{}); err != nil {
 			oldStopped = false
@@ -512,7 +506,7 @@ func managedContainerVolumeName(targetID, logicalName string) string {
 func createInitialContainer(
 	ctx context.Context,
 	apiClient *client.Client,
-	targetID, containerName, image, imageDisplay, deploymentID string, deploymentConfig model.DockerContainerConfig,
+	targetID, containerName, image, imageDisplay, deploymentID, imageID string, deploymentConfig model.DockerContainerConfig,
 ) (ImageSnapshot, error, error) {
 	configuration, hostConfiguration, err := initialContainerConfig(image, targetID, deploymentID, deploymentConfig)
 	if err != nil {
@@ -539,11 +533,11 @@ func createInitialContainer(
 	if _, err := apiClient.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
 		return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerStartFailed, fmt.Errorf("启动首个 Docker 容器失败: %w", classifyContainerStartError(err)))
 	}
-	if err := waitContainerHealthy(ctx, apiClient, created.ID); err != nil {
+	if err := waitDeployedContainer(ctx, apiClient, created.ID, imageID, targetID, deploymentID); err != nil {
 		return ImageSnapshot{}, nil, err
 	}
 	removeCreated = false
-	return ImageSnapshot{}, nil, nil
+	return ImageSnapshot{CurrentID: imageID}, nil, nil
 }
 
 func applyImageDisplayLabel(configuration *container.Config, imageDisplay string) {
@@ -622,6 +616,17 @@ func initialContainerConfig(
 		}
 	}
 	return configuration, hostConfiguration, nil
+}
+
+func waitDeployedContainer(ctx context.Context, apiClient *client.Client, containerID, imageID, targetID, deploymentID string) error {
+	expected := ContainerRollbackIdentity{ContainerID: containerID, ImageID: imageID, TargetID: targetID, DeploymentID: deploymentID}
+	return waitContainerReady(ctx, func(ctx context.Context) (client.ContainerInspectResult, error) {
+		result, err := apiClient.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
+		if err == nil && !matchesRollbackContainer(result.Container, expected) {
+			return result, ErrContainerVerificationFailed
+		}
+		return result, err
+	}, directContainerStabilityWindow, directContainerPollInterval)
 }
 
 func waitContainerHealthy(ctx context.Context, apiClient *client.Client, containerID string) error {

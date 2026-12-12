@@ -429,7 +429,15 @@ func (s *Service) executeComposeStackDeployment(ctx context.Context, prepared *e
 	for name, value := range prepared.variableFiles {
 		environment[envtext.TransportKey(name)] = value
 	}
-	record, err := s.deployments.RequestCommandSnapshotAndRun(ctx, prepared.run.CreatedBy, prepared.target, deployment.CommandRequestInput{UsesDeliveryVariables: len(prepared.snapshot.VariableBindings[prepared.node.ID]) > 0 || prepared.configuration != nil, TargetID: prepared.target.ID, ApplicationID: prepared.application.ID, ArtifactID: prepared.artifact.ID, Image: prepared.artifact.ImageRef, PipelineRunID: prepared.run.ID, WorkflowNodeID: prepared.node.ID, ApprovedBy: approvedBy, DeploymentPlanID: prepared.deploymentPlan.ID, PlanKind: model.DeploymentPlanComposeStack, Script: script, ScriptDigest: model.DeploymentPlanExecutionDigest(model.DeploymentPlanComposeStack, script, prepared.deploymentPlan.TimeoutSeconds), TimeoutSeconds: prepared.deploymentPlan.TimeoutSeconds, Environment: environment, Stdout: output, Stderr: errorOutput})
+	record, err := s.deployments.RequestCommandSnapshotAndRun(ctx, prepared.run.CreatedBy, prepared.target, deployment.CommandRequestInput{
+		UsesDeliveryVariables:   len(prepared.snapshot.VariableBindings[prepared.node.ID]) > 0 || prepared.configuration != nil,
+		ManagedWorkingDirectory: prepared.snapshot.DeploymentTargets[prepared.node.ID].ManagedWorkingDirectory,
+		TargetID:                prepared.target.ID, ApplicationID: prepared.application.ID, ArtifactID: prepared.artifact.ID, Image: prepared.artifact.ImageRef,
+		PipelineRunID: prepared.run.ID, WorkflowNodeID: prepared.node.ID, ApprovedBy: approvedBy,
+		DeploymentPlanID: prepared.deploymentPlan.ID, PlanKind: model.DeploymentPlanComposeStack, Script: script,
+		ScriptDigest:   model.DeploymentPlanExecutionDigest(model.DeploymentPlanComposeStack, script, prepared.deploymentPlan.TimeoutSeconds),
+		TimeoutSeconds: prepared.deploymentPlan.TimeoutSeconds, Environment: environment, Stdout: output, Stderr: errorOutput,
+	})
 	// 先落库最后一段输出，再发布终态，避免实时日志连接先结束。
 	_ = output.Close()
 	_ = errorOutput.Close()

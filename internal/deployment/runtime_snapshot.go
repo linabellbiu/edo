@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -128,21 +129,68 @@ func (s *Service) RunRuntimeSnapshotSync(ctx context.Context) error {
 		if err != nil || !s.runtimeSnapshots.Due(key, time.Now(), 30*time.Second, 15*time.Second) {
 			return
 		}
+		before, _ := s.runtimeSnapshots.Get(key, time.Now())
 		state, err := s.readRuntimeState(request, &record)
-		now := time.Now().UTC()
-		if err != nil || state == nil {
-			s.runtimeSnapshots.Fail(key, now)
-			if err != nil && ctx.Err() == nil {
-				s.logger.WarnContext(request, "后台采集部署实例状态失败", "operation", "deployment_runtime_snapshot_collect", "deployment_id", record.ID, "err", err)
-			}
+		if ctx.Err() != nil {
 			return
 		}
-		if ctx.Err() == nil {
-			s.runtimeSnapshots.Put(key, state, now)
+		if err != nil {
+			s.logger.WarnContext(request, "后台采集部署实例状态失败", "operation", "deployment_runtime_snapshot_collect", "deployment_id", record.ID, "err", err)
+			state = nil
+		}
+		if now, published := s.publishRuntimeSample(key, before, state); published {
 			s.saveObservation(request, &record, key, state, now)
 			s.collectDockerUsage(request, &record, key, state)
 		}
 	})
+}
+
+// 操作前固定展示范围，避免把旧主机的回执写入变更后的连接。快照不可用不影响原操作的权限与校验。
+func (s *Service) controlSnapshotKey(ctx context.Context, record *model.DeploymentRecord) string {
+	if isShellRuntime(record) || record.Platform != model.DeploymentDocker && record.DeploymentPlanKind != model.DeploymentPlanComposeStack {
+		return ""
+	}
+	key, err := s.runtimeSnapshotKey(ctx, record)
+	if err != nil {
+		s.logger.WarnContext(ctx, "无法确认容器操作回执的缓存范围", "operation", "deployment_control_snapshot_scope", "deployment_id", record.ID, "err", err)
+		return ""
+	}
+	return key
+}
+
+// 只发布运行时已复核过的真实回执。即使重启沿用同一容器 ID，也必须等待新的用量样本。
+func (s *Service) saveControlSnapshot(ctx context.Context, record *model.DeploymentRecord, key string, state *RuntimeState) {
+	if key == "" || state == nil {
+		return
+	}
+	view := *state
+	s.runtimePublishMu.Lock()
+	now := time.Now().UTC()
+	view.usageEpoch = now.UnixNano()
+	s.runtimeSnapshots.Put(key, &view, now)
+	s.runtimePublishMu.Unlock()
+	s.saveObservation(ctx, record, key, &view, now)
+}
+
+// 并发操作使用同一份不可变快照作版本标识。网络采集和数据库写入均在锁外执行。
+func (s *Service) publishRuntimeSample(key string, before, next *RuntimeState) (time.Time, bool) {
+	s.runtimePublishMu.Lock()
+	defer s.runtimePublishMu.Unlock()
+	now := time.Now().UTC()
+	if current, _ := s.runtimeSnapshots.Get(key, now); current != before {
+		return now, false
+	}
+	if next == nil {
+		s.runtimeSnapshots.Fail(key, now)
+		return now, false
+	}
+	if before != nil && slices.Equal(before.usageContainers, next.usageContainers) {
+		next.usageEpoch = before.usageEpoch
+	} else {
+		next.usageEpoch = now.UnixNano()
+	}
+	s.runtimeSnapshots.Put(key, next, now)
+	return now, true
 }
 
 // 仅后台采集可沿用该发布的授权人。页面读取始终独立使用当前访问者，不能借用发布人的权限。

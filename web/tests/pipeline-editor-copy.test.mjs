@@ -177,7 +177,8 @@ test('构建入口均不要求输入 Tag，部署的 Tag 引用入口继续保�
  const compose=parse(readFileSync(new URL('../src/components/ComposeDeliveryFields.vue',import.meta.url),'utf8')).descriptor.template.content
  assert.doesNotMatch(editorTemplate,/aria-label="镜像 Tag"/)
  assert.doesNotMatch(compose,/aria-label="构建镜像 Tag"/)
- assert.match(compose,/aria-label="镜像 Tag"/)
+ assert.match(compose,/v-model:value="form\.tag_variable"[^>]*aria-label="YAML 中的镜像标签变量"/)
+ assert.doesNotMatch(compose,/aria-label="镜像 Tag"/)
 })
 
 

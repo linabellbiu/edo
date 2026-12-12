@@ -162,6 +162,7 @@ func (s *Service) ControlContainer(ctx context.Context, deploymentID, containerI
 		}
 		return s.authorizeConfigurationControl(execution, record, actorID, effective, configuration)
 	}
+	snapshotKey := s.controlSnapshotKey(ctx, record)
 	if err = authorize(); err != nil {
 		return nil, err
 	}
@@ -200,8 +201,10 @@ func (s *Service) ControlContainer(ctx context.Context, deploymentID, containerI
 	if err != nil {
 		return &ContainerControlResult{Plan: plan}, s.containerControlError(record, containerID, action, err)
 	}
+	state := dockerSnapshotState(record, result)
+	s.saveControlSnapshot(ctx, record, snapshotKey, state)
 	s.logger.Info("容器运行操作完成", "operation", "container_control", "deployment_id", deploymentID, "container_id", containerID, "service", plan.Service, "action", action, "effective_action", effective, "actor_id", actorID, "affected_count", len(plan.Containers))
-	return &ContainerControlResult{Runtime: dockerRuntimeState(deploymentID, result), Plan: plan}, nil
+	return &ContainerControlResult{Runtime: state, Plan: plan}, nil
 }
 
 func (s *Service) containerControlError(record *model.DeploymentRecord, containerID, action string, cause error) error {

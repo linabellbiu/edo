@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 
 	"edo/internal/artifact"
+	"edo/internal/deployment"
 	"edo/internal/dockerengine"
 	"edo/internal/model"
 )
@@ -70,7 +71,8 @@ func (s *Service) ListApplicationVersions(ctx context.Context, appID string, bef
 		deployment_records.host_id, deployment_records.runtime_id, deployment_records.namespace, deployment_records.workload_name,
 		deployment_records.container_name, deployment_records.compose_service, deployment_records.deployment_plan_kind, deployment_records.operation,
 		a.uuid AS artifact_id, a.name AS artifact_name, a.status AS artifact_status, a.digest,
-		COALESCE(NULLIF(deployment_records.expected_image_id, ''), deployment_records.image) AS image,
+		CASE WHEN deployment_records.deployment_plan_kind = 'docker' AND deployment_records.image LIKE '%@sha256:%'
+			THEN deployment_records.image ELSE COALESCE(NULLIF(deployment_records.expected_image_id, ''), deployment_records.image) END AS image,
 		COALESCE(NULLIF(deployment_records.previous_image_id, ''), deployment_records.previous_image) AS previous_image,
 		CASE WHEN deployment_records.operation = 'rollback' OR deployment_records.artifact_id <> '' THEN b.ref ELSE r.ref END AS ref,
 		CASE WHEN deployment_records.operation = 'rollback' OR deployment_records.artifact_id <> '' THEN b.commit_sha ELSE r.commit_sha END AS commit_sha,
@@ -165,7 +167,8 @@ func (s *Service) checkPromotionArtifact(ctx context.Context, source model.Deplo
 	}
 	switch stored.StorageKind {
 	case model.ArtifactStorageKindRegistry:
-		if stored.Kind != model.ArtifactKindOCIImage || stored.ImageRegistryID == "" || source.ExpectedImageID != "" {
+		if stored.Kind != model.ArtifactKindOCIImage || stored.ImageRegistryID == "" ||
+			(source.ExpectedImageID != "" && !deployment.HasResolvedRegistryImageID(&source)) {
 			return ErrPromotionUnavailable
 		}
 		var registry model.ImageRegistry
@@ -213,7 +216,7 @@ func (s *Service) PromoteVersion(ctx context.Context, appID, deploymentID, actor
 	}
 	var source model.DeploymentRecord
 	runs := s.db.WithContext(ctx).Model(&model.PipelineRun{}).Select("uuid").Where("application_id = ? AND department_id = ? AND project_id = ?", app.ID, app.DepartmentID, app.ProjectID)
-	if err := s.db.WithContext(ctx).Select("uuid", "application_id", "artifact_id", "image", "expected_image_id", "deployment_plan_kind", "target_id", "host_id", "runtime_id", "namespace", "workload_name", "container_name", "working_directory", "updated_at").
+	if err := s.db.WithContext(ctx).Select("uuid", "application_id", "artifact_id", "image", "expected_image_id", "platform", "operation", "status", "deployment_plan_kind", "target_id", "host_id", "runtime_id", "namespace", "workload_name", "container_name", "working_directory", "updated_at").
 		Where("pipeline_run_id IN (?)", runs).
 		Where("uuid = ? AND application_id = ? AND department_id = ? AND project_id = ? AND status = ?", deploymentID, app.ID, app.DepartmentID, app.ProjectID, model.DeploymentSucceeded).First(&source).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {

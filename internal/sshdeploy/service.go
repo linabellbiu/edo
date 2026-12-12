@@ -26,6 +26,7 @@ import (
 	"gorm.io/gorm"
 
 	"edo/internal/config"
+	"edo/internal/configfile"
 	"edo/internal/database"
 	"edo/internal/hostcredential"
 	"edo/internal/infrastructure"
@@ -44,18 +45,19 @@ var (
 var environmentKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 
 type Input struct {
-	Files            []FileInput
-	HostID           string
-	EnvironmentID    string
-	WorkingDirectory string
-	Script           string
-	Timeout          time.Duration
-	Environment      map[string]string
-	Artifact         io.Reader
-	ArtifactName     string
-	ArtifactDigest   string
-	Stdout           io.Writer
-	Stderr           io.Writer
+	ManagedWorkingDirectory bool
+	Files                   []FileInput
+	HostID                  string
+	EnvironmentID           string
+	WorkingDirectory        string
+	Script                  string
+	Timeout                 time.Duration
+	Environment             map[string]string
+	Artifact                io.Reader
+	ArtifactName            string
+	ArtifactDigest          string
+	Stdout                  io.Writer
+	Stderr                  io.Writer
 	// 仅供内部执行诊断脱敏；在主机与凭据授权校验完成后提供本次已知秘密。
 	OnDiagnosticRedactions func(...string)
 }
@@ -93,6 +95,9 @@ func NewService(db *gorm.DB, secrets *secret.Manager, runtimeConfig config.Runti
 func (s *Service) RunHostDeploymentScript(ctx context.Context, input Input) (Result, error) {
 	input.HostID = strings.TrimSpace(input.HostID)
 	input.EnvironmentID = strings.TrimSpace(input.EnvironmentID)
+	if input.ManagedWorkingDirectory && (!path.IsAbs(input.WorkingDirectory) || !configfile.ValidDirectory(input.WorkingDirectory)) {
+		return Result{ExitCode: -1}, ErrInvalidScript
+	}
 	requestedWorkingDirectory := strings.TrimSpace(input.WorkingDirectory)
 	input.WorkingDirectory = normalizeWorkingDirectory(input.WorkingDirectory)
 	if s == nil || s.db == nil || input.HostID == "" ||
@@ -523,7 +528,18 @@ func deploymentScriptInput(input Input) (string, error) {
 		body.WriteString(shellQuote(input.Environment[key]))
 		body.WriteByte('\n')
 	}
-	if input.WorkingDirectory != "" {
+	if input.ManagedWorkingDirectory {
+		// 仅按快照中的绝对路径逐级准备目录，不重新解析目标用户的 HOME。
+		if !path.IsAbs(input.WorkingDirectory) {
+			return "", ErrInvalidScript
+		}
+		prepare, err := configfile.PrepareDirectoryScript(input.WorkingDirectory)
+		if err != nil {
+			return "", ErrInvalidScript
+		}
+		body.WriteString("umask 077\n")
+		body.WriteString(prepare)
+	} else if input.WorkingDirectory != "" {
 		body.WriteString("cd ")
 		body.WriteString(shellQuote(input.WorkingDirectory))
 		body.WriteByte('\n')

@@ -11,6 +11,11 @@ import (
 )
 
 func TestVersionPromotionPreservesGatesAndArtifact(t *testing.T) {
+	t.Run("历史发布", func(t *testing.T) { testVersionPromotion(t, false) })
+	t.Run("已核验 Docker 镜像", func(t *testing.T) { testVersionPromotion(t, true) })
+}
+
+func testVersionPromotion(t *testing.T, resolved bool) {
 	s, db, _, repo := newPipelineTestService(t)
 	app := createManualRunTestApplication(t, s, db, repo, "version_promotion")
 	workflow := app.Workflow
@@ -32,6 +37,10 @@ func TestVersionPromotionPreservesGatesAndArtifact(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := model.DeploymentRecord{ID: "source", TargetID: "different-target", ApplicationID: app.ID, PipelineRunID: stored.PipelineRunID, ArtifactID: stored.ID, Status: model.DeploymentSucceeded, Image: stored.ImageRef}
+	if resolved {
+		source.Platform, source.DeploymentPlanKind, source.Operation = model.DeploymentDocker, model.DeploymentPlanDocker, model.DeploymentRelease
+		source.ExpectedImageID = "sha256:" + strings.Repeat("9", 64)
+	}
 	if err := db.Create(&source).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +50,7 @@ func TestVersionPromotionPreservesGatesAndArtifact(t *testing.T) {
 	}
 	ctx := context.Background()
 	versions, _, err := s.ListApplicationVersions(ctx, app.ID, 0)
-	if err != nil || len(versions) != 1 || versions[0].Digest != stored.Digest || versions[0].CommitSHA != strings.Repeat("4", 40) {
+	if err != nil || len(versions) != 1 || versions[0].Image != stored.ImageRef || versions[0].Digest != stored.Digest || versions[0].CommitSHA != strings.Repeat("4", 40) {
 		t.Fatalf("版本来源错误 %+v %v", versions, err)
 	}
 	if records, _, err := s.ListApplicationVersions(ctx, "other", 0); err != nil || len(records) != 0 {

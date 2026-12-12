@@ -225,6 +225,7 @@ func TestCompletedDeploymentMustMatchSucceededRunSnapshot(t *testing.T) {
 	}
 	for _, mutate := range []func(*model.DeploymentRecord){
 		func(item *model.DeploymentRecord) { item.Status = model.DeploymentFailed },
+		func(item *model.DeploymentRecord) { item.ExpectedImageID = "sha256:" + strings.Repeat("c", 64) },
 		func(item *model.DeploymentRecord) { item.ArtifactID = "other-artifact" },
 		func(item *model.DeploymentRecord) { item.TargetID = "other-target" },
 		func(item *model.DeploymentRecord) {
@@ -237,6 +238,21 @@ func TestCompletedDeploymentMustMatchSucceededRunSnapshot(t *testing.T) {
 		if completedDeploymentMatches(prepared, &changed) {
 			t.Fatalf("不一致的发布记录被用于完成流水线: %+v", changed)
 		}
+	}
+	prepared.target.Platform, record.Platform = model.DeploymentDocker, model.DeploymentDocker
+	prepared.deploymentPlan.Kind, record.DeploymentPlanKind = model.DeploymentPlanDocker, model.DeploymentPlanDocker
+	record.DockerConfigDigest = model.DockerContainerConfigDigest(prepared.deploymentPlan.DockerConfig)
+	record.ExpectedImageID = "sha256:" + strings.Repeat("c", 64)
+	if !completedDeploymentMatches(prepared, &record) {
+		t.Fatal("核验过本地镜像 ID 的仓库制品未通过 Docker 单容器完成校验")
+	}
+	record.ExpectedImageID = "invalid"
+	if completedDeploymentMatches(prepared, &record) {
+		t.Fatal("无效的镜像 ID 被用于完成流水线")
+	}
+	record.ExpectedImageID = ""
+	if !completedDeploymentMatches(prepared, &record) {
+		t.Fatal("历史仓库发布无法复用")
 	}
 }
 

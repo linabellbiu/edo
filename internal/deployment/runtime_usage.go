@@ -54,7 +54,7 @@ func (s *Service) canReadRuntimeUsage(ctx context.Context, record *model.Deploym
 }
 
 func dockerUsageKey(key string, state *RuntimeState) string {
-	return key + "\x00" + fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(state.usageContainers, "\x00"))))
+	return key + fmt.Sprintf("\x00%d\x00%x", state.usageEpoch, sha256.Sum256([]byte(strings.Join(state.usageContainers, "\x00"))))
 }
 
 func kubernetesUsageKey(record *model.DeploymentRecord, state *kube.RuntimeState) string {
@@ -72,7 +72,13 @@ func (s *Service) collectDockerUsage(ctx context.Context, record *model.Deployme
 	if err != nil && ctx.Err() == nil {
 		s.logger.DebugContext(ctx, "后台采集实例用量失败", "operation", "deployment_usage_collect", "deployment_id", record.ID, "err", err)
 	}
-	s.saveUsage(dockerUsageKey(key, state), point, time.Now().UTC())
+	// 统计请求返回时，容器可能已经被停止、重启或替换。
+	s.runtimePublishMu.Lock()
+	defer s.runtimePublishMu.Unlock()
+	now := time.Now().UTC()
+	if current, _ := s.runtimeSnapshots.Get(key, now); current == state {
+		s.saveUsage(dockerUsageKey(key, state), point, now)
+	}
 }
 
 // 同一部署仅有一个采集任务。按原始采样时间去重，重复读取清单不能延长旧样本的时效。

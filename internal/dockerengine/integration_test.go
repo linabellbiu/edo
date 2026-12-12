@@ -124,7 +124,7 @@ func TestDockerBuildAndComposeIntegration(t *testing.T) {
 			Type: "volume", Source: logicalVolume, Target: "/data",
 		}}}, RegistryAuth{}, io.Discard, io.Discard,
 	)
-	if err != nil || warning != nil || previousContainer != (ImageSnapshot{}) {
+	if err != nil || warning != nil || previousContainer != (ImageSnapshot{CurrentID: imageID}) {
 		t.Fatalf("真实 Docker 容器发布失败: previous=%+v warning=%v err=%v", previousContainer, warning, err)
 	}
 	deployedContainer, err := apiClient.ContainerInspect(ctx, containerName, client.ContainerInspectOptions{})
@@ -143,7 +143,7 @@ func TestDockerBuildAndComposeIntegration(t *testing.T) {
 			Type: "volume", Source: logicalVolume, Target: "/data",
 		}}}, RegistryAuth{}, io.Discard, io.Discard,
 	)
-	if err != nil || warning != nil || previousContainer.ID != imageID {
+	if err != nil || warning != nil || previousContainer.PreviousID != imageID || previousContainer.CurrentID != imageID {
 		t.Fatalf("重复发布 Docker 容器失败: previous=%+v warning=%v err=%v", previousContainer, warning, err)
 	}
 	replacedContainer, err := apiClient.ContainerInspect(ctx, containerName, client.ContainerInspectOptions{})
@@ -191,7 +191,7 @@ func TestDockerBuildAndComposeIntegration(t *testing.T) {
 		model.DockerContainerConfig{Command: []string{"sh", "-c", "exit 23"}},
 		RegistryAuth{}, io.Discard, io.Discard,
 	)
-	if !errors.Is(err, ErrContainerRestarted) || warning != nil || previousContainer.ID != imageID {
+	if !errors.Is(err, ErrContainerRestarted) || warning != nil || previousContainer.PreviousID != imageID || previousContainer.CurrentID != "" {
 		t.Fatalf("未保持运行的新容器没有触发可分类失败: previous=%+v warning=%v err=%v", previousContainer, warning, err)
 	}
 	restoredContainer, err := apiClient.ContainerInspect(ctx, containerName, client.ContainerInspectOptions{})

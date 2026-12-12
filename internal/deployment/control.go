@@ -57,6 +57,7 @@ type RuntimeState struct {
 	Services            []dockerengine.ComposeServiceState `json:"services,omitempty"`
 	Usage               *RuntimeUsage                      `json:"usage,omitempty"`
 	usageContainers     []string
+	usageEpoch          int64
 }
 
 type InstanceControlConfigurationInput struct {
@@ -235,6 +236,7 @@ func (s *Service) ControlRuntime(
 	if err := s.requireComposeRuntimeActionPermission(ctx, record, actorID, input.Action); err != nil {
 		return nil, err
 	}
+	snapshotKey := s.controlSnapshotKey(ctx, record)
 	state, err := s.executeRuntimeControl(ctx, record, actorID, input)
 	if err != nil {
 		if errors.Is(err, ErrLifecycleScriptRequired) || errors.Is(err, ErrRuntimeControlUnsupported) || errors.Is(err, ErrRuntimeControlInvalid) {
@@ -245,6 +247,7 @@ func (s *Service) ControlRuntime(
 			"platform", record.Platform, "plan_kind", record.DeploymentPlanKind, "action", input.Action, "err", err)
 		return nil, ErrRuntimeControlFailed
 	}
+	s.saveControlSnapshot(ctx, record, snapshotKey, state)
 	s.logger.Info("应用部署实例运行控制完成", "operation", "deployment_runtime_control",
 		"deployment_id", record.ID, "application_id", record.ApplicationID, "target_id", record.TargetID,
 		"platform", record.Platform, "plan_kind", record.DeploymentPlanKind, "action", input.Action, "actor_id", actorID)
@@ -369,19 +372,19 @@ func (s *Service) executeRuntimeControl(
 			return nil, err
 		}
 		result, err := s.docker.ControlComposeProject(controlContext, endpoint, scope, input.Action)
-		return dockerRuntimeState(record.ID, result), err
+		return dockerSnapshotState(record, result), err
 	case record.Platform == model.DeploymentDocker && record.DeploymentPlanKind == model.DeploymentPlanCompose:
 		if s.docker == nil {
 			return nil, ErrRuntimeControlUnsupported
 		}
 		result, err := s.docker.ControlCompose(controlContext, record.RuntimeID, record.TargetID, record.ComposeService, input.Action)
-		return dockerRuntimeState(record.ID, result), err
+		return dockerSnapshotState(record, result), err
 	case record.Platform == model.DeploymentDocker:
 		if s.docker == nil {
 			return nil, ErrRuntimeControlUnsupported
 		}
 		result, err := s.docker.ControlContainer(controlContext, record.RuntimeID, record.WorkloadName, input.Action)
-		return dockerRuntimeState(record.ID, result), err
+		return dockerSnapshotState(record, result), err
 	case record.Platform == model.DeploymentKubernetes:
 		if s.kube == nil {
 			return nil, ErrRuntimeControlUnsupported

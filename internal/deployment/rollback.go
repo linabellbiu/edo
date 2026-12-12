@@ -67,6 +67,7 @@ func (s *Service) RollbackPreview(ctx context.Context, sourceID string) (*Rollba
 	switch source.Platform {
 	case model.DeploymentDocker:
 		preview.Reason, err = s.validateDockerRollback(ctx, source, true)
+		preview.CurrentImageID = source.ExpectedImageID
 	case model.DeploymentKubernetes:
 		preview.Reason, err = s.validateKubernetesRollback(ctx, source)
 		if s.kube != nil {
@@ -126,7 +127,11 @@ func (s *Service) validateDockerRollback(ctx context.Context, source *model.Depl
 	if compose && !composeRollbackSnapshot(source) {
 		return "Compose 缺少完整发布快照或可回退的上一镜像", nil
 	}
-	if !compose && (!dockerengine.IsValidImageID(source.PreviousImageID) || !dockerengine.IsValidImageID(source.ExpectedImageID)) {
+	legacyImage := ""
+	if source.ExpectedImageID == "" && isRegistryDockerRelease(source) {
+		legacyImage = source.Image
+	}
+	if !compose && (!dockerengine.IsValidImageID(source.PreviousImageID) || (legacyImage == "" && !dockerengine.IsValidImageID(source.ExpectedImageID))) {
 		return "该记录缺少不可变镜像身份，无法安全回退", nil
 	}
 	if !compose && source.PreviousImageID == source.ExpectedImageID {
@@ -167,13 +172,26 @@ func (s *Service) validateDockerRollback(ctx context.Context, source *model.Depl
 	if compose {
 		return s.checkComposeRollback(ctx, source, plan, inspectCompose)
 	}
-	identity, err := s.docker.RollbackIdentity(ctx, source.RuntimeID, source.WorkloadName, source.PreviousImageID)
+	identity, err := s.docker.RollbackIdentity(ctx, source.RuntimeID, source.WorkloadName, source.PreviousImageID, legacyImage)
 	if err != nil {
 		s.logger.Warn("读取 Docker 回退目标身份失败", "operation", "deployment_docker_rollback_inspect", "deployment_id", source.ID, "runtime_id", source.RuntimeID, "target_id", source.TargetID, "err", err)
 		return "无法确认容器当前身份，请检查 Docker 连接与部署实例", nil
 	}
-	if !identity.Managed || identity.TargetID != source.TargetID || identity.DeploymentID != source.ID || identity.ImageID != source.ExpectedImageID {
+	if !identity.Managed || identity.TargetID != source.TargetID || identity.DeploymentID != source.ID {
 		return "容器镜像或发布归属已变化，请查看最近发布", nil
+	}
+	if legacyImage != "" {
+		if identity.ResolvedImageID == "" {
+			return "无法核实当前容器与发布镜像摘要一致，无法安全回退", nil
+		}
+		// 仅用于本次预览或执行确认，不回写历史。再次请求时仍须从 Docker 核验。
+		source.ExpectedImageID = identity.ResolvedImageID
+	}
+	if identity.ImageID != source.ExpectedImageID {
+		return "容器镜像或发布归属已变化，请查看最近发布", nil
+	}
+	if identity.ImageID == source.PreviousImageID {
+		return "上一镜像与当前镜像相同，无需回退", nil
 	}
 	if !identity.PreviousImageAvailable {
 		return "上一镜像已不在当前 Docker 运行环境，无法回退", nil
@@ -298,7 +316,7 @@ func (s *Service) dockerRollbackExecutionIdentity(ctx context.Context, record *m
 		s.logger.Warn("Docker 回退执行前目标校验失败", "operation", "deployment_docker_rollback_revalidate", "deployment_id", record.ID, "source_deployment_id", source.ID, "reason", reason)
 		return identity, ErrRollbackTargetChanged
 	}
-	identity, err = s.docker.RollbackIdentity(ctx, source.RuntimeID, source.WorkloadName, source.PreviousImageID)
+	identity, err = s.docker.RollbackIdentity(ctx, source.RuntimeID, source.WorkloadName, source.PreviousImageID, "")
 	if err != nil {
 		return identity, err
 	}

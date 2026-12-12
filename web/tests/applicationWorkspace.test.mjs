@@ -749,8 +749,9 @@ test('失败部署与当前成功实例分开展示，回退保留来源运行�
   assert.deepEqual(navigation, [])
 })
 
-test('单容器操作无需展开，停止、重启和重建始终绑定当前容器并复核权限',()=>{
-  const {state,auth,submissions}=harness()
+function singleDockerInstance(){
+  const context=harness()
+  const {state}=context
   const target={id:'target',platform:'docker',runtime_id:'endpoint',container_name:'api'}
   const record={...target,id:'docker',target_id:target.id,application_id:'api',pipeline_run_id:'run',deployment_plan_id:'plan',deployment_plan_kind:'docker',status:'succeeded',created_at:'2026-12-12T06:00:00Z'}
   state.deploymentPlans.value=[{id:'plan',kind:'docker',deployment_target:target}]
@@ -759,6 +760,33 @@ test('单容器操作无需展开，停止、重启和重建始终绑定当前�
   state.toggleApplicationDetails(state.applicationCards.value[0],'deployments')
   const id='d'.repeat(64)
   state.deploymentRuntimeStates.value.docker={deployment_id:record.id,kind:'docker',resource_id:id,state:'running',running:true}
+  return {...context,record,id}
+}
+
+test('容器操作完成后忽略迟到的刷新结果，重建后同名旧容器不能用于日志和终端',async()=>{
+  const {state,record,id,runtimePending}=singleDockerInstance()
+  const previous=state.deploymentRuntimeStates.value.docker
+  const next='e'.repeat(64)
+  const pending=state.loadDeploymentRuntime(record,true)
+  state.containerControlCompleted({...previous,resource_id:next})
+  runtimePending[0].resolve({data:{runtime:previous,snapshot:{state:'stale'}}})
+  await pending
+  assert.equal(state.deploymentRuntimeStates.value.docker.resource_id,next)
+  assert.equal(state.deploymentRuntimeSnapshots.value.docker,undefined)
+  state.dockerRuntimeContainers.value.endpoint=[{id,names:['/api']}]
+  assert.equal(state.dockerContainerForDeployment(record),undefined)
+  state.dockerRuntimeContainers.value.endpoint.push({id:next,names:['/api']})
+  assert.equal(state.dockerContainerForDeployment(record).id,next)
+  const lateFailure=state.loadDeploymentRuntime(record,true)
+  state.containerControlCompleted({...previous,resource_id:next,running:false,state:'exited'})
+  runtimePending[1].reject(new Error('迟到的读取失败'))
+  await lateFailure
+  assert.equal(state.deploymentRuntimeErrors.value.docker,undefined)
+  assert.equal(state.deploymentRuntimeStates.value.docker.running,false)
+})
+
+test('单容器操作无需展开，停止、重启和重建始终绑定当前容器并复核权限',()=>{
+  const {state,auth,submissions,record,id}=singleDockerInstance()
   assert.equal(state.deploymentDetailsAvailable(record),false)
   for(const action of ['stop','restart','recreate']){
     if(action==='recreate')state.openComposeContainerControl(record,id,action)

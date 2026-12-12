@@ -1,18 +1,31 @@
 <script setup lang="ts">
 import {computed,nextTick,reactive,ref} from 'vue'
-import {composeDeliveryErrors,type ComposeDeliveryForm} from '@/utils/composeDelivery'
+import {composeDeliveryValidation,type ComposeDeliveryForm} from '@/utils/composeDelivery'
 import YamlCodeEditor from '@/components/YamlCodeEditor.vue'
 import {readKubeYaml} from '@/utils/kubernetesYaml'
 const form=defineModel<ComposeDeliveryForm>({required:true})
 const props=defineProps<{builds:Array<{id:string;name:string;kind:string;is_active:boolean;image_registry_id?:string}>;disabled?:boolean}>()
 const touched=reactive<Record<string,boolean>>({}),submitted=ref(false),summary=ref<HTMLElement>()
-const errors=computed(()=>composeDeliveryErrors(form.value))
+const validation=computed(()=>composeDeliveryValidation(form.value))
+const errors=computed(()=>validation.value.errors)
+const yamlError=computed(()=>error('compose_yaml')||(touched.readServices&&validation.value.matched.length>32?'匹配到超过 32 个服务，请手动选择需要构建的服务。':undefined))
 const options=computed(()=>props.builds.filter(item=>item.is_active&&item.kind==='dockerfile'&&item.image_registry_id).map(item=>({value:item.id,label:item.name})))
 function error(key:string){return (submitted.value||touched[key])?errors.value[key]:undefined}
 function blur(key:string){touched[key]=true}
 function validate(){submitted.value=true;const valid=Object.keys(errors.value).length===0;if(!valid)void nextTick(()=>summary.value?.focus());return valid}
-function format(){const parsed=readKubeYaml(form.value.compose_yaml);if(!parsed.issues.length&&parsed.formatted)form.value.compose_yaml=parsed.formatted}
-function readServices(){const result=readKubeYaml(form.value.compose_yaml);if(result.issues.length)return;const values=result.object?.services;if(!values||typeof values!=='object'||Array.isArray(values))return;const previous=new Map(form.value.services.map(item=>[item.service,item]));form.value.services=Object.entries(values as Record<string,{image?:unknown}>).filter(([,value])=>typeof value?.image==='string'&&value.image.includes(form.value.tag_variable)).slice(0,32).map(([service,value])=>{const image=typeof value?.image==='string'?value.image.replace(/:[^/:]+$/,'').split('/').at(-1)||service:service;return previous.get(service)||{service,build_plan_id:'',image_name:image}})}
+function format(){blur('compose_yaml');const parsed=readKubeYaml(form.value.compose_yaml);if(!parsed.issues.length&&parsed.formatted)form.value.compose_yaml=parsed.formatted}
+function readServices(){
+ if(props.disabled)return
+ blur('tag_variable')
+ blur('compose_yaml')
+ touched.readServices=true
+ const {matched}=validation.value
+ if(errors.value.tag_variable||yamlError.value||!matched.length)return
+ const previous=new Map(form.value.services.map(item=>[item.service,item]))
+ form.value.services=matched.map(({service,image})=>previous.get(service)??{
+  service,build_plan_id:'',image_name:image.replace(/:[^/:]+$/,'').split('/').at(-1)||service,
+ })
+}
 defineExpose({validate})
 </script>
 <template>
@@ -20,10 +33,13 @@ defineExpose({validate})
  <a-alert type="info" show-icon message="Docker Compose 保存在 EDO，部署按 compose.yaml 中配置的镜像和服务执行 docker compose up -d。"/>
  <div v-if="submitted&&Object.keys(errors).length" ref="summary" role="alert" tabindex="-1" class="error-summary">请修正下方标出的配置。<span v-if="errors.services">{{ errors.services }}</span></div>
  <div class="compose-grid">
-  <a-form-item label="镜像 Tag" required :validate-status="error('tag_variable')?'error':undefined" :help="error('tag_variable')"><template #label><span>镜像 Tag <a-tooltip title="例如 ${EDO_IMAGE_TAG}，对应 docker image 中的 ${EDO_IMAGE_TAG}；值来自当前流水线本次构建的镜像 Tag。" :trigger="['hover','focus','click']"><button type="button" class="configuration-help" aria-label="镜像 Tag 说明">?</button></a-tooltip></span></template><a-input v-model:value="form.tag_variable" :disabled="disabled" aria-label="镜像 Tag" @blur="blur('tag_variable')"/></a-form-item>
+  <a-form-item required :validate-status="error('tag_variable')?'error':undefined" :help="error('tag_variable')">
+   <template #label><span>YAML 中的镜像标签变量 <a-tooltip title="填写 image 中引用的变量，例如 ${EDO_IMAGE_TAG}。发布时会替换为本次构建的镜像标签。" :trigger="['hover','focus','click']"><button type="button" class="configuration-help" aria-label="镜像标签变量说明">?</button></a-tooltip></span></template>
+   <a-input v-model:value="form.tag_variable" :disabled="disabled" aria-label="YAML 中的镜像标签变量" @blur="blur('tag_variable')"/>
+  </a-form-item>
   <a-form-item label="部署超时（秒）" required :validate-status="error('timeout_seconds')?'error':undefined" :help="error('timeout_seconds')"><a-input-number v-model:value="form.timeout_seconds" :min="60" :max="3600" :disabled="disabled" aria-label="部署超时（秒）"/></a-form-item>
  </div>
- <a-form-item label="docker-compose.yaml" required :validate-status="error('compose_yaml')?'error':undefined" :help="error('compose_yaml')">
+ <a-form-item label="docker-compose.yaml" required :validate-status="yamlError?'error':undefined" :help="yamlError">
   <div class="yaml-actions"><a-button :disabled="disabled" @click="format">格式化</a-button><a-button :disabled="disabled" @click="readServices">读取服务列表</a-button></div>
   <YamlCodeEditor v-model="form.compose_yaml" :readonly="disabled" fullscreen collapsible default-collapsed label="docker-compose.yaml" @format="format"/>
  </a-form-item>

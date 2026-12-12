@@ -8,10 +8,10 @@ const yamlModule=loadFrontend('../src/utils/kubernetesYaml.ts', {yaml})
 const forms=loadFrontend('../src/utils/composeDelivery.ts', {'@/utils/kubernetesYaml':yamlModule,'@/utils/variableReference':loadFrontend('../src/utils/variableReference.ts')})
 const settle=async()=>{await vue.nextTick();await new Promise(resolve=>setImmediate(resolve))}
 
-function harness(post){
+function harness(post,registryPermissions=[]){
  const requests=[],events=[],notifications=[],unmounts=[]
  const storage={project:'project-a'}
- const auth=vue.reactive({user:{id:'operator',project_id:'project-a',permissions:['workflow.create','deployment_plan.create']},canAny(codes){return codes.some(code=>this.user.permissions.includes(code))}})
+ const auth=vue.reactive({user:{id:'operator',project_id:'project-a',permissions:['workflow.create','deployment_plan.create',...registryPermissions]},canAny(codes){return codes.some(code=>this.user.permissions.includes(code))}})
  const client={get:async(path,options)=>({data:{deployment_plans:[],workflow_templates:[],build_plans:[{id:'image-build',kind:'dockerfile',is_active:true,image_registry_id:'registry-a'}],image_registries:[{id:'registry-a',project_id:'project-a',name:'发布仓库',is_active:true}],applications:[],clusters:[],hosts:[],environments:[],endpoints:[]}}),post:async(path,body,options)=>{requests.push({path,body:JSON.parse(JSON.stringify(body)),options});return post?post():{data:{workflow:{id:'created'}}}}}
  const props=vue.reactive({open:true,applicationId:'application-a'})
  const component=loadFrontend('../src/components/DeliveryWorkflowDrawer.vue',{
@@ -32,12 +32,86 @@ function fill(state){
  state.composeFields.value={validate:()=>Object.keys(forms.composeDeliveryErrors(state.composeForm.value)).length===0}
 }
 
+function serviceFields(){
+ const model=vue.ref(forms.newComposeDeliveryForm())
+ const component=loadFrontend('../src/components/ComposeDeliveryFields.vue',{
+  vue:{...vue,useModel:()=>model},'@/utils/composeDelivery':forms,'@/utils/kubernetesYaml':yamlModule,
+ }).default
+ const props=vue.reactive({builds:[],disabled:false})
+ return {model:model.value,props,state:component.setup(props,{expose(){}})}
+}
+
+test('读取服务列表时变量、YAML 或匹配出错就地说明，保留已配置服务和构建方案',()=>{
+ const {state,model}=serviceFields()
+ const original=model.services
+ original[0].build_plan_id='chosen'
+ original[0].image_name='team/app'
+ const saved=model.compose_yaml
+ for(const [variable,yamlText,field,expected] of [
+  ['v1.0',saved,'tag_variable',/变量/],
+  ['${CUSTOM_TAG}',saved,'compose_yaml',/没有服务.*CUSTOM_TAG/],
+  ['${EDO_IMAGE_TAG}','services: [','compose_yaml',/YAML 无效/],
+  ['${EDO_IMAGE_TAG}','name: empty','compose_yaml',/services/],
+  ['${EDO_IMAGE_TAG}',saved+'    build: .\n','compose_yaml',/build/],
+  ['${EDO_IMAGE_TAG}','services:\n  api:\n    image: example/api:stable\n','compose_yaml',/没有服务/],
+ ]){
+  model.tag_variable=variable;model.compose_yaml=yamlText
+  state.readServices()
+  assert.equal(model.services,original)
+  assert.match(state.error(field),expected)
+  assert.equal(state.submitted.value,false)
+ }
+ model.compose_yaml=saved+'  worker:\n    image: example:5000/team/worker:${EDO_IMAGE_TAG}\n  redis:\n    image: redis:7\n'
+ state.readServices()
+ assert.equal(state.yamlError.value,undefined)
+ assert.deepEqual(model.services,[
+  {service:'app',build_plan_id:'chosen',image_name:'team/app'},
+  {service:'worker',build_plan_id:'',image_name:'worker'},
+ ])
+ assert.equal(state.validate(),false)
+ assert.ok(state.error('build_1'))
+})
+
+test('读取服务不静默截断超过 32 项的匹配，也不影响手工指定的合法子集',()=>{
+ const {state,model}=serviceFields()
+ const original=model.services
+ original[0].build_plan_id='chosen'
+ model.compose_yaml+=Array.from({length:32},(_,i)=>'  service'+i+':\n    image: example/web:${EDO_IMAGE_TAG}\n').join('')
+ state.readServices()
+ assert.equal(model.services,original)
+ assert.match(state.yamlError.value,/32/)
+ assert.equal(state.validate(),true)
+})
+
+test('新建 Compose 不默认接管或使用 sudo，显式选择在同一主机保留，切换主机后需重新选择',async t=>{
+ const h=harness();t.after(h.stop);await h.state.load()
+ const s=h.state
+ s.hosts.value=[{id:'host-a',use_sudo:true},{id:'host-b',use_sudo:true}]
+ fill(s);await settle()
+ const draft=s.composeForm.value
+ assert.equal(draft.use_sudo,false)
+ assert.equal(draft.adopt_existing,false)
+ draft.use_sudo=true;draft.adopt_existing=true
+ s.form.host='host-a';await settle()
+ assert.equal(draft.use_sudo,true)
+ assert.equal(draft.adopt_existing,true)
+ s.form.host='host-b';await settle()
+ assert.equal(draft.use_sudo,false)
+ assert.equal(draft.adopt_existing,false)
+ await s.create()
+ assert.equal(h.requests[0].body.use_sudo,false)
+ assert.equal(h.requests[0].body.adopt_existing,false)
+})
+
 test('Compose 页面保存内联正文、Tag 和服务映射，不要求额外汇总阶段',async t=>{
  const h=harness();t.after(h.stop);await h.state.load();fill(h.state);await h.state.create()
  assert.equal(h.requests.length,1)
  const request=h.requests[0]
  assert.equal(request.path,'/applications/application-a/compose-delivery-workflows')
  assert.equal(request.body.project_name,undefined)
+ assert.equal(h.state.registryIssue.value,'delivery.registryDenied')
+ assert.equal(h.state.composeRegistryHint.value,'delivery.composeRegistryHint')
+ assert.equal('deployment_registry_id' in request.body,false)
  assert.match(request.body.compose_yaml,/name: another-stack/)
  assert.match(request.body.compose_yaml,/engine:\$\{EDO_IMAGE_TAG\}/)
  assert.equal(request.body.image_tag,'${EDO_GIT_TAG}')
@@ -47,6 +121,48 @@ test('Compose 页面保存内联正文、Tag 和服务映射，不要求额外�
  assert.equal(request.body.services.length,2)
  assert.equal(request.options.headers['X-EDO-Project-ID'],'project-a')
  assert.equal(h.events.filter(event=>event[0]==='created').length,1)
+})
+
+test('多服务 Compose 从脚本切换后可明确选择部署仓库，保留 YAML、Tag 与服务映射',async t=>{
+ const h=harness(undefined,['image_registry.read','image_registry.execute']);t.after(h.stop)
+ h.props.initialKind='script'
+ const s=h.state
+ await s.load();await settle()
+ assert.equal(s.showRegistry.value,false)
+ assert.equal(s.registryOptions.value.length,0)
+ fill(s);await settle()
+ assert.equal(s.showRegistry.value,true)
+ assert.deepEqual(s.registryOptions.value.map(item=>item.value),['registry-a'])
+ s.form.build='image-build'
+ assert.equal(s.deploymentRegistry.value,undefined)
+ assert.equal(s.composeRegistryHint.value,'delivery.composeRegistryHint')
+ s.deploymentRegistry.value='registry-a'
+ assert.equal(s.composeRegistryHint.value,'')
+ const draft=JSON.parse(JSON.stringify(s.composeForm.value))
+ await s.create()
+ const {body}=h.requests[0]
+ assert.equal(body.deployment_registry_id,'registry-a')
+ for(const key of ['compose_yaml','image_tag','tag_variable','services'])assert.deepEqual(body[key],draft[key])
+ assert.equal('deployment_image' in body,false)
+})
+
+test('Compose 不沿用其他发布方式的仓库，无效选择不能静默提交，清空后允许仅保存草稿',async t=>{
+ const h=harness(undefined,['image_registry.read','image_registry.execute']);t.after(h.stop)
+ const s=h.state
+ await s.load();await settle()
+ s.deploymentRegistry.value='registry-a'
+ s.form.kind='compose_existing';s.selectKind();fill(s)
+ assert.equal(s.deploymentRegistry.value,undefined)
+ s.deploymentRegistry.value='other-project'
+ await s.create()
+ assert.equal(h.requests.length,0)
+ assert.equal(s.registryIssue.value,'delivery.selectRegistry')
+ s.deploymentRegistry.value='registry-a'
+ s.deploymentRegistry.value=undefined
+ assert.equal(s.registryIssue.value,'')
+ assert.equal(s.composeRegistryHint.value,'delivery.composeRegistryHint')
+ await s.create()
+ assert.equal('deployment_registry_id' in h.requests[0].body,false)
 })
 
 test('重复服务和不安全健康地址在提交前逐字段提示',()=>{

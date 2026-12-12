@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -62,6 +64,65 @@ func TestCommandErrorExposesStableCategoryAndExitCode(t *testing.T) {
 	err := &CommandError{ExitCode: 23, cause: errors.New("remote detail")}
 	if !errors.Is(err, ErrCommandFailed) || err.ExitCode != 23 || !strings.Contains(err.Error(), "退出码 23") {
 		t.Fatalf("命令失败错误没有保留稳定分类和退出码: %v", err)
+	}
+}
+
+func TestManagedWorkingDirectoryFirstAndRepeatedDeployment(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Join(root, "edo", "team's app", "config")
+	t.Setenv("HOME", t.TempDir())
+	var output bytes.Buffer
+	input := Input{
+		WorkingDirectory: directory, ManagedWorkingDirectory: true, Timeout: 30 * time.Second,
+		Script: "pwd -P\nprintf x >> runs\n", Stdout: &output,
+	}
+	for run := 1; run <= 2; run++ {
+		output.Reset()
+		result, err := runLocalDeploymentScript(t.Context(), input, "")
+		if err != nil || result.ExitCode != 0 || strings.TrimSpace(output.String()) != directory {
+			t.Fatalf("第 %d 次未进入冻结目录: result=%+v err=%v output=%q", run, result, err, output.String())
+		}
+		body, err := os.ReadFile(filepath.Join(directory, "runs"))
+		if err != nil || string(body) != strings.Repeat("x", run) {
+			t.Fatalf("第 %d 次执行未保留已有文件: %q %v", run, body, err)
+		}
+	}
+}
+
+func TestManagedWorkingDirectoryRejectsSymlinksAndLeavesManualPathsAlone(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	destination := t.TempDir()
+	if err := os.Symlink(destination, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, directory := range []string{link, filepath.Join(link, "app", "config")} {
+		var output bytes.Buffer
+		input := Input{WorkingDirectory: directory, ManagedWorkingDirectory: true, Timeout: 30 * time.Second, Script: "echo ran", Stdout: &output}
+		if _, err := runLocalDeploymentScript(t.Context(), input, ""); !errors.Is(err, ErrCommandFailed) || output.Len() != 0 {
+			t.Fatalf("未拒绝含符号链接的目录: %q %v", directory, err)
+		}
+	}
+	if entries, err := os.ReadDir(destination); err != nil || len(entries) != 0 {
+		t.Fatalf("符号链接指向的目录不应变动: %v %v", entries, err)
+	}
+	for _, directory := range []string{"", "~/edo/app/config", "relative", "/srv/../app"} {
+		if _, err := deploymentScriptInput(Input{WorkingDirectory: directory, ManagedWorkingDirectory: true, Script: ":"}); !errors.Is(err, ErrInvalidScript) {
+			t.Fatalf("未拒绝非绝对或未规范化的自动目录: %q %v", directory, err)
+		}
+	}
+	manual := Input{WorkingDirectory: filepath.Join(root, "edo", "app", "config"), Timeout: 30 * time.Second, Script: ":"}
+	if _, err := runLocalDeploymentScript(t.Context(), manual, ""); !errors.Is(err, ErrCommandFailed) {
+		t.Fatalf("手动指定且不存在的目录应执行失败: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "edo")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("手动指定的目录不应自动创建: %v", err)
 	}
 }
 

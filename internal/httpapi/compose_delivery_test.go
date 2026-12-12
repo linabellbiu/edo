@@ -48,12 +48,34 @@ func TestComposeDeliveryHTTPUsesNormalPermissionsAndCreatesOnlyDraft(t *testing.
 	if settings := result.Workflow.Stages[1].Tasks[0].Config.Compose; settings == nil || settings.ProjectName != "" {
 		t.Fatal("草稿不应保存用户指定的项目名或伪造运行解析结果")
 	}
+	body["deployment_registry_id"] = registry.ID
+	created = performJSONRequest(t, router, http.MethodPost, path, body, admin)
+	var selected pipeline.WorkflowResult
+	if created.Code != http.StatusCreated || json.Unmarshal(created.Body.Bytes(), &selected) != nil || !selected.Valid || selected.Workflow.IsActive {
+		t.Fatalf("选择仓库后应生成可启用的 Compose 草稿 %d %s", created.Code, created.Body.String())
+	}
+	var plan model.DeploymentPlan
+	if err := db.First(&plan, "uuid = ?", selected.Workflow.Stages[1].Tasks[0].Config.DeploymentPlanID).Error; err != nil ||
+		plan.ExecutionConfig == nil || plan.ExecutionConfig.DeploymentRegistryID != registry.ID {
+		t.Fatalf("接口未将所选仓库保存到部署方案 %v", err)
+	}
 	role := createRoleForHTTPTest(t, router, admin, "compose-no-build-create", []string{"application.update", "workflow.read", "deployment_plan.create", "deployment_plan.read", "build_plan.read", "cluster.read", "deployment.read"})
 	createUserForHTTPTest(t, router, admin, "compose_config_reader", appBody.App.DepartmentID, []string{role})
 	reader := loginForDepartmentTest(t, router, "compose_config_reader")
 	denied := performJSONRequest(t, router, http.MethodPost, path, body, reader)
 	if denied.Code != http.StatusForbidden {
 		t.Fatalf("未要求正常流水线创建权限: %d", denied.Code)
+	}
+	onlyRead := createRoleForHTTPTest(t, router, admin, "compose-registry-read", []string{
+		"application.read", "application.update", "workflow.read", "workflow.create", "deployment_plan.create",
+		"deployment_plan.read", "build_plan.read", "cluster.read", "deployment.read", "image_registry.read",
+	})
+	createUserForHTTPTest(t, router, admin, "compose_registry_reader", appBody.App.DepartmentID, []string{onlyRead})
+	reader = loginForDepartmentTest(t, router, "compose_registry_reader")
+	denied = performJSONRequest(t, router, http.MethodPost, path, body, reader)
+	var failure errorResponse
+	if denied.Code != http.StatusForbidden || json.Unmarshal(denied.Body.Bytes(), &failure) != nil || failure.Code != "delivery_execution_denied" {
+		t.Fatalf("未单独检查镜像仓库执行权限 %d %s", denied.Code, denied.Body.String())
 	}
 	for _, value := range []any{&model.PipelineRun{}, &model.DeploymentRecord{}, &model.Job{}} {
 		var count int64

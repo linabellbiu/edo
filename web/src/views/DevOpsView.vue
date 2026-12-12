@@ -911,7 +911,9 @@ async function refreshRollbackRecords(){
 async function loadDeploymentRuntime(record:DeploymentRecord,force=false){
  if(record.runtime_deleted_at||!currentDeploymentIDs.value.has(record.id)||staleDeploymentIDs.has(record.id)||!canReadDeployments.value||deploymentRuntimeLoading.value[record.id]||(!force&&deploymentRuntimeStates.value[record.id]))return
  const scope=resourceScopeKey()
- const current=()=>!planExecutionDisposed&&scope===resourceScopeKey()&&canReadDeployments.value&&currentDeploymentIDs.value.has(record.id)
+ // 控制回执可能先于轮询返回，旧请求不能再覆盖操作结果。
+ const previous=deploymentRuntimeStates.value[record.id]
+ const current=()=>!planExecutionDisposed&&scope===resourceScopeKey()&&canReadDeployments.value&&currentDeploymentIDs.value.has(record.id)&&deploymentRuntimeStates.value[record.id]===previous
  deploymentRuntimeLoading.value[record.id]=true
  try{
   const {data}=await client.get<DeploymentRuntimeResponse>(`/deployments/${encodeURIComponent(record.id)}/runtime`,{...resourceReadOptions(),timeout:35_000})
@@ -1132,9 +1134,12 @@ function normalizeContainerName(value:string){return value.trim().replace(/^\/+/
 function deploymentContainerName(record:DeploymentRecord){return normalizeContainerName(record.container_name||record.workload_name||'')}
 function dockerContainerForDeployment(record:DeploymentRecord){
  if(record.shared_read_only)return undefined
+ const runtime=deploymentRuntimeStates.value[record.id]
+ const containers=dockerRuntimeContainers.value[record.runtime_id]||[]
+ if(runtime?.kind==='docker'&&runtime.resource_id)return containers.find(container=>container.id===runtime.resource_id)
  const name=deploymentContainerName(record)
  if(!name)return undefined
- return (dockerRuntimeContainers.value[record.runtime_id]||[]).find(container=>container.id===name||(container.names||[]).some(item=>normalizeContainerName(item)===name))
+ return containers.find(container=>container.id===name||(container.names||[]).some(item=>normalizeContainerName(item)===name))
 }
 function dockerContainerState(record:DeploymentRecord){
  if(!canReadContainerLogs.value)return t('applicationCard.containerState.noPermission')
@@ -2871,7 +2876,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
                 <div v-if="deploymentKind(record)==='kubernetes'&&record.namespace"><dt>命名空间</dt><dd>{{ record.namespace }}</dd></div>
                 <div v-if="deploymentKind(record)==='kubernetes'&&record.workload_name"><dt>工作负载</dt><dd>{{ record.workload_name }}</dd></div>
                 <div v-if="deploymentKind(record)==='kubernetes'"><dt>副本</dt><dd class="meta-replicas" :class="deploymentReplicasTone(record)" :title="deploymentRuntimeErrors[record.id] || ''">{{ deploymentReplicasLabel(record) }}</dd></div>
-                <div v-if="usesProjectDocker(record)"><dt>容器</dt><dd class="meta-replicas" :class="dockerContainerTone(record)">{{ dockerContainerState(record) }}</dd></div>
+                <div v-if="usesProjectDocker(record)&&deploymentRuntimeStates[record.id]?.kind!=='docker'"><dt>容器</dt><dd class="meta-replicas" :class="dockerContainerTone(record)">{{ dockerContainerState(record) }}</dd></div>
                 <div v-if="!record.shared_read_only&&deploymentKind(record)==='script'"><dt>运行命令</dt><dd>{{ lifecycleScriptAvailable(record,'stop')||lifecycleScriptAvailable(record,'restart')?'已配置':'未配置' }}</dd></div>
                 <div v-if="deploymentKind(record)!=='script'&&record.deployment_plan_kind!=='compose_stack'" class="meta-image"><dt>镜像</dt><dd :title="deploymentImageLabel(record)">{{ deploymentImageLabel(record) }}</dd></div>
               </dl>

@@ -31,17 +31,18 @@ type ComposeServiceBuild struct {
 }
 
 type ComposeDeliveryInput struct {
-	Name           string                 `json:"name"`
-	ComposeYAML    string                 `json:"compose_yaml"`
-	EnvFile        string                 `json:"env_file"`
-	ImageTag       string                 `json:"image_tag"`
-	TagVariable    string                 `json:"tag_variable"`
-	HealthURL      string                 `json:"health_url"`
-	UseSudo        bool                   `json:"use_sudo"`
-	AdoptExisting  bool                   `json:"adopt_existing"`
-	TimeoutSeconds int                    `json:"timeout_seconds"`
-	Services       []ComposeServiceBuild  `json:"services"`
-	Target         deployment.TargetInput `json:"-"`
+	Name                 string                 `json:"name"`
+	DeploymentRegistryID string                 `json:"deployment_registry_id"`
+	ComposeYAML          string                 `json:"compose_yaml"`
+	EnvFile              string                 `json:"env_file"`
+	ImageTag             string                 `json:"image_tag"`
+	TagVariable          string                 `json:"tag_variable"`
+	HealthURL            string                 `json:"health_url"`
+	UseSudo              bool                   `json:"use_sudo"`
+	AdoptExisting        bool                   `json:"adopt_existing"`
+	TimeoutSeconds       int                    `json:"timeout_seconds"`
+	Services             []ComposeServiceBuild  `json:"services"`
+	Target               deployment.TargetInput `json:"-"`
 }
 
 var composeServicePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
@@ -60,6 +61,7 @@ func validComposeHealthURL(value string) bool {
 
 func normalizeComposeDelivery(input ComposeDeliveryInput) (ComposeDeliveryInput, error) {
 	input.Name = strings.TrimSpace(input.Name)
+	input.DeploymentRegistryID = strings.TrimSpace(input.DeploymentRegistryID)
 	input.EnvFile = strings.TrimSpace(input.EnvFile)
 	input.ImageTag = strings.TrimSpace(input.ImageTag)
 	input.TagVariable = strings.TrimSpace(input.TagVariable)
@@ -112,6 +114,9 @@ func normalizeComposeDelivery(input ComposeDeliveryInput) (ComposeDeliveryInput,
 func (s *Service) CreateComposeDeliveryWorkflow(ctx context.Context, applicationID, actorID string, input ComposeDeliveryInput) (*WorkflowResult, error) {
 	input, err := normalizeComposeDelivery(input)
 	if err != nil {
+		if s.logger != nil {
+			s.logger.WarnContext(ctx, "Compose 发布参数无效", "operation", "compose_delivery_validate", "application_id", applicationID, "err", err)
+		}
 		return nil, err
 	}
 	if _, err := s.deliveryScope(ctx); err != nil {
@@ -130,7 +135,17 @@ func (s *Service) CreateComposeDeliveryWorkflow(ctx context.Context, application
 		if err != nil {
 			return err
 		}
+		// 部署仓库独立保存，只使用本次明确选择并验证过的项目仓库。
+		selection, err := s.deliveryRegistrySelection(ctx, tx, actorID, DeliveryWorkflowInput{
+			Kind: model.DeploymentPlanComposeStack, DeploymentRegistryID: input.DeploymentRegistryID,
+		})
+		if err != nil {
+			return err
+		}
 		references := applicationProjectTargetReferences(input.Target)
+		if selection.DeploymentRegistryID != "" {
+			references["image_registry"] = []string{selection.DeploymentRegistryID}
+		}
 		for _, binding := range input.Services {
 			references["build_plan"] = append(references["build_plan"], binding.BuildPlanID)
 		}
@@ -176,7 +191,12 @@ func (s *Service) CreateComposeDeliveryWorkflow(ctx context.Context, application
 			bindings = append(bindings, model.ComposeImageBinding{Service: binding.Service, ArtifactNodeID: nodeID})
 		}
 		input.Target.Name, input.Target.RolloutTimeout = base, input.TimeoutSeconds
-		plan, err := service.CreateDeploymentPlan(ctx, actorID, DeploymentPlanInput{Name: base, Kind: model.DeploymentPlanComposeStack, Description: "EDO 保存 Compose 正文；部署直接读取并行构建的镜像 Tag，并固定其摘要执行。", DeploymentTarget: &input.Target, ComposeYAML: input.ComposeYAML, TimeoutSeconds: input.TimeoutSeconds})
+		settings := &model.ComposeDeploymentSettings{EnvFile: input.EnvFile, TagVariable: input.TagVariable, UseSudo: input.UseSudo, HealthURL: input.HealthURL, AdoptExisting: input.AdoptExisting}
+		plan, err := service.CreateDeploymentPlan(ctx, actorID, DeploymentPlanInput{
+			Name: base, Kind: model.DeploymentPlanComposeStack, Description: "按 Compose 文件中的镜像名称、Tag 或摘要部署。",
+			DeploymentTarget: &input.Target, ComposeYAML: input.ComposeYAML, TimeoutSeconds: input.TimeoutSeconds,
+			ExecutionConfig: &model.DeploymentExecutionConfig{DeploymentRegistryID: selection.DeploymentRegistryID, Compose: settings},
+		})
 		if err != nil {
 			return err
 		}
@@ -192,7 +212,6 @@ func (s *Service) CreateComposeDeliveryWorkflow(ctx context.Context, application
 			return ErrInvalidComposeDelivery
 		}
 		now := time.Now().UTC()
-		settings := &model.ComposeDeploymentSettings{EnvFile: input.EnvFile, TagVariable: input.TagVariable, UseSudo: input.UseSudo, HealthURL: input.HealthURL, AdoptExisting: input.AdoptExisting}
 		workflow := model.ReleaseWorkflow{ID: id, ApplicationID: app.ID, Name: name, SchemaVersion: model.WorkflowSchemaVersion, Revision: 1, IsActive: false, Source: model.WorkflowNode{ID: "source", Type: model.WorkflowNodeTrigger, Name: "代码源", Config: model.WorkflowNodeConfig{Branch: "*", Events: []string{"manual"}, TagPattern: defaultWorkflowTagPattern}}, Stages: []model.WorkflowStage{{ID: "images", Name: "构建与推送镜像", Tasks: nodes}, {ID: "deploy", Name: "部署", Tasks: []model.WorkflowNode{{ID: "deploy", Type: model.WorkflowNodeDeploy, Name: "Compose 部署", Config: model.WorkflowNodeConfig{DeploymentPlanID: plan.ID, ArtifactNodeID: dependencies[0], ArtifactNodeIDs: dependencies, ComposeImages: bindings, Compose: settings}}}}}, CreatedBy: actorID, UpdatedBy: actorID, CreatedAt: now, UpdatedAt: now}
 		if err := service.validateWorkflowProjectResourceInputs(ctx, applicationID, workflow.Source, workflow.Stages); err != nil {
 			return err

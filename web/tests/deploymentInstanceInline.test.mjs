@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { loadFrontend } from './acceptanceHarness.mjs'
+import * as vue from 'vue'
 
 const view = readFileSync(new URL('../src/views/DevOpsView.vue', import.meta.url), 'utf8')
 const css = readFileSync(new URL('../src/styles/application-workspace.css', import.meta.url), 'utf8')
@@ -86,6 +87,53 @@ test('停止与重启先二次确认，扩缩容使用真实运行时副本与 H
   assert.ok(view.includes('scaleAutoscaler.error=apiErrorMessage(error)') || view.includes('scaleAutoscaler.error=apiErrorMessage(error)'))
   assert.ok(view.includes('<WorkloadScalePanel') && view.includes('自动伸缩'))
   assert.ok(scalePanel.includes(':disabled="!canSubmit"'), '副本数未变化时不能提交')
+})
+
+test('资源更新后重新打开，旧快照期间只读显示回执，等待当前副本组同步且关闭后停止重读',async t=>{
+  const api=loadFrontend('../src/api/kubernetes.ts')
+  const record={id:'deploy',runtime_id:'cluster',namespace:'team',workload_name:'api',kubernetes_uid:'uid',container_name:'app'}
+  const object=(generation,resourceVersion,cpu)=>({
+    kind:'Deployment',metadata:{name:'api',namespace:'team',uid:'uid',generation,resourceVersion},
+    spec:{replicas:1,template:{spec:{containers:[{name:'app',image:'demo',resources:{requests:{cpu}}}]}}},
+  })
+  let current=object(1,'z','100m'),items=[],readPods=0,scheduled,unmount
+  const component=loadFrontend('../src/components/ApplicationWorkloadResources.vue',{
+    vue:{...vue,onBeforeUnmount:fn=>{unmount=fn}},'vue-router':{onBeforeRouteLeave(){},onBeforeRouteUpdate(){}},
+    'vue-i18n':{useI18n:()=>({t:key=>key})},'@/api/kubernetes':api,
+    '@/utils/applicationWorkload':{
+      deploymentType:api.kubeTypes.find(item=>item.resource==='deployments'),workloadIdentity:()=>record.id,
+      readApplicationWorkload:async()=>({object:current}),readApplicationPods:async()=>{readPods++;return {items,state:'ok'}},
+    },
+  },{document:{hidden:false},setTimeout:fn=>{scheduled=fn;return fn},clearTimeout:fn=>{if(scheduled===fn)scheduled=undefined}}).default
+  const state=component.setup({record,project:'p',writable:true},{emit(){},expose(){}})
+  t.after(()=>unmount())
+  const tick=async()=>{assert.equal(typeof scheduled,'function');scheduled();await new Promise(resolve=>setImmediate(resolve))}
+  state.saved(object(2,'a','60m'))
+  await state.open()
+  assert.equal(state.detail.value.object.spec.template.spec.containers[0].resources.requests.cpu,'60m')
+  assert.equal(state.detail.value.object.spec.template.spec.containers[0].image,undefined)
+  assert.equal(state.writable.value,false)
+  assert.equal(readPods,0)
+  await tick()
+  assert.equal(state.writable.value,false)
+  current=object(2,'b','60m')
+  await tick()
+  assert.equal(state.writable.value,true)
+  assert.equal(state.detail.value.object.metadata.resourceVersion,'b')
+  assert.equal(state.waitingPods.value,true)
+  assert.equal(readPods,1)
+  items=[{name:'api-123',uid:'pod',current:true}]
+  await tick()
+  assert.equal(state.waitingPods.value,false)
+  assert.deepEqual(state.pods.value.items,items)
+  assert.equal(scheduled,undefined)
+  state.close()
+  state.saved(object(3,'c','80m'))
+  await state.open()
+  assert.equal(state.writable.value,false)
+  state.close()
+  assert.equal(scheduled,undefined)
+  assert.equal(readPods,2)
 })
 
 test('回退弹窗先列历史版本，点击回退后再二次确认', () => {

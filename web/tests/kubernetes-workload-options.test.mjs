@@ -233,7 +233,9 @@ test('应用页只改选定容器资源，保留其他容器、额外资源、�
  containers[1].resources.limits['ephemeral-storage']='1Gi'
  const before=clone(object),currentObject=clone(object)
  currentObject.metadata.resourceVersion='13'
- const h=editorHarness('Deployment',{object,currentObject});t.after(h.stop)
+ const accepted=clone(currentObject)
+ accepted.metadata.resourceVersion='accepted'
+ const h=editorHarness('Deployment',{object,currentObject,request:async()=>({data:{object:accepted}})});t.after(h.stop)
  h.props.resourceTarget={container:'app',writable:true};await settle()
  const form=h.state.resourceContainer.value
  assert.equal(form.name,'app');assert.equal(form.cpuLimit,'1');assert.equal(h.state.dirty.value,false)
@@ -255,7 +257,7 @@ test('应用页只改选定容器资源，保留其他容器、额外资源、�
  })
  assert.deepEqual(h.validations[0].body,h.requests[0].data)
  assert.deepEqual(object,before)
- assert.deepEqual(h.events,[['update:open',false],['saved']])
+ assert.deepEqual(h.events,[['update:open',false],['saved',accepted]])
 })
 
 test('应用页工作负载已被同名替换、容器丢失、只读或撤权时不提交资源',async t=>{

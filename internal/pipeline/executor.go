@@ -878,7 +878,7 @@ func completedDeploymentMatches(prepared *executionContext, record *model.Deploy
 	}
 	switch prepared.artifact.StorageKind {
 	case model.ArtifactStorageKindRegistry:
-		if record.ExpectedImageID != "" {
+		if record.ExpectedImageID != "" && !deployment.HasResolvedRegistryImageID(record) {
 			return false
 		}
 	case model.ArtifactStorageKindDockerDaemon:

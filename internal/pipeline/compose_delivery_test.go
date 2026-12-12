@@ -8,8 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"edo/internal/artifact"
+	"edo/internal/cicd"
 	"edo/internal/model"
 )
 
@@ -67,6 +69,109 @@ func TestComposeDeliveryCreatesTwoStageDraftAndSharedImageBuild(t *testing.T) {
 	db.Model(&model.DeploymentPlan{}).Count(&after)
 	if before != after {
 		t.Fatal("失败配置留下了部分方案")
+	}
+}
+
+func TestComposeDeliverySavesExplicitRegistryAndActivates(t *testing.T) {
+	s, db, _, repoID := newPipelineTestService(t)
+	ctx := deliveryTestContext()
+	authorizeRegistryTestActors(t, s, "admin")
+	registry := createTestImageRegistry(t, s, "镜像仓库")
+	other := createTestImageRegistry(t, s, "另一部署凭据")
+	build, err := s.CreateBuildPlan(ctx, "admin", BuildPlanInput{Name: "共享构建", Kind: model.BuildPlanDockerfile, DockerfilePath: "Dockerfile", ImageRegistryID: registry.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := s.CreateApplication(ctx, "admin", ApplicationInput{Name: "shared_stack", RepositoryID: repoID, EmptyWorkflow: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := deploymentPlanTargetInput(t, s, model.DeploymentTarget{Platform: model.DeploymentSSH, EnvironmentID: "stack-env", HostID: "stack-host", WorkingDirectory: "/srv/shared", RolloutTimeout: 600})
+	if err := db.WithContext(ctx).Create(&model.HostCapability{HostID: target.HostID, Kind: model.HostCapabilityDocker, Status: model.HostCapabilityReady}).Error; err != nil {
+		t.Fatal(err)
+	}
+	input := ComposeDeliveryInput{ComposeYAML: "services:\n", Target: *target, UseSudo: true, HealthURL: "https://app.example.com/health"}
+	for _, service := range []string{"web", "worker", "scheduler"} {
+		input.ComposeYAML += "  " + service + ":\n    image: registry.example.com/edo/shared_stack:${EDO_IMAGE_TAG}\n"
+		input.Services = append(input.Services, ComposeServiceBuild{Service: service, BuildPlanID: build.ID, ImageName: "shared_stack"})
+	}
+	pinned := "registry.example.com/edo/cache@sha256:" + strings.Repeat("a", 64)
+	input.ComposeYAML += "  cache:\n    image: " + pinned + "\n"
+	for _, choice := range []*model.ImageRegistry{registry, other} {
+		input.DeploymentRegistryID = choice.ID
+		result, err := s.CreateComposeDeliveryWorkflow(ctx, app.ID, "admin", input)
+		if err != nil || !result.Valid || result.Workflow.IsActive {
+			t.Fatalf("未生成可启用的草稿 %+v %v", result, err)
+		}
+		workflow := result.Workflow
+		if len(workflow.Stages[0].Tasks) != 1 || len(workflow.Stages[1].Tasks[0].Config.ComposeImages) != 3 {
+			t.Fatal("多个服务应保留各自配置并共用一次镜像构建")
+		}
+		plan, err := deliveryTestPlan(t, s, ctx, workflow.Stages[1].Tasks[0].Config.DeploymentPlanID)
+		if err != nil || plan.ExecutionConfig == nil || plan.ExecutionConfig.DeploymentRegistryID != choice.ID || plan.ComposeYAML != input.ComposeYAML {
+			t.Fatalf("部署方案未保存指定仓库或改写了镜像引用 %+v %v", plan, err)
+		}
+		saved, err := s.SaveApplicationWorkflow(ctx, app.ID, workflow.ID, "admin", WorkflowInput{
+			Name: workflow.Name, Revision: workflow.Revision, SchemaVersion: workflow.SchemaVersion, Source: workflow.Source, Stages: workflow.Stages, Activate: true,
+		})
+		if err != nil || !saved.Workflow.IsActive {
+			t.Fatalf("生成后无法直接启用 %+v %v", saved, err)
+		}
+		run, err := s.newResolvedWorkflowRun(ctx, app, saved.Workflow, saved.Workflow.Source, "manual", "refs/heads/main", strings.Repeat("b", 40), "admin", "", time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapshot, err := parseWorkflowSnapshot(run)
+		if err != nil || len(snapshot.TaskFailures) != 0 {
+			t.Fatalf("生成运行失败 %+v %v", snapshot.TaskFailures, err)
+		}
+		buildTask, deployTask := snapshot.Stages[0].Tasks[0], snapshot.Stages[1].Tasks[0]
+		settings := deployTask.Config.Compose
+		if snapshot.BuildPlans[buildTask.ID].ImageRegistryID != registry.ID || deployTask.Config.DeploymentRegistryID != choice.ID ||
+			settings == nil || settings.TagVariable != "${EDO_IMAGE_TAG}" || !settings.UseSudo || settings.HealthURL != input.HealthURL ||
+			!snapshot.PreserveComposeImageReferences || snapshot.DeploymentPlans[deployTask.ID].ComposeYAML != input.ComposeYAML {
+			t.Fatal("构建和部署仓库、Compose 参数或用户指定的镜像引用丢失")
+		}
+		tag := run.ShortCommitSHA()
+		image := model.Artifact{ID: run.ID, ApplicationID: app.ID, ProjectID: app.ProjectID, PipelineRunID: run.ID,
+			Name: "shared_stack:" + tag, Kind: model.ArtifactKindOCIImage, Status: model.ArtifactStatusAvailable,
+			ImageRegistryID: registry.ID, StorageKind: model.ArtifactStorageKindRegistry}
+		node := model.PipelineNodeRun{ID: run.ID, ProjectID: app.ProjectID, PipelineRunID: run.ID, NodeID: buildTask.ID, ArtifactID: image.ID, Status: model.PipelineRunSucceeded}
+		for _, value := range []any{run, &image, &node} {
+			if err := db.WithContext(ctx).Create(value).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		prepared := &executionContext{run: *run, application: *app, deploymentPlan: *plan, node: deployTask, snapshot: *snapshot}
+		if err := s.addDeploymentPipelineVariables(ctx, prepared); err != nil || prepared.variables["EDO_IMAGE_TAG"] != tag {
+			t.Fatalf("未取得本次构建的实际镜像 Tag %v", err)
+		}
+		rendered, err := s.resolveConfiguredComposeImages(ctx, prepared, plan.ComposeYAML)
+		if err != nil || strings.Count(rendered, "registry.example.com/edo/shared_stack:"+tag) != 3 || !strings.Contains(rendered, pinned) || len(prepared.composeArtifacts) != 4 {
+			t.Fatalf("共享镜像或显式摘要未按配置解析 %s %v", rendered, err)
+		}
+		for name, item := range prepared.composeArtifacts {
+			if item.ImageRegistryID != choice.ID {
+				t.Fatalf("服务 %s 未使用明确选择的部署仓库", name)
+			}
+		}
+	}
+	input.DeploymentRegistryID = registry.ID
+	if _, err := s.CreateComposeDeliveryWorkflow(ctx, app.ID, "unknown", input); !errors.Is(err, cicd.ErrExecutionAuthorization) {
+		t.Fatalf("未授权仓库未拦截 %v", err)
+	}
+	input.DeploymentRegistryID = other.ID
+	if err := db.Model(other).Update("is_active", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateComposeDeliveryWorkflow(ctx, app.ID, "admin", input); !errors.Is(err, ErrDeploymentRegistryUnavailable) {
+		t.Fatalf("已停用仓库未拦截 %v", err)
+	}
+	for _, row := range []any{&model.DeploymentPlan{}, &model.DeploymentTarget{}, &model.ReleaseWorkflow{}} {
+		var count int64
+		if err := db.WithContext(ctx).Model(row).Count(&count).Error; err != nil || count != 2 {
+			t.Fatalf("失败的请求新增了资源 %T %d %v", row, count, err)
+		}
 	}
 }
 

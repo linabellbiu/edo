@@ -27,6 +27,59 @@ type composeHomeProbeStub struct {
 	redactions []string
 }
 
+type composeDirectoryRunner struct{ inputs []sshdeploy.Input }
+
+func (r *composeDirectoryRunner) RunHostDeploymentScript(_ context.Context, input sshdeploy.Input) (sshdeploy.Result, error) {
+	r.inputs = append(r.inputs, input)
+	return sshdeploy.Result{Started: true, ExitCode: 0}, nil
+}
+
+func TestComposeDirectorySnapshotPreservesScriptAndScope(t *testing.T) {
+	for _, managed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("managed=%t", managed), func(t *testing.T) {
+			service, db, _ := newDeploymentTestService(t)
+			environment, host := createSSHDeploymentResources(t, db)
+			target, err := service.CreateTarget(t.Context(), "admin", TargetInput{
+				Name: "Compose 部署", Platform: model.DeploymentSSH, EnvironmentID: environment.ID, HostID: host.ID,
+				WorkingDirectory: "/home/operator/edo/app/config", RolloutTimeout: 90,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner := &composeDirectoryRunner{}
+			service.ssh = runner
+			const script = "printf '%s' ok\n"
+			input := CommandRequestInput{
+				ApplicationID: deploymentTestApplicationID, TargetID: target.ID, PipelineRunID: "compose-directory-run",
+				WorkflowNodeID: "deploy", DeploymentPlanID: "compose-plan", PlanKind: model.DeploymentPlanComposeStack,
+				ManagedWorkingDirectory: managed, Script: script, TimeoutSeconds: 90,
+				ScriptDigest: model.DeploymentPlanExecutionDigest(model.DeploymentPlanComposeStack, script, 90),
+			}
+			ctx := deploymentPipelineExecutionContext(t, db, target, input.PipelineRunID)
+			ctx = WithPreparedFiles(ctx, []sshdeploy.FileInput{{Directory: target.WorkingDirectory, Path: "app.env"}})
+			if managed {
+				if _, err := service.RequestCommandAndRun(ctx, "operator", input); !errors.Is(err, ErrInvalidTarget) {
+					t.Fatalf("手动目标不应允许请求自动创建目录: %v", err)
+				}
+			}
+			record, err := service.RequestCommandSnapshotAndRun(ctx, "operator", *target, input)
+			if err != nil || record == nil || record.Status != model.DeploymentSucceeded || record.CommandScript != script ||
+				record.CommandDigest != input.ScriptDigest || record.WorkingDirectory != target.WorkingDirectory {
+				t.Fatalf("执行未保留原始 Compose 脚本和工作目录: %+v %v", record, err)
+			}
+			if len(runner.inputs) != 2 || runner.inputs[0].Script != ":" || runner.inputs[1].Script != script {
+				t.Fatal("文件传输和正式部署均应使用原始脚本")
+			}
+			for _, call := range runner.inputs {
+				if call.ManagedWorkingDirectory != managed || call.WorkingDirectory != target.WorkingDirectory ||
+					call.HostID != host.ID || call.EnvironmentID != environment.ID {
+					t.Fatal("执行未沿用快照中的目录管理标记、主机和环境")
+				}
+			}
+		})
+	}
+}
+
 func (r *composeHomeProbeStub) RunHostDeploymentScript(_ context.Context, input sshdeploy.Input) (sshdeploy.Result, error) {
 	r.calls++
 	r.input = input
