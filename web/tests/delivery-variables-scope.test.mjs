@@ -13,7 +13,7 @@ const deferred = () => { let resolve, reject; const promise = new Promise((yes, 
 const variable = (project = 'project-a', patch = {}) => ({ id: `variable-${project}`, project_id: project, name: 'API_URL', description: '仅当前项目使用', kind: 'env', usage: 'build', application_id: '', environment_id: '', is_secret: false, is_active: true, version: 3, protected_refs: [], value: 'https://example.test', ...patch })
 
 async function harness({ permissions = codes, project = 'project-a', selected = project, props = {}, search = '', preferences = new Map(), get, put, post, del, resolveVueProps = false, authorizationState = 'ready' } = {}) {
-  const requests = [], notifications = [], confirmations = [], mounted = [], unmounts = []
+  const requests = [], notifications = [], confirmations = [], mounted = [], unmounts = [], events = []
   const auth = vue.reactive({
     user: { id: 'operator-a', department_id: 'department-a', project_id: project, is_superuser: false, permissions: [...permissions] }, authorizationState,
     get authorizationReady() { return this.authorizationState === 'ready' },
@@ -55,10 +55,10 @@ async function harness({ permissions = codes, project = 'project-a', selected = 
       return () => null
     } }, props)
     await renderToString(app)
-  } else scope.run(() => { state = component.setup(props, { expose() {} }) })
+  } else scope.run(() => { state = component.setup(props, { expose() {}, emit: (...args) => events.push(args) }) })
   mounted.forEach(fn => fn()); await settle()
   const stop = () => { if (stopped) return; stopped = true; unmounts.forEach(fn => fn()); scope.stop() }
-  return { state, auth, storage, window, requests, notifications, confirmations, stop }
+  return { state, auth, storage, window, requests, notifications, confirmations, events, stop }
 }
 const writes = h => h.requests.filter(item => item.method !== 'get')
 const changeProject = async (h, id) => { h.storage.selected = id; h.window.dispatchEvent(new Event('edo:projects-changed')); h.auth.user.project_id = id; await settle() }
@@ -186,6 +186,76 @@ test('应用入口固定应用和环境，文本无需引用名，保存自动�
   assert.equal(writes(h)[0].body.auto_deploy,true);assert.equal(writes(h)[0].body.application_id,props.applicationId)
   h.state.edit();h.state.form.value='旧环境草稿';h.state.environmentFilter.value='other';await settle();await h.state.save()
   assert.equal(h.state.form.value,'');assert.equal(h.state.open.value,false);assert.equal(writes(h).length,1)
+})
+
+test('返回配置时按当前目录恢复主机组和类别，重新读取最新内容，不保留旧草稿', async t => {
+  const preferences = new Map()
+  const props = { applicationId: 'app-project-a' }
+  const group = 'env-project-a'
+  const rows = [
+    variable('project-a', { id:'base', application_id:props.applicationId, usage:'deploy' }),
+    variable('project-a', { id:'file', application_id:props.applicationId, environment_id:group, usage:'deploy', kind:'config_yaml', value:'port: 80' }),
+    variable('project-a', { id:'secret', application_id:props.applicationId, environment_id:group, usage:'deploy', is_secret:true, value:undefined }),
+  ]
+  const get = req => req.path === '/delivery-variables' ? { data:{ variables:structuredClone(rows) } } : undefined
+  const original = await harness({ props, preferences, get })
+  original.state.selectCategory('config')
+  original.state.environmentFilter.value = group
+  await settle()
+  assert.deepEqual(original.events, [['hostGroupChange',group]])
+  assert.equal(original.requests.filter(req => req.path === '/delivery-variables').length, 1)
+  original.state.edit(original.state.filtered.value[0])
+  original.state.form.value = 'unsaved'
+  original.stop()
+  rows[1].value = 'port: 443'
+  const reopened = { ...props, initialHostGroup:group }
+  const current = await harness({ props:reopened, preferences, get })
+  t.after(current.stop)
+  assert.equal(current.state.open.value, false)
+  assert.equal(current.state.form.value, '')
+  assert.equal(current.state.category.value, 'config')
+  assert.deepEqual(current.state.filtered.value.map(row => row.value), ['port: 443'])
+  current.state.edit()
+  assert.equal(current.state.form.environment_id, group)
+  const removed = await harness({ props:reopened, get:req => req.path === '/environments' ? {data:{environments:[]}} : get(req) })
+  t.after(removed.stop)
+  assert.deepEqual(removed.events, [['hostGroupChange','']])
+  assert.deepEqual(removed.state.filtered.value.map(row => row.id), ['base'])
+  assert.equal(removed.requests.filter(req => req.path === '/delivery-variables').length, 1)
+  assert.deepEqual([...writes(original),...writes(current),...writes(removed)], [])
+})
+
+test('应用新建时切换类别，只有保存成功才切到新条目，全部筛选保持不变', async t => {
+  const rows = []
+  const h = await harness({
+    props: { applicationId: 'app-project-a' },
+    get: req => req.path === '/delivery-variables' ? { data: { variables: [...rows] } } : undefined,
+    post: req => {
+      rows.push(variable('project-a', { ...req.body, id: String(rows.length), value: undefined }))
+      return { data: {} }
+    },
+  })
+  t.after(h.stop)
+  h.state.selectCategory('config')
+  h.state.edit()
+  h.state.switchEntryType('variable'); await settle()
+  h.state.form.value = 'BAD_LINE'
+  await h.state.save()
+  assert.equal(h.state.category.value, 'config')
+  assert.equal(writes(h).length, 0)
+  h.state.form.value = 'APP_MODE=test'
+  await h.state.save()
+  assert.equal(h.state.category.value, 'variable')
+  assert.deepEqual(h.state.filtered.value.map(row => row.kind), ['env_text'])
+  for (const category of ['variable', 'all']) {
+    h.state.selectCategory(category)
+    h.state.edit()
+    h.state.switchEntryType('config'); await settle()
+    h.state.form.name = `${category}.yaml`; h.state.form.value = 'port: 8080'
+    await h.state.save()
+    assert.equal(h.state.category.value, category === 'all' ? 'all' : 'config')
+    assert.equal(h.state.filtered.value.at(-1).name, `${category}.yaml`)
+  }
 })
 
 test('应用切换清空草稿，其他应用或环境的条目不能从应用入口编辑', async t => {

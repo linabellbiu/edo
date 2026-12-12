@@ -500,7 +500,7 @@ test('应用内流水线只保留名称跳转，摘要和整行没有重复编�
   assert.equal(elements.filter(node => hasClass(node, 'apps-workflow-table')).length, 1)
 })
 
-test('应用详情工具栏保留流水线、部署实例与获权发布版本，配置与启停保留在列表菜单', () => {
+test('应用详情工具栏可切回配置，配置和发布版本独立鉴权，修改应用与启停保留在列表菜单', () => {
   const elements = []
   function walk(node, output = elements) {
     if (node.type === 1) output.push(node)
@@ -518,9 +518,15 @@ test('应用详情工具栏保留流水线、部署实例与获权发布版本�
   assert.deepEqual(buttons.map(click), [
     "toggleApplicationDetails(applicationDrawerCard,'workflows')",
     "toggleApplicationDetails(applicationDrawerCard,'deployments')",
+    "toggleApplicationDetails(applicationDrawerCard,'environment')",
     "toggleApplicationDetails(applicationDrawerCard,'versions')",
   ])
-  assert.ok(buttons[2].props.some(prop => prop.type === 7 && prop.name === 'if' && prop.exp?.content === 'canReadVersions'))
+  assert.ok(buttons[2].props.some(prop => prop.type === 7 && prop.name === 'if' && prop.exp?.content === 'canReadApplicationConfiguration'))
+  assert.ok(buttons[3].props.some(prop => prop.type === 7 && prop.name === 'if' && prop.exp?.content === 'canReadVersions'))
+  for (const [index, tab] of ['workflows', 'deployments', 'environment', 'versions'].entries()) {
+    const pressed = buttons[index].props.find(prop => prop.type === 7 && prop.name === 'bind' && prop.arg?.content === 'aria-pressed')
+    assert.equal(pressed?.exp.content, `applicationDrawerTab==='${tab}'`)
+  }
   for (const handler of ['edit(card.application)', 'confirmResourceStatus(card.application)']) {
     const item = elements.find(node => node.tag === 'a-menu-item' && click(node) === handler)
     assert.ok(item, `列表菜单保留 ${handler}`)
@@ -559,7 +565,7 @@ test('环境变量入口位于关联资源并保留权限和展开状态，操�
   const environment = resources.children.find(node => node.type === 1 && directive(node, 'on', 'click') === "toggleApplicationDetails(card,'environment')")
   assert.ok(environment, '环境变量入口必须随当前应用行放在关联资源列')
   assert.equal(environment.tag, 'button')
-  assert.equal(directive(environment, 'if'), "auth.canAny(['delivery_variable.read'])")
+  assert.equal(directive(environment, 'if'), 'canReadApplicationConfiguration')
   assert.equal(directive(environment, 'bind', 'class'), "{'is-selected':applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='environment'}")
   assert.equal(directive(environment, 'bind', 'aria-expanded'), "applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='environment'")
   assert.equal(directive(environment, 'bind', 'aria-controls'), 'applicationDetailsOpen(card.application.id)?`application-details-${card.application.id}`:undefined')
@@ -573,6 +579,35 @@ test('环境变量入口位于关联资源并保留权限和展开状态，操�
   const variablesView = elements.find(node => node.tag === 'DeliveryVariablesView')
   assert.equal(directive(variablesView, 'else-if'), "applicationDetailTab(card.application.id)==='environment'")
   assert.equal(directive(variablesView, 'bind', 'application-id'), 'card.application.id')
+  assert.equal(directive(variablesView, 'bind', 'initial-host-group'), 'applicationConfigGroup')
+  assert.equal(directive(variablesView, 'on', 'host-group-change'), 'applicationConfigGroup=$event')
+})
+
+test('同一应用从流水线、实例和版本均可返回配置，记住主机组且不跨应用或关闭后沿用', () => {
+  const { state, auth, requests } = harness()
+  const [first, second] = state.applicationCards.value
+  state.toggleApplicationDetails(first, 'environment')
+  state.applicationConfigGroup.value = 'group-a'
+  for (const tab of ['workflows', 'deployments', 'versions']) {
+    state.toggleApplicationDetails(state.applicationDrawerCard.value, tab)
+    assert.equal(state.applicationDrawerTab.value, tab)
+    state.toggleApplicationDetails(state.applicationDrawerCard.value, 'environment')
+    assert.equal(state.applicationDrawerTab.value, 'environment')
+    assert.equal(state.applicationConfigGroup.value, 'group-a')
+    assert.equal(state.applicationDrawerCard.value.application.id, first.application.id)
+    assert.equal(state.applicationDrawerOpen.value, true)
+  }
+  state.toggleApplicationDetails(second, 'environment')
+  assert.equal(state.applicationConfigGroup.value, '')
+  state.applicationConfigGroup.value = 'group-b'
+  state.closeApplicationDetails()
+  state.toggleApplicationDetails(second, 'environment')
+  assert.equal(state.applicationConfigGroup.value, '')
+  auth.canAny = permissions => !permissions.includes('delivery_variable.read')
+  assert.equal(state.canReadApplicationConfiguration.value, false)
+  assert.equal(state.canReadVersions.value, true)
+  assert.equal(state.applicationDrawerTab.value, 'workflows')
+  assert.deepEqual(requests, [])
 })
 
 test('关联资源打开准确应用的环境配置，切换应用后不沿用前一应用作用域', () => {

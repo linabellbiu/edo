@@ -21,7 +21,8 @@ interface Variable extends ResourceRecord {
 interface Choice { id: string; name: string }
 
 // 缺省表示统一入口；显式 false 仍表示只显示变量，不能让 Vue 代填 false。
-const props = withDefaults(defineProps<{ applicationId?: string; applicationName?: string; configurationFiles?: boolean }>(), { configurationFiles: undefined })
+const props = withDefaults(defineProps<{ applicationId?: string; applicationName?: string; configurationFiles?: boolean; initialHostGroup?: string }>(), { configurationFiles: undefined })
+const emit = defineEmits<{ hostGroupChange: [id: string] }>()
 const instance = getCurrentInstance()
 const embedded = computed(() => !!props.applicationId)
 const unifiedMode = computed(() => props.configurationFiles === undefined)
@@ -29,7 +30,7 @@ const isConfigKind = (kind: string) => Boolean(configurationFormat(kind))
 const auth = useAuthStore()
 const rows = ref<Variable[]>([]), applications = ref<Choice[]>([]), environments = ref<Choice[]>([]), projectName = ref('')
 const loading = ref(false), saving = ref(false), open = ref(false), editing = ref<Variable | null>(null)
-const search = ref(''), usage = ref('all'), environmentFilter = ref(''), replaceValue = ref(false), error = ref(''), editorError = ref('')
+const search = ref(''), usage = ref('all'), environmentFilter = ref(embedded.value ? props.initialHostGroup || '' : ''), replaceValue = ref(false), error = ref(''), editorError = ref('')
 const refreshError = ref('')
 
 const routeQueryCategory = computed<EntryCategory | null>(() => {
@@ -134,6 +135,7 @@ const filtered = computed(() => scopedRows.value.filter(v => {
 
 const applicationNames = computed(() => Object.fromEntries(applications.value.map(v => [v.id, v.name])))
 const environmentNames = computed(() => Object.fromEntries(environments.value.map(v => [v.id, v.name])))
+const groupPending = computed(() => !!environmentFilter.value && !environmentNames.value[environmentFilter.value])
 const selectedProject = ref(readSelectedProject())
 const scopeMessage = computed(() => !selectedProject.value ? '请先选择项目，再管理配置和秘钥。' : selectedProject.value !== auth.user?.project_id ? '正在切换项目，请等待项目权限加载完成。' : '当前项目没有查看配置和秘钥的权限。')
 const addButtonLabel = computed(() => unifiedMode.value ? (embedded.value ? '添加配置和秘钥' : '添加配置和秘钥') : props.configurationFiles ? '添加配置' : embedded.value ? '添加配置' : '添加变量')
@@ -186,6 +188,7 @@ async function load() {
         if (!auth.authorizationReady) { readNeedsAuthorization = true; continue }
         rows.value = variables.data.variables.filter(item => item.project_id === projectID)
         applications.value = apps.data.applications; environments.value = envs.data.environments; projectName.value = projects.data.projects.find(item => item.id === projectID)?.name || ''
+        if (groupPending.value) environmentFilter.value = ''
         readNeedsAuthorization = false
         return
       } catch (cause) {
@@ -234,7 +237,7 @@ function switchEntryType(targetType: string | number) {
 }
 
 function edit(item?: Variable) {
-  if (!can('read') || !canMutate(item ? 'update' : 'create') || saving.value || confirmation || item && !available(item)) return
+  if (!can('read') || !canMutate(item ? 'update' : 'create') || groupPending.value || saving.value || confirmation || item && !available(item)) return
   clearEditor(); historyTarget.value = undefined
   editing.value = item ? { ...item } : null; replaceValue.value = !item || !item.is_secret; textTouched.value = false; editorError.value = ''; editorContext = identity()
   Object.assign(form, item ? { ...item, value: item.is_secret ? '' : item.value || '', protected_refs: (item.protected_refs || []).join('\n') } : emptyForm())
@@ -287,6 +290,8 @@ async function save() {
     if (target) await client.put(`/delivery-variables/${encodeURIComponent(target.id)}`, payload, options)
     else await client.post('/delivery-variables', payload, options)
     if (!current(epoch, context) || controller.signal.aborted || editorContext !== context) return
+    const savedCategory = configMode ? 'config' : 'variable'
+    if (!target && category.value !== 'all' && category.value !== savedCategory) selectCategory(savedCategory)
     clearEditor(); message.success(configMode ? '配置已保存' : '变量已保存'); await load()
   } catch (cause) { if (current(epoch, context) && !controller.signal.aborted && editorContext === context && !forbidden(cause)) editorError.value = apiErrorMessage(cause) }
   finally { if (current(epoch, context)) saving.value = false }
@@ -331,7 +336,15 @@ watch(routeQueryCategory, next => {
   if (next === 'config') usage.value = 'all'
 })
 watch(() => [form.application_id, form.usage], () => { if (!form.application_id || form.usage !== 'deploy') form.auto_deploy = false })
-watch(environmentFilter, () => { listController?.abort(); saveController?.abort(); deleteController?.abort(); generation++; revision++; historyTarget.value = undefined; clearEditor(); confirmation?.destroy(); confirmation = undefined; saving.value = false; void load() })
+watch(environmentFilter, id => {
+  const reload = loading.value
+  generation++; revision++; listController?.abort()
+  saveController?.abort(); deleteController?.abort(); historyTarget.value = undefined; clearEditor()
+  confirmation?.destroy(); confirmation = undefined; saving.value = false
+  // 当前请求已包含该项目全部主机组的配置，切换分组只需重新筛选。
+  if (embedded.value) emit('hostGroupChange', id)
+  if (reload) void load()
+})
 watch(() => form.kind, value => { if (embedded.value && !isConfigKind(value) && !editing.value) form.name = value === 'env_text' ? 'APPLICATION_ENVIRONMENT' : '' })
 watch(() => form.name, name => { if (formIsConfig.value && !editing.value) { const format = guessConfigFormat(name); if (format) form.kind = `config_${format}` } })
 watch(() => form.usage, value => { if (editing.value || formIsConfig.value) return; if (value === 'build' && isEnvText.value) form.kind = 'env'; else if (value === 'deploy' && form.kind === 'file') form.kind = 'env_text' })
@@ -348,7 +361,7 @@ onBeforeUnmount(() => { disposed = true; generation++; revision++; listControlle
     <div class="vben-card variables-card">
     <PageToolbar>
       <a-button :loading="loading" :title="refreshError || undefined" :aria-label="refreshError ? `重试。${refreshError}` : undefined" @click="load"><RefreshCw :size="15"/>{{ refreshError ? '重试' : '刷新' }}</a-button>
-      <a-button v-if="can('create')" type="primary" @click="edit()"><Plus :size="15"/>{{ addButtonLabel }}</a-button>
+      <a-button v-if="can('create')" type="primary" :disabled="groupPending" @click="edit()"><Plus :size="15"/>{{ addButtonLabel }}</a-button>
     </PageToolbar>
     <a-alert v-if="error" type="error" show-icon :message="error"/>
     <div v-if="embedded" class="variable-filters card-filters">
