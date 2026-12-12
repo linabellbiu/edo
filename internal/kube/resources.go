@@ -198,6 +198,9 @@ func (s *Service) GetResource(ctx context.Context, clusterID, resource, namespac
 }
 
 func resourceView(resource string, item *unstructured.Unstructured, reveal bool) map[string]any {
+	if _, delivery := progressiveDeliveryDefinition(resource); delivery {
+		return progressiveDeliveryView(resource, item)
+	}
 	copy := item.DeepCopy()
 	unstructured.RemoveNestedField(copy.Object, "metadata", "managedFields")
 	annotations := copy.GetAnnotations()
@@ -653,7 +656,7 @@ func resourceError(resource string, err error) error {
 	default:
 		stable = ErrClusterUnreachable
 	}
-	if resource == "secrets" {
+	if _, delivery := progressiveDeliveryDefinition(resource); delivery || resource == "secrets" {
 		return fmt.Errorf("%w（集群响应：%s）", stable, apierrors.ReasonForError(err))
 	}
 	return fmt.Errorf("%w: %w", stable, err)

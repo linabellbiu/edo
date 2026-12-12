@@ -29,6 +29,8 @@ func workspacePermissions() []Permission {
 	for _, resource := range []struct{ code, name, actions string }{
 		{"node", "集群节点", "read create update delete"},
 		{"workload", "工作负载", "read create update delete execute"},
+		{"helm", "Helm Chart 发布", "read update"},
+		{"rollout", "蓝绿与金丝雀发布", "read update"},
 		{"config", "集群配置与命名空间", "read create update delete"},
 		{"namespace_policy", "命名空间限制与配额", "read create update delete"},
 		{"service_account", "命名空间服务账户", "read create update delete"},

@@ -110,10 +110,25 @@ func rbacRules(permissions map[string]bool, namespace string, clusterScope bool)
 		add(group.Group, def.Resource, verbs...)
 	}
 	if !clusterScope {
+		for _, def := range progressiveDeliveryDefinitions {
+			group := def.gvr().Group
+			if permissions[def.Permission+".read"] {
+				add(group, def.Resource, "get", "list")
+			}
+			if permissions[def.Permission+".update"] {
+				add(group, def.Resource, "patch")
+				if def.Resource == "rollouts" {
+					add(group, "rollouts/status", "patch")
+				}
+			}
+		}
 		if permissions["kubernetes.network.read"] {
 			// Service diagnostics lists its EndpointSlices using a service-name
 			// selector. No Pod read permission is needed for those addresses.
 			add("discovery.k8s.io", "endpointslices", "list")
+			// 域名代理只验证指定签发机构和证书，不读取 Secret。
+			add("cert-manager.io", "issuers", "get")
+			add("cert-manager.io", "certificates", "get")
 		}
 		if permissions["kubernetes.workload.read"] {
 			add("", "pods/log", "get")
@@ -150,6 +165,10 @@ func rbacRules(permissions map[string]bool, namespace string, clusterScope bool)
 		}
 	} else if permissions["kubernetes.node.read"] {
 		add("metrics.k8s.io", "nodes", "get", "list")
+	}
+	if clusterScope && permissions["kubernetes.network.read"] {
+		add("networking.k8s.io", "ingressclasses", "get")
+		add("cert-manager.io", "clusterissuers", "get")
 	}
 	if clusterScope && (permissions["kubernetes.node.read"] || permissions["kubernetes.node.create"]) {
 		result = append(result, rbacv1.PolicyRule{NonResourceURLs: []string{"/version", "/readyz"}, Verbs: []string{"get"}})

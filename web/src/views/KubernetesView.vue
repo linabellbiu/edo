@@ -10,6 +10,7 @@ import { identityOf, kubeKey as resourceKey, kubeTypes, listKubeResources, listK
 import { readKubeSnapshotMeta, type KubeServicePortSource, type KubeSnapshotMeta } from '@/api/kubernetes'
 import { resourceColumns, resourceCells, resourceStatus, resourceSearchText, matchesLabelFilter, relatedPodMatch, relatedWorkloadServices, type KubeReference } from '@/utils/kubernetesPresentation'
 import KubeNamespaceTree from '@/components/KubeNamespaceTree.vue'
+import KubeDeliveryDrawer from '@/components/KubeDeliveryDrawer.vue'
 import KubeNamespaceRelated from '@/components/KubeNamespaceRelated.vue'
 import KubeSyncStatus from '@/components/KubeSyncStatus.vue'
 import '@/styles/kubernetes.css'
@@ -20,6 +21,7 @@ import KubeResourceActions from '@/components/KubeResourceActions.vue'
 import KubeResourceCell from '@/components/KubeResourceCell.vue'
 import { vCopyFullText } from '@/directives/copyFullText'
 import KubeResourceDetails from '@/components/KubeResourceDetails.vue'
+import KubeIngressProxy from '@/components/KubeIngressProxy.vue'
 import KubeDetailTabs from '@/components/KubeDetailTabs.vue'
 import KubeWorkloadSummary from '@/components/KubeWorkloadSummary.vue'
 import WorkloadScalePanel from '@/components/WorkloadScalePanel.vue'
@@ -121,6 +123,8 @@ watch([resourceTabBar, () => activeType.value?.resource, resourceCountWidths], (
   else if (right > start + bar.clientWidth) bar.scrollLeft += Math.ceil(right - start - bar.clientWidth)
 }, { flush: 'post' })
 const namespaceScoped = computed(() => group.value==='overview'||Boolean(activeType.value?.namespaced))
+const deliveryDrawerOpen=ref(false)
+const canInspectDelivery=computed(()=>group.value==='workloads'&&(can('kubernetes.helm.read')||can('kubernetes.rollout.read')))
 const showResourceToolbar = computed(()=>fromOverview.value
   ||group.value==='nodes'&&can('kubernetes.node.create')
   ||group.value!=='overview'&&Boolean(activeType.value?.create&&can(`${activeType.value.permission}.create`)))
@@ -1018,6 +1022,8 @@ onBeforeUnmount(()=>{mounted=false;watchMounted=false;stopKubeWatch();watchDirty
         <h3 v-else-if="activeType && group!=='nodes' && group!=='overview' && (group!=='namespaces'||activeType.resource!=='namespaces')">{{ t(`k8s.type_${activeType.resource}`) }}</h3>
       <a-radio-group v-if="group==='nodes'&&activeType?.resource==='nodes'" class="node-view-toggle" :value="nodeView" :disabled="contextDisabled" :aria-label="t('k8sTopology.nodeView')" size="small" button-style="solid" @change="setNodeView($event.target.value)"><a-radio-button value="list">{{ t('k8sTopology.list') }}</a-radio-button><a-radio-button value="topology">{{ t('k8sTopology.mapView') }}</a-radio-button></a-radio-group>
       <div class="resource-heading-refresh"><KubeSyncStatus v-if="!showNodeTopology" :message="panelSyncMessage" :failed="Boolean(panelSyncError)" /><a-checkbox v-model:checked="autoRefresh">{{ t('k8s.autoRefresh') }}</a-checkbox><a-button :loading="loading||overviewLoading||topologyRefreshing" :title="compactResourceList&&lastRefreshed?`${t('k8s.lastRefreshed')} ${formatDateTime(lastRefreshed)}`:undefined" @click="refreshAll"><RefreshCw :size="14" />{{ t('k8s.refresh') }}</a-button></div>
+        <a-button v-if="canInspectDelivery" :disabled="!queryScopes.length" @click="deliveryDrawerOpen=true">集群发布</a-button>
+        <KubeDeliveryDrawer v-if="deliveryDrawerOpen&&canInspectDelivery" :clusters="activeClusters" :scopes="queryScopes" :catalogs="namespaceCatalogs" @close="deliveryDrawerOpen=false"/>
         <template v-if="group==='nodes'&&can('kubernetes.node.create')"><a-button :disabled="!singleCluster" :title="!singleCluster?t('k8s.selectSingleCluster'):undefined" @click="joinOpen=true">生成加入命令</a-button><a-button v-if="can('cluster.execute')&&can('cluster.update')&&auth.canAny(['cluster.read','deployment.read'])" type="primary" :disabled="!singleCluster" :title="!singleCluster?t('k8s.selectSingleCluster'):undefined" @click="openProvision('join')"><Plus :size="14" />{{ t('k8s.addNode') }}</a-button></template>
         <a-button v-else-if="group!=='overview'&&activeType?.create&&can(`${activeType.permission}.create`)" type="primary" :disabled="!singleCluster" :title="!singleCluster?t('k8s.selectSingleCluster'):undefined" @click="edit()"><Plus :size="14" />{{ t('k8s.create') }}{{ t(`k8s.type_${activeType.resource}`) }}</a-button>
       </div>
@@ -1033,6 +1039,9 @@ onBeforeUnmount(()=>{mounted=false;watchMounted=false;stopKubeWatch();watchDirty
         <div v-if="activeType||!compactResourceList" class="list-filters" :class="{'workload-list-filters':group==='workloads'}">
           <label class="list-filter-field resource-search"><span>{{ t(compactResourceList?'common.search':'k8s.nameOrImage') }}</span><a-input ref="resourceSearchInput" v-model:value="query" allow-clear :placeholder="resourceSearchHint" :aria-label="resourceSearchHint"><template #prefix><Search :size="14" /></template></a-input></label>
           <label v-if="columns.some(column=>column.key==='status')" class="list-filter-field status-select" for="kube-workspace-status"><span>{{ t('k8s.status') }}</span><KubeSelect id="kube-workspace-status" v-model:value="statusFilter" :options="[{value:'',label:t('k8s.filterStatus')},...statusOptions]" /></label>
+          <a-segmented v-if="activeType?.resource==='ingresses'" :value="labelFilter" aria-label="入口范围"
+            :options="[{label:'全部',value:''},{label:'域名代理',value:'edo.io/domain-proxy=true'},{label:'PR 预览',value:'edo.io/pr-preview=true'}]"
+            @change="labelFilter=String($event)" />
           <label class="list-filter-field label-search"><span>{{ t('k8s.labels') }}</span><a-input v-model:value="labelFilter" allow-clear :placeholder="compactResourceList?'app=web, tier':t('k8s.labelFilter')" :aria-label="t('k8s.labels')"><template #prefix><Filter :size="13" /></template></a-input></label>
           <a-button v-if="!compactResourceList||filtersActive" :type="compactResourceList?'text':'default'" :disabled="!filtersActive" @click="clearFilters">{{ t('k8s.clearFilters') }}</a-button>
         </div>
@@ -1108,6 +1117,9 @@ onBeforeUnmount(()=>{mounted=false;watchMounted=false;stopKubeWatch();watchDirty
           <KubeResourceDetails v-else :object="detail" :type="detailType" :can-follow="canFollow" :service-port-source="servicePortSource(detail)" @follow="followReference" />
           <KubeNamespaceRelated v-if="detail.kind==='Namespace'&&namespaceResourceTypes.length" :key="`${detailCluster}/${detail.metadata.uid}`" v-model="namespaceRelatedResource" :cluster="detailCluster" :namespace="detail.metadata.name"
             :types="namespaceResourceTypes" :refresh-token="detailRefresh" :active="detailPresented&&detailTab==='basic'&&!detailSyncError" @follow="followReference" />
+          <KubeIngressProxy v-if="['Service','Ingress'].includes(detail.kind)" :key="`${detailCluster}/${detail.metadata.uid}`"
+            :cluster="detailCluster" :object="detail" :active="detailPresented && detailTab==='basic' && !detailSyncError && !busy"
+            @saved="saved" @remove="remove(detail, detailType)" />
           <KubeNodeInfo v-if="detail.kind==='Node'" :node="detail" />
         </a-tab-pane>
         <a-tab-pane v-if="detail.kind==='Service'" key="diagnostics" :tab="t(detail.kind==='Service'?'k8s.serviceEndpoints':detail.kind==='Deployment'?'k8s.deploymentHistory':'k8s.podDiagnostics')"><KubeResourceDiagnostics v-if="detailTab==='diagnostics'" :key="detailCluster+detail.metadata.uid" :cluster="detailCluster" :object="detail" :type="detailType" :auto-refresh="autoRefresh&&detailPresented" embedded :refresh-token="detailRefresh" :can-follow="canFollow" @follow="followReference" /></a-tab-pane>

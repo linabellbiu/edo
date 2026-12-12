@@ -352,6 +352,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	protected.POST("/pipeline-runs/:id/approve", auditAction(deps.Audits, deps.Logger, "workflow_run.approve", "pipeline_run"), requirePermission(deps.Access, deps.Logger, access.PermissionDeploymentReview), sharedApplicationAccess(deps), pipelineAPI.approveRun)
 
 	clusterAPI := clusterHandler{docker: deps.Docker, kube: deps.Kubernetes, access: deps.Access, logger: deps.Logger}
+	registerProgressiveDelivery(protected, deps, clusterAPI)
 	protected.GET("/docker/endpoints", requirePermission(deps.Access, deps.Logger, access.PermissionClusterRead), clusterAPI.listDockerEndpoints)
 	protected.POST("/docker/endpoints/test", auditAction(deps.Audits, deps.Logger, "docker.endpoint.test_input", "docker_endpoint"), requirePermission(deps.Access, deps.Logger, access.PermissionClusterExecute), clusterAPI.testDockerSSH)
 	protected.POST("/docker/endpoints", auditAction(deps.Audits, deps.Logger, "docker.endpoint.create", "docker_endpoint"), requirePermission(deps.Access, deps.Logger, access.PermissionClusterCreate), clusterAPI.createDockerEndpoint)
@@ -377,6 +378,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	protected.GET("/kubernetes/clusters/:id/namespaces", requireAnyPermission(deps.Access, deps.Logger, kubernetesReads...), clusterAPI.listNamespaces)
 	protected.GET("/kubernetes/clusters/:id/pods", requirePermission(deps.Access, deps.Logger, access.PermissionClusterRead), clusterAPI.listPods)
 	protected.GET("/kubernetes/clusters/:id/deployments", requirePermission(deps.Access, deps.Logger, access.PermissionClusterRead), clusterAPI.listDeployments)
+	registerIngressProxy(protected, deps)
 	k8sResourcePath := "/kubernetes/clusters/:id/resources/:resource"
 	protected.GET("/kubernetes/clusters/:id/overview", requireAnyPermission(deps.Access, deps.Logger, resourceReads...), clusterAPI.overview(deps.Access))
 	protected.GET("/kubernetes/clusters/:id/topology", requirePermission(deps.Access, deps.Logger, "kubernetes.node.read"), clusterAPI.topology(deps.Access))

@@ -100,6 +100,9 @@ func (q *clusterQueries) permitsRequestOperation(request *http.Request) bool {
 		return true
 	}
 	def, ok := ResourceType(intent.resource)
+	if !ok {
+		def, ok = progressiveDeliveryDefinition(intent.resource)
+	}
 	if !ok || intent.clusterID != q.clusterID || !q.authorization.permitsResourceOperation(def, intent.namespace, intent.action, intent.all) {
 		return false
 	}

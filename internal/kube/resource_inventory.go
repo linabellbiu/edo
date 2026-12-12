@@ -155,6 +155,7 @@ func (s *Service) scheduleInventory(ctx context.Context, finished chan<- invento
 		namespaces[grant.ClusterID] = append(namespaces[grant.ClusterID], grant.Namespace)
 	}
 	definitions := append(ResourceDefinitions(), inventoryReplicaSets, inventoryEvents, inventoryEndpointSlices, inventoryMetricDefinition("nodes"), inventoryMetricDefinition("pods"))
+	definitions = append(definitions, progressiveDeliveryDefinitions...)
 	inventory := s.inventory
 	inventory.mu.Lock()
 	versions := make(map[string][32]byte, len(clusters))
@@ -164,7 +165,12 @@ func (s *Service) scheduleInventory(ctx context.Context, finished chan<- invento
 	consider := func(key inventoryCollectionKey, cluster *model.KubernetesCluster, def ResourceDefinition) inventoryEntry {
 		entry := inventory.entries[key]
 		target := inventoryTarget{key: key, cluster: cluster, def: def, previous: entry.attempt}
-		if !active[key] && now.Sub(entry.attempt) >= inventoryRefreshInterval {
+		interval := inventoryRefreshInterval
+		if _, delivery := progressiveDeliveryDefinition(def.Resource); delivery && errors.Is(entry.err, ErrResourceNotFound) {
+			// 未安装可选控制器时低频检查，避免对每个集群持续查询不存在的 API。
+			interval = 5 * time.Minute
+		}
+		if !active[key] && now.Sub(entry.attempt) >= interval {
 			targets = append(targets, target)
 		}
 		if errors.Is(entry.err, ErrResourceForbidden) && (!def.Namespaced || key.namespace != "") {
@@ -338,7 +344,7 @@ func (s *Service) fetchInventory(ctx context.Context, target inventoryTarget) {
 	}
 	if err != nil {
 		diagnostic := logredact.Text(err.Error())
-		if target.def.Resource == "secrets" {
+		if _, delivery := progressiveDeliveryDefinition(target.def.Resource); delivery || target.def.Resource == "secrets" {
 			diagnostic = string(apierrors.ReasonForError(err))
 		} else if query != nil {
 			diagnostic = logredact.Text(err.Error(), query.config.BearerToken, query.config.Password)
