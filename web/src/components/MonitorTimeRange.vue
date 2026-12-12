@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Check, ChevronDown, Clock3, Search } from 'lucide-vue-next'
+import { Check, ChevronDown, Clock3 } from 'lucide-vue-next'
 import { usageRanges, type UsageMinutes } from '@/utils/monitorTimeRange'
 
 const props = defineProps<{ modelValue: UsageMinutes }>()
@@ -9,31 +9,21 @@ const emit = defineEmits<{ 'update:modelValue': [minutes: UsageMinutes] }>()
 const { t } = useI18n()
 const id = useId()
 const trigger = ref<{ $el: HTMLButtonElement }>()
-const input = ref<HTMLInputElement>()
 const list = ref<HTMLElement>()
 const open = ref(false)
-const query = ref('')
-const active = ref(0)
-const normalize = (text: string) => text.toLowerCase().replace(/\s/g, '')
+const selectedIndex = computed(() => usageRanges.indexOf(props.modelValue))
+const active = ref(selectedIndex.value)
 const options = computed(() => usageRanges.map(minutes => {
-  const [unit, count, suffix] = minutes < 60 ? ['minutes', minutes, 'm'] as const
-    : minutes <= 1440 ? ['hours', minutes / 60, 'h'] as const : ['days', minutes / 1440, 'd'] as const
-  const label = t(`monitorTimeRange.${unit}`, count)
-  return { minutes, label, search: normalize(label) + ' ' + count + suffix }
+  const [unit, count] = minutes < 60 ? ['minutes', minutes] as const
+    : minutes <= 1440 ? ['hours', minutes / 60] as const : ['days', minutes / 1440] as const
+  return { minutes, label: t(`monitorTimeRange.${unit}`, count) }
 }))
-const selected = computed(() => options.value.find(item => item.minutes === props.modelValue)!)
-const filtered = computed(() => {
-  const search = normalize(query.value)
-  return options.value.filter(item => item.search.includes(search))
-})
-const current = computed(() => filtered.value[active.value])
+const selected = computed(() => options.value[selectedIndex.value])
+const current = computed(() => options.value[active.value])
 
 function changeOpen(value: boolean) {
   open.value = value
-  if (value) {
-    query.value = ''
-    active.value = options.value.indexOf(selected.value)
-  }
+  if (value) active.value = selectedIndex.value
 }
 function close() {
   changeOpen(false)
@@ -58,13 +48,13 @@ function navigate(event: KeyboardEvent) {
     close()
     return
   }
-  if (!['ArrowUp', 'ArrowDown', 'Home', 'End', 'Enter', 'Escape'].includes(key)) return
+  if (!['ArrowUp', 'ArrowDown', 'Home', 'End', 'Enter', ' ', 'Escape'].includes(key)) return
   event.stopPropagation()
   event.preventDefault()
   if (key === 'Escape') return close()
   if (!current.value) return
-  if (key === 'Enter') return choose(current.value.minutes)
-  const count = filtered.value.length
+  if (key === 'Enter' || key === ' ') return choose(current.value.minutes)
+  const count = options.value.length
   if (key === 'Home') active.value = 0
   else if (key === 'End') active.value = count - 1
   else active.value = (active.value + count + (key === 'ArrowDown' ? 1 : -1)) % count
@@ -79,53 +69,43 @@ function reveal() {
     box.scrollTop = item.offsetTop + item.offsetHeight - box.clientHeight
   }
 }
-watch(query, () => { active.value = 0 }, { flush: 'sync' })
-watch(current, reveal, { flush: 'post' })
-watch([open, input], (_, __, cleanup) => {
-  const field = input.value
-  if (!open.value || !field) return
-  // Ant 浮层定位期间不可见，待进入视口后再聚焦搜索框。
+watch(active, reveal, { flush: 'post' })
+watch([open, list], (_, __, cleanup) => {
+  const box = list.value
+  if (!open.value || !box) return
+  // 浮层定位完成后再聚焦，避免滚动外层抽屉。
   const observer = new IntersectionObserver(entries => {
     if (!open.value || !entries.some(entry => entry.isIntersecting)) return
-    field.focus({ preventScroll: true })
+    box.focus({ preventScroll: true })
     reveal()
     observer.disconnect()
   })
-  observer.observe(field)
+  observer.observe(box)
   cleanup(() => observer.disconnect())
 }, { flush: 'post' })
 </script>
 
 <template>
   <div class="monitor-time-range">
-    <a-popover :open="open" trigger="click" placement="bottomRight" :arrow="false" destroy-tooltip-on-hide
-      :overlay-inner-style="{ padding: '8px', background: 'var(--edo-surface)' }" @open-change="changeOpen">
+    <a-popover :open="open" trigger="click" placement="bottomLeft" :arrow="false" destroy-tooltip-on-hide
+      :overlay-inner-style="{ padding: '4px', background: 'var(--edo-surface)' }" @open-change="changeOpen">
       <a-button ref="trigger" class="range-trigger" :aria-label="t('monitorTimeRange.range') + ' ' + selected.label"
-        aria-haspopup="dialog" :aria-controls="open ? id : undefined" :aria-expanded="open"
+        aria-haspopup="listbox" :aria-controls="open ? id : undefined" :aria-expanded="open"
         @keydown="triggerKeydown">
         <Clock3 :size="15" aria-hidden="true" />
         <span>{{ selected.label }}</span>
         <ChevronDown :size="14" aria-hidden="true" />
       </a-button>
       <template #content>
-        <div :id="id" class="range-picker" role="dialog" :aria-label="t('monitorTimeRange.range')">
-          <label class="range-search">
-            <Search :size="15" aria-hidden="true" />
-            <input ref="input" v-model="query" role="combobox" aria-autocomplete="list" autocomplete="off"
-              :aria-label="t('monitorTimeRange.search')" :placeholder="t('monitorTimeRange.search')" :aria-expanded="open"
-              :aria-controls="id + '-options'" :aria-activedescendant="current ? id + '-' + current.minutes : undefined"
-              @keydown="navigate" />
-          </label>
-          <ul :id="id + '-options'" ref="list" role="listbox" :aria-label="t('monitorTimeRange.range')">
-            <li v-for="(item, index) in filtered" :id="id + '-' + item.minutes" :key="item.minutes" role="option"
-              :aria-selected="item.minutes === modelValue" :class="{ active: active === index }"
-              @mousedown.prevent @click="choose(item.minutes)">
-              {{ item.label }}
-              <Check v-if="item.minutes === modelValue" :size="16" aria-hidden="true" />
-            </li>
-          </ul>
-          <div v-if="!filtered.length" class="range-empty" role="status">{{ t('monitorTimeRange.empty') }}</div>
-        </div>
+        <ul :id="id" ref="list" class="range-picker" role="listbox" tabindex="-1"
+          :aria-label="t('monitorTimeRange.range')" :aria-activedescendant="id + '-' + current.minutes" @keydown="navigate">
+          <li v-for="(item, index) in options" :id="id + '-' + item.minutes" :key="item.minutes" role="option"
+            :aria-selected="item.minutes === modelValue" :class="{ active: active === index }"
+            @mousedown.prevent @click="choose(item.minutes)">
+            {{ item.label }}
+            <Check v-if="item.minutes === modelValue" :size="16" aria-hidden="true" />
+          </li>
+        </ul>
       </template>
     </a-popover>
     <span v-if="modelValue === 10080" class="range-retention" role="status">{{ t('monitorTimeRange.retention') }}</span>
@@ -134,19 +114,28 @@ watch([open, input], (_, __, cleanup) => {
 
 <style scoped>
 .monitor-time-range { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; max-width: 100%; }
-.range-trigger.ant-btn { display: inline-flex; align-items: center; gap: 8px; padding: 0 10px; height: 32px; font-size: 13px; }
+.range-trigger.ant-btn { display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 144px; padding: 0 10px; height: 32px; font-size: 13px; }
 .range-trigger svg { color: var(--edo-muted); }
 .range-trigger.ant-btn[aria-expanded="true"] { border-color: var(--edo-primary); }
 .range-trigger.ant-btn:focus-visible { outline: 2px solid var(--edo-primary); outline-offset: 2px; }
-.range-retention, .range-empty { color: var(--edo-muted); font-size: 12px; }
-.range-empty { padding: 10px 8px; text-align: center; }
-.range-picker { width: min(222px, calc(100vw - 40px)); color: var(--edo-text); font-size: 13px; }
-.range-search { display: flex; align-items: center; gap: 7px; padding: 0 9px; height: 32px; color: var(--edo-muted); border: 1px solid var(--edo-border); border-radius: 5px; }
-.range-search:focus-within { border-color: var(--edo-primary); }
-.range-search input { min-width: 0; flex: 1; border: 0; padding: 0; outline: none; background: transparent; color: var(--edo-text); font: inherit; }
-.range-search input::placeholder { color: var(--edo-muted); }
-.range-picker ul { position: relative; max-height: min(340px, 48dvh); margin: 6px 0 0; padding: 0; overflow-y: auto; overscroll-behavior: contain; list-style: none; }
-.range-picker li { display: flex; justify-content: space-between; align-items: center; min-height: 34px; padding: 4px 10px; border-radius: 5px; cursor: pointer; }
+.range-retention { color: var(--edo-muted); font-size: 12px; }
+.range-picker {
+  position: relative;
+  width: min(136px, calc(100vw - 40px));
+  /* 按钮位于视口中部时，给上下翻转和浮层内边距留出空间。 */
+  max-height: min(320px, 50dvh - 40px);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  list-style: none;
+  outline: none;
+  color: var(--edo-text);
+  font-size: 13px;
+}
+.range-picker li { display: flex; justify-content: space-between; align-items: center; gap: 4px; min-height: 32px; padding: 4px 8px; border-radius: 5px; cursor: pointer; }
+.range-picker li svg { flex: none; }
 .range-picker li.active, .range-picker li:hover { background: var(--edo-surface-soft); }
 .range-picker li[aria-selected="true"] { background: var(--edo-primary-soft); color: var(--edo-tabs-selected-color); font-weight: 600; }
 .range-picker li.active { box-shadow: inset 2px 0 var(--edo-primary); }

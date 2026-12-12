@@ -77,10 +77,10 @@ onBeforeUnmount(() => { if (expanded.value) emit('range-change', 0) })
   </div>
   <section v-if="expanded && available" :id="panelID" class="usage-detail" :aria-label="[instance, t('applicationCard.usageTitle')].filter(Boolean).join(' · ')">
     <div class="usage-toolbar">
-      <MonitorTimeRange :model-value="minutes" @update:model-value="selectRange" />
       <span v-if="waiting" role="status">{{ t('applicationCard.usageLoading') }}</span>
       <span v-else-if="usage?.history_partial && minutes > 60" role="status">{{ t('applicationCard.usagePartial') }}</span>
       <span v-else-if="firstSample">{{ t('applicationCard.usageSince', { time: firstSample }) }}</span>
+      <MonitorTimeRange class="usage-range" :model-value="minutes" @update:model-value="selectRange" />
     </div>
     <div class="usage-graphs" :aria-busy="waiting">
       <div v-for="line in lines" :key="line.name" class="usage-graph">
@@ -136,6 +136,7 @@ onBeforeUnmount(() => { if (expanded.value) emit('range-change', 0) })
 }
 .usage-toolbar, .usage-caption { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; justify-content: space-between; }
 .usage-toolbar { margin-bottom: 10px; }
+.usage-range { margin-inline-start: auto; flex-direction: row-reverse; }
 .usage-graphs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .usage-graph { border: 1px solid var(--edo-border); border-radius: 8px; padding: 10px 12px 6px; background: var(--edo-surface); }
 .usage-caption strong { display: flex; align-items: center; gap: 6px; font-weight: 600; color: var(--edo-text); }

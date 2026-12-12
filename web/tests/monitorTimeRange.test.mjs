@@ -36,24 +36,22 @@ function harness(t, modelValue = 15, locale = 'zh-CN') {
   return { state, props, events, key, focused: () => focused }
 }
 
-test('十个快速范围按分钟传值，中英文搜索支持数字、单位和紧凑写法', t => {
+test('十个快速范围按分钟传值，中英文标签与当前选项一致', t => {
   const { state } = harness(t)
   assert.deepEqual(state.options.value.map(row => row.minutes), [5, 15, 30, 60, 180, 360, 720, 1440, 4320, 10080])
   assert.deepEqual(state.options.value.map(row => row.label), [
     '最近 5 分钟', '最近 15 分钟', '最近 30 分钟', '最近 1 小时', '最近 3 小时',
     '最近 6 小时', '最近 12 小时', '最近 24 小时', '最近 3 天', '最近 7 天',
   ])
-  for (const [query, minutes] of [['最近 3 小时', 180], ['12H', 720], ['7 d', 10080], [' 30m ', 30]]) {
-    state.query.value = query
-    assert.deepEqual(state.filtered.value.map(row => row.minutes), [minutes])
-  }
   const en = harness(t, 60, 'en-US').state
   assert.equal(en.selected.value.label, 'Last 1 hour')
-  en.query.value = 'HOURS'
-  assert.deepEqual(en.filtered.value.map(row => row.minutes), [180, 360, 720, 1440])
+  assert.deepEqual(en.options.value.map(row => row.label), [
+    'Last 5 minutes', 'Last 15 minutes', 'Last 30 minutes', 'Last 1 hour', 'Last 3 hours',
+    'Last 6 hours', 'Last 12 hours', 'Last 24 hours', 'Last 3 days', 'Last 7 days',
+  ])
 })
 
-test('上下键循环，搜索与输入法确认不误选，选定或取消后返回按钮且不重复触发', t => {
+test('上下键循环，回车或空格选择，取消后返回按钮且不重复触发', t => {
   const { state, key, events, focused } = harness(t)
   assert.equal(state.current.value.minutes, 15)
   key('Home'); key('ArrowUp')
@@ -62,20 +60,17 @@ test('上下键循环，搜索与输入法确认不误选，选定或取消后�
   assert.equal(state.current.value.minutes, 5)
   key('End')
   assert.equal(state.current.value.minutes, 10080)
-  state.query.value = '没有此项'
-  key('ArrowDown'); key('Enter')
-  assert.equal(state.current.value, undefined)
-  assert.equal(state.open.value, true)
-  state.query.value = '3天'
+  key('ArrowUp')
+  assert.equal(state.current.value.minutes, 4320)
   assert.equal(key('Enter', true).prevented, undefined)
   assert.deepEqual(events, [])
   assert.equal(key('Enter').stopped, true)
   assert.deepEqual(events, [['update:modelValue', 4320]])
   assert.equal(focused(), 1)
   state.changeOpen(true)
-  assert.equal(state.query.value, '')
   assert.equal(state.current.value.minutes, 15)
-  key('Enter')
+  assert.equal(key(' ').prevented, true)
+  assert.equal(state.open.value, false)
   state.changeOpen(true)
   assert.equal(key('Escape').stopped, true)
   assert.equal(state.open.value, false)
@@ -87,17 +82,32 @@ test('上下键循环，搜索与输入法确认不误选，选定或取消后�
   assert.equal(events.length, 1)
 })
 
-test('选择范围仅滚动下拉选项，不移动外层抽屉', async t => {
-  const { state, key } = harness(t)
+test('展开时聚焦列表并展示已选项，切换时仅滚动列表，不移动外层抽屉', async t => {
+  let focus, observerDisconnected = false
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'IntersectionObserver')
+  globalThis.IntersectionObserver = class {
+    constructor(callback) { this.callback = callback }
+    observe() { this.callback([{ isIntersecting: true }]) }
+    disconnect() { observerDisconnected = true }
+  }
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'IntersectionObserver', original)
+    else delete globalThis.IntersectionObserver
+  })
+  const { state, key } = harness(t, 360)
   const children = ranges.usageRanges.map((_, index) => ({ offsetTop: index * 34, offsetHeight: 34 }))
-  state.list.value = { children, scrollTop: 0, clientHeight: 102 }
+  state.list.value = { children, scrollTop: 0, clientHeight: 102, focus(options) { focus = options } }
+  await vue.nextTick()
+  assert.deepEqual(focus, { preventScroll: true })
+  assert.equal(observerDisconnected, true)
+  assert.equal(state.list.value.scrollTop, 102)
   key('End'); await vue.nextTick()
   assert.equal(state.list.value.scrollTop, 238)
   key('Home'); await vue.nextTick()
   assert.equal(state.list.value.scrollTop, 0)
 })
 
-test('真实模板渲染时显示当前标识和搜索语义，只有选中七天才说明数据保留期限', async () => {
+test('快速范围从按钮左边缘向右展开，不显示搜索，只有选中七天才说明数据保留期限', async () => {
   const { descriptor } = parse(readFileSync(new URL(path, import.meta.url), 'utf8'))
   const script = compileScript(descriptor, { id: 'range', inlineTemplate: true }).content
   const code = ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
@@ -108,17 +118,25 @@ test('真实模板渲染时显示当前标识和搜索语义，只有选中七�
     const app = vue.createSSRApp(exports.default, { modelValue })
     app.use(i18n(locale))
     app.component('a-button', { setup: (_, { slots }) => () => vue.h('button', slots.default()) })
-    app.component('a-popover', { inheritAttrs: false, setup: (_, { slots }) => () => [slots.default(), slots.content()] })
+    app.component('a-popover', { inheritAttrs: false, setup: (_, { attrs, slots }) => () => {
+      assert.equal(attrs.placement, 'bottomLeft')
+      return [slots.default(), slots.content()]
+    } })
     return renderToString(app)
   }
   const short = await render(15, 'zh-CN')
   assert.match(short, /aria-label="时间范围 最近 15 分钟"/)
-  assert.match(short, /role="combobox".*placeholder="搜索快速范围"/)
+  assert.doesNotMatch(short, /<input|role="combobox"|搜索快速范围/)
+  assert.match(short, /aria-haspopup="listbox"/)
+  assert.match(short, /role="listbox" tabindex="-1"[^>]+aria-activedescendant="[^"]+-15"/)
+  assert.equal(short.match(/role="option"/g).length, 10)
   assert.match(short, /role="option" aria-selected="true"[^>]*>最近 15 分钟/)
   assert.equal(short.match(/aria-selected="true"/g).length, 1)
   assert.doesNotMatch(short, /最多保留/)
   assert.match(await render(10080, 'zh-CN'), /最多保留最近 3 天的数据/)
-  assert.match(await render(10080, 'en-US'), /Only the last 3 days of data are retained/)
+  const english = await render(10080, 'en-US')
+  assert.doesNotMatch(english, /<input|Search quick ranges/)
+  assert.match(english, /Only the last 3 days of data are retained/)
 })
 
 test('系统、节点、应用偏好独立，切换用户或项目恢复原选择且存储不可用时仍可操作', t => {
