@@ -313,3 +313,32 @@ func TestInfrastructurePreviewWorksAcrossInstancesWithConfiguredSigningKey(t *te
 		t.Fatalf("另一实例不能核对既有签名: %v", e)
 	}
 }
+
+func TestInfrastructureClusterCandidateMatchesUsePolicy(t *testing.T) {
+	f := newFixture(t)
+	f.save(t, nil, []ClusterInput{{ID: f.cluster.ID, Namespaces: []string{"team-a", "team-b"}}})
+	policy, err := LoadUsePolicy(f.db, f.ctx, f.project, f.member.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	option, ok := policy.ClusterCandidate(f.cluster)
+	if !ok || option.AllNamespaces || len(option.Namespaces) != 2 {
+		t.Fatalf("候选范围错误: %+v", option)
+	}
+	for _, namespace := range option.Namespaces {
+		if !policy.AllowsCluster(f.cluster, namespace) {
+			t.Fatalf("候选项未获授权: %s", namespace)
+		}
+	}
+	for _, change := range []func(*model.KubernetesCluster){
+		func(c *model.KubernetesCluster) { c.ID = uuid.NewString() },
+		func(c *model.KubernetesCluster) { c.DepartmentID = uuid.NewString() },
+		func(c *model.KubernetesCluster) { c.IsActive = false },
+	} {
+		cluster := f.cluster
+		change(&cluster)
+		if _, ok := policy.ClusterCandidate(cluster); ok {
+			t.Fatal("返回了无权限或不可用的集群")
+		}
+	}
+}

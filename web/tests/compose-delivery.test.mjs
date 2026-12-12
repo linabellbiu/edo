@@ -83,3 +83,39 @@ test('缺少流水线与部署方案创建权限不能通过向导创建草稿',
   form.tag_variable=value;assert.equal(forms.composeDeliveryErrors(form).tag_variable,undefined)
  }
  })
+
+test('仅有集群授权可以创建草稿，切换不会携带 SSH 主机组，拒绝越界命名空间和失效目标', async t => {
+ const h=harness(); t.after(h.stop)
+ Object.assign(h.props,{initialKind:'kubernetes',initialCluster:'cluster',initialNamespace:'old',initialWorkload:'app',initialContainer:'app'})
+ await h.state.load()
+ const s=h.state
+ assert.equal(s.form.environment,'')
+ s.clusters.value=[{id:'cluster',name:'独立集群',is_active:true,all_namespaces:false,namespaces:['team-a','team-b']}]
+ Object.assign(s.form,{build:'image-build',environment:'old-group',host:'old-host'})
+ assert.deepEqual(s.namespaceOptions.value.map(option=>option.value),['team-a','team-b'])
+ await s.create()
+ assert.equal(h.notifications.at(-1),'delivery.namespaceDenied')
+ s.form.namespace='team-a'
+ s.clusters.value[0].is_active=false
+ await s.create()
+ assert.equal(h.requests.length,0)
+ s.clusters.value[0].is_active=true
+ await s.create()
+ assert.equal(h.requests.length,1)
+ assert.equal(h.requests[0].path,'/applications/application-a/delivery-workflows')
+ assert.deepEqual(h.requests[0].body.target,{name:'application_delivery',platform:'kubernetes',environment_id:'',host_id:'',runtime_id:'cluster',namespace:'team-a',workload_name:'app',container_name:'app',working_directory:''})
+})
+
+test('未分组的已授权主机可直接选择，明确选择主机组后按组过滤',async t=>{
+ const h=harness();t.after(h.stop);await h.state.load()
+ const s=h.state
+ s.hosts.value=[{id:'host',name:'可用主机',is_active:true,environment_ids:[],capabilities:[{kind:'docker',status:'ready',runtime_id:'docker'}]}]
+ assert.deepEqual(s.hostOptions.value,[{value:'host',label:'可用主机'}])
+ s.form.environment='group'
+ assert.deepEqual(s.hostOptions.value,[])
+ s.selectKind()
+ Object.assign(s.form,{host:'host',build:'image-build'})
+ await s.create()
+ assert.equal(h.requests[0].body.target.environment_id,'')
+ assert.equal(h.requests[0].body.target.runtime_id,'docker')
+})

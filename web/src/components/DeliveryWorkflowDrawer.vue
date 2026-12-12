@@ -5,8 +5,8 @@ import {message} from 'ant-design-vue'
 import client from '@/api/client'
 import {apiErrorMessage} from '@/api/resources'
 import {deliveryKinds,getDeliveryDefaults,oneDeliveryTask,type DeliveryKind,type DeliveryDefault,type DeliveryPlan,type DeliveryTemplate} from '@/api/delivery'
-import {deploymentInfrastructureOptions} from '@/api/projectInfrastructureAuthorization'
-import {environmentIDsOf,type InfrastructureHost,type InfrastructureEnvironment} from '@/api/infrastructure'
+import {deploymentInfrastructureOptions,deploymentNamespaceOptions,namespaceOutsideGrant} from '@/api/projectInfrastructureAuthorization'
+import {environmentIDsOf,type InfrastructureHost,type InfrastructureEnvironment,type InfrastructureCluster} from '@/api/infrastructure'
 import type {WorkflowResponse} from '@/types/pipeline'
 import ComposeDeliveryFields from '@/components/ComposeDeliveryFields.vue'
 import KubernetesClusterSelect from '@/components/KubernetesClusterSelect.vue'
@@ -20,19 +20,22 @@ const composeForm=ref(newComposeDeliveryForm()),composeFields=ref<{validate:()=>
 const existingCompose=computed(()=>form.kind==='compose_existing')
 const canCreateCompose=computed(()=>Boolean(auth.canAny?.(['workflow.create'])&&auth.canAny?.(['deployment_plan.create'])))
 const defaults=ref<DeliveryDefault[]>([]),plans=ref<DeliveryPlan[]>([]),templates=ref<DeliveryTemplate[]>([]),builds=ref<Array<{id:string;name:string;kind:string;is_active:boolean;image_registry_id?:string;artifact_path?:string}>>([]),applications=ref<Array<{id:string;name:string}>>([])
-const environments=ref<InfrastructureEnvironment[]>([]),hosts=ref<InfrastructureHost[]>([]),clusters=ref<Array<{id:string;name:string;is_active:boolean}>>([])
+const environments=ref<InfrastructureEnvironment[]>([]),hosts=ref<InfrastructureHost[]>([]),clusters=ref<InfrastructureCluster[]>([])
 const loading=ref(false),saving=ref(false),ready=ref(false)
 const form=reactive({application:'',kind:'docker' as DeliveryKind|'compose_existing',name:'',workflow:'',plan:'',build:'',environment:'',host:'',cluster:'',namespace:'default',workload:'',container:'',directory:''})
 const currentDefault=computed(()=>defaults.value.find(item=>item.kind===form.kind))
 const workflowOptions=computed(()=>[{value:'',label:t('delivery.builtin')},...templates.value.filter(item=>item.is_active&&oneDeliveryTask(item)).map(item=>({value:item.id,label:item.name}))])
 const planOptions=computed(()=>[{value:'',label:t('delivery.builtin')},...plans.value.filter(item=>item.is_active&&item.kind===form.kind).map(item=>({value:item.id,label:item.name}))])
 const buildOptions=computed(()=>builds.value.filter(item=>item.is_active&&(form.kind==='script'?item.kind==='script'&&Boolean(item.artifact_path):item.kind==='dockerfile'&&(form.kind!=='kubernetes'||Boolean(item.image_registry_id)))).map(item=>({value:item.id,label:item.name})))
-const environmentHosts=computed(()=>hosts.value.filter(host=>host.is_active&&environmentIDsOf(host).includes(form.environment)))
+const environmentHosts=computed(()=>hosts.value.filter(host=>host.is_active&&(!form.environment||environmentIDsOf(host).includes(form.environment))))
 function supported(host:InfrastructureHost){if(existingCompose.value)return host.mode==='ssh'&&host.capabilities.some(cap=>cap.kind==='ssh'&&cap.status==='ready')&&host.capabilities.some(cap=>cap.kind==='docker'&&cap.status==='ready');return host.capabilities.some(cap=>cap.status==='ready'&&(form.kind==='kubernetes'?cap.kind==='kubernetes':form.kind==='script'?['ssh','local_exec'].includes(cap.kind):cap.kind==='docker'))}
 const hostOptions=computed(()=>environmentHosts.value.filter(supported).map(host=>({value:host.id,label:host.name})))
 // 集群列表已由接口按项目和权限过滤，独立集群不依赖环境中的 SSH 主机。
 const clusterOptions=computed(()=>clusters.value.filter(cluster=>cluster.is_active).map(cluster=>({value:cluster.id,label:cluster.name})))
-function selectKind(){form.workflow=currentDefault.value?.workflow_template_id||'';form.plan=currentDefault.value?.deployment_plan_id||'';form.build='';form.host='';form.cluster=''}
+const selectedCluster=computed(()=>clusters.value.find(cluster=>cluster.is_active&&cluster.id===form.cluster))
+const namespaceOptions=computed(()=>deploymentNamespaceOptions(selectedCluster.value))
+const namespaceDenied=computed(()=>namespaceOutsideGrant(namespaceOptions.value,form.namespace))
+function selectKind(){form.environment='';form.workflow=currentDefault.value?.workflow_template_id||'';form.plan=currentDefault.value?.deployment_plan_id||'';form.build='';form.host='';form.cluster=''}
 let epoch=0,disposed=false,controller:AbortController|undefined
 const loadedIdentity=ref(''),loadedProject=ref('')
 function identity(){return JSON.stringify([auth.user?.id,auth.user?.project_id,auth.user?.department_id,auth.user?.is_superuser,[...(auth.user?.permissions||[])].sort(),typeof localStorage==='undefined'?'':localStorage.getItem('edo.project')])}
@@ -51,7 +54,6 @@ async function load(){
   defaults.value=d;plans.value=p.data.deployment_plans;templates.value=w.data.workflow_templates;builds.value=b.data.build_plans;applications.value=a.data.applications;environments.value=infra.environments;hosts.value=infra.hosts;clusters.value=infra.clusters
   Object.assign(form,{application:props.applicationId||'',kind:props.initialKind&&deliveryKinds.includes(props.initialKind)?props.initialKind:'docker',name:'',environment:'',namespace:props.initialNamespace||'default',workload:props.initialWorkload||'',container:props.initialContainer||'',directory:''})
   selectKind();form.cluster=props.initialCluster||''
-  if(form.cluster){const found=hosts.value.find(host=>host.is_active&&host.capabilities.some(cap=>cap.kind==='kubernetes'&&cap.runtime_id===form.cluster));form.environment=found?environmentIDsOf(found)[0]||'':''}
   loadedIdentity.value=scope;loadedProject.value=project;ready.value=true
  }catch(error){if(request===epoch&&scope===identity())message.error(apiErrorMessage(error))}finally{if(request===epoch)loading.value=false}
 }
@@ -67,16 +69,18 @@ async function submit(path:string,body:unknown){
 }
 async function create(){
  if(saving.value||!current())return
- if(!ready.value||!form.application||(!existingCompose.value&&!form.build)||!form.environment||(form.kind==='kubernetes'?!form.cluster||!form.namespace||!form.workload||!form.container:!form.host)){message.error(t('delivery.required'));return}
+ const kube=form.kind==='kubernetes'
+ if(!ready.value||!form.application||(!existingCompose.value&&!form.build)||(kube?!selectedCluster.value||!form.namespace.trim()||!form.workload.trim()||!form.container.trim():!form.host)){message.error(t('delivery.required'));return}
+ if(kube&&namespaceDenied.value){message.error(t('delivery.namespaceDenied'));return}
  if(existingCompose.value){
   if(!canCreateCompose.value)return
   if(!composeFields.value?.validate())return
-  await submit(`/applications/${form.application}/compose-delivery-workflows`,{...composeForm.value,name:form.name,target:{name:'application_compose',platform:'ssh',environment_id:form.environment,host_id:form.host,working_directory:''}})
+  await submit(`/applications/${form.application}/compose-delivery-workflows`,{...composeForm.value,name:form.name,target:{name:'application_compose',platform:'ssh',environment_id:form.environment||'',host_id:form.host,working_directory:''}})
   return
  }
  const host=hosts.value.find(item=>item.id===form.host)
  const runtime=form.kind==='kubernetes'?form.cluster:form.kind==='script'?'':host?.capabilities.find(cap=>cap.kind==='docker')?.runtime_id||''
- await submit(`/applications/${form.application}/delivery-workflows`,{kind:form.kind,name:form.name,build_plan_id:form.build,workflow_template_id:form.workflow||'builtin',deployment_plan_id:form.plan||'builtin',expected_default_version:currentDefault.value?.version||0,target:{name:'application_delivery',platform:form.kind==='kubernetes'?'kubernetes':form.kind==='script'?'ssh':'docker',environment_id:form.environment,host_id:form.host,runtime_id:runtime,namespace:form.kind==='kubernetes'?form.namespace:'',workload_name:form.kind==='kubernetes'?form.workload:'',container_name:form.kind==='kubernetes'?form.container:'',working_directory:form.kind==='script'?form.directory:''}})
+ await submit(`/applications/${form.application}/delivery-workflows`,{kind:form.kind,name:form.name,build_plan_id:form.build,workflow_template_id:form.workflow||'builtin',deployment_plan_id:form.plan||'builtin',expected_default_version:currentDefault.value?.version||0,target:{name:'application_delivery',platform:form.kind==='kubernetes'?'kubernetes':form.kind==='script'?'ssh':'docker',environment_id:kube?'':form.environment||'',host_id:kube?'':form.host,runtime_id:runtime,namespace:kube?form.namespace.trim():'',workload_name:form.kind==='kubernetes'?form.workload:'',container_name:form.kind==='kubernetes'?form.container:'',working_directory:form.kind==='script'?form.directory:''}})
 }
 watch(()=>props.open,value=>{if(value)void load();else reset()})
 watch(identity,()=>{if(props.open){reset();emit('update:open',false)}},{flush:'sync'})
@@ -99,11 +103,13 @@ watch(()=>props.open,value=>{if(value)composeForm.value=newComposeDeliveryForm()
 <a-form-item v-if="!existingCompose" class="wide" :label="t('delivery.build')" :help="t('delivery.buildHint')" required><a-select :aria-label="t('delivery.build')" v-model:value="form.build" :options="buildOptions"/></a-form-item>
 <ComposeDeliveryFields v-if="existingCompose" ref="composeFields" v-model="composeForm" :builds="builds" :disabled="saving||!ready"/>
 <h3 class="edo-drawer-section-heading">{{ t('drawerSection.target') }}</h3>
-<a-form-item :label="t('delivery.environment')" required><a-select :aria-label="t('delivery.environment')" v-model:value="form.environment" :options="environments.filter(item=>item.is_active).map(item=>({value:item.id,label:item.name}))" @change="()=>{form.host='';form.cluster=''}"/></a-form-item>
+<a-form-item v-if="form.kind!=='kubernetes'&&environments.some(item=>item.is_active)" :label="t('delivery.hostGroup')"><a-select allow-clear :aria-label="t('delivery.hostGroup')" v-model:value="form.environment" :options="environments.filter(item=>item.is_active).map(item=>({value:item.id,label:item.name}))" @change="()=>{form.host='';form.cluster=''}"/></a-form-item>
 <a-form-item v-if="form.kind==='kubernetes'" :label="t('delivery.cluster')" required><KubernetesClusterSelect :aria-label="t('delivery.cluster')" v-model:value="form.cluster" :clusters="clusters" :options="clusterOptions"/></a-form-item>
 <a-form-item v-else :label="t('delivery.host')" required><a-select :aria-label="t('delivery.host')" v-model:value="form.host" :options="hostOptions"/></a-form-item>
 <template v-if="form.kind==='kubernetes'">
-<a-form-item :label="t('delivery.namespace')" required><a-input :aria-label="t('delivery.namespace')" v-model:value="form.namespace"/></a-form-item><a-form-item :label="t('delivery.workload')" required><a-input :aria-label="t('delivery.workload')" v-model:value="form.workload"/></a-form-item><a-form-item class="wide" :label="t('delivery.container')" required><a-input :aria-label="t('delivery.container')" v-model:value="form.container"/></a-form-item>
+<a-form-item :label="t('delivery.namespace')" required :validate-status="namespaceDenied?'error':undefined" :help="namespaceDenied?t('delivery.namespaceDenied'):undefined">
+<a-select v-if="namespaceOptions" show-search :aria-label="t('delivery.namespace')" v-model:value="form.namespace" :options="namespaceOptions"/>
+<a-input v-else :aria-label="t('delivery.namespace')" v-model:value="form.namespace"/></a-form-item><a-form-item :label="t('delivery.workload')" required><a-input :aria-label="t('delivery.workload')" v-model:value="form.workload"/></a-form-item><a-form-item class="wide" :label="t('delivery.container')" required><a-input :aria-label="t('delivery.container')" v-model:value="form.container"/></a-form-item>
 </template>
 <a-form-item v-if="form.kind==='script'&&!existingCompose" class="wide" :label="t('delivery.directory')"><a-input :aria-label="t('delivery.directory')" v-model:value="form.directory" placeholder="目标主机上的绝对路径"/></a-form-item>
 </div>

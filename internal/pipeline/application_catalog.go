@@ -727,12 +727,11 @@ func (s *Service) ListApplicationOperationResources(ctx context.Context, appID s
 			result.DockerEndpoints = append(result.DockerEndpoints, map[string]any{"id": r.ID, "name": r.Name, "is_active": r.IsActive})
 		}
 		for _, r := range d.clusters {
-			if infrastructurePolicy.Independent && !infrastructurePolicy.Superuser {
-				if _, ok := infrastructurePolicy.Clusters[r.ID]; !ok || r.DepartmentID != infrastructurePolicy.DepartmentID || !r.IsActive {
-					continue
-				}
+			candidate, ok := infrastructurePolicy.ClusterCandidate(r)
+			if !ok {
+				continue
 			}
-			result.Clusters = append(result.Clusters, map[string]any{"id": r.ID, "name": r.Name, "default_namespace": r.DefaultNamespace, "is_active": r.IsActive})
+			result.Clusters = append(result.Clusters, map[string]any{"id": candidate.ID, "name": candidate.Name, "default_namespace": candidate.DefaultNamespace, "is_active": candidate.IsActive, "all_namespaces": candidate.AllNamespaces, "namespaces": candidate.Namespaces})
 		}
 	}
 	if p["delivery_variable.read"] {

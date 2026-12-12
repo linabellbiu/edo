@@ -5,7 +5,7 @@ import client from '@/api/client'
 import { useApplicationOperationResources, mergeApplicationResourceOptions } from '@/composables/useApplicationOperationResources'
 import {apiErrorMessage} from '@/api/resources'
 import {useAuthStore} from '@/stores/auth'
-import {deploymentInfrastructureOptions} from '@/api/projectInfrastructureAuthorization'
+import {deploymentInfrastructureOptions,deploymentNamespaceOptions,namespaceOutsideGrant} from '@/api/projectInfrastructureAuthorization'
 import {environmentIDsOf,type InfrastructureHost,type InfrastructureHostOption,type InfrastructureEnvironment,type InfrastructureCluster} from '@/api/infrastructure'
 import DeploymentConfigurationFields from '@/components/DeploymentConfigurationFields.vue'
 import DeploymentExecutionFields from '@/components/DeploymentExecutionFields.vue'
@@ -26,7 +26,7 @@ const projectHosts=ref<InfrastructureHost[]>([])
 const operationResources=useApplicationOperationResources()
 const allHosts=computed(()=>mergeApplicationResourceOptions<InfrastructureHostOption>(projectHosts.value,operationResources?.rows('hosts',props.applicationID),operationResources?.restricts(props.applicationID)))
 const environments=computed(()=>mergeApplicationResourceOptions<Omit<InfrastructureEnvironment,'hosts'>&{hosts:InfrastructureHostOption[]}>(projectEnvironments.value,operationResources?.rows('environments',props.applicationID),operationResources?.restricts(props.applicationID)))
-const clusters=computed(()=>mergeApplicationResourceOptions<Pick<InfrastructureCluster,'id'|'name'|'default_namespace'|'is_active'|'k3d'>>(projectClusters.value,operationResources?.rows('clusters',props.applicationID),operationResources?.restricts(props.applicationID)))
+const clusters=computed(()=>mergeApplicationResourceOptions<Pick<InfrastructureCluster,'id'|'name'|'default_namespace'|'is_active'|'k3d'|'all_namespaces'|'namespaces'>>(projectClusters.value,operationResources?.rows('clusters',props.applicationID),operationResources?.restricts(props.applicationID)))
 const configs=computed(()=>mergeApplicationResourceOptions(projectConfigs.value,operationResources?.rows('delivery_variables',props.applicationID).filter(item=>item.is_active&&item.kind==='config_yaml'&&!item.is_secret&&(!item.application_id||item.application_id===props.applicationID)),operationResources?.restricts(props.applicationID)))
 const registryHost=ref<HTMLElement>(),projectGroupsReady=ref(false)
 const groupsReady=computed(()=>operationResources?.restricts(props.applicationID)?Boolean(operationResources.snapshot.value)&&!operationResources.loading.value:projectGroupsReady.value)
@@ -46,9 +46,12 @@ const targetNames = [
  { key: 'namespace', label: '命名空间' },
  { key: 'workload_name', label: 'Deployment 名称' },
 ] as const
+const selectedCluster=computed(()=>clusters.value.find(cluster=>cluster.is_active&&cluster.id===plan.value?.deployment_target?.runtime_id))
+const namespaceOptions=computed(()=>deploymentNamespaceOptions(selectedCluster.value))
 const targetNameFields = computed(() => targetNames.map(field => {
  const value = plan.value?.deployment_target?.[field.key] ?? ''
- return { ...field, value, error: kubernetesDeploymentTargetNameError(field.key, value, Boolean(execution.value.kubernetes)) }
+ const denied = field.key === 'namespace' && namespaceOutsideGrant(namespaceOptions.value, value)
+ return { ...field, value, error: denied ? '请选择已获授权的命名空间' : kubernetesDeploymentTargetNameError(field.key, value, Boolean(execution.value.kubernetes)) }
 }))
 const parametersError=computed(()=>deploymentParametersError(execution.value))
 const sourceKind=computed(()=>props.node.config.compose_source?.kind||'editor')
@@ -62,7 +65,7 @@ const selectedImageBuildID=computed(()=>{
  const matches=imageBuildNodes.value.filter(node=>node.config.build_plan_id===id)
  return matches.length===1?matches[0].id:undefined
 })
-const selectedClusterK3d=computed(()=>Boolean(clusters.value.find(cluster=>cluster.id===plan.value?.deployment_target?.runtime_id)?.k3d))
+const selectedClusterK3d=computed(()=>Boolean(selectedCluster.value?.k3d))
 // 上游镜像构建任务的产物名称：部署阶段只能从这里选择镜像。
 const buildImages=computed(()=>workflowBuildImageNames(props.applicationName||'',props.buildNodes,props.buildPlans))
 // 自定义构建的命名产物：Compose 来源与部署文件来源只能引用这些变量名。
@@ -207,6 +210,7 @@ const validationIssues=computed(()=>[...new Set([
  plan.value?.kind==='compose_stack'?serviceValidationError.value:'',
  plan.value?.kind==='compose_stack'&&sourceKind.value==='repository'&&!props.node.config.compose_source?.path?repositoryDetectionMessage.value:'',
  plan.value?.kind==='kubernetes'?kubernetesFieldError.value:'',
+ plan.value?.kind==='kubernetes'&&groupsReady.value&&!error.value&&plan.value?.deployment_target?.runtime_id&&!selectedCluster.value?'原集群不可用，请重新选择':'',
  ...(plan.value?.kind==='kubernetes'?targetNameFields.value.map(field=>field.error):[]),
 ].filter(Boolean))])
 watch(()=>[props.node.id,validationIssues.value] as const,([nodeID,issues])=>emit('validation-change',nodeID,issues),{immediate:true})
@@ -246,7 +250,13 @@ function binding(index:number,patch:Partial<{name:string;restart_script:string;r
      </a-form-item>
      <div class="kubernetes-target-names">
       <a-form-item v-for="field in targetNameFields" :key="field.key" :label="field.label" required :html-for="`${targetNameID}-${field.key}`" :validate-status="field.error ? 'error' : undefined">
-       <a-input
+       <a-select v-if="field.key==='namespace' && namespaceOptions" show-search
+        :id="`${targetNameID}-${field.key}`" :options="namespaceOptions"
+        :value="field.value" :disabled="disabled || !targetNamesEditing"
+        :aria-invalid="Boolean(field.error)" :aria-describedby="field.error ? `${targetNameID}-${field.key}-error` : undefined"
+        @update:value="updateTargetName(field.key, String($event ?? ''))"
+       />
+       <a-input v-else
         :id="`${targetNameID}-${field.key}`"
         :value="field.value" :disabled="disabled || !targetNamesEditing"
         :aria-invalid="Boolean(field.error)" :aria-describedby="field.error ? `${targetNameID}-${field.key}-error` : undefined"

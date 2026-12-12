@@ -18,6 +18,16 @@ export interface DeploymentInfrastructureOptions {
   hosts: InfrastructureHost[]; environments: InfrastructureEnvironment[]; clusters: InfrastructureCluster[]
   endpoints: Array<{ id: string; name: string; host_id: string; is_active: boolean }>
 }
+
+// 未限制的集群允许手动输入。明确限制但没有候选项时不能退回自由输入。
+export function deploymentNamespaceOptions(cluster?: Pick<InfrastructureCluster, 'all_namespaces' | 'namespaces'>) {
+  if (cluster?.all_namespaces !== false) return undefined
+  return [...new Set(cluster.namespaces || [])].filter(Boolean).map(value => ({ value, label: value }))
+}
+
+export function namespaceOutsideGrant(options: ReturnType<typeof deploymentNamespaceOptions>, namespace: string) {
+  return options !== undefined && !options.some(option => option.value === namespace.trim())
+}
 // 同一读取批次共用一次候选快照；完成后立即释放，不缓存授权结果。
 const pending = new Map<string, Promise<DeploymentInfrastructureOptions>>()
 export function deploymentInfrastructureOptions(signal?: AbortSignal): Promise<DeploymentInfrastructureOptions> {

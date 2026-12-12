@@ -54,6 +54,21 @@ type Candidates struct {
 	Endpoints    []DockerOption  `json:"endpoints"`
 }
 
+// ClusterCandidate 让项目列表和分配应用按同一份授权展示可用命名空间。
+// 调用方先按实际部门和应用范围读取集群，执行时仍须重新核验目标。
+func (p UsePolicy) ClusterCandidate(c model.KubernetesCluster) (ClusterOption, bool) {
+	grant, selected := p.Clusters[c.ID]
+	if p.Independent && !p.Superuser && (!selected || !c.IsActive || c.DepartmentID != p.DepartmentID) {
+		return ClusterOption{}, false
+	}
+	all := !p.Independent || p.Superuser || grant.AllNamespaces
+	names := grant.Namespaces
+	if names == nil || all {
+		names = []string{}
+	}
+	return ClusterOption{c.ID, c.Name, c.IsActive, c.DefaultNamespace, all, names}, true
+}
+
 // Candidates 按当前项目的真实归属取部门资源，独立模式再取显式授权的交集。
 // 仅返回选择目标所需元数据，不能从中获取终端、凭据或管理权限。
 func (s *Service) Candidates(ctx context.Context, actor *model.User) (result Candidates, err error) {
@@ -172,16 +187,9 @@ func (s *Service) Candidates(ctx context.Context, actor *model.User) (result Can
 		return result, e
 	}
 	for _, c := range clusters {
-		grant, selected := policy.Clusters[c.ID]
-		if policy.Independent && !policy.Superuser && !selected {
-			continue
+		if candidate, ok := policy.ClusterCandidate(c); ok {
+			result.Clusters = append(result.Clusters, candidate)
 		}
-		all := !policy.Independent || policy.Superuser || grant.AllNamespaces
-		names := grant.Namespaces
-		if names == nil {
-			names = []string{}
-		}
-		result.Clusters = append(result.Clusters, ClusterOption{c.ID, c.Name, c.IsActive, c.DefaultNamespace, all, names})
 	}
 	var endpoints []model.DockerEndpoint
 	if len(ids) > 0 {

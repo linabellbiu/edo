@@ -66,6 +66,8 @@ export interface InfrastructureCluster {
   name: string
   api_server: string
   default_namespace: string
+  all_namespaces?: boolean
+  namespaces?: string[]
   is_active: boolean
   k3d?: boolean
   hosts?: ClusterHost[] | null

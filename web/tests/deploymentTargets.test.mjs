@@ -412,3 +412,18 @@ test('Kubernetes新建无需主机组即可选择集群、检查连接并保存�
  assert.equal(saved.body.deployment_target.host_ids,undefined)
  assert.deepEqual(errors,[])
 })
+
+test('编辑部署方案保留原命名空间供核对，按当前授权限制提交并清除主机组残留',async t=>{
+ const {state,requests}=harness(t)
+ state.projectClusters.value=[{...cluster,all_namespaces:false,namespaces:['team']}]
+ state.edit(plan)
+ assert.equal(state.form.namespace,'acceptance')
+ assert.match(state.validate(),/授权/)
+ await state.save()
+ assert.equal(requests.length,0)
+ state.form.namespace='team'
+ await state.save()
+ const saved=requests.find(request=>request.method==='PUT')
+ assert.equal(saved.body.deployment_target.namespace,'team')
+ assert.equal(saved.body.deployment_target.environment_id,'')
+})

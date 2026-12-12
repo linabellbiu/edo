@@ -12,7 +12,7 @@ import { useApplicationOperationResources, mergeApplicationResourceOptions } fro
 import DeploymentFieldHelp from '@/components/DeploymentFieldHelp.vue'
 import DeploymentExecutionFields from '@/components/DeploymentExecutionFields.vue'
 import DeploymentScriptEditor from '@/components/DeploymentScriptEditor.vue'
-import { deploymentInfrastructureOptions } from '@/api/projectInfrastructureAuthorization'
+import { deploymentInfrastructureOptions, deploymentNamespaceOptions, namespaceOutsideGrant } from '@/api/projectInfrastructureAuthorization'
 import { environmentIDsOf, type InfrastructureEnvironment, type InfrastructureHost, type InfrastructureHostOption } from '@/api/infrastructure'
 import DeploymentHostSelection from '@/components/DeploymentHostSelection.vue'
 import {deploymentHostUnavailableReason} from '@/utils/deploymentHostAvailability'
@@ -119,6 +119,8 @@ interface Runtime {
   host?: string
   api_server?: string
   default_namespace?: string
+  all_namespaces?: boolean
+  namespaces?: string[]
   local?: boolean
   k3d?: boolean
   is_active: boolean
@@ -338,6 +340,8 @@ const kubernetesRuntimeOptions = computed(() => {
   }
   return options
 })
+const namespaceOptions = computed(() => deploymentNamespaceOptions(clusterByID.value.get(form.runtime_id)))
+const namespaceDenied = computed(() => namespaceOutsideGrant(namespaceOptions.value, form.namespace))
 const executionTargetError = computed(() => {
   if (form.kind === 'kubernetes') {
     if (!canReadRuntimes.value) return targetT('deploymentTarget.clusterPermission')
@@ -585,7 +589,7 @@ function edit(plan: DeploymentPlan) {
     script: plan.kind==='script' ? (plan.execution_config || legacyExecutionHandoff(plan))?.deployment_script || plan.script || '' : plan.script || '',
     compose_yaml: plan.execution_config?.compose_source ? '' : plan.compose_yaml || defaultComposeYAML,
     service_name: plan.kind === 'compose' ? plan.service_name || '' : '',
-    environment_id: target?.environment_id || '',
+    environment_id: plan.kind === 'kubernetes' ? '' : target?.environment_id || '',
     host_ids: target?.host_ids ? [...target.host_ids] : undefined,
     host_id: target?.host_id || '',
     working_directory: target?.working_directory || '',
@@ -723,7 +727,7 @@ function changeKind(kind: PlanKind) {
     docker_environment_variables: cloneDockerVariables(next.docker_environment_variables),
     docker_volume_mounts: cloneDockerVolumes(next.docker_volume_mounts),
   })
-  form.environment_id = environmentID
+  form.environment_id = kind === 'kubernetes' ? '' : deploymentDrafts[kind]?.environment_id ?? environmentID
   reconcileExecutionTarget()
 }
 
@@ -768,6 +772,8 @@ function reconcileExecutionTarget() {
 }
 
 function changeKubernetesRuntime(runtimeID: unknown) {
+  form.environment_id = ''
+  form.host_ids = undefined
   form.runtime_id = typeof runtimeID === 'string' ? runtimeID : ''
   form.host_id = ''
 }
@@ -900,6 +906,7 @@ function validate() {
   if (form.kind === 'compose' && !form.service_name.trim()) return '请输入 Docker Compose 目标服务名称'
   if (form.kind === 'compose' && !form.compose_yaml.trim()) return '请输入内联 Docker Compose YAML'
   if (form.kind === 'kubernetes' && (!form.runtime_id || !targetCapabilityMatches(form.kind, '', form.runtime_id))) return targetT('deploymentTarget.clusterPlaceholder')
+  if (form.kind === 'kubernetes' && namespaceDenied.value) return '请选择已获授权的命名空间'
   if (form.kind === 'kubernetes' && (!form.namespace.trim() || !form.workload_name.trim())) return '请输入命名空间和 Deployment 名称'
   return ''
 }
@@ -996,7 +1003,7 @@ async function save() {
       name: form.name.trim(),
       description: form.description.trim(),
       platform: platform.value,
-      environment_id: form.environment_id,
+      environment_id: platform.value === 'kubernetes' ? '' : form.environment_id,
       host_ids: platform.value === 'kubernetes' ? undefined : form.host_ids,
       host_id: platform.value === 'kubernetes' ? '' : form.host_id,
       working_directory: platform.value === 'ssh' ? form.working_directory.trim() : '',
@@ -1197,7 +1204,7 @@ onBeforeUnmount(() => { disposed = true; resetMutation(); reset(); window.remove
               </div>
             </a-radio-group>
           </a-form-item>
-          <template v-if="(form.reusable || form.kind==='kubernetes' || form.environment_id) && availableKindOptions.length">
+          <template v-if="availableKindOptions.length">
             <div ref="registryHost"/>
             <a-alert
               v-if="!form.reusable && executionTargetError"
@@ -1229,7 +1236,10 @@ onBeforeUnmount(() => { disposed = true; resetMutation(); reset(); window.remove
                 <a-input v-model:value="form.service_name" placeholder="例如：app（必须与 services 下的名称一致）" />
               </a-form-item>
               <template v-if="!form.reusable && platform === 'kubernetes'">
-                <a-form-item label="命名空间" required><a-input v-model:value="form.namespace" placeholder="default" /></a-form-item>
+                <a-form-item label="命名空间" required :validate-status="namespaceDenied?'error':undefined" :help="namespaceDenied?'请选择已获授权的命名空间':undefined">
+                  <a-select v-if="namespaceOptions" show-search v-model:value="form.namespace" :options="namespaceOptions" />
+                  <a-input v-else v-model:value="form.namespace" placeholder="default" />
+                </a-form-item>
                 <a-form-item label="Deployment 名称" required><a-input v-model:value="form.workload_name" placeholder="例如：backend-web" /></a-form-item>
               </template>
             </div>

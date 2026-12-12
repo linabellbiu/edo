@@ -256,3 +256,24 @@ test('部署表单只保留镜像产物：「镜像」改名为镜像产物，�
  assert.match(pipeline,/const desiredContainerName=computed/)
  assert.match(pipeline,/patch\.container_name=container/)
 })
+
+test('流水线编辑根据集群真实命名空间授权校验，撤权不覆盖已有草稿', async t=>{
+ const h=harness({selected:'ready'});t.after(h.stop);await settle()
+ const target=h.props.node.config.inline_deployment_plan.deployment_target
+ Object.assign(target,{namespace:'original',workload_name:'web'})
+ const cluster=h.state.projectClusters.value[0]
+ Object.assign(cluster,{all_namespaces:false,namespaces:['team']})
+ await settle()
+ assert.deepEqual(h.state.namespaceOptions.value,[{value:'team',label:'team'}])
+ assert.match(h.state.targetNameFields.value[0].error,/授权/)
+ assert.equal(target.namespace,'original')
+ target.namespace='team';await settle()
+ assert.equal(h.state.targetNameFields.value[0].error,'')
+ cluster.namespaces=[];await settle()
+ assert.match(h.state.targetNameFields.value[0].error,/授权/)
+ cluster.all_namespaces=true;await settle()
+ assert.equal(h.state.namespaceOptions.value,undefined)
+ cluster.is_active=false;await settle()
+ assert.ok(h.state.validationIssues.value.some(issue=>issue.includes('原集群不可用')))
+ assert.equal(target.runtime_id,'ready')
+})
