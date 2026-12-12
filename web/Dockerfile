@@ -1,7 +1,7 @@
 # Compose 可覆盖基础镜像来源，不将数据库配置或密钥作为构建参数。
 ARG EDO_NODE_BUILD_IMAGE=node:24.16.0-bookworm-slim
 ARG EDO_WEB_BASE_IMAGE=nginx:1.30.6-alpine
-FROM ${EDO_NODE_BUILD_IMAGE} AS web-builder
+FROM --platform=$BUILDPLATFORM ${EDO_NODE_BUILD_IMAGE} AS web-builder
 ARG EDO_NPM_REGISTRY=https://registry.npmjs.org
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./

@@ -119,7 +119,7 @@ def split_args(args):
         flags.extend([option, value[0] if value else args[1]])
         args = args[1 if value else 2:]
     if not args:
-        raise RuntimeError("使用 ./edo-compose check 检查网络，或 ./edo-compose up -d --build 启动。")
+        raise RuntimeError("使用 ./edo-compose check 检查网络，或 ./edo-compose up -d 启动。")
     if not any(option in ("-f", "--file") for option in flags[::2]):
         flags.extend(["-f", "docker-compose.yml"])
         if os.path.isfile("docker-compose.override.yml"):

@@ -10,17 +10,17 @@ EDO（EasyDevOps）是一个简单、轻量的自动发布工具，面向没有�
 
 ## 快速开始
 
-支持 Linux 和 macOS。准备好 Git、Docker、Compose v2.24.0 或更新版本及 Buildx 插件，确认当前用户可以运行 Docker。自动检查网络的启动入口还需 Python 3.8 或更高版本。macOS 可使用 Docker Desktop。
-
-AMD64 和 ARM64（含 Apple Silicon）使用相同的启动命令，无需创建 `.env`。
+准备好 Git、Docker 和 Compose v2.24.0 或更新版本。Linux 和 macOS 均可使用，AMD64 和 ARM64（含 Apple Silicon）共用一套命令。
 
 ```bash
 git clone --branch main https://github.com/linabellbiu/edo.git
 cd edo
-./edo-compose up -d --build
+docker compose up -d
 ```
 
-默认配置可以直接使用。首次启动会在本机分别构建 Web 与 API 镜像，生成并保存随机加密密钥和数据库密码，初始化数据库。需要调整默认值时再填写配置。[运行配置](docs/runtime-configuration.md)
+首次启动会从腾讯云公有仓库 `ccr.ccs.tencentyun.com/easydevops/edo` 拉取 `api-latest` 和 `web-latest`，自动生成加密密钥和数据库密码并初始化数据库。无需登录镜像仓库、编译源码或创建 `.env`。
+
+建议在有局域网或 VPN 路由的主机上使用 `./edo-compose up -d` 启动，先[检查网络冲突](#避免-docker-网络与局域网冲突)。也可以从 [GitHub Releases](https://github.com/linabellbiu/edo/releases) 下载对应版本的 [Compose 部署包](docs/deployment.md#使用发布包安装)，无需克隆源码。
 
 启动后打开 [http://localhost:8080](http://localhost:8080)。安装在服务器上时，使用 `http://服务器IP:8080`。默认账户为 `admin`，初始密码为 `123456`，登录后从头像菜单修改密码。已有账户不会被覆盖。
 
@@ -46,7 +46,7 @@ docker compose logs --tail 100 bootstrap migrate api web
 
 已有网络会沿用原子网。检查发现本项目网络与主机路由冲突时停止启动，其他项目冲突会提示网络名称和受影响的网段。切换局域网或 VPN 后可重新检查。工具不改 Docker 全局配置，也不迁移已有网络。
 
-直接使用 `docker compose up -d --build` 仍可启动，由 Docker 自行分配网络。其他项目、直接运行的 Compose 命令和启动后新增的路由不受此入口保护。
+直接运行 `docker compose up -d` 时由 Docker 自行分配网络。其他项目、直接运行的 Compose 命令和启动后新增的路由不受此入口保护。
 
 ## 第一次发布
 
@@ -113,15 +113,13 @@ docker compose ps -a
 docker compose logs --tail 100 -f api web
 ```
 
-更新前确认没有正在执行的发布任务，拉取代码后重新构建镜像。
+默认启动会复用本地已有镜像。更新前确认没有正在执行的发布任务，在原安装目录拉取新版并启动。
 
 ```bash
-git pull --ff-only origin main
-git rev-parse --short HEAD
-docker compose up -d --build
+docker compose pull api web && docker compose up -d
 ```
 
-更新后重新检查健康接口和页面。停止服务使用 `docker compose down`，再次启动使用 `docker compose up -d`。
+更新后重新检查健康接口和页面。停止服务使用 `docker compose down`，再次启动使用 `docker compose up -d`。使用过自定义项目名、环境文件或卷配置时，每次操作沿用原参数。固定版本、源码构建和升级步骤见[部署说明](docs/deployment.md#更新发布)。
 
 备份时需要保留 PostgreSQL 数据库、实际使用的 `.env`、应用数据与部署文件。默认布局下加密密钥保存在 `data/bootstrap/`，使用命名卷时保存在应用数据卷内，丢失后无法解密已有凭据。不要用 `down -v` 或清空 `data/` 来重启服务。完整步骤见[备份与恢复](docs/deployment.md#备份与恢复)。
 

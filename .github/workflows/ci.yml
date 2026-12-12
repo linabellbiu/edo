@@ -209,8 +209,24 @@ jobs:
       # 默认安装与源码编译分别是两份配置，必须一起校验，避免 include 或覆盖写错。
       - name: Compose 配置校验
         run: |
+          set -euo pipefail
           docker compose -f docker-compose.yml config -q
           docker compose -f docker-compose-build.yaml config -q
+          # 从全新目录校验下载包，确保启动文件完整，且默认镜像与发布标签一致。
+          version=v0.0.0-ci
+          bash tools/package-compose.sh "$version" "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"
+          tar -xzf "edo-compose-$version.tar.gz"
+          cd "edo-compose-$version"
+          test ! -e .env
+          test ! -e .env.runtime
+          ./edo-compose --env-file .env.release config --format json |
+            jq -e --arg image ccr.ccs.tencentyun.com/easydevops/edo --arg version "$version" '
+              .services as $s |
+              all($s[]; has("build") | not) and
+              $s.api.image == ($image + ":api-" + $version) and
+              $s.migrate.image == $s.api.image and
+              $s.web.image == ($image + ":web-" + $version)'
       - name: Mage 入口静态检查
         run: go vet -tags mage mage_file.go
 

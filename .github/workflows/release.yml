@@ -1,6 +1,6 @@
 name: EDO Release
 
-# 标签发布提供可选的多架构镜像和安装包。首次安装仍使用本地 Compose 构建。
+# 标签发布腾讯云多架构镜像、Compose 部署包和独立安装包。
 # 推送 v* 标签前先确认 CI 全部通过；本流程只发布，不改代码、不改服务器。
 on:
   push:
@@ -13,18 +13,16 @@ on:
         required: true
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 # 同一标签只允许一次发布；中断会留下只有部分平台的镜像，因此不自动取消。
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 env:
   VERSION: ${{ github.event.inputs.tag || github.ref_name }}
-  IMAGE_API: ghcr.io/${{ github.repository }}-api
-  IMAGE_WEB: ghcr.io/${{ github.repository }}-web
+  IMAGE: ccr.ccs.tencentyun.com/easydevops/edo
 
 jobs:
   images:
@@ -32,49 +30,72 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
+      - name: 校验镜像版本
+        run: |
+          if [[ ! "$VERSION" =~ ^v[0-9][a-zA-Z0-9_.-]{0,122}$ ]]; then
+            echo "::error::请使用以 v 和数字开头、可用作镜像版本的 Git 标签。"
+            exit 1
+          fi
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.VERSION }}
+          ref: refs/tags/${{ env.VERSION }}
+          persist-credentials: false
 
-      # arm64 通过 QEMU 模拟构建。
+      # 编译在构建机上执行，QEMU 只需处理另一架构的运行层。
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
 
-      - name: 登录 GHCR
+      - name: 登录腾讯云容器镜像服务
         uses: docker/login-action@v3
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          registry: ccr.ccs.tencentyun.com
+          username: ${{ secrets.TCR_USERNAME }}
+          password: ${{ secrets.TCR_PASSWORD }}
 
-      # 默认镜像与 tag 分开推两个镜像：API 与 Web 仍是独立容器。
+      # 先发布两个版本标签。任一构建失败时保留现有的默认镜像。
       - name: 构建并推送 API 镜像
+        id: api
         uses: docker/build-push-action@v6
         with:
           context: .
           file: Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: |
-            ${{ env.IMAGE_API }}:${{ env.VERSION }}
-            ${{ env.IMAGE_API }}:latest
+          provenance: false
+          tags: ${{ env.IMAGE }}:api-${{ env.VERSION }}
           build-args: |
             EDO_VERSION=${{ env.VERSION }}
           cache-from: type=gha,scope=api
           cache-to: type=gha,mode=max,scope=api
 
       - name: 构建并推送 Web 镜像
+        id: web
         uses: docker/build-push-action@v6
         with:
           context: .
           file: web/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: |
-            ${{ env.IMAGE_WEB }}:${{ env.VERSION }}
-            ${{ env.IMAGE_WEB }}:latest
+          provenance: false
+          tags: ${{ env.IMAGE }}:web-${{ env.VERSION }}
           cache-from: type=gha,scope=web
           cache-to: type=gha,mode=max,scope=web
+
+      - name: 校验双架构镜像并更新默认版本
+        env:
+          API_DIGEST: ${{ steps.api.outputs.digest }}
+          WEB_DIGEST: ${{ steps.web.outputs.digest }}
+        run: |
+          set -euo pipefail
+          for digest in "$API_DIGEST" "$WEB_DIGEST"; do
+            docker buildx imagetools inspect --raw "$IMAGE@$digest" |
+              jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | contains(["amd64", "arm64"])'
+          done
+          # 手动补发历史版本时保留当前默认版本。
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            docker buildx imagetools create --tag "$IMAGE:api-latest" "$IMAGE@$API_DIGEST"
+            docker buildx imagetools create --tag "$IMAGE:web-latest" "$IMAGE@$WEB_DIGEST"
+          fi
 
   binaries:
     name: 二进制（${{ matrix.os }}/${{ matrix.arch }}）
@@ -95,7 +116,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.VERSION }}
+          ref: refs/tags/${{ env.VERSION }}
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -105,9 +126,9 @@ jobs:
       - name: 编译 API 二进制
         run: |
           set -euo pipefail
-          name="edo-${{ env.VERSION }}-${{ matrix.os }}-${{ matrix.arch }}"
+          name="edo-${VERSION}-${{ matrix.os }}-${{ matrix.arch }}"
           CGO_ENABLED=0 GOOS=${{ matrix.os }} GOARCH=${{ matrix.arch }} \
-            go build -trimpath -ldflags="-s -w -X main.version=${{ env.VERSION }}" -o edo ./cmd/edo
+            go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o edo ./cmd/edo
           tar -czf "${name}.tar.gz" edo
           sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256"
       - uses: actions/upload-artifact@v4
@@ -125,7 +146,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.VERSION }}
+          ref: refs/tags/${{ env.VERSION }}
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -138,7 +159,7 @@ jobs:
       - name: 打包前端产物
         run: |
           set -euo pipefail
-          name="edo-web-${{ env.VERSION }}"
+          name="edo-web-${VERSION}"
           mkdir -p "${name}"
           cp -R web/dist "${name}/dist"
           cp web/nginx.conf "${name}/nginx.conf"
@@ -154,19 +175,28 @@ jobs:
 
   release:
     name: 发布说明与产物
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: [images, binaries, web-dist]
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.VERSION }}
+          ref: refs/tags/${{ env.VERSION }}
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           # Buildx 的构建记录不是安装包，不能混入 Release。
           pattern: "!*.dockerbuild"
           path: artifacts
           merge-multiple: true
+
+      - name: 打包固定版本的 Compose 部署文件
+        run: |
+          bash tools/package-compose.sh "$VERSION" artifacts
+          cd artifacts
+          sha256sum "edo-compose-${VERSION}.tar.gz" > "edo-compose-${VERSION}.tar.gz.sha256"
 
       - name: 汇总校验和
         run: |

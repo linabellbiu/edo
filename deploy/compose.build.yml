@@ -1,0 +1,28 @@
+# 仅覆盖镜像来源，服务、网络、挂载与初始化均沿用正式部署。
+x-edo-build: &edo-build
+  image: ${EDO_IMAGE:-edo:local}
+  pull_policy: never
+  build:
+    context: .
+    dockerfile: Dockerfile
+    args:
+      EDO_VERSION: ${EDO_VERSION:-dev}
+      GOPROXY: ${EDO_GO_PROXY:-https://goproxy.cn,direct}
+      EDO_DEBIAN_MIRROR: ${EDO_DEBIAN_MIRROR:-http://mirrors.huaweicloud.com}
+      EDO_DOCKER_CLI_IMAGE: ${EDO_DOCKER_CLI_IMAGE:-docker.io/library/docker:29.8.2-cli}
+      EDO_GO_BUILD_IMAGE: ${EDO_GO_BUILD_IMAGE:-docker.io/library/golang:1.26.10-alpine}
+      EDO_API_BASE_IMAGE: ${EDO_API_BASE_IMAGE:-docker.io/library/debian:bookworm-slim}
+
+services:
+  api: *edo-build
+  migrate: *edo-build
+  web:
+    image: ${EDO_WEB_IMAGE:-edo-web:local}
+    pull_policy: never
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+      args:
+        EDO_NODE_BUILD_IMAGE: ${EDO_NODE_BUILD_IMAGE:-docker.io/library/node:24.16.0-trixie-slim}
+        EDO_WEB_BASE_IMAGE: ${EDO_WEB_BASE_IMAGE:-docker.io/library/nginx:1.30.6-alpine3.24}
+        EDO_NPM_REGISTRY: ${EDO_NPM_REGISTRY:-https://registry.npmmirror.com}

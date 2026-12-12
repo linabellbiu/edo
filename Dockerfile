@@ -4,7 +4,8 @@ ARG EDO_GO_BUILD_IMAGE=golang:1.26.10-bookworm
 ARG EDO_API_BASE_IMAGE=debian:bookworm-slim
 FROM ${EDO_DOCKER_CLI_IMAGE} AS docker-cli
 
-FROM ${EDO_GO_BUILD_IMAGE} AS go-source
+# 多架构发布在构建机上交叉编译，运行层仍使用目标平台的 CLI 和基础镜像。
+FROM --platform=$BUILDPLATFORM ${EDO_GO_BUILD_IMAGE} AS go-source
 ARG GOPROXY=https://proxy.golang.org,direct
 ENV GOPROXY=${GOPROXY}
 WORKDIR /src
@@ -32,7 +33,9 @@ COPY internal/ ./internal/
 # 开发 Compose 只构建 Go，不等待生产 Web 打包。
 FROM go-source AS go-builder
 ARG EDO_VERSION=dev
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${EDO_VERSION}" -o /out/edo ./cmd/edo
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -trimpath -ldflags="-s -w -X main.version=${EDO_VERSION}" -o /out/edo ./cmd/edo
 RUN set -eu; for arch in amd64 arm64; do \
     CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags="-s -w" \
       -o "/out/terminal-tools/linux-$arch/edo-terminal-session" ./cmd/edo-terminal-session; \

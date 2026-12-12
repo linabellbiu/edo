@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# 只打包运行所需的公开文件，不带工作目录中的部署配置或业务数据。
+set -euo pipefail
+version=${1:?请指定发布标签}
+output=${2:?请指定输出目录}
+if [[ ! "$version" =~ ^v[0-9][a-zA-Z0-9_.-]{0,122}$ ]]; then
+  echo "无效的发布标签" >&2
+  exit 1
+fi
+
+name="edo-compose-$version"
+temp=$(mktemp -d)
+trap 'rm -rf "$temp"' EXIT
+target="$temp/$name"
+mkdir -p "$target/deploy" "$target/tools" "$output"
+cp docker-compose.yml docker-compose.volumes.yml edo-compose .env.example LICENSE "$target/"
+cp deploy/compose-init.sh deploy/compose-runtime.env "$target/deploy/"
+cp tools/edo_compose.py tools/compose_networks.py "$target/tools/"
+printf 'EDO_VERSION=%s\n' "$version" > "$target/.env.release"
+tar -czf "$output/$name.tar.gz" -C "$temp" "$name"

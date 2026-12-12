@@ -1,3 +1,6 @@
-# 兼容已有源码构建命令，构建配置由默认入口统一维护。
+# docker compose -f docker-compose-build.yaml up -d --build
+name: edo
 include:
-  - docker-compose.yml
+  - path:
+      - docker-compose.yml
+      - deploy/compose.build.yml

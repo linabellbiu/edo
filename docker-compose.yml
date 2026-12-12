@@ -1,4 +1,4 @@
-# EDO 单机部署：docker compose up -d --build，本地构建 Web 与 API。
+# docker compose up -d 直接拉取已发布的 EDO。源码构建使用 docker-compose-build.yaml。
 # Web 与 Go API 独立运行，默认 PostgreSQL；数据库使用 Docker 卷，业务文件与密钥保存在 data。
 # EDO、依赖和构建器由 Docker 选择本机架构。流水线构建的应用镜像可单独选择目标平台。
 name: edo
@@ -29,20 +29,9 @@ x-edo-environment: &edo-environment
   EDO_SECRETS_KEY: ${EDO_SECRETS_KEY:-}
   EDO_SECRETS_KEY_FILE: /app/data/bootstrap/secrets-key
 
-# 迁移与 API 共用本地构建的后端镜像。
+# 迁移与 API 使用同一个后端镜像，EDO_VERSION 同时指定前后端版本。
 x-edo-runtime: &edo-runtime
-  image: ${EDO_IMAGE:-edo:local}
-  pull_policy: never
-  build:
-    context: .
-    dockerfile: Dockerfile
-    args:
-      EDO_VERSION: ${EDO_VERSION:-dev}
-      GOPROXY: ${EDO_GO_PROXY:-https://goproxy.cn,direct}
-      EDO_DEBIAN_MIRROR: ${EDO_DEBIAN_MIRROR:-http://mirrors.huaweicloud.com}
-      EDO_DOCKER_CLI_IMAGE: ${EDO_DOCKER_CLI_IMAGE:-docker.io/library/docker:29.8.2-cli}
-      EDO_GO_BUILD_IMAGE: ${EDO_GO_BUILD_IMAGE:-docker.io/library/golang:1.26.10-alpine}
-      EDO_API_BASE_IMAGE: ${EDO_API_BASE_IMAGE:-docker.io/library/debian:bookworm-slim}
+  image: ${EDO_IMAGE:-ccr.ccs.tencentyun.com/easydevops/edo:api-${EDO_VERSION:-latest}}
   environment: *edo-environment
   # 兼容旧部署显式提供的应用覆盖值。可选文件只由 Go 后端和迁移读取。
   env_file:
@@ -187,15 +176,7 @@ services:
   # NGINX 使用原 HTTP 端口提供页面，并转发 API、WebSocket 与流式输出。
   # API 不映射宿主机端口；Web 不持有业务数据或 Docker 客户端证书。
   web:
-    image: ${EDO_WEB_IMAGE:-edo-web:local}
-    pull_policy: never
-    build:
-      context: .
-      dockerfile: web/Dockerfile
-      args:
-        EDO_NODE_BUILD_IMAGE: ${EDO_NODE_BUILD_IMAGE:-docker.io/library/node:24.16.0-trixie-slim}
-        EDO_WEB_BASE_IMAGE: ${EDO_WEB_BASE_IMAGE:-docker.io/library/nginx:1.30.6-alpine3.24}
-        EDO_NPM_REGISTRY: ${EDO_NPM_REGISTRY:-https://registry.npmmirror.com}
+    image: ${EDO_WEB_IMAGE:-ccr.ccs.tencentyun.com/easydevops/edo:web-${EDO_VERSION:-latest}}
     init: true
     user: "101:101"
     read_only: true

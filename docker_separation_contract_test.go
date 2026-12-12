@@ -15,7 +15,7 @@ type separationComposeService struct {
 	PullPolicy string `yaml:"pull_policy"`
 	Image      string `yaml:"image"`
 	Platform   string `yaml:"platform"`
-	Build      struct {
+	Build      *struct {
 		Context, Dockerfile, Target string
 		Platforms                   []string
 		Args                        map[string]string
@@ -66,19 +66,17 @@ func TestProductionComposeSeparatesWebAndAPI(t *testing.T) {
 	if api.Image == "" || api.Image != migrate.Image || !slices.Equal(api.Command, []string{"server"}) || !slices.Equal(migrate.Command, []string{"migrate"}) {
 		t.Fatal("迁移与单进程 API 必须使用同一后端镜像，不能另建 Worker")
 	}
-	for name, service := range map[string]separationComposeService{"api": api, "migrate": migrate, "web": web} {
-		want := "Dockerfile"
-		if name == "web" {
-			want = "web/Dockerfile"
+	const apiImage = "${EDO_IMAGE:-ccr.ccs.tencentyun.com/easydevops/edo:api-${EDO_VERSION:-latest}}"
+	const webImage = "${EDO_WEB_IMAGE:-ccr.ccs.tencentyun.com/easydevops/edo:web-${EDO_VERSION:-latest}}"
+	for name, want := range map[string]string{"api": apiImage, "migrate": apiImage, "web": webImage} {
+		if got := services[name].Image; got != want {
+			t.Errorf("%s 必须使用按 EDO_VERSION 选择的腾讯云发布镜像，实际为 %q，期望 %q", name, got, want)
 		}
-		if service.Build.Context != "." || service.Build.Dockerfile != want || service.PullPolicy != "never" || strings.Contains(service.Image, "ghcr.io") {
-			t.Errorf("%s 必须使用本地源码构建的 %s 镜像", name, want)
-		}
-	}
-	if api.Image == web.Image || !strings.Contains(api.Image, "edo:local") || !strings.Contains(web.Image, "edo-web:local") {
-		t.Fatal("Web 与 API 必须分别使用独立的本地镜像")
 	}
 	for name, service := range services {
+		if service.Build != nil || service.PullPolicy == "never" {
+			t.Errorf("默认部署必须允许拉取镜像且不依赖本地构建，服务 %s 的配置不符", name)
+		}
 		if name != "web" && len(service.Ports) != 0 {
 			t.Errorf("默认部署只允许 Web 映射宿主机入口: service=%s ports=%v", name, service.Ports)
 		}
@@ -154,19 +152,41 @@ func TestProductionComposeSeparatesWebAndAPI(t *testing.T) {
 	}
 }
 
-func TestSourceBuildComposeUsesDefaultBuild(t *testing.T) {
+func TestSourceBuildComposeReusesProductionServices(t *testing.T) {
 	var config struct {
-		Include  []string
+		Include  []struct{ Path []string }
 		Services map[string]separationComposeService
 	}
 	if err := yaml.Unmarshal([]byte(separationReadFile(t, "docker-compose-build.yaml")), &config); err != nil {
 		t.Fatalf("解析源码编译配置失败：%v", err)
 	}
-	if len(config.Include) != 1 || config.Include[0] != "docker-compose.yml" {
-		t.Fatal("源码编译配置必须复用默认部署，不复制服务定义")
+	if len(config.Include) != 1 || !slices.Equal(config.Include[0].Path, []string{"docker-compose.yml", "deploy/compose.build.yml"}) {
+		t.Fatal("源码编译配置必须按顺序引入正式部署和源码构建覆盖文件")
 	}
 	if len(config.Services) != 0 {
-		t.Fatal("兼容入口不能覆盖默认的构建和运行定义")
+		t.Fatal("源码编译入口不能重复定义服务")
+	}
+	services := separationComposeServices(t, "deploy/compose.build.yml")
+	if len(services) != 3 {
+		t.Fatal("源码构建只能覆盖 api、migrate 和 web")
+	}
+	for _, name := range []string{"api", "migrate", "web"} {
+		service := services[name]
+		image, file := "${EDO_IMAGE:-edo:local}", "Dockerfile"
+		if name == "web" {
+			image, file = "${EDO_WEB_IMAGE:-edo-web:local}", "web/Dockerfile"
+		}
+		build := service.Build
+		if build == nil || build.Context != "." || build.Dockerfile != file || build.Target != "" || service.Image != image || service.PullPolicy != "never" {
+			t.Fatalf("%s 必须使用 %s 在本地构建独立运行镜像 %s", name, file, image)
+		}
+		if name == "web" {
+			if build.Args["EDO_NPM_REGISTRY"] != "${EDO_NPM_REGISTRY:-https://registry.npmmirror.com}" {
+				t.Error("Web 源码构建必须保留 npm 镜像源配置")
+			}
+		} else if build.Args["EDO_VERSION"] != "${EDO_VERSION:-dev}" || build.Args["GOPROXY"] != "${EDO_GO_PROXY:-https://goproxy.cn,direct}" || build.Args["EDO_DEBIAN_MIRROR"] != "${EDO_DEBIAN_MIRROR:-http://mirrors.huaweicloud.com}" {
+			t.Errorf("%s 源码构建必须保留版本、Go 代理和 Debian 镜像源配置", name)
+		}
 	}
 }
 
@@ -199,18 +219,21 @@ func TestReleaseWaitsForImagesAndExcludesBuildRecords(t *testing.T) {
 
 func TestProductionComposeUsesNativePlatform(t *testing.T) {
 	services := separationComposeServices(t, "docker-compose.yml")
-	for name, service := range services {
-		if service.Platform != "" || len(service.Build.Platforms) != 0 {
-			t.Errorf("%s 的运行和构建平台应由 Docker 根据宿主机选择", name)
+	builds := separationComposeServices(t, "deploy/compose.build.yml")
+	for _, group := range []map[string]separationComposeService{services, builds} {
+		for name, service := range group {
+			if service.Platform != "" || service.Build != nil && len(service.Build.Platforms) != 0 {
+				t.Errorf("%s 的运行和构建平台应由 Docker 根据宿主机选择", name)
+			}
 		}
 	}
 	base, err := godotenv.Read(".env.example")
 	if err != nil {
 		t.Fatalf("读取默认环境模板失败：%v", err)
 	}
-	for _, key := range []string{"COMPOSE_FILE", "DOCKER_DEFAULT_PLATFORM", "EDO_DOCKER_PLATFORM", "EDO_DOCKER_BUILDER_PLATFORM"} {
+	for _, key := range []string{"COMPOSE_FILE", "DOCKER_DEFAULT_PLATFORM", "EDO_DOCKER_PLATFORM", "EDO_DOCKER_BUILDER_PLATFORM", "EDO_VERSION", "EDO_IMAGE", "EDO_WEB_IMAGE"} {
 		if _, exists := base[key]; exists {
-			t.Errorf("默认环境模板不应通过 %s 指定平台或额外部署文件", key)
+			t.Errorf("默认环境模板不应通过 %s 指定平台、部署文件或 EDO 镜像版本", key)
 		}
 	}
 	// 运行依赖与构建阶段都必须保留镜像覆盖入口，默认使用带版本的官方多架构镜像。
@@ -237,15 +260,20 @@ func TestProductionComposeUsesNativePlatform(t *testing.T) {
 	checkImage("EDO_REDIS_IMAGE", services["redis"].Image, "redis")
 	checkImage("EDO_NATS_IMAGE", services["nats"].Image, "nats")
 	checkImage("EDO_DOCKER_BUILDER_IMAGE", services["docker-builder"].Image, "docker")
-	for _, service := range []string{"api", "migrate"} {
-		args := services[service].Build.Args
+	for _, service := range []string{"api", "migrate", "web"} {
+		if builds[service].Build == nil {
+			t.Fatalf("源码构建缺少 %s 的构建配置", service)
+		}
+		args := builds[service].Build.Args
+		if service == "web" {
+			checkImage("EDO_NODE_BUILD_IMAGE", args["EDO_NODE_BUILD_IMAGE"], "node")
+			checkImage("EDO_WEB_BASE_IMAGE", args["EDO_WEB_BASE_IMAGE"], "nginx")
+			continue
+		}
 		checkImage("EDO_DOCKER_CLI_IMAGE", args["EDO_DOCKER_CLI_IMAGE"], "docker")
 		checkImage("EDO_GO_BUILD_IMAGE", args["EDO_GO_BUILD_IMAGE"], "golang")
 		checkImage("EDO_API_BASE_IMAGE", args["EDO_API_BASE_IMAGE"], "debian")
 	}
-	web := services["web"].Build.Args
-	checkImage("EDO_NODE_BUILD_IMAGE", web["EDO_NODE_BUILD_IMAGE"], "node")
-	checkImage("EDO_WEB_BASE_IMAGE", web["EDO_WEB_BASE_IMAGE"], "nginx")
 }
 
 func TestDockerAPIRuntimeDoesNotDependOnWebBuild(t *testing.T) {
@@ -256,8 +284,9 @@ func TestDockerAPIRuntimeDoesNotDependOnWebBuild(t *testing.T) {
 	}
 	for _, required := range []string{
 		"ARG EDO_GO_BUILD_IMAGE=golang:1.26.10-bookworm",
-		"FROM ${EDO_GO_BUILD_IMAGE} AS go-source",
+		"FROM --platform=$BUILDPLATFORM ${EDO_GO_BUILD_IMAGE} AS go-source",
 		"FROM go-source AS go-builder",
+		`CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build`,
 		"COPY --from=go-builder --chown=edo:edo /out/edo /app/edo",
 	} {
 		if !strings.Contains(dockerfile, required) {
@@ -272,7 +301,7 @@ func TestDockerAPIRuntimeDoesNotDependOnWebBuild(t *testing.T) {
 	if strings.Contains(parts[1], "npm") || strings.Contains(parts[1], "node:") {
 		t.Fatal("API 运行层不得携带前端工具链")
 	}
-	_, goSource, ok := strings.Cut(parts[0], "FROM ${EDO_GO_BUILD_IMAGE} AS go-source\n")
+	_, goSource, ok := strings.Cut(parts[0], "FROM --platform=$BUILDPLATFORM ${EDO_GO_BUILD_IMAGE} AS go-source\n")
 	if !ok {
 		t.Fatal("缺少 Go 源码构建阶段")
 	}
@@ -289,7 +318,7 @@ func TestDockerAPIRuntimeDoesNotDependOnWebBuild(t *testing.T) {
 		}
 	}
 	dev := separationComposeServices(t, "deploy/compose.dev.yml")
-	if dev["api"].Build.Dockerfile != "Dockerfile" || dev["api"].Build.Target != "go-builder" || dev["web"].Build.Dockerfile != "web/Dockerfile" || dev["web"].Build.Target != "web-builder" || !slices.Equal(dev["web"].Ports, []string{"127.0.0.1:${EDO_WEB_PORT:-5173}:5173"}) || !slices.Equal(dev["api"].Ports, []string{"127.0.0.1:${EDO_HTTP_PORT:-8080}:8080"}) {
+	if dev["api"].Build == nil || dev["web"].Build == nil || dev["api"].Build.Dockerfile != "Dockerfile" || dev["api"].Build.Target != "go-builder" || dev["web"].Build.Dockerfile != "web/Dockerfile" || dev["web"].Build.Target != "web-builder" || !slices.Equal(dev["web"].Ports, []string{"127.0.0.1:${EDO_WEB_PORT:-5173}:5173"}) || !slices.Equal(dev["api"].Ports, []string{"127.0.0.1:${EDO_HTTP_PORT:-8080}:8080"}) {
 		t.Fatal("正式分离部署不得改变 Vite 开发模式的构建目标或端口")
 	}
 }
@@ -300,7 +329,7 @@ func TestWebImageUsesIndependentNonRootRuntime(t *testing.T) {
 	if len(parts) != 2 {
 		t.Fatal("Web 必须使用版本固定的 NGINX 官方稳定镜像")
 	}
-	for _, required := range []string{"ARG EDO_NODE_BUILD_IMAGE=node:24.16.0-bookworm-slim", "ARG EDO_WEB_BASE_IMAGE=nginx:1.30.6-alpine", "FROM ${EDO_NODE_BUILD_IMAGE} AS web-builder", "RUN npm ci", "RUN npm run build", "COPY --chmod=0444 web/nginx.conf /etc/nginx/nginx.conf", "COPY --from=web-builder /src/web/dist/ /usr/share/nginx/html/", "RUN chmod -R a=rX /usr/share/nginx/html", "USER 101:101", "ENTRYPOINT [\"nginx\"]", "CMD [\"-g\", \"daemon off;\"]"} {
+	for _, required := range []string{"ARG EDO_NODE_BUILD_IMAGE=node:24.16.0-bookworm-slim", "ARG EDO_WEB_BASE_IMAGE=nginx:1.30.6-alpine", "FROM --platform=$BUILDPLATFORM ${EDO_NODE_BUILD_IMAGE} AS web-builder", "RUN npm ci", "RUN npm run build", "COPY --chmod=0444 web/nginx.conf /etc/nginx/nginx.conf", "COPY --from=web-builder /src/web/dist/ /usr/share/nginx/html/", "RUN chmod -R a=rX /usr/share/nginx/html", "USER 101:101", "ENTRYPOINT [\"nginx\"]", "CMD [\"-g\", \"daemon off;\"]"} {
 		if !strings.Contains(dockerfile, required) {
 			t.Errorf("缺少 Web 镜像隔离契约: %s", required)
 		}

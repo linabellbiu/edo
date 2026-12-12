@@ -1,6 +1,6 @@
 # 运行配置
 
-首次安装使用 `docker compose up -d --build` 在本机构建 API 与 Web。需要覆盖端口、镜像或依赖连接时，在仓库根目录的 `.env` 中填写变更项。Docker 自动选择宿主机架构，流水线单独选择应用镜像的构建平台。[部署说明](deployment.md)
+首次安装使用 `docker compose up -d` 从腾讯云公有仓库拉取 API 与 Web 镜像。推荐使用 `./edo-compose up -d` 在启动前检查网络。Docker 自动选择宿主机架构，流水线单独选择应用镜像的构建平台。[部署说明](deployment.md)
 
 ## 系统设置
 
@@ -17,15 +17,16 @@
 
 ## Compose 配置
 
-在 `.env` 填写 Compose 需要的覆盖项。应用镜像、端口和依赖连接会在 `docker compose up -d` 时按新配置创建或更新受影响的容器。首次安装及源码更新时使用 `docker compose up -d --build` 在本机构建镜像。
+只在需要覆盖默认值时填写部署目录中的 `.env`。修改后执行 `docker compose up -d` 更新受影响的容器。默认复用本地已有镜像，需要更新同名标签时执行 `docker compose pull api web && docker compose up -d`。使用发布包固定版本时保留 `--env-file .env.release`，详见[发布包安装](deployment.md#使用发布包安装)。
 
 | 变量 | 默认值或用途 |
 | --- | --- |
 | `EDO_HTTP_BIND`、`EDO_HTTP_PORT` | `0.0.0.0`、`8080`。仅本机访问使用 `127.0.0.1` |
 | `EDO_WEB_PORT`、`EDO_REDIS_PORT`、`EDO_NATS_PORT`、`EDO_NATS_MONITOR_PORT` | 开发 Compose 的映射端口，默认 `5173`、`6379`、`4222`、`8222` |
-| `EDO_IMAGE`、`EDO_WEB_IMAGE`、`EDO_VERSION` | 默认本地构建镜像名为 `edo:local`、`edo-web:local`，`EDO_VERSION` 默认 `dev` 并写入 `edo version` |
+| `EDO_VERSION` | 默认为 `latest`。可填已发布的 Git 标签，如 `v0.1.0-beta.7`，同时指定 API 和 Web 版本 |
+| `EDO_IMAGE`、`EDO_WEB_IMAGE` | API 与迁移共用前者，Web 使用后者。默认仓库为 `ccr.ccs.tencentyun.com/easydevops/edo`，标签分别为 `api-${EDO_VERSION}`、`web-${EDO_VERSION}`。单独指定完整镜像地址优先于 `EDO_VERSION` |
 | `EDO_BOOTSTRAP_IMAGE`、`EDO_POSTGRES_IMAGE`、`EDO_REDIS_IMAGE`、`EDO_NATS_IMAGE`、`EDO_DOCKER_BUILDER_IMAGE` | 部署依赖镜像。内置数据库是 PostgreSQL 18.6。镜像源与版本见部署说明 |
-| `EDO_DOCKER_CLI_IMAGE`、`EDO_GO_BUILD_IMAGE`、`EDO_API_BASE_IMAGE`、`EDO_NODE_BUILD_IMAGE`、`EDO_WEB_BASE_IMAGE` | API 和 Web 的构建及运行基础镜像 |
+| `EDO_DOCKER_CLI_IMAGE`、`EDO_GO_BUILD_IMAGE`、`EDO_API_BASE_IMAGE`、`EDO_NODE_BUILD_IMAGE`、`EDO_WEB_BASE_IMAGE` | 本地源码构建 API 和 Web 时使用的基础镜像 |
 | `EDO_GO_PROXY`、`EDO_DEBIAN_MIRROR`、`EDO_NPM_REGISTRY` | 构建时使用的公开依赖下载源 |
 | `EDO_COMPOSE_DATABASE_DRIVER`、`EDO_COMPOSE_DATABASE_DSN` | 正式部署默认 `postgres`，DSN 从持久化连接文件读取。配置外部数据库时填实际驱动和连接 |
 | `EDO_DEV_COMPOSE_DATABASE_DRIVER`、`EDO_DEV_COMPOSE_DATABASE_DSN` | 开发 Compose 优先使用的数据库覆盖，默认 SQLite `/app/data/edo.db` |
@@ -34,6 +35,8 @@
 | `EDO_AUTH_COOKIE_SECURE` | 正式 Compose 默认 `false`，供 HTTP 启动使用。配置 HTTPS 后设为 `true` |
 | `EDO_COMPOSE_SERVER_TRUSTED_PROXIES` | 默认空。仅填写受控反向代理的 IP 或 CIDR，多个值用逗号分隔 |
 | `EDO_DEPLOY_HOST_DIRECTORY` | 宿主机部署文件目录，默认 `~/edo/deply`，使用命名卷时不生效 |
+
+[源码构建](deployment.md#本地源码构建)使用 `docker compose -f docker-compose-build.yaml up -d --build`，本地镜像名默认分别为 `edo:local` 和 `edo-web:local`。此时 `EDO_VERSION` 默认 `dev`，用于标记 `edo version` 的输出。
 
 已通过 `.env` 或启动命令设置的 `EDO_LOG_LEVEL`、`EDO_LOG_FILE_ENABLED`、`EDO_LOG_MAX_FILE_SIZE_MB`、`EDO_LOG_COMPRESS_AFTER_DAYS`、`EDO_ARTIFACTS_MAX_BYTES` 继续有效，四个目录的原 `EDO_COMPOSE_GIT_DIRECTORY`、`EDO_COMPOSE_GIT_CACHE_DIRECTORY`、`EDO_COMPOSE_BUILD_DIRECTORY`、`EDO_COMPOSE_ARTIFACTS_DIRECTORY` 也继续读取。可以在相应的系统设置保存当前值，后续在网页管理。
 

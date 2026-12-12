@@ -4,17 +4,35 @@ EDO 的 Web 与 Go API 分别构建和运行，API 一个进程同时处理 HTTP
 
 ## Docker Compose
 
-准备 Git、Docker、Compose v2.24.0 或更新版本及 Buildx，确认当前账户可运行 Docker。本机使用 Python 3.8 或更高版本即可自动选择子网，无需安装额外的包。
+准备 Docker 和 Compose v2.24.0 或更新版本，确认当前账户可运行 Docker。默认使用腾讯云公有镜像，支持 AMD64 和 ARM64（含 Apple Silicon），无需登录仓库或安装 Buildx。选择下列一种方式安装。
+
+### 使用发布包安装
+
+从 [GitHub Releases](https://github.com/linabellbiu/edo/releases) 下载 `edo-compose-<Git 标签>.tar.gz`，解压到新目录，进入包含 `docker-compose.yml` 的目录。包内的 `.env.release` 已指定该版本的 API 和 Web 镜像。
+
+```bash
+docker compose --env-file .env.release up -d
+```
+
+建议使用带网络检查的 `./edo-compose --env-file .env.release up -d`。后续命令也要保留 `--env-file .env.release`。如另有自定义 `.env`，可将 `.env.release` 中的 `EDO_VERSION` 填入原 `.env`，之后省略 `--env-file .env.release`。不要覆盖已有配置。
+
+### 使用 Git 仓库安装
+
+已安装 Git 时可直接使用仓库中的 Compose 文件。首次启动会拉取最新发布的镜像，无需创建 `.env`。
 
 ```bash
 git clone --branch main https://github.com/linabellbiu/edo.git
 cd edo
-./edo-compose up -d --build
+docker compose up -d
 ```
 
-宿主机能连接目标，但容器里的 SSH 和集群请求同时超时时，先用启动时的项目名、环境文件和 Compose 文件执行 `./edo-compose check`。检查会列出冲突网络和主机路由。已有环境沿用原网络，不会自动中断运行中的服务。启动入口适用于 macOS 和 Linux 上的本机 Docker，直接使用 `docker compose up -d --build` 时由引擎自行分配地址。详见[网络检查与适用范围](../README.md#避免-docker-网络与局域网冲突)。
+### 网络检查与启动验证
 
-AMD64 和 ARM64（含 Apple Silicon）共用上面的命令。全新安装无需配置 `.env`，Docker 会按当前引擎的架构选择镜像。首次启动分别构建 Web 与 API，初始化 PostgreSQL 18、Redis、NATS JetStream 和隔离构建器。迁移成功且 API 健康后，打开 `http://localhost:8080` 或服务器的相同端口。
+macOS 和 Linux 本机 Docker 用户推荐使用 `./edo-compose up -d` 启动。该入口需要 Python 3.8 或更高版本，会在创建网络前自动选择空闲子网。直接使用 `docker compose up -d` 时由 Docker 自行分配地址。
+
+宿主机能连接目标，但容器里的 SSH 和集群请求同时超时时，沿用启动时的项目名、环境文件和 Compose 文件执行 `./edo-compose check`。检查会列出冲突网络和主机路由，已有环境沿用原网络。详见[网络检查与适用范围](../README.md#避免-docker-网络与局域网冲突)。
+
+首次启动会初始化 PostgreSQL 18、Redis、NATS JetStream 和隔离构建器。迁移成功且 API 健康后，打开 `http://localhost:8080` 或服务器的相同端口。
 
 空账户库自动创建 `admin`，初始密码 `123456`。登录后可通过头像菜单修改密码，不限制最小长度，不能为空；创建与重置本地账户采用相同规则。已有账户不会被覆盖。
 
@@ -41,9 +59,18 @@ PostgreSQL 使用默认名为 `edo_edo-postgres-data` 的 Docker 持久卷（自
 
 ### 镜像与构建平台
 
-EDO 的运行依赖和构建阶段均使用 Docker Hub 官方多架构镜像。默认配置不指定 `platform`，Web、API 和隔离构建器随 Docker 引擎原生运行。若启动环境中设置了 `DOCKER_DEFAULT_PLATFORM`，请确认它没有强制使用其他架构。
+默认仓库为 `ccr.ccs.tencentyun.com/easydevops/edo`。API 和数据库迁移共用后端镜像，Web 使用独立镜像。默认配置不指定 `platform`，由 Docker 选择当前主机架构。若启动环境中设置了 `DOCKER_DEFAULT_PLATFORM`，请确认它没有强制使用其他架构。
+
+| 用途 | 默认标签 | 固定版本示例 |
+| --- | --- | --- |
+| API、迁移 | `api-latest` | `api-v0.1.0-beta.7` |
+| Web | `web-latest` | `web-v0.1.0-beta.7` |
+
+在 `.env` 设置 `EDO_VERSION=v0.1.0-beta.7` 即可同时锁定两个镜像。请使用实际已发布的 Git 标签。若另行设置了 `EDO_IMAGE` 或 `EDO_WEB_IMAGE`，对应服务优先使用该完整镜像地址。
 
 流水线的「镜像构建 → 高级配置」只决定应用镜像的架构，默认 `linux/amd64`，也可选择 `linux/arm64`。Dockerfile 需要运行其他架构的程序时，构建环境须具备相应的跨架构执行能力。EDO 不会修改宿主机仿真配置。
+
+运行依赖和本地源码构建使用以下 Docker Hub 官方镜像。
 
 | 用途 | 默认镜像 |
 | --- | --- |
@@ -59,7 +86,21 @@ EDO 的运行依赖和构建阶段均使用 Docker Hub 官方多架构镜像。�
 
 可在 `.env` 中通过 [`EDO_*_IMAGE`](runtime-configuration.md#compose-配置) 覆盖单个镜像，例如使用内部镜像仓库。请确认镜像保留了所需平台，尤其是 Docker CLI 和 DinD。
 
-公开构建依赖默认使用 `https://goproxy.cn,direct` 与 `https://registry.npmmirror.com`，可分别通过 `EDO_GO_PROXY`、`EDO_NPM_REGISTRY` 覆盖，仅用于构建阶段。
+### 本地源码构建
+
+需要运行本地修改时，请先安装 Buildx，再到完整 Git 仓库中执行以下命令。启用网络检查时将 `docker compose` 换成 `./edo-compose`，保留后面的参数。
+
+```bash
+docker compose -f docker-compose-build.yaml up -d --build
+```
+
+默认构建 `edo:local` 和 `edo-web:local`。源码更新后重复此命令，日常启停也要沿用 `-f docker-compose-build.yaml`。Go 和 npm 分别默认使用 `https://goproxy.cn,direct` 与 `https://registry.npmmirror.com`，API 运行层使用华为云 Debian 镜像。通过 `EDO_GO_PROXY`、`EDO_NPM_REGISTRY` 和 `EDO_DEBIAN_MIRROR` 覆盖下载源，只在构建时生效。
+
+### 发布镜像到腾讯云
+
+仅发布者需要在 GitHub 仓库的 **Settings → Secrets and variables → Actions** 添加仓库密钥 `TCR_USERNAME` 和 `TCR_PASSWORD`，分别填写具备推送权限的镜像仓库用户名和访问密码。部署机器无需这两个密钥。
+
+确认目标提交的 CI 通过后，推送以 `v` 开头的 Git 标签。[EDO Release](../.github/workflows/release.yml) 会自动构建并推送 API 和 Web 的 AMD64、ARM64 镜像，发布对应的版本标签和最新标签，同时生成 GitHub Release 安装包。
 
 ### 访问与配置覆盖
 
@@ -78,7 +119,7 @@ EDO 的运行依赖和构建阶段均使用 Docker Hub 官方多架构镜像。�
 
 本地部署生成的配置默认保存在宿主机执行 Compose 用户的 `~/edo/deply`，通过独立 bind 挂载映射到 API 容器的 `/app/data/edo/deply`；容器内 HOME 为 `/app/data`。可以在根 `.env` 设置 `EDO_DEPLOY_HOST_DIRECTORY` 为其他绝对目录。bootstrap 只初始化新空目录的顶层权限，不接管其他用户已有的非空目录；升级既有安装时可单独执行 `docker compose run --rm --no-deps bootstrap sh /usr/local/bin/edo-compose-init.sh --deployment-directory-only`，不重新初始化数据库或密钥。远程 SSH 部署继续使用所选目标用户的 `~/edo/deply`。
 
-如宿主机共享目录无法保留 Linux 文件归属，可在**首次安装前**选择 Docker 命名卷。在 `.env` 中设置 `COMPOSE_FILE=docker-compose.yml:docker-compose.volumes.yml`，启动命令保持不变。该布局与 CPU 架构无关，要求 Docker 和 Compose 支持[卷子路径挂载](https://docs.docker.com/engine/storage/volumes/#mount-a-volume-subdirectory)。应用数据、部署文件、Redis 和 NATS 使用项目下的 `edo-data`、`edo-deployment-files`、`edo-redis-data` 和 `edo-nats-data` 卷，忽略 `EDO_DEPLOY_HOST_DIRECTORY`。PostgreSQL 仍只读挂载独立密码子目录。
+如宿主机共享目录无法保留 Linux 文件归属，可在**首次安装前**选择 Docker 命名卷。直接使用 `docker compose` 时可在 `.env` 中设置 `COMPOSE_FILE=docker-compose.yml:docker-compose.volumes.yml`。使用网络检查入口时显式指定 `./edo-compose -f docker-compose.yml -f docker-compose.volumes.yml up -d`，后续操作保留相同的文件顺序。该布局要求 Docker 和 Compose 支持[卷子路径挂载](https://docs.docker.com/engine/storage/volumes/#mount-a-volume-subdirectory)。应用数据、部署文件、Redis 和 NATS 使用项目下的 `edo-data`、`edo-deployment-files`、`edo-redis-data` 和 `edo-nats-data` 卷，忽略 `EDO_DEPLOY_HOST_DIRECTORY`。PostgreSQL 仍只读挂载独立密码子目录。
 
 API、数据库、Redis、NATS 和构建器不直接暴露宿主机端口。生产访问可通过 HTTPS 代理转发到 Web，保留 WebSocket Upgrade、上传限制与长连接；`EDO_WEB_PORT` 只影响开发 Compose。默认不信任转发头；需要真实客户端地址时，通过 `EDO_COMPOSE_SERVER_TRUSTED_PROXIES` 仅填写受控代理 IP/CIDR，不能填写 `/0` 或整个 Docker 私网。NGINX 覆盖来路的 `X-Forwarded-For`、`X-Real-IP` 并清除 `Forwarded`，不继承伪造地址。Web 前若还有代理，其信任需单独配置。
 
@@ -98,17 +139,15 @@ Redis 使用 AOF 按秒同步。正常停止与重建可以恢复已写入的数
 
 升级应保留原项目名、存储挂载、密钥和连接配置。原来使用命名卷的安装继续保留 `COMPOSE_FILE`，旧覆盖文件名仍指向同一份卷配置。切换挂载不会自动迁移数据。旧的 EDO 运行平台变量已停用，原有自定义镜像地址仍然生效。
 
-更新前确认没有正在执行的发布任务。使用对应 Git 提交的源码在本地重新构建。切换旧版本前核对数据库迁移的兼容性，镜像版本号只用于标识构建。
+默认启动只拉取本地缺少的镜像。更新前确认没有正在执行的发布任务，并保留原安装目录及 `-p`、`-f`、`--env-file` 等参数。固定版本的安装先把 `EDO_VERSION` 改为新标签。通过 Git 更新部署文件时使用 `git pull --ff-only origin main`。使用发布包时先解压到单独目录，核对后更新部署文件，保留现有配置和数据。
 
 ```bash
-git pull --ff-only origin main
-git rev-parse --short HEAD
-./edo-compose up -d --build
+docker compose pull api web && docker compose up -d
 docker compose ps -a
 curl --fail http://localhost:8080/api/v1/health/ready
 ```
 
-源码变更必须使用 `--build` 重建两个独立镜像，普通再次启动只需 `up -d`。更新后记录版本或 Commit，并检查页面及 Web/API 健康。内置数据库使用 PostgreSQL 18，跨大版本升级需按上文迁移数据。
+使用网络检查入口时执行 `./edo-compose pull api web && ./edo-compose up -d`。源码部署按[本地源码构建](#本地源码构建)重建。更新后记录版本或 Commit，检查页面及 Web/API 健康。切换旧版本前核对数据库迁移兼容性。
 
 已有数据库跨大版本升级时，先用 `pg_dump -Fc` 导出，再用 `pg_restore` 将数据迁入独立的 PostgreSQL 18 实例。保留原加密密钥，核对业务数据后再切换 Compose 配置。
 
@@ -177,5 +216,3 @@ EDO_COMPOSE_DATABASE_DSN=/app/data/edo.db
 - 停机统一关闭 HTTP/WebSocket、停止领取新消息，并在配置上限内等待后台任务。
 
 不要让多个主机通过 NFS 共享 SQLite 文件，不要把 Docker Socket、kubeconfig、数据库密码或密钥写进镜像。
-
-API 运行层安装系统包时默认使用华为云 Debian 镜像，通过 `EDO_DEBIAN_MIRROR` 覆盖；保留 Debian 官方签名验证，仅影响镜像构建，不修改宿主机 apt 配置。首次本地构建在官方 Debian 下载地址遇到单个包 502，切换后重新验证，不把原失败记为成功。
