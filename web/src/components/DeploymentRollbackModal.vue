@@ -121,11 +121,12 @@ watch(() => props.records, records => {
         <div v-if="!canExecute" class="rollback-notice is-muted">{{ t('rollback.permission') }}</div>
         <template v-if="preview">
           <div v-if="!preview.can_rollback&&!task" class="rollback-notice is-warning" role="status"><AlertTriangle :size="15"/><span>{{ t('rollback.unavailable') }}：{{ preview.reason }}</span></div>
-          <p v-else-if="!task" class="rollback-impact">{{ t(isDocker?'rollback.dockerImpact':'rollback.impact') }}</p>
+          <p v-else-if="!task" class="rollback-impact">{{ t(preview.compose_service?'rollback.composeImpact':isDocker?'rollback.dockerImpact':'rollback.impact') }}</p>
           <dl class="rollback-facts">
             <template v-if="isDocker">
               <div><dt>{{ t('rollback.runtime') }}</dt><dd>{{ preview.runtime_name || preview.runtime_id || '—' }}</dd></div>
-              <div><dt>{{ t('rollback.dockerContainer') }}</dt><dd>{{ preview.workload_name || preview.container_name || '—' }}</dd></div>
+              <div v-if="preview.compose_service"><dt>{{ t('rollback.composeService') }}</dt><dd>{{ preview.compose_service }}</dd></div>
+              <div v-else><dt>{{ t('rollback.dockerContainer') }}</dt><dd>{{ preview.workload_name || preview.container_name || '—' }}</dd></div>
             </template>
             <template v-else>
               <div><dt>{{ t('rollback.cluster') }}</dt><dd>{{ preview.cluster_name || preview.runtime_id || '—' }}</dd></div>
@@ -158,7 +159,7 @@ watch(() => props.records, records => {
           </section>
           <div v-if="stage === 'confirm' && selectedEntry" class="rollback-confirm">
             <strong>{{ t('rollback.confirmStep') }}</strong>
-            <p>{{ t(isDocker ? 'rollback.dockerImpact' : 'rollback.impact') }}</p>
+            <p>{{ t(preview.compose_service?'rollback.composeImpact':isDocker?'rollback.dockerImpact':'rollback.impact') }}</p>
             <code>{{ preview.current_image }} → {{ selectedEntry.image }}</code>
           </div>
         </template>

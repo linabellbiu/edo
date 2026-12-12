@@ -555,21 +555,28 @@ func validComposeScalarInterpolation(value string) bool {
 	return true
 }
 
+type ComposeRollbackSource struct {
+	DeploymentID string
+	Image        string
+}
+
 type ComposeDeployInput struct {
-	RecreateCount   int
-	Environment     map[string]string
-	EnvFiles        map[string]string
-	EndpointID      string
-	TargetID        string
-	ServiceName     string
-	YAML            string
-	Image           string
-	ExpectedImageID string
-	DeploymentID    string
-	RegistryAuth    RegistryAuth
-	Timeout         time.Duration
-	Stdout          io.Writer
-	Stderr          io.Writer
+	RollbackSource       *ComposeRollbackSource
+	previousDeploymentID string
+	RecreateCount        int
+	Environment          map[string]string
+	EnvFiles             map[string]string
+	EndpointID           string
+	TargetID             string
+	ServiceName          string
+	YAML                 string
+	Image                string
+	ExpectedImageID      string
+	DeploymentID         string
+	RegistryAuth         RegistryAuth
+	Timeout              time.Duration
+	Stdout               io.Writer
+	Stderr               io.Writer
 }
 
 // DeployCompose 通过官方 Docker Compose CLI 执行固定的 up 命令。配置从标准输入传入，
@@ -589,12 +596,12 @@ func (s *Service) DeployCompose(ctx context.Context, input ComposeDeployInput) (
 		return "", err
 	}
 	input.YAML = managedYAML
-	input.YAML, err = composeWithConfigurationRevision(input.YAML, input.ServiceName, configurationRevision(ctx))
+	input.YAML, err = composeWithReleaseLabels(input.YAML, input.ServiceName, configurationRevision(ctx), input.DeploymentID)
 	if err != nil {
 		return "", err
 	}
 	if input.ExpectedImageID != "" {
-		if !IsEDOLocalImage(input.Image) || !IsValidImageID(input.ExpectedImageID) {
+		if !IsValidImageID(input.ExpectedImageID) || (!IsEDOLocalImage(input.Image) && (input.RollbackSource == nil || input.Image != input.ExpectedImageID)) {
 			return "", composeDeploymentError(ErrComposeImageUnavailable, errors.New("待部署的本地 Docker 镜像无效"))
 		}
 	} else if _, err := parseImmutableComposeImage(input.Image); err != nil {
@@ -612,13 +619,25 @@ func (s *Service) DeployCompose(ctx context.Context, input ComposeDeployInput) (
 	defer apiClient.Close()
 	deployContext, cancel := context.WithTimeout(ctx, input.Timeout)
 	defer cancel()
-	if err := s.prepareComposeImage(deployContext, apiClient, endpoint, input.Image, input.ExpectedImageID, input.RegistryAuth, input.Stdout, input.Stderr); err != nil {
-		return "", composeDeploymentError(ErrComposeImageUnavailable, err)
-	}
 	projectName := composeProjectName(input.TargetID)
-	previousImage, err := composeServiceImage(deployContext, apiClient, projectName, input.ServiceName, "")
-	if err != nil {
-		return "", composeDeploymentError(ErrComposeVerificationFailed, err)
+	var previousImage string
+	if source := input.RollbackSource; source != nil {
+		// 只使用目标主机已保存的不可变镜像，在执行写入前再次核对全部副本。
+		count, checkErr := verifyComposeRollback(deployContext, apiClient, projectName, input.ServiceName, *source, input.Image)
+		if checkErr != nil {
+			return "", composeDeploymentError(ErrComposeVerificationFailed, checkErr)
+		}
+		input.RecreateCount = count
+		input.previousDeploymentID = source.DeploymentID
+		previousImage = source.Image
+	} else {
+		if err := s.prepareComposeImage(deployContext, apiClient, endpoint, input.Image, input.ExpectedImageID, input.RegistryAuth, input.Stdout, input.Stderr); err != nil {
+			return "", composeDeploymentError(ErrComposeImageUnavailable, err)
+		}
+		previousImage, input.previousDeploymentID, _, err = composeServiceIdentity(deployContext, apiClient, projectName, input.ServiceName, "")
+		if err != nil {
+			return "", composeDeploymentError(ErrComposeVerificationFailed, err)
+		}
 	}
 	executionInput := input
 	if input.ExpectedImageID != "" {
@@ -680,6 +699,11 @@ func (s *Service) composeDeploymentErrorWithRollback(
 	rollbackInput := input
 	rollbackInput.Image = previousImage
 	rollbackInput.ExpectedImageID = ""
+	content, labelErr := composeWithReleaseLabels(input.YAML, input.ServiceName, configurationRevision(ctx), input.previousDeploymentID)
+	if labelErr != nil {
+		return fmt.Errorf("%w: %w", ErrComposeRollbackFailed, labelErr)
+	}
+	rollbackInput.YAML = content
 	if err := s.runCompose(rollbackContext, endpoint, projectName, rollbackInput); err != nil {
 		return fmt.Errorf("%w: deployment_error=%v rollback_error=%v", ErrComposeRollbackFailed, deployErr, err)
 	}
@@ -795,11 +819,56 @@ func composeProjectName(targetID string) string {
 	return "edo-" + hex.EncodeToString(digest[:6])
 }
 
-func composeServiceImage(
+func composeServiceImage(ctx context.Context, apiClient *client.Client, projectName, serviceName, expectedImage string) (string, error) {
+	image, _, _, err := composeServiceIdentity(ctx, apiClient, projectName, serviceName, expectedImage)
+	return image, err
+}
+
+func (s *Service) CheckComposeRollback(ctx context.Context, endpointID, targetID, service string, source ComposeRollbackSource, image string) error {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	apiClient, err := s.executionClient(ctx, endpointID)
+	if err != nil {
+		return err
+	}
+	defer apiClient.Close()
+	_, err = verifyComposeRollback(ctx, apiClient, composeProjectName(targetID), service, source, image)
+	return err
+}
+
+func verifyComposeRollback(ctx context.Context, apiClient *client.Client, projectName, service string, source ComposeRollbackSource, image string) (int, error) {
+	if source.DeploymentID == "" || source.Image == "" || source.Image == image {
+		return 0, ErrContainerControlChanged
+	}
+	for _, ref := range []string{source.Image, image} {
+		if !IsValidImageID(ref) {
+			if _, err := parseImmutableComposeImage(ref); err != nil {
+				return 0, ErrComposeImageUnavailable
+			}
+		}
+	}
+	target, err := apiClient.ImageInspect(ctx, image)
+	if err != nil {
+		return 0, composeDeploymentError(ErrComposeImageUnavailable, err)
+	}
+	if !IsValidImageID(target.ID) || (IsValidImageID(image) && target.ID != image) {
+		return 0, ErrComposeImageUnavailable
+	}
+	_, owner, count, err := composeServiceIdentity(ctx, apiClient, projectName, service, source.Image)
+	if err != nil {
+		return 0, err
+	}
+	if count == 0 || owner != source.DeploymentID {
+		return 0, ErrContainerControlChanged
+	}
+	return count, nil
+}
+
+func composeServiceIdentity(
 	ctx context.Context,
 	apiClient *client.Client,
 	projectName, serviceName, expectedImage string,
-) (string, error) {
+) (string, string, int, error) {
 	result, err := apiClient.ContainerList(ctx, client.ContainerListOptions{
 		All: true,
 		Filters: client.Filters{
@@ -810,40 +879,50 @@ func composeServiceImage(
 		},
 	})
 	if err != nil {
-		return "", fmt.Errorf("读取 Docker Compose 服务状态失败: %w", err)
+		return "", "", 0, fmt.Errorf("读取 Docker Compose 服务状态失败: %w", err)
 	}
 	if len(result.Items) == 0 {
 		if expectedImage == "" {
-			return "", nil
+			return "", "", 0, nil
 		}
-		return "", errors.New("Docker Compose 没有创建指定服务")
+		return "", "", 0, errors.New("Docker Compose 没有创建指定服务")
 	}
-	currentImage := ""
-	for _, item := range result.Items {
+	currentImage, deploymentID := "", ""
+	for index, item := range result.Items {
 		inspect, err := apiClient.ContainerInspect(ctx, item.ID, client.ContainerInspectOptions{})
 		if err != nil {
-			return "", fmt.Errorf("检查 Docker Compose 服务容器失败: %w", err)
+			return "", "", 0, fmt.Errorf("检查 Docker Compose 服务容器失败: %w", err)
 		}
 		if inspect.Container.Config == nil {
-			return "", errors.New("Docker Compose 服务容器配置不完整")
+			return "", "", 0, errors.New("Docker Compose 服务容器配置不完整")
 		}
 		if expectedImage != "" && (inspect.Container.State == nil || !inspect.Container.State.Running) {
-			return "", fmt.Errorf("%w: service=%s", ErrContainerNotRunning, serviceName)
+			return "", "", 0, fmt.Errorf("%w: service=%s", ErrContainerNotRunning, serviceName)
 		}
 		image := strings.TrimSpace(inspect.Container.Config.Image)
 		if expectedImage != "" && image != expectedImage {
-			return "", errors.New("Docker Compose 服务没有使用流水线上游镜像")
+			return "", "", 0, errors.New("Docker Compose 服务没有使用流水线上游镜像")
 		}
 		if IsValidImageID(expectedImage) && inspect.Container.Image != expectedImage {
-			return "", errors.New("Docker Compose 服务实际镜像与流水线上游 Image ID 不一致")
+			return "", "", 0, errors.New("Docker Compose 服务实际镜像与流水线上游 Image ID 不一致")
 		}
-		if currentImage == "" {
-			currentImage = image
-		} else if currentImage != image {
-			currentImage = ""
+		labels := inspect.Container.Config.Labels
+		owner := labels[composeReleaseLabel]
+		if labels["com.docker.compose.project"] != projectName || labels["com.docker.compose.service"] != serviceName {
+			owner = ""
+		}
+		if index == 0 {
+			currentImage, deploymentID = image, owner
+		} else {
+			if currentImage != image {
+				currentImage = ""
+			}
+			if deploymentID != owner {
+				deploymentID = ""
+			}
 		}
 	}
-	return currentImage, nil
+	return currentImage, deploymentID, len(result.Items), nil
 }
 
 func composeServiceStateError(

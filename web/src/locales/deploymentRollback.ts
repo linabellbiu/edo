@@ -1,6 +1,7 @@
 export const deploymentRollbackZh = {
   title: '回退上一镜像', confirm: '确认回退', close: '关闭', cancel: '取消', retry: '重新检查',
   impact: '将更新以下 Deployment 中指定容器的镜像，并等待副本就绪。操作保留发布与回退记录。',
+  composeService: 'Compose 服务', composeImpact: '将使用当前发布的 Compose 配置和上一镜像重建此服务的全部副本，并等待就绪。',
   dockerImpact: '将当前 Docker 容器替换为上一不可变镜像，并等待健康检查。操作保留发布与回退记录。',
   runtime: '部署目标', dockerContainer: 'Docker 容器', imageID: '不可变镜像 ID',
   cluster: '集群', namespace: '命名空间', workload: '工作负载', container: '容器',
@@ -18,6 +19,7 @@ export const deploymentRollbackZh = {
 export const deploymentRollbackEn = {
   title: 'Restore previous image', confirm: 'Confirm rollback', close: 'Close', cancel: 'Cancel', retry: 'Check again',
   impact: 'Updates the image of the specified container in this Deployment and waits for replicas to become ready. Deployment and rollback records are retained.',
+  composeService: 'Compose service', composeImpact: 'Recreate all replicas of this service with the current Compose configuration and the previous image, then wait for readiness.',
   dockerImpact: 'Replaces this Docker container with the previous immutable image and waits for its health check. Deployment and rollback records are retained.',
   runtime: 'Deployment target', dockerContainer: 'Docker container', imageID: 'Immutable image ID',
   cluster: 'Cluster', namespace: 'Namespace', workload: 'Workload', container: 'Container',

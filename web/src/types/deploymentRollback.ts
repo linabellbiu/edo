@@ -1,6 +1,7 @@
 export interface RollbackPreview {
   platform?: 'docker' | 'kubernetes' | 'ssh'
   runtime_name?: string
+  compose_service?: string
   current_image_id?: string
   target_image_id?: string
   can_rollback: boolean

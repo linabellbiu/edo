@@ -252,6 +252,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	}, downloadAuthorization: func(c *gin.Context) func(context.Context) error {
 		return applicationRequestAuthorization(deps, c, "artifact.read")
 	}}
+	registerApplicationVersions(protected, deps, pipelineAPI)
 	protected.GET("/applications", requirePermission(deps.Access, deps.Logger, "application.read"), sharedApplicationAccess(deps), pipelineAPI.listApplications)
 	protected.GET("/applications/:id/operation-resources", requirePermission(deps.Access, deps.Logger, "application.read"), sharedApplicationAccess(deps), pipelineAPI.applicationOperationResources)
 	protected.GET("/applications/:id/image-registries/:registryID/deployment-options", requirePermission(deps.Access, deps.Logger, "image_registry.read"), requirePermission(deps.Access, deps.Logger, "image_registry.execute"), sharedApplicationAccess(deps), pipelineAPI.deploymentRegistryOptions)

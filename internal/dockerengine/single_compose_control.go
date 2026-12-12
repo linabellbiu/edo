@@ -59,10 +59,9 @@ func (s *Service) SingleComposeContainerControlPlan(ctx context.Context, endpoin
 	return plan, nil
 }
 
-func composeWithConfigurationRevision(source, service, revision string) (string, error) {
-	if revision == "" {
-		return source, nil
-	}
+const composeReleaseLabel = "edo.compose.deployment.id"
+
+func composeWithReleaseLabels(source, service, revision, deploymentID string) (string, error) {
 	var doc map[string]any
 	if err := yaml.Unmarshal([]byte(source), &doc); err != nil {
 		return "", err
@@ -92,7 +91,14 @@ func composeWithConfigurationRevision(source, service, revision string) (string,
 	default:
 		return "", ErrInvalidComposeYAML
 	}
-	labels[ConfigurationRevisionLabel] = revision
+	if revision != "" {
+		labels[ConfigurationRevisionLabel] = revision
+	}
+	// 此标签仅用于 Compose 操作，不能让服务容器误入普通 Docker 容器的控制流程。
+	delete(labels, composeReleaseLabel)
+	if deploymentID != "" {
+		labels[composeReleaseLabel] = deploymentID
+	}
 	selected["labels"] = labels
 	data, err := yaml.Marshal(doc)
 	return string(data), err
@@ -122,7 +128,7 @@ func (s *Service) RecreateSingleCompose(ctx context.Context, input ComposeDeploy
 	if err != nil {
 		return RuntimeState{}, err
 	}
-	content, err = composeWithConfigurationRevision(content, input.ServiceName, configurationRevision(ctx))
+	content, err = composeWithReleaseLabels(content, input.ServiceName, configurationRevision(ctx), input.DeploymentID)
 	if err != nil {
 		return RuntimeState{}, err
 	}

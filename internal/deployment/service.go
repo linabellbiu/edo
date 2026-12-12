@@ -695,7 +695,7 @@ func (s *Service) rollback(ctx context.Context, sourceID, actorID string, expect
 		return nil, err
 	}
 	source := *stored
-	if source.Platform == model.DeploymentSSH || source.DeploymentPlanKind == model.DeploymentPlanCompose ||
+	if source.Platform == model.DeploymentSSH ||
 		(source.Status != model.DeploymentSucceeded && !(source.Platform == model.DeploymentKubernetes && source.Status == model.DeploymentFailed)) || source.PreviousImage == "" {
 		return nil, ErrRollbackUnavailable
 	}
@@ -708,7 +708,12 @@ func (s *Service) rollback(ctx context.Context, sourceID, actorID string, expect
 	expectedImageID := ""
 	switch source.Platform {
 	case model.DeploymentDocker:
-		if !dockerengine.IsValidImageID(source.PreviousImageID) {
+		compose := source.DeploymentPlanKind == model.DeploymentPlanCompose
+		if compose && (!composeRollbackSnapshot(&source) || expected == nil) {
+			s.logger.WarnContext(ctx, "缺少 Compose 回退快照或确认信息", "operation", "compose_rollback_confirm", "deployment_id", source.ID, "err", ErrRollbackUnavailable)
+			return nil, ErrRollbackUnavailable
+		}
+		if !compose && !dockerengine.IsValidImageID(source.PreviousImageID) {
 			return nil, ErrRollbackUnavailable
 		}
 		if expected != nil && !rollbackConfirmationMatches(&source, expected) {
@@ -720,6 +725,13 @@ func (s *Service) rollback(ctx context.Context, sourceID, actorID string, expect
 			return nil, s.rollbackValidationError(&source, "deployment_docker_rollback_existing", findErr)
 		}
 		if latest != nil && latest.Status != model.DeploymentFailed {
+			if compose {
+				if !composeRollbackMatches(&source, latest) {
+					s.logger.WarnContext(ctx, "既有 Compose 回退记录与来源不一致", "operation", "compose_rollback_existing", "deployment_id", source.ID, "err", ErrRollbackTargetChanged)
+					return nil, ErrRollbackTargetChanged
+				}
+				return latest, nil
+			}
 			if latest.ApplicationID != source.ApplicationID || latest.PipelineRunID != source.PipelineRunID ||
 				latest.ProjectID != source.ProjectID || latest.DepartmentID != source.DepartmentID || latest.ExpectedImageID != source.PreviousImageID ||
 				latest.TargetID != source.TargetID || latest.RuntimeID != source.RuntimeID || latest.WorkloadName != source.WorkloadName {
@@ -728,13 +740,19 @@ func (s *Service) rollback(ctx context.Context, sourceID, actorID string, expect
 			}
 			return latest, nil
 		}
-		reason, validationErr := s.validateDockerRollback(ctx, &source)
+		reason, validationErr := s.validateDockerRollback(ctx, &source, true)
 		if validationErr != nil {
 			return nil, validationErr
 		}
 		if reason != "" {
 			s.logger.Warn("拒绝不安全的 Docker 镜像回退", "operation", "deployment_docker_rollback_validate", "deployment_id", source.ID, "reason", reason)
 			return nil, ErrRollbackTargetChanged
+		}
+		if compose {
+			if dockerengine.IsValidImageID(image) {
+				expectedImageID = image
+			}
+			break
 		}
 		// Docker 回滚直接按上一容器实际使用的 Image ID 执行；标签只用于历史展示，
 		// 不能再次成为回滚时的可变解析入口。
@@ -786,7 +804,11 @@ func (s *Service) rollback(ctx context.Context, sourceID, actorID string, expect
 		RequestedBy: actorID, ApprovedBy: &actorID, ApprovedAt: &now,
 		CreatedAt: now, UpdatedAt: now,
 	}
-	if source.Platform == model.DeploymentKubernetes {
+	if source.DeploymentPlanKind == model.DeploymentPlanCompose {
+		prototype.ComposeService, prototype.ComposeYAML = source.ComposeService, source.ComposeYAML
+		prototype.ComposeTimeout, prototype.ComposeDigest = source.ComposeTimeout, source.ComposeDigest
+	}
+	if source.Platform == model.DeploymentKubernetes || source.DeploymentPlanKind == model.DeploymentPlanCompose {
 		prototype.ArtifactID, err = s.rollbackArtifactID(ctx, &source, image)
 		if err != nil {
 			return nil, err
@@ -1077,7 +1099,8 @@ func (s *Service) run(ctx context.Context, deploymentID, expectedImageID string,
 		expectedImageID = record.ExpectedImageID
 	}
 	if record.Operation == model.DeploymentRollback {
-		validRollbackIdentity := (record.Platform == model.DeploymentDocker && dockerengine.IsValidImageID(expectedImageID)) ||
+		validRollbackIdentity := (record.Platform == model.DeploymentDocker && (dockerengine.IsValidImageID(expectedImageID) ||
+			(record.DeploymentPlanKind == model.DeploymentPlanCompose && expectedImageID == "" && immutableImageReference(record.Image)))) ||
 			(record.Platform == model.DeploymentKubernetes && expectedImageID == "" && immutableImageReference(record.Image))
 		if !validRollbackIdentity {
 			internalErr := errors.New("回滚记录缺少不可变镜像身份")
@@ -1138,8 +1161,16 @@ func (s *Service) run(ctx context.Context, deploymentID, expectedImageID string,
 			if err := s.requireExecutionPermission(ctx, &record); err != nil {
 				return s.failExecutionAuthorization(ctx, &record, err)
 			}
+			var source *dockerengine.ComposeRollbackSource
+			if record.Operation == model.DeploymentRollback {
+				source, err = s.composeRollbackExecutionSource(ctx, &record)
+				if err != nil {
+					break
+				}
+			}
 			previousImage, err = s.docker.DeployCompose(ctx, dockerengine.ComposeDeployInput{
-				EndpointID: record.RuntimeID, TargetID: record.TargetID,
+				RollbackSource: source,
+				EndpointID:     record.RuntimeID, TargetID: record.TargetID,
 				ServiceName: record.ComposeService, YAML: record.ComposeYAML,
 				Image: record.Image, ExpectedImageID: expectedImageID,
 				DeploymentID: record.ID, Timeout: composeTimeout,

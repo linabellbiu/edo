@@ -356,7 +356,7 @@ test('应用内流水线只保留名称跳转，摘要和整行没有重复编�
   assert.equal(elements.filter(node => hasClass(node, 'apps-workflow-table')).length, 1)
 })
 
-test('应用详情工具栏只保留流水线和部署实例，配置与启停保留在列表菜单', () => {
+test('应用详情工具栏保留流水线、部署实例与获权发布版本，配置与启停保留在列表菜单', () => {
   const elements = []
   function walk(node, output = elements) {
     if (node.type === 1) output.push(node)
@@ -374,7 +374,9 @@ test('应用详情工具栏只保留流水线和部署实例，配置与启停�
   assert.deepEqual(buttons.map(click), [
     "toggleApplicationDetails(applicationDrawerCard,'workflows')",
     "toggleApplicationDetails(applicationDrawerCard,'deployments')",
+    "toggleApplicationDetails(applicationDrawerCard,'versions')",
   ])
+  assert.ok(buttons[2].props.some(prop => prop.type === 7 && prop.name === 'if' && prop.exp?.content === 'canReadVersions'))
   for (const handler of ['edit(card.application)', 'confirmResourceStatus(card.application)']) {
     const item = elements.find(node => node.tag === 'a-menu-item' && click(node) === handler)
     assert.ok(item, `列表菜单保留 ${handler}`)

@@ -30,6 +30,7 @@ import DeploymentComposeResources from '@/components/DeploymentComposeResources.
 import ComposeContainerControlModal from '@/components/ComposeContainerControlModal.vue'
 import GitCredentialDrawer from '@/components/GitCredentialDrawer.vue'
 import PageToolbar from '@/components/PageToolbar.vue'
+import ApplicationVersions from '@/components/ApplicationVersions.vue'
 import ResourceLoadStatus from '@/components/ResourceLoadStatus.vue'
 import ApplicationProjectAssignmentModal from '@/components/ApplicationProjectAssignmentModal.vue'
 import type { ApplicationProjectAssignmentResult } from '@/types/applicationProjectAssignment'
@@ -120,7 +121,7 @@ const applications=ref<Application[]>([]),repositories=ref<Repository[]>([]),cre
 const loading=ref(false),saving=ref(false),workflowRemovalID=ref(''),resourceMutationID=ref(''),formOpen=ref(false),editingID=ref(''),selectedWorkflowTemplateID=ref(''),registryTested=ref(false),testing=ref(false),repositoryTestingID=ref(''),manualApplicationID=ref(''),manualWorkflowID=ref(''),commitOpen=ref(false),commitOptions=ref<Array<{ref:string;name:string;sha:string;kind:'branch'|'tag'}>>([]),manualArtifacts=ref<ManualArtifact[]>([]),manualExecutionMode=ref<'code'|'artifact'>('code'),selectedArtifactID=ref(''),manualReferenceError=ref(''),selectedRef=ref(''),selectedSource=ref(''),manualSources=ref<Array<{id:string;name:string;environment?:string}>>([]),currentRun=ref<Run|null>(null),currentRunSelectionKey=ref(''),selectedRunID=ref(''),log=ref({open:false,runID:'',nodeID:'',title:'',status:''})
 const expandedApplications=ref<Record<string,boolean>>({}),expandedDeployments=ref<Record<string,boolean>>({}),dockerRuntimeContainers=ref<Record<string,DockerContainerRecord[]>>({}),dockerRuntimeLoading=ref<Record<string,boolean>>({}),dockerRuntimeLoaded=ref<Record<string,boolean>>({}),dockerRuntimeErrors=ref<Record<string,string>>({})
 type ApplicationFilter='all'|'running'|'attention'|'inactive'
-type ApplicationDetailTab='workflows'|'deployments'|'environment'
+type ApplicationDetailTab='workflows'|'deployments'|'environment'|'versions'
 const applicationSearch=ref(''),applicationFilter=ref<ApplicationFilter>('all')
 const applicationDetailTabs=ref<Record<string,ApplicationDetailTab>>({}),checkingApplicationIDs=ref<Record<string,boolean>>({})
 const deploymentRuntimeStates=ref<Record<string,DeploymentRuntimeState>>({}),deploymentRuntimeLoading=ref<Record<string,boolean>>({}),deploymentRuntimeErrors=ref<Record<string,string>>({}),deploymentRuntimeAction=ref('')
@@ -334,6 +335,8 @@ const runColumns=[
  {title:'操作',key:'actions',width:245,fixed:'right' as const},
 ]
 const activeRunCount=computed(()=>runs.value.filter(item=>['running','awaiting_approval'].includes(item.status)).length)
+const canReadVersions=computed(()=>['application.read','deployment.read','pipeline_run.read','artifact.read'].every(permission=>auth.canAny([permission])))
+const canPromoteVersions=computed(()=>canReadVersions.value&&auth.canAny(['workflow.read'])&&auth.canAny(['pipeline_run.execute']))
 const canReadDeployments=computed(()=>auth.canAny(['deployment.read']))
 const canReadContainerLogs=computed(()=>auth.canAny(['cluster.read']))
 const canOpenContainerTerminal=computed(()=>auth.canAny(['terminal.open']))
@@ -794,8 +797,15 @@ function lifecycleScriptAvailable(record:DeploymentRecord,action:'restart'|'stop
  return Boolean(action==='restart'?runtime?.restart_configured:runtime?.stop_configured)
 }
 function runtimeActionKey(record:DeploymentRecord,action:string){return `${record.id}:${action}`}
+function supportsImageRollback(record:DeploymentRecord){
+ return ['docker','kubernetes'].includes(deploymentKind(record))||record.deployment_plan_kind==='compose'&&Boolean(record.compose_service)&&record.status==='succeeded'
+}
+function rollbackApplicationVersion(id:string){
+ const record=applicationDrawerCard.value?.deploymentInstances.find(item=>item.id===id)
+ if(record)openDeploymentRollback(record)
+}
 function openDeploymentRollback(record:DeploymentRecord){
- if(!canReadDeployments.value||!canControlDeployments.value||!['docker','kubernetes'].includes(deploymentKind(record)))return
+ if(!canReadDeployments.value||!canControlDeployments.value||!supportsImageRollback(record))return
  rollbackDialog.sourceID=record.id;rollbackDialog.pipelineRunID=record.pipeline_run_id||'';rollbackDialog.open=true
 }
 function acceptRollbackRecord(record:RollbackRecord){
@@ -2605,11 +2615,12 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
       <template v-if="applicationDrawerCard">
         <a-button size="small" :type="applicationDetailTab(applicationDrawerID)==='workflows'?'primary':'default'" @click="toggleApplicationDetails(applicationDrawerCard,'workflows')">{{ t('resourceList.workflows') }} ({{ applicationDrawerCard.workflowSummaries.length }})</a-button>
         <a-button size="small" :type="applicationDetailTab(applicationDrawerID)==='deployments'?'primary':'default'" @click="toggleApplicationDetails(applicationDrawerCard,'deployments')">{{ t('resourceList.instances') }} <template v-if="canReadDeployments">({{ applicationDrawerCard.countReady?applicationDrawerCard.deploymentInstances.length:'—' }})</template></a-button>
+        <a-button v-if="canReadVersions" size="small" :type="applicationDetailTab(applicationDrawerID)==='versions'?'primary':'default'" @click="toggleApplicationDetails(applicationDrawerCard,'versions')">发布版本</a-button>
       </template>
     </template>
     <template v-for="card in applicationDrawerCard ? [applicationDrawerCard] : []" :key="card.application.id">
 
-      <section v-if="applicationDetailsOpen(card.application.id)" :id="`application-details-${card.application.id}`" class="apps-details-content resource-detail-section" :class="{'apps-instance-section':applicationDetailTab(card.application.id)==='deployments'}" :aria-label="card.application.name+' · '+(applicationDetailTab(card.application.id)==='environment'?'环境配置':applicationDetailTab(card.application.id)==='workflows'?t('applicationCard.linkedWorkflows'):t('applicationCard.deploymentInstances'))">
+      <section v-if="applicationDetailsOpen(card.application.id)" :id="`application-details-${card.application.id}`" class="apps-details-content resource-detail-section" :class="{'apps-instance-section':applicationDetailTab(card.application.id)==='deployments'}" :aria-label="card.application.name+' · '+(applicationDetailTab(card.application.id)==='environment'?'环境配置':applicationDetailTab(card.application.id)==='versions'?'发布版本':applicationDetailTab(card.application.id)==='workflows'?t('applicationCard.linkedWorkflows'):t('applicationCard.deploymentInstances'))">
         <template v-if="applicationDetailTab(card.application.id)==='workflows'">
           <a-table v-if="card.workflowSummaries.length" class="apps-workflow-table" size="small" table-layout="fixed"
             :columns="applicationWorkflowColumns" :data-source="card.workflowSummaries" :row-key="(item:ApplicationCard['workflowSummaries'][number])=>item.workflow.id" :pagination="false" :scroll="{x:compactWorkflows?'100%':1080}" :expanded-row-keys="card.workflowSummaries.map(item=>item.workflow.id)" :show-expand-column="false">
@@ -2636,6 +2647,9 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
             </template>
           </a-table>
           <div v-else class="apps-empty-inline"><Workflow :size="20"/><span>{{ t('applicationCard.noWorkflows') }}</span></div>
+        </template>
+        <template v-else-if="applicationDetailTab(card.application.id)==='versions'">
+          <ApplicationVersions v-if="canReadVersions" :key="resourceScopeKey()+card.application.id" :application-i-d="card.application.id" :current-i-ds="card.deploymentInstances.map(item=>item.id)" :workflows="card.application.workflows||[]" :can-promote="canPromoteVersions&&card.application.is_active" :can-rollback="canControlDeployments" @rollback="rollbackApplicationVersion" @promoted="queueDeliveryRefresh"/>
         </template>
         <DeliveryVariablesView v-else-if="applicationDetailTab(card.application.id)==='environment'" :key="card.application.id" :application-id="card.application.id" :application-name="card.application.name"/>
         <div v-else class="apps-deployments">
@@ -2678,7 +2692,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
                   <a-button v-if="record.deployment_plan_kind==='docker'?canComposeContainerControl('restart'):canControlDeployments&&!['compose','compose_stack'].includes(record.deployment_plan_kind||'')&&deploymentRuntimeStates[record.id]?.kind!=='custom'" size="small" :loading="deploymentRuntimeAction===runtimeActionKey(record,'restart')" :disabled="Boolean(deploymentRuntimeAction)||!lifecycleScriptAvailable(record,'restart')||(record.deployment_plan_kind==='docker'&&!deploymentRuntimeStates[record.id]?.resource_id)" :title="lifecycleScriptAvailable(record,'restart')?'':deploymentKind(record)==='script'?'请先在该 Shell 部署实例中保存重启命令':'当前服务状态不完整，暂不可操作'" @click="confirmDeploymentRuntimeAction(record,'restart')"><RotateCw/>重启</a-button>
                   <a-button v-if="record.deployment_plan_kind==='docker'&&canComposeContainerControl('recreate')" size="small" :disabled="!deploymentRuntimeStates[record.id]?.resource_id||Boolean(deploymentRuntimeAction)" @click="openComposeContainerControl(record,deploymentRuntimeStates[record.id]?.resource_id||'','recreate')"><RotateCw/>重建</a-button>
                   <a-button v-if="canControlDeployments&&deploymentKind(record)==='kubernetes'" size="small" :disabled="Boolean(deploymentRuntimeAction)" @click="openScaleDialog(record)"><Minus/>扩缩容</a-button>
-                  <a-button v-if="canReadDeployments&&canControlDeployments&&['docker','kubernetes'].includes(deploymentKind(record))" size="small" :disabled="Boolean(deploymentRuntimeAction)" @click="openDeploymentRollback(record)"><RotateCw/>{{ rollbackT('rollback.title') }}</a-button>
+                  <a-button v-if="canReadDeployments&&canControlDeployments&&supportsImageRollback(record)" size="small" :disabled="Boolean(deploymentRuntimeAction)" @click="openDeploymentRollback(record)"><RotateCw/>{{ rollbackT('rollback.title') }}</a-button>
                   <a-button v-if="canControlDeployments&&deploymentKind(record)==='docker'" size="small" danger :loading="deploymentRuntimeAction===runtimeActionKey(record,'remove')" :disabled="Boolean(deploymentRuntimeAction)" @click="confirmDeploymentRuntimeRemoval(record)"><Trash2/>删除实例</a-button>
                 </div>
             </div>
@@ -2721,7 +2735,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
             <strong>{{ recordLocation(record) }}</strong>
             <p>{{ recordSource(card,record) }}</p>
             <p class="resource-secondary">{{ record.error_message || rollbackT('rollback.failureFallback') }}</p>
-            <a-button v-if="canControlDeployments&&['docker','kubernetes'].includes(deploymentKind(record))" size="small" @click="openDeploymentRollback(record)"><RotateCw :size="13"/>{{ rollbackT('rollback.title') }}</a-button>
+            <a-button v-if="canControlDeployments&&supportsImageRollback(record)" size="small" @click="openDeploymentRollback(record)"><RotateCw :size="13"/>{{ rollbackT('rollback.title') }}</a-button>
             <a-button v-if="record.pipeline_run_id" size="small" @click="openReleasePlanApplicationResources('',card.application.id,record.pipeline_run_id)">{{ rollbackT('rollback.viewRecords') }}</a-button>
           </article>
         </section>
@@ -3200,7 +3214,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
      <span v-if="!canReadContainerLogs" class="release-plan-resource-permission">没有 cluster.read 权限，无法读取容器实时状态和日志。</span>
      <span v-else-if="!canOpenContainerTerminal" class="release-plan-resource-permission">没有 terminal.open 权限，无法打开容器终端。</span>
     </div>
-    <div v-else-if="deploymentKind(record)==='kubernetes'" class="release-plan-resource-actions">
+    <div v-else-if="supportsImageRollback(record)" class="release-plan-resource-actions">
      <a-button v-if="canReadDeployments&&canControlDeployments" @click="openDeploymentRollback(record)"><RotateCw :size="14"/>{{ rollbackT('rollback.title') }}</a-button>
     </div>
    </article>

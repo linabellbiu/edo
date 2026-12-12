@@ -24,6 +24,7 @@ type RollbackConfirmation struct {
 }
 
 type RollbackPreview struct {
+	ComposeService     string                   `json:"compose_service,omitempty"`
 	Platform           model.DeploymentPlatform `json:"platform"`
 	RuntimeName        string                   `json:"runtime_name"`
 	CurrentImageID     string                   `json:"current_image_id,omitempty"`
@@ -57,7 +58,7 @@ func (s *Service) RollbackPreview(ctx context.Context, sourceID string) (*Rollba
 	preview := rollbackPreviewFor(source)
 	switch source.Platform {
 	case model.DeploymentDocker:
-		preview.Reason, err = s.validateDockerRollback(ctx, source)
+		preview.Reason, err = s.validateDockerRollback(ctx, source, true)
 	case model.DeploymentKubernetes:
 		preview.Reason, err = s.validateKubernetesRollback(ctx, source)
 		if s.kube != nil {
@@ -80,13 +81,20 @@ func (s *Service) RollbackPreview(ctx context.Context, sourceID string) (*Rollba
 		source.ProjectID, source.DepartmentID, source.TargetID, source.Platform, source.RuntimeID, source.HostID, source.ContainerName).
 		Where("application_id = ? OR (application_id = '' AND pipeline_run_id IN (?))", source.ApplicationID, runs).
 		Where("id < ? AND status = ? AND image <> ''", source.RowID, model.DeploymentSucceeded)
+	if source.DeploymentPlanKind == model.DeploymentPlanCompose {
+		query = query.Where("deployment_plan_kind = ? AND compose_service = ?", model.DeploymentPlanCompose, source.ComposeService)
+	}
 	if source.Platform == model.DeploymentKubernetes {
 		query = query.Where("namespace = ? AND workload_name = ?", source.Namespace, source.WorkloadName)
 		if source.KubernetesUID != "" {
 			query = query.Where("kubernetes_uid = ?", source.KubernetesUID)
 		}
 	}
-	if err = query.Select("uuid AS deployment_id, image, created_at").Order("id DESC").Limit(200).Scan(&preview.History).Error; err != nil {
+	columns := "uuid AS deployment_id, image, created_at"
+	if source.DeploymentPlanKind == model.DeploymentPlanCompose {
+		columns = "uuid AS deployment_id, COALESCE(NULLIF(expected_image_id, ''), image) AS image, created_at"
+	}
+	if err = query.Select(columns).Order("id DESC").Limit(200).Scan(&preview.History).Error; err != nil {
 		return nil, s.rollbackValidationError(source, "deployment_rollback_history", err)
 	}
 	return preview, nil
@@ -94,7 +102,7 @@ func (s *Service) RollbackPreview(ctx context.Context, sourceID string) (*Rollba
 
 func rollbackPreviewFor(source *model.DeploymentRecord) *RollbackPreview {
 	return &RollbackPreview{
-		Platform: source.Platform, RuntimeName: source.TargetName, History: []RollbackImage{},
+		ComposeService: source.ComposeService, Platform: source.Platform, RuntimeName: source.TargetName, History: []RollbackImage{},
 		CurrentImageID: source.ExpectedImageID, TargetImageID: source.PreviousImageID,
 		SourceDeploymentID: source.ID, SourceUpdatedAt: source.UpdatedAt.Format(time.RFC3339Nano),
 		CurrentImage: source.Image, TargetImage: rollbackTargetImage(source), KubernetesUID: source.KubernetesUID,
@@ -102,14 +110,18 @@ func rollbackPreviewFor(source *model.DeploymentRecord) *RollbackPreview {
 	}
 }
 
-func (s *Service) validateDockerRollback(ctx context.Context, source *model.DeploymentRecord) (string, error) {
-	if source.DeploymentPlanKind != model.DeploymentPlanDocker || source.Status != model.DeploymentSucceeded || source.PreviousImage == "" {
+func (s *Service) validateDockerRollback(ctx context.Context, source *model.DeploymentRecord, inspectCompose bool) (string, error) {
+	compose := source.DeploymentPlanKind == model.DeploymentPlanCompose
+	if (!compose && source.DeploymentPlanKind != model.DeploymentPlanDocker) || source.Status != model.DeploymentSucceeded || source.PreviousImage == "" {
 		return "该发布记录没有可回退的上一镜像", nil
 	}
-	if !dockerengine.IsValidImageID(source.PreviousImageID) || !dockerengine.IsValidImageID(source.ExpectedImageID) {
+	if compose && !composeRollbackSnapshot(source) {
+		return "Compose 缺少完整发布快照或可回退的上一镜像", nil
+	}
+	if !compose && (!dockerengine.IsValidImageID(source.PreviousImageID) || !dockerengine.IsValidImageID(source.ExpectedImageID)) {
 		return "该记录缺少不可变镜像身份，无法安全回退", nil
 	}
-	if source.PreviousImageID == source.ExpectedImageID {
+	if !compose && source.PreviousImageID == source.ExpectedImageID {
 		return "上一镜像与当前镜像相同，无需回退", nil
 	}
 	if source.ApplicationID == "" || source.PipelineRunID == "" || source.DeploymentPlanID == "" {
@@ -136,13 +148,16 @@ func (s *Service) validateDockerRollback(ctx context.Context, source *model.Depl
 		}
 		return "", s.rollbackValidationError(source, "deployment_docker_rollback_plan", err)
 	}
-	if plan.Kind != model.DeploymentPlanDocker || target.ID != source.TargetID || target.Platform != source.Platform ||
+	if plan.Kind != source.DeploymentPlanKind || target.ID != source.TargetID || target.Platform != source.Platform ||
 		target.RuntimeID != source.RuntimeID || target.HostID != source.HostID || target.EnvironmentID != source.EnvironmentID ||
 		(strings.TrimSpace(target.WorkloadName) != "" && target.WorkloadName != source.WorkloadName) {
 		return "部署方案的目标已变化，不能回退原位置", nil
 	}
 	if s.docker == nil {
 		return "当前无法连接 Docker 发布能力", nil
+	}
+	if compose {
+		return s.checkComposeRollback(ctx, source, plan, inspectCompose)
 	}
 	identity, err := s.docker.RollbackIdentity(ctx, source.RuntimeID, source.WorkloadName, source.PreviousImageID)
 	if err != nil {
@@ -243,6 +258,9 @@ func rollbackConfirmationMatches(source *model.DeploymentRecord, expected *Rollb
 }
 
 func rollbackTargetImage(source *model.DeploymentRecord) string {
+	if source.DeploymentPlanKind == model.DeploymentPlanCompose {
+		return source.PreviousImage
+	}
 	if image, err := validateImage(source.PreviousImage, true); err == nil {
 		return image
 	}
@@ -264,7 +282,7 @@ func (s *Service) dockerRollbackExecutionIdentity(ctx context.Context, record *m
 		s.logger.Warn("Docker 回退来源快照已变化", "operation", "deployment_docker_rollback_source_changed", "deployment_id", record.ID, "source_deployment_id", source.ID)
 		return identity, ErrRollbackTargetChanged
 	}
-	reason, err := s.validateDockerRollback(ctx, source)
+	reason, err := s.validateDockerRollback(ctx, source, true)
 	if err != nil {
 		return identity, err
 	}
