@@ -19,6 +19,7 @@ const props = withDefaults(defineProps<{
   history?: MetricsHistory | null
   definitions?: MetricDefinition[]
   line?: TrendLine
+  range?: { from: number; to: number }
   height?: number
   showTime?: boolean
 }>(), { height: 52, showTime: false, definitions: () => [] })
@@ -66,11 +67,30 @@ function render() {
   }
   plot.resize({ width, height: props.height, silent: true })
   const data = chartData.value, color = primary()
-  plot.setOption({ animation: false, grid: { left: 4, right: 4, top: 7, bottom: 7 },
+  const range = props.range
+  const styles = range && root.value ? getComputedStyle(root.value) : null
+  const muted = styles?.getPropertyValue('--edo-muted').trim()
+  const border = styles?.getPropertyValue('--edo-border').trim()
+  const xLabels = { color: muted, fontSize: 11, hideOverlap: true, formatter: (value: number) => timeLabel(value).slice(0, 5) }
+  plot.setOption({ animation: false, grid: range
+    ? { left: 4, right: 16, top: 12, bottom: 4, containLabel: true }
+    : { left: 4, right: 4, top: 7, bottom: 7 },
     tooltip: { trigger: 'axis', showContent: false, axisPointer: { type: 'line', snap: true, lineStyle: { color: '#94a3b8', width: 1, type: 'dashed' } } },
-    xAxis: { type: 'time', show: false, min: props.history ? Date.parse(props.history.from) : undefined, max: props.history ? Date.parse(props.history.to) : undefined, boundaryGap: false },
-    yAxis: { type: 'value', show: false, min: 0, max: (extent: { max: number }) => Math.max(props.line ? 0.01 : 1, (extent.max || 0) * 1.15) },
-    series: series.value.map((metric, i) => ({ id: metric.key, name: metric.name, type: 'line', smooth: false, connectNulls: false, showSymbol: data[0].length === 1, symbol: 'circle', symbolSize: 5,
+    xAxis: range ? { type: 'time', min: range.from * 1000, max: range.to * 1000, boundaryGap: false,
+      splitNumber: Math.max(2, Math.floor(width / 95)), axisLine: { lineStyle: { color: border } },
+      axisLabel: xLabels, axisTick: { show: false } }
+      : { type: 'time', show: false, min: props.history ? Date.parse(props.history.from) : undefined, max: props.history ? Date.parse(props.history.to) : undefined, boundaryGap: false },
+    yAxis: range ? { type: 'value', min: 0, splitNumber: 3,
+      axisLabel: { color: muted, fontSize: 11, hideOverlap: true, formatter: (v: number) => props.line?.format(v) },
+      splitLine: { lineStyle: { color: border, type: 'dashed' } } }
+      : { type: 'value', show: false, min: 0, max: (extent: { max: number }) => Math.max(props.line ? 0.01 : 1, (extent.max || 0) * 1.15) },
+    series: series.value.map((metric, i) => ({ id: metric.key, name: metric.name, type: 'line', smooth: false, connectNulls: false,
+      showSymbol: !!range || data[0].length === 1, symbol: 'circle',
+      // 长时间窗刚开始采样或中途断采时，仍能看见孤立样本与最新一点。
+      symbolSize: range ? (_: unknown, { dataIndex }: { dataIndex: number }) => {
+        const values = data[i + 1]!
+        return dataIndex === values.length - 1 || (values[dataIndex - 1] == null && values[dataIndex + 1] == null) ? 5 : 0
+      } : 5,
       lineStyle: { color: i ? '#94a3b8' : color, width: 1.7 }, itemStyle: { color: i ? '#94a3b8' : color }, areaStyle: i ? undefined : { color, opacity: 0.08 }, emphasis: { disabled: true },
       data: data[0].map((timestamp, index) => [timestamp * 1000, data[i + 1]?.[index] ?? null]),
     })),
@@ -95,7 +115,7 @@ function focusLatest() {
   }
 }
 
-watch([chartData, () => props.history?.from, () => props.history?.to, () => preferences.theme], () => { void nextTick(render) })
+watch([chartData, () => props.history?.from, () => props.history?.to, () => props.range, () => preferences.theme, locale], () => { void nextTick(render) })
 onMounted(() => { observer = new ResizeObserver(render); if (canvas.value) observer.observe(canvas.value); render() })
 onBeforeUnmount(() => { disposed = true; observer?.disconnect(); plot?.dispose(); plot = undefined })
 </script>

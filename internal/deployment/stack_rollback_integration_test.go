@@ -130,7 +130,7 @@ func TestComposeStackRollbackIntegration(t *testing.T) {
 	for range 2 {
 		s.collectDockerUsage(ctx, &source, key, state)
 	}
-	usage := s.cachedUsage(dockerUsageKey(key, state), cache.SnapshotOK)
+	usage := s.cachedUsage(dockerUsageKey(key, state), cache.SnapshotOK, DefaultRuntimeUsageMinutes, time.Now().UTC())
 	if usage.State != cache.SnapshotOK || len(usage.Samples) != 2 || !usage.Samples[1].At.After(usage.Samples[0].At) {
 		t.Fatalf("两次采样没有形成有效趋势: %+v", usage)
 	}

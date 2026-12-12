@@ -168,7 +168,7 @@ func NewService(
 		logger:           logger,
 		runtimePublishMu: &sync.Mutex{},
 		runtimeSnapshots: cache.NewSnapshotStore[*RuntimeState](2048, 45*time.Second, 5*time.Minute),
-		runtimeUsage:     cache.NewSnapshotStore[[]model.RuntimeUsageSample](2048, time.Minute, 5*time.Minute),
+		runtimeUsage:     cache.NewSnapshotStore[[]model.RuntimeUsageSample](2048, usageFreshFor, usageRetainFor),
 	}
 }
 

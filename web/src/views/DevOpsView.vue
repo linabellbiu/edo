@@ -715,6 +715,8 @@ const currentDeploymentRecords=computed(()=>applicationCards.value.flatMap(card=
 const currentDeploymentIDs=computed(()=>new Set(currentDeploymentRecords.value.map(record=>record.id)))
 const localDeploymentIDs=computed(()=>new Set(currentDeploymentRecords.value.filter(record=>!record.shared_read_only).map(record=>record.id)))
 const staleDeploymentIDs=new Set<string>()
+// 只为正在查看长时间趋势的实例扩大读取范围，沿用原有刷新与权限检查。
+const deploymentUsageRanges=new Map<string,number>()
 
 function clearStaleDeploymentState(){
  const ids=currentDeploymentIDs.value
@@ -724,6 +726,7 @@ function clearStaleDeploymentState(){
  deploymentRuntimeErrors.value=retainCurrentDeploymentState(deploymentRuntimeErrors.value,ids)
  // 正在进行的请求保留 loading 标记，响应回来时再检查当前实例，避免并发重复请求。
  for(const id of staleDeploymentIDs)if(!ids.has(id))staleDeploymentIDs.delete(id)
+ for(const id of deploymentUsageRanges.keys())if(!ids.has(id))deploymentUsageRanges.delete(id)
 }
 watch(currentDeploymentIDs,clearStaleDeploymentState)
 const releasePlanRunnableCounts=computed<Record<string,number>>(()=>Object.fromEntries(releasePlans.value.map(plan=>[plan.id,releasePlanManualApplicationCount(plan)])))
@@ -908,15 +911,28 @@ async function refreshRollbackRecords(){
  const records=mergeDeploymentRecords((response.data.deployments||[]).filter(record=>record.pipeline_run_id===pipelineRunID))
  if(releasePlanResources.open&&pipelineRunID===releasePlanResources.pipelineRunID)releasePlanResources.records=records
 }
+function setDeploymentUsageRange(record:DeploymentRecord,minutes:number){
+ const previous=deploymentUsageRanges.get(record.id)??15
+ const next=minutes===30||minutes===60?minutes:15
+ if(next>15)deploymentUsageRanges.set(record.id,next)
+ else deploymentUsageRanges.delete(record.id)
+ if(next<=previous)return
+ const cached=deploymentRuntimeStates.value[record.id]?.usage
+ if(cached?.from&&cached.to&&Date.parse(cached.to)-Date.parse(cached.from)>=next*60_000)return
+ void loadDeploymentRuntime(record,true)
+}
 async function loadDeploymentRuntime(record:DeploymentRecord,force=false){
  if(record.runtime_deleted_at||!currentDeploymentIDs.value.has(record.id)||staleDeploymentIDs.has(record.id)||!canReadDeployments.value||deploymentRuntimeLoading.value[record.id]||(!force&&deploymentRuntimeStates.value[record.id]))return
  const scope=resourceScopeKey()
  // 控制回执可能先于轮询返回，旧请求不能再覆盖操作结果。
  const previous=deploymentRuntimeStates.value[record.id]
+ const minutes=deploymentUsageRanges.get(record.id)??15
  const current=()=>!planExecutionDisposed&&scope===resourceScopeKey()&&canReadDeployments.value&&currentDeploymentIDs.value.has(record.id)&&deploymentRuntimeStates.value[record.id]===previous
  deploymentRuntimeLoading.value[record.id]=true
  try{
-  const {data}=await client.get<DeploymentRuntimeResponse>(`/deployments/${encodeURIComponent(record.id)}/runtime`,{...resourceReadOptions(),timeout:35_000})
+  const {data}=await client.get<DeploymentRuntimeResponse>(`/deployments/${encodeURIComponent(record.id)}/runtime`,{
+   ...resourceReadOptions(),timeout:35_000,params:minutes>15?{usage_minutes:minutes}:undefined,
+  })
   if(current()){
    if(data.snapshot)deploymentRuntimeSnapshots.value[record.id]=data.snapshot
    if(data.runtime)deploymentRuntimeStates.value[record.id]=data.runtime
@@ -934,7 +950,13 @@ async function loadDeploymentRuntime(record:DeploymentRecord,force=false){
    // 检查期间可能已完成新部署，重新加载列表，不再请求旧实例。
    void refreshApplicationState()
   }
- }finally{if(scope===resourceScopeKey())delete deploymentRuntimeLoading.value[record.id]}
+ }finally{
+  if(scope===resourceScopeKey()){
+   delete deploymentRuntimeLoading.value[record.id]
+   // 在途请求只补读最后一次扩大后的范围，不对每次切换发起并发请求。
+   if(!planExecutionDisposed&&(deploymentUsageRanges.get(record.id)??15)>minutes)void loadDeploymentRuntime(record,true)
+  }
+ }
 }
 async function executeDeploymentRuntimeAction(record:DeploymentRecord,action:'restart'|'stop',replicas?:number){
  if(record.shared_read_only)return
@@ -1105,6 +1127,7 @@ watch([() => scaleDialog.open, resourceScopeKey], ([open, scope], [, previousSco
   deploymentRuntimeStates.value={};deploymentRuntimeSnapshots.value={};deploymentRuntimeErrors.value={};deploymentRuntimeLoading.value={}
   dockerRuntimeContainers.value={};dockerRuntimeSnapshots.value={};dockerRuntimeErrors.value={};dockerRuntimeLoaded.value={};dockerRuntimeLoading.value={};dockerRuntimeRequests.clear()
   staleDeploymentIDs.clear()
+  deploymentUsageRanges.clear()
   scaleDialog.open=false;scaleDialog.record=null;scaleDialog.replicas=null
   rollbackDialog.open=false;rollbackDialog.sourceID='';rollbackDialog.pipelineRunID=''
  }
@@ -2865,9 +2888,13 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
               <ChevronDown v-if="deploymentDetailsAvailable(record)" :class="{expanded:deploymentDetailsOpen(record)}" aria-hidden="true"/>
             </component>
               <ApplicationInstanceUsage
+                :key="resourceScopeKey()+record.id" :instance="recordLocation(record)"
+                :user-id="auth.user?.id" :project-id="planExecutionSelectedProject"
                 :usage="deploymentRuntimeStates[record.id]?.usage"
                 :snapshot="deploymentRuntimeSnapshots[record.id]"
                 :failed="!!deploymentRuntimeErrors[record.id]"
+                :loading="deploymentRuntimeLoading[record.id]"
+                @range-change="setDeploymentUsageRange(record,$event)"
               />
             </div>
             <div class="application-deployment-inline">

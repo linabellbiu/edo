@@ -132,7 +132,7 @@ func TestDockerControlPublishesStateAndDiscardsLateSnapshots(t *testing.T) {
 		t.Fatal("指标采集未等到容器控制完成")
 	}
 	<-done
-	if history := s.cachedUsage(oldKey, cache.SnapshotOK); len(history.Samples) != 1 || history.State != cache.SnapshotOK {
+	if history := s.cachedUsage(oldKey, cache.SnapshotOK, 60, time.Now().UTC()); len(history.Samples) != 1 || history.State != cache.SnapshotOK {
 		t.Fatalf("旧指标不应回填: %+v", history)
 	}
 	check(true, cache.SnapshotPending)

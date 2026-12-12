@@ -26,7 +26,7 @@ function harness({ allowed = true, executeAllowed = true, logsAllowed = true, te
     get: async (path, options) => {
       requests.push(path)
       if (path.endsWith('/repository-refs')) return { data: { branches: [{ name: 'main', sha: 'commit-main' }], tags: [], manual_sources: [{ id: 'source', name: '代码源' }], artifacts: [{ id: 'old-artifact', name: '已有镜像', kind: 'oci_image' }], permission_warnings: options?.params?.manual_run ? permissionWarnings : undefined } }
-      if (path.endsWith('/runtime')) return new Promise((resolve, reject) => runtimePending.push({ resolve, reject }))
+      if (path.endsWith('/runtime')) return new Promise((resolve, reject) => runtimePending.push({ path, minutes: options?.params?.usage_minutes, resolve, reject }))
       return { data: { applications: [...state.applications.value], pipeline_runs: [...state.runs.value], deployment_plans: [...state.deploymentPlans.value], deployments: [...state.deployments.value], containers: [] } }
     },
   }
@@ -762,6 +762,69 @@ function singleDockerInstance(){
   state.deploymentRuntimeStates.value.docker={deployment_id:record.id,kind:'docker',resource_id:id,state:'running',running:true}
   return {...context,record,id}
 }
+
+async function finishRuntimeUsage(request, record, cpu) {
+  request.resolve({data:{runtime:{
+    deployment_id:record.id,kind:'docker',running:true,state:'running',
+    usage:{state:'ok',interval_seconds:60,samples:[{at:new Date().toISOString(),cpu_millicores:cpu,memory_bytes:1024}]},
+  }}})
+  await new Promise(resolve=>setImmediate(resolve))
+}
+
+test('实例趋势读取期间从 15 切到 30 再到 60 分钟，只补读最后一次选择，收起后恢复默认范围', async () => {
+  const {state,record,runtimePending}=singleDockerInstance()
+  const ranges=()=>runtimePending.map(request=>request.minutes)
+  state.refreshVisibleDeploymentRuntime()
+  assert.deepEqual(ranges(),[undefined])
+  state.setDeploymentUsageRange(record,30)
+  state.setDeploymentUsageRange(record,60)
+  assert.deepEqual(ranges(),[undefined],'切换跨度不打断在途请求或另起并发读取')
+  await finishRuntimeUsage(runtimePending[0],record,1)
+  assert.deepEqual(ranges(),[undefined,60],'初始摘要返回后只补读最后一次选择的 60 分钟')
+  await finishRuntimeUsage(runtimePending[1],record,2)
+  assert.equal(state.deploymentRuntimeStates.value[record.id].usage.samples[0].cpu_millicores,2)
+  state.refreshVisibleDeploymentRuntime()
+  assert.deepEqual(ranges(),[undefined,60,60])
+  state.setDeploymentUsageRange(record,0)
+  await finishRuntimeUsage(runtimePending[2],record,3)
+  assert.deepEqual(ranges(),[undefined,60,60],'收起后不再补读已取消的趋势范围')
+  state.refreshVisibleDeploymentRuntime()
+  assert.deepEqual(ranges(),[undefined,60,60,undefined],'收起后原有刷新应恢复默认跨度')
+  state.setDeploymentUsageRange(record,30)
+  state.setDeploymentUsageRange(record,0)
+  await finishRuntimeUsage(runtimePending[3],record,4)
+  assert.deepEqual(ranges(),[undefined,60,60,undefined],'初始范围返回前已收起，不再补读 30 分钟')
+})
+
+test('同一 Docker 运行时的两个实例独立选择趋势跨度，5 和 15 分钟复用默认数据', async () => {
+  const {state,record,runtimePending}=singleDockerInstance()
+  const target={...state.deploymentPlans.value[0].deployment_target,id:'worker-target',container_name:'worker'}
+  const worker={...record,id:'worker',target_id:target.id,deployment_plan_id:'worker-plan',container_name:target.container_name}
+  state.deploymentPlans.value.push({id:worker.deployment_plan_id,kind:'docker',deployment_target:target})
+  state.applications.value[0].workflows[0].stages[0].tasks.push({type:'deploy',config:{deployment_plan_id:worker.deployment_plan_id}})
+  state.deployments.value.push(worker)
+  const calls=item=>runtimePending.filter(request=>request.path==='/deployments/'+item.id+'/runtime')
+  state.refreshVisibleDeploymentRuntime()
+  for(const item of [record,worker])await finishRuntimeUsage(calls(item)[0],item,1)
+  state.setDeploymentUsageRange(record,5)
+  state.setDeploymentUsageRange(record,15)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(runtimePending.length,2,'默认范围内切换不应另外请求运行状态')
+  state.setDeploymentUsageRange(record,30)
+  state.setDeploymentUsageRange(worker,60)
+  await finishRuntimeUsage(calls(worker)[1],worker,20)
+  await finishRuntimeUsage(calls(record)[1],record,10)
+  state.refreshVisibleDeploymentRuntime()
+  assert.deepEqual(calls(record).map(request=>request.minutes),[undefined,30,30])
+  assert.deepEqual(calls(worker).map(request=>request.minutes),[undefined,60,60])
+  await finishRuntimeUsage(calls(record)[2],record,11)
+  await finishRuntimeUsage(calls(worker)[2],worker,21)
+  state.setDeploymentUsageRange(worker,15)
+  state.refreshVisibleDeploymentRuntime()
+  assert.deepEqual(calls(record).map(request=>request.minutes),[undefined,30,30,30])
+  assert.deepEqual(calls(worker).map(request=>request.minutes),[undefined,60,60,undefined])
+  for(const item of [record,worker])await finishRuntimeUsage(calls(item)[3],item,2)
+})
 
 test('容器操作完成后忽略迟到的刷新结果，重建后同名旧容器不能用于日志和终端',async()=>{
   const {state,record,id,runtimePending}=singleDockerInstance()

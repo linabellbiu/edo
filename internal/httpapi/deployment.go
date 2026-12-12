@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
@@ -114,8 +115,20 @@ func (h deploymentHandler) locationObservation(c *gin.Context) {
 }
 
 func (h deploymentHandler) runtimeState(c *gin.Context) {
+	minutes := deployment.DefaultRuntimeUsageMinutes
+	query, err := url.ParseQuery(c.Request.URL.RawQuery)
+	if values := query["usage_minutes"]; err != nil || len(values) > 1 {
+		h.writeRuntimeError(c, "deployment_runtime_state", deployment.ErrRuntimeUsageMinutes)
+		return
+	} else if len(values) == 1 {
+		minutes, err = strconv.Atoi(values[0])
+		if err != nil || strconv.Itoa(minutes) != values[0] {
+			h.writeRuntimeError(c, "deployment_runtime_state", deployment.ErrRuntimeUsageMinutes)
+			return
+		}
+	}
 	actor, _ := currentUser(c)
-	state, snapshot, err := h.service.CachedRuntimeState(deployment.WithLocationReader(c.Request.Context(), actor), c.Param("id"))
+	state, snapshot, err := h.service.CachedRuntimeStateForUsage(deployment.WithLocationReader(c.Request.Context(), actor), c.Param("id"), minutes)
 	if err != nil {
 		h.writeRuntimeError(c, "deployment_runtime_state", err)
 		return
@@ -232,6 +245,8 @@ func (h deploymentHandler) writeRuntimeError(c *gin.Context, operation string, e
 	h.logger.Warn(message, "operation", operation, "request_id", requestIDFrom(c),
 		"deployment_id", c.Param("id"), "container_id", c.Param("container_id"), "err", err)
 	switch {
+	case errors.Is(err, deployment.ErrRuntimeUsageMinutes):
+		writeError(c, http.StatusBadRequest, "invalid_usage_minutes", deployment.ErrRuntimeUsageMinutes.Error())
 	case errors.Is(err, deployment.ErrContainerControlBusy):
 		writeError(c, http.StatusConflict, "container_control_busy", deployment.ErrContainerControlBusy.Error())
 	case errors.Is(err, deployment.ErrComposeLockUnavailable):

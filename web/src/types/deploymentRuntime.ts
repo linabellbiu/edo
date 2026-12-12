@@ -5,6 +5,8 @@ export type ContainerControlAction = 'restart' | 'stop' | 'recreate'
 export interface RuntimeUsage {
   state: ResourceSnapshot['state']
   interval_seconds: number
+  from?: string
+  to?: string
   samples?: { at: string; cpu_millicores: number; memory_bytes: number }[]
 }
 export interface ContainerControlPreview {

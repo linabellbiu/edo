@@ -19,6 +19,17 @@ import (
 
 // CachedRuntimeState 只读取后台展示快照，运行操作的预检仍核对实际实例。
 func (s *Service) CachedRuntimeState(ctx context.Context, id string) (*RuntimeState, cache.SnapshotStatus, error) {
+	return s.CachedRuntimeStateForUsage(ctx, id, DefaultRuntimeUsageMinutes)
+}
+
+// CachedRuntimeStateForUsage 只改变返回的用量时间范围，沿用当前项目和共享位置的访问校验。
+func (s *Service) CachedRuntimeStateForUsage(ctx context.Context, id string, minutes int) (*RuntimeState, cache.SnapshotStatus, error) {
+	switch minutes {
+	case 5, DefaultRuntimeUsageMinutes, 30, maxRuntimeUsageMinutes:
+	default:
+		s.logger.WarnContext(ctx, "运行实例用量时间范围无效", "operation", "deployment_runtime_usage_range", "deployment_id", id, "err", ErrRuntimeUsageMinutes)
+		return nil, cache.SnapshotStatus{}, ErrRuntimeUsageMinutes
+	}
 	id = strings.TrimSpace(id)
 	record, err := s.currentDeployment(ctx, id)
 	if errors.Is(err, ErrDeploymentNotFound) && id != "" && len(id) <= 36 {
@@ -31,7 +42,7 @@ func (s *Service) CachedRuntimeState(ctx context.Context, id string) (*RuntimeSt
 			if shared.Platform == model.DeploymentKubernetes && (s.kube == nil || shared.KubernetesUID == "") {
 				return nil, cache.SnapshotStatus{State: cache.SnapshotUnavailable}, nil
 			}
-			state, status, err := s.cachedRuntimeState(ctx, shared, true)
+			state, status, err := s.cachedRuntimeState(ctx, shared, true, minutes)
 			if err != nil || state == nil {
 				return nil, status, err
 			}
@@ -46,10 +57,10 @@ func (s *Service) CachedRuntimeState(ctx context.Context, id string) (*RuntimeSt
 	if err != nil {
 		return nil, cache.SnapshotStatus{}, err
 	}
-	return s.cachedRuntimeState(ctx, record, false)
+	return s.cachedRuntimeState(ctx, record, false, minutes)
 }
 
-func (s *Service) cachedRuntimeState(ctx context.Context, record *model.DeploymentRecord, shared bool) (*RuntimeState, cache.SnapshotStatus, error) {
+func (s *Service) cachedRuntimeState(ctx context.Context, record *model.DeploymentRecord, shared bool, minutes int) (*RuntimeState, cache.SnapshotStatus, error) {
 	id := record.ID
 	if record.Platform == model.DeploymentKubernetes && s.kube != nil {
 		state, stamp, err := s.kube.CachedDeploymentState(ctx, record.RuntimeID, record.Namespace, record.WorkloadName, record.KubernetesUID)
@@ -58,7 +69,7 @@ func (s *Service) cachedRuntimeState(ctx context.Context, record *model.Deployme
 		}
 		view := kubernetesRuntimeState(id, *state)
 		if state.UsageReadable && (shared || s.canReadRuntimeUsage(ctx, record)) {
-			view.Usage = s.cachedUsage(kubernetesUsageKey(record, state), stamp.State)
+			view.Usage = s.cachedUsage(kubernetesUsageKey(record, state), stamp.State, minutes, time.Now().UTC())
 		}
 		return view, stamp, nil
 	}
@@ -70,7 +81,7 @@ func (s *Service) cachedRuntimeState(ctx context.Context, record *model.Deployme
 	state, status := s.runtimeSnapshots.Get(key, time.Now())
 	if state != nil && len(state.usageContainers) > 0 && (shared || s.canReadRuntimeUsage(ctx, record)) {
 		view := *state
-		view.Usage = s.cachedUsage(dockerUsageKey(key, state), status.State)
+		view.Usage = s.cachedUsage(dockerUsageKey(key, state), status.State, minutes, time.Now().UTC())
 		return &view, status, nil
 	}
 	return state, status, nil

@@ -99,9 +99,16 @@ func TestSharedApplicationLocationsOnlyCurrentAuthorizedRuntime(t *testing.T) {
 		state.ResourceID != "" || state.Usage == nil || len(state.Usage.Samples) != 1 || state.Usage.Samples[0].CPUMillicores != 15 {
 		t.Fatalf("仅共享运行摘要: %+v %+v %v", state, status, err)
 	}
+	if state, _, err := s.CachedRuntimeStateForUsage(ctx, docker.ID, 60); err != nil || state == nil || state.ResourceID != "" ||
+		state.StopConfigured || state.Output != "" || state.Usage == nil || state.Usage.To.Sub(state.Usage.From) != time.Hour || len(state.Usage.Samples) != 1 {
+		t.Fatalf("共享位置展开图表只能读取当前授权的用量: %+v %v", state, err)
+	}
 	must(db.Model(&model.Host{}).Where("uuid = ?", dockerTestHostID).Update("department_id", "other").Error)
 	check(k8s.ID)
 	denied(docker.ID)
+	if state, _, err := s.CachedRuntimeStateForUsage(ctx, docker.ID, 60); !errors.Is(err, ErrDeploymentNotFound) || state != nil {
+		t.Fatalf("目标主机移出授权范围后仍能展开历史: %+v %v", state, err)
+	}
 	must(db.Model(&model.Host{}).Where("uuid = ?", dockerTestHostID).Update("department_id", dept).Error)
 
 	must(db.Create(&model.ProjectInfrastructureAuthorization{ProjectID: target}).Error)

@@ -10,12 +10,15 @@ const antTheme = computed(() => ({
   algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm,
 }))
 
+const end = Date.UTC(2026, 11, 12, 9, 0, 0)
 const usage = {
-  state: 'ok', interval_seconds: 30,
-  samples: [8, 13, 4, 14, 10, 9, 20, 14, 25, 10, 28, 16].map((cpu, i) => ({
-    at: new Date(Date.UTC(2026, 11, 12, 8, 0, 30 * i)).toISOString(),
-    cpu_millicores: cpu, memory_bytes: (12 + i + cpu / 4) * 1024 ** 2,
-  })),
+  state: 'ok' as const, interval_seconds: 30,
+  from: new Date(end - 3600_000).toISOString(), to: new Date(end).toISOString(),
+  samples: Array.from({ length: 120 }, (_, i) => ({
+    at: new Date(end - (119 - i) * 30_000).toISOString(),
+    cpu_millicores: Math.round(14 + 8 * Math.sin(i / 4) + (i % 17 === 0 ? 120 - i : i % 5)),
+    memory_bytes: (12 + Math.floor(i / 12) + i % 3) * 1024 ** 2,
+  })).filter((_, i) => i < 40 || i > 47),
 }
 const instances = [
   { name: 'edo-demo-web', location: '测试集群 · demo', kind: 'Kubernetes', status: '运行中', tone: 'success', time: '2026/11/17 22:52:19', namespace: 'demo', workload: 'edo-demo-web', replicas: '1 / 1 就绪', replicaTone: 'is-ready', image: 'uhub.service.ucloud.cn/zrt-application/edo-demo-web:v0.0.8' },
@@ -41,7 +44,7 @@ const instances = [
             <span class="apps-status" :class="'tone-' + item.tone"><i aria-hidden="true"/>{{ item.status }}</span>
             <time>{{ item.time }}</time>
           </div>
-          <ApplicationInstanceUsage :usage="item.status === '已停止' ? undefined : usage" />
+          <ApplicationInstanceUsage :instance="item.name" :usage="item.status === '已停止' ? undefined : usage" />
           </div>
           <div class="application-deployment-inline">
             <dl class="application-instance-meta">

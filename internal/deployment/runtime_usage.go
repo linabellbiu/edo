@@ -4,9 +4,10 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"math"
-	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -19,9 +20,21 @@ import (
 	"edo/internal/model"
 )
 
+const (
+	DefaultRuntimeUsageMinutes = 15
+	maxRuntimeUsageMinutes     = 60
+	usagePointsPerMinute       = 4
+	usageFreshFor              = time.Minute
+	usageRetainFor             = 5 * time.Minute
+)
+
+var ErrRuntimeUsageMinutes = errors.New("资源用量的时间范围请选择 5、15、30 或 60 分钟")
+
 type RuntimeUsage struct {
 	State           string                     `json:"state"`
 	IntervalSeconds int                        `json:"interval_seconds"`
+	From            time.Time                  `json:"from"`
+	To              time.Time                  `json:"to"`
 	Samples         []model.RuntimeUsageSample `json:"samples,omitempty"`
 }
 
@@ -92,18 +105,47 @@ func (s *Service) saveUsage(key string, point model.RuntimeUsageSample, now time
 	if len(points) > 0 && !point.At.After(points[len(points)-1].At) {
 		return
 	}
-	// 仅保留最近 15 分钟，最多 60 个点。读者持有的切片始终不可变。
-	first := max(0, len(points)-59)
-	for first < len(points) && point.At.Sub(points[first].At) > 15*time.Minute {
+	// 只在写入时复制一次，不能覆盖并发读者仍持有的历史切片。
+	first := max(0, len(points)+1-maxRuntimeUsageMinutes*usagePointsPerMinute)
+	cutoff := now.Add(-maxRuntimeUsageMinutes * time.Minute)
+	for first < len(points) && points[first].At.Before(cutoff) {
 		first++
 	}
-	s.runtimeUsage.Put(key, append(slices.Clone(points[first:]), point), point.At)
+	next := make([]model.RuntimeUsageSample, len(points)-first+1)
+	copy(next, points[first:])
+	next[len(next)-1] = point
+	s.runtimeUsage.Put(key, next, point.At)
 }
 
-func (s *Service) cachedUsage(key, state string) *RuntimeUsage {
-	points, status := s.runtimeUsage.Get(key, time.Now())
-	if state == cache.SnapshotStale && status.State == cache.SnapshotOK {
-		status.State = cache.SnapshotStale
+func (s *Service) cachedUsage(key, state string, minutes int, now time.Time) *RuntimeUsage {
+	points, status := s.runtimeUsage.Get(key, now)
+	usage := &RuntimeUsage{
+		State: status.State, IntervalSeconds: 30,
+		From: now.Add(-time.Duration(minutes) * time.Minute), To: now,
 	}
-	return &RuntimeUsage{State: status.State, IntervalSeconds: 30, Samples: points}
+	if len(points) == 0 {
+		return usage
+	}
+	// 主机时钟可能略快。未来的样本暂不展示，也不能让上一次实测值看起来更新。
+	end := len(points)
+	for end > 0 && points[end-1].At.After(now) {
+		end--
+	}
+	if end == 0 {
+		usage.State = cache.SnapshotPending
+		return usage
+	}
+	age := now.Sub(points[end-1].At)
+	if age >= usageRetainFor {
+		usage.State = cache.SnapshotUnavailable
+		return usage
+	}
+	if state == cache.SnapshotStale || age >= usageFreshFor {
+		usage.State = cache.SnapshotStale
+	}
+	// 以服务端当前时间裁切，不按点数推算时间。只读视图限制容量，不复制整段历史。
+	first := sort.Search(end, func(i int) bool { return !points[i].At.Before(usage.From) })
+	first = max(first, end-minutes*usagePointsPerMinute)
+	usage.Samples = points[first:end:end]
+	return usage
 }

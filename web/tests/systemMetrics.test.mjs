@@ -174,5 +174,20 @@ test('ECharts 首次绘制与重复刷新保留时间轴、断档和单点，卸
   props.history = history([sample(0), sample(40)])
   state.render()
   assert.equal(plots[0].options.series[0].data[1][1], null)
+  const end = baseTime / 1000
+  props.history = null
+  props.line = { name: 'CPU', timestamps: [end-200, end-100, end-30, end], values: [5, null, 6, 8], format: String }
+  props.range = { from: end-3600, to: end }
+  state.render()
+  const { xAxis, series } = plots[0].options
+  assert.equal(xAxis.min, baseTime - 3600_000, '一小时内仅有几分钟采样时，时间轴仍从一小时前开始')
+  assert.equal(xAxis.max, baseTime)
+  assert.equal(series[0].connectNulls, false)
+  assert.equal(series[0].showSymbol, true)
+  assert.ok(series[0].symbolSize(5, { dataIndex: 0 }) > 0, '断采前孤立点应可见')
+  assert.ok(series[0].symbolSize(8, { dataIndex: 3 }) > 0, '最新采样应可见')
+  props.range = { from: end-300, to: end }
+  state.render()
+  assert.equal(plots[0].options.xAxis.min, baseTime - 300_000)
   t.after(() => { unmount.forEach(fn => fn()); scope.stop(); assert.equal(plots[0].destroyed, true) })
 })
