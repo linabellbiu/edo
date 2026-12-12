@@ -179,7 +179,7 @@ func TestDomainTaskRemovalAndWorkflowDeletion(t *testing.T) {
 		if wf != "" {
 			nodeID = task.ID
 		}
-		b := model.ApplicationDomain{ID: uuid.NewString(), WorkflowID: wf, ApplicationID: app.ID, NodeID: nodeID, ProjectID: app.ProjectID, DepartmentID: app.DepartmentID, Name: uuid.NewString() + ".example.com", Status: "active", Claim: "lease"}
+		b := model.ApplicationDomain{ID: uuid.NewString(), WorkflowID: wf, ApplicationID: app.ID, NodeID: nodeID, ProjectID: app.ProjectID, DepartmentID: app.DepartmentID, Name: uuid.NewString() + ".example.com", Status: "active", Claim: "lease", NextAttempt: time.Now().UTC()}
 		if err := db.Create(&b).Error; err != nil {
 			t.Fatal(err)
 		}

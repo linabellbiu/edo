@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -128,9 +129,10 @@ func TestApplicationDomainHTTPPermissionsAndLifetime(t *testing.T) {
 	if err := f.db.WithContext(scope).Create(&wf).Error; err != nil {
 		t.Fatal(err)
 	}
+	now := time.Now().UTC()
 	bindings := []model.ApplicationDomain{
-		{ID: uuid.NewString(), ApplicationID: ownerApp.ID, DomainID: zoneID, Name: "demo.example.com", Status: "pending", ProjectID: project.ID, DepartmentID: project.DepartmentID},
-		{ID: uuid.NewString(), ApplicationID: ownerApp.ID, DomainID: zoneID, Name: "test.example.com", Status: "active", ProjectID: project.ID, DepartmentID: project.DepartmentID, WorkflowID: wf.ID, NodeID: "register", DeploymentID: uuid.NewString(), PipelineRunID: uuid.NewString()},
+		{ID: uuid.NewString(), ApplicationID: ownerApp.ID, DomainID: zoneID, Name: "demo.example.com", Status: "pending", ProjectID: project.ID, DepartmentID: project.DepartmentID, NextAttempt: now},
+		{ID: uuid.NewString(), ApplicationID: ownerApp.ID, DomainID: zoneID, Name: "test.example.com", Status: "active", ProjectID: project.ID, DepartmentID: project.DepartmentID, WorkflowID: wf.ID, NodeID: "register", DeploymentID: uuid.NewString(), PipelineRunID: uuid.NewString(), NextAttempt: now},
 	}
 	if err := f.db.WithContext(scope).Create(&bindings).Error; err != nil {
 		t.Fatal(err)

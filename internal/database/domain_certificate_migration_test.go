@@ -155,7 +155,7 @@ func TestDomainCertificateMigration095(t *testing.T) {
 	}
 	add := func(workflow, node, name string, want error) {
 		t.Helper()
-		row := model.ApplicationDomain{ID: uuid.NewString(), ApplicationID: deployment.ApplicationID, ProjectID: project, DepartmentID: department, DomainID: binding.DomainID, WorkflowID: workflow, NodeID: node, Name: name}
+		row := model.ApplicationDomain{ID: uuid.NewString(), ApplicationID: deployment.ApplicationID, ProjectID: project, DepartmentID: department, DomainID: binding.DomainID, WorkflowID: workflow, NodeID: node, Name: name, NextAttempt: then}
 		if err := db.Create(&row).Error; !errors.Is(err, want) {
 			t.Fatalf("工作流和任务唯一约束错误 %s/%s: %v", workflow, node, err)
 		}

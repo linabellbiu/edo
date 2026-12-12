@@ -43,7 +43,7 @@ func TestGatewayAndReminderReferencesRecheckedOnMove(t *testing.T) {
 		t.Fatalf("准备迁移计划失败: %v %+v", err, before.Blockers)
 	}
 	// 同一部门内其他项目也可能使用这个解析区域管理证书。
-	cert := model.DomainCertificate{ID: uuid.NewString(), ProjectID: target, DepartmentID: database.DefaultDepartmentID, DomainID: domain.ID, Name: domain.Name}
+	cert := model.DomainCertificate{ID: uuid.NewString(), ProjectID: target, DepartmentID: database.DefaultDepartmentID, DomainID: domain.ID, Name: domain.Name, NextAttempt: time.Now().UTC()}
 	refs := []any{
 		&cert,
 		&model.CertificateTarget{ID: uuid.NewString(), ProjectID: source, CertificateID: uuid.NewString(), Kind: "host", HostID: host.ID},
@@ -102,7 +102,7 @@ func TestApplicationHistoryHonorsBindingAndLifetime(t *testing.T) {
 	source, target := database.DefaultProjectID(database.DefaultDepartmentID), uuid.NewString()
 	repo := model.GitRepository{ID: uuid.NewString(), ProjectID: source, Name: "仓库"}
 	app := model.Application{ID: uuid.NewString(), ProjectID: source, RepositoryID: repo.ID, Name: "应用"}
-	binding := model.ApplicationDomain{ID: uuid.NewString(), ProjectID: source, ApplicationID: app.ID, DomainID: uuid.NewString(), Name: "demo.example.test"}
+	binding := model.ApplicationDomain{ID: uuid.NewString(), ProjectID: source, ApplicationID: app.ID, DomainID: uuid.NewString(), Name: "demo.example.test", NextAttempt: time.Now().UTC()}
 	expiry := time.Now().Add(time.Hour)
 	life := model.ApplicationLifetime{ID: uuid.NewString(), ProjectID: source, ApplicationID: app.ID, ChannelIDs: []string{}, Term: "1d", ExpiresAt: &expiry}
 	for _, row := range []any{&repo, &app, &binding, &life} {
