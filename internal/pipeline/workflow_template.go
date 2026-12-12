@@ -360,7 +360,7 @@ func (s *Service) DeleteWorkflowTemplate(ctx context.Context, id string) error {
 
 func sanitizeWorkflowTemplateInput(input *WorkflowTemplateInput) error {
 	input.Description = strings.TrimSpace(input.Description)
-	if len([]rune(input.Description)) > 500 {
+	if len([]rune(input.Description)) > 500 || workflowHasTaskType(input.Stages, model.WorkflowNodeRegisterDomain) {
 		return ErrInvalidWorkflow
 	}
 	return sanitizeWorkflowInput(&input.WorkflowInput)

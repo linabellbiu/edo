@@ -501,6 +501,8 @@ func (h clusterHandler) writeKubernetesError(c *gin.Context, operation string, e
 		writeError(c, http.StatusBadGateway, "kubernetes_unreachable", kube.ErrClusterUnreachable.Error())
 	case errors.Is(err, kube.ErrClusterExists):
 		writeError(c, http.StatusConflict, "kubernetes_cluster_exists", kube.ErrClusterExists.Error())
+	case errors.Is(err, kube.ErrCertificateReferenced):
+		writeError(c, http.StatusConflict, "kubernetes_cluster_certificate_referenced", kube.ErrCertificateReferenced.Error())
 	case errors.Is(err, kube.ErrClusterNotFound):
 		writeError(c, http.StatusNotFound, "kubernetes_cluster_not_found", kube.ErrClusterNotFound.Error())
 	case errors.Is(err, secret.ErrUnavailable):

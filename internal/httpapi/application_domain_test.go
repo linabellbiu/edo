@@ -38,7 +38,7 @@ func TestApplicationDomainHTTPPermissionsAndLifetime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	role := createRoleForHTTPTest(t, f.router, f.cookie, "domain-maintainer", []string{"application.read", "application.update", "dns.read", "dns.update"})
+	role := createRoleForHTTPTest(t, f.router, f.cookie, "domain-maintainer", []string{"application.read", "application.update", "dns.read", "dns.update", "workflow.read"})
 	if err := grantProjectRole(ctx, deps.Access, admin, project.ID, member.ID, role); err != nil {
 		t.Fatal(err)
 	}
@@ -57,10 +57,20 @@ func TestApplicationDomainHTTPPermissionsAndLifetime(t *testing.T) {
 	domain := request(f.cookie, http.MethodPost, "/dns/domains", map[string]any{"name": "example.com", "account_id": operationsID(t, account, "account")}, http.StatusCreated)
 	zoneID := operationsID(t, domain, "domain")
 	policy := "/dns/domains/" + zoneID + "/registration"
-	settings := map[string]any{"enabled": true, "gateway": "apisix", "admin_url": "https://gateway.example.com", "admin_key": "mock-admin-key", "record_type": "A", "record_value": "192.0.2.10"}
-	request(userCookie, http.MethodGet, policy, nil, http.StatusForbidden)
-	request(userCookie, http.MethodPut, policy, settings, http.StatusForbidden)
-	request(f.cookie, http.MethodPut, policy, settings, http.StatusNoContent)
+	settings := map[string]any{"enabled": true, "subdomain": "*", "gateway": "apisix", "admin_url": "https://gateway.example.com", "admin_key": "mock-admin-key", "record_type": "A", "record_value": "192.0.2.10"}
+	request(userCookie, http.MethodGet, policy, nil, http.StatusOK)
+	request(userCookie, http.MethodPut, policy, settings, http.StatusNoContent)
+	reader, err := deps.Accounts.CreateUser(ctx, "domain-reader", "应用使用者", "correct horse battery staple")
+	if err != nil {
+		t.Fatal(err)
+	}
+	readerRole := createRoleForHTTPTest(t, f.router, f.cookie, "domain-consumer", []string{"application.read", "workflow.read"})
+	if err := grantProjectRole(ctx, deps.Access, admin, project.ID, reader.ID, readerRole); err != nil {
+		t.Fatal(err)
+	}
+	readerCookie := loginForDepartmentTest(t, f.router, reader.Username)
+	request(readerCookie, http.MethodGet, policy, nil, http.StatusForbidden)
+	request(readerCookie, http.MethodPut, policy, settings, http.StatusForbidden)
 	if operationsObject(t, request(f.cookie, http.MethodGet, policy, nil, http.StatusOK), "policy")["has_admin_key"] != true {
 		t.Fatal("网关密钥未保存")
 	}
@@ -113,7 +123,27 @@ func TestApplicationDomainHTTPPermissionsAndLifetime(t *testing.T) {
 	if err := json.Unmarshal(r.Body.Bytes(), &body); err != nil || body.Message != applifetime.ErrVersion.Error() {
 		t.Fatalf("错误提示不符: %s %v", r.Body.String(), err)
 	}
-	request(userCookie, http.MethodPost, workspace, map[string]string{"domain_id": zoneID, "label": "demo"}, http.StatusAccepted)
+	request(userCookie, http.MethodPost, workspace, map[string]string{"domain_id": zoneID, "label": "demo"}, http.StatusNotFound)
+	wf := model.ReleaseWorkflow{ID: uuid.NewString(), ApplicationID: ownerApp.ID, Name: "测试", CreatedBy: admin.ID}
+	if err := f.db.WithContext(scope).Create(&wf).Error; err != nil {
+		t.Fatal(err)
+	}
+	bindings := []model.ApplicationDomain{
+		{ID: uuid.NewString(), ApplicationID: ownerApp.ID, DomainID: zoneID, Name: "demo.example.com", Status: "pending", ProjectID: project.ID, DepartmentID: project.DepartmentID},
+		{ID: uuid.NewString(), ApplicationID: ownerApp.ID, DomainID: zoneID, Name: "test.example.com", Status: "active", ProjectID: project.ID, DepartmentID: project.DepartmentID, WorkflowID: wf.ID, NodeID: "register", DeploymentID: uuid.NewString(), PipelineRunID: uuid.NewString()},
+	}
+	if err := f.db.WithContext(scope).Create(&bindings).Error; err != nil {
+		t.Fatal(err)
+	}
+	wfPath := "/applications/" + ownerApp.ID + "/workflows/" + wf.ID + "/domains"
+	var taskView dnsmanager.WorkflowDomains
+	r = request(readerCookie, http.MethodGet, wfPath, nil, http.StatusOK)
+	assertOperationsRedacted(t, r, "gateway.example.com")
+	if err := json.Unmarshal(r.Body.Bytes(), &taskView); err != nil || len(taskView.Domains) != 1 || len(taskView.Bindings) != 1 || taskView.Bindings[0].ID != bindings[1].ID || taskView.Bindings[0].WorkflowID != wf.ID {
+		t.Fatalf("流水线可用区域或绑定不符: %s %v", r.Body.String(), err)
+	}
+	request(readerCookie, http.MethodGet, "/applications/"+ownerApp.ID+"/workflows/"+uuid.NewString()+"/domains", nil, http.StatusNotFound)
+	request(readerCookie, http.MethodDelete, workspace, map[string]string{"id": bindings[1].ID}, http.StatusForbidden)
 	request(f.cookie, http.MethodPut, policy, map[string]any{"enabled": false, "version": 1}, http.StatusNoContent)
 	if p := otherPolicy(); p["enabled"] != true || p["subdomain"] != "other" || p["version"] != float64(1) {
 		t.Fatalf("另一个项目的注册开关被改写: %v", p)
@@ -121,11 +151,12 @@ func TestApplicationDomainHTTPPermissionsAndLifetime(t *testing.T) {
 	r = request(userCookie, http.MethodGet, workspace, nil, http.StatusOK)
 	assertOperationsRedacted(t, r, "gateway.example.com")
 	var paused dnsmanager.Workspace
-	if err := json.Unmarshal(r.Body.Bytes(), &paused); err != nil || len(paused.Domains) != 0 || paused.Binding == nil || paused.Binding.Name != "demo.example.com" || paused.Binding.Status != "pending" {
+	if err := json.Unmarshal(r.Body.Bytes(), &paused); err != nil || len(paused.Domains) != 0 || len(paused.Bindings) != 2 || paused.Bindings[0].Name != "demo.example.com" || paused.Bindings[0].Status != "pending" {
 		t.Fatalf("暂停自动注册未保留已申请的域名: %s %v", r.Body.String(), err)
 	}
-	request(userCookie, http.MethodDelete, workspace, map[string]string{"id": paused.Binding.ID}, http.StatusAccepted)
-	if operationsObject(t, request(userCookie, http.MethodGet, workspace, nil, http.StatusOK), "binding")["status"] != "releasing" {
+	request(userCookie, http.MethodDelete, workspace, map[string]string{"id": paused.Bindings[0].ID}, http.StatusAccepted)
+	r = request(userCookie, http.MethodGet, workspace, nil, http.StatusOK)
+	if err := json.Unmarshal(r.Body.Bytes(), &paused); err != nil || len(paused.Bindings) != 2 || paused.Bindings[0].Status != "releasing" || paused.Bindings[1].Status != "active" {
 		t.Fatal("关闭自动注册后仍应允许释放已有域名")
 	}
 
@@ -137,7 +168,7 @@ func TestApplicationDomainHTTPPermissionsAndLifetime(t *testing.T) {
 	base := "/applications/" + shared
 	request(userCookie, http.MethodGet, base+"/domain", nil, http.StatusForbidden)
 	request(userCookie, http.MethodPut, base+"/lifetime", input, http.StatusForbidden)
-	request(userCookie, http.MethodPost, base+"/domain", map[string]string{"domain_id": zoneID}, http.StatusForbidden)
+	request(userCookie, http.MethodGet, base+"/workflows/"+wf.ID+"/domains", nil, http.StatusForbidden)
 	request(userCookie, http.MethodDelete, base+"/domain", map[string]string{"id": uuid.NewString()}, http.StatusForbidden)
 	request(f.cookie, http.MethodPut, base+"/lifetime", input, http.StatusConflict)
 	ownerChannel := f.createChannel(t, "owner-channel")

@@ -52,7 +52,13 @@ func (d *challengeDNS) DeleteRecords(ctx context.Context, zone string, records [
 }
 
 func TestACMEOrdersAndRenewal(t *testing.T) {
-	const name = "demo.example.test"
+	for _, name := range []string{"demo.example.test", "*.demo.example.test"} {
+		t.Run(name, func(t *testing.T) { testACMEOrder(t, name) })
+	}
+}
+
+func testACMEOrder(t *testing.T, name string) {
+	baseName, wildcard := strings.CutPrefix(name, "*.")
 	var mu sync.Mutex
 	var der []byte
 	var account, validated bool
@@ -88,7 +94,7 @@ func TestACMEOrdersAndRenewal(t *testing.T) {
 			if validated {
 				status = "valid"
 			}
-			write(map[string]any{"status": status, "identifier": map[string]string{"type": "dns", "value": name}, "challenges": []map[string]string{{"type": "dns-01", "url": base + "/accept", "token": "challenge"}}})
+			write(map[string]any{"status": status, "identifier": map[string]string{"type": "dns", "value": baseName}, "wildcard": wildcard, "challenges": []map[string]string{{"type": "dns-01", "url": base + "/accept", "token": "challenge"}}})
 		case "/accept":
 			validated = true
 			write(map[string]string{"status": "valid", "type": "dns-01", "url": base + "/accept", "token": "challenge"})

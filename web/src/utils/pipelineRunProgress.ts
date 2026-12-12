@@ -16,7 +16,7 @@ export function pipelineRunProgress(run: PipelineRunProgressRecord) {
   const active = stages.filter(stage => stage.timing?.running)
   const executed = stages.filter(stage => stage.timing && !['pending', 'not_executed', 'unavailable', 'skipped'].includes(stage.timing.state))
   const source = run.current_node_id && run.current_node_id === run.execution_graph?.source.id ? run.execution_graph.source.name : ''
-  const phase = ({ checkout: '拉取代码', build: '构建', deploy: '部署', approval: '审核', manual: '人工放行' } as Record<string, string>)[run.stage || '']
+  const phase = ({ checkout: '拉取代码', build: '构建', deploy: '部署', register_domain: '注册域名', approval: '审核', manual: '人工放行' } as Record<string, string>)[run.stage || '']
   let label = '等待执行', state = 'pending', breathing = false
   if (run.status === 'succeeded') { label = '成功'; state = 'succeeded' }
   else if (run.status === 'failed') { label = '失败'; state = 'failed' }

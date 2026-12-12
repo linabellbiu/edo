@@ -670,7 +670,7 @@ function matchesApplicationFilter(card:ApplicationCard,filter:ApplicationStatusF
 }
 const searchedApplicationCards=computed(()=>{
  const query=applicationSearch.value.trim().toLocaleLowerCase()
- return applicationCards.value.filter(card=>!query||[card.application.name,card.application.description,applicationDomains.value[card.application.id]?.binding?.name,card.repository?.name,...card.workflowSummaries.map(item=>item.workflow.name)].some(value=>value?.toLocaleLowerCase().includes(query)))
+ return applicationCards.value.filter(card=>!query||[card.application.name,card.application.description,...(applicationDomains.value[card.application.id]?.bindings??[]).map(item=>item.name),card.repository?.name,...card.workflowSummaries.map(item=>item.workflow.name)].some(value=>value?.toLocaleLowerCase().includes(query)))
 })
 const applicationFilters=computed(()=>APPLICATION_STATUS_FILTERS.map(key=>({key,label:t(`applicationWorkspace.filters.${key}`),count:searchedApplicationCards.value.filter(card=>matchesApplicationFilter(card,key)).length})))
 const applicationFilterOptions=computed(()=>applicationFilters.value.map(filter=>({value:filter.key,label:`${filter.label} (${filter.count})`})))
@@ -1819,7 +1819,7 @@ function removeApplicationWorkflow(workflow:ApplicationWorkflow){
  const templateLinked=Boolean(workflow.workflow_template_id)
  Modal.confirm({
   title:`${templateLinked?'解除关联并删除':'删除'}流水线“${workflowDisplayName(workflow)}”？`,
-  content:'只删除该应用下的流水线定义，应用、项目共用流水线和历史运行记录不会被删除。正在执行的流水线不能删除。',
+  content:'该流水线注册的域名和网关路由将释放。应用、项目共用流水线和历史运行记录保留。执行中的流水线无法删除。',
   okText:templateLinked?'解除并删除':'删除流水线',cancelText:'取消',okType:'danger',
   async onOk(){
    workflowRemovalID.value=workflow.id
@@ -2818,8 +2818,8 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
         <span class="apps-mark"><Boxes :size="18"/></span>
         <div class="apps-identity-copy">
           <div class="apps-title"><a-tooltip :title="card.application.name" :mouse-enter-delay="0.1"><button class="resource-name" @click="toggleApplicationDetails(card, 'workflows')">{{ card.application.name }}</button></a-tooltip><span v-if="!card.application.is_active" class="apps-inactive">{{ t('applicationCard.inactive') }}</span></div>
-          <ApplicationDomainSummary v-if="applicationDomains[card.application.id]?.binding || applicationDomains[card.application.id]?.lifetime?.expires_at" :summary="applicationDomains[card.application.id]"/>
-          <a-tooltip v-if="card.application.description || !(applicationDomains[card.application.id]?.binding || applicationDomains[card.application.id]?.lifetime?.expires_at)" :title="card.application.description" :mouse-enter-delay="0.1"><p class="apps-description">{{ card.application.description||t('applicationCard.noDescription') }}</p></a-tooltip>
+          <ApplicationDomainSummary v-if="applicationDomains[card.application.id]?.bindings?.length || applicationDomains[card.application.id]?.lifetime?.expires_at" :summary="applicationDomains[card.application.id]"/>
+          <a-tooltip v-if="card.application.description || !(applicationDomains[card.application.id]?.bindings?.length || applicationDomains[card.application.id]?.lifetime?.expires_at)" :title="card.application.description" :mouse-enter-delay="0.1"><p class="apps-description">{{ card.application.description||t('applicationCard.noDescription') }}</p></a-tooltip>
         </div>
       </div>
       <a-tooltip v-else-if="column.key==='repository'" :title="card.repository?.name" :mouse-enter-delay="0.1"><button type="button" class="apps-link apps-repository" :disabled="!card.repository||!auth.canAny(['repository.read'])" @click="openApplicationLink(card)"><GitBranch :size="14"/><span>{{ card.repository?.name||(card.application.repository_id?t('applicationCard.repository'):t('applicationCard.unbound')) }}</span><ArrowUpRight v-if="card.repository&&auth.canAny(['repository.read'])" :size="12"/></button></a-tooltip>

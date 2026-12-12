@@ -29,14 +29,14 @@ func (s *Service) HandleTerminalTaskFailure(
 	}
 	var runID, nodeID, message string
 	switch job.Kind {
-	case "pipeline.build":
+	case "pipeline.build", "pipeline.register_domain":
 		var payload BuildTaskPayload
 		if err := json.Unmarshal(job.Payload, &payload); err != nil || payload.PipelineRunID == "" || payload.WorkflowNodeID == "" {
 			if err == nil {
 				err = errors.New("流水线运行或任务标识为空")
 			}
 			if s.logger != nil {
-				s.logger.Error("流水线构建任务的数据库参数无效", "operation", "pipeline_terminal_failure_payload",
+				s.logger.Error("流水线任务的数据库参数无效", "operation", "pipeline_terminal_failure_payload",
 					"job_id", job.ID, "kind", job.Kind, "err", err)
 			}
 			return nil

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"regexp"
 	"slices"
@@ -30,12 +31,13 @@ import (
 )
 
 var (
-	ErrInvalidCluster     = errors.New("Kubernetes 集群配置无效")
-	ErrClusterExists      = errors.New("Kubernetes 集群名称已存在")
-	ErrClusterNotFound    = errors.New("Kubernetes 集群不存在")
-	ErrUnsafeKubeconfig   = errors.New("kubeconfig 包含不允许的外部命令、文件引用或身份模拟配置")
-	ErrKubeconfigRequired = errors.New("请提供 kubeconfig")
-	ErrClusterUnreachable = errors.New("无法连接 Kubernetes API，请检查集群凭据和网络")
+	ErrInvalidCluster        = errors.New("Kubernetes 集群配置无效")
+	ErrClusterExists         = errors.New("Kubernetes 集群名称已存在")
+	ErrClusterNotFound       = errors.New("Kubernetes 集群不存在")
+	ErrCertificateReferenced = errors.New("集群仍用于证书同步，请先解除关联")
+	ErrUnsafeKubeconfig      = errors.New("kubeconfig 包含不允许的外部命令、文件引用或身份模拟配置")
+	ErrKubeconfigRequired    = errors.New("请提供 kubeconfig")
+	ErrClusterUnreachable    = errors.New("无法连接 Kubernetes API，请检查集群凭据和网络")
 )
 
 var clusterNamePattern = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N}_. -]{1,127}$`)
@@ -300,6 +302,11 @@ func (s *Service) Update(ctx context.Context, id string, input Input) (*model.Ku
 		if !sameClusterConnection(*existing, current) {
 			return ErrClusterHostCheckUnavailable
 		}
+		if connectionChanged {
+			if err := CheckCertificateReference(tx, existing.ID); err != nil {
+				return err
+			}
+		}
 		if checkExistingLinks {
 			currentIDs, err := clusterLinkedHostIDs(tx, existing.ID)
 			if err != nil {
@@ -339,6 +346,20 @@ func (s *Service) Update(ctx context.Context, id string, input Input) (*model.Ku
 	return existing, nil
 }
 
+// CheckCertificateReference 在授权后的连接变更与卸载流程复用。等待重试的目标也需要保留原集群身份。
+func CheckCertificateReference(db *gorm.DB, clusterID string) error {
+	var target model.CertificateTarget
+	if err := db.Select("uuid").Where("cluster_id = ? AND kind = ?", clusterID, "kubernetes").Limit(1).Find(&target).Error; err != nil {
+		slog.ErrorContext(db.Statement.Context, "核对集群证书同步引用失败", "cluster_id", clusterID, "err", err)
+		return err
+	}
+	if target.ID != "" {
+		slog.WarnContext(db.Statement.Context, "集群仍用于证书同步", "cluster_id", clusterID, "target_id", target.ID, "err", ErrCertificateReferenced)
+		return ErrCertificateReferenced
+	}
+	return nil
+}
+
 func (s *Service) SetActive(ctx context.Context, id string, active bool) error {
 	cluster, err := s.Find(ctx, id)
 	if err != nil {
@@ -347,13 +368,22 @@ func (s *Service) SetActive(ctx context.Context, id string, active bool) error {
 	if err := s.RequireRBACManagementForConnectionChange(ctx, cluster); err != nil {
 		return err
 	}
-	result := s.db.WithContext(ctx).Model(&model.KubernetesCluster{}).Where("uuid = ?", id).
-		Updates(map[string]any{"is_active": active, "updated_at": time.Now().UTC()})
-	if result.Error != nil {
-		return fmt.Errorf("修改 Kubernetes 集群状态失败: %w", result.Error)
-	}
-	if result.RowsAffected != 1 {
-		return ErrClusterNotFound
+	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&model.KubernetesCluster{}).Where("uuid = ?", id).
+			Updates(map[string]any{"is_active": active, "updated_at": time.Now().UTC()})
+		if result.Error != nil {
+			return fmt.Errorf("修改 Kubernetes 集群状态失败: %w", result.Error)
+		}
+		if result.RowsAffected != 1 {
+			return ErrClusterNotFound
+		}
+		// 更新已锁定集群行，与新增同步目标串行。存在引用时回滚停用。
+		if !active {
+			return CheckCertificateReference(tx, id)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	s.invalidateClusterQueries(id)
 	return nil

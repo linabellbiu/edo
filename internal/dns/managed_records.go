@@ -235,6 +235,14 @@ func (s *Service) managedNames(ctx context.Context, d *model.DNSDomain) (map[str
 		result["_edo."+relative] = true
 		result["_acme-challenge."+relative] = true
 	}
+	// DNS 区域按部门共享，验证记录保护需要覆盖同一区域的其他项目。
+	var certNames []string
+	if err := s.db.WithContext(ctx).Table("domain_certificates").Where("domain_id = ?", d.ID).Pluck("name", &certNames).Error; err != nil {
+		return nil, err
+	}
+	for _, name := range certNames {
+		result[libdns.RelativeName("_acme-challenge."+strings.TrimPrefix(name, "*."), d.Name)] = true
+	}
 	return result, nil
 }
 
@@ -254,6 +262,12 @@ func checkZoneFree(tx *gorm.DB, ids []string) error {
 		return nil
 	}
 	var n int64
+	if err := tx.Table("domain_certificates").Where("domain_id IN ?", ids).Count(&n).Error; err != nil {
+		return err
+	}
+	if n > 0 {
+		return ErrCertificateInUse
+	}
 	if err := tx.Table("domain_registration_policies").Where("domain_id IN ? AND enabled = ?", ids, true).Count(&n).Error; err != nil {
 		return err
 	}

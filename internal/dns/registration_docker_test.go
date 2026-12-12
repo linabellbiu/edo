@@ -73,12 +73,14 @@ func TestApplicationDomainDocker(t *testing.T) {
 	for _, row := range []any{&repo, &f.app, &f.host} {
 		mustDomain(t, db.WithContext(user).Create(row).Error)
 	}
-	b := f.register(t)
-	mustDomain(t, f.run(t, b))
-	if f.binding(t).Status != "pending" {
-		t.Fatal("未部署的应用不应对外发布")
+	release := f.workflowRun(t, "app", 80, "", 80)
+	mustDomain(t, db.Model(&release.deploy).Update("status", model.DeploymentRunning).Error)
+	if _, err := service.RegisterWorkflowDomain(user, release.run, release.node, release.deploy.WorkflowNodeID, scope.UserID); !errors.Is(err, ErrTaskDeployment) || f.binding(t).ID != "" {
+		t.Fatal("运行中的部署不应对外发布")
 	}
-	f.deploy(t, model.DeploymentPlanDocker, 80)
+	mustDomain(t, db.Model(&release.deploy).Update("status", model.DeploymentSucceeded).Error)
+	b, err := service.RegisterWorkflowDomain(user, release.run, release.node, release.deploy.WorkflowNodeID, scope.UserID)
+	mustDomain(t, err)
 	mustDomain(t, f.run(t, b))
 	b = f.binding(t)
 	if b.Status != "active" || b.Name != "app.preview.edo.test" {

@@ -41,6 +41,8 @@ type adminAPI struct {
 	client    *http.Client
 	base, key string
 	site      Site
+	// 独立证书按目标持有，可含多个 SNI，不能接管应用路由名下的 SSL。
+	certNames []string
 }
 
 func (a adminAPI) request(ctx context.Context, method, resource string, input, output any) (bool, error) {
@@ -79,7 +81,18 @@ func (a adminAPI) request(ctx context.Context, method, resource string, input, o
 
 func (a adminAPI) owned(item apiItem, kind string) bool {
 	v := item.Value
-	if v.ID != a.site.ID || v.Labels["edo_site"] != a.site.ID || !strings.HasSuffix(item.Key, "/"+kind+"/"+a.site.ID) {
+	if v.ID != a.site.ID || !strings.HasSuffix(item.Key, "/"+kind+"/"+a.site.ID) {
+		return false
+	}
+	if len(a.certNames) != 0 {
+		if kind != "ssls" || v.Labels["edo_certificate"] != a.site.ID || v.Labels["edo_site"] != "" {
+			return false
+		}
+		names := slices.Clone(v.SNIs)
+		slices.Sort(names)
+		return slices.Equal(names, a.certNames)
+	}
+	if v.Labels["edo_site"] != a.site.ID || v.Labels["edo_certificate"] != "" {
 		return false
 	}
 	if kind == "ssls" {
@@ -123,7 +136,8 @@ func (a adminAPI) verifyList(ctx context.Context, kind string, expectMissing boo
 				names = v.SNIs
 			}
 			for _, n := range names {
-				if strings.EqualFold(strings.TrimSuffix(n, "."), a.site.Name) {
+				n = strings.ToLower(strings.TrimSuffix(n, "."))
+				if n == a.site.Name || slices.Contains(a.certNames, n) {
 					return ErrConflict
 				}
 			}
@@ -139,6 +153,9 @@ func (a adminAPI) verifyList(ctx context.Context, kind string, expectMissing boo
 }
 
 func (a adminAPI) update(ctx context.Context, kind string, body map[string]any) error {
+	if len(a.certNames) > 0 && (kind != "ssls" || body == nil) {
+		return ErrConflict
+	}
 	path := kind + "/" + a.site.ID
 	var existing apiItem
 	found, err := a.request(ctx, http.MethodGet, path, nil, &existing)
@@ -159,7 +176,11 @@ func (a adminAPI) update(ctx context.Context, kind string, body map[string]any) 
 		}
 		return err
 	}
-	body["labels"] = map[string]string{"edo_site": a.site.ID}
+	if len(a.certNames) != 0 {
+		body["labels"] = map[string]string{"edo_certificate": a.site.ID}
+	} else {
+		body["labels"] = map[string]string{"edo_site": a.site.ID}
+	}
 	var saved apiItem
 	ok, err := a.request(ctx, http.MethodPut, path, body, &saved)
 	if err != nil {

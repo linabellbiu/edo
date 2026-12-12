@@ -322,7 +322,7 @@ func toDomainResponse(domain *model.DNSDomain) dnsDomainResponse {
 func (h dnsHandler) writeServiceError(c *gin.Context, operation string, err error) {
 	h.logger.Warn("域名管理操作失败", "operation", operation, "request_id", requestIDFrom(c), "account_id", c.Param("id"), "domain_id", c.Param("id"), "record_id", c.Param("record_id"), "err", err)
 	switch {
-	case errors.Is(err, dnsmanager.ErrProtected), errors.Is(err, dnsmanager.ErrInUse):
+	case errors.Is(err, dnsmanager.ErrProtected), errors.Is(err, dnsmanager.ErrInUse), errors.Is(err, dnsmanager.ErrCertificateInUse):
 		writeError(c, http.StatusConflict, "managed_dns", dnsmanager.RegistrationError(err))
 	case errors.Is(err, dnsmanager.ErrInvalidProviderAccount):
 		writeError(c, http.StatusBadRequest, "invalid_dns_account", dnsmanager.ErrInvalidProviderAccount.Error())

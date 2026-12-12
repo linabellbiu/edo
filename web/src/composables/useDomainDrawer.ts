@@ -4,6 +4,12 @@ import client from '@/api/client'
 import { apiErrorMessage, isMutationAcknowledged } from '@/api/resources'
 import { useAuthStore } from '@/stores/auth'
 
+// Nginx 网关配置和主机证书同步都需要在目标主机上操作文件。
+export function canWriteGatewayHost(auth: ReturnType<typeof useAuthStore>) {
+  return ['cluster.read','host.terminal.open','terminal.file.read','terminal.file.upload','terminal.file.edit']
+    .every(code => auth.canAny([code]))
+}
+
 // 每次打开对应一个独立抽屉实例。项目、身份或权限变化后，旧请求不得填回表单。
 export function useDomainDrawer<T>(path: string, close: () => void, apply: (data: T, reset: boolean) => void) {
   const auth = useAuthStore()

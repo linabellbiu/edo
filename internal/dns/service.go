@@ -23,6 +23,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"edo/internal/domainproxy"
 	"edo/internal/model"
 	"edo/internal/secret"
 )
@@ -100,6 +101,8 @@ const (
 
 type Service struct {
 	runtimePorts RuntimePorts
+	access       certificateAccess
+	clusters     domainproxy.SyncCluster
 	db           *gorm.DB
 	secrets      *secret.Manager
 	registry     *Registry

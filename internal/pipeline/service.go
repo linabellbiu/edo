@@ -135,6 +135,7 @@ type DeploymentPlanInput struct {
 }
 
 type Service struct {
+	domains                domainRegistrar
 	deliveryAccess         *access.Service
 	deliveryLocks          deliveryLockManager
 	deliveryLockPrefix     string

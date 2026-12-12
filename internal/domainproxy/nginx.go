@@ -27,7 +27,13 @@ import (
 var nginxScript string
 
 func nginx(ctx context.Context, c Config, s Site, cert *Certificate, host *model.Host, secrets *secret.Manager, remove bool) error {
-	if host == nil || secrets == nil || host.ID != c.HostID || host.Mode != model.HostModeSSH || !host.IsActive || !sshclient.ValidFingerprint(host.SSHHostKeyFingerprint) {
+	return managedSSH(ctx, c.HostID, host, secrets, func(bundle sshclient.Bundle) (string, io.Reader, error) {
+		return nginxCommand(c, s, cert, bundle, remove)
+	})
+}
+
+func managedSSH(ctx context.Context, hostID string, host *model.Host, secrets *secret.Manager, commandFor func(sshclient.Bundle) (string, io.Reader, error)) error {
+	if host == nil || secrets == nil || host.ID != hostID || host.Mode != model.HostModeSSH || !host.IsActive || !sshclient.ValidFingerprint(host.SSHHostKeyFingerprint) {
 		return errors.New("网关主机不可用或缺少已验证的主机指纹")
 	}
 	raw, err := secrets.Decrypt(host.SSHCredentialCiphertext, hostcredential.AAD(host.ID))
@@ -55,7 +61,7 @@ func nginx(ctx context.Context, c Config, s Site, cert *Certificate, host *model
 		return err
 	}
 	defer session.Close()
-	command, input, err := nginxCommand(c, s, cert, bundle, remove)
+	command, input, err := commandFor(bundle)
 	if err != nil {
 		return err
 	}
@@ -88,6 +94,10 @@ func nginxCommand(c Config, s Site, cert *Certificate, bundle sshclient.Bundle, 
 	}
 	script := strings.ReplaceAll(nginxScript, "'", "'\\''")
 	command := fmt.Sprintf("sh -c '%s' sh '%s' '%s' '%s' '%s'", script, c.ConfigDir, s.ID, s.Name, action)
+	return managedCommand(command, input, bundle)
+}
+
+func managedCommand(command string, input io.Reader, bundle sshclient.Bundle) (string, io.Reader, error) {
 	if bundle.UseSudo {
 		password := bundle.SudoPassword
 		if password == "" {
@@ -134,6 +144,10 @@ func nginxFiles(c Config, s Site, cert *Certificate) ([]byte, error) {
 		files[stem+".crt"] = cert.CertPEM
 		files[stem+".key"] = cert.KeyPEM
 	}
+	return managedArchive(files)
+}
+
+func managedArchive(files map[string]string) ([]byte, error) {
 	var b bytes.Buffer
 	writer := tar.NewWriter(&b)
 	for name, body := range files {

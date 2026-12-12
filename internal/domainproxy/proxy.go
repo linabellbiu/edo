@@ -97,13 +97,15 @@ func Validate(c Config) error {
 		slog.Warn("域名网关配置校验失败", "err", errConfig)
 		return errConfig
 	}
-	if c.TLS {
-		addr, err := mail.ParseAddress(c.Email)
-		_, ok := validURL(c.DirectoryURL, false, true)
-		if err != nil || addr.Address != c.Email || len(c.Email) > 254 || c.DirectoryURL != "" && !ok {
-			slog.Warn("域名网关证书配置校验失败", "err", errTLS)
-			return errTLS
-		}
+	return nil
+}
+
+func ValidateIssuer(email, directory string) error {
+	addr, err := mail.ParseAddress(email)
+	_, ok := validURL(directory, false, true)
+	if err != nil || addr.Address != email || len(email) > 254 || directory != "" && !ok {
+		slog.Warn("证书签发配置校验失败", "err", errTLS)
+		return errTLS
 	}
 	return nil
 }

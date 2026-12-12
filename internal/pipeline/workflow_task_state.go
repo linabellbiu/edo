@@ -59,6 +59,9 @@ func workflowDisabledDependencyIssues(stages []model.WorkflowStage) []WorkflowIs
 				continue
 			}
 			references := append([]string{node.Config.ArtifactNodeID}, node.Config.ArtifactNodeIDs...)
+			if domain := node.Config.Domain; domain != nil {
+				references = append(references, domain.DeployNodeID)
+			}
 			if source := node.Config.ComposeSource; source != nil && source.Kind == "upstream" {
 				references = append(references, source.ArtifactNodeID)
 			}

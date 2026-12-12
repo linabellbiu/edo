@@ -10,6 +10,7 @@ import PageToolbar from '@/components/PageToolbar.vue'
 import ResourceTable from '@/components/ResourceTable.vue'
 import ResourceDetailDrawer from '@/components/ResourceDetailDrawer.vue'
 import ResourceRowActions from '@/components/ResourceRowActions.vue'
+import DomainCertificateDrawer from '@/components/DomainCertificateDrawer.vue'
 import DomainRegistrationDrawer from '@/components/DomainRegistrationDrawer.vue'
 import DNSProviderTree from '@/components/DNSProviderTree.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -21,7 +22,7 @@ interface Domain extends ResourceRecord{id:string;registration_enabled?:boolean;
 interface DNSRecord extends ResourceRecord{id:string;name:string;fqdn:string;type:string;value:string;ttl:number;read_only:boolean}
 const auth=useAuthStore(),route=useRoute(),router=useRouter()
 const providers=ref<DNSProvider[]>([]),accounts=ref<DNSAccount[]>([]),domains=ref<Domain[]>([]),records=ref<DNSRecord[]>([]),selectedID=ref(''),query=ref(''),loading=ref(false),recordsLoading=ref(false),saving=ref(false),testingID=ref('')
-const registrationDomain=ref<Domain>()
+const registrationDomain=ref<Domain>(),certificateDomain=ref<Domain>()
 const domainSearch=ref(''),domainPage=ref(1)
 const scopeProvider=computed(()=>typeof route.query.provider==='string'?route.query.provider:'')
 const scopeAccounts=computed(()=>{
@@ -83,14 +84,16 @@ onBeforeUnmount(()=>{disposed=true;refreshRequest++;recordsRequest++;accountForm
     <template #cell-description="{value}"><a-tooltip :title="String(value||'')" :mouse-enter-delay="0.1"><span class="domain-description">{{ value||'—' }}</span></a-tooltip></template>
     <template #actions="{row}"><ResourceRowActions :more="auth.canAny(['dns.update','dns.delete'])" :loading="testingID===row.id">
       <a-button size="small" @click="openDetails(row as Domain)">详情</a-button>
-      <a-button v-if="auth.user?.is_superuser" size="small" :aria-label="$t('applicationDomain.policy')+' · '+row.name" @click="registrationDomain=row as Domain"><a-badge v-if="row.registration_enabled" status="success" />{{ $t('applicationDomain.policy') }}</a-button>
+      <a-button v-if="auth.canAny(['dns.read'])" size="small" :aria-label="$t('applicationDomain.certificate.title')+' · '+row.name" @click="certificateDomain=row as Domain">{{ $t('applicationDomain.certificate.title') }}</a-button>
+      <a-button v-if="auth.canAny(['dns.read'])" size="small" :aria-label="$t('applicationDomain.policy')+' · '+row.name" @click="registrationDomain=row as Domain"><a-badge v-if="row.registration_enabled" status="success" />{{ $t('applicationDomain.policy') }}</a-button>
       <a-button v-if="auth.canAny(['dns.execute'])" size="small" :loading="testingID===row.id" :disabled="Boolean(testingID)&&testingID!==row.id" @click="testDomain(row as Domain)">测试连接</a-button>
       <template #more><a-menu-item v-if="auth.canAny(['dns.update'])" @click="editDomain(row as Domain)">编辑域名</a-menu-item><a-menu-item v-if="auth.canAny(['dns.update'])" @click="toggle('domain',row as Domain)">{{ row.is_active?'停用':'启用' }}</a-menu-item><a-menu-item v-if="auth.canAny(['dns.delete'])" danger @click="remove('domain',row as Domain)">移除域名</a-menu-item></template>
     </ResourceRowActions></template>
   </ResourceTable>
 </div>
 </div></div>
-<DomainRegistrationDrawer v-if="registrationDomain && auth.user?.is_superuser" :key="registrationDomain.id" :domain="registrationDomain"
+<DomainCertificateDrawer v-if="certificateDomain && auth.canAny(['dns.read'])" :key="certificateDomain.id" :domain="certificateDomain" @close="certificateDomain=undefined" />
+<DomainRegistrationDrawer v-if="registrationDomain && auth.canAny(['dns.read'])" :key="registrationDomain.id" :domain="registrationDomain"
   @close="registrationDomain=undefined" @saved="registrationDomain=undefined; refresh()"/>
 <ResourceDetailDrawer v-model:open="detailOpen" :title="selectedDomain?.name">
   <template #actions><template v-if="selectedDomain"><a-button v-if="auth.canAny(['dns.create'])" size="small" type="primary" @click="newRecord"><Plus :size="14"/>添加记录</a-button><a-button v-if="auth.canAny(['dns.execute'])" size="small" :loading="testingID===selectedDomain.id" @click="testDomain(selectedDomain)">测试连接</a-button><a-button v-if="auth.canAny(['dns.update'])" size="small" @click="editDomain(selectedDomain)">编辑域名</a-button><a-tag :color="selectedDomain.is_active?'success':'default'">{{ selectedDomain.is_active?'已启用':'已停用' }}</a-tag></template></template>

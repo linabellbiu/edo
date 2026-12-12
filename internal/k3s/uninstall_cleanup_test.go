@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 
 	"edo/internal/database"
+	"edo/internal/kube"
 	"edo/internal/model"
 )
 
@@ -92,9 +93,36 @@ func TestUninstallSuccessRemovesConnectionButPreservesHistoryHostAndOtherCluster
 	}
 }
 
+func seedUninstallCertificate(t *testing.T, f fixture, cluster model.KubernetesCluster) {
+	t.Helper()
+	target := model.CertificateTarget{ID: uuid.NewString(), ProjectID: cluster.ProjectID, DepartmentID: cluster.DepartmentID, CertificateID: uuid.NewString(), Kind: "kubernetes", ClusterID: cluster.ID}
+	if err := f.db.Create(&target).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUninstallPreservesClusterReferencedByCertificate(t *testing.T) {
+	f, source, transport := uninstallFixture(t)
+	cluster := seedUninstallConnection(t, f, source)
+	plan := uninstallPlan(t, f, source)
+	seedUninstallCertificate(t, f, cluster)
+	if _, err := f.service.ExecuteUninstall(f.ctx, f.actor.ID, plan.ID, UninstallConfirmationText); !errors.Is(err, kube.ErrCertificateReferenced) {
+		t.Fatalf("确认后新增的证书引用应阻止卸载最后一台主机: %v", err)
+	}
+	if _, err := f.service.PreviewUninstall(f.ctx, f.actor.ID, UninstallInput{HostID: f.host.ID}); !errors.Is(err, kube.ErrCertificateReferenced) {
+		t.Fatalf("应在预览前检查证书引用: %v", err)
+	}
+	if len(transport.runs) != 0 {
+		t.Fatal("不能执行卸载脚本")
+	}
+	assertUninstallCount(t, f, &model.KubernetesCluster{}, "uuid = ?", cluster.ID, 1)
+	assertUninstallCount(t, f, &model.HostCapability{}, "runtime_id = ?", cluster.ID, 1)
+}
+
 func TestUninstallMultipleHostsOnlyDetachesSelectedHost(t *testing.T) {
 	f, source, _ := uninstallFixture(t)
 	cluster := seedUninstallConnection(t, f, source)
+	seedUninstallCertificate(t, f, cluster)
 	otherHost := uuid.NewString()
 	if err := f.db.Create(&model.HostCapability{HostID: otherHost, Kind: model.HostCapabilityKubernetes, RuntimeID: cluster.ID}).Error; err != nil {
 		t.Fatal(err)
@@ -190,7 +218,7 @@ func TestUninstallCompletedLegacyCleanupIsIdempotentAndNeverContactsHost(t *test
 }
 
 func TestUninstallCompletedCleanupRejectsChangedIdentityScopeAndPermission(t *testing.T) {
-	for _, scenario := range []string{"connection", "host-association", "permission", "department", "cluster-scope", "busy-host", "not-succeeded"} {
+	for _, scenario := range []string{"connection", "certificate", "host-association", "permission", "department", "cluster-scope", "busy-host", "not-succeeded"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, source, transport := uninstallFixture(t)
 			cluster := seedUninstallConnection(t, f, source)
@@ -199,6 +227,8 @@ func TestUninstallCompletedCleanupRejectsChangedIdentityScopeAndPermission(t *te
 			switch scenario {
 			case "connection":
 				f.db.Model(&cluster).Update("api_server", "https://192.0.2.20:6443")
+			case "certificate":
+				seedUninstallCertificate(t, f, cluster)
 			case "host-association":
 				f.db.Model(&model.HostCapability{}).Where("host_id = ? AND kind = ?", f.host.ID, model.HostCapabilityKubernetes).Update("runtime_id", uuid.NewString())
 			case "permission":
@@ -214,6 +244,10 @@ func TestUninstallCompletedCleanupRejectsChangedIdentityScopeAndPermission(t *te
 			}
 			if err := f.service.CleanupCompletedUninstall(ctx, f.actor.ID, plan.ID); err == nil {
 				t.Fatal("unsafe cleanup accepted")
+			}
+			if scenario == "certificate" {
+				assertUninstallCount(t, f, &model.HostCapability{}, "runtime_id = ?", cluster.ID, 1)
+				assertUninstallCount(t, f, &model.KubernetesRBACPolicy{}, "cluster_id = ?", cluster.ID, 1)
 			}
 			assertUninstallCount(t, f, &model.KubernetesCluster{}, "uuid = ?", cluster.ID, 1)
 			if len(transport.runs) != 0 {

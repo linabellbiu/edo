@@ -6,6 +6,7 @@ export type WorkflowNodeType =
   | 'manual'
   | 'approval'
   | 'deploy'
+  | 'register_domain'
 
 export interface WorkflowNotificationRule {
   id: string
@@ -50,7 +51,24 @@ export interface WorkflowDeploymentOverride {
  artifact_node_id?:string
 }
 
+export interface WorkflowDomainConfig {
+  deploy_node_id: string
+  domain_id: string
+  label: string
+  port?: number
+  service?: string
+  host_id?: string
+}
+
+export interface DomainDeploymentChoice {
+  id: string
+  name: string
+  hostIDs: string[]
+  kind: WorkflowDeploymentPlan['kind']
+}
+
 export interface WorkflowNodeConfig {
+  domain?: WorkflowDomainConfig
  deployment_override?:WorkflowDeploymentOverride
  kubernetes?:KubernetesDeploymentSettings
  // 仅保留历史任务关联，新运行不读取。

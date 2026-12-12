@@ -10,6 +10,7 @@ import (
 
 	"edo/internal/access"
 	"edo/internal/k3s"
+	"edo/internal/kube"
 )
 
 func registerK3sUninstallRoutes(protected *gin.RouterGroup, deps Dependencies) {
@@ -141,6 +142,8 @@ func (h k3sHandler) uninstallError(c *gin.Context, operation string, err error) 
 		status, code, message = http.StatusConflict, "k3s_uninstall_plan_consumed", "卸载计划已提交，请查看任务结果"
 	case errors.Is(err, k3s.ErrHostBusy):
 		status, code, message = http.StatusConflict, "k3s_host_busy", "目标主机正在执行其他集群任务"
+	case errors.Is(err, kube.ErrCertificateReferenced):
+		status, code, message = http.StatusConflict, "kubernetes_cluster_certificate_referenced", kube.ErrCertificateReferenced.Error()
 	case errors.Is(err, k3s.ErrHostChanged), errors.Is(err, k3s.ErrUninstallChanged):
 		status, code, message = http.StatusConflict, "k3s_uninstall_changed", "卸载目标、连接或脚本已变化，请重新预览"
 	case errors.Is(err, k3s.ErrUninstallUnsupported):

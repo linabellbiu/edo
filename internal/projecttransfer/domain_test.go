@@ -19,6 +19,7 @@ func TestGatewayAndReminderReferencesRecheckedOnMove(t *testing.T) {
 	svc := New(db, nil)
 	source, target := database.DefaultProjectID(database.DefaultDepartmentID), uuid.NewString()
 	host := model.Host{ID: uuid.NewString(), ProjectID: source, Name: "网关"}
+	cluster := model.KubernetesCluster{ID: uuid.NewString(), ProjectID: source, Name: "集群"}
 	account := model.DNSProviderAccount{ID: uuid.NewString(), ProjectID: source, Name: "解析", PublicConfig: []byte("{}"), ConfiguredSecretFields: []byte("[]")}
 	domain := model.DNSDomain{ID: uuid.NewString(), ProjectID: source, AccountID: account.ID, Name: "gateway.example.test"}
 	channel := model.NotificationChannel{ID: uuid.NewString(), ProjectID: source, Name: "到期提醒"}
@@ -26,7 +27,7 @@ func TestGatewayAndReminderReferencesRecheckedOnMove(t *testing.T) {
 	app := model.Application{ID: uuid.NewString(), ProjectID: source, RepositoryID: repo.ID, Name: "短期应用"}
 	for _, row := range []any{
 		&model.Project{ID: target, DepartmentID: database.DefaultDepartmentID, Name: "目标", IsActive: true},
-		&host, &account, &domain, &channel, &repo, &app,
+		&host, &cluster, &account, &domain, &channel, &repo, &app,
 	} {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
@@ -35,11 +36,37 @@ func TestGatewayAndReminderReferencesRecheckedOnMove(t *testing.T) {
 	ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{ProjectID: source, DepartmentID: database.DefaultDepartmentID, UserID: uuid.NewString()})
 	input := Input{TargetProjectID: target, Resources: []Resource{
 		{Kind: "dns_domain", ID: domain.ID}, {Kind: "dns_provider_account", ID: account.ID},
-		{Kind: "host", ID: host.ID}, {Kind: "notification_channel", ID: channel.ID},
+		{Kind: "host", ID: host.ID}, {Kind: "cluster", ID: cluster.ID}, {Kind: "notification_channel", ID: channel.ID},
 	}, Authorize: func(*gorm.DB) error { return nil }, Audit: func(*gorm.DB, Plan) error { return nil }}
 	before, err := svc.Preview(ctx, source, input)
 	if err != nil || before.Confirmation == "" {
 		t.Fatalf("准备迁移计划失败: %v %+v", err, before.Blockers)
+	}
+	// 同一部门内其他项目也可能使用这个解析区域管理证书。
+	cert := model.DomainCertificate{ID: uuid.NewString(), ProjectID: target, DepartmentID: database.DefaultDepartmentID, DomainID: domain.ID, Name: domain.Name}
+	refs := []any{
+		&cert,
+		&model.CertificateTarget{ID: uuid.NewString(), ProjectID: source, CertificateID: uuid.NewString(), Kind: "host", HostID: host.ID},
+		&model.CertificateTarget{ID: uuid.NewString(), ProjectID: source, CertificateID: uuid.NewString(), Kind: "kubernetes", ClusterID: cluster.ID},
+	}
+	for _, row := range refs {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	input.Confirmation = before.Confirmation
+	blocked, err := svc.Move(ctx, source, input)
+	remaining := map[string]bool{domain.ID: true, host.ID: true, cluster.ID: true}
+	for _, b := range blocked.Blockers {
+		delete(remaining, b.ID)
+	}
+	if !errors.Is(err, ErrConflict) || len(remaining) != 0 {
+		t.Fatalf("证书引用未阻止移动: %v %+v", err, remaining)
+	}
+	for _, row := range refs {
+		if err := db.Delete(row).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
 	// 确认后才产生的关联同样不能被移走，暂停自动申请仍保留网关。
 	policy := model.DomainRegistrationPolicy{ID: uuid.NewString(), ProjectID: source, DepartmentID: database.DefaultDepartmentID, DomainID: domain.ID, HostID: host.ID, Gateway: "nginx"}
@@ -50,7 +77,6 @@ func TestGatewayAndReminderReferencesRecheckedOnMove(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	input.Confirmation = before.Confirmation
 	plan, err := svc.Move(ctx, source, input)
 	if !errors.Is(err, ErrConflict) {
 		t.Fatalf("新增引用未阻止移动: %v %+v", err, plan)

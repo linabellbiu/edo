@@ -21,8 +21,16 @@ type applicationDomainHandler struct {
 
 func (h applicationDomainHandler) fail(c *gin.Context, err error) {
 	h.logger.WarnContext(c.Request.Context(), "处理应用域名或期限失败", "operation", c.Request.Method+" "+c.FullPath(), "resource_id", c.Param("id"), "request_id", requestIDFrom(c), "err", err)
+	if errors.Is(err, dnsmanager.ErrCertificatePermission) {
+		writeError(c, http.StatusForbidden, "certificate_permission", dnsmanager.ErrCertificatePermission.Error())
+		return
+	}
 	if errors.Is(err, errRequestAuthorizationDenied) {
 		writeError(c, http.StatusForbidden, "application_owner_required", "请在应用所属项目管理域名和期限")
+		return
+	}
+	if errors.Is(err, dnsmanager.ErrWorkflowUnavailable) {
+		writeError(c, http.StatusNotFound, "workflow_not_found", dnsmanager.ErrWorkflowUnavailable.Error())
 		return
 	}
 	if errors.Is(err, dnsmanager.ErrVersion) || errors.Is(err, applifetime.ErrVersion) {
@@ -50,6 +58,7 @@ func (h applicationDomainHandler) policy(c *gin.Context) {
 		if !h.bind(c, &in) {
 			return
 		}
+		in.Actor, _ = currentUser(c)
 		if err := h.dns.SavePolicy(ctx, id, in); err != nil {
 			h.fail(c, err)
 			return
@@ -58,7 +67,8 @@ func (h applicationDomainHandler) policy(c *gin.Context) {
 		c.Status(http.StatusNoContent)
 		return
 	}
-	view, err := h.dns.Policy(ctx, id)
+	actor, _ := currentUser(c)
+	view, err := h.dns.Policy(ctx, id, actor)
 	if err != nil {
 		h.fail(c, err)
 		return
@@ -109,20 +119,15 @@ func (h applicationDomainHandler) workspace(c *gin.Context) {
 	c.JSON(http.StatusOK, view)
 }
 
-func (h applicationDomainHandler) register(c *gin.Context) {
-	var in dnsmanager.BindingInput
-	if !h.bind(c, &in) {
-		return
-	}
+func (h applicationDomainHandler) workflowDomains(c *gin.Context) {
 	ctx, id := domainRequestContext(c), c.Param("id")
 	scope, _ := database.DepartmentScopeFromContext(ctx)
-	actor, _ := currentUser(c)
-	if err := h.dns.Register(ctx, scope.ProjectID, id, actor.ID, in); err != nil {
+	view, err := h.dns.WorkflowDomains(ctx, scope.ProjectID, id, c.Param("workflow_id"))
+	if err != nil {
 		h.fail(c, err)
 		return
 	}
-	setAuditResourceID(c, id)
-	c.Status(http.StatusAccepted)
+	c.JSON(http.StatusOK, view)
 }
 
 func (h applicationDomainHandler) change(c *gin.Context) {

@@ -47,7 +47,7 @@ onBeforeUnmount(()=>{disposed=true;cancel()})
 function findings(report:Report):Finding[]{try{return JSON.parse(report.findings)}catch{return []}}
 function summary(report:Report){try{const v=JSON.parse(report.summary);return [v.tests?`${v.tests} 个用例，${v.failed||0} 个失败`:null,typeof v.coverage==='number'?`覆盖率 ${v.coverage.toFixed(2)}%`:null,`${v.issues||0} 个问题`].filter(Boolean).join(' · ')}catch{return '报告无法读取'}}
 function label(status:string){return ({running:'执行中',succeeded:'成功',failed:'失败',skipped:'已跳过',canceled:'已停止',blocked:'等待放行',awaiting_approval:'等待审核',passed:'通过',invalid:'报告无效'} as Record<string,string>)[status]||status}
-function stageLabel(stage:string){return ({queued:'排队中',checkout:'准备代码',shell:'执行脚本',build:'构建',deploy:'部署',database_migration:'数据库变更',completed:'完成',failed:'失败',canceled:'已停止',manual:'等待放行',approval:'等待审核',retrying:'等待重试'} as Record<string,string>)[stage]||'—'}
+function stageLabel(stage:string){return ({queued:'排队中',checkout:'准备代码',shell:'执行脚本',build:'构建',deploy:'部署',register_domain:'注册域名',database_migration:'数据库变更',completed:'完成',failed:'失败',canceled:'已停止',manual:'等待放行',approval:'等待审核',retrying:'等待重试'} as Record<string,string>)[stage]||'—'}
 function color(status:string){return ({succeeded:'green',passed:'green',failed:'red',invalid:'red',running:'blue',awaiting_approval:'gold',blocked:'gold'} as Record<string,string>)[status]||'default'}
 </script>
 <template>

@@ -57,12 +57,13 @@ func NewAccountKey() (string, error) {
 type txtLookup func(context.Context, string) ([]string, error)
 
 func Issue(ctx context.Context, c Config, name, zone string, dns RecordProvider, accountKey string) (*Certificate, error) {
-	if err := Validate(c); err != nil {
+	if err := ValidateIssuer(c.Email, c.DirectoryURL); err != nil {
 		return nil, err
 	}
 	zone = strings.TrimSuffix(strings.ToLower(zone), ".")
 	name = strings.ToLower(name)
-	if !c.TLS || dns == nil || accountKey == "" || !validName(name) || !validName(zone) || len("_acme-challenge."+name) > 253 || !strings.HasSuffix(name, "."+zone) {
+	base := strings.TrimPrefix(name, "*.")
+	if !c.TLS || dns == nil || accountKey == "" || !validName(base) || !validName(zone) || len("_acme-challenge."+base) > 253 || (base != zone && !strings.HasSuffix(base, "."+zone)) {
 		slog.WarnContext(ctx, "证书申请范围无效", "err", errIssue)
 		return nil, errIssue
 	}
@@ -130,7 +131,9 @@ func issue(ctx context.Context, a *acme.Client, lookup txtLookup, email, name, z
 	if err != nil {
 		return nil, &issueFailure{"读取验证要求", err}
 	}
-	if auth.Identifier.Type != "dns" || auth.Identifier.Value != name || auth.Wildcard {
+	// RFC 8555 §7.1.4 的通配授权返回基础域名及独立的 wildcard 标志。
+	base, wildcard := strings.CutPrefix(name, "*.")
+	if auth.Identifier.Type != "dns" || auth.Identifier.Value != base || auth.Wildcard != wildcard {
 		return nil, errIssue
 	}
 	if auth.Status != acme.StatusValid {
@@ -141,7 +144,7 @@ func issue(ctx context.Context, a *acme.Client, lookup txtLookup, email, name, z
 		if index < 0 {
 			return nil, errIssue
 		}
-		if err = validateDNS(ctx, a, lookup, dns, name, zone, auth.URI, auth.Challenges[index]); err != nil {
+		if err = validateDNS(ctx, a, lookup, dns, base, zone, auth.URI, auth.Challenges[index]); err != nil {
 			return nil, err
 		}
 	}
@@ -249,7 +252,7 @@ func cleanupTXT(ctx context.Context, dns RecordProvider, zone string, record lib
 			continue
 		}
 		rr := item.RR()
-		if found != nil || rr.Type != "TXT" || strings.Trim(rr.Data, "\"") != record.Text {
+		if found != nil || rr.Type != "TXT" || (rr.Data != record.Text && rr.Data != "\""+record.Text+"\"") {
 			return ErrConflict
 		}
 		found = item

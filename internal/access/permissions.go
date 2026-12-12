@@ -194,11 +194,11 @@ var catalog = append([]Permission{
 	permission(PermissionAssistantExecute, "持续交付", "assistant", "AI 助手", "execute", "使用", "使用 AI 助手；工具操作仍需对应资源权限和明确确认", false),
 
 	// 3. 基础设施
-	permission(PermissionDNSRead, "基础设施", "dns", "域名解析", "read", "查看", "查看「域名解析」中的 DNS 厂商账号、域名和解析记录", false),
-	permission(PermissionDNSCreate, "基础设施", "dns", "域名解析", "create", "创建", "创建 DNS 厂商账号、域名或解析记录", false),
-	permission(PermissionDNSUpdate, "基础设施", "dns", "域名解析", "update", "修改", "修改或启停 DNS 配置", false),
-	permission(PermissionDNSDelete, "基础设施", "dns", "域名解析", "delete", "删除", "删除 DNS 厂商账号、域名或解析记录", true),
-	permission(PermissionDNSExecute, "基础设施", "dns", "域名解析连接", "execute", "测试", "测试 DNS 厂商连接", true),
+	permission(PermissionDNSRead, "基础设施", "dns", "域名解析", "read", "查看", "查看 DNS 厂商账号、域名、解析记录、自动注册策略和证书状态", false),
+	permission(PermissionDNSCreate, "基础设施", "dns", "域名解析", "create", "创建", "创建 DNS 厂商账号、域名、解析记录或申请证书", false),
+	permission(PermissionDNSUpdate, "基础设施", "dns", "域名解析", "update", "修改", "修改或启停 DNS 配置、管理自动注册策略和证书同步目标", false),
+	permission(PermissionDNSDelete, "基础设施", "dns", "域名解析", "delete", "删除", "删除 DNS 厂商账号、域名、解析记录或证书配置", true),
+	permission(PermissionDNSExecute, "基础设施", "dns", "域名解析连接", "execute", "执行", "测试 DNS 厂商连接或重试证书签发与同步", true),
 
 	permission(PermissionClusterRead, "基础设施", "cluster", "主机与集群", "read", "查看", "查看「主机与集群」中的主机、主机组、Docker 与 Kubernetes 集群列表", false),
 	permission(PermissionClusterCreate, "基础设施", "cluster", "主机与集群", "create", "创建", "创建主机、主机组、Docker 或 Kubernetes 集群接入", false),

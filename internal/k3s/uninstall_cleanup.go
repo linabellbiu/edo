@@ -12,6 +12,7 @@ import (
 
 	"edo/internal/audit"
 	"edo/internal/database"
+	"edo/internal/kube"
 	"edo/internal/model"
 )
 
@@ -162,6 +163,9 @@ func (s *Service) cleanupUninstallRecords(ctx context.Context, record model.K3sI
 			return err
 		}
 		if remaining == 0 && cluster != nil {
+			if err := kube.CheckCertificateReference(tx, cluster.ID); err != nil {
+				return err
+			}
 			for _, value := range []any{&model.KubernetesRBACSubject{}, &model.KubernetesRoleGrant{}, &model.KubernetesRBACPolicy{}} {
 				if err := tx.Where("cluster_id = ? AND department_id = ?", cluster.ID, record.DepartmentID).Delete(value).Error; err != nil {
 					return err

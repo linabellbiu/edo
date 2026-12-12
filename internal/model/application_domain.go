@@ -21,6 +21,8 @@ type DomainRegistrationPolicy struct {
 	AdminURL          string    `gorm:"type:text" json:"admin_url"`
 	AdminCipher       string    `gorm:"type:text" json:"-"`
 	HasAdminKey       bool      `gorm:"-" json:"has_admin_key"`
+	CertificateID     string    `gorm:"size:36;index" json:"certificate_id"`
+	ManagedBy         string    `gorm:"size:36" json:"-"`
 	TLS               bool      `json:"tls"`
 	Email             string    `gorm:"size:254" json:"email"`
 	DirectoryURL      string    `gorm:"type:text" json:"directory_url"`
@@ -36,8 +38,13 @@ type ApplicationDomain struct {
 	ID                   string     `gorm:"column:uuid;type:varchar(36);not null;uniqueIndex" json:"id"`
 	ProjectID            string     `gorm:"size:36;not null;index" json:"-"`
 	DepartmentID         string     `gorm:"size:36;not null;index" json:"-"`
-	ApplicationID        string     `gorm:"size:36;not null;uniqueIndex" json:"-"`
-	DomainID             string     `gorm:"size:36;not null;index" json:"-"`
+	ApplicationID        string     `gorm:"size:36;not null;uniqueIndex:ux_workflow_domain_task,priority:1" json:"-"`
+	WorkflowID           string     `gorm:"size:36;not null;default:'';uniqueIndex:ux_workflow_domain_task,priority:2" json:"workflow_id"`
+	NodeID               string     `gorm:"size:64;not null;default:'';uniqueIndex:ux_workflow_domain_task,priority:3" json:"node_id"`
+	PipelineRunID        string     `gorm:"size:36;not null;default:''" json:"pipeline_run_id"`
+	DeployNodeID         string     `gorm:"size:64;not null;default:''" json:"deploy_node_id"`
+	DeploymentID         string     `gorm:"size:36;not null;default:'';index" json:"deployment_id"`
+	DomainID             string     `gorm:"size:36;not null;index" json:"domain_id"`
 	Name                 string     `gorm:"size:253;not null;uniqueIndex" json:"name"`
 	URL                  string     `gorm:"size:280" json:"url"`
 	TargetID             string     `gorm:"size:96" json:"target_id"`
@@ -46,10 +53,12 @@ type ApplicationDomain struct {
 	Message              string     `gorm:"size:255" json:"message"`
 	SourcePlanID         string     `gorm:"size:36" json:"-"`
 	SourceTargetID       string     `gorm:"size:36" json:"-"`
+	SourceEnvironmentID  string     `gorm:"size:36;not null;default:''" json:"-"`
 	DNSPhase             string     `gorm:"size:16" json:"-"`
 	RecordID             string     `gorm:"size:64" json:"-"`
 	MarkerID             string     `gorm:"size:64" json:"-"`
 	GatewayStarted       bool       `json:"-"`
+	CertificateRevision  string     `gorm:"size:36" json:"-"`
 	CertificateCipher    string     `gorm:"type:text" json:"-"`
 	CertificateExpiresAt *time.Time `json:"certificate_expires_at,omitempty"`
 	RenewAt              *time.Time `json:"-"`

@@ -21,6 +21,7 @@ import (
 
 	"edo/internal/access"
 	"edo/internal/database"
+	"edo/internal/kube"
 	"edo/internal/model"
 )
 
@@ -276,7 +277,21 @@ func (s *Service) currentUninstallSource(ctx context.Context, actorID string, in
 		return model.K3sInstallation{}, UninstallSummary{}, ErrUninstallChanged
 	}
 	input.InstallationID = targets[0].SourceInstallationID
-	return s.uninstallSource(ctx, input)
+	source, summary, err := s.uninstallSource(ctx, input)
+	if err != nil || source.ClusterID == "" {
+		return source, summary, err
+	}
+	// 只有移除最后一台关联主机才会删除集群连接。正在卸载的其他主机不能作为保留依据。
+	db := s.db.WithContext(ctx)
+	uninstalling := db.Model(&model.K3sInstallation{}).Select("uuid").
+		Where("cluster_id = ? AND action = ? AND status IN ?", source.ClusterID, "uninstall", []string{"pending", "running"})
+	locked := db.Model(&model.K3sInstallationHostLock{}).Select("host_id").Where("installation_id IN (?)", uninstalling)
+	remaining := db.Model(&model.HostCapability{}).Select("1").
+		Where("kind = ? AND runtime_id = ? AND host_id <> ? AND host_id NOT IN (?)", model.HostCapabilityKubernetes, source.ClusterID, input.HostID, locked)
+	if err := kube.CheckCertificateReference(db.Where("NOT EXISTS (?)", remaining), source.ClusterID); err != nil {
+		return model.K3sInstallation{}, UninstallSummary{}, err
+	}
+	return source, summary, nil
 }
 
 func (s *Service) recheckUninstallSource(ctx context.Context, snapshot savedInput) error {
@@ -458,6 +473,12 @@ func (s *Service) ExecuteUninstall(ctx context.Context, actorID, planID, confirm
 		}
 		validation := *s
 		validation.db = tx
+		// 与证书目标保存锁定同一集群行，消除引用复核到卸载进入待执行状态之间的并发空隙。
+		if record.ClusterID != "" {
+			if _, err := validation.uninstallCluster(ctx, record.ClusterID, true); err != nil {
+				return err
+			}
+		}
 		if err := validation.recheck(ctx, record, snapshot); err != nil {
 			return err
 		}

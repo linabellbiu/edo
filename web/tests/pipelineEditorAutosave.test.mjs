@@ -861,3 +861,67 @@ test('部署参数有重复键草稿时不保存或切走任务，修正后恢�
  h.state.clearBoardSelection();assert.equal(h.state.selectedNodeID.value,'deploy')
  h.state.deploymentFieldError('');h.state.selectNode('other');assert.equal(h.state.selectedNodeID.value,'other')
 })
+
+test('注册域名位于应用流水线部署后，必须选中有效的前序 Docker 或 Compose 任务和精确子域名',t=>{
+ const {state}=harness(t,{permissions:['workflow.read','workflow.update','application.read']})
+ const definition=state.taskDefinitions.find(item=>item.type==='register_domain')
+ assert.equal(definition.label,'注册域名')
+ const deploy=state.createTaskNode('deploy',state.taskDefinitions.find(item=>item.id==='compose-deploy'))
+ deploy.config.inline_deployment_plan.deployment_target.host_ids=['h1','h2']
+ const stage=state.stages.value[0]
+ stage.tasks.push(deploy)
+ state.openTaskLibrary(stage.id)
+ state.addTask(definition)
+ assert.equal(stage.tasks.length,2)
+ state.addStage()
+ const next=state.stages.value[1]
+ state.openTaskLibrary(next.id)
+ state.addTask(definition)
+ assert.equal(next.tasks.length,1)
+ const task=next.tasks[0]
+ assert.equal(task.config.domain.deploy_node_id,deploy.id)
+ assert.ok(state.taskFormIssue(task))
+ const cfg=task.config.domain
+ Object.assign(cfg,{domain_id:'zone',label:'web'})
+ assert.ok(state.taskFormIssue(task),'多主机部署需要选择主机')
+ cfg.host_id='h1'
+ assert.equal(state.taskFormIssue(task),null)
+ for(const invalid of ['','*','web.dev','-web','web-','@']){
+   cfg.label=invalid
+   assert.ok(state.taskFormIssue(task))
+ }
+ cfg.label='web'
+ cfg.port=65536
+ assert.ok(state.taskFormIssue(task))
+ cfg.port=8080
+ assert.deepEqual(state.payload(true).stages[1].tasks[0].config.domain,JSON.parse(JSON.stringify(cfg)))
+ stage.tasks[1].disabled=true
+ assert.ok(state.taskFormIssue(task))
+ stage.tasks[1].disabled=false
+ stage.tasks[1].config.inline_deployment_plan.kind='kubernetes'
+ assert.ok(state.taskFormIssue(task))
+})
+test('共用模板与跨项目普通成员不提供注册域名任务',t=>{
+ const options={permissions:['workflow.read','workflow.update','application.read']}
+ const shared=harness(t,options)
+ const template=harness(t,{...options,publicMode:true})
+ shared.state.applications.value[0].owner_project_id='project-b'
+ for(const h of [shared,template]) assert.ok(!h.state.taskGroups.value.some(group=>group.tasks.some(item=>item.type==='register_domain')))
+})
+test('删除注册任务、阶段或套用模板前提示域名释放，确认后才修改草稿',t=>{
+ const {state,dialogs}=harness(t,{permissions:['workflow.read','workflow.update','application.read']})
+ const stage=state.stages.value[0]
+ const task=state.createTaskNode('register_domain')
+ stage.tasks.push(task)
+ for(const request of [()=>state.applyTemplate(true),()=>state.removeStage(stage),()=>state.removeTask(task.id)]){
+   request()
+   const dialog=dialogs.at(-1)
+   assert.match(dialog.content,/释放.*域名和网关路由/)
+   assert.equal(state.stages.value[0],stage)
+   assert.equal(stage.tasks.length,2)
+   if(dialogs.length===3) dialog.onOk()
+   dialog.afterClose()
+ }
+ assert.equal(dialogs.length,3)
+ assert.deepEqual(stage.tasks.map(item=>item.id),['build'])
+})

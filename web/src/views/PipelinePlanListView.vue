@@ -304,7 +304,9 @@ function remove(row: Row) {
   let pending = false
   confirmation = Modal.confirm({
     title: `删除“${item.name}”？`,
-    content: '删除后无法恢复，历史运行记录仍保留。',
+    content: item.kind === 'application'
+      ? '删除后无法恢复，该流水线注册的域名和网关路由将释放。历史运行记录保留。'
+      : '删除后无法恢复，历史运行记录仍保留。',
     okText: '删除',
     okType: 'danger',
     cancelText: '取消',

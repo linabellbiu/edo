@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"net"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,14 +18,13 @@ import (
 	"edo/internal/model"
 )
 
-var nonLabel = regexp.MustCompile("[^a-z0-9-]+")
-
 type target struct {
 	Option
-	upstream         string
-	planID, targetID string
-	local            bool
-	port             int
+	upstream                       string
+	planID, targetID               string
+	hostID, service, environmentID string
+	local                          bool
+	port                           int
 }
 type port struct {
 	service, ip, protocol string
@@ -133,8 +131,23 @@ func (s *Service) deploymentTargets(db *gorm.DB, project, app string, selected *
 	if selected != nil && selected.SourcePlanID != "" {
 		latest = latest.Where("deployment_plan_id = ? AND target_id = ?", selected.SourcePlanID, selected.SourceTargetID)
 	}
-	if err := db.Select("uuid", "project_id", "department_id", "updated_at", "runtime_id", "platform", "host_id", "target_id", "target_name", "deployment_plan_id", "deployment_plan_kind", "compose_yaml", "compose_service", "docker_config", "workload_name").Where("id IN (?) AND runtime_deleted_at IS NULL", latest).Find(&records).Error; err != nil {
+	q := db.Select("uuid", "project_id", "department_id", "updated_at", "runtime_id", "platform", "host_id", "target_id", "target_name", "deployment_plan_id", "deployment_plan_kind", "compose_yaml", "compose_service", "docker_config", "workload_name", "environment_id", "pipeline_run_id", "workflow_node_id").Where("id IN (?) AND runtime_deleted_at IS NULL", latest)
+	if selected != nil && selected.WorkflowID != "" {
+		// 先找当前实例，再核对其来源。先按任务筛选会误认已被其他发布覆盖的旧部署。
+		q = q.Where("application_id = ? AND department_id = ? AND workflow_node_id = ?", app, selected.DepartmentID, selected.DeployNodeID)
+		if selected.DeploymentID != "" {
+			q = q.Where("uuid = ? AND pipeline_run_id = ?", selected.DeploymentID, selected.PipelineRunID)
+		} else {
+			runs := db.Model(&model.PipelineRun{}).Select("uuid").Where("project_id = ? AND application_id = ? AND workflow_id = ?", project, app, selected.WorkflowID)
+			q = q.Where("pipeline_run_id IN (?) AND environment_id = ?", runs, selected.SourceEnvironmentID)
+		}
+	}
+	if err := q.Find(&records).Error; err != nil {
 		return nil, false, err
+	}
+	strict := selected != nil && selected.WorkflowID != "" && selected.DeploymentID != ""
+	if strict && (len(records) != 1 || records[0].HostID == "") {
+		return nil, false, ErrTaskDeployment
 	}
 	ids := make([]string, 0, len(records))
 	for _, r := range records {
@@ -162,6 +175,9 @@ func (s *Service) deploymentTargets(db *gorm.DB, project, app string, selected *
 			continue
 		}
 		if !ok {
+			if strict {
+				return nil, false, ErrTaskDeployment
+			}
 			incomplete = true
 			continue
 		}
@@ -191,7 +207,7 @@ func (s *Service) deploymentTargets(db *gorm.DB, project, app string, selected *
 			}
 			seen[id] = true
 			name := fmt.Sprintf("%s · %s · %s:%d", r.TargetName, h.Name, p.service, p.published)
-			out = append(out, target{Option: Option{ID: id, Name: name}, planID: r.DeploymentPlanID, targetID: r.TargetID, upstream: "http://" + net.JoinHostPort(h.Address, strconv.Itoa(p.published)), local: local, port: p.published})
+			out = append(out, target{Option: Option{ID: id, Name: name}, planID: r.DeploymentPlanID, targetID: r.TargetID, hostID: h.ID, service: p.service, environmentID: r.EnvironmentID, upstream: "http://" + net.JoinHostPort(h.Address, strconv.Itoa(p.published)), local: local, port: p.published})
 		}
 	}
 	slices.SortFunc(out, func(a, b target) int { return cmp.Compare(a.Name, b.Name) })

@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Tooltip } from 'ant-design-vue'
-import { Check, ChevronRight, CircleDot, Clock3, GitBranch, Hand, Package, Rocket, ShieldCheck, TerminalSquare, X } from 'lucide-vue-next'
+import { Check, ChevronRight, CircleDot, Clock3, GitBranch, Globe2, Hand, Package, Rocket, ShieldCheck, TerminalSquare, X } from 'lucide-vue-next'
 
 import type { PipelineExecutionGraph, PipelineExecutionStage, PipelineRunGraphNode, WorkflowNodeType } from '@/types/pipeline'
 import PipelineStageDurations from './PipelineStageDurations.vue'
@@ -28,6 +28,7 @@ const nodeMeta = computed<Record<WorkflowNodeType, { label: string; color: strin
   manual: { label: t('pipelineRunGraph.node.manual'), color: '#9b62d0', icon: Hand },
   approval: { label: t('pipelineRunGraph.node.approval'), color: '#de962e', icon: ShieldCheck },
   deploy: { label: t('pipelineRunGraph.node.deploy'), color: '#27a875', icon: Rocket },
+  register_domain: { label: t('pipelineRunGraph.node.register_domain'), color: '#27a875', icon: Globe2 },
 }))
 
 const currentState = computed(() => {

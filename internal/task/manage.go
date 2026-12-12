@@ -121,7 +121,7 @@ func toView(job *model.Job) View {
 		CreatedAt: job.CreatedAt, UpdatedAt: job.UpdatedAt,
 		StartedAt: job.StartedAt, FinishedAt: job.FinishedAt,
 	}
-	if job.Kind == "pipeline.build" || job.Kind == "pipeline.deploy" {
+	if job.Kind == "pipeline.build" || job.Kind == "pipeline.deploy" || job.Kind == "pipeline.register_domain" {
 		var payload struct {
 			PipelineRunID string `json:"pipeline_run_id"`
 		}

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"edo/internal/model"
 )
 
@@ -20,6 +22,39 @@ func connectionUpdateSnapshot(t *testing.T, service *Service, id string) model.K
 		t.Fatal(err)
 	}
 	return *cluster
+}
+
+func TestCertificateReferencePreservesClusterConnection(t *testing.T) {
+	service := newKubeTestService(t, time.Second)
+	id := createKubeTestCluster(t, service, newKubeVersionServer(t))
+	before := connectionUpdateSnapshot(t, service, id)
+	target := model.CertificateTarget{ID: uuid.NewString(), ProjectID: before.ProjectID, DepartmentID: before.DepartmentID, CertificateID: uuid.NewString(), Kind: "kubernetes", ClusterID: id, Status: "failed"}
+	if err := service.db.Create(&target).Error; err != nil {
+		t.Fatal(err)
+	}
+	replacement := kubeconfigForServer(newKubeVersionServer(t))
+	input := Input{Name: "renamed", Mode: model.KubernetesKubeconfig, DefaultNamespace: "default", Kubeconfig: &replacement}
+	if _, err := service.Update(t.Context(), id, input); !errors.Is(err, ErrCertificateReferenced) {
+		t.Fatalf("存在同步目标时不应替换集群连接: %v", err)
+	}
+	if err := service.SetActive(t.Context(), id, false); !errors.Is(err, ErrCertificateReferenced) {
+		t.Fatalf("存在同步目标时不应停用集群: %v", err)
+	}
+	after := connectionUpdateSnapshot(t, service, id)
+	assertConnectionUpdateUnchanged(t, before, after)
+	if !after.IsActive {
+		t.Fatal("被引用的集群已停用")
+	}
+	input.Kubeconfig = nil
+	if _, err := service.Update(t.Context(), id, input); err != nil {
+		t.Fatalf("仅改名不应被阻止: %v", err)
+	}
+	if err := service.db.Delete(&target).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := service.SetActive(t.Context(), id, false); err != nil {
+		t.Fatalf("解除关联后应能停用: %v", err)
+	}
 }
 
 func assertConnectionUpdateUnchanged(t *testing.T, before, after model.KubernetesCluster) {

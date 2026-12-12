@@ -11,13 +11,24 @@ type WorkflowNodeType string
 const WorkflowSchemaVersion uint16 = 1
 
 const (
-	WorkflowNodeTrigger  WorkflowNodeType = "trigger"
-	WorkflowNodeBuild    WorkflowNodeType = "build"
-	WorkflowNodeShell    WorkflowNodeType = "shell"
-	WorkflowNodeManual   WorkflowNodeType = "manual"
-	WorkflowNodeApproval WorkflowNodeType = "approval"
-	WorkflowNodeDeploy   WorkflowNodeType = "deploy"
+	WorkflowNodeTrigger        WorkflowNodeType = "trigger"
+	WorkflowNodeBuild          WorkflowNodeType = "build"
+	WorkflowNodeShell          WorkflowNodeType = "shell"
+	WorkflowNodeManual         WorkflowNodeType = "manual"
+	WorkflowNodeApproval       WorkflowNodeType = "approval"
+	WorkflowNodeDeploy         WorkflowNodeType = "deploy"
+	WorkflowNodeRegisterDomain WorkflowNodeType = "register_domain"
 )
+
+// WorkflowDomainConfig 只允许引用本流水线前序部署任务的已发布端口。
+type WorkflowDomainConfig struct {
+	DomainID     string `json:"domain_id"`
+	DeployNodeID string `json:"deploy_node_id"`
+	Label        string `json:"label"`
+	HostID       string `json:"host_id,omitempty"`
+	Service      string `json:"service,omitempty"`
+	Port         int    `json:"port,omitempty"`
+}
 
 type DeploymentConfigFile struct {
 	ID   string `json:"id"`
@@ -29,6 +40,7 @@ type DeploymentConfigBinding struct {
 }
 
 type WorkflowNodeConfig struct {
+	Domain                 *WorkflowDomainConfig         `json:"domain,omitempty"`
 	DeploymentOverride     *WorkflowDeploymentOverride   `json:"deployment_override,omitempty"`
 	Kubernetes             *KubernetesDeploymentSettings `json:"kubernetes,omitempty"`
 	DeploymentRegistryID   string                        `json:"deployment_registry_id,omitempty"`

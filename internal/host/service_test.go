@@ -586,6 +586,25 @@ func TestGatewayHostProtectsIdentityEvenWhenRegistrationPaused(t *testing.T) {
 	if err := db.Delete(&policy).Error; err != nil {
 		t.Fatal(err)
 	}
+	for _, kind := range []string{"host", "nginx"} {
+		target := model.CertificateTarget{ID: uuid.NewString(), CertificateID: uuid.NewString(), ProjectID: h.ProjectID, DepartmentID: h.DepartmentID, HostID: h.ID, Kind: kind, Status: "failed"}
+		if err := db.Create(&target).Error; err != nil {
+			t.Fatal(err)
+		}
+		updated := input
+		updated.Address = "another.example.test"
+		for _, err := range []error{save(updated), service.SetActive(ctx, h.ID, false), service.Remove(ctx, h.ID)} {
+			if !errors.Is(err, ErrHostReferenced) || errors.Is(err, ErrGatewayReferenced) {
+				t.Fatalf("独立 %s 证书同步目标未保护主机身份、停用或删除: %v", kind, err)
+			}
+		}
+		if err := save(input); err != nil {
+			t.Fatalf("证书同步目标应允许在原身份下更新凭据: %v", err)
+		}
+		if err := db.Delete(&target).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := service.SetActive(ctx, h.ID, false); err != nil {
 		t.Fatalf("已解除引用后仍无法停用: %v", err)
 	}

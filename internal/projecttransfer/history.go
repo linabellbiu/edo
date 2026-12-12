@@ -81,8 +81,8 @@ func buildHistory(tx *gorm.DB, p *Plan, selected map[resourceKey]bool, add func(
 		}
 		var found []string
 		rows := scopedRows(tx, table, source, key+" IN ?", ids[kind])
-		// 部门目录里的同一解析区域可供多个项目使用，迁移前必须覆盖这些项目下的策略。
-		if table == "domain_registration_policies" && kind == "dns_domain" {
+		// 部门目录里的同一解析区域可供多个项目使用，迁移前必须覆盖这些项目下的策略和证书。
+		if kind == "dns_domain" && (table == "domain_registration_policies" || table == "domain_certificates") {
 			rows = tx.Table(table).Where("domain_id IN ?", ids[kind])
 		}
 		if err := rows.Where(where, args...).Distinct(key).Pluck(key, &found).Error; err != nil {
@@ -98,6 +98,15 @@ func buildHistory(tx *gorm.DB, p *Plan, selected map[resourceKey]bool, add func(
 		return err
 	}
 	if err := check("host", "domain_registration_policies", "host_id", "gateway = ?", "主机仍用于域名网关，请先修改网关设置", "nginx"); err != nil {
+		return err
+	}
+	if err := check("dns_domain", "domain_certificates", "domain_id", "", "域名仍有关联证书，无法移动"); err != nil {
+		return err
+	}
+	if err := check("host", "certificate_targets", "host_id", "kind IN ?", "主机仍用于证书同步，请先解除关联", []string{"host", "nginx"}); err != nil {
+		return err
+	}
+	if err := check("cluster", "certificate_targets", "cluster_id", "kind = ?", "集群仍用于证书同步，请先解除关联", "kubernetes"); err != nil {
 		return err
 	}
 	if err := check("application", "application_domains", "application_id", "", "应用仍绑定域名，请先释放域名"); err != nil {

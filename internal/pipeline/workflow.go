@@ -533,6 +533,9 @@ func (s *Service) SaveApplicationWorkflow(ctx context.Context, applicationID, wo
 		if input.Revision != existing.Revision {
 			return ErrWorkflowRevisionConflict
 		}
+		if shared && (workflowHasTaskType(existing.Stages, model.WorkflowNodeRegisterDomain) || workflowHasTaskType(input.Stages, model.WorkflowNodeRegisterDomain)) {
+			return ErrAssignedApplicationResource
+		}
 		retainWorkflowPlanSnapshots(input.Stages, existing.Stages)
 		validator := &Service{db: tx, logger: s.logger}
 		if s.docker != nil {
@@ -574,6 +577,9 @@ func (s *Service) SaveApplicationWorkflow(ctx context.Context, applicationID, wo
 		}
 		if result.RowsAffected != 1 {
 			return ErrWorkflowRevisionConflict
+		}
+		if err := releaseRemovedDomainTasks(tx, existing, input.Stages, now); err != nil {
+			return err
 		}
 		reusablePlanID, err = s.saveDeploymentShortcut(ctx, tx, actorID, input)
 		if err != nil {
@@ -619,6 +625,15 @@ func (s *Service) DeleteApplicationWorkflow(ctx context.Context, applicationID, 
 		}
 		if running > 0 {
 			return ErrWorkflowInUse
+		}
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("uuid = ? AND application_id = ?", workflow.ID, workflow.ApplicationID).Take(workflow).Error; err != nil {
+			return err
+		}
+		if access.ApplicationExecutionAccessFromContext(ctx) != (access.ApplicationExecutionAccess{}) && workflowHasTaskType(workflow.Stages, model.WorkflowNodeRegisterDomain) {
+			return cicd.ErrExecutionAuthorization
+		}
+		if err := releaseRemovedDomainTasks(tx, *workflow, nil, time.Now().UTC()); err != nil {
+			return err
 		}
 		result := tx.Delete(workflow, "application_id = ?", workflow.ApplicationID)
 		if result.Error != nil {
@@ -726,6 +741,10 @@ func sanitizeWorkflowInput(input *WorkflowInput) error {
 }
 
 func sanitizeWorkflowNode(node *model.WorkflowNode, deploymentKinds ...model.DeploymentPlanKind) error {
+	if err := normalizeDomainTask(node); err != nil {
+		slog.Warn("域名任务配置无效", "operation", "workflow_domain_configuration", "node_id", node.ID, "err", err)
+		return ErrInvalidWorkflow
+	}
 	node.Config.ExecutionHostID = ""
 	node.Config.ExecutionTaskName = ""
 	node.Config.ExecutionHostName = ""
@@ -1233,6 +1252,8 @@ func (s *Service) validateWorkflowWithMode(
 					issues = append(issues, WorkflowIssue{Code: "invalid_shell_task", Message: fmt.Sprintf("脚本任务“%s”的命令、超时或环境变量无效", node.Name), NodeID: node.ID, StageID: stage.ID})
 				}
 			case model.WorkflowNodeManual, model.WorkflowNodeApproval:
+			case model.WorkflowNodeRegisterDomain:
+				// 完成关联方案解析后统一校验区域和前序发布任务。
 			case model.WorkflowNodeDeploy:
 				plan, ok := activeDeploymentPlans[workflowDeploymentPlanKey(node)]
 				if !ok {
@@ -1299,6 +1320,7 @@ func (s *Service) validateWorkflowWithMode(
 		}
 	}
 	issues = append(issues, validateWorkflowArtifactFlow(tasks, activeBuildPlans, activeDeploymentPlans, activeTargets)...)
+	issues = append(issues, s.domainTaskIssues(ctx, application, stages, activeDeploymentPlans, activeTargets)...)
 	issues = append(issues, checkDuplicateKubernetesTargets(stages, activeDeploymentPlans, activeTargets)...)
 	issues = append(issues, validateUpstreamArtifactStages(stages)...)
 	_, _, productIssues, productErr := s.workflowBuildProducts(ctx, application, stages)
@@ -1509,6 +1531,7 @@ func hasWorkflowSaveBlockingIssue(issues []WorkflowIssue) bool {
 		"deployment_plan_environment_mismatch",
 		"deployment_plan_target_mismatch",
 		"deployment_override_permission_denied",
+		"invalid_domain_task",
 	} {
 		if hasWorkflowIssue(issues, code) {
 			return true
@@ -1752,6 +1775,10 @@ func (s *Service) newStageResolvedWorkflowRunWithDatabase(
 	authorityScope.UserID = authorityID
 	variableContext = projectdatabase.WithDepartmentScope(variableContext, authorityScope)
 	grant := access.ApplicationExecutionAccessFromContext(ctx)
+	if grant != (access.ApplicationExecutionAccess{}) && workflowHasTaskType(resolved.Stages, model.WorkflowNodeRegisterDomain) {
+		s.logger.WarnContext(ctx, "仅应用所属项目可执行注册域名任务", "operation", "workflow_domain_owner", "application_id", application.ID, "err", cicd.ErrExecutionAuthorization)
+		return nil, cicd.ErrExecutionAuthorization
+	}
 	if err := s.checkApplicationExecutionGrant(variableContext, database, application.ID, authorityID, "pipeline_run.execute", grant); err != nil {
 		return nil, err
 	}

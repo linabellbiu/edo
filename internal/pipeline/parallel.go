@@ -258,6 +258,10 @@ func (s *Service) advanceParallelRun(ctx context.Context, run *model.PipelineRun
 					kind, subject = "pipeline.deploy", "edo.task.pipeline.deploy"
 					payload = DeployTaskPayload{PipelineRunID: run.ID, WorkflowNodeID: node.ID}
 				}
+				if node.Type == model.WorkflowNodeRegisterDomain {
+					kind, subject = "pipeline.register_domain", "edo.task.pipeline.register_domain"
+					payload = DomainTaskPayload{PipelineRunID: run.ID, WorkflowNodeID: node.ID}
+				}
 				job, err := task.NewService(tx, 4).Create(ctx, task.CreateInput{ProjectID: current.ProjectID, DepartmentID: current.DepartmentID, Kind: kind, Subject: subject, Payload: payload, IdempotencyKey: "pipeline-node:" + run.ID + ":" + node.ID, MaxAttempts: attempts, Idempotent: idempotent})
 				if err != nil {
 					return err

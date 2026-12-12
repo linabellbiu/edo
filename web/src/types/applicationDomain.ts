@@ -14,9 +14,42 @@ export interface RegistrationPolicy {
   has_admin_key: boolean
   record_type: 'A' | 'AAAA' | 'CNAME'
   record_value: string
-  tls: boolean
+  certificate_id?: string
+  tls?: boolean
+}
+export type SyncKind = 'host' | 'nginx' | 'apisix' | 'kubernetes'
+export interface CertificateTarget {
+  id?: string
+  kind: SyncKind
+  host_id?: string
+  cert_path?: string
+  key_path?: string
+  admin_url?: string
+  admin_key?: string
+  has_admin_key?: boolean
+  cluster_id?: string
+  namespace?: string
+  secret_name?: string
+  status?: string
+  message?: string
+  synced_at?: string
+}
+export interface DomainCertificate extends DomainOption {
+  version: number
+  prefix: string
   email: string
   directory_url: string
+  status: 'pending' | 'ready' | 'failed' | 'issuing'
+  message?: string
+  expires_at?: string
+  renew_at?: string
+  targets: CertificateTarget[]
+  in_use: boolean
+}
+export interface CertificateWorkspace {
+  certificates: DomainCertificate[]
+  hosts: DomainOption[]
+  clusters: DomainOption[]
 }
 export interface ApplicationBinding {
   id: string
@@ -25,7 +58,12 @@ export interface ApplicationBinding {
   status: 'pending' | 'active' | 'failed' | 'releasing'
   message?: string
   certificate_expires_at?: string
+  workflow_id?: string
+  node_id?: string
+  deploy_node_id?: string
   target_id?: string
+  deployment_id?: string
+  pipeline_run_id?: string
 }
 export interface ApplicationLifetime {
   application_id: string
@@ -37,14 +75,16 @@ export interface ApplicationLifetime {
   version: number
 }
 export interface DomainSummary {
-  binding?: ApplicationBinding
+  bindings?: ApplicationBinding[]
   lifetime?: Pick<ApplicationLifetime, 'term' | 'expires_at' | 'expired'>
 }
 export interface NotificationOption extends DomainOption { type: ChannelType }
-export interface ApplicationDomain {
-  binding?: ApplicationBinding
+export interface WorkflowDomains {
+  bindings?: ApplicationBinding[]
+  domains: (DomainOption & { gateway: Gateway; tls: boolean })[]
+}
+export interface ApplicationDomain extends WorkflowDomains {
+  targets?: DomainOption[]
   lifetime: ApplicationLifetime
   channels: NotificationOption[]
-  domains: (DomainOption & { gateway: Gateway; tls: boolean })[]
-  targets: DomainOption[]
 }

@@ -54,13 +54,12 @@ http {
 CONF
 exec nginx -g 'daemon off;'`
 
-func TestNginxExistingGatewaySSH(t *testing.T) {
+func startNginxFixture(t *testing.T, ctx context.Context) string {
+	t.Helper()
 	image := os.Getenv("EDO_NGINX_TEST_IMAGE")
 	if image == "" {
 		t.Skip("真实 Nginx 验收需指定本机已有的 EDO_NGINX_TEST_IMAGE")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 75*time.Second)
-	defer cancel()
 	cmd := exec.CommandContext(ctx, "docker", "run", "--rm", "-d", "--pull", "never", "--network", "none", "--memory", "128m", "--cpus", "1", "--pids-limit", "64", "--user", "0:0", "--add-host", "upstream:127.0.0.1", "--entrypoint", "sh", image, "-c", nginxFixtureScript)
 	raw, err := cmd.Output()
 	if err != nil {
@@ -77,6 +76,13 @@ func TestNginxExistingGatewaySSH(t *testing.T) {
 			t.Errorf("临时网关回收失败: %v", err)
 		}
 	})
+	return id
+}
+
+func TestNginxExistingGatewaySSH(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 75*time.Second)
+	defer cancel()
+	id := startNginxFixture(t, ctx)
 	check := func(command string) {
 		t.Helper()
 		if err := exec.CommandContext(ctx, "docker", "exec", id, "sh", "-ec", command).Run(); err != nil {
@@ -140,8 +146,8 @@ func TestNginxExistingGatewaySSH(t *testing.T) {
 	expect("legacy.example.test", nil, "legacy")
 }
 
-// 只接受本用例新生成的回环 SSH 身份和两条已知命令。实际命令仅在临时容器内执行。
-func nginxSSHFixture(t *testing.T, ctx context.Context, id string, c Config, s Site, cert *Certificate) (*model.Host, *secret.Manager) {
+// 只接受本用例新生成的回环 SSH 身份和已核验的命令。实际命令仅在临时容器内执行。
+func nginxSSHFixture(t *testing.T, ctx context.Context, id string, c Config, s Site, cert *Certificate, targets ...SyncTarget) (*model.Host, *secret.Manager) {
 	t.Helper()
 	password := rand.Text()
 	cfg := &ssh.ServerConfig{PasswordCallback: func(meta ssh.ConnMetadata, value []byte) (*ssh.Permissions, error) {
@@ -179,6 +185,16 @@ func nginxSSHFixture(t *testing.T, ctx context.Context, id string, c Config, s S
 	allowed := map[string]bool{}
 	for _, remove := range []bool{false, true} {
 		command, _, err := nginxCommand(c, s, cert, bundle, remove)
+		if err != nil {
+			t.Fatal(err)
+		}
+		allowed[command] = true
+	}
+	for _, target := range targets {
+		if err := ValidateSyncTarget(target); err != nil {
+			t.Fatal(err)
+		}
+		command, _, err := syncHostCommand(target, cert, bundle)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -241,8 +257,8 @@ func serveNginxSSH(ctx context.Context, raw net.Conn, cfg *ssh.ServerConfig, id 
 	var code uint32
 	if err := cmd.Run(); err != nil {
 		code = 1
-		if e, ok := errors.AsType[*exec.ExitError](err); ok && e.ExitCode() == 42 {
-			code = 42
+		if e, ok := errors.AsType[*exec.ExitError](err); ok && (e.ExitCode() == 42 || e.ExitCode() == 46 || e.ExitCode() == 47) {
+			code = uint32(e.ExitCode())
 		}
 	}
 	_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{code}))

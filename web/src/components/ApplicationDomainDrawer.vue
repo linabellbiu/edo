@@ -8,10 +8,11 @@ import ApplicationDomainSummary from '@/components/ApplicationDomainSummary.vue'
 import KubeEditorSelect from '@/components/KubeEditorSelect.vue'
 import { useDomainDrawer } from '@/composables/useDomainDrawer'
 import { formatDateTime } from '@/utils/time'
-import type { ApplicationDomain, ApplicationTerm, ChannelType, DomainOption, NotificationOption } from '@/types/applicationDomain'
+import type { Workflow } from '@/types/pipeline'
+import type { ApplicationBinding, ApplicationDomain, ApplicationTerm, ChannelType, DomainOption, NotificationOption } from '@/types/applicationDomain'
 
 const props = defineProps<{
-  application: DomainOption & { is_active: boolean }
+  application: DomainOption & { is_active: boolean; workflows?: Workflow[] }
   initialTab: 'domain' | 'lifetime'
   canCreateChannel: boolean
 }>()
@@ -19,24 +20,37 @@ const emit = defineEmits<{ close: []; changed: [] }>()
 const { t, locale } = useI18n()
 const path = '/applications/' + encodeURIComponent(props.application.id)
 const tab = ref(props.initialTab), data = ref<ApplicationDomain>()
-const zoneID = ref<string>(), label = ref(''), targetID = ref<string>(), releaseID = ref('')
+const releaseID = ref('')
 const term = ref<ApplicationTerm>('permanent'), renew = ref(false), channelIDs = ref<string[]>([])
 const channel = ref<{ type: ChannelType; name: string; endpoint: string; token: string }>()
-const binding = computed(() => data.value?.binding)
+const bindings = computed(() => data.value?.bindings ?? [])
+const releaseBinding = computed(() => bindings.value.find(item => item.id === releaseID.value))
+const legacyTargets = ref<Record<string, string | undefined>>({})
+const targetOptions = computed(() => (data.value?.targets ?? []).map(item => ({value:item.id, label:item.name})))
+function needsTarget(binding: ApplicationBinding) {
+  return !binding.workflow_id && !binding.target_id && targetOptions.value.length > 1 &&
+    (binding.status === 'failed' || binding.status === 'pending')
+}
+function canRetry(binding: ApplicationBinding) {
+  return props.application.is_active && !lifetime.value?.expired && (binding.status === 'failed' || needsTarget(binding))
+}
+function missingTarget(binding: ApplicationBinding) {
+  return needsTarget(binding) && !targetOptions.value.some(item => item.value === legacyTargets.value[binding.id])
+}
+function source(item: ApplicationBinding) {
+  if (!item.workflow_id) return t('applicationDomain.legacyBinding')
+  const workflow = props.application.workflows?.find(row => row.id === item.workflow_id)
+  const node = workflow?.stages?.flatMap(stage => stage.tasks).find(task => task.id === item.node_id)
+  return [workflow?.name, node?.name].filter(Boolean).join(' · ') || t('applicationDomain.pipelineBinding')
+}
 const lifetime = computed(() => data.value?.lifetime)
-const zone = computed(() => data.value?.domains.find(item => item.id === zoneID.value))
-const target = computed(() => data.value?.targets.find(item => item.id === binding.value?.target_id))
-let updatingLifetime = false
 const { load, save, busy, saving, loading, error, stale, current } = useDomainDrawer<ApplicationDomain>(
   path + '/domain', () => emit('close'), (result, reset) => {
-    const old = binding.value
-    const changed = old?.id !== result.binding?.id || old?.status !== result.binding?.status
-    if ((reset && !updatingLifetime) || !data.value || changed) {
-      zoneID.value = result.domains?.length === 1 ? result.domains[0].id : undefined
-      targetID.value = undefined
-      label.value = ''
-    }
+    const before = bindings.value.map(item => item.id + '/' + item.status).join(',')
+    const after = (result.bindings ?? []).map(item => item.id + '/' + item.status).join(',')
+    const changed = before !== after
     if (reset || !data.value) {
+      legacyTargets.value = {}
       term.value = result.lifetime.term
       renew.value = result.lifetime.term !== 'permanent'
       channelIDs.value = [...(result.lifetime.channel_ids ?? [])]
@@ -44,14 +58,12 @@ const { load, save, busy, saving, loading, error, stale, current } = useDomainDr
     if (!reset && changed) emit('changed')
     // 后台进度只更新域名，保留尚未保存的期限、渠道和原版本号。
     if (!reset && data.value) result.lifetime = data.value.lifetime
-    data.value = { ...result, channels: result.channels ?? [], domains: result.domains ?? [], targets: result.targets ?? [] }
+    data.value = { ...result, channels: result.channels ?? [], domains: result.domains ?? [] }
+    for (const binding of bindings.value) {
+      if (!needsTarget(binding) || missingTarget(binding)) delete legacyTargets.value[binding.id]
+    }
   },
 )
-const canRegister = computed(() => props.application.is_active && !lifetime.value?.expired)
-const validTarget = computed(() => targetID.value ? data.value?.targets.some(item => item.id === targetID.value) : (data.value?.targets.length ?? 0) < 2)
-const validRequest = computed(() => !busy.value && !stale.value && canRegister.value && !binding.value && zone.value && validTarget.value)
-const validRetry = computed(() => !busy.value && !stale.value && canRegister.value && binding.value?.status === 'failed' &&
-  (Boolean(binding.value.target_id) || validTarget.value))
 const short = computed(() => term.value !== 'permanent')
 const extend = computed(() => short.value && renew.value && lifetime.value?.term !== 'permanent')
 const channels = computed(() => data.value?.channels ?? [])
@@ -68,10 +80,6 @@ const channelOptions = computed(() => [
   })),
   ...missing.value.map(value => ({ value, label: t('applicationDomain.missingChannel') })),
 ])
-const targetOptions = computed(() => (data.value?.targets ?? []).map(item => ({value:item.id, label:item.name})))
-const zoneOptions = computed(() => (data.value?.domains ?? []).map(item => ({
-  value: item.id, label: item.name + ' · ' + (item.gateway === 'apisix' ? 'APISIX' : 'Nginx') + (item.tls ? ' · HTTPS' : ' · HTTP'),
-})))
 const channelTypes = ['feishu','dingtalk','wecom','email'] as const
 const terms: ApplicationTerm[] = ['permanent','1d','3d','7d','1m']
 const validChannel = computed(() => {
@@ -83,22 +91,17 @@ function changed(key: string, reset = false) {
   message.success(t('applicationDomain.' + key))
   releaseID.value = ''
   if (reset) emit('changed')
-  updatingLifetime = reset
-  void load(reset).finally(() => { updatingLifetime = false })
+  void load(reset)
 }
-function requestDomain() {
-  if (!validRequest.value) return
-  const body = {domain_id: zoneID.value, label: label.value.trim(), target_id: targetID.value || ''}
-  return save(options => client.post(path + '/domain', body, options), () => changed('requested'))
-}
-function retryDomain() {
-  if (!binding.value || !validRetry.value) return
-  const body = { id:binding.value.id, target_id:binding.value.target_id ? undefined : targetID.value }
+function retryDomain(id: string) {
+  const binding = bindings.value.find(item => item.id === id)
+  if (!binding || !canRetry(binding) || missingTarget(binding)) return
+  const body = needsTarget(binding) ? {id, target_id:legacyTargets.value[id]} : {id}
   return save(options => client.post(path + '/domain/retry', body, options), () => changed('retried'))
 }
 function release() {
-  if (!releaseID.value || releaseID.value !== binding.value?.id || binding.value.status === 'releasing') return
-  const id = releaseID.value
+  if (!releaseBinding.value || releaseBinding.value.status === 'releasing') return
+  const id = releaseBinding.value.id
   return save(options => client.delete(path + '/domain', {...options, data:{id}}), () => changed('released'))
 }
 function saveLifetime() {
@@ -133,7 +136,7 @@ onMounted(() => {
   void load()
   timer = window.setInterval(() => {
     if (tab.value === 'domain' && !releaseID.value && !document.hidden && !busy.value && !stale.value &&
-      (binding.value?.status === 'pending' || binding.value?.status === 'releasing')) void load(false)
+      bindings.value.some(item => item.status === 'pending' || item.status === 'releasing')) void load(false)
   }, 5000)
 })
 onBeforeUnmount(() => { window.clearInterval(timer); channel.value = undefined })
@@ -149,38 +152,22 @@ onBeforeUnmount(() => { window.clearInterval(timer); channel.value = undefined }
     </div>
     <span v-if="!data && loading" role="status">{{ t('applicationDomain.loading') }}</span>
     <template v-else-if="data && tab==='domain'">
-      <template v-if="binding">
-        <ApplicationDomainSummary :summary="{binding}" detail/>
+      <p v-if="!bindings.length" class="note">{{ t('applicationDomain.pipelineHint') }}</p>
+      <article v-for="binding in bindings" :key="binding.id" class="domain-row">
+        <ApplicationDomainSummary :summary="{bindings:[binding]}" detail/>
         <p v-if="binding.message" :role="binding.status==='failed'?'alert':'status'" class="note">{{ binding.message }}</p>
-        <dl class="facts">
-          <template v-if="target"><dt>{{ t('applicationDomain.target') }}</dt><dd>{{ target.name }}</dd></template>
-          <template v-if="binding.certificate_expires_at"><dt>{{ t('applicationDomain.certExpires') }}</dt><dd>{{ formatDateTime(binding.certificate_expires_at,locale) }}</dd></template>
-        </dl>
-        <a-form v-if="binding.status==='failed' && !binding.target_id && data.targets.length && canRegister" layout="vertical" @finish="retryDomain">
-          <a-form-item :label="t('applicationDomain.target')" :required="data.targets.length>1">
-            <KubeEditorSelect v-model:value="targetID" :aria-label="t('applicationDomain.target')" :active="!busy && !stale" :options="targetOptions"
-              show-search allow-clear option-filter-prop="label" :placeholder="t(data.targets.length>1?'applicationDomain.target':'applicationDomain.automatic')"/>
-          </a-form-item>
-        </a-form>
-      </template>
-      <p v-else-if="!canRegister" class="note">{{ t('applicationDomain.disabled') }}</p>
-      <p v-else-if="!data.domains.length" class="note">{{ t('applicationDomain.noZone') }}</p>
-      <a-form v-else layout="vertical" :disabled="busy || stale" @finish="requestDomain">
-        <a-form-item :label="t('applicationDomain.zone')" required>
-          <KubeEditorSelect v-model:value="zoneID" :aria-label="t('applicationDomain.zone')" :active="!busy && !stale" :options="zoneOptions" show-search option-filter-prop="label" :placeholder="t('applicationDomain.chooseZone')"/>
-        </a-form-item>
-        <a-form-item :label="t('applicationDomain.label')">
-          <a-input v-model:value="label" :aria-label="t('applicationDomain.label')" :maxlength="63" :placeholder="t('applicationDomain.autoLabel')">
-            <template v-if="zone" #addonAfter><span class="suffix">.{{ zone.name }}</span></template>
-          </a-input>
-        </a-form-item>
-        <a-form-item :label="t('applicationDomain.target')" :required="data.targets.length>1">
-          <KubeEditorSelect v-if="data.targets.length" v-model:value="targetID" :aria-label="t('applicationDomain.target')" :active="!busy && !stale" :options="targetOptions"
-            show-search allow-clear option-filter-prop="label" :placeholder="t(data.targets.length>1?'applicationDomain.target':'applicationDomain.automatic')"/>
-          <p class="note">{{ t('applicationDomain.targetHint') }}</p>
-        </a-form-item>
-      </a-form>
-      <p v-if="binding?.status==='failed' && !canRegister" class="note">{{ t('applicationDomain.disabled') }}</p>
+        <p v-if="binding.certificate_expires_at" class="note">{{ t('applicationDomain.certExpires') }} · {{ formatDateTime(binding.certificate_expires_at,locale) }}</p>
+        <KubeEditorSelect v-if="canRetry(binding) && needsTarget(binding)" v-model:value="legacyTargets[binding.id]"
+          :aria-label="t('applicationDomain.target')" :placeholder="t('applicationDomain.target')" :active="!busy && !stale"
+          :options="targetOptions" show-search option-filter-prop="label" />
+        <div class="notice-row">
+          <span class="note">{{ source(binding) }}</span>
+          <div class="domain-actions">
+            <a-button v-if="canRetry(binding)" size="small" :disabled="busy || stale || missingTarget(binding)" @click="retryDomain(binding.id)">{{ t('applicationDomain.retry') }}</a-button>
+            <a-button v-if="binding.status!=='releasing'" size="small" danger :disabled="busy || stale" @click="releaseID=binding.id">{{ t('applicationDomain.release') }}</a-button>
+          </div>
+        </div>
+      </article>
     </template>
     <template v-else-if="lifetime">
       <dl v-if="lifetime.expires_at" class="facts">
@@ -214,15 +201,12 @@ onBeforeUnmount(() => { window.clearInterval(timer); channel.value = undefined }
     <template #footer>
       <p v-if="error && !channel && !releaseID" role="alert">{{ error }}</p>
       <div class="edo-drawer-actions">
-        <a-button v-if="tab==='domain' && binding && binding.status!=='releasing'" danger class="release" :disabled="busy || stale" @click="releaseID=binding.id">{{ t('applicationDomain.release') }}</a-button>
         <a-button :disabled="saving" @click="emit('close')">{{ t('applicationDomain.close') }}</a-button>
         <a-button v-if="stale" :disabled="busy" @click="load()">{{ t('applicationDomain.reload') }}</a-button>
         <a-button v-else-if="tab==='lifetime'" type="primary" :loading="saving && !channel" :disabled="!validLifetime" @click="saveLifetime">{{ t(extend?'applicationDomain.renew':'applicationDomain.save') }}</a-button>
-        <a-button v-else-if="binding?.status==='failed' && canRegister" type="primary" :disabled="!validRetry" :loading="saving && !releaseID" @click="retryDomain">{{ t('applicationDomain.retry') }}</a-button>
-        <a-button v-else-if="!binding && canRegister && data?.domains.length" type="primary" :disabled="!validRequest" :loading="saving" @click="requestDomain">{{ t('applicationDomain.register') }}</a-button>
       </div>
     </template>
-    <a-modal v-if="releaseID && binding" open centered :title="t('applicationDomain.confirm',{name:binding.name})" :ok-text="t('applicationDomain.release')"
+    <a-modal v-if="releaseBinding" open centered :title="t('applicationDomain.confirm',{name:releaseBinding.name})" :ok-text="t('applicationDomain.release')"
       :cancel-text="t('applicationDomain.cancel')" :ok-button-props="{danger:true,disabled:busy || stale}" :confirm-loading="saving" :mask-closable="false"
       :closable="!saving" :keyboard="!saving" :cancel-button-props="{disabled:saving}" @cancel="!saving && (releaseID='')" @ok="release">
       <p>{{ t('applicationDomain.impact') }}</p>
@@ -261,7 +245,7 @@ onBeforeUnmount(() => { window.clearInterval(timer); channel.value = undefined }
 .facts dd{margin:0;overflow-wrap:anywhere}
 .note{font-size:13px;line-height:1.6;margin:6px 0 10px;overflow-wrap:anywhere}
 .notice-row .note{margin:0}
-.release{margin-inline-end:auto}
+.domain-row{padding-block:14px;border-bottom:1px solid var(--edo-border)}
+.domain-actions{display:flex;gap:6px;margin-inline-start:auto}
 [role="alert"]{color:var(--edo-button-danger-text);overflow-wrap:anywhere}
-.suffix{display:inline-block;width:max-content;max-width:min(224px,42vw);vertical-align:middle;word-break:break-all;white-space:normal;line-height:1.5}
 </style>

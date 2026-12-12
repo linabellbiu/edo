@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"edo/internal/access"
 	"edo/internal/applifetime"
 	"edo/internal/database"
 	"edo/internal/domainproxy"
@@ -30,7 +31,7 @@ var (
 	ErrLocalAddress = errors.New("请管理员在自动注册中填写网关可访问的本地主机地址")
 	ErrTarget       = errors.New("请选择此应用已发布的端口")
 	ErrInactive     = errors.New("应用已停用或不可用")
-	ErrProtected    = errors.New("此记录由应用管理，请在应用中释放域名")
+	ErrProtected    = errors.New("此记录由应用或证书管理，请先解除关联")
 	ErrChanged      = errors.New("解析记录已变化，请管理员核对归属")
 	ErrGatewayHost  = errors.New("网关主机已变更或不可用，请管理员核对")
 	ErrRenew        = errors.New("证书申请或续期失败，请检查 DNS 验证和签发机构")
@@ -38,7 +39,9 @@ var (
 )
 
 func RegistrationError(err error) string {
-	for _, e := range []error{ErrPolicy, ErrTerms, ErrInUse, ErrVersion, ErrUnavailable, ErrBinding, ErrLabel, ErrLocalAddress, ErrTarget, ErrInactive, ErrProtected, ErrChanged, ErrGatewayHost, ErrRenew, ErrRouting, ErrDomainDisabled, ErrDomainNotFound, ErrProviderAccountOff, ErrTokenRebindRequired, ErrRecordExists} {
+	for _, e := range []error{ErrCertificate, ErrCertificateInUse, ErrCertificateExists, ErrCertificateBusy, ErrCertificatePermission, ErrCertificateScope, ErrCertificatePending,
+		domainproxy.ErrSyncTarget, domainproxy.ErrSyncCertificate, domainproxy.ErrSyncConflict, domainproxy.ErrSyncPermission, domainproxy.ErrSyncReload, domainproxy.ErrSyncFailed,
+		ErrPolicy, ErrTerms, ErrInUse, ErrVersion, ErrUnavailable, ErrBinding, ErrLabel, ErrLocalAddress, ErrTarget, ErrInactive, ErrProtected, ErrChanged, ErrGatewayHost, ErrRenew, ErrRouting, ErrDomainDisabled, ErrDomainNotFound, ErrProviderAccountOff, ErrTokenRebindRequired, ErrRecordExists} {
 		if errors.Is(err, e) {
 			return e.Error()
 		}
@@ -47,21 +50,23 @@ func RegistrationError(err error) string {
 }
 
 type PolicyInput struct {
-	Enabled           bool   `json:"enabled"`
-	Gateway           string `json:"gateway"`
-	HostID            string `json:"host_id"`
-	LocalUpstreamHost string `json:"local_upstream_host"`
-	ConfigDir         string `json:"config_dir"`
-	AdminURL          string `json:"admin_url"`
-	AdminKey          string `json:"admin_key"`
-	Subdomain         string `json:"subdomain"`
-	RecordType        string `json:"record_type"`
-	RecordValue       string `json:"record_value"`
-	TLS               bool   `json:"tls"`
-	Email             string `json:"email"`
-	DirectoryURL      string `json:"directory_url"`
-	AcceptTerms       bool   `json:"accept_terms"`
-	Version           uint64 `json:"version"`
+	Actor             *model.User `json:"-"`
+	Enabled           bool        `json:"enabled"`
+	Gateway           string      `json:"gateway"`
+	HostID            string      `json:"host_id"`
+	LocalUpstreamHost string      `json:"local_upstream_host"`
+	ConfigDir         string      `json:"config_dir"`
+	AdminURL          string      `json:"admin_url"`
+	AdminKey          string      `json:"admin_key"`
+	Subdomain         string      `json:"subdomain"`
+	RecordType        string      `json:"record_type"`
+	RecordValue       string      `json:"record_value"`
+	CertificateID     string      `json:"certificate_id"`
+	TLS               bool        `json:"tls"`
+	Email             string      `json:"email"`
+	DirectoryURL      string      `json:"directory_url"`
+	AcceptTerms       bool        `json:"accept_terms"`
+	Version           uint64      `json:"version"`
 }
 type Option struct {
 	ID   string `json:"id" gorm:"column:uuid"`
@@ -73,12 +78,13 @@ type DomainOption struct {
 	TLS     bool   `json:"tls"`
 }
 type PolicyView struct {
-	Policy   model.DomainRegistrationPolicy `json:"policy"`
-	Hosts    []Option                       `json:"hosts"`
-	Bindings []model.ApplicationDomain      `json:"bindings"`
+	Certificates []model.DomainCertificate      `json:"certificates"`
+	Policy       model.DomainRegistrationPolicy `json:"policy"`
+	Hosts        []Option                       `json:"hosts"`
+	Bindings     []model.ApplicationDomain      `json:"bindings"`
 }
 
-func (s *Service) Policy(ctx context.Context, id string) (PolicyView, error) {
+func (s *Service) Policy(ctx context.Context, id string, user *model.User) (PolicyView, error) {
 	v := PolicyView{Hosts: []Option{}, Bindings: []model.ApplicationDomain{}}
 	d, err := s.FindDomain(ctx, id)
 	if err != nil {
@@ -89,22 +95,38 @@ func (s *Service) Policy(ctx context.Context, id string) (PolicyView, error) {
 		return v, ErrUnavailable
 	}
 	db := s.db.WithContext(ctx)
-	if err := db.Where("domain_id = ?", id).Find(&v.Policy).Error; err != nil {
+	if err := db.Where("domain_id = ? AND project_id = ?", id, scope.ProjectID).Find(&v.Policy).Error; err != nil {
 		return v, err
 	}
 	if v.Policy.ID == "" {
+		v.Policy.Subdomain = "*"
 		v.Policy.Gateway = "nginx"
 		v.Policy.ConfigDir = "/etc/nginx/conf.d"
 		v.Policy.RecordType = "A"
 	}
 	v.Policy.HasAdminKey = v.Policy.AdminCipher != ""
-	if err := db.Model(&model.Host{}).Select("uuid", "name").Where("project_id = ? AND mode = ? AND is_active = ?", scope.ProjectID, model.HostModeSSH, true).Order("name").Find(&v.Hosts).Error; err != nil {
+	if user != nil && s.access != nil {
+		visible, err := s.access.HasPermission(ctx, user, access.PermissionClusterRead)
+		if err != nil {
+			return v, err
+		}
+		if visible {
+			if err := db.Model(&model.Host{}).Select("uuid", "name").Where("project_id = ? AND department_id = ? AND mode = ? AND is_active = ?", scope.ProjectID, scope.DepartmentID, model.HostModeSSH, true).Order("name").Find(&v.Hosts).Error; err != nil {
+				return v, err
+			}
+		}
+	}
+	v.Certificates, err = certificateRows(db, scope.ProjectID, id, false)
+	if err != nil {
 		return v, err
 	}
-	err = db.Where("domain_id = ?", id).Order("name").Find(&v.Bindings).Error
+	err = db.Where("domain_id = ? AND project_id = ?", id, scope.ProjectID).Order("name").Find(&v.Bindings).Error
 	return v, err
 }
 
+func (s *Service) checkPolicyHost(ctx context.Context, user *model.User) error {
+	return s.targetAccess(ctx, user, "nginx")
+}
 func hostIdentity(h model.Host) string {
 	return fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%s/%s/%d/%s/%s", h.ID, h.Address, h.SSHPort, h.SSHUsername, h.SSHHostKeyFingerprint)))
 }
@@ -116,7 +138,7 @@ func gatewayHost(db *gorm.DB, p *model.DomainRegistrationPolicy) (*model.Host, e
 	if err := db.Where("uuid = ? AND project_id = ? AND mode = ? AND is_active = ?", p.HostID, p.ProjectID, model.HostModeSSH, true).Take(&h).Error; err != nil {
 		return nil, errors.Join(ErrGatewayHost, err)
 	}
-	if h.SSHHostKeyFingerprint == "" || (p.HostIdentity != "" && hostIdentity(h) != p.HostIdentity) {
+	if h.DepartmentID != p.DepartmentID || h.SSHHostKeyFingerprint == "" || (p.HostIdentity != "" && hostIdentity(h) != p.HostIdentity) {
 		return nil, ErrGatewayHost
 	}
 	return &h, nil
@@ -134,7 +156,7 @@ func (s *Service) proxyConfig(p model.DomainRegistrationPolicy) (domainproxy.Con
 }
 func validLabel(v string) bool { return !strings.Contains(v, ".") && validDomainName(v+".test") }
 func policyName(d model.DNSDomain, p model.DomainRegistrationPolicy) string {
-	if p.Subdomain != "" {
+	if p.Subdomain != "" && p.Subdomain != "*" {
 		return p.Subdomain + "." + d.Name
 	}
 	return d.Name
@@ -150,7 +172,7 @@ func (s *Service) SavePolicy(ctx context.Context, id string, in PolicyInput) err
 			return ErrUnavailable
 		}
 		var old model.DomainRegistrationPolicy
-		if err := tx.Where("domain_id = ?", id).Find(&old).Error; err != nil {
+		if err := tx.Where("domain_id = ? AND project_id = ?", id, scope.ProjectID).Find(&old).Error; err != nil {
 			return err
 		}
 		if old.Version != in.Version {
@@ -163,11 +185,23 @@ func (s *Service) SavePolicy(ctx context.Context, id string, in PolicyInput) err
 		if !d.IsActive || !d.Account.IsActive || d.DepartmentID != d.Account.DepartmentID {
 			return ErrUnavailable
 		}
-		p := model.DomainRegistrationPolicy{ID: old.ID, ProjectID: scope.ProjectID, DepartmentID: d.DepartmentID, DomainID: d.ID, Version: old.Version + 1, Enabled: in.Enabled, Subdomain: strings.ToLower(strings.TrimSpace(in.Subdomain)), Gateway: in.Gateway, RecordType: in.RecordType, RecordValue: strings.ToLower(strings.TrimSpace(in.RecordValue)), TLS: in.TLS}
+		if old.TLS && old.CertificateID == "" && old.ID != "" && in.Gateway == "" && in.Enabled {
+			// 已有的按站点签发策略仍可启用，不能借此创建新的签发配置。
+			if old.Gateway == "nginx" {
+				if err := s.checkPolicyHost(ctx, in.Actor); err != nil {
+					return err
+				}
+			}
+			return tx.Model(&old).Updates(map[string]any{"enabled": true, "managed_by": scope.UserID, "version": old.Version + 1}).Error
+		}
+		if in.TLS || in.Email != "" || in.DirectoryURL != "" || in.AcceptTerms {
+			return ErrCertificateScope
+		}
+		p := model.DomainRegistrationPolicy{ID: old.ID, ProjectID: scope.ProjectID, DepartmentID: d.DepartmentID, DomainID: d.ID, Version: old.Version + 1, Enabled: in.Enabled, Subdomain: strings.ToLower(strings.TrimSpace(in.Subdomain)), Gateway: in.Gateway, RecordType: in.RecordType, RecordValue: strings.ToLower(strings.TrimSpace(in.RecordValue)), TLS: in.CertificateID != "", CertificateID: in.CertificateID, ManagedBy: scope.UserID}
 		if p.ID == "" {
 			p.ID = uuid.NewString()
 		}
-		if (p.Subdomain != "" && !validLabel(p.Subdomain)) || len(policyName(d, p)) > 235 {
+		if (p.Subdomain != "*" && !validLabel(p.Subdomain)) || len(policyName(d, p)) > 235 {
 			return ErrLabel
 		}
 		switch p.RecordType {
@@ -196,6 +230,9 @@ func (s *Service) SavePolicy(ctx context.Context, id string, in PolicyInput) err
 			}
 		}
 		if p.Gateway == "nginx" {
+			if err := s.checkPolicyHost(ctx, in.Actor); err != nil {
+				return err
+			}
 			p.HostID = strings.TrimSpace(in.HostID)
 			p.ConfigDir = strings.TrimSpace(in.ConfigDir)
 			host, err := gatewayHost(tx.Clauses(clause.Locking{Strength: "UPDATE"}), &p)
@@ -221,22 +258,12 @@ func (s *Service) SavePolicy(ctx context.Context, id string, in PolicyInput) err
 			return ErrPolicy
 		}
 		if p.TLS {
-			p.Email = strings.TrimSpace(in.Email)
-			p.DirectoryURL = strings.TrimSpace(in.DirectoryURL)
-			if !old.TLS || p.Email != old.Email || p.DirectoryURL != old.DirectoryURL {
-				if !in.AcceptTerms {
-					return ErrTerms
-				}
-				key, err := domainproxy.NewAccountKey()
-				if err != nil {
-					return err
-				}
-				p.AccountCipher, err = s.secrets.Encrypt(key, []byte("acme:"+p.ID))
-				if err != nil {
-					return err
-				}
-			} else {
-				p.AccountCipher = old.AccountCipher
+			var cert model.DomainCertificate
+			if err := tx.Select("name").Where("uuid = ? AND project_id = ? AND domain_id = ?", p.CertificateID, p.ProjectID, p.DomainID).Take(&cert).Error; err != nil {
+				return errors.Join(ErrCertificateScope, err)
+			}
+			if cert.Name != "*."+policyName(d, p) {
+				return ErrCertificateScope
 			}
 		}
 		if _, err := s.proxyConfig(p); err != nil {
@@ -248,6 +275,7 @@ func (s *Service) SavePolicy(ctx context.Context, id string, in PolicyInput) err
 		p.RowID, p.CreatedAt, p.UpdatedAt = old.RowID, old.CreatedAt, old.UpdatedAt
 		comparable := p
 		comparable.Version, comparable.Enabled, comparable.AdminCipher = old.Version, old.Enabled, old.AdminCipher
+		comparable.ManagedBy = old.ManagedBy
 		if comparable != old {
 			var n int64
 			if err := tx.Model(&model.ApplicationDomain{}).Where("domain_id = ?", id).Count(&n).Error; err != nil {
@@ -261,34 +289,53 @@ func (s *Service) SavePolicy(ctx context.Context, id string, in PolicyInput) err
 	})
 }
 
-type BindingInput struct {
-	DomainID string `json:"domain_id"`
-	Label    string `json:"label"`
-	TargetID string `json:"target_id"`
+type WorkflowDomains struct {
+	Bindings []model.ApplicationDomain `json:"bindings"`
+	Domains  []DomainOption            `json:"domains"`
 }
+
 type Workspace struct {
-	Binding  *model.ApplicationDomain    `json:"binding,omitempty"`
-	Domains  []DomainOption              `json:"domains"`
-	Targets  []Option                    `json:"targets"`
+	WorkflowDomains
+	Targets  []Option                    `json:"targets,omitempty"`
 	Lifetime applifetime.View            `json:"lifetime"`
 	Channels []applifetime.ChannelOption `json:"channels"`
 }
 
-func (s *Service) Workspace(ctx context.Context, project, app string) (Workspace, error) {
-	v := Workspace{Domains: []DomainOption{}, Targets: []Option{}}
+func (s *Service) WorkflowDomains(ctx context.Context, project, app, workflow string) (WorkflowDomains, error) {
+	var w model.ReleaseWorkflow
+	err := s.db.WithContext(ctx).Select("uuid").Where("project_id = ? AND application_id = ? AND uuid = ?", project, app, workflow).Take(&w).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return WorkflowDomains{}, errors.Join(ErrWorkflowUnavailable, err)
+		}
+		return WorkflowDomains{}, err
+	}
+	return s.workspaceBindings(ctx, project, app, w.ID)
+}
+
+func registrationAccount(db *gorm.DB) *gorm.DB {
+	return db.Select("uuid", "is_active", "department_id")
+}
+
+func (s *Service) workspaceBindings(ctx context.Context, project, app, workflow string) (WorkflowDomains, error) {
+	v := WorkflowDomains{Bindings: []model.ApplicationDomain{}, Domains: []DomainOption{}}
 	var policies []model.DomainRegistrationPolicy
 	db := s.db.WithContext(ctx)
-	if err := db.Where("enabled = ? AND project_id = ?", true, project).Order("domain_id").Find(&policies).Error; err != nil {
+	if err := db.Select("domain_id", "department_id", "subdomain", "gateway", "tls").Where("enabled = ? AND project_id = ?", true, project).Order("domain_id").Find(&policies).Error; err != nil {
 		return v, err
 	}
 	if len(policies) > 0 {
-		domains, err := s.ListDomains(ctx)
-		if err != nil {
+		ids := make([]string, 0, len(policies))
+		for _, policy := range policies {
+			ids = append(ids, policy.DomainID)
+		}
+		var domains []model.DNSDomain
+		if err := db.Select("uuid", "account_id", "name", "is_active", "department_id").Preload("Account", registrationAccount).Where("uuid IN ?", ids).Find(&domains).Error; err != nil {
 			return v, err
 		}
 		byID := map[string]model.DNSDomain{}
 		for _, d := range domains {
-			if d.IsActive && d.Account.IsActive {
+			if d.IsActive && d.Account.IsActive && d.Account.DepartmentID == d.DepartmentID {
 				byID[d.ID] = d
 			}
 		}
@@ -298,89 +345,35 @@ func (s *Service) Workspace(ctx context.Context, project, app string) (Workspace
 			}
 		}
 	}
-	var b model.ApplicationDomain
-	if err := db.Where("application_id = ? AND project_id = ?", app, project).Find(&b).Error; err != nil {
-		return v, err
+	q := db.Where("application_id = ? AND project_id = ?", app, project)
+	if workflow != "" {
+		q = q.Where("workflow_id = ?", workflow)
 	}
-	if b.ID != "" {
-		v.Binding = &b
-	}
-	targets, _, err := s.deploymentTargets(db, project, app, nil)
+	err := q.Order("name").Find(&v.Bindings).Error
+	return v, err
+}
+
+func (s *Service) Workspace(ctx context.Context, project, app string) (Workspace, error) {
+	view, err := s.workspaceBindings(ctx, project, app, "")
+	v := Workspace{WorkflowDomains: view}
 	if err != nil {
 		return v, err
 	}
-	for _, t := range targets {
-		v.Targets = append(v.Targets, t.Option)
+	// 仅为升级前未选定端口的申请提供补选，不向流水线任务开放跨实例改绑。
+	for _, b := range v.Bindings {
+		if b.WorkflowID != "" || b.TargetID != "" || b.Status == "releasing" {
+			continue
+		}
+		targets, _, err := s.deploymentTargets(s.db.WithContext(ctx), project, app, nil)
+		if err != nil {
+			return v, err
+		}
+		for _, t := range targets {
+			v.Targets = append(v.Targets, t.Option)
+		}
+		break
 	}
 	return v, nil
-}
-
-func (s *Service) Register(ctx context.Context, project, app, actor string, in BindingInput) error {
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var a model.Application
-		lock := clause.Locking{Strength: "UPDATE"}
-		if err := tx.Clauses(lock).Where("project_id = ? AND uuid = ?", project, app).Take(&a).Error; err != nil {
-			return errors.Join(ErrInactive, err)
-		}
-		if !a.IsActive {
-			return ErrInactive
-		}
-		if err := applifetime.CheckActive(tx, app); err != nil {
-			return err
-		}
-		var d model.DNSDomain
-		if err := tx.Clauses(lock).Preload("Account").Where("uuid = ?", in.DomainID).Take(&d).Error; err != nil {
-			return errors.Join(ErrUnavailable, err)
-		}
-		var p model.DomainRegistrationPolicy
-		if err := tx.Where("domain_id = ? AND project_id = ? AND enabled = ?", d.ID, project, true).Take(&p).Error; err != nil {
-			return errors.Join(ErrUnavailable, err)
-		}
-		if !d.Account.IsActive || !d.IsActive || d.DepartmentID != a.DepartmentID || p.DepartmentID != a.DepartmentID {
-			return ErrUnavailable
-		}
-		label := strings.ToLower(strings.TrimSpace(in.Label))
-		if label == "" {
-			prefix := strings.Trim(nonLabel.ReplaceAllString(strings.ToLower(a.Name), "-"), "-")
-			if prefix == "" {
-				prefix = "app"
-			}
-			label = prefix[:min(len(prefix), 36)] + "-" + uuid.NewString()[:8]
-		}
-		name := label + "." + policyName(d, p)
-		if !validLabel(label) || !validDomainName(name) || len(name) > 237 || name == p.RecordValue {
-			return ErrLabel
-		}
-		targets, incomplete, err := s.deploymentTargets(tx, project, app, nil)
-		if err != nil {
-			return err
-		}
-		if incomplete && in.TargetID == "" {
-			targets = nil
-		}
-		target, ok := selectTarget(targets, in.TargetID, p)
-		if !ok && len(targets) == 1 && targets[0].local && p.LocalUpstreamHost == "" {
-			return ErrLocalAddress
-		}
-		if !ok && (in.TargetID != "" || len(targets) > 0) {
-			return ErrTarget
-		}
-		scheme := "http"
-		if p.TLS {
-			scheme = "https"
-		}
-		b := model.ApplicationDomain{ID: uuid.NewString(), ApplicationID: app, ProjectID: project, DepartmentID: a.DepartmentID, RequestedBy: actor, DomainID: d.ID, Name: name, URL: scheme + "://" + name, TargetID: target.ID, SourcePlanID: target.planID, SourceTargetID: target.targetID, Upstream: target.upstream, NextAttempt: time.Now().UTC(), Status: "pending", Message: "等待部署成功并发布可访问的端口"}
-		if ok {
-			b.Message = "正在配置域名"
-		}
-		if err := tx.Create(&b).Error; err != nil {
-			if errors.Is(err, gorm.ErrDuplicatedKey) {
-				return ErrBinding
-			}
-			return err
-		}
-		return nil
-	})
 }
 
 func (s *Service) ChangeBinding(ctx context.Context, project, app, id, targetID string, release bool) error {
@@ -393,7 +386,7 @@ func (s *Service) ChangeBinding(ctx context.Context, project, app, id, targetID 
 		updates["message"] = "正在释放域名"
 	} else {
 		var current model.ApplicationDomain
-		if err := db.Select("status").Where("uuid = ? AND application_id = ? AND project_id = ?", id, app, project).Take(&current).Error; err != nil {
+		if err := db.Select("status", "workflow_id").Where("uuid = ? AND application_id = ? AND project_id = ?", id, app, project).Take(&current).Error; err != nil {
 			return errors.Join(ErrVersion, err)
 		}
 		if current.Status != "releasing" {
@@ -414,6 +407,9 @@ func (s *Service) ChangeBinding(ctx context.Context, project, app, id, targetID 
 			q = q.Where("status = ?", "releasing")
 		}
 		if targetID != "" {
+			if current.WorkflowID != "" {
+				return ErrTarget
+			}
 			targets, _, err := s.deploymentTargets(db, project, app, nil)
 			if err != nil {
 				return err
@@ -469,8 +465,8 @@ type LifetimeSummary struct {
 	Expired   bool       `json:"expired"`
 }
 type Summary struct {
-	Binding  *model.ApplicationDomain `json:"binding,omitempty"`
-	Lifetime *LifetimeSummary         `json:"lifetime,omitempty"`
+	Bindings []model.ApplicationDomain `json:"bindings"`
+	Lifetime *LifetimeSummary          `json:"lifetime,omitempty"`
 }
 
 func (s *Service) Summaries(ctx context.Context, apps []model.Application) (map[string]Summary, error) {
@@ -486,11 +482,13 @@ func (s *Service) Summaries(ctx context.Context, apps []model.Application) (map[
 	}
 	db := s.db.WithContext(ctx)
 	var bindings []model.ApplicationDomain
-	if err := db.Select("uuid", "application_id", "name", "url", "status", "message", "certificate_expires_at", "target_id").Where("application_id IN ?", ids).Find(&bindings).Error; err != nil {
+	if err := db.Select("uuid", "application_id", "name", "url", "status", "message", "certificate_expires_at", "target_id", "workflow_id", "node_id", "deployment_id", "pipeline_run_id", "deploy_node_id", "domain_id").Where("application_id IN ?", ids).Order("name").Find(&bindings).Error; err != nil {
 		return nil, err
 	}
-	for i := range bindings {
-		result[bindings[i].ApplicationID] = Summary{Binding: &bindings[i]}
+	for _, binding := range bindings {
+		entry := result[binding.ApplicationID]
+		entry.Bindings = append(entry.Bindings, binding)
+		result[binding.ApplicationID] = entry
 	}
 	var terms []model.ApplicationLifetime
 	if err := db.Select("application_id", "term", "expires_at").Where("application_id IN ?", ids).Find(&terms).Error; err != nil {
@@ -499,6 +497,9 @@ func (s *Service) Summaries(ctx context.Context, apps []model.Application) (map[
 	now := time.Now()
 	for _, t := range terms {
 		entry := result[t.ApplicationID]
+		if entry.Bindings == nil {
+			entry.Bindings = []model.ApplicationDomain{}
+		}
 		entry.Lifetime = &LifetimeSummary{t.Term, t.ExpiresAt, t.ExpiresAt != nil && !t.ExpiresAt.After(now)}
 		result[t.ApplicationID] = entry
 	}

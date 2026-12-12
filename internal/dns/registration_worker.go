@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"edo/internal/access"
 	"edo/internal/applifetime"
 	"edo/internal/domainproxy"
 	"edo/internal/model"
@@ -19,13 +20,14 @@ import (
 
 type Controller struct {
 	*Service
-	apply  func(context.Context, domainproxy.Config, domainproxy.Site, *domainproxy.Certificate, *model.Host, *secret.Manager) error
-	remove func(context.Context, domainproxy.Config, domainproxy.Site, *model.Host, *secret.Manager) error
-	issue  func(context.Context, domainproxy.Config, string, string, domainproxy.RecordProvider, string) (*domainproxy.Certificate, error)
+	apply    func(context.Context, domainproxy.Config, domainproxy.Site, *domainproxy.Certificate, *model.Host, *secret.Manager) error
+	remove   func(context.Context, domainproxy.Config, domainproxy.Site, *model.Host, *secret.Manager) error
+	syncCert func(context.Context, domainproxy.SyncTarget, *domainproxy.Certificate, *model.Host, *secret.Manager, domainproxy.SyncCluster) error
+	issue    func(context.Context, domainproxy.Config, string, string, domainproxy.RecordProvider, string) (*domainproxy.Certificate, error)
 }
 
 func NewController(s *Service) *Controller {
-	return &Controller{s, domainproxy.Apply, domainproxy.Remove, domainproxy.Issue}
+	return &Controller{Service: s, apply: domainproxy.Apply, remove: domainproxy.Remove, issue: domainproxy.Issue, syncCert: domainproxy.SyncCertificate}
 }
 
 // 每条绑定独立领取，不在数据库事务中等待网络操作。进程中断后由超时租约恢复。
@@ -153,7 +155,12 @@ func (c *Controller) reconcile(ctx context.Context, b *model.ApplicationDomain) 
 	if !app.IsActive && b.RecordID == "" {
 		return 0, ErrInactive
 	}
-	options, incomplete, err := c.deploymentTargets(db, b.ProjectID, b.ApplicationID, b)
+	source := *b
+	if b.WorkflowID != "" {
+		// 同一任务重发后可沿用原实例及端口，不能跨流水线、环境或部署节点接管。
+		source.DeploymentID = ""
+	}
+	options, incomplete, err := c.deploymentTargets(db, b.ProjectID, b.ApplicationID, &source)
 	if err != nil {
 		return 0, err
 	}
@@ -184,12 +191,34 @@ func (c *Controller) reconcile(ctx context.Context, b *model.ApplicationDomain) 
 	if t.upstream != b.Upstream {
 		return 0, c.ChangeBinding(ctx, b.ProjectID, b.ApplicationID, b.ID, "", true)
 	}
-	if b.Status == "active" && (!p.TLS || b.RenewAt != nil && b.RenewAt.After(time.Now())) {
+	if b.Status == "active" && p.CertificateID != "" {
+		var shared model.DomainCertificate
+		if err := sharedCertificateQuery(db, p).Select("expires_at", "certificate_revision").Take(&shared).Error; err != nil {
+			return 0, err
+		}
+		if shared.ExpiresAt != nil && shared.ExpiresAt.After(time.Now()) && b.CertificateRevision != "" && b.CertificateRevision == shared.CertificateRevision {
+			return time.Minute, nil
+		}
+	}
+	if b.Status == "active" && (!p.TLS || p.CertificateID == "" && b.RenewAt != nil && b.RenewAt.After(time.Now())) {
 		return time.Minute, nil
 	}
 	site := domainproxy.Site{ID: b.ID, Name: b.Name, Upstream: b.Upstream}
 	if err := domainproxy.ValidateSite(site); err != nil {
 		return 0, errors.Join(ErrTarget, err)
+	}
+	if p.Gateway == "nginx" && p.ManagedBy != "" {
+		actor, err := c.certificateActor(ctx, p.ProjectID, p.DepartmentID, p.ManagedBy)
+		if err != nil {
+			return 0, err
+		}
+		db = db.WithContext(withCertificateResources(ctx, actor, p.ProjectID))
+		if err := c.require(ctx, actor, access.PermissionDNSUpdate); err != nil {
+			return 0, err
+		}
+		if err := c.checkPolicyHost(ctx, actor); err != nil {
+			return 0, err
+		}
 	}
 	host, err := gatewayHost(db, &p)
 	if err != nil {
@@ -209,6 +238,10 @@ func (c *Controller) reconcile(ctx context.Context, b *model.ApplicationDomain) 
 	var cert *domainproxy.Certificate
 	if p.TLS {
 		cert, err = c.certificate(ctx, config, p, records)
+		if errors.Is(err, ErrCertificatePending) {
+			b.Status, b.Message = "pending", ErrCertificatePending.Error()
+			return 15 * time.Second, nil
+		}
 		if err != nil {
 			return 0, errors.Join(ErrRenew, err)
 		}
@@ -229,7 +262,7 @@ func (c *Controller) reconcile(ctx context.Context, b *model.ApplicationDomain) 
 		return 0, err
 	}
 	if cert != nil {
-		if err := c.checkpoint(ctx, b, map[string]any{"certificate_expires_at": cert.ExpiresAt}); err != nil {
+		if err := c.checkpoint(ctx, b, map[string]any{"certificate_expires_at": cert.ExpiresAt, "certificate_revision": b.CertificateRevision}); err != nil {
 			return 0, err
 		}
 	}
@@ -252,8 +285,23 @@ func (c *Controller) stillWanted(ctx context.Context, b *model.ApplicationDomain
 	return applifetime.CheckActive(db, b.ApplicationID)
 }
 
+func sharedCertificateQuery(db *gorm.DB, p model.DomainRegistrationPolicy) *gorm.DB {
+	return db.Where("uuid = ? AND project_id = ? AND domain_id = ? AND department_id = ?", p.CertificateID, p.ProjectID, p.DomainID, p.DepartmentID)
+}
+
 func (c *Controller) certificate(ctx context.Context, config domainproxy.Config, p model.DomainRegistrationPolicy, records *managedRecords) (*domainproxy.Certificate, error) {
 	b := records.binding
+	if p.CertificateID != "" {
+		var shared model.DomainCertificate
+		if err := sharedCertificateQuery(c.db.WithContext(ctx), p).Take(&shared).Error; err != nil {
+			return nil, err
+		}
+		if shared.Name != "*."+policyName(*records.domain, p) {
+			return nil, ErrCertificateScope
+		}
+		b.CertificateRevision = shared.CertificateRevision
+		return c.openCertificate(&shared)
+	}
 	aad := []byte("cert:" + b.ID)
 	if b.CertificateCipher != "" && b.RenewAt != nil && b.RenewAt.After(time.Now()) {
 		raw, err := c.secrets.Decrypt(b.CertificateCipher, aad)

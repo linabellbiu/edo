@@ -150,5 +150,5 @@ func normalizeMaxAttempts(input CreateInput, fallback int) (int, error) {
 }
 
 func hasExternalSideEffects(kind string) bool {
-	return kind == "pipeline.deploy" || strings.HasPrefix(kind, "deploy.") || strings.HasPrefix(kind, "rollback.")
+	return kind == "pipeline.deploy" || kind == "pipeline.register_domain" || strings.HasPrefix(kind, "deploy.") || strings.HasPrefix(kind, "rollback.")
 }

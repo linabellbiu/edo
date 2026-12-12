@@ -462,6 +462,21 @@ var migrations = []migration{
 	{version: "202612120094", up: func(tx *gorm.DB) error {
 		return tx.AutoMigrate(&model.DomainRegistrationPolicy{}, &model.ApplicationDomain{}, &model.ApplicationLifetime{})
 	}},
+	{version: "202612130095", up: migrateDomainCertificates},
+}
+
+func migrateDomainCertificates(tx *gorm.DB) error {
+	// 保留原应用绑定，旧记录使用空流水线和任务标识。
+	const oldIndex = "idx_application_domains_application_id"
+	if tx.Migrator().HasIndex(&model.ApplicationDomain{}, oldIndex) {
+		if err := tx.Migrator().DropIndex(&model.ApplicationDomain{}, oldIndex); err != nil {
+			return err
+		}
+	}
+	if err := tx.AutoMigrate(&model.ApplicationDomain{}, &model.DomainRegistrationPolicy{}, &model.DomainCertificate{}, &model.CertificateTarget{}); err != nil {
+		return err
+	}
+	return tx.Model(&model.DomainRegistrationPolicy{}).Where("subdomain = '' OR subdomain IS NULL").UpdateColumn("subdomain", "*").Error
 }
 
 func migrateGitCredentialScopes(tx *gorm.DB) error {

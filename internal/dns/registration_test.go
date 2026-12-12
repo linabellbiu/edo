@@ -52,8 +52,17 @@ func newDomainFixture(t *testing.T, tls bool) *domainFixture {
 	mustDomain(t, db.WithContext(ctx).Create(&model.GitRepository{ID: f.app.RepositoryID, Name: "demo", CreatedBy: "admin"}).Error)
 	mustDomain(t, db.Create(&f.app).Error)
 	mustDomain(t, db.Create(&f.host).Error)
-	f.policy = PolicyInput{Enabled: true, Subdomain: "demo", RecordType: "A", RecordValue: "192.0.2.1", Gateway: "apisix", AdminURL: "https://gateway.example.com", AdminKey: "fixture-admin-key", TLS: tls, Email: "test@example.com", AcceptTerms: true}
+	f.policy = PolicyInput{Enabled: true, Subdomain: "demo", RecordType: "A", RecordValue: "192.0.2.1", Gateway: "apisix", AdminURL: "https://gateway.example.com", AdminKey: "fixture-admin-key"}
 	mustDomain(t, service.SavePolicy(ctx, domain.ID, f.policy))
+	if tls {
+		// 模拟升级前已保存的按站点签发策略，继续覆盖原有续期和释放流程。
+		var p model.DomainRegistrationPolicy
+		mustDomain(t, db.Where("domain_id = ?", domain.ID).Take(&p).Error)
+		p.TLS, p.Email = true, "test@example.com"
+		p.AccountCipher, err = service.secrets.Encrypt("fixture-account", []byte("acme:"+p.ID))
+		mustDomain(t, err)
+		mustDomain(t, db.Save(&p).Error)
+	}
 	f.policy.Version = 1
 	f.issue = func(_ context.Context, _ domainproxy.Config, name, zone string, _ domainproxy.RecordProvider, account string) (*domainproxy.Certificate, error) {
 		if name != "app.demo.example.com" || zone != "example.com." || account == "" {
@@ -93,8 +102,20 @@ func (f *domainFixture) deploy(t *testing.T, kind model.DeploymentPlanKind, port
 }
 func (f *domainFixture) register(t *testing.T) model.ApplicationDomain {
 	t.Helper()
-	mustDomain(t, f.Register(f.ctx, f.app.ProjectID, f.app.ID, "admin", BindingInput{DomainID: f.domain.ID, Label: "app"}))
-	return f.binding(t)
+	// 模拟升级前已提交的应用级申请，确保没有流水线信息时原绑定仍可收敛。
+	view, err := f.Workspace(f.ctx, f.app.ProjectID, f.app.ID)
+	mustDomain(t, err)
+	if len(view.Domains) != 1 {
+		t.Fatalf("未找到开放注册的区域：%+v", view.Domains)
+	}
+	name := "app." + view.Domains[0].Name
+	scheme := "http://"
+	if view.Domains[0].TLS {
+		scheme = "https://"
+	}
+	b := model.ApplicationDomain{ID: uuid.NewString(), ProjectID: f.app.ProjectID, DepartmentID: f.app.DepartmentID, ApplicationID: f.app.ID, DomainID: f.domain.ID, Name: name, URL: scheme + name, Status: "pending", NextAttempt: time.Now().UTC()}
+	mustDomain(t, f.db.Create(&b).Error)
+	return b
 }
 func (f *domainFixture) binding(t *testing.T) model.ApplicationDomain {
 	t.Helper()
@@ -163,7 +184,7 @@ func TestDomainRegistrationRenewAndRelease(t *testing.T) {
 	if f.issued != 1 || len(f.dns.records) != 2 || b.Status != "active" || b.CertificateCipher == "" || strings.Contains(b.CertificateCipher, "fixture-secret") || b.URL != "https://app.demo.example.com" {
 		t.Fatalf("证书未复用或未发布 %d %d %s", f.issued, len(f.dns.records), b.Status)
 	}
-	view, err := f.Policy(f.ctx, f.domain.ID)
+	view, err := f.Policy(f.ctx, f.domain.ID, nil)
 	mustDomain(t, err)
 	data, err := json.Marshal(view)
 	mustDomain(t, err)
@@ -172,7 +193,7 @@ func TestDomainRegistrationRenewAndRelease(t *testing.T) {
 	}
 	list, err := f.Summaries(f.ctx, []model.Application{f.app})
 	mustDomain(t, err)
-	if list[f.app.ID].Binding == nil {
+	if len(list[f.app.ID].Bindings) != 1 || list[f.app.ID].Bindings[0].ID != b.ID {
 		t.Fatal("应用未返回域名")
 	}
 	records, err := f.ListRecords(f.ctx, f.domain.ID)
@@ -188,7 +209,7 @@ func TestDomainRegistrationRenewAndRelease(t *testing.T) {
 	if err = f.SavePolicy(f.ctx, f.domain.ID, PolicyInput{Enabled: false, Version: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if err = f.Register(f.ctx, f.app.ProjectID, f.app.ID, "admin", BindingInput{DomainID: f.domain.ID}); !errors.Is(err, ErrUnavailable) {
+	if disabled, err := f.Workspace(f.ctx, f.app.ProjectID, f.app.ID); err != nil || len(disabled.Domains) != 0 {
 		t.Fatal("关闭后仍可申请")
 	}
 	if !errors.Is(f.DeleteDomain(f.ctx, f.domain.ID), ErrInUse) || !errors.Is(f.SetProviderAccountActive(f.ctx, f.domain.AccountID, false), ErrInUse) {

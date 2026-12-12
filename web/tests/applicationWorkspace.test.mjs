@@ -930,8 +930,8 @@ test('期限提醒仅在所属项目打开期限页签，无需 DNS 权限，切
   assert.equal(state.domainTab.value,'lifetime')
   assert.equal(state.applicationDrawerOpen.value,false)
   assert.equal(requests.length,reads)
-  state.applicationDomains.value={[app.id]:{binding:{name:'demo.example.com'}}}
-  state.applicationSearch.value='demo.example.com'
+  state.applicationDomains.value={[app.id]:{bindings:[{name:'api.example.com'},{name:'docs.example.com'}]}}
+  state.applicationSearch.value='docs.example.com'
   assert.deepEqual(state.visibleApplicationCards.value.map(item=>item.application.id),[app.id])
   state.resetResourceStatus()
   assert.deepEqual(state.applicationDomains.value,{})

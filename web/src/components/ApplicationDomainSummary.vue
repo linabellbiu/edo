@@ -3,29 +3,28 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowUpRight, Clock3 } from 'lucide-vue-next'
 import { vCopyFullText } from '@/directives/copyFullText'
-import type { DomainSummary } from '@/types/applicationDomain'
+import type { ApplicationBinding, DomainSummary } from '@/types/applicationDomain'
 import { formatDateTime } from '@/utils/time'
 
 const props = defineProps<{ summary: DomainSummary; detail?: boolean }>()
 const { t, locale } = useI18n()
-const binding = computed(() => props.summary.binding)
+const bindings = computed(() => props.summary.bindings ?? [])
 const lifetime = computed(() => props.summary.lifetime)
 const expiryDate = computed(() => lifetime.value?.expires_at ? new Date(lifetime.value.expires_at).toLocaleDateString(locale.value) : '')
-const href = computed(() => {
-  const item = binding.value
+function href(item: ApplicationBinding) {
   if (item?.status !== 'active' || !item.url) return
   try {
     const url = new URL(item.url)
     if (['https:', 'http:'].includes(url.protocol) && url.hostname === item.name && !url.username && !url.password) return url.origin
   } catch { return }
-})
+}
 </script>
 
 <template>
   <div class="domain-summary" :class="{detailed:detail}">
-    <div v-if="binding" class="binding">
+    <div v-for="binding in bindings" :key="binding.id" class="binding">
       <a-tooltip :title="binding.name" :trigger="['hover','focus']">
-        <a v-if="href" v-copy-full-text :href="href" target="_blank" rel="noopener noreferrer"><span>{{ binding.name }}</span><ArrowUpRight :size="13"/></a>
+        <a v-if="href(binding)" v-copy-full-text :href="href(binding)" target="_blank" rel="noopener noreferrer"><span>{{ binding.name }}</span><ArrowUpRight :size="13"/></a>
         <span v-else v-copy-full-text class="address">{{ binding.name }}</span>
       </a-tooltip>
       <span v-if="detail || binding.status!=='active'" :class="{failed:binding.status==='failed'}">{{ t('applicationDomain.status.' + binding.status) }}</span>
@@ -38,6 +37,7 @@ const href = computed(() => {
 
 <style scoped>
 .domain-summary{display:grid;gap:2px;margin-top:3px;min-width:0;color:var(--edo-muted);font-size:12px}
+.domain-summary:not(.detailed){max-height:86px;overflow:auto;scrollbar-width:thin}
 .binding,.binding a,time{display:flex;align-items:center;gap:4px;min-width:0}
 .binding a{color:var(--edo-primary)}
 .binding a:hover{text-decoration:underline}

@@ -1115,6 +1115,16 @@ func protectGatewayHost(tx *gorm.DB, id string, candidate *model.Host) error {
 		slog.WarnContext(tx.Statement.Context, "主机仍被网关引用", "host_id", id, "policy_id", policy.ID, "err", ErrGatewayReferenced)
 		return errors.Join(ErrGatewayReferenced, ErrHostReferenced)
 	}
+	// 独立证书无须网关策略。失败和等待重试的目标也需要保留原主机身份。
+	var target model.CertificateTarget
+	if err := tx.Clauses(lock).Select("uuid").Where("host_id = ? AND kind IN ?", id, []string{"host", "nginx"}).Limit(1).Find(&target).Error; err != nil {
+		slog.ErrorContext(tx.Statement.Context, "核对主机证书同步引用失败", "host_id", id, "err", err)
+		return err
+	}
+	if target.ID != "" {
+		slog.WarnContext(tx.Statement.Context, "主机仍用于证书同步", "host_id", id, "target_id", target.ID, "err", ErrHostReferenced)
+		return ErrHostReferenced
+	}
 	return nil
 }
 

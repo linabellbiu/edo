@@ -595,6 +595,8 @@ func runServer(ctx context.Context, cfg config.Config, logger *slog.Logger, runt
 		logger,
 	)
 	dnsService.ConfigureRuntimePorts(deploymentService)
+	dnsService.ConfigureCertificateAccess(accessService, kubernetesService)
+	pipelineService.ConfigureDomainRegistration(dnsService)
 	deploymentService.ConfigureUsageHistory(resources.Redis.Client(), resources.Redis.Key("deployment", "usage"))
 	deploymentService.ConfigureReleaseVariables(secretManager, accessService)
 	environmentService := environmentmanager.NewService(resources.Database, deploymentService)
@@ -737,7 +739,9 @@ func runServer(ctx context.Context, cfg config.Config, logger *slog.Logger, runt
 	startBackground("server_k3s_installations", func() error { return k3sService.Run(serviceCtx) })
 	startBackground("server_outbox", func() error { return publisher.Run(serviceCtx) })
 	startBackground("server_task_consumer", func() error { return taskWorker.Run(serviceCtx) })
-	startBackground("server_application_domains", func() error { return dnsmanager.NewController(dnsService).Run(serviceCtx) })
+	domains := dnsmanager.NewController(dnsService)
+	startBackground("server_application_domains", func() error { return domains.Run(serviceCtx) })
+	startBackground("server_domain_certificates", func() error { return domains.RunCertificates(serviceCtx) })
 	startBackground("server_application_lifetimes", func() error {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
@@ -924,6 +928,22 @@ func newBackgroundTaskWorker(
 		logger.Error("注册流水线执行任务处理器失败", "operation", "worker_register", "kind", "pipeline.deploy", "err", err)
 		return nil, errors.New("后台任务初始化失败")
 	}
+	if err := registry.Register("pipeline.register_domain", func(ctx context.Context, message task.Message) error {
+		var payload pipeline.DomainTaskPayload
+		if err := json.Unmarshal(message.Payload, &payload); err != nil {
+			return worker.NewPermanentError("invalid_pipeline_register_domain_task", "流水线域名注册任务参数无效", err)
+		}
+		if payload.PipelineRunID == "" || payload.WorkflowNodeID == "" {
+			return worker.NewPermanentError("invalid_pipeline_register_domain_task", "流水线域名注册任务参数无效", errors.New("流水线运行或节点为空"))
+		}
+		if err := pipelineService.ExecuteDomainTask(ctx, payload, message.JobID); err != nil {
+			return worker.NewPermanentError("pipeline_register_domain_failed", "流水线域名注册失败", err)
+		}
+		return nil
+	}); err != nil {
+		logger.Error("注册流水线域名注册任务处理器失败", "operation", "worker_register", "kind", "pipeline.register_domain", "err", err)
+		return nil, errors.New("后台任务初始化失败")
+	}
 	if err := registry.Register("pipeline.build", func(ctx context.Context, message task.Message) error {
 		var payload pipeline.BuildTaskPayload
 		if err := json.Unmarshal(message.Payload, &payload); err != nil {
@@ -943,7 +963,7 @@ func newBackgroundTaskWorker(
 		logger.Error("注册流水线构建任务处理器失败", "operation", "worker_register", "kind", "pipeline.build", "err", err)
 		return nil, errors.New("后台任务初始化失败")
 	}
-	for _, kind := range []string{"pipeline.build", "pipeline.deploy"} {
+	for _, kind := range []string{"pipeline.build", "pipeline.deploy", "pipeline.register_domain"} {
 		if err := registry.RegisterTerminalFailureHook(kind, pipelineService.HandleTerminalTaskFailure); err != nil {
 			logger.Error("注册流水线任务终止失败处理器失败", "operation", "worker_register_terminal_failure", "kind", kind, "err", err)
 			return nil, errors.New("后台任务初始化失败")

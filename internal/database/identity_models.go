@@ -27,6 +27,8 @@ var persistedIdentityModels = []any{
 	&model.DNSProviderAccount{},
 	&model.DNSDomain{},
 	&model.DomainRegistrationPolicy{},
+	&model.DomainCertificate{},
+	&model.CertificateTarget{},
 	&model.ApplicationDomain{},
 	&model.ApplicationLifetime{},
 	&model.BuildRun{},

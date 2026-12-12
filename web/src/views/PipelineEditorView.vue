@@ -6,7 +6,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, t
 import { message, Modal } from 'ant-design-vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import {
-  ArrowUpRight, Bell, CheckCircle2, ChevronLeft, CircleAlert, CircleDot, GitBranch, GripVertical, History, Layers3, LibraryBig,
+  ArrowUpRight, Bell, CheckCircle2, ChevronLeft, CircleAlert, CircleDot, GitBranch, Globe2, GripVertical, History, Layers3, LibraryBig,
   Maximize2, Minimize2, Package, Pencil, Plus, Rocket, Save, Scan, Search,
   ShieldCheck, TerminalSquare, Trash2, X,
 } from 'lucide-vue-next'
@@ -21,6 +21,7 @@ import PipelineBuildFields from '@/components/PipelineBuildFields.vue'
 import DeploymentFieldHelp from '@/components/DeploymentFieldHelp.vue'
 import {effectiveKubernetesPlan,snapshotKubernetesPlan} from '@/utils/kubernetesPlanOverride'
 import KubernetesPlanStageFields from '@/components/KubernetesPlanStageFields.vue'
+import PipelineDomainFields from '@/components/PipelineDomainFields.vue'
 import PipelineDeployFields from '@/components/PipelineDeployFields.vue'
 import DeploymentPlanView from '@/views/DeploymentPlanView.vue'
 import DeploymentPlanReferencePreview from '@/components/DeploymentPlanReferencePreview.vue'
@@ -30,6 +31,7 @@ import { useAuthStore } from '@/stores/auth'
 import type { ChannelType } from '@/types/applicationDomain'
 import type { BuiltinVariableCatalog, BuiltinVariableDefinition } from '@/types/builtinVariables'
 import type {
+  DomainDeploymentChoice,
   PipelineBuildPlan,
   PipelineStageDraft,
   Workflow,
@@ -45,7 +47,7 @@ import type {
  WorkflowDeploymentOverride,
 } from '@/types/pipeline'
 
-type TaskNodeType = 'build' | 'shell' | 'approval' | 'manual' | 'deploy'
+type TaskNodeType = Exclude<WorkflowNodeType, 'trigger'>
 type PanelMode = 'closed' | 'library' | 'properties' | 'stage'
 type PropertyTab = 'common' | 'advanced'
 type NotificationTemplateField = 'title' | 'message'
@@ -103,11 +105,12 @@ const taskDefinitions: TaskDefinition[] = [
   { id: 'deploy', type: 'deploy', label: '自定义部署', hint: '执行部署脚本，按需手动关联 Docker 服务', group: '部署', color: '#28a875', icon: Rocket },
   { id: 'compose-deploy', type: 'deploy', label: 'docker-compose 部署', hint: '读取仓库、上传或配置产物中的定义并解析服务', group: '部署', color: '#28a875', icon: Rocket },
   { id: 'kubernetes-deploy', type: 'deploy', label: 'Kubernetes 部署', hint: '将所选仓库镜像部署到集群', group: '部署', color: '#28a875', icon: Rocket },
+  { id: 'register_domain', type: 'register_domain', label: '注册域名', hint: '部署成功后自动配置子域名和网关路由', group: '部署', color: '#28a875', icon: Globe2 },
   { id: 'shell', type: 'shell', label: 'Shell 脚本执行', hint: '在构建容器中运行脚本', group: '工具', color: '#3985c6', icon: TerminalSquare, presetScript: 'set -eu\n' },
 ]
 
 const taskMeta = Object.fromEntries(
-  (['build', 'shell', 'approval', 'manual', 'deploy'] as TaskNodeType[]).map(type => [
+  (['build', 'shell', 'approval', 'manual', 'deploy', 'register_domain'] as TaskNodeType[]).map(type => [
     type,
     taskDefinitions.find(item => item.id === type) || taskDefinitions.find(item => item.type === type),
   ]),
@@ -355,6 +358,7 @@ const taskGroups = computed(() => {
   let matches = keyword
     ? taskDefinitions.filter(item => `${item.label} ${item.hint} ${item.group}`.toLowerCase().includes(keyword))
     : taskDefinitions
+  if (!domainTaskAllowed.value) matches = matches.filter(item => item.type !== 'register_domain')
   if (activeTaskCategory.value !== '全部') matches = matches.filter(item => item.group === activeTaskCategory.value)
   return taskCategories.slice(1).map(group => ({
     group,
@@ -373,7 +377,7 @@ function uid(prefix: string) {
 }
 
 function isTaskType(type: WorkflowNodeType): type is TaskNodeType {
-  return ['build', 'shell', 'approval', 'manual', 'deploy'].includes(type)
+  return ['build', 'shell', 'approval', 'manual', 'deploy', 'register_domain'].includes(type)
 }
 
 function markDirty() {
@@ -416,6 +420,7 @@ function createTaskNode(type: TaskNodeType, definition?: TaskDefinition): Workfl
     config.environment_variables = {}
   }
   if (type === 'approval') config.description = '由其他成员审核通过后继续'
+  if (type === 'register_domain') config.domain = {deploy_node_id:'', domain_id:'', label:''}
   if (type === 'manual') config.description = '人工确认后继续执行'
   if (type === 'deploy') {
     const kind=definition?.id==='compose-deploy'?'compose_stack':definition?.id==='kubernetes-deploy'?'kubernetes':'script'
@@ -774,7 +779,38 @@ function payload(activate: boolean, taskID = '') {
   return result
 }
 
+const domainTaskAllowed = computed(() => Boolean(applicationID.value && workflow.value?.id && auth.canAny(['application.read']) &&
+  (auth.user?.is_superuser || !operationResources.restricts())))
+function domainDeployments(stageID: string): DomainDeploymentChoice[] {
+  const index = stages.value.findIndex(stage => stage.id === stageID)
+  if (index <= 0) return []
+  return stages.value.slice(0,index).flatMap(stage => stage.tasks.flatMap(node => {
+    if (node.disabled || node.type !== 'deploy') return []
+    const plan = node.config.inline_deployment_plan || stageSourcePlan(node)
+    if (!plan || !['docker','compose','compose_stack'].includes(plan.kind)) return []
+    const target = plan.deployment_target
+    const hostIDs = [...new Set(target?.host_ids?.length ? target.host_ids : target?.host_id ? [target.host_id] : [])]
+    return [{id:node.id, name:stage.name+' · '+node.name, hostIDs, kind:plan.kind}]
+  }))
+}
+const libraryDeployments = computed(() => domainDeployments(libraryStageID.value))
+const domainTaskDeployments = computed(() => domainDeployments(selectedStage.value?.id || ''))
+function domainTaskIssue(task: WorkflowNode) {
+  const config = task.config.domain
+  const stageID = stages.value.find(stage => stage.tasks.some(node => node.id===task.id))?.id
+  const deployment = stageID && domainDeployments(stageID).find(node => node.id===config?.deploy_node_id)
+  if (!deployment) return '请选择前序阶段已启用的 Docker 或 Compose 部署任务。'
+  if (!config?.domain_id) return '请选择已开放注册的域名。'
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(config.label || '')) return '请填写有效的子域名，限字母、数字和中间的短横线。'
+  if ((deployment.hostIDs.length>1 || config.host_id) && !deployment.hostIDs.includes(config.host_id || '')) return '请选择该部署任务中的主机。'
+  if (config.port != null && (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535)) return '发布端口应为 1 至 65535 的整数。'
+  return ''
+}
 function taskFormIssue(task: WorkflowNode) {
+  if (task.type === 'register_domain' && !task.disabled) {
+    const error = domainTaskIssue(task)
+    return error ? { task,error,tab:'common' as const } : null
+  }
   const plan = task.config.inline_build || buildPlans.value.find(plan => plan.id === task.config.build_plan_id)
   const targetError = task.type === 'build' && plan?.kind === 'dockerfile' ? dockerTargetError(task.config.target_stage ?? plan.target_stage) : ''
   const platformError = task.type === 'build' && plan?.kind === 'dockerfile' ? dockerBuildPlatformError(task.config.build_platform || plan.platform) : ''
@@ -1230,23 +1266,30 @@ function updateStageName(stage: PipelineStageDraft, value: string) {
   markDirty()
 }
 
-function removeStage(stage: PipelineStageDraft) {
-  if (!canEdit.value||!stages.value.includes(stage)) return
-  const scope=captureScope(),workflowID=workflow.value?.id
-  stageRemovalDialog=Modal.confirm({
-    title: `删除阶段“${stage.name}”？`,
-    content: `阶段中的 ${stage.tasks.length} 个任务也会一并移除。`,
-    okText: '删除', cancelText: '取消', okType: 'danger',
-    afterClose(){if(currentScope(scope))stageRemovalDialog=undefined},
+function confirmRemoval(title: string, content: string, action: () => void, okText = '删除') {
+  if (stageRemovalDialog) return
+  const scope = captureScope(), workflowID = workflow.value?.id
+  stageRemovalDialog = Modal.confirm({
+    title, content, okText, cancelText: '取消', okType: 'danger',
+    afterClose() { if (currentScope(scope)) stageRemovalDialog = undefined },
     onOk() {
-      if(!currentScope(scope)||!canEdit.value||workflow.value?.id!==workflowID||!stages.value.includes(stage))return
-      stages.value = stages.value.filter(item => item.id !== stage.id)
-      if (selectedStage.value?.id === stage.id) selectedNodeID.value = ''
-      if (selectedStageID.value === stage.id) selectedStageID.value = ''
-      if (libraryStageID.value === stage.id) libraryStageID.value = stages.value[0]?.id || ''
-      panelMode.value = 'closed'
-      markDirty()
+      if (!currentScope(scope) || !canEdit.value || workflow.value?.id !== workflowID) return
+      action()
     },
+  })
+}
+
+function removeStage(stage: PipelineStageDraft) {
+  if (!canEdit.value || !stages.value.includes(stage)) return
+  const impact = stage.tasks.some(task => task.type === 'register_domain') ? '保存后将释放这些任务注册的域名和网关路由。' : ''
+  confirmRemoval(`删除阶段“${stage.name}”？`, `阶段中的 ${stage.tasks.length} 个任务也会一并移除。${impact}`, () => {
+    if (!stages.value.includes(stage)) return
+    if (selectedStage.value?.id === stage.id) selectedNodeID.value = ''
+    stages.value = stages.value.filter(item => item.id !== stage.id)
+    if (selectedStageID.value === stage.id) selectedStageID.value = ''
+    if (libraryStageID.value === stage.id) libraryStageID.value = stages.value[0]?.id || ''
+    panelMode.value = 'closed'
+    markDirty()
   })
 }
 
@@ -1299,6 +1342,7 @@ function openTaskLibrary(stageID?: string, intent: 'initial' | 'parallel' = 'par
 
 function addTask(definition: TaskDefinition) {
   if (!scopeCan('workflow.update') || !canEdit.value) return
+  if (definition.type==='register_domain' && (!domainTaskAllowed.value || !libraryDeployments.value.length)) return
   let stage = stages.value.find(item => item.id === libraryStageID.value)
   if (!stage) {
     stage = { id: uid('stage'), name: '未命名阶段', tasks: [] }
@@ -1306,6 +1350,7 @@ function addTask(definition: TaskDefinition) {
     libraryStageID.value = stage.id
   }
   const task = createTaskNode(definition.type, definition)
+  if (task.config.domain && libraryDeployments.value.length===1) task.config.domain.deploy_node_id=libraryDeployments.value[0].id
   stage.tasks.push(task)
   selectNode(task.id)
   markDirty()
@@ -1322,17 +1367,30 @@ function stageHasSelectedTask(stage: PipelineStageDraft) {
 function removeTask(id: string) {
   if (!scopeCan('workflow.update') || !canEdit.value) return
   const stage = stages.value.find(item => item.tasks.some(task => task.id === id))
-  if (!stage) return
-  stage.tasks = stage.tasks.filter(item => item.id !== id)
-  delete environmentVariableTexts[id]
-  delete environmentVariableErrors[id]
-  selectedNodeID.value = ''
-  panelMode.value = 'closed'
-  markDirty()
+  const task = stage?.tasks.find(item => item.id === id)
+  if (!stage || !task) return
+  const remove = () => {
+    if (!stages.value.includes(stage) || !stage.tasks.includes(task)) return
+    stage.tasks = stage.tasks.filter(item => item.id !== id)
+    delete environmentVariableTexts[id]
+    delete environmentVariableErrors[id]
+    selectedNodeID.value = ''
+    panelMode.value = 'closed'
+    markDirty()
+  }
+  if (task.type === 'register_domain') {
+    confirmRemoval(`删除任务“${task.name}”？`, '保存后将释放该任务注册的域名和网关路由。要保留域名，请关闭任务。', remove)
+  } else remove()
 }
 
 function applyTemplate(compact: boolean) {
   if (!scopeCan('workflow.update') || !canEdit.value) return
+  if (stages.value.some(stage => stage.tasks.some(task => task.type === 'register_domain'))) {
+    confirmRemoval('用模板替换当前流程？', '保存后将移除现有任务，释放这些任务注册的域名和网关路由。', () => replaceWithTemplate(compact), '替换')
+  } else replaceWithTemplate(compact)
+}
+
+function replaceWithTemplate(compact: boolean) {
   const draft = defaultDraft()
   if (!compact) {
     const approvalStageID = uid('stage')
@@ -1397,6 +1455,10 @@ function taskSummary(node: WorkflowNode) {
       return `版本：${toolchainName(node.config.toolchain_language)} ${node.config.toolchain_version}`
     }
     return `运行镜像：${node.config.runtime_image || DEFAULT_RUNTIME_IMAGE}`
+  }
+  if (node.type === 'register_domain') {
+    const deployment = allNodes.value.find(item => item.id === node.config.domain?.deploy_node_id)
+    return [deployment?.name, node.config.domain?.label].filter(Boolean).join(' · ') || taskMeta.register_domain.hint
   }
   if (node.type === 'deploy') {
     if(node.config.inline_deployment_plan)return deploymentKindNames[node.config.inline_deployment_plan.kind]
@@ -1986,9 +2048,9 @@ onBeforeRouteLeave(async () => {
             <section v-for="group in taskGroups" :key="group.group">
               <h4>{{ group.group }}</h4>
               <div class="task-library-grid">
-              <button v-for="task in group.tasks" :key="task.id" type="button" :disabled="!canUpdate || !stages.length" @click="addTask(task)">
+              <button v-for="task in group.tasks" :key="task.id" type="button" :disabled="!canUpdate || !stages.length || (task.type==='register_domain' && !libraryDeployments.length)" @click="addTask(task)">
                 <span :style="{ color: task.color, background: `color-mix(in srgb, ${task.color} 12%, var(--edo-surface))` }"><component :is="task.icon" :size="19" /></span>
-                <span><strong>{{ task.label }}</strong><small>{{ task.hint }}</small></span>
+                <span><strong>{{ task.label }}</strong><small>{{ task.type==='register_domain' && !libraryDeployments.length ? '请在 Docker 或 Compose 部署后的新阶段添加' : task.hint }}</small></span>
                 <Plus :size="17" />
               </button>
               </div>
@@ -2038,7 +2100,7 @@ onBeforeRouteLeave(async () => {
                 <a-switch :checked="!selectedTask.disabled" :disabled="!canEdit" aria-label="启用当前任务" @update:checked="updateSelectedNode({ disabled: !$event })" />
               </span>
               <a-button v-if="selectedTask" class="task-library-entry" @click="openTaskLibrary(selectedStage?.id)"><LibraryBig :size="15" aria-hidden="true" />任务库</a-button>
-              <a-button v-if="canUpdate && selectedNode.type !== 'trigger'" type="text" danger @click="removeTask(selectedNode.id)"><Trash2 :size="15" /></a-button>
+              <a-button v-if="canUpdate && selectedNode.type !== 'trigger'" type="text" danger aria-label="删除任务" @click="removeTask(selectedNode.id)"><Trash2 :size="15" /></a-button>
               <a-button type="text" aria-label="关闭任务配置" @click="closePanel"><X :size="17" /></a-button>
             </div>
           </header>
@@ -2120,6 +2182,13 @@ onBeforeRouteLeave(async () => {
               <a-form-item label="说明"><a-textarea :value="selectedNode.config.description" :rows="5" :disabled="!canUpdate" @update:value="updateSelectedNode({}, { description: String($event) })" /></a-form-item>
             </template>
 
+            <template v-else-if="selectedNode.type === 'register_domain'">
+              <PipelineDomainFields v-if="domainTaskAllowed && workflow" :key="applicationID+workflow.id+selectedNode.id"
+                :applicationID="applicationID" :workflowID="workflow.id" :node="selectedNode" :deployments="domainTaskDeployments"
+                :hosts="operationResources.rows('hosts',applicationID)" :disabled="!canEdit" @change="updateSelectedNode({}, {domain:$event})"/>
+              <p v-else class="resource-hint">请在应用所属项目配置注册域名任务。</p>
+            </template>
+
             <template v-else-if="selectedNode.type === 'deploy'">
               <h3 class="task-section-heading"><Layers3 :size="15" aria-hidden="true" />任务信息</h3>
               <a-form-item label="配置来源"><a-radio-group :value="deploymentSource(selectedNode)" :disabled="!canEdit" :options="[{value:'inline',label:'自定义方案'},{value:'plan',label:'选择部署方案'}]" @update:value="changeDeploymentSource($event)"/></a-form-item>
@@ -2197,8 +2266,8 @@ onBeforeRouteLeave(async () => {
               <a-form-item v-if="selectedBuildPlan?.kind==='dockerfile'" label="镜像名称"><a-input :value="selectedNode.config.image_name" :disabled="!canEdit" :placeholder="editorApplication?.name||'留空使用应用名'" aria-label="镜像名称" @update:value="updateSelectedNode({},{image_name:String($event||'')})"/></a-form-item>
               <BuildPlanAdvancedFields :target="selectedBuildTarget" :platform="selectedBuildPlatform" :disabled="!canEdit" @change="updateSelectedBuildTarget" @platform-change="updateSelectedBuildPlatform"/>
             </section>
-            <PipelineTaskControls v-if="selectedTask && !['build','deploy'].includes(selectedNode.type)" :key="selectedNode.id" :node="selectedNode" :applicationID="applicationID" :applicationName="publicMode ? undefined : editorApplication?.name" :disabled="!canEdit" :script-build="(selectedNode.config.inline_build||activeBuildPlans.find(plan=>plan.id===selectedNode?.config.build_plan_id))?.kind==='script'" :build-nodes="stages.flatMap(stage=>stage.tasks).filter(task=>task.type==='build')" @change="updateSelectedNode({},$event)"/>
-            <a-divider v-if="selectedTask && !['build','deploy'].includes(selectedNode.type)" class="node-notification-divider" />
+            <PipelineTaskControls v-if="selectedTask && !['build','deploy','register_domain'].includes(selectedNode.type)" :key="selectedNode.id" :node="selectedNode" :applicationID="applicationID" :applicationName="publicMode ? undefined : editorApplication?.name" :disabled="!canEdit" :script-build="(selectedNode.config.inline_build||activeBuildPlans.find(plan=>plan.id===selectedNode?.config.build_plan_id))?.kind==='script'" :build-nodes="stages.flatMap(stage=>stage.tasks).filter(task=>task.type==='build')" @change="updateSelectedNode({},$event)"/>
+            <a-divider v-if="selectedTask && !['build','deploy','register_domain'].includes(selectedNode.type)" class="node-notification-divider" />
             <template v-if="selectedNode.type === 'shell' && !selectedNode.config.check && !selectedNode.config.migration">
               <a-form-item label="运行镜像"><a-auto-complete :value="selectedNode.config.runtime_image || DEFAULT_RUNTIME_IMAGE" :options="runtimeImageOptions" :disabled="!canUpdate || Boolean(selectedNode.config.toolchain_language)" placeholder="alpine:3.22" @update:value="updateSelectedNode({}, { runtime_image: String($event) })" /><small class="field-hint">{{ selectedNode.config.toolchain_language ? '运行镜像由模板中所选语言版本固定。' : '镜像需包含 /bin/sh，并指定版本 Tag 或 Digest，不能使用 latest。' }}</small></a-form-item>
               <a-form-item label="工作目录"><a-input :value="selectedNode.config.working_directory" :disabled="!canUpdate" placeholder="." @update:value="updateSelectedNode({}, { working_directory: String($event) })" /></a-form-item>
@@ -2220,7 +2289,7 @@ onBeforeRouteLeave(async () => {
               message="代码检查由 EDO 后台主动执行"
               description="检查间隔在应用中设置。"
             />
-            <a-alert v-else-if="!['build','deploy'].includes(selectedNode.type) && !selectedNode.config.check && !selectedNode.config.migration" class="panel-alert" type="info" show-icon message="当前任务没有额外高级配置" />
+            <a-alert v-else-if="!['build','deploy','register_domain'].includes(selectedNode.type) && !selectedNode.config.check && !selectedNode.config.migration" class="panel-alert" type="info" show-icon message="当前任务没有额外高级配置" />
           </a-form>
           <template v-if="!selectedTask"><a-alert v-for="(issue, index) in issues.filter(item => item.node_id === selectedNode?.id)" :key="`${issue.code}-${index}`" type="warning" :message="issue.message" show-icon /></template>
           </div>

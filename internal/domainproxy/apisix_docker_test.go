@@ -39,6 +39,7 @@ func TestAPISIXDocker(t *testing.T) {
 	awaitGateway(t, "管理端 HTTPS", func() error {
 		return api.verifyList(ctx, "routes", false)
 	})
+	wildcard := syncStandaloneAPISIX(t, api, c, s)
 	checkSite := func(cert *Certificate) {
 		t.Helper()
 		if err := Apply(ctx, c, s, cert, nil, nil); err != nil {
@@ -71,6 +72,7 @@ func TestAPISIXDocker(t *testing.T) {
 		}
 	}
 	awaitGateway(t, "释放后不再转发", func() error { return verifyAPISIXRoute(s, nil, http.StatusNotFound) })
+	awaitGateway(t, "释放后保留独立通配证书", func() error { return verifyAPISIXRoute(s, wildcard, http.StatusNotFound) })
 	t.Log("同名申请被拦截，重复释放后路由和证书均已清理")
 	// 模拟管理员手工创建的同名配置。即使 ID 恰好相同，也不能覆盖或删除。
 	path := "routes/" + s.ID
