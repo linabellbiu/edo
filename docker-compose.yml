@@ -1,5 +1,4 @@
-# EDO 单机部署：docker compose up -d，默认拉取已发布的镜像。
-# 从源码编译 EDO 本身使用 docker-compose-build.yaml，常规安装不需要它。
+# EDO 单机部署：docker compose up -d --build，本地构建 Web 与 API。
 # Web 与 Go API 独立运行，默认 PostgreSQL；数据库使用 Docker 卷，业务文件与密钥保存在 data。
 name: edo
 
@@ -29,11 +28,21 @@ x-edo-environment: &edo-environment
   EDO_SECRETS_KEY: ${EDO_SECRETS_KEY:-}
   EDO_SECRETS_KEY_FILE: /app/data/bootstrap/secrets-key
 
-# migrate 和 api 共用同一个已发布镜像、数据卷和安全设置。
-# 版本用 EDO_VERSION 指定；留空取 latest，生产环境建议固定到具体版本便于回滚。
+# 迁移与 API 共用本地构建的后端镜像。
 x-edo-runtime: &edo-runtime
   platform: ${EDO_DOCKER_PLATFORM:-linux/amd64}
-  image: ${EDO_IMAGE:-ghcr.io/linabellbiu/edo-api:${EDO_VERSION:-latest}}
+  image: ${EDO_IMAGE:-edo:local}
+  pull_policy: never
+  build:
+    context: .
+    dockerfile: Dockerfile
+    args:
+      EDO_VERSION: ${EDO_VERSION:-dev}
+      GOPROXY: ${EDO_GO_PROXY:-https://goproxy.cn,direct}
+      EDO_DEBIAN_MIRROR: ${EDO_DEBIAN_MIRROR:-http://mirrors.huaweicloud.com}
+      EDO_DOCKER_CLI_IMAGE: ${EDO_DOCKER_CLI_IMAGE:-swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/library/docker:29.8.2-cli}
+      EDO_GO_BUILD_IMAGE: ${EDO_GO_BUILD_IMAGE:-swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/library/golang:1.26.10-alpine}
+      EDO_API_BASE_IMAGE: ${EDO_API_BASE_IMAGE:-swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/library/debian:bookworm-slim}
   environment: *edo-environment
   # 兼容旧部署显式提供的应用覆盖值。可选文件只由 Go 后端和迁移读取。
   env_file:
@@ -178,7 +187,15 @@ services:
   # API 不映射宿主机端口；Web 不持有业务数据或 Docker 客户端证书。
   web:
     platform: ${EDO_DOCKER_PLATFORM:-linux/amd64}
-    image: ${EDO_WEB_IMAGE:-ghcr.io/linabellbiu/edo-web:${EDO_VERSION:-latest}}
+    image: ${EDO_WEB_IMAGE:-edo-web:local}
+    pull_policy: never
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+      args:
+        EDO_NODE_BUILD_IMAGE: ${EDO_NODE_BUILD_IMAGE:-swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/node:24.16.0-trixie-slim}
+        EDO_WEB_BASE_IMAGE: ${EDO_WEB_BASE_IMAGE:-swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/nginx:1.30.6-alpine3.24}
+        EDO_NPM_REGISTRY: ${EDO_NPM_REGISTRY:-https://registry.npmmirror.com}
     init: true
     user: "101:101"
     read_only: true

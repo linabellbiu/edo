@@ -85,7 +85,7 @@ type executeRunRequest struct {
 }
 
 type retryRunRequest struct {
-	ArtifactIDs []string `json:"artifact_ids" binding:"max=16,dive,max=36"`
+	ArtifactIDs []string `json:"artifact_ids" binding:"omitempty,min=1,max=16,dive,required,max=36"`
 }
 
 type buildPlanRequest struct {
@@ -510,7 +510,7 @@ func (h pipelineHandler) listRetryRunOptions(c *gin.Context) {
 
 func (h pipelineHandler) retryRun(c *gin.Context) {
 	var request retryRunRequest
-	if c.Request.ContentLength > 0 {
+	if c.Request.ContentLength != 0 {
 		if err := c.ShouldBindJSON(&request); err != nil {
 			h.logger.Warn("流水线重试参数无效", "operation", "workflow_run_retry_bind", "pipeline_run_id", c.Param("id"), "request_id", requestIDFrom(c), "err", err)
 			writeError(c, http.StatusBadRequest, "invalid_retry_selection", pipeline.ErrRetryArtifactInvalid.Error())
@@ -518,7 +518,15 @@ func (h pipelineHandler) retryRun(c *gin.Context) {
 		}
 	}
 	actor, _ := currentUser(c)
-	run, err := h.service.RetryRunWithArtifacts(pipelineRequestContext(c), c.Param("id"), actor.ID, request.ArtifactIDs)
+	ctx, runID := pipelineRequestContext(c), c.Param("id")
+	var run *model.PipelineRun
+	var err error
+	// 页面省略制品时请求重建。复用方法收到空列表会自动选择最新制品。
+	if len(request.ArtifactIDs) == 0 {
+		run, err = h.service.RetryRun(ctx, runID, actor.ID)
+	} else {
+		run, err = h.service.RetryRunWithArtifacts(ctx, runID, actor.ID, request.ArtifactIDs)
+	}
 	if err != nil {
 		h.writeError(c, "workflow_run_retry", err)
 		return

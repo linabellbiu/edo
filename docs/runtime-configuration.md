@@ -17,14 +17,14 @@
 
 ## Compose 配置
 
-在 `.env` 填写 Compose 需要的覆盖项。应用镜像、平台、端口和依赖连接会在 `docker compose up -d` 时按新配置创建或更新受影响的容器。默认安装拉取已发布镜像，只有使用 `docker-compose-build.yaml` 从源码构建时才需要 `--build`。
+在 `.env` 填写 Compose 需要的覆盖项。应用镜像、平台、端口和依赖连接会在 `docker compose up -d` 时按新配置创建或更新受影响的容器。首次安装及源码更新时使用 `docker compose up -d --build` 在本机构建镜像。
 
 | 变量 | 默认值或用途 |
 | --- | --- |
 | `EDO_HTTP_BIND`、`EDO_HTTP_PORT` | `0.0.0.0`、`8080`。仅本机访问使用 `127.0.0.1` |
 | `EDO_WEB_PORT`、`EDO_REDIS_PORT`、`EDO_NATS_PORT`、`EDO_NATS_MONITOR_PORT` | 开发 Compose 的映射端口，默认 `5173`、`6379`、`4222`、`8222` |
 | `EDO_DOCKER_PLATFORM`、`EDO_DOCKER_BUILDER_PLATFORM` | 正式部署默认 `linux/amd64`。构建器平台默认继承部署平台 |
-| `EDO_IMAGE`、`EDO_WEB_IMAGE`、`EDO_VERSION` | 默认拉取 `ghcr.io/linabellbiu/edo-api:<版本>`、`edo-web:<版本>`，版本留空取 `latest`。源码构建时镜像名为 `edo:local`、`edo-web:local`，`EDO_VERSION` 默认 `dev` 并写入 `edo version` |
+| `EDO_IMAGE`、`EDO_WEB_IMAGE`、`EDO_VERSION` | 默认本地构建镜像名为 `edo:local`、`edo-web:local`，`EDO_VERSION` 默认 `dev` 并写入 `edo version` |
 | `EDO_BOOTSTRAP_IMAGE`、`EDO_POSTGRES_IMAGE`、`EDO_REDIS_IMAGE`、`EDO_NATS_IMAGE`、`EDO_DOCKER_BUILDER_IMAGE` | 部署依赖镜像。内置数据库是 PostgreSQL 18.6。镜像源与版本见部署说明 |
 | `EDO_DOCKER_CLI_IMAGE`、`EDO_GO_BUILD_IMAGE`、`EDO_API_BASE_IMAGE`、`EDO_NODE_BUILD_IMAGE`、`EDO_WEB_BASE_IMAGE` | API 和 Web 的构建及运行基础镜像 |
 | `EDO_GO_PROXY`、`EDO_DEBIAN_MIRROR`、`EDO_NPM_REGISTRY` | 构建时使用的公开依赖下载源 |

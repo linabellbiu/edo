@@ -288,8 +288,17 @@ func TestManualAndReleasePlanHTTPCanSelectPreviousArtifact(t *testing.T) {
 }
 
 func TestRetryRunHTTPCanSelectOriginalRunArtifactWithoutRefInput(t *testing.T) {
-	for _, status := range []model.PipelineRunStatus{model.PipelineRunFailed, model.PipelineRunSucceeded} {
-		t.Run(string(status), func(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		status             model.PipelineRunStatus
+		hasArtifact, reuse bool
+	}{
+		{"failed", model.PipelineRunFailed, true, true},
+		{"succeeded", model.PipelineRunSucceeded, true, true},
+		{"rebuild_without_artifact", model.PipelineRunFailed, false, false},
+		{"rebuild_with_artifact", model.PipelineRunFailed, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			const commitSHA = "789abcdef0123456789abcdef0123456789abcde"
 			fixture := newReleasePlanExecutionHTTPFixture(t, commitSHA)
 			defer fixture.close()
@@ -309,15 +318,18 @@ func TestRetryRunHTTPCanSelectOriginalRunArtifactWithoutRefInput(t *testing.T) {
 			failed := model.PipelineRun{
 				ID: uuid.NewString(), ApplicationID: application.ID, WorkflowID: workflowID, WorkflowRevision: workflowRevision,
 				Trigger: "manual", Ref: "refs/heads/main", CommitSHA: commitSHA, CommitMessage: "固定版本 HTTP 重试",
-				Status: status, Stage: "completed", Message: "原运行已结束",
+				Status: tc.status, Stage: "completed", Message: "原运行已结束",
 				CreatedBy: "admin", CreatedAt: now, UpdatedAt: now,
 			}
 			if err := fixture.db.Create(&failed).Error; err != nil {
 				t.Fatalf("创建失败运行失败: %v", err)
 			}
-			artifact := createReleasePlanExecutionHTTPArtifact(t, fixture.db, application, commitSHA, failed.ID)
-			if err := fixture.db.Model(&model.PipelineRun{}).Where("uuid = ?", failed.ID).Update("artifact_id", artifact.ID).Error; err != nil {
-				t.Fatalf("关联失败运行制品失败: %v", err)
+			var artifactID string
+			if tc.hasArtifact {
+				artifactID = createReleasePlanExecutionHTTPArtifact(t, fixture.db, application, commitSHA, failed.ID).ID
+				if err := fixture.db.Model(&model.PipelineRun{}).Where("uuid = ?", failed.ID).Update("artifact_id", artifactID).Error; err != nil {
+					t.Fatalf("关联失败运行制品失败: %v", err)
+				}
 			}
 			login := performJSONRequest(t, fixture.router, http.MethodPost, "/api/v1/auth/login", map[string]string{
 				"username": "admin", "password": "correct horse battery staple",
@@ -327,22 +339,36 @@ func TestRetryRunHTTPCanSelectOriginalRunArtifactWithoutRefInput(t *testing.T) {
 			}
 			cookie := login.Result().Cookies()[0]
 			options := performJSONRequest(t, fixture.router, http.MethodGet, "/api/v1/pipeline-runs/"+failed.ID+"/retry-options", nil, cookie)
-			if options.Code != http.StatusOK || !strings.Contains(options.Body.String(), artifact.ID) ||
+			if options.Code != http.StatusOK || (tc.hasArtifact && !strings.Contains(options.Body.String(), artifactID)) ||
 				!strings.Contains(options.Body.String(), commitSHA) || strings.Contains(options.Body.String(), `"branches"`) {
 				t.Fatalf("重试选项没有只返回固定版本和原运行制品: status=%d body=%s", options.Code, options.Body.String())
 			}
-			retried := performJSONRequest(t, fixture.router, http.MethodPost, "/api/v1/pipeline-runs/"+failed.ID+"/retry", map[string]any{
-				"artifact_ids": []string{artifact.ID},
-			}, cookie)
+			body := map[string]any{}
+			if tc.reuse {
+				body["artifact_ids"] = []string{artifactID}
+			}
+			retried := performJSONRequest(t, fixture.router, http.MethodPost, "/api/v1/pipeline-runs/"+failed.ID+"/retry", body, cookie)
 			var payload struct {
 				PipelineRun model.PipelineRun `json:"pipeline_run"`
 			}
 			if retried.Code != http.StatusCreated || json.Unmarshal(retried.Body.Bytes(), &payload) != nil {
-				t.Fatalf("使用原运行制品重试失败: status=%d body=%s", retried.Code, retried.Body.String())
+				t.Fatalf("提交重试失败: status=%d body=%s", retried.Code, retried.Body.String())
 			}
-			if payload.PipelineRun.RetryOfID != failed.ID || payload.PipelineRun.Ref != failed.Ref ||
-				payload.PipelineRun.CommitSHA != failed.CommitSHA || payload.PipelineRun.ArtifactID != artifact.ID ||
-				payload.PipelineRun.CurrentNodeID != "approval" || payload.PipelineRun.Status != model.PipelineRunAwaitingApproval {
+			run := payload.PipelineRun
+			if run.RetryOfID != failed.ID || run.Ref != failed.Ref || run.CommitSHA != failed.CommitSHA {
+				t.Fatal("重新执行必须固定原始代码版本")
+			}
+			if !tc.reuse {
+				var saved model.PipelineRun
+				if err := fixture.db.First(&saved, "uuid = ?", run.ID).Error; err != nil {
+					t.Fatal(err)
+				}
+				if saved.Status != model.PipelineRunRunning || saved.ExecutionJobID == "" || saved.ArtifactID != "" {
+					t.Fatalf("重新构建应创建新任务，实际状态 %s，节点 %s", saved.Status, saved.CurrentNodeID)
+				}
+				return
+			}
+			if run.ArtifactID != artifactID || run.CurrentNodeID != "approval" || run.Status != model.PipelineRunAwaitingApproval {
 				t.Fatalf("HTTP 重试没有固定版本或跳过构建: %+v", payload.PipelineRun)
 			}
 		})

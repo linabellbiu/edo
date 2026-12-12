@@ -12,7 +12,7 @@ cd edo
 docker compose up -d
 ```
 
-默认配置面向 Linux amd64。ARM64 宿主机（包括 Apple Silicon）首次安装时先执行 `cp .env.arm64.example .env`，再启动 Compose。该模板通过标准 `COMPOSE_FILE` 自动合并 `docker-compose.arm64.yml`，应用数据、部署文件、Redis 和 NATS 随 Linux 卷持久化。首次启动会拉取已发布的 Web 与 API 镜像，并初始化 PostgreSQL 18、Redis、NATS JetStream 和隔离构建器。迁移成功且 API 健康后，Web 可通过 `http://localhost:8080` 或服务器的相同端口访问。ARM64 卷布局要求 Docker 与 Compose 支持卷子路径挂载。[Docker 文档](https://docs.docker.com/engine/storage/volumes/#mount-a-volume-subdirectory)
+默认配置面向 Linux amd64。ARM64 宿主机（包括 Apple Silicon）首次安装时先执行 `cp .env.arm64.example .env`，再启动 Compose。该模板通过标准 `COMPOSE_FILE` 自动合并 `docker-compose.arm64.yml`，应用数据、部署文件、Redis 和 NATS 随 Linux 卷持久化。首次启动会在本机分别构建 Web 与 API 镜像，并初始化 PostgreSQL 18、Redis、NATS JetStream 和隔离构建器。迁移成功且 API 健康后，Web 可通过 `http://localhost:8080` 或服务器的相同端口访问。ARM64 卷布局要求 Docker 与 Compose 支持卷子路径挂载。[Docker 文档](https://docs.docker.com/engine/storage/volumes/#mount-a-volume-subdirectory)
 
 空账户库自动创建 `admin`，初始密码 `123456`。登录后可通过头像菜单修改密码，不限制最小长度，不能为空；创建与重置本地账户采用相同规则。已有账户不会被覆盖。
 
@@ -98,26 +98,12 @@ API、数据库、Redis、NATS 和构建器不直接暴露宿主机端口。生�
 
 ## 更新发布
 
-默认安装拉取已发布的镜像，升级与回退都只改版本号。在 `.env` 固定版本（留空取 `latest`）：
-
-```dotenv
-EDO_VERSION=v0.1.0-beta.7
-```
-
-```bash
-docker compose pull
-# bootstrap 与 migrate 是一次性任务，每次启动都会按需重新检查，不需要单独执行。
-docker compose up -d
-```
-
-升级后检查 `docker compose ps -a` 与 `/api/v1/health/ready`。 回退时改回上一个版本再执行同样两条命令，镜像已经在本机时不需要重新拉取。跨版本升级前先备份，确认没有正在执行的发布任务。
-
-从源码构建 EDO 本身（修改了后端或前端代码）时使用编译入口，它复用同一份服务定义，只把 API、迁移和 Web 换成本地构建：
+更新前确认没有正在执行的发布任务。使用对应 Git 提交的源码在本地重新构建。切换旧版本前核对数据库迁移的兼容性，镜像版本号只用于标识构建。
 
 ```bash
 git pull --ff-only origin main
 git rev-parse --short HEAD
-docker compose -f docker-compose-build.yaml up -d --build
+docker compose up -d --build
 docker compose ps -a
 curl --fail http://localhost:8080/api/v1/health/ready
 ```
