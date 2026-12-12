@@ -17,7 +17,7 @@ const { workspaceZh } = loadModule(readFileSync(new URL('../src/locales/workspac
 const translate = key => workspaceZh[key.replace('workspace.', '')] || key
 const detail = (permissions = ['project.member.update', 'application.read']) => ({
   project: { id: 'project-a', name: '交付项目 A', description: '', is_active: true, can_view_resources: true }, permissions,
-  members: [{ user_id: 'member-b', username: 'member_b', nickname: '现有成员' }],
+  members: [{ user_id: 'member-b', direct_access: true, department_access: false, username: 'member_b', nickname: '现有成员' }],
   users: [{ id: 'member-a', username: 'member_a', nickname: '新增成员' }, { id: 'member-b', username: 'member_b', nickname: '现有成员' }],
   roles: [{ id: 'reader', display_name: '只读角色', permissions: ['application.read'] }, { id: 'manager', display_name: '项目管理角色', permissions: ['project.member.update'] }], catalog: [],
 })
@@ -25,7 +25,7 @@ const detail = (permissions = ['project.member.update', 'application.read']) => 
 async function harness(t, { fail = false, permissions, superuser = false, platformPermissions = [] } = {}) {
   const requests = [], confirmations = [], buttons = [], errors = []
   const value = detail(permissions), blank = { render: () => null }, icon = () => vue.h('span')
-  const table = { setup(props, { slots }) { return () => vue.h('div', (props.rows || []).map(row => vue.h('div', [slots['cell-name']?.({ row }), slots['cell-department_id']?.({ row }), slots['cell-role_name']?.({ row }), slots.actions ? vue.h('div', {class: 'test-table-actions'}, slots.actions({ row })) : null]))) }, props: ['rows'] }
+  const table = { setup(props, { slots }) { return () => vue.h('div', (props.rows || []).map(row => vue.h('div', [slots['cell-name']?.({ row }), slots['cell-department_id']?.({ row }), slots['cell-role_name']?.({ row }), slots['cell-grant']?.({row}), slots.actions ? vue.h('div', {class: 'test-table-actions'}, slots.actions({ row })) : null]))) }, props: ['rows'] }
   const wrapper = { setup(_props, { slots }) { return () => vue.h('section', [slots.actions ? vue.h('div', {class: 'test-drawer-actions'}, slots.actions()) : null, slots.default?.()]) } }
   const mutation = async (method, path, body) => { requests.push({ method, path, body }); if (fail) throw new Error('当前无法更新成员'); return { data: {} } }
   const client = { put: (path, body) => mutation('put', path, body), delete: path => mutation('delete', path), get: async () => ({ data: value }) }
@@ -168,4 +168,72 @@ test('成员候选已失效时不生成缺少准确目标的确认，也不发�
   h.state.member.user_id = 'member-a'
   await h.click('添加成员')
   assert.equal(h.confirmations.length, 0); assert.equal(h.requests.length, 0)
+})
+
+test('分配和撤销部门分别确认项目与部门，通过部门接口操作，所属部门不自动获得访问', async t => {
+  const h = await harness(t)
+  const {state} = h
+  state.selected.value.departments = [
+    {id:'department-a', name:'本人部门', assigned:false, is_active:true},
+    {id:'department-b', name:'总部', assigned:true, is_active:true},
+    {id:'department/c', name:'分部', assigned:false, is_active:true},
+    {id:'department-d', name:'停用部门', assigned:false, is_active:false},
+  ]
+  assert.deepEqual(state.departmentChoices.value, [{value:'department/c',label:'分部'}])
+  assert.deepEqual(state.assignedDepartments.value.map(row=>row.id), ['department-b'])
+  state.departmentID.value = 'department/c'
+  await h.click('分配部门')
+  assert.equal(h.requests.length,0)
+  const add = h.confirmations[0]
+  assert.match(await h.contentText(add), /交付项目 A.*分部.*直属成员/)
+  await add.onOk()
+  assert.deepEqual(h.requests,[{method:'put',path:'/projects/project-a/departments/department%2Fc',body:undefined}])
+  await h.click('取消部门授权')
+  const remove = h.confirmations[1]
+  assert.equal(remove.okType,'danger')
+  assert.match(await h.contentText(remove), /交付项目 A.*总部.*个人直授不受影响/)
+  await remove.onOk()
+  assert.deepEqual(h.requests[1],{method:'delete',path:'/projects/project-a/departments/department-b',body:undefined})
+})
+
+test('仅继承的成员支持追加个人直授，重叠来源只取消直授', async t => {
+  const h = await harness(t)
+  const row = h.state.selected.value.members[0]
+  row.department_access = true
+  row.direct_access = false
+  assert.match(await h.render(), /部门继承/)
+  h.state.removeMember(row.user_id)
+  assert.equal(h.confirmations.length,0)
+  await h.click('单独授权')
+  assert.match(await h.contentText(h.confirmations[0]), /现有成员.*调离/)
+  await h.confirmations[0].onOk()
+  assert.equal(h.requests[0].method,'put')
+  assert.equal(h.requests[0].path,'/projects/project-a/members/member-b')
+  row.direct_access = true
+  assert.match(await h.render(), /部门继承.*个人直授/)
+  await h.click('取消直授')
+  assert.match(await h.contentText(h.confirmations[1]), /现有成员.*仍可通过部门/)
+  await h.confirmations[1].onOk()
+  assert.equal(h.requests[1].method,'delete')
+  assert.equal(h.requests[1].path,'/projects/project-a/members/member-b')
+})
+
+test('项目成员管理入口禁止自授、停用项目新增部门、无权写入和默认项目分配', async t => {
+  for(const scenario of ['self','inactive','default','reader']){
+    const h = await harness(t,{permissions:scenario==='reader'?['application.read']:['project.member.update']})
+    const id=scenario==='self'?'department-a':'department-b'
+    h.state.selected.value.project.is_default = scenario==='default'
+    h.state.selected.value.project.is_active = scenario!=='inactive'
+    h.state.selected.value.departments = [{id,name:'研发部',assigned:false,is_active:true}]
+    h.state.selected.value.users.push({id:'operator',username:'operator',nickname:'本人'})
+    h.state.changeDepartment(id,true)
+    h.state.addMember('operator')
+    if(scenario!=='inactive') {
+      h.state.selected.value.departments[0].assigned = true
+      h.state.changeDepartment(id,false)
+    }
+    if(scenario==='reader'||scenario==='default')assert.doesNotMatch(await h.render(),/分配部门|取消部门授权/)
+    assert.deepEqual(h.confirmations,[],scenario)
+    assert.deepEqual(h.requests,[],scenario)
+  }
 })

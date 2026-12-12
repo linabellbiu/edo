@@ -4,14 +4,16 @@ import (
 	"context"
 	"fmt"
 
+	"edo/internal/database"
 	"edo/internal/model"
 )
 
 type UserDirectoryEntry struct {
-	RoleIDs          []string
-	ProjectIDs       []string
-	Overrides        UserPermissionOverrides
-	CanResetPassword bool
+	RoleIDs             []string
+	ProjectIDs          []string
+	InheritedProjectIDs []string
+	Overrides           UserPermissionOverrides
+	CanResetPassword    bool
 }
 
 // UserDirectoryAccess 仅补充已经由部门范围过滤的一页用户，不按行查询角色、项目或改密资格。
@@ -21,7 +23,7 @@ func (s *Service) UserDirectoryAccess(ctx context.Context, actor *model.User, us
 	for i := range users {
 		id := users[i].ID
 		if entries[id] == nil {
-			entries[id] = &UserDirectoryEntry{RoleIDs: []string{}, ProjectIDs: []string{}}
+			entries[id] = &UserDirectoryEntry{RoleIDs: []string{}, ProjectIDs: []string{}, InheritedProjectIDs: []string{}}
 			ids = append(ids, id)
 		}
 	}
@@ -37,15 +39,24 @@ func (s *Service) UserDirectoryAccess(ctx context.Context, actor *model.User, us
 		entry := entries[row.UserID]
 		entry.RoleIDs = append(entry.RoleIDs, row.RoleID)
 	}
-	var members []model.ProjectMember
-	ordinaryProjects := db.Table("projects").Select("uuid").Where("is_default = ?", false)
-	if err := db.Select("user_id", "project_id").Where("user_id IN ? AND project_id IN (?)", ids, ordinaryProjects).
-		Order("project_id").Find(&members).Error; err != nil {
+	var members []struct {
+		UserID, ProjectID              string
+		DirectAccess, DepartmentAccess bool
+	}
+	// 只读本页已核准的用户。回填表单时不能将部门继承固化为个人直授。
+	if err := database.EffectiveProjectMembers(db).Select("user_id, project_id, direct_access, department_access").
+		Where("user_id IN ? AND (direct_access OR department_access)", ids).
+		Order("project_id").Scan(&members).Error; err != nil {
 		return nil, fmt.Errorf("查询用户项目访问失败: %w", err)
 	}
 	for _, row := range members {
 		entry := entries[row.UserID]
-		entry.ProjectIDs = append(entry.ProjectIDs, row.ProjectID)
+		if row.DirectAccess {
+			entry.ProjectIDs = append(entry.ProjectIDs, row.ProjectID)
+		}
+		if row.DepartmentAccess {
+			entry.InheritedProjectIDs = append(entry.InheritedProjectIDs, row.ProjectID)
+		}
 	}
 	var overrides []model.UserPermission
 	if err := db.Where("user_id IN ?", ids).Find(&overrides).Error; err != nil {

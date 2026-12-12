@@ -85,6 +85,7 @@ type managedUserResponse struct {
 	IsActive             bool                           `json:"is_active"`
 	RoleIDs              []string                       `json:"role_ids"`
 	ProjectIDs           []string                       `json:"project_ids"`
+	InheritedProjectIDs  []string                       `json:"inherited_project_ids"`
 	PermissionOverrides  access.UserPermissionOverrides `json:"permission_overrides"`
 	EffectivePermissions []string                       `json:"effective_permissions"`
 }
@@ -147,7 +148,7 @@ func (h accessHandler) listUsers(c *gin.Context) {
 		userView := toUserResponse(&users[i])
 		userView.DepartmentName = departmentNames[users[i].DepartmentID]
 		result = append(result, listedUserResponse{managedUserResponse: managedUserResponse{
-			userResponse: userView, IsActive: users[i].IsActive, RoleIDs: entry.RoleIDs, ProjectIDs: entry.ProjectIDs,
+			userResponse: userView, IsActive: users[i].IsActive, RoleIDs: entry.RoleIDs, ProjectIDs: entry.ProjectIDs, InheritedProjectIDs: entry.InheritedProjectIDs,
 			PermissionOverrides: entry.Overrides, EffectivePermissions: effective,
 		}, CanResetPassword: entry.CanResetPassword})
 		for _, roleID := range entry.RoleIDs {
@@ -255,9 +256,11 @@ func (h accessHandler) setUserDepartment(c *gin.Context) {
 		writeError(c, http.StatusForbidden, "department_scope_denied", "只有超级管理员可以调整用户所属部门")
 		return
 	}
-	if err := h.accounts.SetDepartment(c.Request.Context(), c.Param("id"), request.DepartmentID); err != nil {
+	if err := h.access.SetUserDepartment(c.Request.Context(), h.accounts, c.Param("id"), request.DepartmentID); err != nil {
 		h.logger.Warn("调整用户部门失败", "operation", "user_department_update", "request_id", requestIDFrom(c), "user_id", c.Param("id"), "department_id", request.DepartmentID, "err", err)
 		switch {
+		case errors.Is(err, access.ErrProjectAuthorizationSync):
+			writeError(c, http.StatusServiceUnavailable, "project_authorization_unavailable", access.ErrProjectAuthorizationSync.Error())
 		case errors.Is(err, account.ErrUserNotFound):
 			writeError(c, http.StatusNotFound, "user_not_found", account.ErrUserNotFound.Error())
 		case errors.Is(err, account.ErrSuperuserImmutable):

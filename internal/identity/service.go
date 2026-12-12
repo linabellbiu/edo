@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -106,14 +107,15 @@ type Profile struct {
 }
 
 type Service struct {
-	db         *gorm.DB
-	cache      *cache.Redis
-	secrets    *secret.Manager
-	accounts   *account.Service
-	login      *account.LoginService
-	limiter    *auth.LoginRateLimiter
-	httpClient *http.Client
-	sendEmail  func(context.Context, EmailSettings, string, string) error
+	db                  *gorm.DB
+	cache               *cache.Redis
+	secrets             *secret.Manager
+	accounts            *account.Service
+	login               *account.LoginService
+	limiter             *auth.LoginRateLimiter
+	httpClient          *http.Client
+	sendEmail           func(context.Context, EmailSettings, string, string) error
+	syncProvisionedUser func(string) error
 }
 
 func NewService(db *gorm.DB, redis *cache.Redis, secrets *secret.Manager, accounts *account.Service, login *account.LoginService, limiter *auth.LoginRateLimiter) *Service {
@@ -125,6 +127,11 @@ func NewService(db *gorm.DB, redis *cache.Redis, secrets *secret.Manager, accoun
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
+}
+
+// ConfigureProvisioningSync 只在服务装配时绑定当前实例的授权刷新入口。
+func (s *Service) ConfigureProvisioningSync(syncUser func(string) error) {
+	s.syncProvisionedUser = syncUser
 }
 
 func (s *Service) List(ctx context.Context) ([]ProviderView, error) {
@@ -329,6 +336,7 @@ func (s *Service) resolveUser(ctx context.Context, provider *model.IdentityProvi
 		return nil, ErrExternalLogin
 	}
 	var user model.User
+	created := false
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var identity model.ExternalIdentity
 		err := tx.First(&identity, "provider_id = ? AND subject = ?", provider.ID, profile.Subject).Error
@@ -378,6 +386,7 @@ func (s *Service) resolveUser(ctx context.Context, provider *model.IdentityProvi
 		if err := tx.Create(&identity).Error; err != nil {
 			return err
 		}
+		created = true
 		if provider.DefaultRoleID != "" {
 			return tx.Create(&model.UserRole{UserID: user.ID, RoleID: provider.DefaultRoleID, CreatedAt: now}).Error
 		}
@@ -391,6 +400,13 @@ func (s *Service) resolveUser(ctx context.Context, provider *model.IdentityProvi
 	}
 	if !user.IsActive {
 		return nil, account.ErrAccountDisabled
+	}
+	// 首次登录在事务提交后加载部门项目和默认角色，已有身份沿用正常登录路径。
+	if created && s.syncProvisionedUser != nil {
+		if err := s.syncProvisionedUser(user.ID); err != nil {
+			slog.ErrorContext(ctx, "外部用户创建后同步权限失败", "operation", "identity_user_create", "provider_id", provider.ID, "user_id", user.ID, "err", err)
+			return nil, ErrExternalLogin
+		}
 	}
 	return &user, nil
 }

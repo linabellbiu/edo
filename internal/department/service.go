@@ -137,6 +137,9 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		return ErrDefaultDepartment
 	}
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := database.LockDefaultProjectMembership(tx); err != nil {
+			return err
+		}
 		if err := lockCompany(tx); err != nil {
 			return err
 		}
@@ -170,6 +173,10 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		}
 		if projects > 0 {
 			return ErrDepartmentInUse
+		}
+		// 空部门也可能预先分配了项目，删除时一并清除关系，保留项目和直授。
+		if err := tx.Table("project_departments").Where("department_id = ?", id).Delete(&model.ProjectDepartment{}).Error; err != nil {
+			return fmt.Errorf("清理已删除部门的项目关联失败: %w", err)
 		}
 		result := service.allowedDepartment(ctx, id).Delete(&model.Department{})
 		if result.Error != nil {

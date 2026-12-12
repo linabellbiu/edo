@@ -66,6 +66,7 @@ interface ManagedUser extends ResourceRecord {
   role_ids: string[]
   role_names: Record<string, string>
   project_ids: string[]
+  inherited_project_ids?: string[]
   permission_overrides: { allow: string[]; deny: string[] }
   effective_permissions: string[]
   last_login_at?: string

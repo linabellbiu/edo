@@ -196,6 +196,27 @@ func (s *projectAuthorizationSnapshot) view(actorID string) *ProjectAuthorizatio
 
 // 管理权限仍是平台权限；在同一个数据库事务内复核身份、项目范围及管理权限。
 func (s *Service) authorizeProjectAuthorization(tx *gorm.DB, actor *model.User, project *model.Project) (*model.User, error) {
+	current, err := s.projectMemberManager(tx, actor)
+	if err != nil || current.IsSuperuser {
+		return current, err
+	}
+	if project.IsDefault {
+		return nil, ErrAccessDelegationDenied
+	}
+	if current.DepartmentID != project.DepartmentID {
+		var count int64
+		if err := database.EffectiveProjectMembers(tx).Where("project_id = ? AND user_id = ?", project.ID, current.ID).Count(&count).Error; err != nil {
+			return nil, err
+		}
+		if count == 0 {
+			return nil, ErrAccessDelegationDenied
+		}
+	}
+	return current, nil
+}
+
+// 只复核平台成员管理权限，调用方还须在同一事务限定可管理项目。
+func (s *Service) projectMemberManager(tx *gorm.DB, actor *model.User) (*model.User, error) {
 	if actor == nil {
 		return nil, ErrAccessDelegationDenied
 	}
@@ -212,9 +233,6 @@ func (s *Service) authorizeProjectAuthorization(tx *gorm.DB, actor *model.User, 
 	if current.IsSuperuser {
 		return &current, nil
 	}
-	if project.IsDefault {
-		return nil, ErrAccessDelegationDenied
-	}
 	permissions, err := platformPermissionSetFromDB(tx, current.ID)
 	if err != nil {
 		return nil, err
@@ -225,15 +243,6 @@ func (s *Service) authorizeProjectAuthorization(tx *gorm.DB, actor *model.User, 
 	}
 	if !permissions["project.member.update"] || !allowed {
 		return nil, ErrAccessDelegationDenied
-	}
-	if current.DepartmentID != project.DepartmentID {
-		var count int64
-		if err := tx.Model(&model.ProjectMember{}).Where("project_id = ? AND user_id = ?", project.ID, current.ID).Count(&count).Error; err != nil {
-			return nil, err
-		}
-		if count == 0 {
-			return nil, ErrAccessDelegationDenied
-		}
 	}
 	return &current, nil
 }

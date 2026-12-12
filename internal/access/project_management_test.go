@@ -335,7 +335,7 @@ func projectManagerCount(t *testing.T, db *gorm.DB, projectID string) int {
 	}
 	manager := 0
 	for _, id := range memberIDs {
-		usable, err := usableProjectManager(db, id, projectID)
+		usable, err := usableProjectManager(db, id)
 		if err != nil {
 			t.Fatal(err)
 		}

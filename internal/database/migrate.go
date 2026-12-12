@@ -455,6 +455,10 @@ var migrations = []migration{
 	{version: "202612110090", up: migrateGlobalDefaultProject},
 	{version: "202612120091", up: migrateFixedGlobalDefaultProject},
 	{version: "202612120092", up: migrateGitCredentialScopes},
+	{version: "202612120093", up: func(tx *gorm.DB) error {
+		// 保留用户直授与项目原归属，不将项目所属部门自动转为全员授权。
+		return tx.AutoMigrate(&model.ProjectDepartment{})
+	}},
 }
 
 func migrateGitCredentialScopes(tx *gorm.DB) error {

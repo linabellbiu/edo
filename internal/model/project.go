@@ -28,7 +28,17 @@ type Project struct {
 
 func (Project) TableName() string { return "projects" }
 
-// ProjectMember 只表达“该用户可访问该项目”的访问范围，不携带任何角色。
+// ProjectDepartment 是对直属成员的显式项目授权，独立于项目的资源归属部门。
+type ProjectDepartment struct {
+	RowID        uint64    `gorm:"column:id;primaryKey;autoIncrement" json:"row_id"`
+	ProjectID    string    `gorm:"type:varchar(36);not null;uniqueIndex:ux_project_department_identity,priority:1" json:"project_id"`
+	DepartmentID string    `gorm:"type:varchar(36);not null;uniqueIndex:ux_project_department_identity,priority:2;index" json:"department_id"`
+	CreatedAt    time.Time `gorm:"not null" json:"created_at"`
+}
+
+func (ProjectDepartment) TableName() string { return "project_departments" }
+
+// ProjectMember 只保存用户的个人项目授权，部门继承不写入此表。
 // 继承模式使用全局授权，独立模式使用该项目的成员角色和例外；成员资格本身不授予业务权限。
 type ProjectMember struct {
 	RowID     uint64    `gorm:"column:id;primaryKey;autoIncrement" json:"row_id"`

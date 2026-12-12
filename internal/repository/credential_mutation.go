@@ -93,15 +93,15 @@ func validateLockedReferences(tx *gorm.DB, actorID string, existing *model.GitRe
 				return nil, fmt.Errorf("复核代码仓库凭据所有者失败: %w", err)
 			}
 			if scoped && !scope.AllDepartments && (scope.DepartmentID == "" || owner.OwnerDepartmentID != scope.DepartmentID) {
-				// 普通项目可显式接纳跨部门成员。默认项目仍要求当前部门匹配。
+				// 普通项目支持跨部门成员。默认项目仍要求当前部门匹配。
 				if scope.DepartmentID == "" || projectID == "" || projectID == database.GlobalDefaultProjectID() {
 					return nil, ErrInvalidCredential
 				}
 				var member bool
+				memberships := database.EffectiveProjectMembers(tx).Select("project_id").Where("user_id = ? AND project_id = ?", value.UserID, projectID)
 				if err := tx.Raw(`SELECT EXISTS (
-					SELECT 1 FROM project_members m JOIN projects p ON p.uuid = m.project_id
-					WHERE m.user_id = ? AND m.project_id = ? AND p.department_id = ? AND p.is_active = ? AND p.is_default = ?
-				)`, value.UserID, projectID, scope.DepartmentID, true, false).Scan(&member).Error; err != nil {
+					SELECT 1 FROM projects p WHERE p.uuid IN (?) AND p.department_id = ? AND p.is_active = ? AND p.is_default = ?
+				)`, memberships, scope.DepartmentID, true, false).Scan(&member).Error; err != nil {
 					return nil, fmt.Errorf("复核跨部门项目成员失败: %w", err)
 				}
 				if !member {

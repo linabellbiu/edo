@@ -7,6 +7,7 @@ import client from '@/api/client'
 import { apiErrorMessage, isMutationAcknowledged, type ResourceRecord } from '@/api/resources'
 import { useAuthStore } from '@/stores/auth'
 import MemberAccessDrawer from '@/components/MemberAccessDrawer.vue'
+import DepartmentProjectsModal from '@/components/projects/DepartmentProjectsModal.vue'
 import { permissionRows } from '@/utils/memberPermissions'
 import { explicitProjectIDs, projectSelectOptions, type ProjectOptionSource } from '@/utils/projectOptions'
 
@@ -22,6 +23,7 @@ interface DepartmentMember {
  can_reset_password?:boolean
  role_ids?:string[]
  project_ids?:string[]
+ inherited_project_ids?:string[]
  role_names?:Record<string,string>
  permission_overrides?:{ allow:string[]; deny:string[] }
  last_login_at?:string
@@ -60,6 +62,7 @@ const candidateUsers=ref<DepartmentMember[]>([]),candidatesLoading=ref(false),ca
 const roles=ref<RoleOption[]>([]),permissions=ref<PermissionCatalogItem[]>([]),rolesLoading=ref(false)
 const assignableProjects=ref<ProjectOptionSource[]>([]),projectsLoading=ref(false)
 const projectOptions=computed(()=>projectSelectOptions(assignableProjects.value))
+const projectDepartment=ref<Department|null>(null)
 
 const canReadMembers=computed(()=>auth.canAny(['user.read','user.create','user.update','user.delete']))
 const canReadDepartments=computed(()=>auth.canAny(['department.read','department.create','department.update','department.delete']))
@@ -106,6 +109,18 @@ function canCreateUserInDepartment(department?:Department|null){
 }
 function canAddUserToDepartment(department?:Department|null){
  return canAddUser.value&&(department?true:rows.value.length>0)
+}
+function canAssignProjects(department:Department){
+ return authorizationAvailable()&&auth.canAny(['project.member.update'])&&Boolean(auth.user?.is_superuser||auth.user?.department_id&&auth.user.department_id!==department.id)
+}
+function openDepartmentProjects(department:Department){
+ if(!canAssignProjects(department)||saving.value||loading.value||!rows.value.some(row=>row.id===department.id))return
+ projectDepartment.value=department
+}
+function departmentProjectsSaved(){
+ projectDepartment.value=null
+ assignableProjects.value=[]
+ void load()
 }
 function canManageUserAccess(item:DepartmentMember){
  if(!authorizationAvailable()||!auth.canAny(['user.update'])||item.is_superuser||item.id===auth.user?.id)return false
@@ -276,6 +291,7 @@ function mutationError(error:unknown,current:()=>boolean){
 }
 function clearUserDrawers(){
  drawerRevision++
+ projectDepartment.value=null
  addUserOpen.value=false;createUserOpen.value=false;userDepartmentOpen.value=false;accessOpen.value=false
  editingUser.value=null
  Object.assign(addUserForm,{department_id:'',user_ids:[]})
@@ -456,7 +472,7 @@ function openAccess(item:DepartmentMember){
  for(const code of item.permission_overrides?.allow||[])accessForm.effects[code]='allow'
  for(const code of item.permission_overrides?.deny||[])accessForm.effects[code]='deny'
  accessOpen.value=true
- if(accessForm.project_ids.length)void loadAssignableProjects()
+ if(accessForm.project_ids.length||item.inherited_project_ids?.length)void loadAssignableProjects()
  if(!permissions.value.length)reloadAccessCatalog()
 }
 function reloadAccessCatalog(){
@@ -643,7 +659,7 @@ watch([()=>auth.authorizationState,scopeIdentity],([state,scope],[previous,oldSc
  }
  if(authorizationAvailable()&&(previous==='checking'||previous==='unavailable'||scopeChanged)){
   void load()
-  if(accessOpen.value&&accessForm.project_ids.length)void loadAssignableProjects()
+  if(accessOpen.value&&(accessForm.project_ids.length||editingUser.value?.inherited_project_ids?.length))void loadAssignableProjects()
  }
 },{flush:'sync'})
 onBeforeUnmount(()=>{disposed=true;loadRevision++;drawerRevision++;clearUserPassword()})
@@ -667,10 +683,11 @@ onMounted(load)
       <span v-if="node.department" class="directory-node-count" :aria-label="`${t('workspace.memberCount')} ${node.department.member_count??'—'}`">{{node.department.member_count??'—'}}</span>
       <span class="directory-node-actions" @click.stop @keydown.stop>
        <a-button v-if="auth.canAny(['department.create'])" type="text" size="small" :disabled="loading||saving" :aria-label="node.department?`${t('workspace.addChildDepartment')} ${node.title}`:t('workspace.createDepartment')" @click="addDepartment(node.department?.id||'')"><Plus :size="14"/></a-button>
-       <a-dropdown v-if="node.department?auth.canAny(['department.update'])||canAddUserToDepartment(node.department)||canCreateUserInDepartment(node.department)||(!node.department.is_default&&auth.canAny(['department.delete'])):auth.canAny(['organization.update'])" :trigger="['click']">
+       <a-dropdown v-if="node.department?auth.canAny(['department.update'])||canAssignProjects(node.department)||canAddUserToDepartment(node.department)||canCreateUserInDepartment(node.department)||(!node.department.is_default&&auth.canAny(['department.delete'])):auth.canAny(['organization.update'])" :trigger="['click']">
         <a-button type="text" size="small" :disabled="loading||saving" :aria-label="`${t('workspace.more')} ${node.title}`"><MoreHorizontal :size="15"/></a-button>
         <template #overlay><a-menu>
          <a-menu-item v-if="node.department?auth.canAny(['department.update']):auth.canAny(['organization.update'])" key="edit" @click="node.department?edit(node.department):editCompany()">{{t('workspace.edit')}}</a-menu-item>
+         <a-menu-item v-if="node.department&&canAssignProjects(node.department)" key="assign-projects" @click="openDepartmentProjects(node.department)">{{t('workspace.assignProjects')}}</a-menu-item>
          <a-menu-item v-if="node.department&&canAddUserToDepartment(node.department)" key="add-user" @click="openAddUser(node.department.id)">{{t('workspace.addUser')}}</a-menu-item>
          <a-menu-item v-if="node.department&&canCreateUserInDepartment(node.department)" key="create-user" @click="openCreateUser(node.department.id)">{{t('workspace.createUser')}}</a-menu-item>
          <a-menu-item v-if="node.department&&!node.department.is_default&&auth.canAny(['department.delete'])" key="remove" danger @click="remove(node.department)">{{t('workspace.remove')}}</a-menu-item>
@@ -787,6 +804,8 @@ onMounted(load)
   :disabled="!authorizationAvailable()" :saving="saving" :loading="rolesLoading" :catalog-ready="permissions.length > 0"
   @effect="(code, effect) => { accessForm.effects[code] = effect }"
   :projects-loading="projectsLoading" @projects="loadAssignableProjects" @retry="reloadAccessCatalog" @close="closeAccess" @save="saveAccess" />
+ <DepartmentProjectsModal v-if="projectDepartment" :key="projectDepartment.id" :department="projectDepartment"
+  :disabled="!canAssignProjects(projectDepartment)" @close="projectDepartment=null" @saved="departmentProjectsSaved" />
 </section></template>
 <style scoped>
 :global(.org-user-drawer .ant-select-selection-placeholder){color:var(--edo-muted)}

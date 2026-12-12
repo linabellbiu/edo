@@ -30,7 +30,7 @@ func allDepartmentsContext(ctx context.Context, userID string) context.Context {
 }
 
 func (s *Service) Projects(ctx context.Context, user *model.User) ([]model.Project, error) {
-	// 普通用户显示显式加入的普通项目，无普通成员关系时仅兜底到全局默认。
+	// 普通用户显示个人和部门授予的项目，无普通成员关系时仅兜底到全局默认。
 	queryCtx := allDepartmentsContext(ctx, user.ID)
 	query := s.db.WithContext(queryCtx).Model(&model.Project{})
 	if !user.IsSuperuser {
@@ -270,6 +270,8 @@ func (s *Service) projectMemberUserIDs(ctx context.Context, projectID string) ([
 }
 
 type ProjectMemberView struct {
+	DirectAccess     bool `json:"direct_access"`
+	DepartmentAccess bool `json:"department_access"`
 	model.ProjectMember
 	Username       string `json:"username"`
 	Nickname       string `json:"nickname"`
@@ -282,11 +284,12 @@ type ProjectUserChoice struct {
 	DepartmentName string `json:"department_name,omitempty"`
 }
 type ProjectAccessView struct {
-	Catalog     []Permission        `json:"catalog"`
-	Project     *model.Project      `json:"project"`
-	Members     []ProjectMemberView `json:"members"`
-	Users       []ProjectUserChoice `json:"users"`
-	Permissions []string            `json:"permissions"`
+	Departments []ProjectDepartmentChoice `json:"departments"`
+	Catalog     []Permission              `json:"catalog"`
+	Project     *model.Project            `json:"project"`
+	Members     []ProjectMemberView       `json:"members"`
+	Users       []ProjectUserChoice       `json:"users"`
+	Permissions []string                  `json:"permissions"`
 }
 
 func (s *Service) ProjectAccess(ctx context.Context, user *model.User, id string) (*ProjectAccessView, error) {
@@ -298,7 +301,7 @@ func (s *Service) ProjectAccess(ctx context.Context, user *model.User, id string
 	if err != nil {
 		return nil, err
 	}
-	result := &ProjectAccessView{Project: project, Members: []ProjectMemberView{}, Users: []ProjectUserChoice{}, Permissions: permissions}
+	result := &ProjectAccessView{Project: project, Members: []ProjectMemberView{}, Users: []ProjectUserChoice{}, Departments: []ProjectDepartmentChoice{}, Permissions: permissions}
 	for _, item := range Catalog() {
 		if ProjectPermission(item.Code) && !strings.HasPrefix(item.Code, "delivery.") {
 			result.Catalog = append(result.Catalog, item)
@@ -321,8 +324,16 @@ func (s *Service) ProjectAccess(ctx context.Context, user *model.User, id string
 		Select("project_members.*, users.username, users.nickname, departments.name AS department_name").
 		Joins("JOIN users ON users.uuid = project_members.user_id").
 		Joins("LEFT JOIN departments ON departments.uuid = users.department_id").
-		Where("project_members.project_id = ?", id).Scan(&result.Members).Error; err != nil {
+		Where("project_members.project_id = ?", id).Order("users.username").Scan(&result.Members).Error; err != nil {
 		return nil, fmt.Errorf("读取项目成员列表失败: %w", err)
+	}
+	if !project.IsDefault {
+		if err := s.db.WithContext(queryCtx).Table("departments d").
+			Select("d.uuid AS id, d.name, d.is_active, (pd.id IS NOT NULL) AS assigned").
+			Joins("LEFT JOIN project_departments pd ON pd.department_id = d.uuid AND pd.project_id = ?", id).
+			Where("d.is_active = TRUE OR pd.id IS NOT NULL").Order("d.name, d.uuid").Scan(&result.Departments).Error; err != nil {
+			return nil, fmt.Errorf("读取项目部门列表失败: %w", err)
+		}
 	}
 	if err := s.db.WithContext(queryCtx).Table("users").
 		Select("users.uuid AS id, users.username, users.nickname, departments.name AS department_name").
@@ -341,7 +352,7 @@ func (s *Service) AddProjectMember(ctx context.Context, user *model.User, projec
 	return s.changeProjectMember(ctx, user, projectID, userID, true)
 }
 
-// RemoveProjectMember 移除项目访问关系及项目授权，不影响其他项目或全局角色。
+// RemoveProjectMember 只撤销个人直授，仍由部门继承时保留项目授权。
 func (s *Service) RemoveProjectMember(ctx context.Context, user *model.User, projectID, userID string) error {
 	return s.changeProjectMember(ctx, user, projectID, userID, false)
 }
@@ -394,7 +405,7 @@ func (s *Service) changeProjectMember(ctx context.Context, user *model.User, pro
 			}
 			if project.DepartmentID != currentActor.DepartmentID {
 				var membership model.ProjectMember
-				if err := tx.Where("project_id = ? AND user_id = ?", project.ID, user.ID).First(&membership).Error; err != nil {
+				if err := database.EffectiveProjectMembers(tx).Where("project_id = ? AND user_id = ?", project.ID, user.ID).Take(&membership).Error; err != nil {
 					if errors.Is(err, gorm.ErrRecordNotFound) {
 						return ErrAccessDelegationDenied
 					}
@@ -410,15 +421,23 @@ func (s *Service) changeProjectMember(ctx context.Context, user *model.User, pro
 			return err
 		}
 		if !add {
+			deleted := tx.Where("project_id = ? AND user_id = ?", projectID, userID).Delete(&model.ProjectMember{})
+			if deleted.Error != nil || deleted.RowsAffected == 0 {
+				return deleted.Error
+			}
+			var inherited int64
+			if err := database.EffectiveProjectMembers(tx).Where("project_id = ? AND user_id = ?", projectID, userID).Count(&inherited).Error; err != nil {
+				return err
+			}
+			if inherited > 0 {
+				return nil
+			}
 			if !user.IsSuperuser {
-				if err := preserveProjectManager(tx, project, userID); err != nil {
+				if err := preserveProjectManagers(tx, []string{project.ID}, userID); err != nil {
 					return err
 				}
 			}
-			if err := deleteProjectMemberAuthorization(tx, projectID, userID); err != nil {
-				return err
-			}
-			return tx.Where("project_id = ? AND user_id = ?", projectID, userID).Delete(&model.ProjectMember{}).Error
+			return deleteProjectMemberAuthorization(tx, projectID, userID)
 		}
 		if !target.IsActive {
 			return ErrProjectMember
@@ -451,10 +470,7 @@ func (s *Service) DeleteProject(ctx context.Context, user *model.User, id string
 	if err := s.authorizeProjectManagement(ctx, user, project, "project.delete"); err != nil {
 		return err
 	}
-	members, err := s.projectMemberUserIDs(ctx, id)
-	if err != nil {
-		return err
-	}
+	var members []string
 	err = s.db.WithContext(projectContext(ctx, user, project)).Transaction(func(tx *gorm.DB) error {
 		locked, err := lockProjectMembers(tx, id)
 		if err != nil {
@@ -462,6 +478,9 @@ func (s *Service) DeleteProject(ctx context.Context, user *model.User, id string
 		}
 		if locked.IsDefault {
 			return ErrProjectDefault
+		}
+		if err := database.EffectiveProjectMembers(tx).Where("project_id = ?", id).Pluck("user_id", &members).Error; err != nil {
+			return err
 		}
 		for _, table := range []string{"applications", "git_repositories", "git_credentials", "build_plans", "image_registries", "deployment_plans", "release_plans", "release_workflow_templates", "hosts", "environments", "docker_endpoints", "kubernetes_clusters", "dns_provider_accounts", "notification_channels", "scheduled_tasks", "monitor_rules", "pipeline_runs", "artifacts", "jobs", "outbox_events", "release_workflows", "build_runs", "deployment_targets", "deployment_records", "release_plan_executions", "notifications"} {
 			var count int64
@@ -501,13 +520,17 @@ func (s *Service) DeleteProject(ctx context.Context, user *model.User, id string
 		if err := tx.Where("project_id = ?", id).Delete(&model.ProjectMember{}).Error; err != nil {
 			return err
 		}
+		if err := tx.WithContext(allDepartmentsContext(ctx, user.ID)).Where("project_id = ?", id).Delete(&model.ProjectDepartment{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Where("project_id = ?", id).Delete(&model.ProjectResourceExclusion{}).Error; err != nil {
 			return err
 		}
 		return tx.Delete(&model.Project{}, "uuid = ?", id).Error
 	})
-	if err == nil {
-		s.invalidations.Load().PolicyChangedFor(ctx, members...)
+	if err == nil && len(members) > 0 {
+		// 失去最后一个普通项目的用户需要立即得到默认项目的策略。
+		return s.syncPolicyAffecting("project_delete", members)
 	}
 	return err
 }

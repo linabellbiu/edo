@@ -175,3 +175,22 @@ test('Esc 只关闭当前下拉，前一个菜单的延迟关闭不会影响新�
   assert.equal(state.selectMenu('projects').open, false)
   assert.deepEqual(events, [{name:'projects', args:[]}])
 })
+
+test('项目重叠时单独撤销直授仍保留部门访问，移除最终来源才提示清除独立授权', t => {
+  const {props,state,events}=drawer(t,{
+    member:{id:'member',username:'alice',role_ids:['dev'],inherited_project_ids:['project','hidden']},
+    projectOptions:[{value:'project',label:'发布平台'},{value:'direct',label:'客户管理'}],
+    originalProjects:['project','direct'],projectIds:['project','direct'],
+  })
+  assert.deepEqual(state.inheritedNames.value,['发布平台','memberAccess.unavailableProject'])
+  props.projectIds=['direct']
+  assert.equal(state.assignments.value.retainedProjects,'发布平台')
+  assert.equal(state.assignments.value.removedProjects,'')
+  props.projectIds=[]
+  assert.equal(state.assignments.value.removedProjects,'客户管理')
+  state.requestSave()
+  assert.equal(state.confirming.value,true)
+  assert.deepEqual(events,[])
+  state.confirmRemoval()
+  assert.deepEqual(events,[{name:'save',args:[]}])
+})

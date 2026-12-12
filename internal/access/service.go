@@ -134,16 +134,21 @@ func (s *Service) HasPermission(ctx context.Context, user *model.User, permissio
 	}
 	if ProjectPermission(permission) {
 		scope, _ := database.DepartmentScopeFromContext(ctx)
-		// 一次读取授权模式和显式成员，避免 Casbin 重载前继续沿用已失效的成员资格。
+		// 一次读取授权模式和有效成员，避免 Casbin 重载前继续沿用已失效的成员资格。
 		var state struct {
 			IsDefault     bool
 			Independent   bool
 			HasMembership bool
 		}
+		// 普通项目的高频单点核验直接走两个唯一索引，默认项目仍由下方完整复核。
 		err := s.db.WithContext(ctx).Table("projects").
 			Select(`is_default,
 				EXISTS (SELECT 1 FROM project_authorizations a WHERE a.project_id = projects.uuid) AS independent,
-				EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = projects.uuid AND m.user_id = ?) AS has_membership`, user.ID).
+				(EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = projects.uuid AND m.user_id = ?)
+				OR EXISTS (SELECT 1 FROM project_departments pd
+					JOIN departments d ON d.uuid = pd.department_id AND d.is_active = TRUE
+					JOIN users u ON u.department_id = d.uuid
+					WHERE pd.project_id = projects.uuid AND u.uuid = ?)) AS has_membership`, user.ID, user.ID).
 			Where("projects.uuid = ?", scope.ProjectID).Take(&state).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return user.IsSuperuser && scope.ProjectID == "", nil

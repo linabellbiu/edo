@@ -37,62 +37,42 @@ func lockProjectMembers(tx *gorm.DB, id string) (*model.Project, error) {
 	return &project, nil
 }
 
-// 移除项目访问前确认项目里仍有人能继续分配成员，避免出现无人可管理的项目。
-// 只有实际具备 project.member.update 的有效成员才算负责人，角色本身不再绑定项目。
-func preserveProjectManager(tx *gorm.DB, project *model.Project, targetID string) error {
-	manager, err := usableProjectManager(tx, targetID, project.ID)
-	if err != nil {
-		return err
-	}
-	if !manager {
-		return nil
-	}
-	var remaining []string
-	if err := tx.Model(&model.ProjectMember{}).
-		Where("project_id = ? AND user_id <> ?", project.ID, targetID).
-		Pluck("user_id", &remaining).Error; err != nil {
-		return fmt.Errorf("核对剩余项目管理员失败: %w", err)
-	}
-	for _, memberID := range remaining {
-		manager, err := usableProjectManager(tx, memberID, project.ID)
-		if err != nil {
-			return err
-		}
-		if manager {
-			return nil
-		}
-	}
-	return ErrProjectLastOwner
+// 个人和部门授权用同一套管理员条件，批量核对时不逐个读取用户角色。
+// 项目成员管理是平台权限，普通账号的个人拒绝优先于角色和个人允许。
+func activeMemberManagers(tx *gorm.DB) *gorm.DB {
+	const code = "project.member.update"
+	return tx.Table("users u").Select("u.uuid").Where("u.is_active = TRUE").Where(`u.is_superuser OR (
+        NOT EXISTS (SELECT 1 FROM user_permissions v WHERE v.user_id = u.uuid AND v.permission = ? AND v.effect = ?)
+        AND (EXISTS (SELECT 1 FROM user_permissions v WHERE v.user_id = u.uuid AND v.permission = ? AND v.effect = ?)
+        OR EXISTS (SELECT 1 FROM user_roles ur JOIN role_permissions r ON r.role_id = ur.role_id WHERE ur.user_id = u.uuid AND r.permission = ?))
+    )`, code, model.PermissionDeny, code, model.PermissionAllow, code)
 }
 
-// usableProjectManager 判断成员当前是否还能继续管理项目：账号有效且具备项目成员管理权限，不限所属部门。
-func usableProjectManager(tx *gorm.DB, userID, projectID string) (bool, error) {
-	allDeptTx := tx.WithContext(allDepartmentsContext(tx.Statement.Context, userID))
-	var user model.User
-	if err := allDeptTx.First(&user, "uuid = ?", userID).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, nil
-		}
-		return false, err
+func usableProjectManager(tx *gorm.DB, userID string) (bool, error) {
+	var count int64
+	err := activeMemberManagers(tx).Where("u.uuid = ?", userID).Count(&count).Error
+	return count > 0, err
+}
+
+// 个人直授撤销后只检查实际退出的项目。其他部门继承和个人直授均可保留管理员。
+func preserveProjectManagers(tx *gorm.DB, ids []string, targetID string) error {
+	if len(ids) == 0 {
+		return nil
 	}
-	if !user.IsActive {
-		return false, nil
+	manager, err := usableProjectManager(tx, targetID)
+	if err != nil || !manager {
+		return err
 	}
-	if user.IsSuperuser {
-		return true, nil
+	var retained int64
+	if err := database.EffectiveProjectMembers(tx).
+		Where("project_id IN ? AND user_id IN (?)", ids, activeMemberManagers(tx)).
+		Distinct("project_id").Count(&retained).Error; err != nil {
+		return fmt.Errorf("核对剩余项目管理员失败: %w", err)
 	}
-	var project model.Project
-	if err := allDeptTx.First(&project, "uuid = ?", projectID).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, nil
-		}
-		return false, err
+	if retained != int64(len(ids)) {
+		return ErrProjectLastOwner
 	}
-	permissions, err := platformPermissionSetFromDB(allDeptTx, userID)
-	if err != nil {
-		return false, err
-	}
-	return permissions["project.member.update"], nil
+	return nil
 }
 
 func (s *Service) authorizeProjectManagement(ctx context.Context, user *model.User, project *model.Project, permission string) (err error) {
@@ -110,7 +90,7 @@ func (s *Service) authorizeProjectManagement(ctx context.Context, user *model.Us
 	}
 	if !current.User.IsSuperuser && project.DepartmentID != current.User.DepartmentID {
 		var count int64
-		if err := s.db.WithContext(allDepartmentsContext(ctx, user.ID)).Model(&model.ProjectMember{}).
+		if err := database.EffectiveProjectMembers(s.db.WithContext(allDepartmentsContext(ctx, user.ID))).
 			Where("project_id = ? AND user_id = ?", project.ID, user.ID).Count(&count).Error; err != nil {
 			return err
 		}

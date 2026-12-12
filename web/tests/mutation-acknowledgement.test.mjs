@@ -330,7 +330,7 @@ for(const [page,path]of pages)test(`${page}确认的真实403继续reject，不�
 
 test('项目成员确认收到ACK后保留同身份只读快照，不回填受理正文或重放写入',async t=>{
  const h=view(t,'../src/views/ProjectsView.vue')
- h.state.selected.value={project:{id:'project-a',name:'合成项目'},members:[{user_id:'target',username:'合成成员',nickname:'合成成员'}],users:[{id:'target',username:'合成成员',nickname:'合成成员'}],roles:[],permissions:[],catalog:[]}
+ h.state.selected.value={project:{id:'project-a',name:'合成项目'},members:[{user_id:'target',direct_access:true,department_access:false,username:'合成成员',nickname:'合成成员'}],users:[{id:'target',username:'合成成员',nickname:'合成成员'}],roles:[],permissions:[],catalog:[]}
  const original=h.state.selected.value
  h.state.removeMember('target')
  const saving=h.confirmations[0].onOk();await tick();h.stale();h.respond(204)

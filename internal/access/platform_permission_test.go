@@ -123,8 +123,8 @@ func TestPlatformPermissionDoesNotExpandCasbinOrChangeProjectAndSuperuserPaths(t
 	if err := f.db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
 		queries++
 		sql := tx.Statement.SQL.String()
-		if tx.Statement.Table != "projects" || !strings.Contains(sql, "project_authorizations") || !strings.Contains(sql, "project_members") || !strings.Contains(sql, "is_default") {
-			t.Errorf("未在同一条查询核对项目模式、默认标记和原项目成员资格: %s", sql)
+		if tx.Statement.Table != "projects" || !strings.Contains(sql, "project_authorizations") || !strings.Contains(sql, "project_members") || !strings.Contains(sql, "project_departments") || !strings.Contains(sql, "is_default") {
+			t.Errorf("未在同一条查询核对项目模式、默认标记、直授和部门成员资格: %s", sql)
 		}
 	}); err != nil {
 		t.Fatal(err)

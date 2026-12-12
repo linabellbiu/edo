@@ -1290,6 +1290,7 @@ func TestExternalDatabaseMigration(t *testing.T) {
 			exerciseRepositoryObservationEnvironmentUpgrade(t, ctx, db, test.driver)
 			exercisePipelineStatusUpgrade(t, db)
 			exerciseDeploymentObservationUpgrade(t, ctx, db)
+			exerciseProjectDepartmentUpgrade(t, db)
 		})
 	}
 }

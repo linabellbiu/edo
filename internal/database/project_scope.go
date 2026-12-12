@@ -83,6 +83,7 @@ func registerProjectScope(db *gorm.DB) error {
 		// 令牌需要同时匹配个人和当前项目，由 credential 服务按所有者与项目取并集。
 		"git_credentials":             true,
 		"project_members":             true,
+		"project_departments":         true,
 		"hosts":                       true,
 		"environments":                true,
 		"docker_endpoints":            true,
@@ -111,7 +112,7 @@ func registerProjectScope(db *gorm.DB) error {
 	}
 	assign := func(tx *gorm.DB) {
 		// 个人令牌的空项目是持久化归属，不能自动补成当前项目或默认项目。
-		if tx.Statement == nil || tx.Statement.Schema == nil || tx.Statement.Table == "project_members" || tx.Statement.Table == "git_credentials" {
+		if tx.Statement == nil || tx.Statement.Schema == nil || tx.Statement.Table == "project_members" || tx.Statement.Table == "project_departments" || tx.Statement.Table == "git_credentials" {
 			return
 		}
 		field := tx.Statement.Schema.LookUpField("ProjectID")

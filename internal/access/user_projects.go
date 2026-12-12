@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"time"
 
 	"gorm.io/gorm"
 
+	"edo/internal/account"
+	"edo/internal/database"
 	"edo/internal/model"
 )
 
@@ -69,7 +71,6 @@ func (s *Service) replaceUserProjects(tx *gorm.DB, user *model.User, projectIDs 
 		return fmt.Errorf("查询用户当前项目访问失败: %w", err)
 	}
 	lockedIDs := uniqueSorted(append(append([]string{}, current...), wanted...))
-	sort.Strings(lockedIDs)
 	for _, id := range lockedIDs {
 		if _, err := lockProjectMembers(allDeptTx, id); err != nil {
 			if errors.Is(err, ErrProjectNotFound) {
@@ -108,27 +109,18 @@ func (s *Service) replaceUserProjects(tx *gorm.DB, user *model.User, projectIDs 
 		}
 		removed = append(removed, id)
 	}
-	lostManager := make([]string, 0)
 	if len(removed) > 0 {
-		permissions, err := platformPermissionSetFromDB(allDeptTx, user.ID)
-		if err != nil {
-			return err
-		}
-		if permissions["project.member.update"] {
-			lostManager = append(lostManager, removed...)
+		if err := allDeptTx.Where("user_id = ? AND project_id IN ?", user.ID, removed).Delete(&model.ProjectMember{}).Error; err != nil {
+			return fmt.Errorf("清理用户项目访问失败: %w", err)
 		}
 	}
-	for _, id := range removed {
-		if err := deleteProjectMemberAuthorization(allDeptTx, id, user.ID); err != nil {
-			return err
-		}
-	}
-	if err := allDeptTx.Where("user_id = ? AND project_id IN (?)", user.ID, ordinaryProjects).Delete(&model.ProjectMember{}).Error; err != nil {
-		return fmt.Errorf("清理用户项目访问失败: %w", err)
-	}
+	// 保留未变化的直授行及原始加入时间。
 	now := time.Now().UTC()
 	members := make([]model.ProjectMember, 0, len(wanted))
 	for _, id := range wanted {
+		if _, exists := before[id]; exists {
+			continue
+		}
 		members = append(members, model.ProjectMember{ProjectID: id, UserID: user.ID, CreatedAt: now})
 	}
 	if len(members) > 0 {
@@ -136,36 +128,36 @@ func (s *Service) replaceUserProjects(tx *gorm.DB, user *model.User, projectIDs 
 			return fmt.Errorf("保存用户项目访问失败: %w", err)
 		}
 	}
-	for _, id := range lostManager {
-		var project model.Project
-		if err := allDeptTx.First(&project, "uuid = ?", id).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				continue
-			}
-			return fmt.Errorf("读取项目失败: %w", err)
-		}
-		if err := ensureProjectManagerRemains(allDeptTx, &project); err != nil {
+	if len(removed) == 0 {
+		return nil
+	}
+	var retained []string
+	if err := database.EffectiveProjectMembers(allDeptTx).Where("user_id = ? AND project_id IN ?", user.ID, removed).
+		Pluck("project_id", &retained).Error; err != nil {
+		return err
+	}
+	lost := slices.DeleteFunc(removed, func(id string) bool { return slices.Contains(retained, id) })
+	if len(lost) == 0 {
+		return nil
+	}
+	if err := preserveProjectManagers(allDeptTx, lost, user.ID); err != nil {
+		return err
+	}
+	for _, item := range []any{&model.ProjectMemberRole{}, &model.ProjectMemberPermission{}} {
+		if err := allDeptTx.Where("project_id IN ? AND user_id = ?", lost, user.ID).Delete(item).Error; err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func ensureProjectManagerRemains(tx *gorm.DB, project *model.Project) error {
-	var remaining []string
-	if err := tx.Model(&model.ProjectMember{}).
-		Where("project_id = ?", project.ID).
-		Pluck("user_id", &remaining).Error; err != nil {
-		return fmt.Errorf("读取项目成员失败: %w", err)
+// SetUserDepartment 复用账号调动事务及登录失效通知，随后刷新新部门的项目策略。
+func (s *Service) SetUserDepartment(ctx context.Context, accounts *account.Service, userID, departmentID string) error {
+	if err := accounts.SetDepartment(ctx, userID, departmentID); err != nil {
+		return err
 	}
-	for _, memberID := range remaining {
-		manager, err := usableProjectManager(tx, memberID, project.ID)
-		if err != nil {
-			return err
-		}
-		if manager {
-			return nil
-		}
+	if err := s.reloadPolicy("user_department_update"); err != nil {
+		return ErrProjectAuthorizationSync
 	}
-	return ErrProjectLastOwner
+	return nil
 }

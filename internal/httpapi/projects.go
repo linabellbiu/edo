@@ -103,9 +103,9 @@ func (h projectHandler) fail(c *gin.Context, operation string, err error) {
 		writeError(c, 503, "project_authorization_unavailable", err.Error())
 	case errors.Is(err, access.ErrProjectNotFound):
 		writeError(c, 404, "project_not_found", access.ErrProjectNotFound.Error())
-	case errors.Is(err, access.ErrAccessDelegationDenied), errors.Is(err, access.ErrSelfAccessUpdate):
+	case errors.Is(err, access.ErrProjectDepartmentSelf), errors.Is(err, access.ErrAccessDelegationDenied), errors.Is(err, access.ErrSelfAccessUpdate):
 		writeError(c, 403, "permission_denied", err.Error())
-	case errors.Is(err, access.ErrProjectAuthorizationInvalid), errors.Is(err, access.ErrProjectInvalid), errors.Is(err, access.ErrProjectMember), errors.Is(err, access.ErrProjectDefaultMembership):
+	case errors.Is(err, access.ErrProjectDepartment), errors.Is(err, access.ErrProjectAuthorizationInvalid), errors.Is(err, access.ErrProjectInvalid), errors.Is(err, access.ErrProjectMember), errors.Is(err, access.ErrProjectDefaultMembership):
 		writeError(c, 400, "invalid_project", err.Error())
 	case errors.Is(err, access.ErrProjectAuthorizationConflict), errors.Is(err, access.ErrProjectConflict), errors.Is(err, access.ErrProjectInUse), errors.Is(err, access.ErrProjectDefault), errors.Is(err, access.ErrProjectLastOwner):
 		writeError(c, 409, "project_conflict", err.Error())
@@ -242,4 +242,41 @@ func (h projectHandler) saveOrganization(c *gin.Context) {
 		return
 	}
 	c.Status(204)
+}
+
+func (h projectHandler) changeDepartment(c *gin.Context) {
+	actor, _ := currentUser(c)
+	if err := h.service.SetProjectDepartment(c.Request.Context(), actor, c.Param("id"), c.Param("department_id"), c.Request.Method == http.MethodPut); err != nil {
+		h.fail(c, "project_department_update", err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (h projectHandler) departmentProjects(c *gin.Context) {
+	actor, _ := currentUser(c)
+	items, err := h.service.DepartmentProjects(c.Request.Context(), actor, c.Param("id"))
+	if err != nil {
+		h.fail(c, "department_projects", err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"projects": items})
+}
+
+func (h projectHandler) saveDepartmentProjects(c *gin.Context) {
+	var input struct {
+		Previous *[]string `json:"previous_project_ids" binding:"required,max=1000,dive,required,max=36"`
+		Wanted   *[]string `json:"project_ids" binding:"required,max=1000,dive,required,max=36"`
+	}
+	if err := c.ShouldBindJSON(&input); err != nil {
+		h.logger.Warn("部门项目参数无效", "operation", "department_projects_bind", "department_id", c.Param("id"), "err", err)
+		h.fail(c, "department_projects_bind", access.ErrProjectDepartment)
+		return
+	}
+	actor, _ := currentUser(c)
+	if err := h.service.SetDepartmentProjects(c.Request.Context(), actor, c.Param("id"), *input.Previous, *input.Wanted); err != nil {
+		h.fail(c, "department_projects_update", err)
+		return
+	}
+	c.Status(http.StatusNoContent)
 }

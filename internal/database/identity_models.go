@@ -74,6 +74,7 @@ var persistedIdentityModels = []any{
 	&model.Organization{},
 	&model.Project{},
 	&model.ProjectMember{},
+	&model.ProjectDepartment{},
 	&model.ProjectAuthorization{},
 	&model.ProjectMemberRole{},
 	&model.ProjectMemberPermission{},

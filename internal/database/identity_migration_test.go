@@ -67,6 +67,7 @@ func frozenIdentityValue(value any) (any, error) {
 	keys := map[string][]string{
 		"RolePermission": {"RoleID", "Permission"}, "UserRole": {"UserID", "RoleID"}, "UserPermission": {"UserID", "Permission"},
 		"EnvironmentHost": {"EnvironmentID", "HostID"}, "HostCapability": {"HostID", "Kind"}, "ProjectMember": {"ProjectID", "UserID"},
+		"ProjectDepartment":      {"ProjectID", "DepartmentID"},
 		"ReleaseGroupDependency": {"ReleaseGroupID", "DependsOnGroupID"}, "SchemaMigration": {"Version"},
 	}
 	var fields []reflect.StructField

@@ -77,12 +77,15 @@ func requestAuthorization(deps Dependencies, c *gin.Context, permissions ...stri
 		// 数据读取可使用应用原归属，持续鉴权始终固定为最初的访问项目。
 		ctx = database.WithDepartmentScope(ctx, initialScope)
 		session, err := deps.Sessions.Get(ctx, token)
-		if errors.Is(err, auth.ErrSessionNotFound) {
+		if errors.Is(err, auth.ErrSessionNotFound) || (err == nil && session.UserID != identity.ID) {
 			err = errRequestAuthorizationDenied
 		}
 		if err == nil {
 			var user *model.User
-			user, err = deps.Accounts.FindByID(ctx, session.UserID)
+			// 跨部门项目的资源归属与操作者部门可能不同。只按握手身份重读本人，
+			// 后续项目、资源和动作复核仍使用原请求范围。
+			identityCtx := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: identity.ID, DepartmentID: identity.DepartmentID})
+			user, err = deps.Accounts.FindByID(identityCtx, identity.ID)
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				err = errRequestAuthorizationDenied
 			}

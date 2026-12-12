@@ -116,6 +116,9 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	api.GET("/health/ready", health.ready)
 	authAPI := api.Group("/auth")
 	authHandler := authHandler{login: deps.Login, accounts: deps.Accounts, sessions: deps.Sessions, access: deps.Access, config: deps.AuthConfig, logger: deps.Logger}
+	if deps.Identities != nil && deps.Access != nil {
+		deps.Identities.ConfigureProvisioningSync(deps.Access.SyncProvisionedUser)
+	}
 	identityAPI := identityHandler{service: deps.Identities, auth: authHandler, audits: deps.Audits, logger: deps.Logger}
 	authAPI.POST("/login", auditAction(deps.Audits, deps.Logger, "auth.login", "session"), authHandler.handleLogin)
 	authAPI.POST("/logout", auditAction(deps.Audits, deps.Logger, "auth.logout", "session"), authHandler.handleLogout)
@@ -143,6 +146,10 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	protected.PUT("/projects/:id/authorization", auditAction(deps.Audits, deps.Logger, "project.member.update", "project"), requirePermission(deps.Access, deps.Logger, "project.member.update"), projectAPI.saveAuthorization)
 	protected.PUT("/projects/:id", auditAction(deps.Audits, deps.Logger, "project.update", "project"), projectAPI.update)
 	protected.DELETE("/projects/:id", auditAction(deps.Audits, deps.Logger, "project.delete", "project"), projectAPI.remove)
+	protected.PUT("/projects/:id/departments/:department_id", auditAction(deps.Audits, deps.Logger, "project.member.update", "project"), requirePermission(deps.Access, deps.Logger, "project.member.update"), projectAPI.changeDepartment)
+	protected.DELETE("/projects/:id/departments/:department_id", auditAction(deps.Audits, deps.Logger, "project.member.update", "project"), requirePermission(deps.Access, deps.Logger, "project.member.update"), projectAPI.changeDepartment)
+	protected.GET("/departments/:id/projects", requirePermission(deps.Access, deps.Logger, "project.member.update"), projectAPI.departmentProjects)
+	protected.PUT("/departments/:id/projects", auditAction(deps.Audits, deps.Logger, "project.member.update", "department"), requirePermission(deps.Access, deps.Logger, "project.member.update"), projectAPI.saveDepartmentProjects)
 	protected.PUT("/projects/:id/members/:user_id", auditAction(deps.Audits, deps.Logger, "project.member.update", "project"), projectAPI.addMember)
 	protected.DELETE("/projects/:id/members/:user_id", auditAction(deps.Audits, deps.Logger, "project.member.update", "project"), projectAPI.removeMember)
 	protected.GET("/organization", requireAnyPermission(deps.Access, deps.Logger, "organization.read", "organization.update"), projectAPI.organization)

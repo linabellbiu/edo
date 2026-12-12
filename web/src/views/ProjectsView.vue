@@ -18,8 +18,9 @@ import ProjectResourcesDrawer from '@/components/ProjectResourcesDrawer.vue'
 import ProjectInfrastructureAuthorizationDrawer from '@/components/projects/ProjectInfrastructureAuthorizationDrawer.vue'
 interface Project extends ResourceRecord {id:string;name:string;description:string;department_id:string;department_name?:string;is_active:boolean;is_default:boolean;can_enter?:boolean;can_inspect?:boolean;can_view_resources?:boolean;updated_at:string}
 interface Role {id:string;display_name:string;permissions:string[]}
-interface Member extends ResourceRecord {user_id:string;username:string;nickname:string;department_name?:string}
-interface Detail {project:Project;members:Member[];users:Array<{id:string;username:string;nickname:string;department_name?:string}>;roles:Role[];permissions:string[];catalog:Array<{code:string;resource:string;resource_name:string;action:string;action_name:string;description:string}>}
+interface Member extends ResourceRecord {user_id:string;username:string;nickname:string;department_name?:string;direct_access:boolean;department_access:boolean}
+interface ProjectDepartment {id:string;name:string;is_active:boolean;assigned:boolean}
+interface Detail {project:Project;members:Member[];departments:ProjectDepartment[];users:Array<{id:string;username:string;nickname:string;department_name?:string}>;roles:Role[];permissions:string[];catalog:Array<{code:string;resource:string;resource_name:string;action:string;action_name:string;description:string}>}
 const {t}=useI18n(),auth=useAuthStore()
 const rows=ref<Project[]>([]),departments=ref<Array<{id:string;name:string}>>([]),query=ref(''),loading=ref(false),saving=ref(false),open=ref(false),formOpen=ref(false),editingID=ref(''),selected=ref<Detail|null>(null)
 const assignmentOpen=ref(false),resourcesOpen=ref(false),resourcesProject=ref<Project>()
@@ -44,6 +45,20 @@ function canViewResources(project:Project){
 function showResources(project:Project){if(!canViewResources(project))return;resourcesProject.value={...project};resourcesOpen.value=true}
 const canAssignApplications=computed(()=>auth.authorizationState==='ready'&&auth.canAny(['application.assign'])&&auth.canAny(['application.read']))
 const form=reactive({name:'',description:'',department_id:'',is_active:true}),member=reactive({user_id:''})
+const departmentID=ref('')
+const assignedDepartments=computed(()=>selected.value?.departments?.filter(item=>item.assigned)??[])
+const departmentChoices=computed(()=>selected.value?.departments?.filter(item=>!item.assigned&&item.is_active&&canChangeDepartment(item.id))
+ .map(item=>({value:item.id,label:item.name}))??[])
+const activeUsers=computed(()=>new Set(selected.value?.users.map(item=>item.id)))
+const memberChoices=computed(()=>{
+ const existing=new Set(selected.value?.members.map(item=>item.user_id))
+ return selected.value?.users.filter(item=>!existing.has(item.id)&&canChangeMember(item.id)).map(item=>({value:item.id,label:memberOptionLabel(item)}))??[]
+})
+const memberColumns=computed(()=>[
+ {key:'nickname',label:t('workspace.user')},
+ {key:'department_name',label:t('workspace.department'),width:'170px'},
+ ...(!selected.value?.project.is_default?[{key:'grant',label:t('workspace.accessSource'),width:'196px'}]:[]),
+])
 const filtered=computed(()=>rows.value.filter(item=>`${item.name} ${item.description}`.toLowerCase().includes(query.value.toLowerCase())))
 const columns=computed(()=>[{key:'name',label:t('workspace.name')},{key:'department_id',label:t('workspace.department'),width:'180px'},{key:'is_active',label:t('workspace.status'),width:'110px'},{key:'updated_at',label:t('workspace.updated'),width:'190px'}])
 const hasDetailPermission=(code:string)=>auth.user?.is_superuser||selected.value?.permissions.includes(code)||selected.value?.permissions.includes('*')
@@ -220,7 +235,7 @@ async function detail(id:string){
  if(disposed||!authorizationAvailable()||rows.value.some(item=>item.id===id&&item.can_inspect===false))return
  detailController?.abort();const controller=new AbortController();detailController=controller
  const request=++revision,scope=identity(),current=()=>!disposed&&request===revision&&authorizationAvailable()&&scope===identity()
- try{const value=(await client.get<Detail>(`/projects/${encodeURIComponent(id)}`,{signal:controller.signal})).data;if(!current())return;selected.value=value;member.user_id='';open.value=true}
+ try{const value=(await client.get<Detail>(`/projects/${encodeURIComponent(id)}`,{signal:controller.signal})).data;if(!current())return;selected.value=value;member.user_id='';departmentID.value='';open.value=true}
  catch(error){if(current()&&!axios.isCancel(error))message.error(apiErrorMessage(error))}
  finally{if(request===revision)detailController=undefined}
 }
@@ -260,42 +275,59 @@ function memberOptionLabel(item:{username:string;nickname:string;department_name
  const name=item.nickname&&item.nickname!==item.username?`${item.nickname}（${item.username}）`:item.username
  return item.department_name?`${name} · ${item.department_name}`:name
 }
-function memberTarget(userID:string){
- const state=selected.value
- if(!state)return undefined
- return state.users.find(item=>item.id===userID)
+function canChangeDepartment(id:string){
+ return Boolean(auth.user?.is_superuser||auth.user?.department_id&&auth.user.department_id!==id)
 }
-function addMember(){
- const state=selected.value
- if(!state||state.project.is_default||saving.value||!member.user_id)return
- const {project}=state,target=memberTarget(member.user_id)
- if(!project.name||!target)return
- const id=project.id,userID=member.user_id,userName=target.nickname&&target.nickname!==target.username?`${target.nickname}（${target.username}）`:target.username
- const current=beginMutation()
- Modal.confirm({title:t('workspace.confirmAddMember'),content:h('div',[
-  h('p',`${t('workspace.name')}：${project.name}`),h('p',`${t('workspace.user')}：${userName}`),
- ]),okText:t('workspace.addMember'),cancelText:t('workspace.cancel'),async onOk(){
-  if(!current()||!authorizationAvailable()||saving.value)return
+function canChangeMember(id:string){
+ return Boolean(auth.user?.is_superuser||auth.user?.id&&auth.user.id!==id)
+}
+function confirmGrant(project:Project,kind:'members'|'departments',id:string,name:string,add:boolean,title:string,action:string,impact?:string){
+ if(!project.name||!id||!name||project.is_default||saving.value||!can('project.member.update'))return
+ const current=beginMutation(),actor=identity(),projectID=project.id
+ const path=`/projects/${encodeURIComponent(projectID)}/${kind}/${encodeURIComponent(id)}`
+ Modal.confirm({centered:true,title:t(title),content:h('div',[
+  h('p',`${t('workspace.name')} · ${project.name}`),h('p',`${t(kind==='members'?'workspace.user':'workspace.departmentName')} · ${name}`),
+  impact?h('p',t(impact)):null,
+ ]),okText:t(action),cancelText:t('workspace.cancel'),okType:add?'primary':'danger',async onOk(){
+  if(!current()||identity()!==actor||!authorizationAvailable()||saving.value)return
   saving.value=true
-  try{await client.put(`/projects/${id}/members/${userID}`);if(!current())return;message.success(t('workspace.saved'));await detail(id)}
-  catch(error){if(!mutationError(error,current))throw error}finally{saving.value=false}
+  try{
+   if(add)await client.put(path)
+   else await client.delete(path)
+   if(!current())return
+   message.success(t('workspace.saved'))
+  }catch(error){
+   if(!mutationError(error,current))throw error
+  }finally{saving.value=false}
+  if(!current()||!open.value||selected.value?.project.id!==projectID)return
+  if(authorizationAvailable())await detail(projectID)
+  else savedDetailID=projectID
  }})
+}
+function changeDepartment(id:string,add:boolean){
+ const state=selected.value,target=state?.departments?.find(item=>item.id===id)
+ if(!state||!target||!canChangeDepartment(id)||target.assigned===add||add&&(!target.is_active||!state.project.is_active))return
+ confirmGrant(state.project,'departments',id,target.name,add,
+  add?'workspace.confirmAssignDepartment':'workspace.confirmRevokeDepartment',
+  add?'workspace.assignDepartment':'workspace.revokeDepartment',
+  add?'workspace.departmentGrantImpact':'workspace.departmentRevokeImpact')
+}
+function addMember(userID=member.user_id){
+ const state=selected.value,target=state?.users.find(item=>item.id===userID)
+ const existing=state?.members.find(item=>item.user_id===userID)
+ if(!state||!target||!canChangeMember(userID)||existing?.direct_access)return
+ confirmGrant(state.project,'members',userID,memberOptionLabel(target),true,
+  existing?.department_access?'workspace.confirmDirect':'workspace.confirmAddMember',
+  existing?.department_access?'workspace.grantDirect':'workspace.addMember',
+  existing?.department_access?'workspace.directImpact':undefined)
 }
 function removeMember(userID:string){
- const state=selected.value
- if(!state||state.project.is_default||saving.value)return
- const {project}=state,target=state.members.find(item=>item.user_id===userID)
- if(!project.name||!target)return
- const id=project.id,userName=target.nickname&&target.nickname!==target.username?`${target.nickname}（${target.username}）`:target.username
- const current=beginMutation()
- Modal.confirm({title:t('workspace.confirmRemoveMember'),content:h('div',[
-  h('p',`${t('workspace.name')}：${project.name}`),h('p',`${t('workspace.user')}：${userName}`),
- ]),okText:t('workspace.removeMember'),okType:'danger',cancelText:t('workspace.cancel'),async onOk(){
-  if(!current()||!authorizationAvailable())return
-  saving.value=true
-  try{await client.delete(`/projects/${id}/members/${userID}`);if(!current())return;message.success(t('workspace.saved'));await detail(id)}
-  catch(error){if(!mutationError(error,current))throw error}finally{saving.value=false}
- }})
+ const state=selected.value,target=state?.members.find(item=>item.user_id===userID)
+ if(!state||!target?.direct_access||!canChangeMember(userID))return
+ confirmGrant(state.project,'members',userID,memberOptionLabel(target),false,
+  target.department_access?'workspace.confirmRevokeDirect':'workspace.confirmRemoveMember',
+  target.department_access?'workspace.revokeDirect':'workspace.removeMember',
+  target.department_access?'workspace.inheritedImpact':'memberAccess.removal')
 }
 function remove(item:Project){const current=beginMutation();Modal.confirm({title:t('workspace.confirmDelete'),content:t('workspace.confirmDeleteHint'),okType:'danger',async onOk(){
  if(!current()||!authorizationAvailable())return
@@ -323,7 +355,63 @@ onMounted(load)
 </template></ResourceTable></div>
 <ProjectResourcesDrawer v-if="resourcesOpen" v-model:open="resourcesOpen" :project="resourcesProject"/>
 <ApplicationProjectAssignmentModal v-if="assignmentOpen" v-model:open="assignmentOpen" @completed="load"/>
-<ResourceDetailDrawer v-model:open="open" :title="selected?.project.name" @close="closeDetail"><template v-if="hasDetailActions" #actions><a-button v-if="canReadInfrastructureAuthorization" @click="showInfrastructureAuthorization">{{t('projectInfrastructureAuthorization.title')}}</a-button><a-button v-if="selected&&can('project.update')" @click="edit(selected.project)">{{t('workspace.edit')}}</a-button><a-button v-if="selected&&!selected.project.is_default&&can('project.delete')" danger @click="remove(selected.project)">{{t('workspace.remove')}}</a-button></template><template v-if="selected"><section class="resource-detail-section"><div class="project-members-heading"><h4>{{t('workspace.members')}}</h4><a-button v-if="can('project.member.update')" :disabled="!canManageAuthorization" size="small" @click="showAuthorization">{{t('projectAuthorization.title')}}</a-button></div><template v-if="hasDetailPermission('project.member.update')"><p v-if="selected.project.is_default" class="project-authorization-hint">{{t('workspace.defaultHint')}}</p><div v-else class="member-add"><a-select :disabled="!authorizationAvailable()||saving" :value="member.user_id||undefined" @update:value="member.user_id=String($event||'')" :aria-label="t('workspace.user')" show-search option-filter-prop="label" :placeholder="t('workspace.user')" :options="selected.users.map(item=>({value:item.id,label:memberOptionLabel(item)}))"/><a-button type="primary" :disabled="!authorizationAvailable()||!member.user_id||saving" @click="addMember()">{{t('workspace.addMember')}}</a-button></div><div class="project-members"><ResourceTable :rows="selected.members" row-key="user_id" :columns="[{key:'nickname',label:t('workspace.user')},{key:'department_name',label:t('workspace.department'),width:'150px'}]" :details="false"><template v-if="!selected.project.is_default" #actions="{row}"><a-button size="small" danger :disabled="!authorizationAvailable()||saving||(!auth.user?.is_superuser&&row.user_id===auth.user?.id)" @click="removeMember(String(row.user_id))">{{t('workspace.removeMember')}}</a-button></template></ResourceTable></div></template><a-alert v-else :message="t('workspace.noMemberAccess')" type="info"/></section><section class="resource-detail-section"><h4>{{t('workspace.effective')}}</h4><PermissionPreview :codes="selected.permissions" :catalog="selected.catalog"/></section></template></ResourceDetailDrawer>
+<ResourceDetailDrawer v-model:open="open" :title="selected?.project.name" @close="closeDetail">
+ <template v-if="hasDetailActions" #actions>
+  <a-button v-if="canReadInfrastructureAuthorization" @click="showInfrastructureAuthorization">{{t('projectInfrastructureAuthorization.title')}}</a-button>
+  <a-button v-if="selected&&can('project.update')" @click="edit(selected.project)">{{t('workspace.edit')}}</a-button>
+  <a-button v-if="selected&&!selected.project.is_default&&can('project.delete')" danger @click="remove(selected.project)">{{t('workspace.remove')}}</a-button>
+ </template>
+ <template v-if="selected">
+  <section v-if="hasDetailPermission('project.member.update')&&!selected.project.is_default" class="resource-detail-section">
+   <h4>{{t('workspace.assignedDepartments')}}</h4>
+   <div v-if="selected.project.is_active" class="member-add">
+    <a-select :value="departmentID||undefined" @update:value="departmentID=String($event||'')" :disabled="!authorizationAvailable()||saving" :aria-label="t('workspace.selectDepartment')"
+     show-search option-filter-prop="label" :placeholder="t('workspace.selectDepartment')" :options="departmentChoices"/>
+    <a-button type="primary" :disabled="!authorizationAvailable()||!departmentID||saving" @click="changeDepartment(departmentID,true)">{{t('workspace.assignDepartment')}}</a-button>
+   </div>
+   <div v-if="assignedDepartments.length" class="assigned-departments">
+    <div v-for="department in assignedDepartments" :key="department.id" class="department-grant">
+     <span>{{department.name}}</span>
+     <a-tag v-if="!department.is_active">{{t('workspace.disabled')}}</a-tag>
+     <a-button v-if="canChangeDepartment(department.id)" type="link" size="small" danger :disabled="saving||!authorizationAvailable()"
+      :aria-label="`${t('workspace.revokeDepartment')} · ${department.name}`" @click="changeDepartment(department.id,false)">{{t('workspace.revokeDepartment')}}</a-button>
+    </div>
+   </div>
+   <span v-else-if="!selected.project.is_active">—</span>
+  </section>
+  <section class="resource-detail-section">
+   <div class="project-members-heading">
+    <h4>{{t('workspace.members')}}</h4>
+    <a-button v-if="can('project.member.update')" :disabled="!canManageAuthorization||saving" size="small" @click="showAuthorization">{{t('projectAuthorization.title')}}</a-button>
+   </div>
+   <template v-if="hasDetailPermission('project.member.update')">
+    <p v-if="selected.project.is_default" class="project-authorization-hint">{{t('workspace.defaultHint')}}</p>
+    <div v-else class="member-add">
+     <a-select :disabled="!authorizationAvailable()||saving" :value="member.user_id||undefined" @update:value="member.user_id=String($event||'')"
+      :aria-label="t('workspace.user')" show-search option-filter-prop="label" :placeholder="t('workspace.user')" :options="memberChoices"/>
+     <a-button type="primary" :disabled="!authorizationAvailable()||!member.user_id||saving" @click="addMember()">{{t('workspace.addMember')}}</a-button>
+    </div>
+    <div class="project-members" :class="{'has-grants':!selected.project.is_default}">
+     <ResourceTable :rows="selected.members" row-key="user_id" :columns="memberColumns" :details="false">
+      <template #cell-nickname="{row}"><span class="member-name">{{row.nickname||row.username}}</span></template>
+      <template #cell-grant="{row}">
+       <a-tag v-if="row.department_access">{{t('workspace.departmentAccess')}}</a-tag>
+       <a-tag v-if="row.direct_access" color="blue">{{t('workspace.directAccess')}}</a-tag>
+      </template>
+      <template v-if="!selected.project.is_default" #actions="{row}">
+       <a-button v-if="row.direct_access" size="small" danger :disabled="!authorizationAvailable()||saving||!canChangeMember(String(row.user_id))"
+        @click="removeMember(String(row.user_id))">{{t(row.department_access?'workspace.revokeDirect':'workspace.removeMember')}}</a-button>
+       <a-button v-else-if="row.department_access&&activeUsers.has(String(row.user_id))" size="small"
+        :disabled="!authorizationAvailable()||saving||!canChangeMember(String(row.user_id))" @click="addMember(String(row.user_id))">{{t('workspace.grantDirect')}}</a-button>
+      </template>
+     </ResourceTable>
+    </div>
+   </template>
+   <a-alert v-else :message="t('workspace.noMemberAccess')" type="info"/>
+  </section>
+  <section class="resource-detail-section"><h4>{{t('workspace.effective')}}</h4><PermissionPreview :codes="selected.permissions" :catalog="selected.catalog"/></section>
+ </template>
+</ResourceDetailDrawer>
 <ProjectInfrastructureAuthorizationDrawer v-if="infrastructureOpen&&infrastructureProjectID===selected?.project.id" v-model:open="infrastructureOpen" :project-id="infrastructureProjectID" @saved="infrastructureSavedHandler"/>
 <a-drawer :open="authorizationOpen" :title="t('projectAuthorization.title')" width="min(760px, 100vw)" :closable="!authorizationSaving" :mask-closable="!authorizationSaving" :keyboard="!authorizationSaving" :body-style="{overflow:'auto'}" @close="closeAuthorization">
   <div class="project-authorization-summary">
@@ -390,11 +478,31 @@ onMounted(load)
 </a-drawer>
 <a-drawer v-model:open="formOpen" :title="editingID?t('workspace.edit'):t('workspace.create')" width="min(620px, 94vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving"><a-form layout="vertical" :disabled="!authorizationAvailable()||saving" @finish="save"><a-form-item :label="t('workspace.name')" required><a-input v-model:value="form.name" :maxlength="96"/></a-form-item><a-form-item :label="t('workspace.department')"><a-select v-if="auth.user?.is_superuser&&!editingID" v-model:value="form.department_id" :options="departments.map(item=>({value:item.id,label:item.name}))"/><a-input v-else :value="rows.find(item=>item.id===editingID)?.is_default?t('workspace.global'):departments.find(item=>item.id===form.department_id)?.name||rows.find(item=>item.department_id===form.department_id)?.department_name||auth.user?.department_name" disabled/></a-form-item><a-form-item :label="t('workspace.descriptionField')"><a-textarea v-model:value="form.description" :maxlength="255" :rows="3"/></a-form-item><a-form-item v-if="editingID" :label="t('workspace.status')"><a-switch v-model:checked="form.is_active" :disabled="selected?.project.is_default"/></a-form-item></a-form><template #footer><div class="drawer-actions"><a-button :disabled="saving" @click="formOpen=false">{{t('workspace.cancel')}}</a-button><a-button type="primary" :loading="saving" :disabled="!authorizationAvailable()" @click="save">{{t('workspace.save')}}</a-button></div></template></a-drawer></section></template>
 <style scoped>
+.member-add,.assigned-departments,.department-grant{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.member-add{margin:10px 0}
+.member-add .ant-select{min-width:0;flex:1;max-width:420px}
+.department-grant{background:var(--edo-surface-soft);border-radius:6px;padding:2px 6px 2px 10px;max-width:100%;overflow-wrap:anywhere;font-size:13px;min-height:32px}
+.department-grant .ant-btn{padding-inline:4px}
+.member-name{overflow-wrap:anywhere}
+.project-members{container-type:inline-size}
+@container (max-width:620px){
+ .project-members :deep(table.resource-table){min-width:0;display:block}
+ .project-members :deep(thead),.project-members :deep(tbody){display:block}
+ .project-members :deep(tr){display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr)}
+ .project-members.has-grants :deep(tr){grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) 98px}
+ .project-members :deep(th),.project-members :deep(td){width:auto!important;min-width:0;max-width:none;height:auto;padding:8px;align-content:center}
+ .project-members.has-grants :deep(th:nth-child(3)){display:none}
+ .project-members.has-grants :deep(td:nth-child(-n+2)){border-bottom:0;padding-bottom:4px}
+ .project-members.has-grants :deep(td:nth-child(3)){grid-column:1 / 3;padding-top:0;display:flex;gap:4px;flex-wrap:wrap}
+ .project-members.has-grants :deep(.table-actions){grid-area:1 / 3 / 3 / 4}
+ .project-members.has-grants :deep(.ant-tag){margin:0}
+}
+
 @media(max-width:760px){
  .projects-card :deep(.resource-row-actions){width:max-content;max-width:min(48vw,200px);flex-wrap:wrap}
 }
 .permission-diagnosis{display:flex;flex-wrap:wrap;gap:8px;margin-block:10px;align-items:center}
 .permission-diagnosis .ant-select{flex:1 1 180px;min-width:0;max-width:100%}
 .permission-diagnosis [role=status],.permission-diagnosis .ant-alert{flex:1 0 100%;overflow-wrap:anywhere}
-.projects-card{overflow:hidden}.workspace-search{width:300px;flex:0 1 300px}@media(max-width:560px){.workspace-search{width:100%;flex:1 1 100%}}.project-name{border:0;background:none;color:var(--edo-primary);font-weight:600;padding:0;cursor:pointer;font-size:14px}.muted{font-size:12px;color:var(--edo-muted);margin:6px 0;max-width:560px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.default-tag{margin-inline-start:10px}.member-add{display:flex;gap:10px;margin:14px 0;flex-wrap:wrap}.member-add .ant-select{min-width:200px;flex:1}.drawer-actions{display:flex;justify-content:flex-end;gap:8px}.project-members :deep(.resource-table){min-width:620px}.project-members-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}.project-members-heading h4{margin:0}.project-authorization-summary{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.project-authorization-summary strong{overflow-wrap:anywhere;min-width:0}.project-authorization-summary .ant-btn{margin-inline-start:auto}.project-authorization-feedback{min-height:24px;padding-block:6px}.project-authorization-feedback .ant-alert+.ant-alert{margin-top:8px}.project-authorization-hint{color:var(--edo-muted);font-size:13px;line-height:1.6;margin:8px 0}.project-authorization-roles{margin-block:12px}.project-authorization-member{min-width:0;margin-top:16px}.project-authorization-member .ant-select{width:100%;min-width:0}.project-authorization-member .edo-drawer-section-heading{overflow-wrap:anywhere}.project-authorization-member :deep(.ant-select-selection-item-content){overflow:hidden;text-overflow:ellipsis}@media(max-width:560px){.project-authorization-member :deep(.ant-collapse-content-box){padding-inline:8px}}
+.projects-card{overflow:hidden}.workspace-search{width:300px;flex:0 1 300px}@media(max-width:560px){.workspace-search{width:100%;flex:1 1 100%}}.project-name{border:0;background:none;color:var(--edo-primary);font-weight:600;padding:0;cursor:pointer;font-size:14px}.muted{font-size:12px;color:var(--edo-muted);margin:6px 0;max-width:560px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.default-tag{margin-inline-start:10px}.drawer-actions{display:flex;justify-content:flex-end;gap:8px}.project-members :deep(.resource-table){min-width:620px}.project-members-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}.project-members-heading h4{margin:0}.project-authorization-summary{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.project-authorization-summary strong{overflow-wrap:anywhere;min-width:0}.project-authorization-summary .ant-btn{margin-inline-start:auto}.project-authorization-feedback{min-height:24px;padding-block:6px}.project-authorization-feedback .ant-alert+.ant-alert{margin-top:8px}.project-authorization-hint{color:var(--edo-muted);font-size:13px;line-height:1.6;margin:8px 0}.project-authorization-roles{margin-block:12px}.project-authorization-member{min-width:0;margin-top:16px}.project-authorization-member .ant-select{width:100%;min-width:0}.project-authorization-member .edo-drawer-section-heading{overflow-wrap:anywhere}.project-authorization-member :deep(.ant-select-selection-item-content){overflow:hidden;text-overflow:ellipsis}@media(max-width:560px){.project-authorization-member :deep(.ant-collapse-content-box){padding-inline:8px}}
 </style>

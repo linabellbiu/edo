@@ -297,10 +297,9 @@ func (s *Service) snapshot(ctx context.Context, tx *gorm.DB, app model.Applicati
 	predicate := "p.is_active = ? AND d.is_active = ?"
 	args := []any{true, true}
 	if !actor.IsSuperuser {
-		predicate += ` AND p.is_default = ? AND p.department_id = ? AND EXISTS (
-   SELECT 1 FROM project_members pm WHERE pm.project_id = p.uuid AND pm.user_id = ?
-  )`
-		args = append(args, false, actor.DepartmentID, actor.ID)
+		predicate += " AND p.is_default = ? AND p.department_id = ? AND p.uuid IN (?)"
+		memberships := database.EffectiveProjectMembers(tx.WithContext(neutral)).Select("project_id").Where("user_id = ?", actor.ID)
+		args = append(args, false, actor.DepartmentID, memberships)
 	}
 	whereArgs := append(slices.Clone(args), result.AssignedProjectIDs)
 	if err := query.Session(&gorm.Session{}).

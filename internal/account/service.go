@@ -153,6 +153,9 @@ func (s *Service) SetDepartment(ctx context.Context, userID, departmentID string
 		return ErrInvalidUser
 	}
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := database.LockDefaultProjectMembership(tx); err != nil {
+			return err
+		}
 		user, err := database.LockUser(tx, userID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrUserNotFound
@@ -173,6 +176,18 @@ func (s *Service) SetDepartment(ctx context.Context, userID, departmentID string
 		}
 		if departmentCount != 1 {
 			return ErrInvalidUser
+		}
+		// 只在旧部门是唯一来源时清理原项目授权。调入部门也有同一项目时授权连续。
+		if user.DepartmentID != departmentID {
+			neutral := tx.WithContext(database.WithDepartmentScope(ctx, database.DepartmentScope{AllDepartments: true}))
+			old := neutral.Model(&model.ProjectDepartment{}).Select("project_id").Where("department_id = ?", user.DepartmentID)
+			next := neutral.Model(&model.ProjectDepartment{}).Select("project_id").Where("department_id = ?", departmentID)
+			direct := neutral.Model(&model.ProjectMember{}).Select("project_id").Where("user_id = ?", user.ID)
+			for _, item := range []any{&model.ProjectMemberRole{}, &model.ProjectMemberPermission{}} {
+				if err := neutral.Where("user_id = ? AND project_id IN (?) AND project_id NOT IN (?) AND project_id NOT IN (?)", user.ID, old, next, direct).Delete(item).Error; err != nil {
+					return fmt.Errorf("清理调出成员的原项目授权失败: %w", err)
+				}
+			}
 		}
 		return tx.Model(user).Updates(map[string]any{
 			"department_id": departmentID, "auth_version": gorm.Expr("auth_version + ?", 1), "updated_at": time.Now().UTC(),

@@ -8,7 +8,7 @@ import { matchesPermission, type Effect, type PermissionRow } from '@/utils/memb
 type Option = { value: string; label: string; disabled?: boolean }
 type Filter = 'all' | 'allowed' | 'unavailable' | 'personal' | 'changed'
 const props = defineProps<{
-  member: { id: string; username: string; nickname?: string; is_active?: boolean; role_ids?: string[] }
+  member: { id: string; username: string; nickname?: string; is_active?: boolean; role_ids?: string[]; inherited_project_ids?: string[] }
   rows: PermissionRow[]
   roleIds: string[]
   projectIds: string[]
@@ -44,6 +44,17 @@ const preview = ref<HTMLElement>()
 const filters = ref<HTMLElement>()
 const confirming = ref(false)
 const openMenu = ref('')
+// 继承项目单独展示，永远不把继承关系回填成个人直授。
+const inheritedIDs = computed(() => new Set(props.member.inherited_project_ids || []))
+const projectLabels = computed(() => new Map(props.projectOptions.map(item => [item.value, item.label])))
+function projectLabel(id: string) {
+  return projectLabels.value.get(id) || t(props.projectsLoading ? 'workspace.loading' : 'memberAccess.unavailableProject')
+}
+const inheritedNames = computed(() => [...inheritedIDs.value].map(projectLabel))
+const directOptions = computed(() => [
+  ...props.projectOptions,
+  ...props.originalProjects.filter(id => !projectLabels.value.has(id)).map(value => ({value, label:projectLabel(value)})),
+])
 
 // 先收起当前菜单，避免 Esc 同时关闭抽屉或丢失成员草稿。
 function selectMenu(key: string) {
@@ -109,8 +120,9 @@ function difference(ids: string[], exclude: string[], options: Option[]) {
 const assignments = computed(() => ({
   addedRoles: difference(props.roleIds, props.member.role_ids || [], props.roleOptions),
   removedRoles: difference(props.member.role_ids || [], props.roleIds, props.roleOptions),
-  addedProjects: difference(props.projectIds, props.originalProjects, props.projectOptions),
-  removedProjects: difference(props.originalProjects, props.projectIds, props.projectOptions),
+  addedProjects: difference(props.projectIds, props.originalProjects, directOptions.value),
+  removedProjects: difference(props.originalProjects.filter(id => !inheritedIDs.value.has(id)), props.projectIds, directOptions.value),
+  retainedProjects: difference(props.originalProjects.filter(id => inheritedIDs.value.has(id)), props.projectIds, directOptions.value),
 }))
 const assignmentChanged = computed(() => Object.values(assignments.value).some(Boolean))
 const hasChanges = computed(() => changed.value.length > 0 || assignmentChanged.value)
@@ -179,9 +191,13 @@ function confirmRemoval() {
       <div>
         <label for="member-projects">{{ t('memberAccess.projects') }}</label>
         <a-select id="member-projects" v-bind="selectMenu('projects')" :value="projectIds" mode="multiple" show-search option-filter-prop="label"
-          :options="projectOptions" :loading="projectsLoading" :disabled="locked" :placeholder="t('workspace.selectProjects')"
+          :options="directOptions" :loading="projectsLoading" :disabled="locked" :placeholder="t('workspace.selectProjects')"
           @update:value="emit('update:projectIds', $event)" />
-        <small>{{ t('memberAccess.noProjects') }}</small>
+        <small v-if="!projectIds.length && !inheritedNames.length">{{ t('memberAccess.noProjects') }}</small>
+      </div>
+      <div v-if="inheritedNames.length" class="inherited-projects">
+        <strong>{{ t('memberAccess.inherited') }}</strong>
+        <span v-for="(name,i) in inheritedNames" :key="i">{{ name }}</span>
       </div>
     </div>
     <p v-if="member.is_active === false" class="warning">{{ t('memberAccess.inactive') }}</p>
@@ -284,6 +300,7 @@ function confirmRemoval() {
       :cancel-text="t('workspace.cancel')" :ok-button-props="{danger:true, disabled:locked}" @ok="confirmRemoval">
       <p>{{ assignments.removedProjects }}</p>
       {{ t('memberAccess.removal') }}
+      <p v-if="assignments.retainedProjects">{{ t('memberAccess.retainedProjects') }} · {{ assignments.retainedProjects }}</p>
     </a-modal>
   </a-drawer>
 </template>
@@ -292,6 +309,9 @@ function confirmRemoval() {
 .assignments { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px; margin-bottom: 16px; }
 .assignments label, .preview-heading strong { font-size: 14px; font-weight: 600; color: var(--edo-text); }
 .assignments .ant-select { width: 100%; margin: 6px 0 4px; }
+.inherited-projects { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
+.inherited-projects strong { margin-right: 4px; font-weight: 500; }
+.inherited-projects span { border-radius: 5px; padding: 2px 7px; background: var(--edo-surface-soft); overflow-wrap: anywhere; }
 small, .preview-heading, .detail, .comparison, .changes { color: var(--edo-muted); font-size: 12px; line-height: 1.6; }
 .assignments small, .outcome small { display: block; }
 .preview { outline: none; border-top: 1px solid var(--edo-border); }
