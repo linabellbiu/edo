@@ -403,7 +403,7 @@ func (s *Service) SetProjectAuthorization(ctx context.Context, actor *model.User
 				}
 			}
 		}
-		// 仅替换本次快照中的成员。切换默认项目后暂时不具备兜底资格的原成员仍保留独立授权。
+		// 仅替换本次快照中的成员，暂时不具备兜底资格的原成员仍保留独立授权。
 		if err := tx.Where("project_id = ? AND user_id IN ?", projectID, affected).Delete(&model.ProjectMemberRole{}).Error; err != nil {
 			return err
 		}

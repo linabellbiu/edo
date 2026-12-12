@@ -134,8 +134,7 @@ func (s *Service) HasPermission(ctx context.Context, user *model.User, permissio
 	}
 	if ProjectPermission(permission) {
 		scope, _ := database.DepartmentScopeFromContext(ctx)
-		// 一次读取当前项目类型和显式成员。原默认项目转为普通项目后，即使
-		// Casbin 尚未完成重载，也不能继续使用旧的虚拟成员资格。
+		// 一次读取授权模式和显式成员，避免 Casbin 重载前继续沿用已失效的成员资格。
 		var state struct {
 			IsDefault     bool
 			Independent   bool

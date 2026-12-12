@@ -39,6 +39,9 @@ func TestMonitorThresholdAlertRecoveryAndEndpointProtection(t *testing.T) {
 	if err := db.First(&stored, "uuid = ?", rule.ID).Error; err != nil {
 		t.Fatalf("读取监控规则失败: %v", err)
 	}
+	if stored.ProjectID != database.GlobalDefaultProjectID() {
+		t.Fatalf("无项目范围的监控规则未使用全局默认项目：%s", stored.ProjectID)
+	}
 	if stored.EndpointCiphertext == endpoint || strings.Contains(stored.EndpointDisplay, "access_token") {
 		t.Fatal("监控目标未加密或展示地址未脱敏")
 	}
@@ -80,15 +83,13 @@ func TestMonitorThresholdAlertRecoveryAndEndpointProtection(t *testing.T) {
 
 func TestMonitorDueRuleOnlyEnqueuesOnce(t *testing.T) {
 	service, _, db, _ := newMonitorTestService(t, &sequenceHTTPClient{statusCodes: []int{200}})
-	project := model.Project{ID: "monitor-default", DepartmentID: database.DefaultDepartmentID, Name: "监控默认项目", IsActive: true, IsDefault: true}
-	if err := db.Model(&model.Project{}).Where("is_default = ?", true).UpdateColumn("is_default", false).Error; err != nil {
-		t.Fatal(err)
-	}
+	project := model.Project{ID: "monitor-project", DepartmentID: database.DefaultDepartmentID, Name: "监控项目", IsActive: true}
 	if err := db.Create(&project).Error; err != nil {
 		t.Fatal(err)
 	}
 	endpoint := "https://service.example.com/health"
-	rule, err := service.Create(context.Background(), "admin", Input{
+	ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{DepartmentID: project.DepartmentID, ProjectID: project.ID})
+	rule, err := service.Create(ctx, "admin", Input{
 		Name: "enqueue-api", Endpoint: &endpoint, Method: http.MethodHead,
 		ExpectedStatusMin: 200, ExpectedStatusMax: 399, TimeoutSeconds: 5, IntervalSeconds: 60,
 		FailureThreshold: 1, RecoveryThreshold: 1,
@@ -96,13 +97,7 @@ func TestMonitorDueRuleOnlyEnqueuesOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("创建待扫描监控规则失败: %v", err)
 	}
-	// 默认项目再次切换后，已创建的规则及派生任务须保留创建时的实际归属。
-	if err := db.Model(&project).UpdateColumn("is_default", false).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Model(&model.Project{}).Where("uuid = ?", database.GlobalDefaultProjectID()).UpdateColumn("is_default", true).Error; err != nil {
-		t.Fatal(err)
-	}
+	// 无项目范围的后台扫描必须保留规则原有的项目。
 	for range 2 {
 		if err := service.EnqueueDue(context.Background(), time.Now().UTC().Add(time.Second)); err != nil {
 			t.Fatalf("扫描到期监控规则失败: %v", err)

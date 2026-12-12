@@ -16,7 +16,6 @@ import (
 
 type FreshProjectAuthorization struct {
 	User        model.User
-	IsDefault   bool
 	Roles       []string
 	Permissions map[string]bool
 	Digest      string
@@ -107,7 +106,7 @@ func freshProjectPermissions(db *gorm.DB, ctx context.Context, userID, projectID
 	}
 	result := &FreshProjectAuthorization{Permissions: map[string]bool{}}
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// 精确读取身份与项目元数据，再按当前默认标记复核冻结的部门和成员范围。
+		// 只跨部门读取操作者身份；项目和授权查询继续使用冻结范围，普通成员随后核对部门。
 		identityContext := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: userID, AllDepartments: true})
 		if err := tx.WithContext(identityContext).First(&result.User, "uuid = ?", userID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -118,21 +117,19 @@ func freshProjectPermissions(db *gorm.DB, ctx context.Context, userID, projectID
 		if !result.User.IsActive {
 			return ErrAccessDelegationDenied
 		}
-		var project struct {
-			OwnerDepartment     string
-			IsDefault, IsActive bool
+		var project model.Project
+		projectQuery := tx
+		if projectID == database.GlobalDefaultProjectID() {
+			// 唯一默认项目的部门仅为历史元数据，不代表业务数据范围。
+			projectQuery = tx.WithContext(identityContext)
 		}
-		// 项目元数据的所属部门与兜底用户的业务部门不同，显式限制查询范围并分开核对。
-		if err := tx.Table("projects").Select("department_id", "is_default", "is_active").
-			MapColumns(map[string]string{"department_id": "owner_department"}).
-			Where("uuid = ? AND (department_id = ? OR is_default = ?)", projectID, scope.DepartmentID, true).Take(&project).Error; err != nil {
+		if err := projectQuery.First(&project, "uuid = ?", projectID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrAccessDelegationDenied
 			}
 			return err
 		}
-		result.IsDefault = project.IsDefault
-		departmentID := project.OwnerDepartment
+		departmentID := project.DepartmentID
 		if project.IsDefault && !result.User.IsSuperuser {
 			departmentID = result.User.DepartmentID
 			if scope.AllDepartments {

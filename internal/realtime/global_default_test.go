@@ -13,7 +13,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-func TestGlobalDefaultNotificationsChangeWithoutResubscribing(t *testing.T) {
+func TestGlobalDefaultAndSharedProjectNotificationsKeepTheirDepartments(t *testing.T) {
 	f := newApplicationNotificationFixture(t)
 	target := f.targets[0]
 	department := model.Department{ID: uuid.NewString(), Name: "接收应用的部门", IsActive: true}
@@ -23,9 +23,9 @@ func TestGlobalDefaultNotificationsChangeWithoutResubscribing(t *testing.T) {
 	if err := f.db.Model(&target).Update("department_id", department.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	subscribe := func(departmentID string) <-chan *redis.Message {
+	subscribe := func(projectID, departmentID string) <-chan *redis.Message {
 		t.Helper()
-		ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{ProjectID: target.ID, DepartmentID: departmentID})
+		ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{ProjectID: projectID, DepartmentID: departmentID})
 		sub, err := f.bus.SubscribeProject(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -33,8 +33,9 @@ func TestGlobalDefaultNotificationsChangeWithoutResubscribing(t *testing.T) {
 		t.Cleanup(func() { _ = sub.Close() })
 		return sub.Channel()
 	}
-	projectMessages := subscribe(department.ID)
-	ownerMessages := subscribe(f.app.DepartmentID)
+	projectMessages := subscribe(target.ID, department.ID)
+	ownerMessages := subscribe(f.app.ProjectID, f.app.DepartmentID)
+	defaultMessages := subscribe(database.GlobalDefaultProjectID(), department.ID)
 	expect := func(messages <-chan *redis.Message, resource string) {
 		t.Helper()
 		select {
@@ -48,18 +49,14 @@ func TestGlobalDefaultNotificationsChangeWithoutResubscribing(t *testing.T) {
 	}
 	f.bus.publishChanged(f.owner, "applications", f.app.ID)
 	expect(projectMessages, "applications")
-	if err := f.db.Model(&model.Project{}).Where("is_default = ?", true).UpdateColumn("is_default", false).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := f.db.Model(&target).UpdateColumn("is_default", true).Error; err != nil {
-		t.Fatal(err)
-	}
-	f.bus.publishChanged(f.owner, "pipeline_runs", f.run.ID)
-	expect(ownerMessages, "pipeline_runs")
-	// 仅带部门的失效事件使用当前默认项目；已有资源仍使用冻结项目。
+	expect(ownerMessages, "applications")
+	// 仅带部门的失效事件使用固定默认项目，已有资源仍使用冻结项目。
 	departmentOnly := database.WithDepartmentScope(t.Context(), database.DepartmentScope{DepartmentID: department.ID})
 	f.bus.Changed(departmentOnly, "release_plans", "")
-	expect(projectMessages, "release_plans")
+	expect(defaultMessages, "release_plans")
+	f.bus.publishChanged(f.owner, "pipeline_runs", f.run.ID)
+	expect(ownerMessages, "pipeline_runs")
+	expect(projectMessages, "pipeline_runs")
 }
 
 func TestGlobalDefaultNotificationsRetainDepartmentForOrdinarySubscribers(t *testing.T) {

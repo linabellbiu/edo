@@ -9,8 +9,7 @@ import (
 func LockDefaultProjectMembership(tx *gorm.DB) error {
 	scope, _ := DepartmentScopeFromContext(tx.Statement.Context)
 	ctx := WithDepartmentScope(tx.Statement.Context, DepartmentScope{UserID: scope.UserID, AllDepartments: true})
-	// 公司资料是唯一且固定的锁行，切换默认项目、删除原项目都不改变锁的身份。
-	return tx.WithContext(ctx).Model(&model.Organization{}).Where("uuid = ?", DefaultDepartmentID).
+	return tx.WithContext(ctx).Model(&model.Project{}).Where("uuid = ?", GlobalDefaultProjectID()).
 		UpdateColumn("updated_at", gorm.Expr("updated_at")).Error
 }
 
@@ -26,12 +25,12 @@ func EffectiveProjectMembers(db *gorm.DB) *gorm.DB {
 		SELECT COALESCE(m.id, 0) AS id, p.uuid AS project_id, u.uuid AS user_id, m.created_at
 		FROM users u CROSS JOIN projects p
 		LEFT JOIN project_members m ON m.project_id = p.uuid AND m.user_id = u.uuid
-		WHERE p.is_default = ?
+		WHERE p.is_default = ? AND p.uuid = ?
 		AND NOT EXISTS (
 			SELECT 1 FROM project_members ordinary_member
 			JOIN projects ordinary_project ON ordinary_project.uuid = ordinary_member.project_id
 			WHERE ordinary_member.user_id = u.uuid AND ordinary_project.is_default = ?
 		)
-	`, false, true, false)
+	`, false, true, GlobalDefaultProjectID(), false)
 	return db.Table("(?) AS project_members", members)
 }

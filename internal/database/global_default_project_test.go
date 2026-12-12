@@ -32,6 +32,62 @@ func TestGlobalDefaultProjectUpgradePreservesProjectsAndRelations(t *testing.T) 
 	verifyGlobalDefaultProjectUpgrade(t, openGlobalDefaultProjectDatabase(t))
 }
 
+func TestFixedGlobalDefaultProjectUpgrade(t *testing.T) {
+	for _, scenario := range []string{"已停用", "已删除"} {
+		t.Run(scenario, func(t *testing.T) {
+			db := openGlobalDefaultProjectDatabase(t)
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			fixed := GlobalDefaultProjectID()
+			if scenario == "已删除" {
+				must(db.Where("uuid = ?", fixed).Delete(&model.Project{}).Error)
+			} else {
+				must(db.Model(&model.Project{}).Where("uuid = ?", fixed).UpdateColumns(map[string]any{
+					"is_default": false, "is_active": false, "name": "内置项目自定义名", "description": "保留此说明",
+				}).Error)
+			}
+			other := model.Project{ID: uuid.NewString(), DepartmentID: DefaultDepartmentID, Name: "默认项目", Description: "自定义说明", IsDefault: true, IsActive: true}
+			userID, roleID := uuid.NewString(), uuid.NewString()
+			member := model.ProjectMember{UserID: userID, ProjectID: other.ID}
+			repo := model.GitRepository{ID: uuid.NewString(), ProjectID: other.ID, DepartmentID: other.DepartmentID, Name: "原有仓库"}
+			for _, row := range []any{&other, &member, &repo} {
+				must(db.Create(row).Error)
+			}
+			for _, code := range []string{"project.default.set", "project.update"} {
+				must(db.Create(&model.RolePermission{RoleID: roleID, Permission: code}).Error)
+				must(db.Create(&model.UserPermission{UserID: userID, Permission: code, Effect: model.PermissionDeny}).Error)
+			}
+			// 模拟已经执行过 090 的安装，旧迁移不会在升级时再次执行。
+			must(db.Where("version = ?", "202612120091").Delete(&model.SchemaMigration{}).Error)
+			must(Migrate(t.Context(), db))
+			must(db.Transaction(migrateFixedGlobalDefaultProject))
+			assertOneGlobalDefaultProject(t, db)
+			var system, retained model.Project
+			must(db.First(&system, "uuid = ?", fixed).Error)
+			must(db.First(&retained, "uuid = ?", other.ID).Error)
+			if !system.IsActive || !system.IsDefault || (scenario == "已停用" && (system.Name != "内置项目自定义名" || system.Description != "保留此说明")) {
+				t.Fatalf("未恢复内置默认项目或改写了用户资料: %+v", system)
+			}
+			if retained.IsDefault || !retained.IsActive || retained.Name != other.Name || retained.Description != other.Description || !retained.UpdatedAt.Equal(other.UpdatedAt) {
+				t.Fatalf("未保留原项目: %+v", retained)
+			}
+			must(db.First(&model.ProjectMember{}, "project_id = ? AND user_id = ?", other.ID, userID).Error)
+			must(db.First(&model.GitRepository{}, "project_id = ? AND uuid = ?", other.ID, repo.ID).Error)
+			for _, row := range []any{&model.UserPermission{}, &model.RolePermission{}} {
+				var codes []string
+				must(db.Model(row).Pluck("permission", &codes).Error)
+				if !reflect.DeepEqual(codes, []string{"project.update"}) {
+					t.Fatalf("清理废弃权限时保留的授权不正确: %T %v", row, codes)
+				}
+			}
+		})
+	}
+}
+
 // 外部数据库必须是独立空库；显式选择驱动后缺少配置直接失败。
 func TestGlobalDefaultProjectMigrationOnSelectedDatabase(t *testing.T) {
 	driver := os.Getenv("EDO_TEST_DATABASE_DRIVER")

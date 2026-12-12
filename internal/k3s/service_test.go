@@ -151,25 +151,18 @@ func (f fixture) input() Input {
 	return Input{Action: "create", Profile: "default", Name: "新建测试集群", ServerHostID: f.host.ID, AgentHostIDs: []string{}, Installer: map[string]any{}}
 }
 
-func TestK3sPreviewFollowsCurrentGlobalDefault(t *testing.T) {
+func TestK3sPreviewWithoutProjectUsesGlobalDefault(t *testing.T) {
 	f := newFixture(t)
 	scope, _ := database.DepartmentScopeFromContext(f.ctx)
 	scope.ProjectID = ""
 	ctx := database.WithDepartmentScope(f.ctx, scope)
-	project := model.Project{ID: uuid.NewString(), Name: "新默认项目", DepartmentID: scope.DepartmentID, IsDefault: true, IsActive: true}
-	if err := f.db.Model(&model.Project{}).Where("is_default = ?", true).UpdateColumn("is_default", false).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := f.db.Create(&project).Error; err != nil {
-		t.Fatal(err)
-	}
 	plan, err := f.service.Preview(ctx, f.actor.ID, f.input())
 	if err != nil {
 		t.Fatal(err)
 	}
 	var record model.K3sInstallation
-	if err := f.db.First(&record, "uuid = ?", plan.ID).Error; err != nil || record.ProjectID != project.ID {
-		t.Fatalf("未冻结安装计划的当前默认项目：project=%s err=%v", record.ProjectID, err)
+	if err := f.db.First(&record, "uuid = ?", plan.ID).Error; err != nil || record.ProjectID != database.GlobalDefaultProjectID() {
+		t.Fatalf("未冻结安装计划的全局默认项目：project=%s err=%v", record.ProjectID, err)
 	}
 }
 

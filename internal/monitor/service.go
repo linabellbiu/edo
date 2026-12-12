@@ -129,15 +129,6 @@ func (s *Service) List(ctx context.Context) ([]View, error) {
 
 func (s *Service) Create(ctx context.Context, actorID string, input Input) (*View, error) {
 	ctx = ruleContext(ctx, nil)
-	if scope, _ := database.DepartmentScopeFromContext(ctx); scope.ProjectID == "" && scope.DepartmentID != "" {
-		var err error
-		scope.ProjectID, err = database.CurrentDefaultProjectID(ctx, s.db)
-		if err != nil {
-			s.logger.ErrorContext(ctx, "读取监控规则默认项目失败", "operation", "monitor_rule_default_project", "actor_id", actorID, "department_id", scope.DepartmentID, "err", err)
-			return nil, errors.New("无法确定监控规则所属项目，请稍后重试")
-		}
-		ctx = database.WithDepartmentScope(ctx, scope)
-	}
 	id := uuid.NewString()
 	normalized, endpointCiphertext, endpointDisplay, err := s.normalize(ctx, id, nil, input)
 	if err != nil {
@@ -511,6 +502,9 @@ func ruleContext(ctx context.Context, rule *model.MonitorRule) context.Context {
 	}
 	if !scoped && rule == nil {
 		scope.DepartmentID = database.DefaultDepartmentID
+	}
+	if scope.ProjectID == "" && scope.DepartmentID != "" {
+		scope.ProjectID = database.GlobalDefaultProjectID()
 	}
 	scope.AllDepartments = false
 	return database.WithDepartmentScope(ctx, scope)

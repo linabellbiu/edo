@@ -124,7 +124,7 @@ func (s *Service) authorize(ctx context.Context, tx *gorm.DB, projectID string, 
 	var project model.Project
 	query := tx.WithContext(neutral)
 	if lockProject {
-		// 写事务必须用加锁后的项目判断默认状态，不能沿用切换前的授权。
+		// 写事务锁定项目并复核有效状态和操作权限。
 		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
 	if err := query.First(&project, "uuid = ?", projectID).Error; err != nil {
@@ -137,7 +137,8 @@ func (s *Service) authorize(ctx context.Context, tx *gorm.DB, projectID string, 
 		return nil, nil, ErrNotFound
 	}
 	departmentID := project.DepartmentID
-	if project.IsDefault {
+	isDefault := project.ID == database.GlobalDefaultProjectID()
+	if isDefault {
 		departmentID = actor.DepartmentID
 	}
 	scoped := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: actor.ID, ProjectID: project.ID, DepartmentID: departmentID, AllDepartments: actor.IsSuperuser})
@@ -148,11 +149,11 @@ func (s *Service) authorize(ctx context.Context, tx *gorm.DB, projectID string, 
 	if current.User.AuthVersion != actor.AuthVersion || current.User.IsSuperuser != actor.IsSuperuser || current.User.DepartmentID != actor.DepartmentID || !current.Permissions[permission] {
 		return nil, nil, ErrForbidden
 	}
-	canChange := current.Permissions[PermissionAssign] && (!project.IsDefault || current.User.IsSuperuser)
+	canChange := current.Permissions[PermissionAssign] && (!isDefault || current.User.IsSuperuser)
 	if permission == PermissionAssign && !canChange {
 		return nil, nil, ErrForbidden
 	}
-	if !current.User.IsSuperuser && (project.IsDefault || project.DepartmentID != current.User.DepartmentID) {
+	if !current.User.IsSuperuser && (isDefault || project.DepartmentID != current.User.DepartmentID) {
 		var count int64
 		if err := database.EffectiveProjectMembers(tx.WithContext(neutral)).Where("project_id = ? AND user_id = ?", project.ID, actor.ID).Count(&count).Error; err != nil {
 			return nil, nil, err
@@ -173,8 +174,9 @@ func (s *Service) authorize(ctx context.Context, tx *gorm.DB, projectID string, 
 
 func catalogSQL(ctx context.Context, projectID string, includeRemoved bool) (string, []any) {
 	scope, _ := database.DepartmentScopeFromContext(ctx)
-	// 原默认项目转为普通项目后，资源仍归原部门。已复核的超管须能在项目资源中查看原有记录。
-	ownerDepartment := " AND (owner_project.department_id = r.department_id OR owner_project.is_default = TRUE)"
+	defaultID := database.GlobalDefaultProjectID()
+	// 全局项目可拥有不同部门的资源，超管可查看项目下所有部门的原有记录。
+	ownerDepartment := " AND (owner_project.department_id = r.department_id OR owner_project.uuid = ?)"
 	if scope.AllDepartments {
 		ownerDepartment = ""
 	}
@@ -188,7 +190,11 @@ func catalogSQL(ctx context.Context, projectID string, includeRemoved bool) (str
 			selectSQL += "'' AS assignment_id, 0 AS assignment_revision "
 		}
 		selectSQL += "FROM " + d.table + " r JOIN projects owner_project ON owner_project.uuid = r.project_id" + ownerDepartment + " AND owner_project.is_active = TRUE LEFT JOIN project_resource_exclusions x ON x.project_id = ? AND x.resource_kind = '" + d.kind + "' AND x.resource_id = r.uuid "
-		args = append(args, true, projectID, projectID)
+		args = append(args, true, projectID)
+		if !scope.AllDepartments {
+			args = append(args, defaultID)
+		}
+		args = append(args, projectID)
 		if d.kind == "application" {
 			selectSQL += "LEFT JOIN application_project_assignments a ON a.application_id = r.uuid AND a.target_project_id = ? "
 			args = append(args, projectID)
@@ -199,15 +205,9 @@ func catalogSQL(ctx context.Context, projectID string, includeRemoved bool) (str
 			args = append(args, projectID)
 		}
 		// Raw UNION 不经过 GORM 部门过滤；全局兜底不能泄露其他部门资源。
-		if !scope.AllDepartments {
-			if d.kind == "application" {
-				// 跨部门分配仅对普通项目生效，目标项目可能在授权后切换为全局默认。
-				selectSQL += "AND (r.department_id = ? OR EXISTS (SELECT 1 FROM projects target WHERE target.uuid = ? AND target.department_id = ? AND target.is_default = FALSE AND target.is_active = TRUE)) "
-				args = append(args, scope.DepartmentID, projectID, scope.DepartmentID)
-			} else {
-				selectSQL += "AND r.department_id = ? "
-				args = append(args, scope.DepartmentID)
-			}
+		if !scope.AllDepartments && (d.kind != "application" || projectID == defaultID) {
+			selectSQL += "AND r.department_id = ? "
+			args = append(args, scope.DepartmentID)
 		}
 		if d.soft {
 			selectSQL += "AND r.deleted_at IS NULL "

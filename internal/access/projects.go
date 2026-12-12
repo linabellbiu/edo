@@ -55,7 +55,7 @@ type ManageableProject struct {
 	CanViewResources bool   `json:"can_view_resources"`
 }
 
-// ManageableProjects 设置全局默认需要完整候选目录，查看候选不增加详情或业务访问范围。
+// ManageableProjects 根据成员关系与部门管理权限返回项目和可用操作。
 func (s *Service) ManageableProjects(ctx context.Context, user *model.User) ([]ManageableProject, error) {
 	// 只核对平台权限，避免将当前业务项目的权限带入管理目录。
 	queryCtx := allDepartmentsContext(ctx, user.ID)
@@ -75,12 +75,10 @@ func (s *Service) ManageableProjects(ctx context.Context, user *model.User) ([]M
 		members := database.EffectiveProjectMembers(s.db.WithContext(queryCtx)).Select("project_id").Where("user_id = ?", user.ID)
 		query = query.Joins("LEFT JOIN (?) AS m ON m.project_id = projects.uuid", members).
 			Select("projects.*, d.name AS department_name, (m.project_id IS NOT NULL) AS has_access")
-		if !has(PermissionProjectDefaultSet) {
-			if manageDepartment && user.DepartmentID != "" {
-				query = query.Where("m.project_id IS NOT NULL OR (projects.is_default = FALSE AND projects.department_id = ?)", user.DepartmentID)
-			} else {
-				query = query.Where("m.project_id IS NOT NULL")
-			}
+		if manageDepartment && user.DepartmentID != "" {
+			query = query.Where("m.project_id IS NOT NULL OR (projects.is_default = FALSE AND projects.department_id = ?)", user.DepartmentID)
+		} else {
+			query = query.Where("m.project_id IS NOT NULL")
 		}
 	}
 	var result []ManageableProject
@@ -126,7 +124,7 @@ func (s *Service) ResolveProject(ctx context.Context, user *model.User, id strin
 	}
 	queryCtx := allDepartmentsContext(ctx, user.ID)
 	var project model.Project
-	// 类型与访问范围在同一条语句中确认，不能拼接切换前的部门和切换后的兜底资格。
+	// 在读取项目时同时确认当前成员资格。
 	query := s.db.WithContext(queryCtx).Where("uuid = ?", id)
 	if !user.IsSuperuser {
 		members := database.EffectiveProjectMembers(s.db.WithContext(queryCtx)).
@@ -250,7 +248,7 @@ func (s *Service) UpdateProject(ctx context.Context, user *model.User, id, name,
 		return fmt.Errorf("更新项目失败: %w", err)
 	}
 	if updated.RowsAffected == 0 {
-		return ErrProjectDefaultChanged
+		return ErrProjectNotFound
 	}
 	if project.IsActive != active {
 		members, err := s.projectMemberUserIDs(ctx, id)
@@ -316,7 +314,7 @@ func (s *Service) ProjectAccess(ctx context.Context, user *model.User, id string
 	queryCtx := allDepartmentsContext(ctx, user.ID)
 	members := database.EffectiveProjectMembers(s.db.WithContext(queryCtx))
 	if !user.IsSuperuser {
-		// 列出成员的同一条查询再确认项目仍是普通项目，避免切换后返回全局兜底成员。
+		// 普通管理员只能查看普通项目的成员目录。
 		members = members.Joins("JOIN projects managed ON managed.uuid = project_members.project_id AND managed.is_default = FALSE")
 	}
 	if err := members.

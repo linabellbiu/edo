@@ -104,6 +104,11 @@ func (l *gatedDomainLocks) Obtain(ctx context.Context, key string, ttl time.Dura
 
 func fixture(t *testing.T) *domainFixture {
 	t.Helper()
+	return fixtureForProject(t, uuid.NewString())
+}
+
+func fixtureForProject(t *testing.T, project string) *domainFixture {
+	t.Helper()
 	db := testutil.NewDatabase(t)
 	if err := db.AutoMigrate(&model.SQLChange{}, &model.SQLChangeRevision{}, &model.SQLChangeReview{}, &model.SQLChangeExecution{}); err != nil {
 		t.Fatal(err)
@@ -113,10 +118,11 @@ func fixture(t *testing.T) *domainFixture {
 		t.Fatal(err)
 	}
 	f := &domainFixture{owner: uuid.NewString(), reviewer: uuid.NewString(), other: uuid.NewString(), runner: &domainRunner{}, permissions: &domainPermissions{deny: map[string]bool{}}}
-	project := uuid.NewString()
 	f.ctx = database.WithDepartmentScope(context.Background(), database.DepartmentScope{ProjectID: project, DepartmentID: database.DefaultDepartmentID, UserID: f.owner})
-	if err = db.Create(&model.Project{ID: project, DepartmentID: database.DefaultDepartmentID, Name: "SQL 测试项目", IsActive: true}).Error; err != nil {
-		t.Fatal(err)
+	if project != database.GlobalDefaultProjectID() {
+		if err = db.Create(&model.Project{ID: project, DepartmentID: database.DefaultDepartmentID, Name: "SQL 测试项目", IsActive: true}).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
 	for i, id := range []string{f.owner, f.reviewer, f.other} {
 		user := model.User{ID: id, Username: "sql-" + []string{"owner", "reviewer", "other"}[i], DepartmentID: database.DefaultDepartmentID, IsActive: true}
@@ -689,8 +695,8 @@ func TestSQLChangeNewReleaseDoesNotReusePreviousSuccessOrSkip(t *testing.T) {
 	}
 }
 
-func TestSQLChangeOptionsFollowCurrentGlobalDefaultDepartment(t *testing.T) {
-	f := fixture(t)
+func TestSQLChangeOptionsGlobalDefaultKeepsActorDepartment(t *testing.T) {
+	f := fixtureForProject(t, database.GlobalDefaultProjectID())
 	db := f.s.db
 	scope, _ := database.DepartmentScopeFromContext(f.ctx)
 	department := model.Department{ID: uuid.NewString(), Name: "外部门工单审核", IsActive: true}
@@ -698,12 +704,6 @@ func TestSQLChangeOptionsFollowCurrentGlobalDefaultDepartment(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := db.Model(&model.User{}).Where("uuid IN ?", []string{f.owner, f.reviewer}).UpdateColumn("department_id", department.ID).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Model(&model.Project{}).Where("is_default = ?", true).UpdateColumn("is_default", false).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Model(&model.Project{}).Where("uuid = ?", scope.ProjectID).UpdateColumn("is_default", true).Error; err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.s.Options(f.ctx, f.owner); !errors.Is(err, ErrForbidden) {

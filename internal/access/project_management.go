@@ -12,7 +12,7 @@ import (
 
 var ErrProjectLastOwner = errors.New("请先指定另一名项目管理员，再移除或更改当前管理员")
 
-// 所有普通成员写入与默认项目切换、独立授权保存共用固定锁。
+// 所有普通成员写入先锁默认项目，和默认独立授权保存共用边界。
 func lockDefaultProjectMembership(tx *gorm.DB) error {
 	return database.LockDefaultProjectMembership(tx)
 }

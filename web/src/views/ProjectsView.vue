@@ -64,62 +64,6 @@ function mutationError(error:unknown,current:()=>boolean){
  else message.error(apiErrorMessage(error))
  return acknowledged
 }
-const canSetDefault=computed(()=>auth.authorizationState==='ready'&&auth.canAny(['project.default.set']))
-const globalDefault=computed(()=>{
- const defaults=rows.value.filter(project=>project.is_default)
- return defaults.length===1&&defaults[0]?.is_active?defaults[0]:undefined
-})
-const defaultSavingID=ref('')
-let defaultConfirmation:ReturnType<typeof Modal.confirm>|undefined
-function closeDefaultConfirmation(){
- defaultConfirmation?.destroy()
- defaultConfirmation=undefined
-}
-watch([identity,mutationIdentity,canSetDefault],closeDefaultConfirmation,{flush:'sync'})
-function defaultProjectLabel(project:Project){
- return !project.is_default&&project.department_name?`${project.name}（${project.department_name}）`:project.name
-}
-function confirmDefault(item:Project){
- const previous=globalDefault.value,target=rows.value.find(project=>project.id===item.id)
- if(disposed||!canSetDefault.value||defaultConfirmation||defaultSavingID.value||loading.value||
-    !previous?.id||!target?.id||target.is_default||!target.is_active)return
- const id=target.id,expectedID=previous.id,name=defaultProjectLabel(target),oldName=defaultProjectLabel(previous)
- const current=beginMutation()
- const dialog:ReturnType<typeof Modal.confirm>=Modal.confirm({
-  centered:true,title:t('workspace.confirmDefault',{name}),content:t('workspace.defaultImpact',{previous:oldName}),
-  okText:t('workspace.setDefault'),cancelText:t('workspace.cancel'),
-  onCancel(){if(dialog===defaultConfirmation)defaultConfirmation=undefined},
-  async onOk(){
-   if(dialog!==defaultConfirmation||defaultSavingID.value)return
-   if(!current()||!canSetDefault.value){defaultConfirmation=undefined;return}
-   const latest=rows.value.find(project=>project.id===id)
-   if(!latest?.is_active||latest.is_default||defaultProjectLabel(latest)!==name||
-      globalDefault.value?.id!==expectedID||defaultProjectLabel(globalDefault.value)!==oldName){
-    defaultConfirmation=undefined
-    message.info(t('workspace.defaultChanged'))
-    return
-   }
-   defaultSavingID.value=id
-   dialog.update({closable:false,maskClosable:false,keyboard:false,cancelButtonProps:{disabled:true}})
-   try{
-    await client.put(`/projects/${encodeURIComponent(id)}/default`,{expected_default_id:expectedID})
-    if(!current())return
-    message.success(t('workspace.defaultSaved',{name}))
-   }catch(error){
-    if(!current())return
-    if(isMutationAcknowledged(error))message.info(apiErrorMessage(error))
-    else message.error(apiErrorMessage(error))
-   }finally{
-    defaultSavingID.value=''
-    if(dialog===defaultConfirmation)defaultConfirmation=undefined
-   }
-   // 并发修改或写入后的授权同步失败也可能改变默认项目，重读目录和权限，不重放写入。
-   window.dispatchEvent(new Event('edo:projects-changed'))
-   await load()
-  },
- })
- defaultConfirmation=dialog
-}
 const authorizationOpen=ref(false),authorizationLoading=ref(false),authorizationSaving=ref(false),authorizationConfirming=ref(false)
 const authorizationProject=ref<Project>(),authorizationSnapshot=ref<ProjectAuthorization>(),authorizationDraft=ref<ProjectMemberAuthorization[]>([])
 const authorizationError=ref(''),authorizationConflict=ref(false)
@@ -349,14 +293,12 @@ watch([()=>auth.authorizationState,identity],([state,scope],[previous,oldScope])
  if(authorizationAvailable()&&(previous==='checking'||previous==='unavailable'||scope!==oldScope))void load()
  if(state==='ready'&&authorizationOpen.value&&(!authorizationSnapshot.value||authorizationReloadPending))void loadAuthorization()
 }, {flush:'sync'})
-onBeforeUnmount(()=>{disposed=true;closeDefaultConfirmation();closeDetail();loadController?.abort();loadRevision++})
+onBeforeUnmount(()=>{disposed=true;closeDetail();loadController?.abort();loadRevision++})
 onMounted(load)
 </script>
 <template><section><div class="vben-card projects-card"><PageToolbar><template #filters><a-input-search v-model:value="query" class="workspace-search" allow-clear :placeholder="t('workspace.search')" :aria-label="t('workspace.search')"/></template><a-button @click="load" :aria-label="t('workspace.refresh')" :class="{ 'is-busy': loading }" :aria-busy="loading"><RefreshCw :size="15"/></a-button><a-button v-if="canAssignApplications" @click="assignmentOpen=true"><FolderInput :size="15" aria-hidden="true"/>{{t('applicationAssignment.title')}}</a-button><a-button v-if="auth.canAny(['project.create'])" type="primary" @click="edit()"><Plus :size="15"/>{{t('workspace.create')}}</a-button></PageToolbar><ResourceTable :rows="filtered" :columns="columns" :loading="loading" :details="false"><template #cell-name="{row}"><button v-if="row.can_inspect!==false" class="project-name" @click="detail(String(row.id))">{{row.name}}</button><strong v-else>{{row.name}}</strong><a-tag v-if="row.is_default" class="default-tag">{{t('workspace.default')}}</a-tag><p class="muted">{{row.description||'—'}}</p></template><template #cell-department_id="{row}">{{row.is_default?t('workspace.global'):row.department_name||departments.find(item=>item.id===row.department_id)?.name||auth.user?.department_name||'—'}}</template><template #cell-is_active="{row}"><a-tag :color="row.is_active?'success':'default'">{{row.is_active?t('workspace.enabled'):t('workspace.disabled')}}</a-tag></template><template #cell-updated_at="{row}"><time>{{new Date(String(row.updated_at)).toLocaleString()}}</time></template><template #actions="{row}">
   <a-button v-if="row.can_inspect!==false" size="small" @click="detail(String(row.id))">{{t('workspace.details')}}</a-button>
   <a-button v-if="canViewResources(row as Project)" size="small" class="edo-button-soft" @click="showResources(row as Project)">{{t('projectResources.entry')}}</a-button>
-  <a-button v-if="canSetDefault&&globalDefault&&row.is_active&&!row.is_default" size="small" class="edo-button-soft" data-tone="success"
-    :loading="defaultSavingID===row.id" :disabled="loading||!!defaultSavingID" @click="confirmDefault(row as Project)">{{t('workspace.setDefault')}}</a-button>
   <a-button v-if="row.is_active&&row.can_enter" size="small" :disabled="auth.authorizationState!=='ready'" @click="useProject(row as Project)">{{t('workspace.useProject')}}</a-button>
 </template></ResourceTable></div>
 <ProjectResourcesDrawer v-if="resourcesOpen" v-model:open="resourcesOpen" :project="resourcesProject"/>

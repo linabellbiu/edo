@@ -81,7 +81,7 @@ func (s *Service) ValidateHostForSave(ctx context.Context, clusterID string, hos
 	}, nil
 }
 
-func (s *Service) clusterScope(ctx context.Context) (string, string, error) {
+func clusterScope(ctx context.Context) (string, string) {
 	departmentID := database.DefaultDepartmentID
 	projectID := ""
 	if scope, ok := database.DepartmentScopeFromContext(ctx); ok {
@@ -91,14 +91,9 @@ func (s *Service) clusterScope(ctx context.Context) (string, string, error) {
 		projectID = scope.ProjectID
 	}
 	if projectID == "" {
-		var err error
-		projectID, err = database.CurrentDefaultProjectID(ctx, s.db)
-		if err != nil {
-			slog.ErrorContext(ctx, "读取集群默认项目失败", "operation", "kube_cluster_default_project", "department_id", departmentID, "err", err)
-			return "", "", errors.New("无法确定集群所属项目，请稍后重试")
-		}
+		projectID = database.GlobalDefaultProjectID()
 	}
-	return departmentID, projectID, nil
+	return departmentID, projectID
 }
 
 func normalizedHostIDs(requestedIDs []string) ([]string, error) {

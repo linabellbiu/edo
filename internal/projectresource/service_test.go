@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	"edo/internal/access"
 	"edo/internal/database"
@@ -144,14 +143,11 @@ func TestProjectResourceAssociationAuditRollbackAndGrantRevocation(t *testing.T)
 	}
 }
 
-func TestProjectResourceAssociationLocksCurrentDefaultBeforeAuthorization(t *testing.T) {
+func TestProjectResourceDefaultAssociationRequiresSuperuser(t *testing.T) {
 	f := newFixture(t)
-	project := model.Project{ID: uuid.NewString(), Name: "切换目标", DepartmentID: f.actor.DepartmentID, IsActive: true}
-	repo := model.GitRepository{ID: uuid.NewString(), Name: "切换目标仓库", ProjectID: project.ID, DepartmentID: project.DepartmentID}
-	actor := model.User{ID: uuid.NewString(), Username: "resource_manager", DepartmentID: project.DepartmentID, IsActive: true}
+	actor := model.User{ID: uuid.NewString(), Username: "resource_manager", DepartmentID: f.actor.DepartmentID, IsActive: true}
 	role := model.Role{ID: uuid.NewString(), Name: "resource_manager", DisplayName: "资源管理"}
-	for _, row := range []any{&project, &repo, &actor, &role, &model.UserRole{UserID: actor.ID, RoleID: role.ID},
-		&model.ProjectMember{ProjectID: project.ID, UserID: actor.ID},
+	for _, row := range []any{&actor, &role, &model.UserRole{UserID: actor.ID, RoleID: role.ID},
 		&model.RolePermission{RoleID: role.ID, Permission: PermissionRead}, &model.RolePermission{RoleID: role.ID, Permission: PermissionAssign}} {
 		if err := f.db.Create(row).Error; err != nil {
 			t.Fatal(err)
@@ -162,46 +158,14 @@ func TestProjectResourceAssociationLocksCurrentDefaultBeforeAuthorization(t *tes
 		t.Fatal(err)
 	}
 	service := New(f.db, permissions, nil)
-	ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{UserID: actor.ID, DepartmentID: actor.DepartmentID, ProjectID: project.ID})
-	checkList := func(canChange bool) Item {
-		t.Helper()
-		list, err := service.List(ctx, project.ID, &actor, Query{Kind: "repository"})
-		if err != nil || len(list.Resources) != 1 || list.Resources[0].ID != repo.ID || list.Resources[0].CanChange != canChange ||
-			!slices.Contains(list.Permissions, PermissionRead) || slices.Contains(list.Permissions, PermissionAssign) != canChange {
-			t.Fatalf("项目目录和行操作权限不同步：%+v %v", list, err)
-		}
-		return list.Resources[0]
+	ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{UserID: actor.ID, DepartmentID: actor.DepartmentID, ProjectID: f.project})
+	list, err := service.List(ctx, f.project, &actor, Query{Kind: "repository"})
+	if err != nil || len(list.Resources) != 1 || list.Resources[0].ID != f.repo.ID || list.Resources[0].CanChange ||
+		!slices.Contains(list.Permissions, PermissionRead) || slices.Contains(list.Permissions, PermissionAssign) {
+		t.Fatalf("默认项目目录和行操作权限不同步：%+v %v", list, err)
 	}
-	item := checkList(true)
-	setDefault := func(tx *gorm.DB) error {
-		if err := tx.Model(&model.Project{}).Where("uuid = ?", f.project).UpdateColumn("is_default", false).Error; err != nil {
-			return err
-		}
-		return tx.Model(&model.Project{}).Where("uuid = ?", project.ID).UpdateColumn("is_default", true).Error
-	}
-	// 在项目加锁读取前注入切换，覆盖旧实现先做授权、后加锁却不复核默认状态的窗口。
-	const callback = "test:resource_switch_before_project_lock"
-	locks := 0
-	if err := f.db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
-		lock, ok := tx.Statement.Clauses["FOR"].Expression.(clause.Locking)
-		if tx.Statement.Table == "projects" && ok && lock.Strength == "UPDATE" {
-			locks++
-			tx.AddError(setDefault(tx.Session(&gorm.Session{NewDB: true})))
-		}
-	}); err != nil {
-		t.Fatal(err)
-	}
-	defer f.db.Callback().Query().Remove(callback)
-	_, _, err = service.SetAssociation(ctx, project.ID, item.Kind, item.ID, &actor, Input{Revision: item.Revision, Audit: auditOK})
-	if !errors.Is(err, ErrForbidden) || locks != 1 {
-		t.Fatalf("沿用了切换前的项目授权：locks=%d err=%v", locks, err)
-	}
-	// 注入的切换与失败写入一并回滚；实际切换后，列表和写入口均只允许读取。
-	if err := f.db.Transaction(setDefault); err != nil {
-		t.Fatal(err)
-	}
-	item = checkList(false)
-	if _, _, err = service.SetAssociation(ctx, project.ID, item.Kind, item.ID, &actor, Input{Revision: item.Revision, Audit: auditOK}); !errors.Is(err, ErrForbidden) {
+	item := list.Resources[0]
+	if _, _, err = service.SetAssociation(ctx, f.project, item.Kind, item.ID, &actor, Input{Revision: item.Revision, Audit: auditOK}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("普通用户仍可修改全局默认项目资源：%v", err)
 	}
 }

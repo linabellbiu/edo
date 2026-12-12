@@ -453,6 +453,7 @@ var migrations = []migration{
 	{version: "202612110088", up: migrateIndependentProjectAuthorization},
 	{version: "202612110089", up: MigrateInfrastructureAuthorization},
 	{version: "202612110090", up: migrateGlobalDefaultProject},
+	{version: "202612120091", up: migrateFixedGlobalDefaultProject},
 }
 
 // 移除入站 Webhook 的专用授权，避免旧权限导致角色列表校验失败。
@@ -1253,10 +1254,8 @@ func migrateHostsAndEnvironments(tx *gorm.DB) error {
 	}
 
 	now := time.Now().UTC()
-	// 该历史迁移早于项目表，初始主机显式使用后续迁移创建的项目标识。
 	localHost := model.Host{
-		ProjectID: GlobalDefaultProjectID(),
-		ID:        model.BuiltinLocalHostID, Name: "本地", Mode: model.HostModeLocal,
+		ID: model.BuiltinLocalHostID, Name: "本地", Mode: model.HostModeLocal,
 		SSHPort: 22, IsBuiltin: true, IsActive: true, CreatedBy: "system",
 		CreatedAt: now, UpdatedAt: now,
 	}
@@ -1311,8 +1310,7 @@ func migrateLegacySSHDockerHosts(tx *gorm.DB, now time.Time) error {
 		// 旧凭据仍由 DockerEndpoint 使用 endpoint ID 作为 AAD 解密。数据库迁移没有密钥上下文，
 		// 因此这里只建立主机归属，不复制或重加密密文，也不猜测认证方式与 sudo 配置。
 		host := model.Host{
-			ProjectID: GlobalDefaultProjectID(),
-			ID:        endpoint.ID, Name: endpoint.Name, Mode: model.HostModeSSH,
+			ID: endpoint.ID, Name: endpoint.Name, Mode: model.HostModeSSH,
 			Address: parsed.Hostname(), SSHPort: port, SSHUsername: parsed.User.Username(),
 			SSHHostKeyFingerprint: endpoint.SSHHostKeyFingerprint,
 			IsActive:              endpoint.IsActive, CreatedBy: endpoint.CreatedBy,

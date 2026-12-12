@@ -501,105 +501,40 @@ test('权限诊断只查已保存的操作权限，切换选择或撤权后丢�
   assert.equal(h.state.diagnosticResult.value, undefined)
 })
 
-const defaultProjects = (current = 'old') => [
-  { id: 'old', name: '测试', department_name: '原部门', is_default: current === 'old', is_active: true, can_enter: true, can_inspect: true, can_view_resources: true },
-  { id: 'next/project', name: '默认', department_name: '研发部', is_default: current === 'next/project', is_active: true, can_enter: false, can_inspect: false },
-  { id: 'disabled', name: '归档', is_default: false, is_active: false, can_enter: false, can_inspect: false },
-]
-const defaultSetup = async (t, options = {}) => {
-  const h = await harness(t, { platform: ['project.default.set'], getProjects: () => defaultProjects(), ...options })
+test('全局默认项目只显示标识，超管和保留旧权限的用户都不能更换', async t => {
+  const getProjects = () => [
+    { id: 'global', name: '默认', is_default: true, is_active: true, can_enter: true, can_inspect: true, can_view_resources: true },
+    { id: 'ordinary', name: '研发', is_default: false, is_active: true, can_enter: true, can_inspect: true, can_view_resources: true },
+  ]
+  for (const options of [{ superuser: true }, { platform: ['project.default.set', 'project.resource.read'] }]) {
+    const h = await harness(t, { getProjects, ...options })
+    h.state.closeDetail()
+    await h.state.load()
+    const html = await h.render()
+    assert.equal(html.match(/默认项目/g)?.length, 1)
+    assert.doesNotMatch(html, /设为全局默认|workspace\.setDefault/)
+    for (const label of ['进入项目', '详情', 'projectResources.entry']) {
+      assert.equal(h.buttons.filter(button => button.label === label).length, 2, label)
+    }
+    await h.click('projectResources.entry')
+    assert.equal(h.state.resourcesProject.value.id, 'global')
+    assert.equal(h.confirmations.length, 0)
+    assert.ok(h.requests.every(item => item.method === 'get'))
+  }
+})
+
+test('管理目录和旧权限不赋予项目进入、详情或资源权限', async t => {
+  const h = await harness(t, {
+    platform: ['project.default.set', 'project.resource.read'],
+    getProjects: () => [{ id: 'restricted', name: '受限', is_active: true, can_enter: false, can_inspect: false, can_view_resources: false }],
+  })
   h.state.closeDetail()
   await h.state.load()
-  return h
-}
-const defaultWrites = h => h.requests.filter(item => item.method === 'put')
-
-test('设为全局默认需要独立平台权限，管理目录不赋予进入、详情或资源权限', async t => {
-  const denied = await defaultSetup(t, { platform: ['project.update', 'project.read'] })
-  denied.state.selected.value = { ...projectDetail(), permissions: ['project.default.set'] }
-  assert.doesNotMatch(await denied.render(), /设为全局默认/)
-  denied.state.confirmDefault(denied.state.rows.value[1])
-  assert.equal(denied.confirmations.length, 0)
-  for (const options of [{ platform: ['project.default.set', 'project.resource.read'] }, { superuser: true, platform: [] }]) {
-    const h = await defaultSetup(t, options)
-    await h.render()
-    for (const label of ['设为全局默认', '进入项目', '详情', 'projectResources.entry']) {
-      assert.equal(h.buttons.filter(button => button.label === label).length, 1, label)
-    }
-    const [old, next, disabled] = h.state.rows.value
-    h.state.confirmDefault(old); h.state.confirmDefault(disabled)
-    assert.equal(h.confirmations.length, 0)
-    await h.state.detail(next.id); h.state.showResources(next)
-    assert.equal(h.requests.some(item => item.path.includes('next')), false)
-    assert.equal(h.state.resourcesOpen.value, false)
-    h.state.rows.value = [next]
-    assert.doesNotMatch(await h.render(), /设为全局默认/)
-  }
-})
-
-test('全局默认确认带项目名称、部门和影响，取消不写入，确认时仅发送一次原默认项目 ID', async t => {
-  const pending = deferred()
-  let current = 'old'
-  const h = await defaultSetup(t, { getProjects: () => defaultProjects(current), put: () => pending.promise })
-  h.state.query.value = '默认'
-  await h.click('设为全局默认')
-  const canceled = h.confirmations[0]
-  assert.match(canceled.title, /默认（研发部）/)
-  assert.match(canceled.content, /未加入普通项目.*测试.*普通项目.*资源.*成员记录/)
-  canceled.onCancel(); await canceled.onOk()
-  assert.equal(defaultWrites(h).length, 0)
-  await h.click('设为全局默认')
-  const confirmation = h.confirmations[1]
-  const write = confirmation.onOk()
-  await confirmation.onOk()
-  assert.equal(defaultWrites(h).length, 1)
-  assert.equal(defaultWrites(h)[0].path, '/projects/next%2Fproject/default')
-  assert.deepEqual(defaultWrites(h)[0].body, { expected_default_id: 'old' })
-  assert.equal(confirmation.updates.at(-1).cancelButtonProps.disabled, true)
-  assert.equal(h.state.globalDefault.value.id, 'old')
-  current = 'next/project'
-  pending.resolve({ data: { project: defaultProjects(current)[1] } }); await write
-  assert.equal(h.state.globalDefault.value.id, current)
-  assert.deepEqual(h.events.map(event => event.type), ['edo:projects-changed'])
-  assert.equal(h.messages.at(-1).kind, 'success')
-  assert.doesNotMatch(await h.render(), /设为全局默认/)
-})
-
-test('全局默认确认在身份、权限、目标或旧默认变化后不能再提交', async t => {
-  for (const change of [
-    h => { h.auth.user.id = 'other' },
-    h => { h.auth.user.project_id = 'other' },
-    h => { h.auth.user.permissions = [] },
-    h => { h.auth.authorizationState = 'checking'; h.auth.authorizationState = 'ready' },
-    h => { h.state.rows.value[1].is_active = false },
-    h => { h.state.rows.value[0].id = 'other' },
-    h => h.unmount(),
-  ]) {
-    const h = await defaultSetup(t)
-    await h.click('设为全局默认')
-    change(h); await settle()
-    await h.confirmations[0].onOk()
-    assert.equal(defaultWrites(h).length, 0)
-  }
-})
-
-test('并发切换默认项目发生冲突后重新读取，迟到响应不回写其他身份', async t => {
-  for (const error of [failure(409), failure(503), new axios.AxiosError('已受理', 'EDO_MUTATION_ACKNOWLEDGED')]) {
-    let current = 'old'
-    const conflict = await defaultSetup(t, { getProjects: () => defaultProjects(current), put: async () => { throw error } })
-    await conflict.click('设为全局默认')
-    current = 'next/project'
-    await conflict.confirmations[0].onOk()
-    assert.equal(conflict.state.globalDefault.value.id, current)
-    assert.equal(conflict.messages.at(-1).kind, error.code === 'EDO_MUTATION_ACKNOWLEDGED' ? 'info' : 'error')
-    assert.deepEqual(conflict.events.map(event => event.type), ['edo:projects-changed'])
-    assert.equal(defaultWrites(conflict).length, 1)
-  }
-  const pending = deferred()
-  const late = await defaultSetup(t, { put: () => pending.promise })
-  await late.click('设为全局默认')
-  const write = late.confirmations[0].onOk()
-  late.auth.user.id = 'other'; pending.resolve({ data: {} }); await write
-  assert.equal(late.confirmations[0].destroyed, true)
-  assert.deepEqual(late.events, []); assert.deepEqual(late.messages, [])
+  assert.doesNotMatch(await h.render(), /进入项目|详情|projectResources\.entry|设为全局默认/)
+  const [project] = h.state.rows.value
+  await h.state.detail(project.id)
+  h.state.showResources(project)
+  h.state.useProject(project)
+  assert.equal(h.requests.some(item => item.path.includes('restricted')), false)
+  assert.equal(h.state.resourcesOpen.value, false)
 })

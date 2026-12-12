@@ -57,52 +57,44 @@ func scopeFrom(ctx context.Context) (database.DepartmentScope, error) {
 	return scope, nil
 }
 func (s *Service) authorize(ctx context.Context, actorID, permission string) error {
-	_, err := s.authorizedProject(ctx, actorID, permission)
-	return err
-}
-
-func (s *Service) authorizedProject(ctx context.Context, actorID, permission string) (*model.Project, error) {
 	scope, err := scopeFrom(ctx)
 	if err != nil {
-		return nil, s.failure(ctx, "sql_change_scope", err, err)
+		return s.failure(ctx, "sql_change_scope", err, err)
 	}
 	if actorID == "" || scope.UserID != "" && scope.UserID != actorID {
-		return nil, s.failure(ctx, "sql_change_actor", ErrForbidden, ErrForbidden)
+		return s.failure(ctx, "sql_change_actor", ErrForbidden, ErrForbidden)
 	}
 	identityCtx := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: actorID, AllDepartments: true})
 	var user model.User
 	if err = s.db.WithContext(identityCtx).First(&user, "uuid = ? AND is_active = ?", actorID, true).Error; err != nil {
-		return nil, s.failure(ctx, "sql_change_actor", err, ErrForbidden)
+		return s.failure(ctx, "sql_change_actor", err, ErrForbidden)
 	}
 	var project model.Project
 	if err = s.db.WithContext(identityCtx).First(&project, "uuid = ? AND is_active = ?", scope.ProjectID, true).Error; err != nil {
-		return nil, s.failure(ctx, "sql_change_project", err, ErrForbidden)
+		return s.failure(ctx, "sql_change_project", err, ErrForbidden)
 	}
 	// 兜底项目沿用普通用户的真实部门，普通项目仍按项目部门核对。
 	departmentID := project.DepartmentID
-	if project.IsDefault && !user.IsSuperuser {
+	if project.ID == database.GlobalDefaultProjectID() && !user.IsSuperuser {
 		departmentID = user.DepartmentID
 	}
 	if departmentID != scope.DepartmentID || scope.AllDepartments && !user.IsSuperuser {
-		return nil, s.failure(ctx, "sql_change_project", ErrForbidden, ErrForbidden)
+		return s.failure(ctx, "sql_change_project", ErrForbidden, ErrForbidden)
 	}
 	if !user.IsSuperuser {
 		var members int64
 		if err = database.EffectiveProjectMembers(s.db.WithContext(ctx)).Where("project_id = ? AND user_id = ?", scope.ProjectID, actorID).Count(&members).Error; err != nil {
-			return nil, s.failure(ctx, "sql_change_membership", err, ErrForbidden)
+			return s.failure(ctx, "sql_change_membership", err, ErrForbidden)
 		}
 		if members == 0 {
-			return nil, s.failure(ctx, "sql_change_membership", ErrForbidden, ErrForbidden)
+			return s.failure(ctx, "sql_change_membership", ErrForbidden, ErrForbidden)
 		}
 	}
 	permissions := []string{permission}
 	if permission != "sql_change.read" {
 		permissions = append(permissions, "sql_change.read")
 	}
-	if err := s.requireCurrentPermissions(ctx, s.db, &user, permissions...); err != nil {
-		return nil, err
-	}
-	return &project, nil
+	return s.requireCurrentPermissions(ctx, s.db, &user, permissions...)
 }
 
 func (s *Service) requireCurrentPermissions(ctx context.Context, db *gorm.DB, user *model.User, permissions ...string) error {

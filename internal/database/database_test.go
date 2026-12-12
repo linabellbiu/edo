@@ -785,20 +785,17 @@ func TestExecutionConfigMigrationsUpgradeNonemptySQLiteTables(t *testing.T) {
 
 	now := time.Now().UTC()
 	buildPlan := model.BuildPlan{
-		ProjectID: GlobalDefaultProjectID(),
-		ID:        "legacy-build", Name: "旧构建方案", Kind: model.BuildPlanDockerfile,
+		ID: "legacy-build", Name: "旧构建方案", Kind: model.BuildPlanDockerfile,
 		Pull: true, CacheEnabled: true, BuildArgs: map[string]string{}, EnvironmentVariables: map[string]string{},
 		TimeoutSeconds: 1800, IsActive: true, CreatedBy: "admin", CreatedAt: now, UpdatedAt: now,
 	}
 	deploymentPlan := model.DeploymentPlan{
-		ProjectID: GlobalDefaultProjectID(),
-		ID:        "legacy-deployment", Name: "旧部署方案", Kind: model.DeploymentPlanScript,
+		ID: "legacy-deployment", Name: "旧部署方案", Kind: model.DeploymentPlanScript,
 		Script: "echo deploy", DockerConfig: model.DockerContainerConfig{},
 		TimeoutSeconds: 600, IsActive: true, CreatedBy: "admin", CreatedAt: now, UpdatedAt: now,
 	}
 	deploymentRecord := model.DeploymentRecord{
-		ProjectID: GlobalDefaultProjectID(),
-		ID:        "legacy-record", TargetID: "target", TargetName: "旧目标", Platform: model.DeploymentSSH,
+		ID: "legacy-record", TargetID: "target", TargetName: "旧目标", Platform: model.DeploymentSSH,
 		Operation: model.DeploymentRelease, Status: model.DeploymentSucceeded,
 		DockerConfig: model.DockerContainerConfig{}, RequestedBy: "admin", CreatedAt: now, UpdatedAt: now,
 	}
@@ -1173,13 +1170,11 @@ func TestEnvironmentHostMigrationBackfillsLegacyMembership(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	environment := model.Environment{
-		ProjectID: GlobalDefaultProjectID(),
-		ID:        "environment-legacy", Name: "历史环境", IsActive: true,
+		ID: "environment-legacy", Name: "历史环境", IsActive: true,
 		CreatedBy: "admin", CreatedAt: now, UpdatedAt: now,
 	}
 	host := model.Host{
-		ProjectID: GlobalDefaultProjectID(),
-		ID:        "host-legacy", Name: "历史主机", Mode: model.HostModeSSH,
+		ID: "host-legacy", Name: "历史主机", Mode: model.HostModeSSH,
 		EnvironmentID: environment.ID, IsActive: true, CreatedBy: "admin",
 		CreatedAt: now, UpdatedAt: now,
 	}

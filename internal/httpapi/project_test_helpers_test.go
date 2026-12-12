@@ -28,7 +28,7 @@ func projectAdminRoleForTest(t *testing.T, deps Dependencies) string {
 		case "system", "user", "role", "department", "organization", "identity", "audit", "credential", "config", "monitor":
 			continue
 		}
-		if item.Code == access.PermissionAssistantPlatformRead || item.Code == "project.create" || item.Code == access.PermissionProjectDefaultSet {
+		if item.Code == access.PermissionAssistantPlatformRead || item.Code == "project.create" {
 			continue
 		}
 		permissions = append(permissions, item.Code)

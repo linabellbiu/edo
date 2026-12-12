@@ -74,24 +74,21 @@ func TestKubeconfigIsEncrypted(t *testing.T) {
 	}
 }
 
-func TestClusterScopeFollowsCurrentGlobalDefault(t *testing.T) {
+func TestClusterScopeUsesGlobalDefaultOnlyWithoutProject(t *testing.T) {
 	service := newKubeTestService(t, time.Second)
-	project := model.Project{ID: "cluster-default", Name: "集群默认项目", DepartmentID: database.DefaultDepartmentID, IsActive: true, IsDefault: true}
-	if err := service.db.Model(&model.Project{}).Where("is_default = ?", true).UpdateColumn("is_default", false).Error; err != nil {
-		t.Fatal(err)
-	}
+	project := model.Project{ID: "explicit-project", Name: "显式选择项目", DepartmentID: database.DefaultDepartmentID, IsActive: true}
 	if err := service.db.Create(&project).Error; err != nil {
 		t.Fatal(err)
 	}
 	config := kubeconfigForServer(newKubeVersionServer(t))
 	input := Input{Name: "project-scope", Mode: model.KubernetesKubeconfig, DefaultNamespace: "default", Kubeconfig: &config}
 	cluster, err := service.Create(t.Context(), "admin", input)
-	if err != nil || cluster.ProjectID != project.ID {
-		t.Fatalf("集群未按当前默认项目接入：%v", err)
+	if err != nil || cluster.ProjectID != database.GlobalDefaultProjectID() {
+		t.Fatalf("集群未按全局默认项目接入：%v", err)
 	}
-	ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{ProjectID: database.GlobalDefaultProjectID(), DepartmentID: project.DepartmentID})
+	ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{ProjectID: project.ID, DepartmentID: project.DepartmentID})
 	prepared, err := service.PrepareUnlinkedCreate(ctx, "admin", input)
-	if err != nil || prepared.ProjectID != database.GlobalDefaultProjectID() {
+	if err != nil || prepared.ProjectID != project.ID {
 		t.Fatalf("全局默认覆盖了已选项目：%v", err)
 	}
 }

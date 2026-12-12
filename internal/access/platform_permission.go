@@ -13,10 +13,6 @@ import (
 // currentPlatformPermission 只收紧已经被 Casbin 允许的平台权限，不生成新的授权。
 // 角色、个人允许/拒绝及当前身份在同一条参数化查询中判定，避免读取不同提交的组合。
 func (s *Service) currentPlatformPermission(ctx context.Context, user *model.User, permission string) (bool, error) {
-	return s.currentPlatformPermissionInDB(ctx, s.db, user, permission)
-}
-
-func (s *Service) currentPlatformPermissionInDB(ctx context.Context, db *gorm.DB, user *model.User, permission string) (bool, error) {
 	scope, _ := database.DepartmentScopeFromContext(ctx)
 	if scope.UserID != "" && scope.UserID != user.ID {
 		return false, nil
@@ -26,7 +22,7 @@ func (s *Service) currentPlatformPermissionInDB(ctx context.Context, db *gorm.DB
 		return false, nil
 	}
 	identityCtx := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: user.ID, AllDepartments: true})
-	query := func() *gorm.DB { return db.Session(&gorm.Session{NewDB: true}).WithContext(identityCtx) }
+	query := func() *gorm.DB { return s.db.Session(&gorm.Session{NewDB: true}).WithContext(identityCtx) }
 	deny := query().Model(&model.UserPermission{}).Select("1").
 		Where("user_permissions.user_id = users.uuid AND user_permissions.permission = ? AND user_permissions.effect = ?", permission, model.PermissionDeny)
 	allow := query().Model(&model.UserPermission{}).Select("1").
