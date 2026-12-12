@@ -146,6 +146,8 @@ services:
     <<: *edo-runtime
     environment:
       <<: *edo-environment
+      # 由 Compose 注入实际项目名，监控节点标识随应用数据持久化，不依赖易变的容器主机名。
+      EDO_SYSTEM_METRICS_PROJECT: ${COMPOSE_PROJECT_NAME}
       # 只有 API 挂载客户端证书；构建出的镜像和脚本容器都拿不到 Docker API 凭据。
       # Compose 内置构建器固定使用自动签发的 mTLS，禁止被 .env 降级为明文 2375。
       EDO_DOCKER_BUILDER_HOST: tcp://docker-builder:2376

@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"edo/internal/monitoringrange"
 	"edo/internal/systemmetrics"
 )
 
@@ -35,8 +36,8 @@ func (h systemMetricsHandler) snapshot(c *gin.Context) {
 func (h systemMetricsHandler) history(c *gin.Context) {
 	window, err := strconv.Atoi(c.DefaultQuery("window", "900"))
 	after, afterErr := strconv.ParseInt(c.DefaultQuery("after", "0"), 10, 64)
-	if err != nil || afterErr != nil || (window != 900 && window != 3600 && window != 21600 && window != 86400 && window != 259200) {
-		h.logger.Warn("监控历史查询参数无效", "operation", "system_metrics_history", "window", c.Query("window"), "after", c.Query("after"), "err", errors.Join(err, afterErr))
+	if err != nil || afterErr != nil || !monitoringrange.Valid(window) || len(c.QueryArray("window")) > 1 || len(c.QueryArray("after")) > 1 {
+		h.logger.Warn("监控历史查询参数无效", "operation", "system_metrics_history", "request_id", requestIDFrom(c), "err", systemmetrics.ErrInvalidHistoryRange)
 		writeError(c, http.StatusBadRequest, "invalid_range", systemmetrics.ErrInvalidHistoryRange.Error())
 		return
 	}

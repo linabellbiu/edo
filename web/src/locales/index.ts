@@ -1,5 +1,6 @@
 import { memberAccessZh, memberAccessEn } from './memberAccess'
 import { refreshControlZh, refreshControlEn } from './refreshControl'
+import { monitorTimeRangeZh, monitorTimeRangeEn } from './monitorTimeRange'
 import { projectInfrastructureAuthorizationZh, projectInfrastructureAuthorizationEn } from './projectInfrastructureAuthorization'
 import { createI18n } from 'vue-i18n'
 import { workspaceZh, workspaceEn } from './workspace'
@@ -20,6 +21,7 @@ import { deploymentResourcesZh, deploymentResourcesEn } from './deploymentResour
 export const messages = {
   'zh-CN': {
     refreshControl: refreshControlZh,
+    monitorTimeRange: monitorTimeRangeZh,
     memberAccess: memberAccessZh,
     runtimeSettings: {
       storage: '存储设置', storageHeading: '运行目录与制品', artifactLimit: '单个文件制品上限（MiB）',
@@ -217,9 +219,7 @@ export const messages = {
       usageStale: '上次采集，数据已过期',
       usageExpand: '展开资源用量',
       usageCollapse: '收起资源用量',
-      usageRange: '时间跨度',
-      usageMinutes: '{n} 分钟',
-      usageHour: '1 小时',
+      usagePartial: '较早的用量记录暂不可用',
       usagePeak: '峰值',
       usageSince: '最早采样 {time}',
       usageLoading: '正在读取历史用量',
@@ -300,6 +300,7 @@ export const messages = {
   },
   'en-US': {
     refreshControl: refreshControlEn,
+    monitorTimeRange: monitorTimeRangeEn,
     memberAccess: memberAccessEn,
     runtimeSettings: {
       storage: 'Storage settings', storageHeading: 'Runtime directories and artifacts', artifactLimit: 'Single artifact file limit (MiB)',
@@ -497,9 +498,7 @@ export const messages = {
       usageStale: 'Last known usage · stale',
       usageExpand: 'Expand resource usage',
       usageCollapse: 'Collapse resource usage',
-      usageRange: 'Time range',
-      usageMinutes: '{n} min',
-      usageHour: '1 hr',
+      usagePartial: 'Older usage history is temporarily unavailable',
       usagePeak: 'Peak',
       usageSince: 'First sample at {time}',
       usageLoading: 'Loading usage history',

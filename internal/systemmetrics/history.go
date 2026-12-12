@@ -3,7 +3,6 @@ package systemmetrics
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,11 +10,12 @@ import (
 	"strconv"
 	"time"
 
+	"edo/internal/monitoringrange"
 	"github.com/redis/go-redis/v9"
 )
 
 const SampleInterval = 5 * time.Second
-const HistoryRetention = 3 * 24 * time.Hour
+const HistoryRetention = monitoringrange.Retention
 
 var ErrInvalidHistoryRange = errors.New("请选择支持的监控时间范围")
 var ErrHistoryUnavailable = errors.New("历史监控数据暂不可用，请稍后重试")
@@ -35,6 +35,7 @@ type historyStore struct {
 	namespace string
 	cleanup   historyCleanup
 	nodeID    string
+	identity  *os.File
 }
 
 func (s *Service) ConfigureHistory(client *redis.Client, prefix, listener string) {
@@ -43,16 +44,21 @@ func (s *Service) ConfigureHistory(client *redis.Client, prefix, listener string
 		s.logger.Error("初始化监控历史节点失败", "operation", "system_metrics_history_init", "err", err)
 		return
 	}
-	digest := sha256.Sum256([]byte(hostname + "\x00" + listener))
-	nodeID := fmt.Sprintf("%x", digest[:12])
+	if s.history != nil && s.history.identity != nil {
+		_ = s.history.identity.Close()
+	}
+	nodeID, identity := s.historyIdentity(hostname, listener)
 	s.history = &historyStore{
-		client: client, key: prefix + ":" + nodeID, namespace: prefix, nodeID: nodeID,
+		client: client, key: prefix + ":" + nodeID, namespace: prefix, nodeID: nodeID, identity: identity,
 		cleanup: historyCleanup{client: client.WithTimeout(time.Second), registration: prefix + ":" + nodeID + ":registered:" + rand.Text()},
 	}
 }
 
 // Run 在后台独立采样，浏览器查询只读取缓存，不参与 CPU 差值计算。
 func (s *Service) Run(ctx context.Context) error {
+	if s.history != nil && s.history.identity != nil {
+		defer s.history.identity.Close()
+	}
 	ticker := time.NewTicker(SampleInterval)
 	defer ticker.Stop()
 	for {
@@ -137,26 +143,30 @@ func (s *Service) History(ctx context.Context, window time.Duration, after int64
 }
 
 func (s *Service) historyAt(ctx context.Context, window time.Duration, after int64, now time.Time) (History, error) {
-	if (window != 15*time.Minute && window != time.Hour && window != 6*time.Hour && window != 24*time.Hour && window != HistoryRetention) || after < 0 || after > now.Add(SampleInterval).UnixMilli() {
+	if !monitoringrange.ValidDuration(window) || after < 0 || after > now.Add(SampleInterval).UnixMilli() {
 		return History{}, ErrInvalidHistoryRange
 	}
 	if s.history == nil {
 		return History{}, ErrHistoryUnavailable
 	}
-	result := History{NodeID: s.history.nodeID, From: now.Add(-window), To: now, IntervalSeconds: 5, Points: []Snapshot{}}
+	result := History{NodeID: s.history.nodeID, From: now.Add(-window), To: now, IntervalSeconds: 5}
 	key := s.history.key + ":5s"
+	limit := int64(time.Hour/SampleInterval) + 1
 	if window > time.Hour {
 		key = s.history.key + ":60s"
 		result.IntervalSeconds = 60
+		limit = int64(min(window, HistoryRetention)/time.Minute) + 1
 	}
-	minimum := strconv.FormatInt(result.From.UnixMilli(), 10)
-	if after >= result.From.UnixMilli() {
-		minimum = "(" + strconv.FormatInt(after, 10)
-	}
-	values, err := s.history.client.ZRangeByScore(ctx, key, &redis.ZRangeBy{Min: minimum, Max: strconv.FormatInt(now.UnixMilli(), 10), Count: 4321}).Result()
+	// 时间轴按请求返回。即使停采后旧记录尚未物理清理，也只读取保留期内且晚于游标的采样。
+	cutoff := now.Add(-HistoryRetention).UnixMilli()
+	minimum := max(result.From.UnixMilli(), cutoff+1, after+1)
+	values, err := s.history.client.ZRangeByScore(ctx, key, &redis.ZRangeBy{
+		Min: strconv.FormatInt(minimum, 10), Max: strconv.FormatInt(now.UnixMilli(), 10), Count: limit,
+	}).Result()
 	if err != nil {
 		return History{}, fmt.Errorf("读取监控历史失败: %w", err)
 	}
+	result.Points = make([]Snapshot, 0, len(values))
 	for _, value := range values {
 		var point Snapshot
 		if err := json.Unmarshal([]byte(value), &point); err != nil {
@@ -165,6 +175,9 @@ func (s *Service) historyAt(ctx context.Context, window time.Duration, after int
 		result.Points = append(result.Points, point)
 	}
 	result.Latest = s.Current()
+	if result.Latest != nil && (result.Latest.CollectedAt.UnixMilli() <= cutoff || result.Latest.CollectedAt.After(now)) {
+		result.Latest = nil
+	}
 	if result.Latest == nil && len(result.Points) > 0 {
 		result.Latest = &result.Points[len(result.Points)-1]
 	}

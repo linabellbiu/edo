@@ -35,7 +35,18 @@ const chartData = computed<[number[], ...Array<Array<number | null>>]>(() => {
   return props.history ? metricsChartData(props.history, props.definitions) : [[], ...props.definitions.map(() => [])]
 })
 const hasData = computed(() => chartData.value.slice(1).some(values => values.some(value => value !== null)))
-const timeLabel = (value: string | number) => new Date(value).toLocaleString(locale.value, { hour12: false, timeZone: 'Asia/Shanghai', ...(props.history && Date.parse(props.history.to) - Date.parse(props.history.from) > 86400000 ? { month: '2-digit', day: '2-digit' } as const : {}), hour: '2-digit', minute: '2-digit', second: '2-digit' })
+const dayFields = computed(() => {
+  const span = props.range ? props.range.to - props.range.from : props.history ? (Date.parse(props.history.to) - Date.parse(props.history.from)) / 1000 : 0
+  return span >= 86400 ? { month: '2-digit', day: '2-digit' } as const : {}
+})
+const timeFormat = computed(() => new Intl.DateTimeFormat(locale.value, {
+  timeZone: 'Asia/Shanghai', hourCycle: 'h23', ...dayFields.value, hour: '2-digit', minute: '2-digit', second: '2-digit',
+}))
+const multiDay = computed(() => props.range && props.range.to - props.range.from > 86400)
+const axisFormat = computed(() => new Intl.DateTimeFormat(locale.value, multiDay.value
+  ? { timeZone: 'Asia/Shanghai', ...dayFields.value }
+  : { timeZone: 'Asia/Shanghai', hourCycle: 'h23', ...dayFields.value, hour: '2-digit', minute: '2-digit' }))
+const timeLabel = (value: string | number) => timeFormat.value.format(new Date(value))
 const primary = () => root.value ? getComputedStyle(root.value).getPropertyValue('--edo-primary').trim() : '#526aff'
 
 function showCursor(index: number) {
@@ -71,13 +82,13 @@ function render() {
   const styles = range && root.value ? getComputedStyle(root.value) : null
   const muted = styles?.getPropertyValue('--edo-muted').trim()
   const border = styles?.getPropertyValue('--edo-border').trim()
-  const xLabels = { color: muted, fontSize: 11, hideOverlap: true, formatter: (value: number) => timeLabel(value).slice(0, 5) }
+  const xLabels = { color: muted, fontSize: 11, hideOverlap: true, formatter: (value: number) => axisFormat.value.format(value) }
   plot.setOption({ animation: false, grid: range
-    ? { left: 4, right: 16, top: 12, bottom: 4, containLabel: true }
+    ? { left: 4, right: range.to - range.from === 86400 ? 36 : 16, top: 12, bottom: 4, containLabel: true }
     : { left: 4, right: 4, top: 7, bottom: 7 },
     tooltip: { trigger: 'axis', showContent: false, axisPointer: { type: 'line', snap: true, lineStyle: { color: '#94a3b8', width: 1, type: 'dashed' } } },
     xAxis: range ? { type: 'time', min: range.from * 1000, max: range.to * 1000, boundaryGap: false,
-      splitNumber: Math.max(2, Math.floor(width / 95)), axisLine: { lineStyle: { color: border } },
+      splitNumber: multiDay.value ? Math.round((range.to - range.from) / 86400) : Math.max(2, Math.floor(width / 95)), axisLine: { lineStyle: { color: border } },
       axisLabel: xLabels, axisTick: { show: false } }
       : { type: 'time', show: false, min: props.history ? Date.parse(props.history.from) : undefined, max: props.history ? Date.parse(props.history.to) : undefined, boundaryGap: false },
     yAxis: range ? { type: 'value', min: 0, splitNumber: 3,

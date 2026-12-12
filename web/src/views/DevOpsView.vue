@@ -911,14 +911,18 @@ async function refreshRollbackRecords(){
  const records=mergeDeploymentRecords((response.data.deployments||[]).filter(record=>record.pipeline_run_id===pipelineRunID))
  if(releasePlanResources.open&&pipelineRunID===releasePlanResources.pipelineRunID)releasePlanResources.records=records
 }
+function needsDeploymentUsage(requested:number,provided:number){
+ // 3 天与 7 天共用保留期内的数据。缩回 3 至 24 小时时需要更细的历史峰值。
+ return Math.min(requested,4320)>provided||(requested>60&&requested<=1440&&provided>1440)
+}
 function setDeploymentUsageRange(record:DeploymentRecord,minutes:number){
  const previous=deploymentUsageRanges.get(record.id)??15
- const next=minutes===30||minutes===60?minutes:15
+ const next=Math.max(minutes,15)
  if(next>15)deploymentUsageRanges.set(record.id,next)
  else deploymentUsageRanges.delete(record.id)
- if(next<=previous)return
+ if(!needsDeploymentUsage(next,previous))return
  const cached=deploymentRuntimeStates.value[record.id]?.usage
- if(cached?.from&&cached.to&&Date.parse(cached.to)-Date.parse(cached.from)>=next*60_000)return
+ if(!cached?.history_partial&&cached?.from&&cached.to&&!needsDeploymentUsage(next,Math.round((Date.parse(cached.to)-Date.parse(cached.from))/60_000)))return
  void loadDeploymentRuntime(record,true)
 }
 async function loadDeploymentRuntime(record:DeploymentRecord,force=false){
@@ -953,8 +957,8 @@ async function loadDeploymentRuntime(record:DeploymentRecord,force=false){
  }finally{
   if(scope===resourceScopeKey()){
    delete deploymentRuntimeLoading.value[record.id]
-   // 在途请求只补读最后一次扩大后的范围，不对每次切换发起并发请求。
-   if(!planExecutionDisposed&&(deploymentUsageRanges.get(record.id)??15)>minutes)void loadDeploymentRuntime(record,true)
+   // 在途请求只补读最后一次选择所需的范围和精度。
+   if(!planExecutionDisposed&&needsDeploymentUsage(deploymentUsageRanges.get(record.id)??15,minutes))void loadDeploymentRuntime(record,true)
   }
  }
 }

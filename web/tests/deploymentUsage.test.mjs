@@ -1,11 +1,24 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { deploymentUsage, usagePreference } from '../src/utils/deploymentUsage.ts'
+import { deploymentUsage } from '../src/utils/deploymentUsage.ts'
+import { usagePreference } from '../src/utils/monitorTimeRange.ts'
 
 const sample = (second, cpu_millicores, memory_bytes) => ({
   at: new Date(1760000000000 + second * 1000).toISOString(), cpu_millicores, memory_bytes,
 })
 const usage = { state: 'ok', interval_seconds: 15, samples: [sample(0, 0, 0), sample(15, 0.037, 1), sample(90, 450, 8192)] }
+
+test('7 天坐标轴只显示最近 72 小时，峰值与近期明细各自按采样间隔断线', () => {
+  const day = 86400
+  for (const interval of [300, 900]) {
+    const samples = [-4*day, -3*day, -3*day+1, -3*day+1+interval, -interval-120, -120, -105, 0].map((at,i) => sample(at, i, i*2))
+    const view = deploymentUsage({...usage, samples, history_before: sample(-120).at, history_interval_seconds: interval}, undefined, false, 10080)
+    assert.equal(view.to - view.from, 7*day)
+    assert.equal(view.timestamps[0], view.to - 3*day+1)
+    assert.deepEqual(view.cpu, [2,3,null,4,5,6,null,7])
+    assert.deepEqual(view.memory, [4,6,null,8,10,12,null,14])
+  }
+})
 
 test('按服务端时间裁切四档用量，断采后保留空白，不把有限历史撑满一小时', () => {
   const samples = [0, 1799, 1800, 2700, 3300, 3570, 3600, 3601].map(v => sample(v, v, v * 2))

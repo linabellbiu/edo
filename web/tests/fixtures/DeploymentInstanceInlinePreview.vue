@@ -13,12 +13,17 @@ const antTheme = computed(() => ({
 const end = Date.UTC(2026, 11, 12, 9, 0, 0)
 const usage = {
   state: 'ok' as const, interval_seconds: 30,
-  from: new Date(end - 3600_000).toISOString(), to: new Date(end).toISOString(),
-  samples: Array.from({ length: 120 }, (_, i) => ({
+  from: new Date(end - 7 * 86400_000).toISOString(), to: new Date(end).toISOString(),
+  history_interval_seconds: 300, history_before: new Date(end - 3600_000).toISOString(),
+  samples: [...Array.from({ length: 852 }, (_, i) => ({
+    at: new Date(end - (863 - i) * 300_000).toISOString(),
+    cpu_millicores: Math.round(47 + 24 * Math.sin(i / 13) + i % 19),
+    memory_bytes: (26 + i % 7) * 1024 ** 2,
+  })), ...Array.from({ length: 120 }, (_, i) => ({
     at: new Date(end - (119 - i) * 30_000).toISOString(),
     cpu_millicores: Math.round(14 + 8 * Math.sin(i / 4) + (i % 17 === 0 ? 120 - i : i % 5)),
     memory_bytes: (12 + Math.floor(i / 12) + i % 3) * 1024 ** 2,
-  })).filter((_, i) => i < 40 || i > 47),
+  })).filter((_, i) => i < 40 || i > 47)],
 }
 const instances = [
   { name: 'edo-demo-web', location: '测试集群 · demo', kind: 'Kubernetes', status: '运行中', tone: 'success', time: '2026/11/17 22:52:19', namespace: 'demo', workload: 'edo-demo-web', replicas: '1 / 1 就绪', replicaTone: 'is-ready', image: 'uhub.service.ucloud.cn/zrt-application/edo-demo-web:v0.0.8' },

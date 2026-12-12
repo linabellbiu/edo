@@ -14,6 +14,7 @@ import (
 	"edo/internal/infrastructure"
 	"edo/internal/kube"
 	"edo/internal/model"
+	"edo/internal/monitoringrange"
 	"gorm.io/gorm"
 )
 
@@ -24,9 +25,7 @@ func (s *Service) CachedRuntimeState(ctx context.Context, id string) (*RuntimeSt
 
 // CachedRuntimeStateForUsage 只改变返回的用量时间范围，沿用当前项目和共享位置的访问校验。
 func (s *Service) CachedRuntimeStateForUsage(ctx context.Context, id string, minutes int) (*RuntimeState, cache.SnapshotStatus, error) {
-	switch minutes {
-	case 5, DefaultRuntimeUsageMinutes, 30, maxRuntimeUsageMinutes:
-	default:
+	if minutes < 1 || minutes > 7*24*60 || !monitoringrange.Valid(minutes*60) {
 		s.logger.WarnContext(ctx, "运行实例用量时间范围无效", "operation", "deployment_runtime_usage_range", "deployment_id", id, "err", ErrRuntimeUsageMinutes)
 		return nil, cache.SnapshotStatus{}, ErrRuntimeUsageMinutes
 	}
@@ -69,7 +68,7 @@ func (s *Service) cachedRuntimeState(ctx context.Context, record *model.Deployme
 		}
 		view := kubernetesRuntimeState(id, *state)
 		if state.UsageReadable && (shared || s.canReadRuntimeUsage(ctx, record)) {
-			view.Usage = s.cachedUsage(kubernetesUsageKey(record, state), stamp.State, minutes, time.Now().UTC())
+			view.Usage = s.runtimeUsageWindow(ctx, kubernetesUsageKey(record, state), stamp.State, minutes, time.Now().UTC())
 		}
 		return view, stamp, nil
 	}
@@ -81,7 +80,7 @@ func (s *Service) cachedRuntimeState(ctx context.Context, record *model.Deployme
 	state, status := s.runtimeSnapshots.Get(key, time.Now())
 	if state != nil && len(state.usageContainers) > 0 && (shared || s.canReadRuntimeUsage(ctx, record)) {
 		view := *state
-		view.Usage = s.cachedUsage(dockerUsageKey(key, state), status.State, minutes, time.Now().UTC())
+		view.Usage = s.runtimeUsageWindow(ctx, dockerUsageKey(key, state), status.State, minutes, time.Now().UTC())
 		return &view, status, nil
 	}
 	return state, status, nil
@@ -175,6 +174,8 @@ func (s *Service) saveControlSnapshot(ctx context.Context, record *model.Deploym
 		return
 	}
 	view := *state
+	// 控制回执还未经过下一轮 inspect 核实，不能从持久历史恢复操作前的用量。
+	view.usageGeneration = ""
 	s.runtimePublishMu.Lock()
 	now := time.Now().UTC()
 	view.usageEpoch = now.UnixNano()
@@ -195,7 +196,7 @@ func (s *Service) publishRuntimeSample(key string, before, next *RuntimeState) (
 		s.runtimeSnapshots.Fail(key, now)
 		return now, false
 	}
-	if before != nil && slices.Equal(before.usageContainers, next.usageContainers) {
+	if before != nil && slices.Equal(before.usageContainers, next.usageContainers) && before.usageGeneration == next.usageGeneration {
 		next.usageEpoch = before.usageEpoch
 	} else {
 		next.usageEpoch = now.UnixNano()
@@ -235,7 +236,7 @@ func (s *Service) saveKubernetesObservation(ctx context.Context, record *model.D
 	if state != nil && status.CollectedAt != nil {
 		s.saveObservation(ctx, record, state.ObservationScope, kubernetesRuntimeState(record.ID, *state), *status.CollectedAt)
 		if state.Replicas > 0 && !state.UsagePending {
-			s.saveUsage(kubernetesUsageKey(record, state), state.UsageSample, time.Now().UTC())
+			s.recordUsage(ctx, kubernetesUsageKey(record, state), state.UsageSample, "", nil)
 		}
 	}
 }

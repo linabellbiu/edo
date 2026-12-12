@@ -7,18 +7,20 @@ import client from '@/api/client'
 import { apiErrorMessage } from '@/api/resources'
 import DeliveryFailureTrend from '@/components/DeliveryFailureTrend.vue'
 import MetricTrend from '@/components/MetricTrend.vue'
+import MonitorTimeRange from '@/components/MonitorTimeRange.vue'
 import { useAuthStore } from '@/stores/auth'
 import type { MetricsHistory, SystemMetrics } from '@/types/systemMetrics'
+import { useMonitorMinutes } from '@/utils/monitorTimeRange'
 import { formatMetric, mergeMetricsHistory, metricValue, monitorMetrics, type MetricDefinition } from '@/utils/systemMetrics'
 
 const metrics = ref<SystemMetrics | null>(null), history = ref<MetricsHistory | null>(null)
-const windowSeconds = ref(900), loading = ref(false), manualLoading = ref(false), historyError = ref('')
+const loading = ref(false), manualLoading = ref(false), historyError = ref('')
 const clearingDeadMessages = ref(false)
 const auth = useAuthStore()
+const minutes = useMonitorMinutes(auth, 'system')
 const { t, locale } = useI18n()
 let timer = 0, revision = 0, loadedWindow = 0, disposed = false, controller: AbortController | undefined
 const canExecuteQueueAction = computed(() => auth.canAny(['monitor.execute']))
-const ranges = computed(() => [900, 3600, 21600, 86400, 259200].map((value, i) => ({ value, label: t('systemMonitor.history.' + ['minutes15', 'hour1', 'hours6', 'hours24', 'days3'][i]) })))
 const metricNameKeys: Record<string, string> = {
   cpu: 'systemMonitor.memory.hostCPU',
   memory: 'systemMonitor.memory.hostUsed',
@@ -66,13 +68,14 @@ async function refresh(manual = false, reset = false) {
   controller?.abort()
   const currentController = new AbortController()
   controller = currentController
-  const request = ++revision, range = windowSeconds.value
+  const request = ++revision, range = minutes.value * 60
   loading.value = true
   manualLoading.value = manual
   const replace = reset || loadedWindow !== range
   const after = replace ? 0 : Date.parse(history.value?.points.at(-1)?.collected_at || '') || 0
   try {
     let result = await client.get<MetricsHistory>('/system/metrics/history', { params: { window: range, after }, signal: currentController.signal })
+    if (disposed || request !== revision) return
     if (after && history.value?.node_id !== result.data.node_id) result = await client.get<MetricsHistory>('/system/metrics/history', { params: { window: range, after: 0 }, signal: currentController.signal })
     if (disposed || request !== revision) return
     history.value = mergeMetricsHistory(history.value, result.data, replace)
@@ -109,7 +112,10 @@ function clearDeadMessages() {
     },
   })
 }
-watch(windowSeconds, () => { void refresh(true, true) })
+watch(minutes, () => {
+  history.value = null
+  void refresh(true, true)
+})
 onMounted(() => {
   void refresh()
   timer = window.setInterval(syncVisible, 5000)
@@ -127,7 +133,7 @@ onBeforeUnmount(() => {
   <section>
     <div class="page-toolbar monitor-toolbar">
       <div class="monitor-toolbar-range">
-        <a-segmented v-model:value="windowSeconds" :options="ranges" :aria-label="t('systemMonitor.history.range')" />
+        <MonitorTimeRange v-model="minutes" />
         <span v-if="history" class="sampling-label">{{ t('systemMonitor.history.sampling', { seconds: history.interval_seconds }) }}</span>
       </div>
       <div class="monitor-toolbar-actions">

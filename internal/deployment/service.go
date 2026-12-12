@@ -144,6 +144,7 @@ type Service struct {
 	runtimePublishMu *sync.Mutex
 	runtimeSnapshots *cache.SnapshotStore[*RuntimeState]
 	runtimeUsage     *cache.SnapshotStore[[]model.RuntimeUsageSample]
+	usageHistory     *usageHistoryStore
 }
 
 func NewService(

@@ -1,23 +1,7 @@
 import type { RuntimeUsage } from '@/types/deploymentRuntime'
 import type { ResourceSnapshot } from '@/types/resourceSnapshot'
 
-export const usageRanges = [5, 15, 30, 60] as const
-export type UsageMinutes = typeof usageRanges[number]
-
-export function usagePreference(user?: string, project?: string) {
-  const key = user && project ? `edo.usage.minutes:${encodeURIComponent(user)}:${encodeURIComponent(project)}` : ''
-  return {
-    read(): UsageMinutes {
-      try {
-        const value = key && localStorage.getItem(key)
-        return usageRanges.find(minutes => String(minutes) === value) ?? 15
-      } catch { return 15 }
-    },
-    write(minutes: UsageMinutes) {
-      try { if (key) localStorage.setItem(key, String(minutes)) } catch { /* 不影响本次选择 */ }
-    },
-  }
-}
+import type { UsageMinutes } from '@/utils/monitorTimeRange'
 
 export function deploymentUsage(usage?: RuntimeUsage, snapshot?: ResourceSnapshot, failed = false, minutes: UsageMinutes = 15) {
   const timestamps: number[] = []
@@ -32,11 +16,14 @@ export function deploymentUsage(usage?: RuntimeUsage, snapshot?: ResourceSnapsho
   if (!usage || !['ok', 'stale'].includes(usage.state)) return { ...empty, state: usage?.state || 'none' }
 
   // 按采集时间绘制，跨越缺采区间时断线，避免把缺失值画成 0。
-  const gap = usage.interval_seconds * 2.5
+  const coarseUntil = Date.parse(usage.history_before || '') / 1000
+  const cutoff = to - 3 * 86400
   for (const sample of usage.samples ?? []) {
     const time = Date.parse(sample.at) / 1000
     const previous = timestamps.at(-1)
-    if (!Number.isFinite(time) || time < from || time > to || (previous !== undefined && time <= previous)) continue
+    if (!Number.isFinite(time) || time <= cutoff || time < from || time > to || (previous !== undefined && time <= previous)) continue
+    const interval = previous !== undefined && previous < coarseUntil ? usage.history_interval_seconds : undefined
+    const gap = (interval || usage.interval_seconds) * 2.5
     if (previous !== undefined && gap > 0 && time - previous > gap) {
       timestamps.push((time + previous) / 2)
       cpu.push(null)

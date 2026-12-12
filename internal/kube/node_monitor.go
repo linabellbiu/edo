@@ -13,6 +13,7 @@ import (
 
 	"edo/internal/database"
 	"edo/internal/model"
+	"edo/internal/monitoringrange"
 	"github.com/redis/go-redis/v9"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -25,7 +26,7 @@ import (
 )
 
 const NodeSampleInterval = 30 * time.Second
-const NodeHistoryRetention = 72 * time.Hour
+const NodeHistoryRetention = monitoringrange.Retention
 
 var ErrNodeHistoryUnavailable = errors.New("节点监控暂不可用，请稍后重试")
 var ErrNodeHistoryRange = errors.New("请选择支持的节点监控时间范围")
@@ -304,7 +305,7 @@ func (m *nodeMonitor) append(ctx context.Context, clusterID, uid string, sample 
 func (s *Service) NodeHistory(ctx context.Context, clusterID, name, uid string, window time.Duration, workloads bool) (NodeHistory, error) {
 	now := time.Now().UTC()
 	result := NodeHistory{UID: uid, From: now.Add(-window), To: now, IntervalSeconds: 60, Points: []NodeSample{}}
-	if window != 15*time.Minute && window != time.Hour && window != 6*time.Hour && window != 24*time.Hour && window != NodeHistoryRetention {
+	if !monitoringrange.ValidDuration(window) {
 		return result, ErrNodeHistoryRange
 	}
 	if err := s.RequireClusterPermission(ctx, clusterID, "", "kubernetes.node.read"); err != nil {
@@ -329,13 +330,19 @@ func (s *Service) NodeHistory(ctx context.Context, clusterID, name, uid string, 
 	if s.nodeMonitor == nil {
 		return result, ErrNodeHistoryUnavailable
 	}
-	values, err := s.nodeMonitor.client.ZRangeByScore(ctx, s.nodeMonitor.key(clusterID, uid), &redis.ZRangeBy{Min: strconv.FormatInt(result.From.UnixMilli(), 10), Max: strconv.FormatInt(now.UnixMilli(), 10), Count: 4321}).Result()
+	// 节点可能已经停采。时间轴保留完整窗口，查询只覆盖尚未过期的分钟桶。
+	minimum := max(result.From.UnixMilli(), now.Add(-NodeHistoryRetention).UnixMilli()+1)
+	values, err := s.nodeMonitor.client.ZRangeByScore(ctx, s.nodeMonitor.key(clusterID, uid), &redis.ZRangeBy{
+		Min: strconv.FormatInt(minimum, 10), Max: strconv.FormatInt(now.UnixMilli(), 10),
+		Count: int64(min(window, NodeHistoryRetention)/time.Minute) + 1,
+	}).Result()
 	if err != nil {
 		return result, fmt.Errorf("%w: %w", ErrNodeHistoryUnavailable, err)
 	}
 	if err := s.reviewCachedAuthorization(ctx, query, []authorizationv1.ResourceAttributes{{Resource: "nodes", Verb: "get", Name: name}}); err != nil {
 		return result, err
 	}
+	result.Points = make([]NodeSample, 0, len(values))
 	for _, value := range values {
 		var point NodeSample
 		if err := json.Unmarshal([]byte(value), &point); err != nil {

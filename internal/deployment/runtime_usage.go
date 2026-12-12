@@ -22,13 +22,13 @@ import (
 
 const (
 	DefaultRuntimeUsageMinutes = 15
-	maxRuntimeUsageMinutes     = 60
-	usagePointsPerMinute       = 4
+	fineUsageMinutes           = 60
+	usagePointsPerMinute       = int(time.Minute / usageFineStep)
 	usageFreshFor              = time.Minute
 	usageRetainFor             = 5 * time.Minute
 )
 
-var ErrRuntimeUsageMinutes = errors.New("资源用量的时间范围请选择 5、15、30 或 60 分钟")
+var ErrRuntimeUsageMinutes = errors.New("请选择支持的资源用量时间范围")
 
 type RuntimeUsage struct {
 	State           string                     `json:"state"`
@@ -36,11 +36,15 @@ type RuntimeUsage struct {
 	From            time.Time                  `json:"from"`
 	To              time.Time                  `json:"to"`
 	Samples         []model.RuntimeUsageSample `json:"samples,omitempty"`
+	HistoryPartial  bool                       `json:"history_partial,omitempty"`
+	HistoryInterval int                        `json:"history_interval_seconds,omitempty"`
+	HistoryBefore   *time.Time                 `json:"history_before,omitempty"`
 }
 
 func dockerSnapshotState(record *model.DeploymentRecord, input dockerengine.RuntimeState) *RuntimeState {
 	state := dockerRuntimeState(record.ID, input)
 	state.usageContainers = input.UsageContainerIDs(record.TargetID, record.ID)
+	state.usageGeneration = input.UsageGeneration()
 	return state
 }
 
@@ -67,6 +71,9 @@ func (s *Service) canReadRuntimeUsage(ctx context.Context, record *model.Deploym
 }
 
 func dockerUsageKey(key string, state *RuntimeState) string {
+	if state.usageGeneration != "" {
+		return key + "\x00docker\x00" + state.usageGeneration
+	}
 	return key + fmt.Sprintf("\x00%d\x00%x", state.usageEpoch, sha256.Sum256([]byte(strings.Join(state.usageContainers, "\x00"))))
 }
 
@@ -85,29 +92,27 @@ func (s *Service) collectDockerUsage(ctx context.Context, record *model.Deployme
 	if err != nil && ctx.Err() == nil {
 		s.logger.DebugContext(ctx, "后台采集实例用量失败", "operation", "deployment_usage_collect", "deployment_id", record.ID, "err", err)
 	}
-	// 统计请求返回时，容器可能已经被停止、重启或替换。
-	s.runtimePublishMu.Lock()
-	defer s.runtimePublishMu.Unlock()
-	now := time.Now().UTC()
-	if current, _ := s.runtimeSnapshots.Get(key, now); current == state {
-		s.saveUsage(dockerUsageKey(key, state), point, now)
-	}
+	s.recordUsage(ctx, dockerUsageKey(key, state), point, key, state)
 }
 
 // 同一部署仅有一个采集任务。按原始采样时间去重，重复读取清单不能延长旧样本的时效。
-func (s *Service) saveUsage(key string, point model.RuntimeUsageSample, now time.Time) {
+func (s *Service) saveUsage(key string, point model.RuntimeUsageSample, now time.Time) bool {
+	points, _ := s.runtimeUsage.Get(key, now)
+	return s.appendUsage(key, points, point, now)
+}
+
+func (s *Service) appendUsage(key string, points []model.RuntimeUsageSample, point model.RuntimeUsageSample, now time.Time) bool {
 	if now.Sub(point.At) > 2*time.Minute || point.At.Sub(now) > time.Minute ||
 		point.CPUMillicores < 0 || math.IsNaN(point.CPUMillicores) || math.IsInf(point.CPUMillicores, 0) {
 		s.runtimeUsage.Fail(key, now)
-		return
+		return false
 	}
-	points, _ := s.runtimeUsage.Get(key, now)
 	if len(points) > 0 && !point.At.After(points[len(points)-1].At) {
-		return
+		return false
 	}
 	// 只在写入时复制一次，不能覆盖并发读者仍持有的历史切片。
-	first := max(0, len(points)+1-maxRuntimeUsageMinutes*usagePointsPerMinute)
-	cutoff := now.Add(-maxRuntimeUsageMinutes * time.Minute)
+	first := max(0, len(points)+1-fineUsageMinutes*usagePointsPerMinute)
+	cutoff := now.Add(-fineUsageMinutes * time.Minute)
 	for first < len(points) && points[first].At.Before(cutoff) {
 		first++
 	}
@@ -115,6 +120,7 @@ func (s *Service) saveUsage(key string, point model.RuntimeUsageSample, now time
 	copy(next, points[first:])
 	next[len(next)-1] = point
 	s.runtimeUsage.Put(key, next, point.At)
+	return true
 }
 
 func (s *Service) cachedUsage(key, state string, minutes int, now time.Time) *RuntimeUsage {

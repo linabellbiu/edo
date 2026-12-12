@@ -410,6 +410,7 @@ test('节点监控三条折线按指标配色，浅深主题和12px轴文字可�
  for(const theme of ['light','dark']){
   const colors=palette(theme),options=new Map(),scope=vue.effectScope()
   const component=loadFrontend('../src/components/KubeNodeMonitor.vue',{
+   '@/stores/auth':{useAuthStore:()=>({user:null})},'@/utils/monitorTimeRange':loadFrontend('../src/utils/monitorTimeRange.ts',{vue}),
    vue:{...vue,onMounted(){},onBeforeUnmount(){}},'vue-i18n':{useI18n:()=>({t:translate,locale:vue.ref('zh-CN')})},
    '@/api/kubernetes':api,'@/utils/kubernetesNode':helpers,'@/stores/preferences':{usePreferencesStore:()=>({theme})},
    'echarts/core':{use(){},init:element=>({setOption:option=>options.set(element.selector,option),resize(){}})},

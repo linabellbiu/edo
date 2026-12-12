@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {componentHarness,loadFrontend} from './acceptanceHarness.mjs'
+import * as monitorTimeRange from '../src/utils/monitorTimeRange.ts'
 
 const writes=h=>h.requests.filter(item=>item.method!=='get')
 function harness(t,path,options={}) {const h=componentHarness(path,options);t.after(h.stop);return h}
@@ -448,7 +449,7 @@ test('登录方式只读不加载授权选项，编辑仅使用后端可委派�
 test('死信清理只在连接正常且非空时确认，只请求死信端点，忙碌时不重复打开',async t=>{
   const metricUtils=loadFrontend('../src/utils/systemMetrics.ts')
   let finish
-  const h=harness(t,'../src/views/SystemMonitorView.vue',{codes:['monitor.execute'],modules:{'@/utils/systemMetrics':metricUtils},api:{delete:()=>new Promise(resolve=>finish=resolve),get:async()=>({data:{node_id:'node-a',latest:{queue:{connected:true,dead_messages:0}},points:[],window_seconds:900}})}})
+  const h=harness(t,'../src/views/SystemMonitorView.vue',{codes:['monitor.execute'],modules:{'@/utils/systemMetrics':metricUtils,'@/utils/monitorTimeRange':monitorTimeRange},api:{delete:()=>new Promise(resolve=>finish=resolve),get:async()=>({data:{node_id:'node-a',latest:{queue:{connected:true,dead_messages:0}},points:[],window_seconds:900}})}})
   h.state.metrics.value={queue:{connected:false,dead_messages:2}}
   h.state.clearDeadMessages();assert.equal(h.confirmations.length,0)
   h.state.metrics.value.queue={connected:true,dead_messages:0}

@@ -2,11 +2,15 @@ package dockerengine
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"io"
 	"math"
 	"slices"
+	"strconv"
+	"strings"
+	"time"
 
 	"edo/internal/model"
 	"github.com/moby/moby/api/types/container"
@@ -34,6 +38,39 @@ func (s RuntimeState) UsageContainerIDs(targetID, deploymentID string) []string 
 	}
 	slices.Sort(ids)
 	return slices.Compact(ids)
+}
+
+// UsageGeneration 标识参与汇总的实际容器及本次启动，不依赖 EDO 进程或列表顺序。
+// 仅用于区分历史样本，采集前仍需通过 UsageContainerIDs 复核发布归属。
+func (s RuntimeState) UsageGeneration() string {
+	var identities []string
+	add := func(id string, startedAt *time.Time, restarts int) {
+		start := ""
+		if startedAt != nil && !startedAt.IsZero() {
+			start = startedAt.UTC().Format(time.RFC3339Nano)
+		}
+		identities = append(identities, id+"\x00"+start+"\x00"+strconv.Itoa(restarts))
+	}
+	switch s.Kind {
+	case "docker":
+		if s.Running && s.ResourceID != "" {
+			add(s.ResourceID, s.usageStartedAt, s.usageRestartCount)
+		}
+	case "compose":
+		for _, service := range s.Services {
+			for _, item := range service.Containers {
+				if item.Running && item.ID != "" {
+					add(item.ID, item.StartedAt, item.RestartCount)
+				}
+			}
+		}
+	}
+	if len(identities) == 0 {
+		return ""
+	}
+	slices.Sort(identities)
+	sum := sha256.Sum256([]byte(strings.Join(slices.Compact(identities), "\x00")))
+	return hex.EncodeToString(sum[:])
 }
 
 // SampleContainerUsage 仅供后台部署采集使用。由 Docker 在单次请求内采两次计数器，非流式返回。

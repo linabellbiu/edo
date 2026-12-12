@@ -89,6 +89,17 @@ func TestProductionComposeSeparatesWebAndAPI(t *testing.T) {
 	if _, ok := api.Environment["EDO_WEB_ROOT"]; ok || api.Environment["EDO_SERVER_ADDRESS"] != ":8080" {
 		t.Fatal("正式 API 只保留内部 8080 入口，不再配置前端静态目录")
 	}
+	redis := services["redis"]
+	if !slices.Contains(redis.Volumes, "./data/redis:/data") ||
+		!strings.Contains(strings.Join(redis.Command, " "), "--appendonly yes --appendfsync everysec") {
+		t.Fatal("默认部署的监控历史应通过宿主机目录保存，并启用按秒同步的 AOF")
+	}
+	for name, service := range services {
+		project, exists := service.Environment["EDO_SYSTEM_METRICS_PROJECT"]
+		if name == "api" && project != "${COMPOSE_PROJECT_NAME}" || name != "api" && exists {
+			t.Fatalf("仅 API 应按实际 Compose 项目隔离监控历史: %s", name)
+		}
+	}
 	for _, key := range []string{"EDO_LOG_FILE_ENABLED", "EDO_LOG_DIRECTORY", "EDO_LOG_MAX_FILE_SIZE_MB", "EDO_LOG_COMPRESS_AFTER_DAYS", "EDO_ARTIFACTS_MAX_BYTES", "EDO_GIT_DIRECTORY", "EDO_GIT_CACHE_DIRECTORY", "EDO_BUILD_DIRECTORY", "EDO_ARTIFACTS_DIRECTORY"} {
 		if _, ok := api.Environment[key]; ok {
 			t.Errorf("应用默认值须由后端提供，Compose 不重复配置 %s", key)

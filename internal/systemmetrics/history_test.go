@@ -100,13 +100,49 @@ func TestHistoryTrimsExpiredSamplesWhileCollecting(t *testing.T) {
 	}
 }
 
+func TestHistoryWeekKeepsAxisAndSkipsExpiredInactiveSamples(t *testing.T) {
+	service, server := testHistoryService(t)
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Minute)
+	cutoff := now.Add(-72 * time.Hour)
+	last := now.Add(-6 * time.Hour)
+	for _, at := range []time.Time{cutoff.Add(-time.Hour), cutoff, cutoff.Add(time.Minute), last} {
+		if err := service.history.append(ctx, Snapshot{CollectedAt: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 从最后一次采样起停机 6 小时，缓存键还在，但旧点已经超出保留期。
+	server.FastForward(6 * time.Hour)
+	store := service.history
+	if n := store.client.ZCard(ctx, store.key+":60s").Val(); n != 4 {
+		t.Fatalf("未构造已过期但尚在缓存内的样本: %d", n)
+	}
+	restarted := &Service{history: &historyStore{client: store.client, key: store.key, nodeID: store.nodeID}}
+	for _, after := range []int64{0, cutoff.Add(-time.Hour).UnixMilli(), cutoff.UnixMilli()} {
+		result, err := restarted.historyAt(ctx, 7*24*time.Hour, after, now)
+		if err != nil || !result.From.Equal(now.Add(-7*24*time.Hour)) || !result.To.Equal(now) ||
+			result.IntervalSeconds != 60 || len(result.Points) != 2 || !result.Points[0].CollectedAt.Equal(cutoff.Add(time.Minute)) ||
+			result.Latest == nil || !result.Latest.CollectedAt.Equal(last) {
+			t.Fatalf("七天视图未保持完整时间轴和最近三天的实际采样: %+v %v", result, err)
+		}
+	}
+	delta, err := restarted.historyAt(ctx, 7*24*time.Hour, cutoff.Add(time.Minute).UnixMilli(), now)
+	if err != nil || len(delta.Points) != 1 || !delta.Points[0].CollectedAt.Equal(last) {
+		t.Fatalf("长窗口的增量游标未排除已读取样本: %+v %v", delta, err)
+	}
+	server.FastForward(66 * time.Hour)
+	if n := store.client.Exists(ctx, store.key+":60s").Val(); n != 0 {
+		t.Fatal("长窗口查询延长了停采节点的保留时间")
+	}
+}
+
 func TestHistoryRejectsUnboundedAndFutureQueries(t *testing.T) {
 	service, _ := testHistoryService(t)
 	now := time.Now().UTC()
 	for _, query := range []struct {
 		window time.Duration
 		after  int64
-	}{{time.Second, 0}, {48 * time.Hour, 0}, {time.Hour, -1}, {time.Hour, now.Add(time.Hour).UnixMilli()}} {
+	}{{time.Second, 0}, {48 * time.Hour, 0}, {8 * 24 * time.Hour, 0}, {time.Hour + time.Millisecond, 0}, {time.Hour, -1}, {time.Hour, now.Add(time.Hour).UnixMilli()}} {
 		if _, err := service.historyAt(context.Background(), query.window, query.after, now); !errors.Is(err, ErrInvalidHistoryRange) {
 			t.Fatalf("无效查询未拒绝: %+v err=%v", query, err)
 		}

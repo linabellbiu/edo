@@ -8,13 +8,14 @@ import (
 
 	"edo/internal/access"
 	"edo/internal/kube"
+	"edo/internal/monitoringrange"
 	"github.com/gin-gonic/gin"
 )
 
 func (h clusterHandler) nodeHistory(service *access.Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		window, err := strconv.Atoi(c.DefaultQuery("window", "900"))
-		if err != nil || (window != 900 && window != 3600 && window != 21600 && window != 86400 && window != 259200) {
+		if err != nil || !monitoringrange.Valid(window) || len(c.QueryArray("window")) > 1 {
 			h.resourceError(c, "kubernetes_node_history_range", kube.ErrNodeHistoryRange)
 			return
 		}

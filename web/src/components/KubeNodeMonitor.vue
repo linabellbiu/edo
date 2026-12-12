@@ -10,15 +10,17 @@ import client from '@/api/client'
 import {formatKubeCPU,formatKubeMemory,kubeErrorMessage,kubeSnapshotPending,readKubeSnapshotMeta,type KubeObject,type KubeSnapshotMeta} from '@/api/kubernetes'
 import {nodeChartPoints,nodeMetricValue,nodeResourceValue,nodeSampleFresh,type NodeHistory,type NodeMeasure} from '@/utils/kubernetesNode'
 import {usePreferencesStore} from '@/stores/preferences'
+import {useAuthStore} from '@/stores/auth'
+import {useMonitorMinutes} from '@/utils/monitorTimeRange'
 import {formatDateTime} from '@/utils/time'
-import KubeSelect from './KubeSelect.vue'
+import MonitorTimeRange from './MonitorTimeRange.vue'
 const props=defineProps<{cluster:string;node:KubeObject;autoRefresh:boolean;workloads:boolean;embedded?:boolean;refreshToken?:number}>()
 const {t,locale}=useI18n(),preferences=usePreferencesStore()
 use([LineChart,GridComponent,TooltipComponent,CanvasRenderer])
-const root=ref<HTMLElement>(),history=ref<NodeHistory|null>(null),windowSeconds=ref(900),error=ref(''),loading=ref(false)
+const root=ref<HTMLElement>(),history=ref<NodeHistory|null>(null),error=ref(''),loading=ref(false)
+const minutes=useMonitorMinutes(useAuthStore(),'node')
 const snapshot=ref<KubeSnapshotMeta>({}),snapshotPending=ref(false)
 const charts=new Map<string,EChartsType>();let disposed=false,request:AbortController|undefined,revision=0,observer:ResizeObserver|undefined,timer:ReturnType<typeof setInterval>|undefined,resizeFrame:number|undefined
-const ranges=computed(()=>[900,3600,21600,86400,259200].map(value=>({value,label:t(`k8s.nodeWindow${value}`)})))
 const now=ref(Date.now())
 const latest=computed(()=>history.value?.points.at(-1))
 const current=computed(()=>!error.value&&nodeSampleFresh(latest.value,now.value)?latest.value:undefined)
@@ -39,7 +41,7 @@ const cards=computed(()=>['cpu','memory','pods'].map(key=>{
 async function load(){
  request?.abort();const controller=new AbortController();request=controller;const currentRevision=++revision;loading.value=true
  try{
-  const {data,headers}=await client.get<NodeHistory>(`/kubernetes/clusters/${encodeURIComponent(props.cluster)}/nodes/${encodeURIComponent(props.node.metadata.name)}/metrics`,{params:{uid:props.node.metadata.uid,window:windowSeconds.value},signal:controller.signal})
+  const {data,headers}=await client.get<NodeHistory>(`/kubernetes/clusters/${encodeURIComponent(props.cluster)}/nodes/${encodeURIComponent(props.node.metadata.name)}/metrics`,{params:{uid:props.node.metadata.uid,window:minutes.value*60},signal:controller.signal})
   if(!disposed&&currentRevision===revision){history.value=data;error.value='';snapshot.value=readKubeSnapshotMeta(headers);snapshotPending.value=false}
  }catch(err){if(!disposed&&currentRevision===revision&&!controller.signal.aborted){
   if(kubeSnapshotPending(err)){
@@ -71,7 +73,7 @@ async function render(){
  }
 }
 function refreshVisible(){now.value=Date.now();if(!document.hidden&&props.autoRefresh&&!loading.value)void load()}
-watch([windowSeconds,()=>props.cluster,()=>props.node.metadata.uid],()=>{history.value=null;snapshot.value={};snapshotPending.value=false;error.value='';void load()})
+watch([minutes,()=>props.cluster,()=>props.node.metadata.uid],()=>{history.value=null;snapshot.value={};snapshotPending.value=false;error.value='';void load()})
 watch([history,cards,()=>preferences.theme,locale],()=>void render())
 watch(()=>props.refreshToken,()=>void load())
 watch(()=>props.autoRefresh,(enabled,previous)=>{if(enabled&&!previous)void load()})
@@ -87,7 +89,7 @@ onBeforeUnmount(()=>{disposed=true;revision++;request?.abort();if(timer)clearInt
 </script>
 <template>
  <section ref="root" class="node-monitor resource-detail-section" :aria-busy="loading">
-  <div class="monitor-toolbar"><h4 v-if="!embedded">{{ t('k8s.nodeMonitoring') }}</h4><label>{{ t('k8s.nodeTimeRange') }}<KubeSelect v-model:value="windowSeconds" :aria-label="t('k8s.nodeTimeRange')" :options="ranges" /></label><a-button v-if="!embedded" size="small" :loading="loading" @click="load"><RefreshCw aria-hidden="true" :size="14" />{{ t('k8s.refresh') }}</a-button></div>
+  <div class="monitor-toolbar"><h4 v-if="!embedded">{{ t('k8s.nodeMonitoring') }}</h4><MonitorTimeRange v-model="minutes" /><a-button v-if="!embedded" size="small" :loading="loading" @click="load"><RefreshCw aria-hidden="true" :size="14" />{{ t('k8s.refresh') }}</a-button></div>
   <a-alert v-if="error" type="warning" show-icon :message="error" />
   <p v-else-if="snapshotPending" class="secondary" role="status">{{ t('k8s.snapshotPending') }}</p>
   <a-alert v-else-if="!loading&&!current" type="info" show-icon :message="t(latest?'k8s.nodeSampleStale':'k8s.nodeWaitingSamples')" />
@@ -106,7 +108,7 @@ onBeforeUnmount(()=>{disposed=true;revision++;request?.abort();if(timer)clearInt
 <style scoped>
 .node-monitor{container-type:inline-size;color:var(--kube-text)}
 h4{margin:0;font-size:14px;font-weight:600;line-height:1.5}
-.monitor-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}.monitor-toolbar>h4{flex:1;min-width:140px}.monitor-toolbar label{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--kube-muted)}.monitor-toolbar :deep(.kube-select){width:130px}
+.monitor-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}.monitor-toolbar>h4{flex:1;min-width:140px}
 .monitor-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:12px}
 .monitor-card{min-width:0;border:1px solid var(--kube-border);border-radius:6px;background:var(--kube-surface);padding:12px}.monitor-card-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;min-height:30px}.monitor-card-heading h4{font-size:14px}.usage-ratio{text-align:right;font-variant-numeric:tabular-nums}.usage-ratio strong{display:block;font-size:18px;line-height:1.2;font-weight:600}.usage-ratio>span{display:block;font-size:12px;margin-top:4px}.is-over-capacity{color:var(--kube-danger)}
 .node-trend{height:230px;min-width:0;margin:8px 0 10px}.node-values{margin:0;padding-top:8px;border-top:1px solid var(--kube-border);font-size:12px;font-variant-numeric:tabular-nums}.metric-row{--series-color:var(--kube-chart-used);display:flex;justify-content:space-between;gap:12px;padding:5px 0}.metric-row dt{display:flex;align-items:center;gap:7px;color:var(--kube-muted)}.metric-row dd{margin:0;text-align:right;overflow-wrap:anywhere;color:var(--kube-text)}.series-swatch{width:16px;flex-shrink:0;border-top:2px solid var(--series-color)}.metric-capacity{--series-color:var(--kube-chart-capacity)}.metric-capacity .series-swatch{border-top-style:dashed}.metric-limits{--series-color:var(--kube-chart-limits)}.metric-limits .series-swatch{border-top-style:dotted}.metric-requests dt{padding-left:23px}.node-monitor :deep(.ant-alert){margin-bottom:10px}

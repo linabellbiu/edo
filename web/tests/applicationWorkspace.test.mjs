@@ -771,6 +771,27 @@ async function finishRuntimeUsage(request, record, cpu) {
   await new Promise(resolve=>setImmediate(resolve))
 }
 
+test('3 天与 7 天复用同一段历史，缩回小时范围后只补读最后选定的精度', async () => {
+  const {state,record,runtimePending}=singleDockerInstance()
+  const ranges=()=>runtimePending.map(request=>request.minutes)
+  state.setDeploymentUsageRange(record,4320)
+  state.setDeploymentUsageRange(record,10080)
+  await finishRuntimeUsage(runtimePending[0],record,1)
+  assert.deepEqual(ranges(),[4320])
+  state.refreshVisibleDeploymentRuntime()
+  assert.deepEqual(ranges(),[4320,10080])
+  for(const minutes of [1440,720,360])state.setDeploymentUsageRange(record,minutes)
+  await finishRuntimeUsage(runtimePending[1],record,2)
+  assert.deepEqual(ranges(),[4320,10080,360])
+  await finishRuntimeUsage(runtimePending[2],record,3)
+  state.setDeploymentUsageRange(record,720)
+  await finishRuntimeUsage(runtimePending[3],record,4)
+  state.setDeploymentUsageRange(record,1440)
+  await finishRuntimeUsage(runtimePending[4],record,5)
+  state.setDeploymentUsageRange(record,60)
+  assert.deepEqual(ranges(),[4320,10080,360,720,1440])
+})
+
 test('实例趋势读取期间从 15 切到 30 再到 60 分钟，只补读最后一次选择，收起后恢复默认范围', async () => {
   const {state,record,runtimePending}=singleDockerInstance()
   const ranges=()=>runtimePending.map(request=>request.minutes)

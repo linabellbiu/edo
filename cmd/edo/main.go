@@ -593,6 +593,7 @@ func runServer(ctx context.Context, cfg config.Config, logger *slog.Logger, runt
 		resources.Redis.Key("lock", "deployment"),
 		logger,
 	)
+	deploymentService.ConfigureUsageHistory(resources.Redis.Client(), resources.Redis.Key("deployment", "usage"))
 	deploymentService.ConfigureReleaseVariables(secretManager, accessService)
 	environmentService := environmentmanager.NewService(resources.Database, deploymentService)
 	pipelineService.ConfigureExecution(dockerService, deploymentService, logger)

@@ -102,7 +102,7 @@ func TestNodeMonitoringHistoryKeepsUIDPermissionsRetentionAndRestart(t *testing.
 	if _, err = service.NodeHistory(scoped, id, "worker", "n1", time.Hour, true); !errors.Is(err, ErrClusterNotFound) {
 		t.Fatal("跨部门读取历史", err)
 	}
-	for _, duration := range []time.Duration{-time.Hour, time.Second, 48 * time.Hour} {
+	for _, duration := range []time.Duration{-time.Hour, time.Second, 48 * time.Hour, 8 * 24 * time.Hour, time.Hour + time.Millisecond} {
 		if _, err = service.NodeHistory(ctx, id, "worker", "n1", duration, true); !errors.Is(err, ErrNodeHistoryRange) {
 			t.Fatal("接受无界窗口", err)
 		}
@@ -113,6 +113,40 @@ func TestNodeMonitoringHistoryKeepsUIDPermissionsRetentionAndRestart(t *testing.
 		t.Fatal("停止采集后未过期", err)
 	}
 }
+
+func TestNodeHistoryWeekKeepsAxisAndSkipsExpiredInactiveSamples(t *testing.T) {
+	server := resourceTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"Node","metadata":{"name":"worker","uid":"n1"}}`)
+	})
+	service := newKubeTestService(t, time.Second)
+	id := createKubeTestCluster(t, service, server)
+	redisServer := testNodeMonitor(t, service)
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Minute)
+	monitor := service.nodeMonitor
+	for _, age := range []time.Duration{73 * time.Hour, 72 * time.Hour, 71 * time.Hour, 6 * time.Hour} {
+		if err := monitor.append(ctx, id, "n1", NodeSample{CollectedAt: now.Add(-age), Allocation: &NodeAllocation{CPURequests: 1}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := monitor.key(id, "n1")
+	redisServer.FastForward(6 * time.Hour)
+	if count := monitor.client.ZCard(ctx, key).Val(); count != 4 {
+		t.Fatal("未构造停采后仍在缓存的旧样本", count)
+	}
+	service.ConfigureNodeMonitoring(monitor.client, monitor.prefix, monitor.logger)
+	history, err := service.NodeHistory(ctx, id, "worker", "n1", 7*24*time.Hour, false)
+	if err != nil || history.To.Sub(history.From) != 7*24*time.Hour || history.IntervalSeconds != 60 || len(history.Points) != 2 ||
+		!history.Points[0].CollectedAt.Equal(now.Add(-71*time.Hour)) || !history.Points[1].CollectedAt.Equal(now.Add(-6*time.Hour)) ||
+		history.Points[0].Allocation != nil || history.Points[0].PodsState != "no_permission" {
+		t.Fatalf("七天节点历史超出授权或保留期: %+v %v", history, err)
+	}
+	redisServer.FastForward(66 * time.Hour)
+	if count := monitor.client.Exists(ctx, key).Val(); count != 0 {
+		t.Fatal("停采的节点历史不应被读取续期")
+	}
+}
+
 func TestNodeCollectorRunsWithoutBrowserAndMarksUnavailable(t *testing.T) {
 	server := resourceTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

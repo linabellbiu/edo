@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,18 +29,22 @@ func TestNodeHistoryPermissionAndPayloadBoundaries(t *testing.T) {
 		service.ConfigureNodeMonitoring(client, "test:kube:history", deps.Logger)
 	})
 	defer cleanup()
+	var collections atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/version":
 			_, _ = io.WriteString(w, `{"gitVersion":"v1.35.5"}`)
 		case "/api/v1/nodes":
+			collections.Add(1)
 			_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"NodeList","items":[{"metadata":{"name":"worker","uid":"n1"},"status":{"allocatable":{"cpu":"4","memory":"8Gi","pods":"110"}}}]}`)
 		case "/api/v1/nodes/worker":
 			_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"Node","metadata":{"name":"worker","uid":"n1"}}`)
 		case "/api/v1/pods":
+			collections.Add(1)
 			_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"PodList","items":[{"metadata":{"namespace":"private","name":"private-pod"},"spec":{"nodeName":"worker","containers":[{"name":"app","resources":{"requests":{"cpu":"1"}}}]}}]}`)
 		case "/apis/metrics.k8s.io/v1beta1/nodes":
+			collections.Add(1)
 			_, _ = fmt.Fprintf(w, `{"apiVersion":"metrics.k8s.io/v1beta1","kind":"NodeMetricsList","items":[{"metadata":{"name":"worker"},"timestamp":%q,"usage":{"cpu":"0","memory":"64Mi"}}]}`, time.Now().UTC().Format(time.RFC3339Nano))
 		default:
 			w.WriteHeader(404)
@@ -89,7 +95,21 @@ func TestNodeHistoryPermissionAndPayloadBoundaries(t *testing.T) {
 	if response.Code != 200 || history.Points[0].Pods != nil || history.Points[0].Allocation != nil || history.Points[0].CPU == nil || history.Points[0].PodsState != "no_permission" {
 		t.Fatal("节点权限越过 Pod 权限", response.Code, response.Body.String())
 	}
-	for _, query := range []string{"&window=0", "&window=172800", "&window=overflow"} {
+	before := collections.Load()
+	for _, seconds := range []int{300, 900, 1800, 3600, 10800, 21600, 43200, 86400, 259200, 604800} {
+		response = performJSONRequest(t, router, http.MethodGet, path+"&window="+strconv.Itoa(seconds), nil, reader)
+		var data kube.NodeHistory
+		if err := json.Unmarshal(response.Body.Bytes(), &data); err != nil || response.Code != http.StatusOK ||
+			data.To.Sub(data.From) != time.Duration(seconds)*time.Second || data.IntervalSeconds != 60 ||
+			len(data.Points) != 1 || data.Points[0].CPU == nil || *data.Points[0].CPU != 0 ||
+			data.Points[0].Pods != nil || data.Points[0].Allocation != nil || data.Points[0].PodsState != "no_permission" {
+			t.Fatalf("节点监控时间轴或权限隔离有误: window=%d status=%d data=%+v err=%v", seconds, response.Code, data, err)
+		}
+	}
+	if collections.Load() != before {
+		t.Fatal("切换时间范围不应触发节点、Pod 或指标清单采集")
+	}
+	for _, query := range []string{"&window=0", "&window=172800", "&window=overflow", "&window=691200", "&window=300&window=604800"} {
 		response = performJSONRequest(t, router, http.MethodGet, path+query, nil, admin)
 		if response.Code != 400 {
 			t.Fatal("错误窗口未被拒绝", response.Code)

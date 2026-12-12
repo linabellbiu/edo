@@ -5,6 +5,7 @@ import { compileScript, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as vue from 'vue'
 import * as metrics from '../src/utils/systemMetrics.ts'
+import * as monitorTimeRange from '../src/utils/monitorTimeRange.ts'
 
 const baseTime = Date.parse('2026-10-22T12:00:00Z')
 function sample(seconds, changes = {}) {
@@ -14,6 +15,15 @@ function history(points, changes = {}) {
   return { node_id: 'node-a', from: new Date(baseTime).toISOString(), to: new Date(baseTime + 900000).toISOString(), interval_seconds: 5, points, latest: points.at(-1) || sample(0), ...changes }
 }
 const definition = key => metrics.monitorMetrics.find(item => item.key === key)
+
+test('7 天视图按服务端时间淘汰本地已经满 72 小时的点', () => {
+  const day = 86400
+  const previous = history([sample(4 * day), sample(4 * day + 60)], { interval_seconds: 60 })
+  const next = history([sample(7 * day)], { interval_seconds: 60, to: sample(7 * day).collected_at })
+  const view = metrics.mergeMetricsHistory(previous, next)
+  assert.equal(view.from, next.from)
+  assert.deepEqual(view.points, [sample(4 * day + 60), sample(7 * day)])
+})
 
 test('历史增量按真实时间去重，分钟桶替换旧点，不混合节点或超出窗口', () => {
   const previous = history([sample(1), sample(6)])
@@ -53,6 +63,7 @@ function harness(t) {
     '@/stores/auth': { useAuthStore: () => ({ canAny: () => false }) },
     '@/api/resources': { apiErrorMessage: () => '历史读取失败' },
     '@/utils/systemMetrics': metrics,
+    '@/utils/monitorTimeRange': monitorTimeRange,
     '@/api/client': { __esModule: true, default: { get(path, options) {
       if (path === '/system/metrics') return Promise.resolve({ data: sample(0) })
       return new Promise((resolve, reject) => requests.push({ path, options, resolve: data => resolve({ data }), reject }))
@@ -102,9 +113,11 @@ test('首次读取完整历史，后续使用采样游标；时间范围失败�
   requests[1].resolve(history([sample(10)]))
   await delta
   assert.equal(state.history.value.points.length, 3)
-  state.windowSeconds.value = 21600
+  state.minutes.value = 360
   await vue.nextTick()
   assert.equal(requests[2].options.params.after, 0)
+  assert.equal(requests[2].options.params.window, 21600)
+  assert.equal(state.history.value, null)
   requests[2].reject(new Error('temporarily unavailable'))
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(state.historyError.value, '历史读取失败')
@@ -115,6 +128,36 @@ test('首次读取完整历史，后续使用采样游标；时间范围失败�
   await retry
   assert.equal(state.history.value.interval_seconds, 60)
   assert.equal(state.historyError.value, '')
+})
+
+test('系统监控统一按秒读取，快速改选后只接受最后窗口，七天视图增量仅保留三天实测点', async t => {
+  const { state, requests } = harness(t)
+  const first = state.refresh()
+  assert.equal(requests[0].options.params.window, 900)
+  requests[0].resolve(history([sample(0)]))
+  await first
+  const stale = state.refresh()
+  state.minutes.value = 5
+  await vue.nextTick()
+  state.minutes.value = 10080
+  await vue.nextTick()
+  assert.deepEqual(requests.map(req => req.options.params.window), [900, 900, 300, 604800])
+  assert.ok(requests[1].options.signal.aborted && requests[2].options.signal.aborted)
+  requests[1].resolve(history([sample(5)], { node_id:'old' }))
+  requests[2].resolve(history([sample(10)]))
+  await stale
+  assert.equal(requests.length, 4)
+  const day = 86400
+  const week = { interval_seconds: 60, to: sample(7 * day).collected_at }
+  requests[3].resolve(history([sample(4 * day), sample(5 * day)], week))
+  await new Promise(resolve => setImmediate(resolve))
+  const delta = state.refresh()
+  assert.deepEqual(requests[4].options.params, { window: 604800, after: baseTime + 5 * day * 1000 })
+  requests[4].resolve(history([sample(7 * day)], { ...week, from: sample(60).collected_at, to: sample(7 * day + 60).collected_at }))
+  await delta
+  const { from, to, points } = state.history.value
+  assert.equal(Date.parse(to) - Date.parse(from), 7 * day * 1000)
+  assert.deepEqual(points.map(item => item.collected_at), [sample(5 * day).collected_at, sample(7 * day).collected_at])
 })
 
 test('切换窗口丢弃迟到响应，离开页面后不写回历史，权限不足不展示清理操作', async t => {

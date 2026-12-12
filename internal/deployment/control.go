@@ -57,6 +57,7 @@ type RuntimeState struct {
 	Services            []dockerengine.ComposeServiceState `json:"services,omitempty"`
 	Usage               *RuntimeUsage                      `json:"usage,omitempty"`
 	usageContainers     []string
+	usageGeneration     string
 	usageEpoch          int64
 }
 

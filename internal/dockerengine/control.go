@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/client"
@@ -27,6 +28,8 @@ type RuntimeState struct {
 	Count                         int                   `json:"count"`
 	Services                      []ComposeServiceState `json:"services,omitempty"`
 	managedTarget, managedRelease string
+	usageStartedAt                *time.Time
+	usageRestartCount             int
 }
 
 // ContainerRuntimeState 按发布快照中的固定容器名读取状态，不接受浏览器传入任意 Docker 资源。
@@ -193,6 +196,7 @@ func inspectContainerRuntimeState(ctx context.Context, apiClient *client.Client,
 	state := RuntimeState{
 		Kind: "docker", ResourceID: result.Container.ID, Name: strings.TrimPrefix(result.Container.Name, "/"),
 		State: string(result.Container.State.Status), Running: result.Container.State.Running, Count: 1,
+		usageStartedAt: composeContainerTime(result.Container.State.StartedAt), usageRestartCount: result.Container.RestartCount,
 	}
 	if c := result.Container.Config; c != nil && c.Labels["edo.managed"] == "true" {
 		state.managedTarget, state.managedRelease = c.Labels["edo.deployment.target.id"], c.Labels["edo.deployment.id"]

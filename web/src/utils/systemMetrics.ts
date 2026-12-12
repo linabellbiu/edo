@@ -65,7 +65,9 @@ export function formatMetric(value: number | null, unit: MetricUnit, locale = 'z
 
 export function mergeMetricsHistory(previous: MetricsHistory | null, next: MetricsHistory, replace = false): MetricsHistory {
   const samples = new Map<number, SystemMetrics>()
-  const minimum = Date.parse(next.from), maximum = Date.parse(next.to), interval = next.interval_seconds * 1000
+  const maximum = Date.parse(next.to), interval = next.interval_seconds * 1000
+  // 七天视图保留完整时间轴，增量合并时也按服务端时间淘汰超过三天的旧样本。
+  const minimum = Math.max(Date.parse(next.from), maximum - 3 * 86400_000 + 1)
   const old = !replace && previous?.node_id === next.node_id && previous.interval_seconds === next.interval_seconds ? previous.points : []
   for (const sample of [...old, ...next.points]) {
     const timestamp = Date.parse(sample.collected_at)

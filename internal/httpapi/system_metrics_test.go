@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -29,7 +30,7 @@ type purgeQueueStub struct {
 func TestMetricsHistoryRejectsInvalidRangesAndHidesInternalErrors(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	for _, query := range []string{"?window=9999999999999999999999", "?window=10", "?window=900&after=not-a-time"} {
+	for _, query := range []string{"?window=9999999999999999999999", "?window=10", "?window=691200", "?window=300&window=900", "?window=900&after=not-a-time", "?after=1&after=2"} {
 		response := httptest.NewRecorder()
 		ctx, _ := gin.CreateTestContext(response)
 		ctx.Request = httptest.NewRequest(http.MethodGet, "/system/metrics/history"+query, nil)
@@ -65,7 +66,8 @@ func TestMetricsHistoryRequiresMonitorReadAndDoesNotGrantQueueActions(t *testing
 	defer cleanup()
 	const currentPath = "/api/v1/system/metrics"
 	const historyPath = currentPath + "/history?window=900"
-	for _, path := range []string{currentPath, historyPath} {
+	const weekPath = currentPath + "/history?window=604800"
+	for _, path := range []string{currentPath, historyPath, weekPath} {
 		if result := performJSONRequest(t, router, http.MethodGet, path, nil, nil); result.Code != http.StatusUnauthorized {
 			t.Fatalf("未登录可以读取监控数据: %s status=%d", path, result.Code)
 		}
@@ -79,7 +81,7 @@ func TestMetricsHistoryRequiresMonitorReadAndDoesNotGrantQueueActions(t *testing
 		t.Fatalf("登录失败: %d", login.Code)
 	}
 	cookie := login.Result().Cookies()[0]
-	for _, path := range []string{currentPath, historyPath} {
+	for _, path := range []string{currentPath, historyPath, weekPath} {
 		if result := performJSONRequest(t, router, http.MethodGet, path, nil, cookie); result.Code != http.StatusForbidden {
 			t.Fatalf("没有查看权限可以读取监控数据: %s status=%d", path, result.Code)
 		}
@@ -97,6 +99,19 @@ func TestMetricsHistoryRequiresMonitorReadAndDoesNotGrantQueueActions(t *testing
 	if err := json.Unmarshal(coldHistory.Body.Bytes(), &history); err != nil || coldHistory.Code != http.StatusOK ||
 		history.Latest != nil || history.Points == nil || len(history.Points) != 0 || dependencies.SystemMetrics.Current() != nil {
 		t.Fatalf("普通读取提前触发了采样或返回了虚假样本: status=%d data=%+v err=%v", coldHistory.Code, history, err)
+	}
+	for _, seconds := range []int{300, 900, 1800, 3600, 10800, 21600, 43200, 86400, 259200, 604800} {
+		result := performJSONRequest(t, router, http.MethodGet, currentPath+"/history?window="+strconv.Itoa(seconds), nil, cookie)
+		interval := 5
+		if seconds > 3600 {
+			interval = 60
+		}
+		var data systemmetrics.History
+		if err := json.Unmarshal(result.Body.Bytes(), &data); err != nil || result.Code != http.StatusOK ||
+			data.To.Sub(data.From) != time.Duration(seconds)*time.Second || data.IntervalSeconds != interval ||
+			data.Points == nil || len(data.Points) != 0 || data.Latest != nil || dependencies.SystemMetrics.Current() != nil {
+			t.Fatalf("系统监控时间轴、分辨率或空数据有误: window=%d status=%d data=%+v err=%v", seconds, result.Code, data, err)
+		}
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())

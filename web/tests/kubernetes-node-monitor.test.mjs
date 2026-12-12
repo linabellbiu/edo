@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 import ts from 'typescript'
 import {loadFrontend} from './acceptanceHarness.mjs'
+import * as monitorTimeRange from '../src/utils/monitorTimeRange.ts'
 const kubeAPI=loadFrontend('../src/api/kubernetes.ts')
 const source=readFileSync(new URL('../src/utils/kubernetesNode.ts',import.meta.url),'utf8'),module={exports:{}}
 new Function('require','module','exports',ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText)(()=>({}),module,module.exports)
@@ -45,6 +46,8 @@ function monitorState(){
  const source=readFileSync(new URL('../src/components/KubeNodeMonitor.vue',import.meta.url),'utf8')
  const code=ts.transpileModule(compileScript(parse(source).descriptor,{id:'node-monitor'}).content,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText
  const componentModule={exports:{}},modules={vue:{...vue,onMounted:fn=>hooks.mounted.push(fn),onBeforeUnmount:fn=>hooks.unmounted.push(fn)},'vue-i18n':{useI18n:()=>({t:key=>key,locale:vue.ref('zh-CN')})},'@/api/client':{get:(url,options)=>new Promise((resolve,reject)=>requests.push({url,options,resolve,reject}))},'@/api/kubernetes':{...kubeAPI,formatKubeCPU:value=>String(value??'—'),formatKubeMemory:value=>String(value??'—'),kubeErrorMessage:err=>err.message},'@/utils/kubernetesNode':module.exports,'@/stores/preferences':{usePreferencesStore:()=>({theme:'light'})},'echarts/core':{use(){},init:element=>({setOption:option=>options.set(element.selector,option),resize(){},dispose:()=>disposed.push(element.selector)})}}
+ modules['@/utils/monitorTimeRange']=monitorTimeRange
+ modules['@/stores/auth']={useAuthStore:()=>({user:null})}
  new Function('require','module','exports','document','getComputedStyle','ResizeObserver','requestAnimationFrame','cancelAnimationFrame','setInterval','clearInterval',code)(key=>modules[key]??{},componentModule,componentModule.exports,{addEventListener(){},removeEventListener(){}},()=>({getPropertyValue:key=>key==='--edo-primary'?'#526aff':'#758195'}),class{constructor(callback){resizeCallback=callback}observe(){}disconnect(){disconnected=true}},fn=>{frames.set(++frameID,fn);return frameID},id=>frames.delete(id),()=>1,()=>{})
  const scope=vue.effectScope(),props=vue.reactive({cluster:'c1',node:{metadata:{name:'worker',uid:'n1'}},autoRefresh:true,workloads:true})
  const state=scope.run(()=>componentModule.exports.default.setup(props,{expose(){}}))
@@ -59,6 +62,28 @@ test('节点监控切换窗口中止旧请求，迟到响应和关闭后响应�
  const third=ctx.state.load();ctx.stop();assert.equal(ctx.requests[2].options.signal.aborted,true)
  ctx.requests[2].resolve({data:{uid:'closed',points:[]}});await third
  assert.equal(ctx.state.history.value.uid,'n1')
+})
+test('节点时间下拉按秒传参，七天时间轴前四天留空，切换不改变集群、节点或 UID',async t=>{
+ const ctx=monitorState();t.after(ctx.stop);ctx.enableCharts()
+ const first=ctx.state.load()
+ assert.deepEqual(ctx.requests[0].options.params,{uid:'n1',window:900})
+ ctx.state.minutes.value=30
+ await vue.nextTick()
+ assert.equal(ctx.requests[1].options.params.window,1800)
+ ctx.state.minutes.value=10080
+ await vue.nextTick()
+ assert.ok(ctx.requests[0].options.signal.aborted&&ctx.requests[1].options.signal.aborted)
+ const req=ctx.requests[2]
+ assert.equal(req.url,'/kubernetes/clusters/c1/nodes/worker/metrics')
+ assert.deepEqual(req.options.params,{uid:'n1',window:604800})
+ const start=now-604800000
+ req.resolve({data:{uid:'n1',from:new Date(start).toISOString(),to:sample.collected_at,points:[sample],interval_seconds:60}})
+ ctx.requests[0].resolve({data:{uid:'old',points:[]}})
+ ctx.requests[1].resolve({data:{uid:'old',points:[]}})
+ await first;await ctx.state.render()
+ const cpu=ctx.options.get('[data-chart="cpu"]')
+ assert.equal(cpu.xAxis.min,start);assert.equal(cpu.xAxis.max,now)
+ assert.deepEqual(cpu.series[0].data,[[now,0]])
 })
 test('节点监控失败不把旧样本当成当前，缺少容量保持空值',async()=>{
  const ctx=monitorState();let promise=ctx.state.load();ctx.requests[0].resolve({data:{uid:'n1',points:[sample]}});await promise
