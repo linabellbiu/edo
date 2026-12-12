@@ -256,6 +256,10 @@ func emailCodeDigest(provider *model.IdentityProvider, address, code string) str
 }
 
 func sendLoginEmail(ctx context.Context, settings EmailSettings, address, code string) error {
+	return sendTextEmail(ctx, settings, address, "EDO 登录验证码", "你的 EDO 登录验证码是："+code+"。验证码 5 分钟内有效，请勿向他人透露。如非本人操作，请忽略此邮件。")
+}
+
+func sendTextEmail(ctx context.Context, settings EmailSettings, address, title, body string) error {
 	options := []smtp.Option{smtp.WithPort(settings.Port), smtp.WithTimeout(8 * time.Second), smtp.WithTLSPolicy(smtp.TLSMandatory), smtp.WithTLSConfig(&tls.Config{MinVersion: tls.VersionTLS12, ServerName: settings.Host})}
 	if settings.TLSMode == "tls" {
 		options = append(options, smtp.WithSSL())
@@ -274,8 +278,8 @@ func sendLoginEmail(ctx context.Context, settings EmailSettings, address, code s
 	if err := message.To(address); err != nil {
 		return err
 	}
-	message.Subject("EDO 登录验证码")
-	message.SetBodyString(smtp.TypeTextPlain, "你的 EDO 登录验证码是："+code+"。验证码 5 分钟内有效，请勿向他人透露。如非本人操作，请忽略此邮件。")
+	message.Subject(title)
+	message.SetBodyString(smtp.TypeTextPlain, body)
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	return client.DialAndSendWithContext(ctx, message)

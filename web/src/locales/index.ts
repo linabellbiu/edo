@@ -1,3 +1,4 @@
+import { applicationDomainZh, applicationDomainEn } from './applicationDomain'
 import { memberAccessZh, memberAccessEn } from './memberAccess'
 import { refreshControlZh, refreshControlEn } from './refreshControl'
 import { monitorTimeRangeZh, monitorTimeRangeEn } from './monitorTimeRange'
@@ -20,6 +21,7 @@ import { deploymentResourcesZh, deploymentResourcesEn } from './deploymentResour
 
 export const messages = {
   'zh-CN': {
+    applicationDomain: applicationDomainZh,
     refreshControl: refreshControlZh,
     monitorTimeRange: monitorTimeRangeZh,
     memberAccess: memberAccessZh,
@@ -203,7 +205,7 @@ export const messages = {
       autoRefresh: '自动更新', active: '已启用', inactive: '已停用', noDescription: '暂无应用说明', currentPipeline: '当前流水线', latestRun: '最近运行',
       currentNode: '当前任务', repository: '代码仓库', workflow: '流水线', commitMessage: 'Commit message：', codeStatus: '代码状态',
       lastChecked: '最近检查', configure: '配置', modify: '修改', pipeline: '流水线', checkUpdates: '检查更新', unbound: '未绑定', customWorkflow: '自定义流水线',
-      delete: '删除应用', deleteTitle: '删除应用“{name}”？', deleteHint: '应用和所属流水线将从管理列表移除。已部署的服务会继续运行，历史记录和制品会保留。', deleted: '应用已删除',
+      delete: '删除应用', deleteTitle: '删除应用“{name}”？', deleteHint: '应用和所属流水线将从管理列表移除，自动注册的域名及网关路由将释放。已部署的服务会继续运行，历史记录和制品会保留。', deleted: '应用已删除',
       showDetails: '展开详情', hideDetails: '收起详情', image: '镜像', containerStatus: '容器状态', terminal: '终端', terminalRunningOnly: '容器运行时才能打开终端',
       currentRun: '当前运行', linkedWorkflows: '关联流水线', enabledWorkflowCount: '{enabled}/{total} 条启用', noWorkflows: '尚未配置流水线',
       taskCount: '{count} 个任务', buildCount: '{count} 构建', deployCount: '{count} 部署', deploymentInstances: '部署实例', deploymentCount: '{count} 个运行位置', deploymentSummary: 'Docker、Docker Compose 或 Kubernetes',
@@ -299,6 +301,7 @@ export const messages = {
     },
   },
   'en-US': {
+    applicationDomain: applicationDomainEn,
     refreshControl: refreshControlEn,
     monitorTimeRange: monitorTimeRangeEn,
     memberAccess: memberAccessEn,
@@ -482,7 +485,7 @@ export const messages = {
       autoRefresh: 'Auto refresh', active: 'Enabled', inactive: 'Disabled', noDescription: 'No description', currentPipeline: 'Current pipeline', latestRun: 'Latest run',
       currentNode: 'Current task', repository: 'Repository', workflow: 'Pipelines', commitMessage: 'Commit message: ', codeStatus: 'Code status',
       lastChecked: 'Last checked', configure: 'Configure', modify: 'Edit', pipeline: 'Pipeline', checkUpdates: 'Check updates', unbound: 'Not linked', customWorkflow: 'Custom pipeline',
-      delete: 'Delete application', deleteTitle: 'Delete “{name}”?', deleteHint: 'The application and its pipelines will be removed from the management lists. Deployed services will continue running, and run history and artifacts will be retained.', deleted: 'Application deleted',
+      delete: 'Delete application', deleteTitle: 'Delete “{name}”?', deleteHint: 'The application and its pipelines will be removed from the management lists. Automatically registered domains and gateway routes will be released. Deployed services will continue running, and run history and artifacts will be retained.', deleted: 'Application deleted',
       showDetails: 'Show details', hideDetails: 'Hide details', image: 'Image', containerStatus: 'Container status', terminal: 'Terminal', terminalRunningOnly: 'The terminal is available only while the container is running',
       currentRun: 'Current run', linkedWorkflows: 'Linked pipelines', enabledWorkflowCount: '{enabled}/{total} enabled', noWorkflows: 'No pipelines configured',
       taskCount: '{count} tasks', buildCount: '{count} builds', deployCount: '{count} deploys', deploymentInstances: 'Deployment instances', deploymentCount: '{count} locations', deploymentSummary: 'Containers, Docker Compose services, and workloads',

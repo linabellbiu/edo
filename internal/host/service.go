@@ -38,6 +38,7 @@ var (
 	ErrHostNotFound            = errors.New("主机不存在")
 	ErrHostTestRequired        = errors.New("请先完成主机及所选能力测试")
 	ErrHostReferenced          = errors.New("主机或能力仍被部署配置引用，无法删除或移除")
+	ErrGatewayReferenced       = errors.New("主机仍用于域名网关，请先修改网关设置")
 	ErrCapabilityUnavailable   = errors.New("当前运行环境不支持所选主机能力")
 	ErrBuiltinHost             = errors.New("内置主机不允许执行此操作")
 	ErrHostFingerprintRequired = errors.New("已保存的 SSH 主机指纹缺失或无效，请先重新核验主机身份")
@@ -901,6 +902,9 @@ func (s *Service) Update(ctx context.Context, id string, input Input) (*Detail, 
 		if err := associationGuard(tx); err != nil {
 			return err
 		}
+		if err := protectGatewayHost(tx, existing.ID, &candidate); err != nil {
+			return err
+		}
 		if err := tx.Model(&model.Host{}).Where("uuid = ?", existing.ID).Updates(map[string]any{
 			"name": normalized.Name, "address": normalized.Address, "ssh_port": normalized.SSHPort,
 			"ssh_username": normalized.SSHUsername, "ssh_auth_type": normalized.SSHAuthType,
@@ -1086,6 +1090,34 @@ func (s *Service) prepareKubernetesHostSave(ctx context.Context, input Input, cu
 	return validator.ValidateHostForSave(ctx, input.KubernetesClusterID, current)
 }
 
+// 与域名策略保存共用主机行锁。暂停申请后仍需续证和释放，不能按开关过滤。
+func protectGatewayHost(tx *gorm.DB, id string, candidate *model.Host) error {
+	lock := clause.Locking{Strength: "UPDATE"}
+	var current model.Host
+	if err := tx.Clauses(lock).Select("uuid", "address", "ssh_port", "ssh_username", "ssh_host_key_fingerprint").
+		Take(&current, "uuid = ?", id).Error; err != nil {
+		slog.ErrorContext(tx.Statement.Context, "核对网关主机身份失败", "host_id", id, "err", err)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrHostNotFound
+		}
+		return err
+	}
+	if candidate != nil && candidate.Address == current.Address && candidate.SSHPort == current.SSHPort &&
+		candidate.SSHUsername == current.SSHUsername && candidate.SSHHostKeyFingerprint == current.SSHHostKeyFingerprint {
+		return nil
+	}
+	var policy model.DomainRegistrationPolicy
+	if err := tx.Clauses(lock).Select("uuid").Where("host_id = ? AND gateway = ?", id, "nginx").Limit(1).Find(&policy).Error; err != nil {
+		slog.ErrorContext(tx.Statement.Context, "核对主机网关引用失败", "host_id", id, "err", err)
+		return err
+	}
+	if policy.ID != "" {
+		slog.WarnContext(tx.Statement.Context, "主机仍被网关引用", "host_id", id, "policy_id", policy.ID, "err", ErrGatewayReferenced)
+		return errors.Join(ErrGatewayReferenced, ErrHostReferenced)
+	}
+	return nil
+}
+
 func (s *Service) SetActive(ctx context.Context, id string, active bool) error {
 	id = strings.TrimSpace(id)
 	var current model.Host
@@ -1100,6 +1132,11 @@ func (s *Service) SetActive(ctx context.Context, id string, active bool) error {
 	}
 	now := time.Now().UTC()
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if !active {
+			if err := protectGatewayHost(tx, id, nil); err != nil {
+				return err
+			}
+		}
 		result := tx.Model(&model.Host{}).Where("uuid = ?", id).
 			Updates(map[string]any{"is_active": active, "updated_at": now})
 		if result.Error != nil {
@@ -1111,7 +1148,7 @@ func (s *Service) SetActive(ctx context.Context, id string, active bool) error {
 		return tx.Model(&model.DockerEndpoint{}).Where("host_id = ?", id).
 			Updates(map[string]any{"is_active": active, "updated_at": now}).Error
 	}); err != nil {
-		if errors.Is(err, ErrHostNotFound) {
+		if errors.Is(err, ErrHostNotFound) || errors.Is(err, ErrGatewayReferenced) {
 			return err
 		}
 		return fmt.Errorf("修改主机状态失败: %w", err)
@@ -1151,6 +1188,9 @@ func (s *Service) Remove(ctx context.Context, id string) error {
 	}
 	now := time.Now().UTC()
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := protectGatewayHost(tx, id, nil); err != nil {
+			return err
+		}
 		if err := tx.Where("host_id = ?", id).Delete(&model.EnvironmentHost{}).Error; err != nil {
 			return err
 		}
@@ -1163,6 +1203,9 @@ func (s *Service) Remove(ctx context.Context, id string) error {
 		}
 		return tx.Delete(&model.Host{}, "uuid = ?", id).Error
 	}); err != nil {
+		if errors.Is(err, ErrHostNotFound) || errors.Is(err, ErrGatewayReferenced) {
+			return err
+		}
 		return fmt.Errorf("删除主机失败: %w", err)
 	}
 	return nil

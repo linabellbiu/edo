@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"gorm.io/gorm"
 
 	"edo/internal/access"
+	"edo/internal/applifetime"
 	"edo/internal/cicd"
 	"edo/internal/database"
 	"edo/internal/model"
@@ -75,6 +77,9 @@ func (s *Service) DeleteApplication(ctx context.Context, id string) error {
 		}
 		if err := tx.Where("application_id = ?", id).Delete(&model.ReleaseWorkflow{}).Error; err != nil {
 			return fmt.Errorf("删除应用所属流水线: %w", err)
+		}
+		if err := applifetime.MarkDomainReleasing(tx, id, time.Now().UTC()); err != nil {
+			return fmt.Errorf("登记应用域名回收: %w", err)
 		}
 		return tx.Delete(&model.Application{}, "uuid = ?", id).Error
 	})

@@ -21,6 +21,7 @@ import (
 	"golang.org/x/net/idna"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"edo/internal/model"
 	"edo/internal/secret"
@@ -98,11 +99,12 @@ const (
 )
 
 type Service struct {
-	db       *gorm.DB
-	secrets  *secret.Manager
-	registry *Registry
-	locksMu  sync.Mutex
-	locks    map[string]*domainOperationLock
+	runtimePorts RuntimePorts
+	db           *gorm.DB
+	secrets      *secret.Manager
+	registry     *Registry
+	locksMu      sync.Mutex
+	locks        map[string]*domainOperationLock
 }
 
 type domainOperationLock struct {
@@ -210,15 +212,26 @@ func (s *Service) UpdateProviderAccount(ctx context.Context, id string, input Pr
 }
 
 func (s *Service) SetProviderAccountActive(ctx context.Context, id string, active bool) error {
-	result := s.db.WithContext(ctx).Model(&model.DNSProviderAccount{}).Where("uuid = ?", id).
-		Updates(map[string]any{"is_active": active, "updated_at": time.Now().UTC()})
-	if result.Error != nil {
-		return fmt.Errorf("修改 DNS 厂商账号状态失败: %w", result.Error)
-	}
-	if result.RowsAffected != 1 {
-		return ErrProviderAccountMissing
-	}
-	return nil
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if !active {
+			var ids []string
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Model(&model.DNSDomain{}).Where("account_id = ?", id).Order("id").Pluck("uuid", &ids).Error; err != nil {
+				return err
+			}
+			if err := checkZoneFree(tx, ids); err != nil {
+				return err
+			}
+		}
+		result := tx.Model(&model.DNSProviderAccount{}).Where("uuid = ?", id).
+			Updates(map[string]any{"is_active": active, "updated_at": time.Now().UTC()})
+		if result.Error != nil {
+			return fmt.Errorf("修改 DNS 厂商账号状态失败: %w", result.Error)
+		}
+		if result.RowsAffected != 1 {
+			return ErrProviderAccountMissing
+		}
+		return nil
+	})
 }
 
 func (s *Service) DeleteProviderAccount(ctx context.Context, id string) error {
@@ -323,7 +336,12 @@ func (s *Service) UpdateDomain(ctx context.Context, id string, input DomainInput
 	}
 	now := time.Now().UTC()
 	updates := map[string]any{"account_id": account.ID, "name": name, "description": description, "updated_at": now}
-	if err := s.db.WithContext(ctx).Model(existing).Updates(updates).Error; err != nil {
+	if existing.AccountID != account.ID || existing.Name != name {
+		err = s.changeZone(ctx, id, true, func(tx *gorm.DB) error { return tx.Model(existing).Updates(updates).Error })
+	} else {
+		err = s.db.WithContext(ctx).Model(existing).Updates(map[string]any{"description": description, "updated_at": now}).Error
+	}
+	if err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
 			return nil, ErrDomainExists
 		}
@@ -335,26 +353,26 @@ func (s *Service) UpdateDomain(ctx context.Context, id string, input DomainInput
 }
 
 func (s *Service) SetDomainActive(ctx context.Context, id string, active bool) error {
-	result := s.db.WithContext(ctx).Model(&model.DNSDomain{}).Where("uuid = ?", id).
-		Updates(map[string]any{"is_active": active, "updated_at": time.Now().UTC()})
-	if result.Error != nil {
-		return fmt.Errorf("修改域名状态失败: %w", result.Error)
+	update := func(tx *gorm.DB) error {
+		result := tx.Model(&model.DNSDomain{}).Where("uuid = ?", id).Updates(map[string]any{"is_active": active, "updated_at": time.Now().UTC()})
+		if result.Error != nil {
+			return fmt.Errorf("修改域名状态失败: %w", result.Error)
+		}
+		if result.RowsAffected != 1 {
+			return ErrDomainNotFound
+		}
+		return nil
 	}
-	if result.RowsAffected != 1 {
-		return ErrDomainNotFound
+	if !active {
+		return s.changeZone(ctx, id, false, update)
 	}
-	return nil
+	return update(s.db.WithContext(ctx))
 }
 
 func (s *Service) DeleteDomain(ctx context.Context, id string) error {
-	result := s.db.WithContext(ctx).Delete(&model.DNSDomain{}, "uuid = ?", id)
-	if result.Error != nil {
-		return fmt.Errorf("删除域名失败: %w", result.Error)
-	}
-	if result.RowsAffected != 1 {
-		return ErrDomainNotFound
-	}
-	return nil
+	return s.changeZone(ctx, id, true, func(tx *gorm.DB) error {
+		return tx.Delete(&model.DNSDomain{}, "uuid = ?", id).Error
+	})
 }
 
 func (s *Service) ListRecords(ctx context.Context, domainID string) ([]Record, error) {
@@ -370,7 +388,15 @@ func (s *Service) ListRecords(ctx context.Context, domainID string) ([]Record, e
 	if err != nil {
 		return nil, providerFailure(domain.Account.Provider, "list_records", err)
 	}
-	return toRecords(domain.Name, records), nil
+	managed, err := s.managedNames(ctx, domain)
+	if err != nil {
+		return nil, err
+	}
+	result := toRecords(domain.Name, records)
+	for i := range result {
+		result[i].ReadOnly = result[i].ReadOnly || managed[result[i].Name]
+	}
+	return result, nil
 }
 
 func (s *Service) CreateRecord(ctx context.Context, domainID string, input RecordInput) (*Record, error) {
@@ -394,6 +420,9 @@ func (s *Service) CreateRecord(ctx context.Context, domainID string, input Recor
 		return nil, providerFailure(domain.Account.Provider, "read_before_create", err)
 	}
 	newRR := canonicalRR(record.RR(), domain.Name)
+	if err := s.protect(ctx, domain, newRR.Name); err != nil {
+		return nil, err
+	}
 	groupSize := 0
 	for _, item := range existing {
 		rr := canonicalRR(item.RR(), domain.Name)
@@ -441,6 +470,9 @@ func (s *Service) UpdateRecord(ctx context.Context, domainID, recordID string, i
 		return nil, ErrRecordNotFound
 	}
 	target := canonicalRR(existing[targetIndex].RR(), domain.Name)
+	if err := s.protect(ctx, domain, target.Name); err != nil {
+		return nil, err
+	}
 	if isReadOnlyRecord(target) || isReadOnlyRecord(canonicalRR(desired.RR(), domain.Name)) {
 		return nil, ErrRecordReadOnly
 	}
@@ -516,6 +548,9 @@ func (s *Service) DeleteRecord(ctx context.Context, domainID, recordID string) e
 		return ErrRecordNotFound
 	}
 	target := canonicalRR(existing[targetIndex].RR(), domain.Name)
+	if err := s.protect(ctx, domain, target.Name); err != nil {
+		return err
+	}
 	if isReadOnlyRecord(target) {
 		return ErrRecordReadOnly
 	}

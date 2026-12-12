@@ -111,6 +111,8 @@ func (h notificationHandler) list(c *gin.Context) {
 func (h notificationHandler) writeError(c *gin.Context, operation string, err error) {
 	h.logger.Warn("通知操作失败", "operation", operation, "request_id", requestIDFrom(c), "channel_id", c.Param("id"), "err", err)
 	switch {
+	case errors.Is(err, notification.ErrEmailChannel):
+		writeError(c, http.StatusBadRequest, "invalid_notification_mail", notification.ErrEmailChannel.Error())
 	case errors.Is(err, notification.ErrInvalidChannel):
 		writeError(c, http.StatusBadRequest, "invalid_notification_channel", notification.ErrInvalidChannel.Error())
 	case errors.Is(err, notification.ErrTokenRebindRequired):

@@ -32,7 +32,10 @@ func projectScope(service *access.Service, logger *slog.Logger) gin.HandlerFunc 
 		path := strings.TrimPrefix(c.Request.URL.Path, "/api/v1")
 		// 监控目录按部门共享；仅创建时校验可选的业务来源项目，不以它过滤目录。
 		monitorSource := path == "/monitor-rules" && c.Request.Method == http.MethodPost && (c.GetHeader("X-EDO-Project-ID") != "" || c.Query("project_id") != "")
-		business := monitorSource || path == "/sql-changes" || strings.HasPrefix(path, "/sql-changes/") || path == "/delivery-variables" || strings.HasPrefix(path, "/delivery-variables/") || path == "/application-databases" || strings.HasPrefix(path, "/application-databases/") || path == "/environment-policies" || strings.HasPrefix(path, "/environment-policies/")
+		// DNS 目录保持部门可见，自动注册开关和网关策略由当前项目分别管理。
+		registration := strings.HasPrefix(path, "/dns/domains/") && strings.HasSuffix(path, "/registration")
+		domainList := path == "/dns/domains" && c.Request.Method == http.MethodGet && (c.GetHeader("X-EDO-Project-ID") != "" || c.Query("project_id") != "")
+		business := registration || domainList || monitorSource || path == "/sql-changes" || strings.HasPrefix(path, "/sql-changes/") || path == "/delivery-variables" || strings.HasPrefix(path, "/delivery-variables/") || path == "/application-databases" || strings.HasPrefix(path, "/application-databases/") || path == "/environment-policies" || strings.HasPrefix(path, "/environment-policies/")
 		business = business || path == "/project-resource-transfers" || strings.HasPrefix(path, "/project-resource-transfers/") || path == "/hosts/workflows"
 		for _, prefix := range []string{"/delivery-defaults", "/git-credentials", "/repositories", "/applications", "/workflows", "/workflow-templates", "/workflow-presets", "/workflow-runtime-versions", "/build-plans", "/image-registries", "/deployment-plans", "/release-plans", "/pipeline-runs", "/artifacts", "/deployments", "/notification-channels", "/notifications", "/schedules", "/tasks", "/events", "/assistant"} {
 			if path == prefix || strings.HasPrefix(path, prefix+"/") {

@@ -27,6 +27,7 @@ import DeploymentPlanReferencePreview from '@/components/DeploymentPlanReference
 import { apiErrorMessage } from '@/api/resources'
 import WorkflowPresetModal from '@/components/WorkflowPresetModal.vue'
 import { useAuthStore } from '@/stores/auth'
+import type { ChannelType } from '@/types/applicationDomain'
 import type { BuiltinVariableCatalog, BuiltinVariableDefinition } from '@/types/builtinVariables'
 import type {
   PipelineBuildPlan,
@@ -76,7 +77,7 @@ interface DeploymentPlan extends WorkflowDeploymentPlan {
 interface NotificationChannel {
   id: string
   name: string
-  type: 'webhook'
+  type: ChannelType
   has_token?: boolean
   is_active: boolean
 }
@@ -346,7 +347,7 @@ const builtinVariableCatalogReady = computed(() => !builtinVariableLoading.value
 const notificationChannelOptions = computed(() => activeNotificationChannels.value.map(item => ({
   value: item.id,
   label: item.name,
-  detail: item.type === 'webhook' ? 'Webhook' : item.type,
+  detail: ({webhook:'Webhook', feishu:'飞书', dingtalk:'钉钉', wecom:'企业微信', email:'邮件'})[item.type] ?? item.type,
 })))
 const draftStructureValid = computed(() => sources.value.length === 1 && stages.value.length > 0 && stages.value.every(stage => stage.tasks.length > 0))
 const taskGroups = computed(() => {

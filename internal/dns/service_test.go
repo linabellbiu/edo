@@ -287,7 +287,7 @@ func newDNSTestServiceForProvider(t *testing.T, providerCode model.DNSProvider) 
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}
 	t.Cleanup(func() { _ = database.Close(db) })
-	if err := db.AutoMigrate(&model.DNSProviderAccount{}, &model.DNSDomain{}); err != nil {
+	if err := db.AutoMigrate(&model.DNSProviderAccount{}, &model.DNSDomain{}, &model.ApplicationDomain{}, &model.DomainRegistrationPolicy{}); err != nil {
 		t.Fatalf("初始化 DNS 测试表失败: %v", err)
 	}
 	manager, err := secret.New(base64.StdEncoding.EncodeToString(make([]byte, 32)))

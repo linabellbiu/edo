@@ -9,7 +9,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { Modal, message } from 'ant-design-vue'
 import { isAxiosError } from 'axios'
 import { v4 as uuidv4 } from 'uuid'
-import { ArrowUpRight, Box, Boxes, ChevronDown, ChevronRight, Clock3, FileText, FolderInput, GitBranch, Layers3, Minus, Plus, Power, RefreshCw, RotateCw, Search, Server, Settings2, TerminalSquare, Trash2, Workflow } from 'lucide-vue-next'
+import { ArrowUpRight, Box, Boxes, ChevronDown, ChevronRight, Clock3, FileText, FolderInput, GitBranch, Globe2, Layers3, Minus, Plus, Power, RefreshCw, RotateCw, Search, Server, Settings2, TerminalSquare, Trash2, Workflow } from 'lucide-vue-next'
 
 import client from '@/api/client'
 import { subscribeDeliveryEvents } from '@/utils/deliveryEvents'
@@ -38,6 +38,9 @@ import { APPLICATION_STATUS_FILTERS, applicationRefreshInterval, readApplication
 import ApplicationVersions from '@/components/ApplicationVersions.vue'
 import ApplicationInstanceUsage from '@/components/ApplicationInstanceUsage.vue'
 import ResourceLoadStatus from '@/components/ResourceLoadStatus.vue'
+import ApplicationDomainDrawer from '@/components/ApplicationDomainDrawer.vue'
+import ApplicationDomainSummary from '@/components/ApplicationDomainSummary.vue'
+import type { DomainSummary } from '@/types/applicationDomain'
 import ApplicationProjectAssignmentModal from '@/components/ApplicationProjectAssignmentModal.vue'
 import type { ApplicationProjectAssignmentResult } from '@/types/applicationProjectAssignment'
 import PipelineLogDrawer from '@/components/PipelineLogDrawer.vue'
@@ -132,6 +135,9 @@ const applications=ref<Application[]>([]),repositories=ref<Repository[]>([]),cre
 const loading=ref(false),saving=ref(false),workflowRemovalID=ref(''),resourceMutationID=ref(''),formOpen=ref(false),editingID=ref(''),selectedWorkflowTemplateID=ref(''),registryTested=ref(false),testing=ref(false),repositoryTestingID=ref(''),manualApplicationID=ref(''),manualWorkflowID=ref(''),commitOpen=ref(false),commitOptions=ref<Array<{ref:string;name:string;sha:string;kind:'branch'|'tag'}>>([]),manualArtifacts=ref<ManualArtifact[]>([]),manualExecutionMode=ref<'code'|'artifact'>('code'),selectedArtifactID=ref(''),manualReferenceError=ref(''),selectedRef=ref(''),selectedSource=ref(''),manualSources=ref<Array<{id:string;name:string;environment?:string}>>([]),currentRun=ref<Run|null>(null),currentRunSelectionKey=ref(''),selectedRunID=ref(''),log=ref({open:false,runID:'',nodeID:'',title:'',status:''})
 const expandedApplications=ref<Record<string,boolean>>({}),expandedDeployments=ref<Record<string,boolean>>({}),dockerRuntimeContainers=ref<Record<string,DockerContainerRecord[]>>({}),dockerRuntimeLoading=ref<Record<string,boolean>>({}),dockerRuntimeLoaded=ref<Record<string,boolean>>({}),dockerRuntimeErrors=ref<Record<string,string>>({})
 type ApplicationDetailTab='workflows'|'deployments'|'environment'|'versions'
+const applicationDomains=ref<Record<string,DomainSummary>>({})
+const domainAppID=ref(''),domainTab=ref<'domain'|'lifetime'>('domain')
+const domainApp=computed(()=>applications.value.find(item=>item.id===domainAppID.value))
 const applicationSearch=ref(''),applicationFilter=ref<ApplicationStatusFilter>('all')
 const applicationRefreshMode=ref<ApplicationRefreshMode>('auto'),applicationManualRefreshing=ref(false)
 let applicationManualRefreshRevision=0
@@ -199,7 +205,7 @@ function cancelResourceReads(){for(const request of resourceRequests.values())re
 let resourceStatusDialog:ReturnType<typeof Modal.confirm>|undefined
 function resourceScopeKey(){return JSON.stringify([planExecutionScopeIdentity.value,planExecutionEpoch,selectedResourceProject()])}
 function resourceReadOptions(){return {headers:{'X-EDO-Project-ID':planExecutionSelectedProject.value}}}
-function resetResourceStatus(){cancelResourceReads();runListError.value='';if(resourceStatusDialog)resourceMutationID.value='';resourceStatusDialog?.destroy();resourceStatusDialog=undefined;resourceLoadedScope='';resourceLoadingScope='';resourceRefreshRevision++;loading.value=false;resourceReady.value={};locationHosts.value=[];locationClusters.value=[];if(['applications','repositories'].includes(props.section)){applications.value=[];repositories.value=[];deployments.value=[];deploymentPlans.value=[];runs.value=[];closeApplicationDetails()}}
+function resetResourceStatus(){cancelResourceReads();domainAppID.value='';applicationDomains.value={};runListError.value='';if(resourceStatusDialog)resourceMutationID.value='';resourceStatusDialog?.destroy();resourceStatusDialog=undefined;resourceLoadedScope='';resourceLoadingScope='';resourceRefreshRevision++;loading.value=false;resourceReady.value={};locationHosts.value=[];locationClusters.value=[];if(['applications','repositories'].includes(props.section)){applications.value=[];repositories.value=[];deployments.value=[];deploymentPlans.value=[];runs.value=[];closeApplicationDetails()}}
 const DEFAULT_APPLICATION_POLL_INTERVAL=3
 const workflowPickerOpen=ref(false)
 const appForm=reactive({name:'',description:'',repository_id:'',workflow_template_id:'',poll_interval_seconds:DEFAULT_APPLICATION_POLL_INTERVAL})
@@ -241,6 +247,17 @@ const applicationAssignmentOpen=ref(false),applicationAssignmentID=ref('')
 let applicationAssignmentScope=''
 function ownsApplication(application:Application){return (application.owner_project_id||application.project_id)===planExecutionSelectedProject.value&&(!application.access_project_id||application.access_project_id===planExecutionSelectedProject.value)}
 function managesApplication(application:Application){return Boolean(auth.user?.is_superuser||ownsApplication(application))&&(!application.access_project_id||application.access_project_id===planExecutionSelectedProject.value)}
+function canManageDomain(application:Application){
+ return props.section==='applications'&&canUpdate.value&&auth.canAny(['application.read'])&&managesApplication(application)
+}
+function openApplicationDomain(application:Application,tab:'domain'|'lifetime'='domain'){
+ if(!resourceFormIdentityReady()||resourceLoadedScope!==resourceScopeKey()||!canManageDomain(application)){
+  message.warning(t('applicationDomain.forbidden'));return
+ }
+ closeApplicationDetails()
+ domainTab.value=tab
+ domainAppID.value=application.id
+}
 function canAssignApplication(application:Application){return canAssignApplications.value&&managesApplication(application)}
 function canDeleteApplication(application:Application){return canDelete.value&&managesApplication(application)}
 function openApplicationAssignment(application:Application){
@@ -653,7 +670,7 @@ function matchesApplicationFilter(card:ApplicationCard,filter:ApplicationStatusF
 }
 const searchedApplicationCards=computed(()=>{
  const query=applicationSearch.value.trim().toLocaleLowerCase()
- return applicationCards.value.filter(card=>!query||[card.application.name,card.application.description,card.repository?.name,...card.workflowSummaries.map(item=>item.workflow.name)].some(value=>value?.toLocaleLowerCase().includes(query)))
+ return applicationCards.value.filter(card=>!query||[card.application.name,card.application.description,applicationDomains.value[card.application.id]?.binding?.name,card.repository?.name,...card.workflowSummaries.map(item=>item.workflow.name)].some(value=>value?.toLocaleLowerCase().includes(query)))
 })
 const applicationFilters=computed(()=>APPLICATION_STATUS_FILTERS.map(key=>({key,label:t(`applicationWorkspace.filters.${key}`),count:searchedApplicationCards.value.filter(card=>matchesApplicationFilter(card,key)).length})))
 const applicationFilterOptions=computed(()=>applicationFilters.value.map(filter=>({value:filter.key,label:`${filter.label} (${filter.count})`})))
@@ -1510,7 +1527,11 @@ function readResourceList<T>(key:string,field:string,target:Ref<T[]>,permission:
    const result=await readResourceAfterAuthorization(()=>client.get<Record<string,T[]>>(path,{...resourceReadOptions(),signal:controller.signal}),controller.signal,current)
    if(!result)return
    const {data}=result
-   if(current()){target.value=data[field]||[];resourceReady.value[key]=true;delete resourceErrors.value[key];if(key===props.section)resourceLoadedScope=resourceScopeKey()}
+   if(current()){
+    target.value=data[field]||[]
+    if(key==='applications'&&props.section==='applications')applicationDomains.value=(data as {application_domains?:Record<string,DomainSummary>}).application_domains||{}
+    resourceReady.value[key]=true;delete resourceErrors.value[key];if(key===props.section)resourceLoadedScope=resourceScopeKey()
+   }
   }catch(error){if(current()){resourceErrors.value[key]=apiErrorMessage(error);if(key===props.section)resourceLoadedScope=''}}
   finally{const request=resourceRequests.get(key);if(request?.controller===controller){const again=current()&&request.again;resourceRequests.delete(key);delete resourcePending.value[key];if(again)void readResourceList(key,field,target,permission,path)}}
  })()
@@ -2177,10 +2198,22 @@ function openApplicationFromRun(run:Run){
 }
 async function revealActiveApplication(){
  const applicationID=activeApplicationID.value
- if(!applicationID||!applications.value.some(item=>item.id===applicationID))return
+ if(!applicationID)return
+ const access=route.query.access==='1'
+ if(access&&route.query.project!==planExecutionSelectedProject.value){message.warning(t('applicationDomain.project'));return}
+ if(!applications.value.some(item=>item.id===applicationID)){
+  if(access&&!loading.value)message.warning(t('applicationDomain.forbidden'))
+  return
+ }
  if(!visibleApplicationCards.value.some(card=>card.application.id===applicationID))resetApplicationFilters()
  const card=applicationCards.value.find(item=>item.application.id===applicationID)
- if(card){applicationPageState.current=Math.floor(visibleApplicationCards.value.indexOf(card)/applicationPageState.pageSize)+1;toggleApplicationDetails(card)}
+ if(card){
+  applicationPageState.current=Math.floor(visibleApplicationCards.value.indexOf(card)/applicationPageState.pageSize)+1
+  if(access){
+   if(!ownsApplication(card.application)){message.warning(t('applicationDomain.project'));return}
+   openApplicationDomain(card.application,'lifetime')
+  }else toggleApplicationDetails(card)
+ }
  await nextTick()
  document.getElementById(`application-${applicationID}`)?.scrollIntoView({behavior:'instant',block:'nearest'})
 }
@@ -2738,7 +2771,7 @@ watch([()=>auth.authorizationReady,()=>auth.canAny(['build_plan.read']),()=>auth
 },{flush:'sync'})
 watch([selectedBuildPlanID,artifactApplicationID,buildPlanView],()=>{resetArtifactRequests();void loadArtifacts()})
 watch(()=>route.query.create,consumeBuildCreateRequest)
-watch(()=>route.query.application,()=>{void revealActiveApplication()})
+watch([()=>route.query.application,()=>route.query.access,()=>route.query.project],()=>{domainAppID.value='';void revealActiveApplication()})
 watch(()=>route.query.delivery_kind,consumeDeliveryRequest)
 watch(()=>route.query.run,()=>{void revealRequestedRun()})
 watch(releaseView,(view,previous)=>{if(props.section==='release-plans'&&previous==='runs'&&view==='plans')queueDeliveryRefresh()})
@@ -2785,7 +2818,8 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
         <span class="apps-mark"><Boxes :size="18"/></span>
         <div class="apps-identity-copy">
           <div class="apps-title"><a-tooltip :title="card.application.name" :mouse-enter-delay="0.1"><button class="resource-name" @click="toggleApplicationDetails(card, 'workflows')">{{ card.application.name }}</button></a-tooltip><span v-if="!card.application.is_active" class="apps-inactive">{{ t('applicationCard.inactive') }}</span></div>
-          <a-tooltip :title="card.application.description" :mouse-enter-delay="0.1"><p class="apps-description">{{ card.application.description||t('applicationCard.noDescription') }}</p></a-tooltip>
+          <ApplicationDomainSummary v-if="applicationDomains[card.application.id]?.binding || applicationDomains[card.application.id]?.lifetime?.expires_at" :summary="applicationDomains[card.application.id]"/>
+          <a-tooltip v-if="card.application.description || !(applicationDomains[card.application.id]?.binding || applicationDomains[card.application.id]?.lifetime?.expires_at)" :title="card.application.description" :mouse-enter-delay="0.1"><p class="apps-description">{{ card.application.description||t('applicationCard.noDescription') }}</p></a-tooltip>
         </div>
       </div>
       <a-tooltip v-else-if="column.key==='repository'" :title="card.repository?.name" :mouse-enter-delay="0.1"><button type="button" class="apps-link apps-repository" :disabled="!card.repository||!auth.canAny(['repository.read'])" @click="openApplicationLink(card)"><GitBranch :size="14"/><span>{{ card.repository?.name||(card.application.repository_id?t('applicationCard.repository'):t('applicationCard.unbound')) }}</span><ArrowUpRight v-if="card.repository&&auth.canAny(['repository.read'])" :size="12"/></button></a-tooltip>
@@ -2809,6 +2843,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
         <button type="button" :class="{'is-selected':applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='workflows'}" :aria-label="t('applicationCard.linkedWorkflows')+'：'+card.application.name" :aria-expanded="applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='workflows'" :aria-controls="applicationDetailsOpen(card.application.id)?`application-details-${card.application.id}`:undefined" @click="toggleApplicationDetails(card,'workflows')"><Workflow :size="14"/>{{ t('applicationCard.pipeline') }}<span class="apps-count">{{ card.workflowSummaries.length }}</span></button>
         <button type="button" :class="{'is-selected':applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='deployments'}" :aria-label="t('applicationCard.deploymentInstances')+'：'+card.application.name" :aria-expanded="applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='deployments'" :aria-controls="applicationDetailsOpen(card.application.id)?`application-details-${card.application.id}`:undefined" @click="toggleApplicationDetails(card,'deployments')"><Boxes :size="14"/>{{ t('applicationWorkspace.instances') }}<span v-if="canReadDeployments" class="apps-count">{{ card.countReady?card.deploymentInstances.length:'—' }}</span></button>
         <button v-if="canReadApplicationConfiguration" type="button" :class="{'is-selected':applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='environment'}" :aria-label="t('applicationWorkspace.environmentConfiguration')+'：'+card.application.name" :aria-expanded="applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='environment'" :aria-controls="applicationDetailsOpen(card.application.id)?`application-details-${card.application.id}`:undefined" @click="toggleApplicationDetails(card,'environment')"><Settings2 :size="14" aria-hidden="true"/>{{ t('applicationWorkspace.environmentVariables') }}</button>
+        <button v-if="canManageDomain(card.application)" type="button" :aria-label="t('applicationDomain.title')+' · '+card.application.name" @click="openApplicationDomain(card.application)"><Globe2 :size="14" aria-hidden="true"/>{{ t('applicationDomain.title') }}</button>
       </div>
       <ResourceRowActions v-else-if="column.key==='actions'" :more="canReadVersions||canUpdate||canDeleteApplication(card.application)||canAssignApplication(card.application)||(canUseMarket&&ownsApplication(card.application)&&card.application.is_active)" :loading="resourceMutationID===card.application.id">
         <a-button v-if="canExecute" size="small" :loading="checkingApplicationIDs[card.application.id]" :disabled="card.sync.live" @click="checkApplicationUpdates(card.application)">{{ t('applicationCard.checkUpdates') }}</a-button>
@@ -3462,6 +3497,8 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 <ComposeContainerControlModal v-model:open="containerControlDialog.open" :deploymentID="containerControlDialog.deploymentID" :containerID="containerControlDialog.containerID" :action="containerControlDialog.action" @completed="containerControlCompleted"/>
 <ContainerLogDrawer :source-deployment-i-d="composeStream?.deploymentID" v-model:open="containerLogs.open" :title="containerLogs.title" :path="containerLogs.path"/>
 <TerminalDrawer :source-deployment-i-d="composeStream?.deploymentID" v-model:open="terminal.open" :title="terminal.title" :path="terminal.path"/>
+<ApplicationDomainDrawer v-if="domainApp && canManageDomain(domainApp)" :key="resourceScopeKey()+domainApp.id" :application="domainApp" :initial-tab="domainTab"
+  :can-create-channel="ownsApplication(domainApp)&&auth.canAny(['notification.create'])" @close="domainAppID=''" @changed="resourceReaders.applications()"/>
 <ApplicationProjectAssignmentModal v-if="applicationAssignmentOpen" v-model:open="applicationAssignmentOpen" :applicationID="applicationAssignmentID" @completed="applicationProjectsAssigned" />
 </section></template>
 

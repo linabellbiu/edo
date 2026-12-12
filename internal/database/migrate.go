@@ -459,6 +459,9 @@ var migrations = []migration{
 		// 保留用户直授与项目原归属，不将项目所属部门自动转为全员授权。
 		return tx.AutoMigrate(&model.ProjectDepartment{})
 	}},
+	{version: "202612120094", up: func(tx *gorm.DB) error {
+		return tx.AutoMigrate(&model.DomainRegistrationPolicy{}, &model.ApplicationDomain{}, &model.ApplicationLifetime{})
+	}},
 }
 
 func migrateGitCredentialScopes(tx *gorm.DB) error {

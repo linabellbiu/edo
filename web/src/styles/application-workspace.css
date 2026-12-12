@@ -63,6 +63,10 @@
 .apps-resource-switch button.is-selected { border-color: color-mix(in srgb, var(--edo-primary) 30%, var(--edo-border)); }
 .apps-count { font-size: 12px; font-variant-numeric: tabular-nums; }
 .apps-table .apps-status, .apps-table .apps-cell-stack .apps-time { white-space: normal; }
+@container applications (max-width: 1440px) {
+  .apps-resource-switch:has(> button:nth-child(4)) { display: grid; grid-template-columns: repeat(2, minmax(0, max-content)); }
+  .apps-resource-switch:has(> button:nth-child(4)) button { white-space: normal; }
+}
 @container applications (max-width: 1280px) {
   .apps-table :deep(.ant-table-thead > tr > th),
   .apps-table :deep(.ant-table-tbody > tr.apps-table-row > td) { padding-inline: 8px; }

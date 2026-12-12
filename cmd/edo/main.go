@@ -26,6 +26,7 @@ import (
 	"edo/internal/access"
 	"edo/internal/account"
 	"edo/internal/applicationassignment"
+	"edo/internal/applifetime"
 	artifactmanager "edo/internal/artifact"
 	"edo/internal/assistant"
 	"edo/internal/audit"
@@ -593,6 +594,7 @@ func runServer(ctx context.Context, cfg config.Config, logger *slog.Logger, runt
 		resources.Redis.Key("lock", "deployment"),
 		logger,
 	)
+	dnsService.ConfigureRuntimePorts(deploymentService)
 	deploymentService.ConfigureUsageHistory(resources.Redis.Client(), resources.Redis.Key("deployment", "usage"))
 	deploymentService.ConfigureReleaseVariables(secretManager, accessService)
 	environmentService := environmentmanager.NewService(resources.Database, deploymentService)
@@ -615,6 +617,7 @@ func runServer(ctx context.Context, cfg config.Config, logger *slog.Logger, runt
 	}
 	terminalService := terminal.NewService(dockerService, kubernetesService, cfg.Runtime.TerminalMaxDuration)
 	notificationService := notification.NewService(resources.Database, secretManager, nil, cfg.NATS.MaxAttempts)
+	lifetimeService := applifetime.NewService(resources.Database, notificationService)
 	pipelineService.ConfigureNotifications(notificationService)
 	monitorService := monitor.NewService(resources.Database, secretManager, notificationService, nil, cfg.NATS.MaxAttempts, logger)
 	schedulerService := scheduler.NewService(resources.Database, notificationService, cfg.NATS.MaxAttempts, logger)
@@ -679,6 +682,7 @@ func runServer(ctx context.Context, cfg config.Config, logger *slog.Logger, runt
 		Configurations:         configurationService,
 		Credentials:            credentialService,
 		DNS:                    dnsService,
+		Lifetimes:              lifetimeService,
 		Notifications:          notificationService,
 		Monitors:               monitorService,
 		Scheduler:              schedulerService,
@@ -733,6 +737,21 @@ func runServer(ctx context.Context, cfg config.Config, logger *slog.Logger, runt
 	startBackground("server_k3s_installations", func() error { return k3sService.Run(serviceCtx) })
 	startBackground("server_outbox", func() error { return publisher.Run(serviceCtx) })
 	startBackground("server_task_consumer", func() error { return taskWorker.Run(serviceCtx) })
+	startBackground("server_application_domains", func() error { return dnsmanager.NewController(dnsService).Run(serviceCtx) })
+	startBackground("server_application_lifetimes", func() error {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			if err := lifetimeService.Sweep(serviceCtx); err != nil && serviceCtx.Err() == nil {
+				logger.ErrorContext(serviceCtx, "处理应用期限失败", "err", err)
+			}
+			select {
+			case <-serviceCtx.Done():
+				return nil
+			case <-ticker.C:
+			}
+		}
+	})
 	startBackground("server_repository_checks", func() error { pipelineService.RunRepositoryChecks(serviceCtx); return nil })
 	startBackground("server_application_watcher", func() error {
 		pipelineService.RunWatcher(serviceCtx, cfg.Scheduler.PollInterval)

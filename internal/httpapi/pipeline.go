@@ -10,10 +10,12 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"edo/internal/access"
+	"edo/internal/applifetime"
 	"edo/internal/cicd"
 	"edo/internal/configfile"
 	"edo/internal/credential"
 	"edo/internal/deployment"
+	dnsmanager "edo/internal/dns"
 	"edo/internal/infrastructure"
 	"edo/internal/kube"
 	"edo/internal/model"
@@ -22,6 +24,7 @@ import (
 )
 
 type pipelineHandler struct {
+	dns        *dnsmanager.Service
 	realtime   *realtime.Bus
 	streamAuth func(*gin.Context) func() bool
 	service    *pipeline.Service
@@ -147,7 +150,16 @@ func (h pipelineHandler) listApplications(c *gin.Context) {
 		h.writeError(c, "application_list", err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"applications": applications})
+	response := gin.H{"applications": applications}
+	if h.dns != nil {
+		summaries, err := h.dns.Summaries(c.Request.Context(), applications)
+		if err != nil {
+			h.writeError(c, "application_domain_list", err)
+			return
+		}
+		response["application_domains"] = summaries
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 func (h pipelineHandler) createApplication(c *gin.Context) {
@@ -925,6 +937,8 @@ func (h pipelineHandler) writeError(c *gin.Context, operation string, err error)
 		writeError(c, http.StatusConflict, "deployment_plan_in_use", err.Error())
 	case errors.Is(err, pipeline.ErrApplicationNotFound):
 		writeError(c, http.StatusNotFound, "application_not_found", err.Error())
+	case errors.Is(err, applifetime.ErrExpired):
+		writeError(c, http.StatusConflict, "application_expired", applifetime.ErrExpired.Error())
 	case errors.Is(err, pipeline.ErrApplicationRunning):
 		writeError(c, http.StatusConflict, "application_running", pipeline.ErrApplicationRunning.Error())
 	case errors.Is(err, pipeline.ErrApplicationInUse):

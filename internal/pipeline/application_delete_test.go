@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -16,6 +17,11 @@ func TestDeleteApplicationProtectsReferencesAndRetainsHistory(t *testing.T) {
 	ctx := context.Background()
 	app, err := s.CreateApplication(ctx, "admin", ApplicationInput{Name: "archive_example", RepositoryID: repositoryID})
 	if err != nil {
+		t.Fatal(err)
+	}
+	until := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	binding := model.ApplicationDomain{ID: uuid.NewString(), ProjectID: app.ProjectID, DepartmentID: app.DepartmentID, ApplicationID: app.ID, Name: "demo.example.com", DomainID: uuid.NewString(), Status: "active", NextAttempt: until, Claim: uuid.NewString(), ClaimUntil: &until}
+	if err := db.Create(&binding).Error; err != nil {
 		t.Fatal(err)
 	}
 	run := model.PipelineRun{ID: uuid.NewString(), ApplicationID: app.ID, WorkflowID: app.Workflows[0].ID, Status: model.PipelineRunRunning}
@@ -38,8 +44,15 @@ func TestDeleteApplicationProtectsReferencesAndRetainsHistory(t *testing.T) {
 	if err := s.DeleteReleasePlan(ctx, plan.ID); err != nil {
 		t.Fatal(err)
 	}
+	var current model.ApplicationDomain
+	if err := db.Take(&current, "uuid = ?", binding.ID).Error; err != nil || current.Status != "active" {
+		t.Fatalf("拒绝删除时不应回收域名: %+v %v", current, err)
+	}
 	if err := s.DeleteApplication(ctx, app.ID); err != nil {
 		t.Fatal(err)
+	}
+	if err := db.Take(&current, "uuid = ?", binding.ID).Error; err != nil || current.Status != "releasing" || current.Message != "正在释放域名" || !current.NextAttempt.Before(until) || current.Claim != binding.Claim || current.ClaimUntil == nil || !current.ClaimUntil.Equal(until) {
+		t.Fatalf("删除应用未登记域名回收或覆盖了租约: %+v %v", current, err)
 	}
 	if _, err := s.FindApplication(ctx, app.ID); !errors.Is(err, ErrApplicationNotFound) {
 		t.Fatalf("已删除应用仍可访问：%v", err)

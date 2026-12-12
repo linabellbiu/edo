@@ -1,15 +1,12 @@
 package notification
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"log/slog"
 	"net"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -18,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"edo/internal/identity"
 	"edo/internal/model"
 	"edo/internal/netguard"
 	"edo/internal/secret"
@@ -34,7 +32,7 @@ var (
 	ErrInvalidTaskPayload   = errors.New("通知任务参数无效")
 )
 
-var channelNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_. -]{1,127}$`)
+var channelNamePattern = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N}_. -]{1,127}$`)
 
 type ChannelInput struct {
 	Name      string
@@ -94,6 +92,7 @@ type Service struct {
 	db          *gorm.DB
 	secrets     *secret.Manager
 	httpClient  HTTPDoer
+	mailer      emailSender
 	maxAttempts int
 }
 
@@ -111,7 +110,7 @@ func NewService(db *gorm.DB, secrets *secret.Manager, httpClient HTTPDoer, maxAt
 		}
 	}
 	return &Service{
-		db: db, secrets: secrets,
+		db: db, secrets: secrets, mailer: identity.NewNotificationMailer(db, secrets),
 		httpClient: httpClient, maxAttempts: maxAttempts,
 	}
 }
@@ -130,7 +129,7 @@ func (s *Service) ListChannels(ctx context.Context) ([]ChannelView, error) {
 
 func (s *Service) CreateChannel(ctx context.Context, actorID string, input ChannelInput) (*ChannelView, error) {
 	id := uuid.NewString()
-	name, channelType, endpointCiphertext, tokenCiphertext, err := s.normalizeChannel(id, nil, input)
+	name, channelType, endpointCiphertext, tokenCiphertext, err := s.normalizeChannel(ctx, id, nil, input)
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +157,7 @@ func (s *Service) UpdateChannel(ctx context.Context, id string, input ChannelInp
 		}
 		return nil, fmt.Errorf("查询通知渠道失败: %w", err)
 	}
-	name, channelType, endpointCiphertext, tokenCiphertext, err := s.normalizeChannel(id, &channel, input)
+	name, channelType, endpointCiphertext, tokenCiphertext, err := s.normalizeChannel(ctx, id, &channel, input)
 	if err != nil {
 		return nil, err
 	}
@@ -273,11 +272,20 @@ func (s *Service) Dispatch(ctx context.Context, notificationID, jobID string) er
 		}
 		return fmt.Errorf("查询通知记录失败: %w", err)
 	}
-	if item.Status == model.NotificationSucceeded {
+	if item.Status == model.NotificationSucceeded || item.Status == notificationCancelled {
 		return nil
 	}
+	if item.Source == reminderSource {
+		current, err := s.reminderCurrent(ctx, item)
+		if err != nil {
+			return err
+		}
+		if !current {
+			return s.db.WithContext(ctx).Model(&item).Where("status = ?", model.NotificationQueued).Updates(map[string]any{"status": notificationCancelled, "error_message": "应用期限已变更或失效，无需发送"}).Error
+		}
+	}
 	var channel model.NotificationChannel
-	if err := s.db.WithContext(ctx).First(&channel, "uuid = ? AND is_active = ?", item.ChannelID, true).Error; err != nil {
+	if err := s.db.WithContext(ctx).First(&channel, "uuid = ? AND is_active = ? AND project_id = ? AND department_id = ?", item.ChannelID, true, item.ProjectID, item.DepartmentID).Error; err != nil {
 		return s.failDispatch(ctx, &item, jobID, false, "通知渠道不可用", err)
 	}
 	endpoint, err := s.secrets.Decrypt(channel.EndpointCiphertext, channelEndpointAAD(channel.ID))
@@ -291,33 +299,8 @@ func (s *Service) Dispatch(ctx context.Context, notificationID, jobID string) er
 			return s.failDispatch(ctx, &item, jobID, false, "通知渠道配置不可用", err)
 		}
 	}
-	payload, err := json.Marshal(map[string]any{
-		"id": item.ID, "title": item.Title, "message": item.Message,
-		"severity": item.Severity, "source": item.Source, "source_id": item.SourceID,
-		"created_at": item.CreatedAt,
-	})
-	if err != nil {
-		return s.failDispatch(ctx, &item, jobID, false, "通知内容格式无效", err)
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return s.failDispatch(ctx, &item, jobID, false, "通知渠道配置无效", err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("User-Agent", "edo-notifier")
-	request.Header.Set("Idempotency-Key", item.ID)
-	if token != "" {
-		request.Header.Set("Authorization", "Bearer "+token)
-	}
-	response, err := s.httpClient.Do(request)
-	if err != nil {
-		return s.failDispatch(ctx, &item, jobID, true, "通知发送暂时失败", err)
-	}
-	defer response.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		retryable := response.StatusCode == http.StatusRequestTimeout || response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= http.StatusInternalServerError
-		return s.failDispatch(ctx, &item, jobID, retryable, "通知渠道拒绝了本次发送", fmt.Errorf("Webhook HTTP 状态码 %d", response.StatusCode))
+	if err := s.deliver(ctx, channel, endpoint, token, &item, jobID); err != nil {
+		return err
 	}
 	now := time.Now().UTC()
 	if err := s.db.WithContext(ctx).Model(&model.Notification{}).Where("uuid = ?", item.ID).
@@ -338,6 +321,7 @@ func (s *Service) failDispatch(
 	publicMessage string,
 	cause error,
 ) error {
+	slog.ErrorContext(ctx, "通知投递失败", "operation", "notification_dispatch", "notification_id", item.ID, "channel_id", item.ChannelID, "job_id", jobID, "retryable", retryable, "err", cause)
 	attempt, maxAttempts := item.Attempts+1, s.maxAttempts
 	var job model.Job
 	if err := s.db.WithContext(ctx).Select("attempt", "max_attempts").First(&job, "uuid = ?", jobID).Error; err == nil {
@@ -360,12 +344,21 @@ func (s *Service) failDispatch(
 }
 
 func (s *Service) normalizeChannel(
+	ctx context.Context,
 	id string,
 	existing *model.NotificationChannel,
 	input ChannelInput,
 ) (string, model.NotificationChannelType, string, string, error) {
 	name := strings.TrimSpace(input.Name)
-	if !channelNamePattern.MatchString(name) || input.Type != model.NotificationChannelWebhook {
+	switch input.Type {
+	case model.NotificationChannelWebhook, channelFeishu, channelDingTalk, channelWeCom, channelEmail:
+	default:
+		return "", "", "", "", ErrInvalidChannel
+	}
+	if (input.Type == channelWeCom || input.Type == channelEmail) && input.Token != nil && strings.TrimSpace(*input.Token) != "" {
+		return "", "", "", "", ErrInvalidChannel
+	}
+	if !channelNamePattern.MatchString(name) || existing != nil && input.Type != existing.Type {
 		return "", "", "", "", ErrInvalidChannel
 	}
 	endpointCiphertext := ""
@@ -376,14 +369,10 @@ func (s *Service) normalizeChannel(
 	}
 	if input.Endpoint != nil {
 		endpoint := strings.TrimSpace(*input.Endpoint)
-		parsed, err := url.Parse(endpoint)
-		if err != nil || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" ||
-			(parsed.Scheme != "https" && !(input.AllowHTTP && parsed.Scheme == "http")) {
-			return "", "", "", "", ErrInvalidChannel
+		if err := s.validateDestination(ctx, input, endpoint); err != nil {
+			return "", "", "", "", err
 		}
-		if netguard.ValidateHost(parsed.Hostname()) != nil {
-			return "", "", "", "", ErrInvalidChannel
-		}
+		var err error
 		if existing != nil && existing.TokenCiphertext != "" && input.Token == nil {
 			previous, err := s.secrets.Decrypt(existing.EndpointCiphertext, channelEndpointAAD(id))
 			if err != nil {

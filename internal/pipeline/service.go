@@ -26,6 +26,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"edo/internal/access"
+	"edo/internal/applifetime"
 	"edo/internal/artifact"
 	"edo/internal/credential"
 	"edo/internal/database"
@@ -376,6 +377,11 @@ func (s *Service) SetApplicationActive(ctx context.Context, id string, active bo
 		}
 		if err := s.authorizeAssignedApplicationMutation(ctx, tx, id, scope.UserID, "application.update"); err != nil {
 			return err
+		}
+		if active {
+			if err := applifetime.CheckActive(tx, id); err != nil {
+				return err
+			}
 		}
 		result := tx.Model(&model.Application{}).Where("uuid = ?", id).
 			Updates(map[string]any{"is_active": active, "updated_at": time.Now().UTC()})

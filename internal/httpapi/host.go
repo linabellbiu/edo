@@ -264,6 +264,8 @@ func (h hostHandler) writeError(c *gin.Context, operation string, err error) {
 		writeError(c, http.StatusConflict, "host_exists", hostmanager.ErrHostExists.Error())
 	case errors.Is(err, hostmanager.ErrHostNotFound):
 		writeError(c, http.StatusNotFound, "host_not_found", hostmanager.ErrHostNotFound.Error())
+	case errors.Is(err, hostmanager.ErrGatewayReferenced):
+		writeError(c, http.StatusConflict, "host_referenced", hostmanager.ErrGatewayReferenced.Error())
 	case errors.Is(err, hostmanager.ErrHostReferenced):
 		writeError(c, http.StatusConflict, "host_referenced", hostmanager.ErrHostReferenced.Error())
 	case errors.Is(err, hostmanager.ErrCapabilityUnavailable):

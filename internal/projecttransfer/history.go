@@ -8,6 +8,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"edo/internal/applifetime"
 	"edo/internal/model"
 )
 
@@ -79,13 +80,48 @@ func buildHistory(tx *gorm.DB, p *Plan, selected map[resourceKey]bool, add func(
 			return nil
 		}
 		var found []string
-		if err := scopedRows(tx, table, source, key+" IN ?", ids[kind]).Where(where, args...).Distinct(key).Pluck(key, &found).Error; err != nil {
+		rows := scopedRows(tx, table, source, key+" IN ?", ids[kind])
+		// 部门目录里的同一解析区域可供多个项目使用，迁移前必须覆盖这些项目下的策略。
+		if table == "domain_registration_policies" && kind == "dns_domain" {
+			rows = tx.Table(table).Where("domain_id IN ?", ids[kind])
+		}
+		if err := rows.Where(where, args...).Distinct(key).Pluck(key, &found).Error; err != nil {
 			return fmt.Errorf("检查资源使用状态 %s: %w", table, err)
 		}
 		for _, id := range found {
 			add(resourceKey{kind, id}, message)
 		}
 		return nil
+	}
+	// 即使暂停自动申请，已有域名仍需续期和回收。策略及绑定不得脱离原项目。
+	if err := check("dns_domain", "domain_registration_policies", "domain_id", "", "域名仍有自动注册策略，无法移动"); err != nil {
+		return err
+	}
+	if err := check("host", "domain_registration_policies", "host_id", "gateway = ?", "主机仍用于域名网关，请先修改网关设置", "nginx"); err != nil {
+		return err
+	}
+	if err := check("application", "application_domains", "application_id", "", "应用仍绑定域名，请先释放域名"); err != nil {
+		return err
+	}
+	if err := check("application", "application_lifetimes", "application_id", "term <> ? OR expires_at IS NOT NULL", "短期应用请先改为长期", applifetime.Permanent); err != nil {
+		return err
+	}
+	if len(ids["notification_channel"]) > 0 {
+		var terms []model.ApplicationLifetime
+		// 已删除应用保留期限历史，但不再通过旧渠道发送提醒。
+		if err := tx.Select("channel_ids").Where("project_id = ? AND expires_at IS NOT NULL", source).
+			Where("NOT EXISTS (SELECT 1 FROM applications a WHERE a.uuid = application_lifetimes.application_id AND a.project_id = application_lifetimes.project_id AND a.deleted_at IS NOT NULL)").
+			Find(&terms).Error; err != nil {
+			return fmt.Errorf("检查应用到期提醒渠道: %w", err)
+		}
+		for _, term := range terms {
+			for _, id := range term.ChannelIDs {
+				key := resourceKey{"notification_channel", id}
+				if _, ok := selected[key]; ok {
+					add(key, "渠道仍用于应用到期提醒，请先修改提醒设置")
+				}
+			}
+		}
 	}
 	if err := check("application", "pipeline_runs", "application_id", "status NOT IN ?", "应用仍有未结束的流水线运行", []model.PipelineRunStatus{model.PipelineRunSucceeded, model.PipelineRunFailed, model.PipelineRunSkipped, model.PipelineRunCanceled}); err != nil {
 		return err
@@ -170,7 +206,7 @@ func buildHistory(tx *gorm.DB, p *Plan, selected map[resourceKey]bool, add func(
 		if pending > 0 {
 			add(resourceKey{}, "仍有待回写的仓库检查结果，请等待后台处理")
 		}
-		for _, table := range []string{"artifacts", "build_runs", "deployment_records"} {
+		for _, table := range []string{"artifacts", "build_runs", "deployment_records", "application_lifetimes"} {
 			if _, err := p.history.track(tx, source, table, "application_id IN ?", apps); err != nil {
 				return err
 			}

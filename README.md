@@ -152,6 +152,8 @@ mage start --dev
 | 文档 | 内容 |
 | --- | --- |
 | [部署说明](docs/deployment.md) | Compose、端口与镜像源、数据库、更新和备份 |
+| [应用自动注册域名](docs/application-domains.md) | 申请和回收子域名、接入 Nginx 或 APISIX、自动续签证书 |
+| [应用期限与到期提醒](docs/application-lifetime.md) | 设置演示期限、配置飞书、钉钉、企业微信和邮件提醒 |
 | [运行配置](docs/runtime-configuration.md) | 系统设置、环境变量、默认值和生效方式 |
 | [本地开发](docs/development.md) | 工具安装、Mage 命令、进程管理和启动排查 |
 | [应用与交付](docs/unified-delivery.md) | 应用、流水线、构建与部署方案 |

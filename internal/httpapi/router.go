@@ -11,6 +11,7 @@ import (
 	"edo/internal/access"
 	"edo/internal/account"
 	"edo/internal/applicationassignment"
+	"edo/internal/applifetime"
 	artifactmanager "edo/internal/artifact"
 	"edo/internal/assistant"
 	"edo/internal/audit"
@@ -81,6 +82,7 @@ type Dependencies struct {
 	Configurations         *configuration.Service
 	Credentials            *credential.Service
 	DNS                    *dnsmanager.Service
+	Lifetimes              *applifetime.Service
 	Notifications          *notification.Service
 	Monitors               *monitor.Service
 	Scheduler              *scheduler.Service
@@ -224,6 +226,9 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	protected.DELETE("/git-credentials/:id", auditAction(deps.Audits, deps.Logger, "credential.delete", "git_credential"), requirePermission(deps.Access, deps.Logger, access.PermissionCredentialDelete), credentialAPI.remove)
 	protected.GET("/git-credentials/:id/secret", auditAction(deps.Audits, deps.Logger, "credential.reveal", "git_credential"), requirePermission(deps.Access, deps.Logger, access.PermissionCredentialSecretRead), credentialAPI.reveal)
 	dnsAPI := dnsHandler{service: deps.DNS, logger: deps.Logger}
+	domainAPI := applicationDomainHandler{dns: deps.DNS, lifetimes: deps.Lifetimes, logger: deps.Logger}
+	protected.GET("/dns/domains/:id/registration", requireSuperuser(deps.Logger), domainAPI.policy)
+	protected.PUT("/dns/domains/:id/registration", auditAction(deps.Audits, deps.Logger, "dns.registration.update", "dns_domain"), requireSuperuser(deps.Logger), domainAPI.policy)
 	protected.GET("/dns/providers", requirePermission(deps.Access, deps.Logger, access.PermissionDNSRead), dnsAPI.listProviders)
 	protected.GET("/dns/accounts", requirePermission(deps.Access, deps.Logger, access.PermissionDNSRead), dnsAPI.listAccounts)
 	protected.POST("/dns/accounts", auditAction(deps.Audits, deps.Logger, "dns.account.create", "dns_provider_account"), requirePermission(deps.Access, deps.Logger, access.PermissionDNSCreate), dnsAPI.createAccount)
@@ -254,7 +259,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	protected.PATCH("/repositories/:id/status", auditAction(deps.Audits, deps.Logger, "repository.status.update", "repository"), requirePermission(deps.Access, deps.Logger, access.PermissionRepositoryUpdate), repositoryAPI.setStatus)
 	protected.POST("/repositories/:id/test", auditAction(deps.Audits, deps.Logger, "repository.test", "repository"), requirePermission(deps.Access, deps.Logger, access.PermissionRepositoryExecute), repositoryAPI.testConnection)
 
-	pipelineAPI := pipelineHandler{service: deps.Pipelines, logger: deps.Logger, realtime: deps.Realtime, streamAuth: func(c *gin.Context) func() bool { return streamAuthorization(deps, c, "pipeline_run.read") }}
+	pipelineAPI := pipelineHandler{dns: deps.DNS, service: deps.Pipelines, logger: deps.Logger, realtime: deps.Realtime, streamAuth: func(c *gin.Context) func() bool { return streamAuthorization(deps, c, "pipeline_run.read") }}
 	artifactAPI := artifactHandler{service: deps.Artifacts, logger: deps.Logger, uploadAuthorization: func(c *gin.Context) func(context.Context) error {
 		return applicationRequestAuthorization(deps, c, "artifact.create")
 	}, downloadAuthorization: func(c *gin.Context) func(context.Context) error {
@@ -268,6 +273,11 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	protected.PUT("/delivery-defaults/:kind", auditAction(deps.Audits, deps.Logger, "delivery.defaults.update", "delivery_default"), requirePermission(deps.Access, deps.Logger, "workflow.update"), requirePermission(deps.Access, deps.Logger, "deployment_plan.update"), sharedApplicationAccess(deps), pipelineAPI.saveDeliveryDefault)
 	protected.POST("/applications/:id/delivery-workflows", auditAction(deps.Audits, deps.Logger, "delivery.workflow.create", "release_workflow"), requirePermission(deps.Access, deps.Logger, "application.update"), requirePermission(deps.Access, deps.Logger, "workflow.create"), requirePermission(deps.Access, deps.Logger, "deployment_plan.create"), requirePermission(deps.Access, deps.Logger, "deployment_plan.read"), requirePermission(deps.Access, deps.Logger, "build_plan.read"), requirePermission(deps.Access, deps.Logger, "cluster.read"), requirePermission(deps.Access, deps.Logger, "workflow.read"), requirePermission(deps.Access, deps.Logger, "deployment.read"), sharedApplicationAccess(deps), pipelineAPI.createDeliveryWorkflow)
 	protected.POST("/applications/:id/compose-delivery-workflows", auditAction(deps.Audits, deps.Logger, "delivery.compose.workflow.create", "release_workflow"), requirePermission(deps.Access, deps.Logger, "application.update"), requirePermission(deps.Access, deps.Logger, "workflow.create"), requirePermission(deps.Access, deps.Logger, "deployment_plan.create"), requirePermission(deps.Access, deps.Logger, "deployment_plan.read"), requirePermission(deps.Access, deps.Logger, "build_plan.read"), requirePermission(deps.Access, deps.Logger, "cluster.read"), requirePermission(deps.Access, deps.Logger, "workflow.read"), requirePermission(deps.Access, deps.Logger, "deployment.read"), sharedApplicationAccess(deps), pipelineAPI.createComposeDeliveryWorkflow)
+	protected.GET("/applications/:id/domain", requirePermission(deps.Access, deps.Logger, "application.read"), requirePermission(deps.Access, deps.Logger, "application.update"), sharedApplicationAccess(deps), domainAPI.ownerOnly, domainAPI.workspace)
+	protected.POST("/applications/:id/domain", auditAction(deps.Audits, deps.Logger, "application.domain.register", "application"), requirePermission(deps.Access, deps.Logger, "application.read"), requirePermission(deps.Access, deps.Logger, "application.update"), sharedApplicationAccess(deps), domainAPI.ownerOnly, domainAPI.register)
+	protected.DELETE("/applications/:id/domain", auditAction(deps.Audits, deps.Logger, "application.domain.release", "application"), requirePermission(deps.Access, deps.Logger, "application.read"), requirePermission(deps.Access, deps.Logger, "application.update"), sharedApplicationAccess(deps), domainAPI.ownerOnly, domainAPI.change)
+	protected.POST("/applications/:id/domain/retry", auditAction(deps.Audits, deps.Logger, "application.domain.retry", "application"), requirePermission(deps.Access, deps.Logger, "application.read"), requirePermission(deps.Access, deps.Logger, "application.update"), sharedApplicationAccess(deps), domainAPI.ownerOnly, domainAPI.change)
+	protected.PUT("/applications/:id/lifetime", auditAction(deps.Audits, deps.Logger, "application.lifetime.update", "application"), requirePermission(deps.Access, deps.Logger, "application.read"), requirePermission(deps.Access, deps.Logger, "application.update"), sharedApplicationAccess(deps), domainAPI.ownerOnly, domainAPI.lifetime)
 	protected.POST("/applications", auditAction(deps.Audits, deps.Logger, "application.create", "application"), requirePermission(deps.Access, deps.Logger, "application.create"), sharedApplicationAccess(deps), pipelineAPI.createApplication)
 	protected.PUT("/applications/:id", auditAction(deps.Audits, deps.Logger, "application.update", "application"), requirePermission(deps.Access, deps.Logger, "application.update"), sharedApplicationAccess(deps), pipelineAPI.updateApplication)
 	protected.PATCH("/applications/:id/status", auditAction(deps.Audits, deps.Logger, "application.status.update", "application"), requirePermission(deps.Access, deps.Logger, "application.update"), sharedApplicationAccess(deps), pipelineAPI.setApplicationStatus)

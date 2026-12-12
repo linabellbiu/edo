@@ -44,16 +44,17 @@ type dnsDomainRequest struct {
 }
 
 type dnsDomainResponse struct {
-	ID          string            `json:"id"`
-	AccountID   string            `json:"account_id"`
-	AccountName string            `json:"account_name"`
-	Provider    model.DNSProvider `json:"provider"`
-	Name        string            `json:"name"`
-	Description string            `json:"description"`
-	IsActive    bool              `json:"is_active"`
-	CreatedBy   string            `json:"created_by"`
-	CreatedAt   string            `json:"created_at"`
-	UpdatedAt   string            `json:"updated_at"`
+	RegistrationEnabled bool              `json:"registration_enabled"`
+	ID                  string            `json:"id"`
+	AccountID           string            `json:"account_id"`
+	AccountName         string            `json:"account_name"`
+	Provider            model.DNSProvider `json:"provider"`
+	Name                string            `json:"name"`
+	Description         string            `json:"description"`
+	IsActive            bool              `json:"is_active"`
+	CreatedBy           string            `json:"created_by"`
+	CreatedAt           string            `json:"created_at"`
+	UpdatedAt           string            `json:"updated_at"`
 }
 
 type dnsRecordRequest struct {
@@ -163,9 +164,16 @@ func (h dnsHandler) listDomains(c *gin.Context) {
 		h.writeServiceError(c, "dns_domain_list", err)
 		return
 	}
+	enabled, err := h.service.EnabledRegistrations(c.Request.Context(), domains)
+	if err != nil {
+		h.writeServiceError(c, "dns_domain_registrations", err)
+		return
+	}
 	result := make([]dnsDomainResponse, 0, len(domains))
 	for index := range domains {
-		result = append(result, toDomainResponse(&domains[index]))
+		entry := toDomainResponse(&domains[index])
+		entry.RegistrationEnabled = enabled[entry.ID]
+		result = append(result, entry)
 	}
 	c.JSON(http.StatusOK, gin.H{"domains": result})
 }
@@ -314,6 +322,8 @@ func toDomainResponse(domain *model.DNSDomain) dnsDomainResponse {
 func (h dnsHandler) writeServiceError(c *gin.Context, operation string, err error) {
 	h.logger.Warn("域名管理操作失败", "operation", operation, "request_id", requestIDFrom(c), "account_id", c.Param("id"), "domain_id", c.Param("id"), "record_id", c.Param("record_id"), "err", err)
 	switch {
+	case errors.Is(err, dnsmanager.ErrProtected), errors.Is(err, dnsmanager.ErrInUse):
+		writeError(c, http.StatusConflict, "managed_dns", dnsmanager.RegistrationError(err))
 	case errors.Is(err, dnsmanager.ErrInvalidProviderAccount):
 		writeError(c, http.StatusBadRequest, "invalid_dns_account", dnsmanager.ErrInvalidProviderAccount.Error())
 	case errors.Is(err, dnsmanager.ErrInvalidProviderConfig), errors.Is(err, dnsmanager.ErrUnsupportedProvider):

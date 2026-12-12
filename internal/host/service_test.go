@@ -12,6 +12,7 @@ import (
 
 	"edo/internal/testutil"
 
+	"github.com/google/uuid"
 	mobyclient "github.com/moby/moby/client"
 	"gorm.io/gorm"
 
@@ -530,6 +531,63 @@ func TestRefreshRuntimeStatusesKeepsOneProbePerRuntime(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("释放探测后首轮刷新没有结束")
+	}
+}
+
+func TestGatewayHostProtectsIdentityEvenWhenRegistrationPaused(t *testing.T) {
+	service, db, _ := newHostTestService(t)
+	ctx := t.Context()
+	input := hostTestInput()
+	tested, err := service.Test(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.TestToken = tested.Token
+	detail, err := service.Create(ctx, "admin", input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := detail.Host
+	policy := model.DomainRegistrationPolicy{ID: uuid.NewString(), ProjectID: h.ProjectID, DepartmentID: h.DepartmentID, DomainID: uuid.NewString(), HostID: h.ID, Gateway: "nginx"}
+	if err := db.Create(&policy).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := service.SetActive(ctx, h.ID, false); !errors.Is(err, ErrGatewayReferenced) {
+		t.Fatalf("错误允许停用网关主机: %v", err)
+	}
+	if err := service.Remove(ctx, h.ID); !errors.Is(err, ErrGatewayReferenced) {
+		t.Fatalf("错误允许删除网关主机: %v", err)
+	}
+	save := func(in Input) error {
+		in.TestToken = ""
+		tested, err := service.TestExisting(ctx, h.ID, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in.TestToken = tested.Token
+		_, err = service.Update(ctx, h.ID, in)
+		return err
+	}
+	for _, change := range []func(*Input){
+		func(in *Input) { in.Address = "other.example.test" },
+		func(in *Input) { in.SSHPort++ },
+		func(in *Input) { in.SSHUsername = "other" },
+	} {
+		updated := input
+		change(&updated)
+		if err := save(updated); !errors.Is(err, ErrGatewayReferenced) {
+			t.Fatalf("错误允许修改网关连接身份: %v", err)
+		}
+	}
+	input.Name = "新网关名称"
+	if err := save(input); err != nil {
+		t.Fatalf("未改变身份时应允许更名和更新凭据: %v", err)
+	}
+	if err := db.Delete(&policy).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := service.SetActive(ctx, h.ID, false); err != nil {
+		t.Fatalf("已解除引用后仍无法停用: %v", err)
 	}
 }
 

@@ -910,3 +910,50 @@ test('Compose 容器仍要求对应的服务列表可见，收起后关闭确认
   state.openComposeContainerControl(record,containers[0].id,'stop')
   assert.equal(state.containerControlDialog.open,false)
 })
+
+test('期限提醒仅在所属项目打开期限页签，无需 DNS 权限，切换项目清空域名摘要', async () => {
+  const {state,auth,route,errors,requests}=harness()
+  auth.user={id:'actor',project_id:'project-a'}
+  auth.authorizationReady=true
+  auth.canAny=required=>required.some(code=>['application.read','application.update'].includes(code))
+  const app=state.applications.value[0]
+  Object.assign(app,{project_id:'project-a',owner_project_id:'project-a'})
+  await state.resourceReaders.applications()
+  const reads=requests.length
+  route.query={application:app.id,project:'project-b',access:'1'}
+  await state.revealActiveApplication()
+  assert.equal(state.domainAppID.value,'')
+  assert.deepEqual(errors,['applicationDomain.project'])
+  route.query.project='project-a'
+  await state.revealActiveApplication()
+  assert.equal(state.domainAppID.value,app.id)
+  assert.equal(state.domainTab.value,'lifetime')
+  assert.equal(state.applicationDrawerOpen.value,false)
+  assert.equal(requests.length,reads)
+  state.applicationDomains.value={[app.id]:{binding:{name:'demo.example.com'}}}
+  state.applicationSearch.value='demo.example.com'
+  assert.deepEqual(state.visibleApplicationCards.value.map(item=>item.application.id),[app.id])
+  state.resetResourceStatus()
+  assert.deepEqual(state.applicationDomains.value,{})
+  assert.equal(state.domainApp.value,undefined)
+})
+
+test('共享应用仅超管可管理域名，普通用户需同时拥有读取和修改权限', () => {
+  const {state,auth}=harness()
+  const app=state.applications.value[0]
+  const allowed=vue.reactive(new Set(['application.read','application.update']))
+  auth.user={id:'actor',project_id:'project-a',is_superuser:false}
+  auth.canAny=required=>required.some(code=>allowed.has(code))
+  Object.assign(app,{owner_project_id:'owner',access_project_id:'project-a'})
+  assert.equal(state.canManageDomain(app),false)
+  auth.user.is_superuser=true
+  assert.equal(state.canManageDomain(app),true)
+  auth.user.is_superuser=false
+  app.owner_project_id='project-a'
+  assert.equal(state.canManageDomain(app),true)
+  allowed.delete('application.read')
+  assert.equal(state.canManageDomain(app),false)
+  allowed.add('application.read')
+  allowed.delete('application.update')
+  assert.equal(state.canManageDomain(app),false)
+})

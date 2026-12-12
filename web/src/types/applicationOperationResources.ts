@@ -1,3 +1,4 @@
+import type { NotificationOption } from '@/types/applicationDomain'
 import type { InfrastructureCluster, InfrastructureEnvironment, InfrastructureHostOption } from '@/api/infrastructure'
 import type { PipelineBuildPlan, WorkflowDeploymentPlan } from '@/types/pipeline'
 
@@ -34,7 +35,7 @@ export interface ApplicationOperationCollections {
   delivery_variables: ApplicationOperationVariable[]
   databases: Array<{ id: string; name: string; application_id?: string; environment_id?: string; is_active: boolean }>
   hosts: InfrastructureHostOption[]
-  notification_channels: Array<{ id: string; name: string; type: 'webhook'; is_active: boolean }>
+  notification_channels: Array<NotificationOption & { is_active: boolean }>
   docker_endpoints: Array<{ id: string; name: string; is_active: boolean }>
 }
 
