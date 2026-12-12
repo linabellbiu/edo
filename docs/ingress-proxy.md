@@ -3,7 +3,7 @@
 ## 配置入口
 
 1. 打开「Kubernetes → 服务与网络 → Service」，进入目标服务详情，选择「配置域名代理」。服务必须有 TCP 端口，暂不支持 ExternalName。
-2. 填写当前集群实际存在的 IngressClass 名称，选择服务端口并填写域名。EDO 使用标准 Ingress 的 Prefix 根路径，适配处理该资源的 [NGINX](https://docs.nginx.com/nginx-ingress-controller/configuration/policy-resource/applying-policies/) 或 [APISIX](https://apisix.apache.org/docs/ingress-controller/reference/apisix-ingress-controller/annotation/) 控制器。核对检查结果中返回的实际控制器，确认流量将到达预期网关。
+2. 填写当前集群实际存在的 IngressClass 名称，选择服务端口并填写域名。EDO 使用标准 Ingress 的 Prefix 根路径，适配处理该资源的 [NGINX](https://docs.nginx.com/nginx-ingress-controller/overview/about/) 或 [APISIX](https://apisix.apache.org/docs/ingress-controller/reference/apisix-ingress-controller/annotation/) 控制器。核对检查结果中返回的实际控制器，确认流量将到达预期网关。
 3. 需要自动 HTTPS 时选择已就绪的命名空间 Issuer 或集群级 ClusterIssuer。签发和续期通过 [cert-manager 的 Ingress 支持](https://cert-manager.io/docs/usage/ingress/) 完成。将 DNS 解析到控制器入口，确认该域名符合签发机构的验证条件。EDO 不安装控制器、不修改 DNS，也不读取证书私钥。
 4. 检查并确认后创建规则。创建前会校验连接、服务 UID、资源版本、端口、入口类和可选签发机构，执行 Kubernetes dry-run。规则按域名生成稳定名称，遇到同名资源会报告冲突，不接管旧规则。请在入口控制器侧核对其他命名空间的同域名冲突。
 5. 进入「服务与网络 → Ingress → 域名代理」。详情展示当前入口地址，「检查证书」核对 cert-manager 的 Certificate 归属和 Ready 状态。证书就绪仅反映签发状态，公网解析、网关配置和实际连通性需要独立核验。

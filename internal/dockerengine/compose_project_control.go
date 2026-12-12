@@ -15,6 +15,8 @@ import (
 
 // ComposeProjectScope 来自已成功发布的冻结配置，不接受客户端指定项目或服务。
 type ComposeProjectScope struct {
+	RequiresHealthURL       bool
+	AdoptExisting           bool
 	ConfigurationDirectory  string
 	ConfigurationParameters string
 	ConfigurationFiles      []model.DeploymentConfigFile

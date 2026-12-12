@@ -695,14 +695,18 @@ func (s *Service) rollback(ctx context.Context, sourceID, actorID string, expect
 		return nil, err
 	}
 	source := *stored
-	if source.Platform == model.DeploymentSSH ||
-		(source.Status != model.DeploymentSucceeded && !(source.Platform == model.DeploymentKubernetes && source.Status == model.DeploymentFailed)) || source.PreviousImage == "" {
+	stack := source.DeploymentPlanKind == model.DeploymentPlanComposeStack && source.Platform == model.DeploymentSSH
+	if !stack && (source.Platform == model.DeploymentSSH ||
+		(source.Status != model.DeploymentSucceeded && !(source.Platform == model.DeploymentKubernetes && source.Status == model.DeploymentFailed)) || source.PreviousImage == "") {
 		return nil, ErrRollbackUnavailable
 	}
 	authorizationRecord := source
 	authorizationRecord.Operation, authorizationRecord.RequestedBy = model.DeploymentRollback, actorID
 	if err := s.requireExecutionPermission(ctx, &authorizationRecord); err != nil {
 		return nil, err
+	}
+	if stack {
+		return s.requestStackRollback(ctx, &source, actorID, expected)
 	}
 	image := strings.TrimSpace(source.PreviousImage)
 	expectedImageID := ""
@@ -1099,7 +1103,7 @@ func (s *Service) run(ctx context.Context, deploymentID, expectedImageID string,
 		expectedImageID = record.ExpectedImageID
 	}
 	if record.Operation == model.DeploymentRollback {
-		validRollbackIdentity := (record.Platform == model.DeploymentDocker && (dockerengine.IsValidImageID(expectedImageID) ||
+		validRollbackIdentity := (record.Platform == model.DeploymentSSH && record.DeploymentPlanKind == model.DeploymentPlanComposeStack && record.RollbackSourceID != "" && validStackHash(record.ComposeDigest)) || (record.Platform == model.DeploymentDocker && (dockerengine.IsValidImageID(expectedImageID) ||
 			(record.DeploymentPlanKind == model.DeploymentPlanCompose && expectedImageID == "" && immutableImageReference(record.Image)))) ||
 			(record.Platform == model.DeploymentKubernetes && expectedImageID == "" && immutableImageReference(record.Image))
 		if !validRollbackIdentity {
@@ -1115,6 +1119,8 @@ func (s *Service) run(ctx context.Context, deploymentID, expectedImageID string,
 	var warning error
 	var commandExitCode *int
 	switch {
+	case record.Operation == model.DeploymentRollback && record.DeploymentPlanKind == model.DeploymentPlanComposeStack:
+		commandExitCode, err = s.executeStackRollback(ctx, &record)
 	case record.CommandScript != "":
 		commandTimeout, validTimeout := effectiveSSHTimeout(&record)
 		if command == nil || s.ssh == nil || record.CommandScript == "" || !validTimeout {
@@ -1270,7 +1276,10 @@ func (s *Service) run(ctx context.Context, deploymentID, expectedImageID string,
 	if err != nil {
 		message := "发布执行失败，需人工确认目标状态"
 		code := "deployment_execution_failed"
-		if record.CommandScript != "" {
+		if record.Operation == model.DeploymentRollback && record.DeploymentPlanKind == model.DeploymentPlanComposeStack {
+			code, message = stackRollbackFailureDetails(err, commandExitCode)
+			s.logger.ErrorContext(ctx, "Compose 项目回退失败", "operation", "compose_stack_rollback_execute", "deployment_id", record.ID, "host_id", record.HostID, "err", err)
+		} else if record.CommandScript != "" {
 			code, message = sshCommandFailureDetails(err, commandExitCode)
 			s.logger.Error("命令脚本部署失败", "operation", "command_deployment_execute", "deployment_id", deploymentID,
 				"target_id", record.TargetID, "host_id", record.HostID, "exit_code", commandExitCode, "err", err)

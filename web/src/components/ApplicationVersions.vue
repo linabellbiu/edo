@@ -178,14 +178,14 @@ void load()
         <div class="version-data">
           <strong v-copy-full-text tabindex="0" :title="location(row)">{{ location(row) }}</strong>
           <span v-copy-full-text tabindex="0">{{ row.workflow_name }} · {{ row.ref || '—' }} {{ row.commit_sha }}</span>
-          <span v-if="row.deployment_plan_kind==='compose_stack'" class="version-stack">Compose 项目包含多项服务，不能按单个制品晋级或回退。</span>
+          <span v-if="row.deployment_plan_kind==='compose_stack'" class="version-stack">Compose 项目不支持按单个制品晋级。回退前将逐项核对服务与镜像摘要。</span>
           <code v-if="row.artifact_name || row.image" v-copy-full-text tabindex="0">{{ row.artifact_name || row.image }}</code>
           <code v-if="row.digest" v-copy-full-text tabindex="0">{{ row.digest }}</code>
         </div>
         <div class="version-actions">
           <a-button size="small" @click="showRun(row.pipeline_run_id)">运行记录</a-button>
           <a-button v-if="canPromote&&row.deployment_plan_kind!=='compose_stack'&&row.artifact_id&&row.digest&&row.artifact_status==='available'" size="small" type="primary" @click="source=row">晋级</a-button>
-          <a-button v-if="canRollback&&current.has(row.id)&&['docker','compose','kubernetes'].includes(row.deployment_plan_kind)&&row.previous_image" size="small" @click="emit('rollback',row.id)">回退上一镜像</a-button>
+          <a-button v-if="canRollback&&current.has(row.id)&&(row.deployment_plan_kind==='compose_stack'||(['docker','compose','kubernetes'].includes(row.deployment_plan_kind)&&row.previous_image))" size="small" @click="emit('rollback',row.id)">{{ row.deployment_plan_kind==='compose_stack'?'回退项目镜像':'回退上一镜像' }}</a-button>
         </div>
       </article>
     </a-checkbox-group>

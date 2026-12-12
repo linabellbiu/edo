@@ -798,7 +798,10 @@ function lifecycleScriptAvailable(record:DeploymentRecord,action:'restart'|'stop
 }
 function runtimeActionKey(record:DeploymentRecord,action:string){return `${record.id}:${action}`}
 function supportsImageRollback(record:DeploymentRecord){
- return ['docker','kubernetes'].includes(deploymentKind(record))||record.deployment_plan_kind==='compose'&&Boolean(record.compose_service)&&record.status==='succeeded'
+ return ['docker','kubernetes'].includes(deploymentKind(record))||record.status==='succeeded'&&(record.deployment_plan_kind==='compose'&&Boolean(record.compose_service)||record.deployment_plan_kind==='compose_stack'&&record.platform==='ssh')
+}
+function deploymentRollbackTitle(record:DeploymentRecord){
+ return record.deployment_plan_kind==='compose_stack'?rollbackT('rollback.stackTitle'):rollbackT('rollback.title')
 }
 function rollbackApplicationVersion(id:string){
  const record=applicationDrawerCard.value?.deploymentInstances.find(item=>item.id===id)
@@ -2693,7 +2696,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
                   <a-button v-if="record.deployment_plan_kind==='docker'?canComposeContainerControl('restart'):canControlDeployments&&!['compose','compose_stack'].includes(record.deployment_plan_kind||'')&&deploymentRuntimeStates[record.id]?.kind!=='custom'" size="small" :loading="deploymentRuntimeAction===runtimeActionKey(record,'restart')" :disabled="Boolean(deploymentRuntimeAction)||!lifecycleScriptAvailable(record,'restart')||(record.deployment_plan_kind==='docker'&&!deploymentRuntimeStates[record.id]?.resource_id)" :title="lifecycleScriptAvailable(record,'restart')?'':deploymentKind(record)==='script'?'请先在该 Shell 部署实例中保存重启命令':'当前服务状态不完整，暂不可操作'" @click="confirmDeploymentRuntimeAction(record,'restart')"><RotateCw/>重启</a-button>
                   <a-button v-if="record.deployment_plan_kind==='docker'&&canComposeContainerControl('recreate')" size="small" :disabled="!deploymentRuntimeStates[record.id]?.resource_id||Boolean(deploymentRuntimeAction)" @click="openComposeContainerControl(record,deploymentRuntimeStates[record.id]?.resource_id||'','recreate')"><RotateCw/>重建</a-button>
                   <a-button v-if="canControlDeployments&&deploymentKind(record)==='kubernetes'" size="small" :disabled="Boolean(deploymentRuntimeAction)" @click="openScaleDialog(record)"><Minus/>扩缩容</a-button>
-                  <a-button v-if="canReadDeployments&&canControlDeployments&&supportsImageRollback(record)" size="small" :disabled="Boolean(deploymentRuntimeAction)" @click="openDeploymentRollback(record)"><RotateCw/>{{ rollbackT('rollback.title') }}</a-button>
+                  <a-button v-if="canReadDeployments&&canControlDeployments&&supportsImageRollback(record)" size="small" :disabled="Boolean(deploymentRuntimeAction)" @click="openDeploymentRollback(record)"><RotateCw/>{{ deploymentRollbackTitle(record) }}</a-button>
                   <a-button v-if="canControlDeployments&&deploymentKind(record)==='docker'" size="small" danger :loading="deploymentRuntimeAction===runtimeActionKey(record,'remove')" :disabled="Boolean(deploymentRuntimeAction)" @click="confirmDeploymentRuntimeRemoval(record)"><Trash2/>删除实例</a-button>
                 </div>
             </div>
@@ -2736,7 +2739,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
             <strong>{{ recordLocation(record) }}</strong>
             <p>{{ recordSource(card,record) }}</p>
             <p class="resource-secondary">{{ record.error_message || rollbackT('rollback.failureFallback') }}</p>
-            <a-button v-if="canControlDeployments&&supportsImageRollback(record)" size="small" @click="openDeploymentRollback(record)"><RotateCw :size="13"/>{{ rollbackT('rollback.title') }}</a-button>
+            <a-button v-if="canControlDeployments&&supportsImageRollback(record)" size="small" @click="openDeploymentRollback(record)"><RotateCw :size="13"/>{{ deploymentRollbackTitle(record) }}</a-button>
             <a-button v-if="record.pipeline_run_id" size="small" @click="openReleasePlanApplicationResources('',card.application.id,record.pipeline_run_id)">{{ rollbackT('rollback.viewRecords') }}</a-button>
           </article>
         </section>
@@ -3211,12 +3214,12 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
     <div v-if="deploymentKind(record)==='docker'" class="release-plan-resource-actions">
      <SessionAction v-if="canReadContainerLogs" kind="container-log" :path="deploymentStreamPath(record)" :title="`容器日志：${deploymentContainerName(record)}`" :disabled="dockerRuntimeLoading[record.runtime_id]||!dockerContainerForDeployment(record)" ><a-button v-if="canReadContainerLogs" :loading="dockerRuntimeLoading[record.runtime_id]" :disabled="!dockerContainerForDeployment(record)" @click="openDeploymentLogs(record)"><FileText :size="14"/>查看日志</a-button></SessionAction>
      <SessionAction v-if="canOpenContainerTerminal&&canReadContainerLogs" kind="terminal" :path="deploymentStreamPath(record,true)" :title="`容器终端：${deploymentContainerName(record)}`" :disabled="dockerRuntimeLoading[record.runtime_id]||dockerContainerForDeployment(record)?.state!=='running'" ><a-button v-if="canOpenContainerTerminal&&canReadContainerLogs" :disabled="dockerRuntimeLoading[record.runtime_id]||dockerContainerForDeployment(record)?.state!=='running'" :title="dockerContainerForDeployment(record)?.state==='running'?'':'容器只有在实时运行中才能打开终端'" @click="openDeploymentTerminal(record)"><TerminalSquare :size="14"/>打开终端</a-button></SessionAction>
-     <a-button v-if="canReadDeployments&&canControlDeployments" @click="openDeploymentRollback(record)"><RotateCw :size="14"/>{{ rollbackT('rollback.title') }}</a-button>
+     <a-button v-if="canReadDeployments&&canControlDeployments" @click="openDeploymentRollback(record)"><RotateCw :size="14"/>{{ deploymentRollbackTitle(record) }}</a-button>
      <span v-if="!canReadContainerLogs" class="release-plan-resource-permission">没有 cluster.read 权限，无法读取容器实时状态和日志。</span>
      <span v-else-if="!canOpenContainerTerminal" class="release-plan-resource-permission">没有 terminal.open 权限，无法打开容器终端。</span>
     </div>
     <div v-else-if="supportsImageRollback(record)" class="release-plan-resource-actions">
-     <a-button v-if="canReadDeployments&&canControlDeployments" @click="openDeploymentRollback(record)"><RotateCw :size="14"/>{{ rollbackT('rollback.title') }}</a-button>
+     <a-button v-if="canReadDeployments&&canControlDeployments" @click="openDeploymentRollback(record)"><RotateCw :size="14"/>{{ deploymentRollbackTitle(record) }}</a-button>
     </div>
    </article>
   </div>

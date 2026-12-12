@@ -1,4 +1,6 @@
 export const deploymentRollbackZh = {
+  stackTitle: '回退项目镜像', stackProject: 'Compose 项目', stackPrevious: '目标发布记录', replicas: '{count} 个副本',
+  stackImpact: '仅将下列服务替换为上次成功发布的镜像，保留副本数。启动或验收失败时会尝试恢复当前镜像。',
   title: '回退上一镜像', confirm: '确认回退', close: '关闭', cancel: '取消', retry: '重新检查',
   impact: '将更新以下 Deployment 中指定容器的镜像，并等待副本就绪。操作保留发布与回退记录。',
   composeService: 'Compose 服务', composeImpact: '将使用当前发布的 Compose 配置和上一镜像重建此服务的全部副本，并等待就绪。',
@@ -17,6 +19,8 @@ export const deploymentRollbackZh = {
 }
 
 export const deploymentRollbackEn = {
+  stackTitle: 'Restore project images', stackProject: 'Compose project', stackPrevious: 'Target deployment', replicas: '{count} replicas',
+  stackImpact: 'Restore the previous successful images for the listed services and keep their replica counts. If startup or verification fails, EDO will try to restore the current images.',
   title: 'Restore previous image', confirm: 'Confirm rollback', close: 'Close', cancel: 'Cancel', retry: 'Check again',
   impact: 'Updates the image of the specified container in this Deployment and waits for replicas to become ready. Deployment and rollback records are retained.',
   composeService: 'Compose service', composeImpact: 'Recreate all replicas of this service with the current Compose configuration and the previous image, then wait for readiness.',

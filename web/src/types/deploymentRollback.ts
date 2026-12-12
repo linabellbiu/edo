@@ -2,6 +2,10 @@ export interface RollbackPreview {
   platform?: 'docker' | 'kubernetes' | 'ssh'
   runtime_name?: string
   compose_service?: string
+  stack_project?: string
+  stack_previous_id?: string
+  stack_fingerprint?: string
+  stack_changes?: {service:string; current:string; target:string; replicas:number}[]
   current_image_id?: string
   target_image_id?: string
   can_rollback: boolean
@@ -34,6 +38,7 @@ export function rollbackConfirmation(preview: RollbackPreview) {
     expected_target_image: preview.target_image,
     expected_kubernetes_uid: preview.kubernetes_uid,
     expected_source_updated_at: preview.source_updated_at,
+    ...(preview.stack_fingerprint ? {expected_stack_fingerprint:preview.stack_fingerprint} : {}),
   }
 }
 

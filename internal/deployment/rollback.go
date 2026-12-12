@@ -17,13 +17,18 @@ import (
 var ErrRollbackTargetChanged = errors.New("发布目标或回退版本已变化，请重新确认")
 
 type RollbackConfirmation struct {
-	ExpectedCurrentImage    string `json:"expected_current_image"`
-	ExpectedTargetImage     string `json:"expected_target_image"`
-	ExpectedKubernetesUID   string `json:"expected_kubernetes_uid"`
-	ExpectedSourceUpdatedAt string `json:"expected_source_updated_at"`
+	ExpectedStackFingerprint string `json:"expected_stack_fingerprint,omitempty"`
+	ExpectedCurrentImage     string `json:"expected_current_image"`
+	ExpectedTargetImage      string `json:"expected_target_image"`
+	ExpectedKubernetesUID    string `json:"expected_kubernetes_uid"`
+	ExpectedSourceUpdatedAt  string `json:"expected_source_updated_at"`
 }
 
 type RollbackPreview struct {
+	StackProject       string                   `json:"stack_project,omitempty"`
+	StackPreviousID    string                   `json:"stack_previous_id,omitempty"`
+	StackFingerprint   string                   `json:"stack_fingerprint,omitempty"`
+	StackChanges       []StackImageChange       `json:"stack_changes,omitempty"`
 	ComposeService     string                   `json:"compose_service,omitempty"`
 	Platform           model.DeploymentPlatform `json:"platform"`
 	RuntimeName        string                   `json:"runtime_name"`
@@ -56,6 +61,9 @@ func (s *Service) RollbackPreview(ctx context.Context, sourceID string) (*Rollba
 		return nil, err
 	}
 	preview := rollbackPreviewFor(source)
+	if source.DeploymentPlanKind == model.DeploymentPlanComposeStack && source.Platform == model.DeploymentSSH {
+		return s.previewStackRollback(ctx, source, preview)
+	}
 	switch source.Platform {
 	case model.DeploymentDocker:
 		preview.Reason, err = s.validateDockerRollback(ctx, source, true)

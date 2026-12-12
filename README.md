@@ -43,13 +43,15 @@ docker compose logs --tail 100 bootstrap migrate api web
 ## 第一次发布
 
 1. 创建应用，关联代码仓库和 Git 凭据。
-2. 创建流水线，选择模板，设置分支、Tag 或 Pull Request 等触发条件。
-3. 配置测试和构建任务，选择部署方案，填好部署位置。
+2. 在概览页点击「快速发布」，选好应用，根据仓库识别结果选择模板并创建草稿。也可从「应用 → 应用模板市场」手动选择。
+3. 在草稿中设置分支、Tag 或 Pull Request 触发条件，配置测试和构建任务，选择部署方案，填好部署位置。
 4. 启用流水线，提交代码，在运行记录中查看执行过程。
 
 默认使用 Pull 模式：EDO 主动检查仓库变化，命中规则后执行流水线。仓库无需访问 EDO，放在内网也能使用；EDO 需要能访问仓库和部署目标。
 
 应用可以发布到当前 EDO 的本地 Docker 环境，也可以发布到远程主机或 Kubernetes 集群。多个应用需要一起发布时，可以建立发布计划，选择并行或顺序执行。具体配置见[应用与交付](docs/unified-delivery.md)。
+
+在「应用 → 更多操作 → 发布版本」中查看发布记录、比较版本，或将已验证的制品晋级到另一个部署位置。详见[交付操作指南](docs/delivery-workbench.md)。
 
 ## 功能与界面
 
@@ -145,6 +147,9 @@ mage start --dev
 | [运行配置](docs/runtime-configuration.md) | 系统设置、环境变量、默认值和生效方式 |
 | [本地开发](docs/development.md) | 工具安装、Mage 命令、进程管理和启动排查 |
 | [应用与交付](docs/unified-delivery.md) | 应用、流水线、构建与部署方案 |
+| [交付操作指南](docs/delivery-workbench.md) | 发布统计、权限诊断、重试、版本比较与晋级 |
+| [集群发布](docs/cluster-delivery.md) | Helm 版本管理、蓝绿和金丝雀发布 |
+| [域名代理](docs/ingress-proxy.md) | NGINX、APISIX、自动 HTTPS 和 PR 预览 |
 | [流水线检查](docs/delivery-checks.md) | 测试报告、变量与密钥、检查和发布保护 |
 | [权限说明](docs/access-control.md) | 组织、项目、角色与个人权限 |
 | [Kubernetes](docs/kubernetes.md) | 集群接入、资源管理及相关专题 |

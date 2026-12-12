@@ -29,10 +29,12 @@ test('K8s 部署实例在行内展示命名空间、工作负载、副本与镜�
 
 test('行内操作包含日志、停止、重启、扩缩容与回退，K8s 日志按真实 Pod 身份打开', () => {
   const inline = item.slice(summaryEnd, detailsIndex)
-  for (const label of ['日志', '停止', '重启', '扩缩容', '回退上一镜像']) {
+  for (const label of ['日志', '停止', '重启', '扩缩容']) {
     const matcher = new RegExp('>' + label + '<')
-    assert.ok(inline.match(matcher) || (label === '回退上一镜像' && inline.includes("rollbackT('rollback.title')")), label)
+    assert.match(inline, matcher)
   }
+  assert.ok(inline.includes('openDeploymentRollback(record)') && inline.includes('deploymentRollbackTitle(record)'), '行内回退入口')
+  assert.ok(view.includes("record.deployment_plan_kind==='compose_stack'?rollbackT('rollback.stackTitle'):rollbackT('rollback.title')"), '项目回退和上一镜像回退分开标注')
   assert.ok(view.includes('async function openKubernetesDeploymentLogs(record:DeploymentRecord)'))
   assert.ok(view.includes("'/pods'"))
   assert.ok(view.includes("'/logs/ws'"))

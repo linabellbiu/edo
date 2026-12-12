@@ -104,5 +104,5 @@ func (s *Service) composeRuntimeScope(ctx context.Context, record *model.Deploym
 		}
 		configurationDirectory = snapshot.ApplicationConfigDirectory
 	}
-	return capability.RuntimeID, dockerengine.ComposeProjectScope{ConfigurationDirectory: configurationDirectory, ConfigurationParameters: configuration.DeploymentParameters, ConfigurationFiles: configuration.ConfigurationFiles, HostID: record.HostID, ProjectName: settings.ProjectName, WorkingDirectory: record.WorkingDirectory, Services: services, CompletionServices: completedServices, UseSudo: settings.UseSudo, EnvFile: settings.EnvFile, TagVariable: tagVariable}, nil
+	return capability.RuntimeID, dockerengine.ComposeProjectScope{RequiresHealthURL: settings.HealthURL != "", AdoptExisting: settings.AdoptExisting, ConfigurationDirectory: configurationDirectory, ConfigurationParameters: configuration.DeploymentParameters, ConfigurationFiles: configuration.ConfigurationFiles, HostID: record.HostID, ProjectName: settings.ProjectName, WorkingDirectory: record.WorkingDirectory, Services: services, CompletionServices: completedServices, UseSudo: settings.UseSudo, EnvFile: settings.EnvFile, TagVariable: tagVariable}, nil
 }

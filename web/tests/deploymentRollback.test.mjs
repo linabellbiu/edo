@@ -194,3 +194,28 @@ test('历史版本按镜像去重排序，只有服务端核对的上一镜像�
     assert.equal(h.state.stage.value, 'history')
   } finally { h.stop() }
 })
+
+test('多服务 Compose 仅确认已核实的项目快照，无服务变更或确认指纹时禁止提交', async () => {
+  const h = harness()
+  try {
+    const checked = preview({ platform: 'ssh', current_image: '', target_image: '', kubernetes_uid: '', stack_project: 'orders',
+      stack_changes: [{ service: 'api', current: 'repo/api@sha256:bad', target: 'repo/api@sha256:good', replicas: 2 }] })
+    h.gets[0].resolve({ data: { rollback: checked } })
+    await flush()
+    assert.equal(h.state.canSubmit.value, false)
+    await h.state.submit()
+    assert.equal(h.posts.length, 0)
+    const fingerprint = 'a'.repeat(64)
+    h.state.preview.value = { ...checked, stack_fingerprint: fingerprint, stack_changes: [] }
+    assert.equal(h.state.canSubmit.value, false)
+    h.state.preview.value = { ...checked, stack_fingerprint: fingerprint }
+    assert.equal(h.state.canSubmit.value, true)
+    assert.deepEqual(h.state.history.value, [])
+    const submitting = h.state.submit()
+    assert.equal(h.posts[0].body.expected_stack_fingerprint, fingerprint)
+    assert.equal(h.posts[0].body.expected_source_updated_at, checked.source_updated_at)
+    assert.equal('stack_changes' in h.posts[0].body, false)
+    h.posts[0].resolve({ data: { deployment: { id: 'restored', status: 'queued' } } })
+    await submitting
+  } finally { h.stop() }
+})

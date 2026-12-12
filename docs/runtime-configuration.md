@@ -1,6 +1,6 @@
 # 运行配置
 
-正式 Compose 可以直接 `docker compose up -d`。需要覆盖端口、镜像或依赖连接时，在仓库根目录的 `.env` 中填写变更项。Apple Silicon 和其他 ARM64 主机首次安装使用 `.env.arm64.example` 取得平台和镜像源覆盖。[部署说明](deployment.md)
+首次安装使用 `docker compose up -d --build` 在本机构建 API 与 Web。需要覆盖端口、镜像或依赖连接时，在仓库根目录的 `.env` 中填写变更项。Apple Silicon 和其他 ARM64 主机首次安装使用 `.env.arm64.example` 取得平台和镜像源覆盖。[部署说明](deployment.md)
 
 ## 系统设置
 
