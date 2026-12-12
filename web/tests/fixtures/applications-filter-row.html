@@ -1,20 +1,55 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>应用列表单行工具条</title>
-<link rel="stylesheet" href="/src/styles/vben.css">
-<link rel="stylesheet" href="/src/styles/application-workspace.css"></head>
-<body><div class="vben-content apps-workspace" style="min-height:auto">
-  <div class="apps-filter-bar">
-    <span class="apps-search" style="display:inline-flex;align-items:center;gap:8px;padding:0 10px;height:32px;border:1px solid var(--edo-border);border-radius:8px;background:var(--edo-surface-soft);color:var(--edo-muted)">⌕ <span style="color:var(--edo-muted)">搜索应用、仓库或流水线</span></span>
-    <div class="edo-segmented-tabs" role="group">
-      <button type="button" class="edo-tab-item" aria-pressed="true">全部应用<span class="edo-tab-count">2</span></button>
-      <button type="button" class="edo-tab-item" aria-pressed="false">进行中<span class="edo-tab-count">0</span></button>
-      <button type="button" class="edo-tab-item" aria-pressed="false">需要关注<span class="edo-tab-count">1</span></button>
-      <button type="button" class="edo-tab-item" aria-pressed="false">已停用<span class="edo-tab-count">1</span></button>
-    </div>
-    <div class="apps-filter-actions">
-      <span class="ant-tag" style="border:1px solid #b6e1f8;border-radius:6px;padding:1px 8px;color:#1677ff;background:#e6f4ff;font-size:12px">自动更新</span>
-      <button type="button" style="height:32px;padding:0 12px;border:1px solid var(--edo-border);border-radius:8px;background:var(--edo-surface)">⟳ 刷新</button>
-      <button type="button" style="height:32px;padding:0 12px;border:1px solid var(--edo-primary);border-radius:8px;background:var(--edo-primary);color:#fff">＋ 新建应用</button>
-    </div>
-  </div>
-</div></body></html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>EDO 应用筛选和刷新验收</title>
+</head>
+<body>
+  <main id="app" style="padding:16px"></main>
+  <script type="module">
+    import { createApp, h } from 'vue'
+    import { createPinia } from 'pinia'
+    import { createMemoryHistory, createRouter } from 'vue-router'
+    import { ConfigProvider, theme } from 'ant-design-vue'
+    import 'ant-design-vue/dist/reset.css'
+    import '/src/styles/vben.css'
+    import '/src/styles/resource-list.css'
+    import DevOpsView from '/src/views/DevOpsView.vue'
+    import { useAuthStore } from '/src/stores/auth'
+    import client from '/src/api/client'
+    import i18n from '/src/locales'
+
+    // 通过真实应用页验收筛选、菜单、刷新次数和失败重试，所有数据仅读取本页样例。
+    const params = new URL(location.href).searchParams
+    const dark = params.get('theme') === 'dark'
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+    const pinia = createPinia(), auth = useAuthStore(pinia)
+    const project = 'filter-preview'
+    localStorage.setItem('edo.project', project)
+    auth.user = { id: 'preview', project_id: project, permissions: ['application.read', 'application.create', 'workflow.read', 'workflow.create', 'pipeline_run.read'] }
+    auth.loaded = true
+    auth.authorizationState = 'ready'
+    window.WebSocket = class extends EventTarget { readyState = 0; close() { this.readyState = 3 } }
+    let reads = 0, failOnce = params.has('error')
+    client.defaults.adapter = async config => {
+      if (config.method !== 'get') throw new Error('验收页面只读')
+      let data
+      if (config.url === '/applications') {
+        document.body.dataset.reads = String(++reads)
+        data = { applications: ['服务端', '管理端'].map((name, i) => ({ id: String(i), project_id: project, name, is_active: !i, sync_status: 'synced', workflows: [] })) }
+      } else if (config.url === '/pipeline-runs/latest-by-workflow') {
+        if (failOnce) { failOnce = false; throw new Error('运行记录读取失败') }
+        data = { pipeline_runs: [{ id: 'preview-run', application_id: '0', status: 'running', created_at: new Date().toISOString() }] }
+      } else if (config.url === '/workflow-templates') data = { workflow_templates: [] }
+      else throw new Error('验收页面未登记此请求')
+      return { data, status: 200, statusText: 'OK', headers: {}, config }
+    }
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: DevOpsView }] })
+    await router.push('/')
+    createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
+      default: () => h(DevOpsView, { section: 'applications' }),
+    }) }).use(pinia).use(router).use(i18n).mount('#app')
+  </script>
+</body>
+</html>

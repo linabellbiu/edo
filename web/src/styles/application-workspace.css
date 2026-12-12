@@ -2,9 +2,10 @@
 .apps-workspace, .apps-details-content { --apps-success: #16845b; --apps-danger: #bf3346; --apps-warning: #a76809; }
 .apps-workspace { container: applications / inline-size; }
 :global([data-theme="dark"] .apps-workspace), :global([data-theme="dark"] .apps-details-content) { --apps-success: #49c89c; --apps-danger: #ff8490; --apps-warning: #edb752; }
-.apps-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 12px; padding: 10px 14px; border: 1px solid var(--edo-border); border-radius: 12px; background: var(--edo-surface); }
-.apps-search { width: 320px; max-width: 100%; height: 32px; border-radius: 8px; background: var(--edo-surface-soft); }
-.apps-filter-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-inline-start: auto; }
+.apps-filter-bar :deep(.page-toolbar-filters) { flex-basis: 328px; }
+.apps-search { flex: 1 1 150px; min-width: 0; max-width: min(320px, 100%); height: 32px; }
+.apps-search :deep(.ant-input) { background: transparent; }
+.apps-status-filter { width: 160px; max-width: 100%; }
 .apps-search :deep(.ant-input-prefix) { margin-inline-end: 8px; color: var(--edo-muted); }
 .apps-table { min-width: 0; overflow: hidden; border: 1px solid var(--edo-border); border-radius: 12px; background: var(--edo-surface); box-shadow: 0 1px 2px rgb(15 23 42 / 4%); }
 .apps-table :deep(.ant-table) { color: var(--edo-text); font-size: 13px; }
@@ -208,8 +209,9 @@
 @keyframes apps-status-pulse { 50% { box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 12%, transparent); } }
 @keyframes apps-detail-enter { from { opacity: .55; } to { opacity: 1; } }
 @container applications (max-width: 600px) {
-  .apps-filter-bar { gap: 10px; margin-bottom: 12px; }
-  .apps-search { width: 100%; }
+  .apps-filter-bar :deep(.page-toolbar-filters) { flex: none; width: 100%; }
+  .apps-search { max-width: 100%; }
+  .apps-status-filter { flex: 1 1 136px; }
 }
 @container application-page (max-width: 600px) {
   :deep(.page-toolbar) { flex-direction: column; align-items: flex-start; gap: 10px; }

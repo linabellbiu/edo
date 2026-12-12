@@ -1,3 +1,4 @@
+import * as preferences from '../src/utils/applicationBrowsingPreferences.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
@@ -29,6 +30,7 @@ function harness({ allowed = true, executeAllowed = true, logsAllowed = true, te
     },
   }
   const modules = {
+    '@/utils/applicationBrowsingPreferences': preferences,
     vue: { ...vue, onMounted() {}, onBeforeUnmount() {}, watch() {} },
     'vue-router': { useRoute: () => route, useRouter: () => ({ push: value => navigation.push(value) }) },
     'vue-i18n': { useI18n: () => ({ t: key => key, locale: vue.ref('zh-CN') }) },
@@ -294,6 +296,7 @@ test('应用摘要按运行时间选取最新记录，名称和入口定位该�
 
 test('搜索覆盖应用、仓库和流水线，状态筛选与数量联动', () => {
   const { state } = harness()
+  assert.deepEqual(state.applicationFilters.value.map(item=>item.key),['all','running','inactive'])
   state.runs.value = [{ id: 'running', application_id: 'api', status: 'running', created_at: '2026-09-08T02:00:00Z' }]
   state.applicationSearch.value = ' platform '
   assert.equal(state.visibleApplicationCards.value.length, 2)

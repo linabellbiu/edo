@@ -40,19 +40,27 @@ test('无错误和后台加载共用同一固定状态入口，不把等待或�
  assert.doesNotMatch(source,/:loading=|is-busy/)
 })
 
-test('DevOps 各工作区的唯一状态入口放在现有工具栏，不再循环插入页头错误块',()=>{
+test('DevOps 工作区把读取错误保留在工具栏；应用将诊断合并进刷新菜单',()=>{
  const source=readFileSync(new URL('../src/views/DevOpsView.vue',import.meta.url),'utf8')
  assert.doesNotMatch(source,/<a-alert[^>]*v-for="\(error,key\) in resourceErrors"/)
  const {descriptor}=parse(source),entries=[]
- function visit(node,parents=[]){if(node.type===1&&node.tag==='ResourceLoadStatus')entries.push({node,parents});for(const child of node.children||[])visit(child,[...parents,node])}
+ function visit(node,parents=[]){if(node.type===1&&['ResourceLoadStatus','RefreshControl'].includes(node.tag))entries.push({node,parents});for(const child of node.children||[])visit(child,[...parents,node])}
  visit(descriptor.template.ast)
  const isOwnerEntry=({node})=>node.props.some(prop=>prop.type===7&&prop.name==='bind'&&prop.arg?.content==='errors'&&prop.exp?.content==='applicationOwnerErrors')
- const toolbarEntries=entries.filter(entry=>!isOwnerEntry(entry)),ownerEntries=entries.filter(isOwnerEntry)
- assert.equal(toolbarEntries.length,5)
+ const refreshEntries=entries.filter(entry=>entry.node.tag==='RefreshControl')
+ const toolbarEntries=entries.filter(entry=>entry.node.tag==='ResourceLoadStatus'&&!isOwnerEntry(entry)),ownerEntries=entries.filter(isOwnerEntry)
+ assert.equal(toolbarEntries.length,4)
  for(const {node,parents} of toolbarEntries){
   assert.ok(!node.props.some(prop=>prop.type===7&&['if','show','for'].includes(prop.name)))
-  assert.ok(parents.some(parent=>parent.type===1&&(parent.tag==='PageToolbar'||parent.props.some(prop=>prop.type===6&&prop.name==='class'&&prop.value?.content==='apps-filter-actions')||parent.props.some(prop=>prop.type===7&&prop.name==='slot'&&prop.arg?.content==='toolbar-status'))))
+  assert.ok(parents.some(parent=>parent.type===1&&(parent.tag==='PageToolbar'||parent.props.some(prop=>prop.type===7&&prop.name==='slot'&&prop.arg?.content==='toolbar-status'))))
  }
+ assert.equal(refreshEntries.length,1,'应用只保留一个刷新及诊断入口')
+ const refresh=refreshEntries[0]
+ assert.ok(refresh.parents.some(parent=>parent.type===1&&parent.tag==='PageToolbar'))
+ for(const [key,value] of [['errors','resourceStatusErrors'],['pending','resourceStatusPending'],['labels','resourceLabels']]){
+  assert.ok(refresh.node.props.some(prop=>prop.type===7&&prop.name==='bind'&&prop.arg?.content===key&&prop.exp?.content===value),`刷新菜单保留真实 ${key}`)
+ }
+ assert.ok(refresh.node.props.some(prop=>prop.type===7&&prop.name==='on'&&prop.arg?.content==='retry'&&prop.exp?.content==='retryResourceReads'),'重试仍按准确资源范围执行')
  assert.equal(ownerEntries.length,1)
  const ownerEntry=ownerEntries[0]
  assert.ok(ownerEntry.node.props.some(prop=>prop.type===7&&prop.name==='if'&&prop.exp?.content==='applicationOwnerEditing'))

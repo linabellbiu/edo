@@ -30,6 +30,8 @@ import DeploymentComposeResources from '@/components/DeploymentComposeResources.
 import ComposeContainerControlModal from '@/components/ComposeContainerControlModal.vue'
 import GitCredentialDrawer from '@/components/GitCredentialDrawer.vue'
 import PageToolbar from '@/components/PageToolbar.vue'
+import RefreshControl from '@/components/RefreshControl.vue'
+import { APPLICATION_STATUS_FILTERS, applicationRefreshInterval, readApplicationBrowsingPreferences, writeApplicationBrowsingPreferences, type ApplicationRefreshMode, type ApplicationStatusFilter } from '@/utils/applicationBrowsingPreferences'
 import ApplicationVersions from '@/components/ApplicationVersions.vue'
 import ResourceLoadStatus from '@/components/ResourceLoadStatus.vue'
 import ApplicationProjectAssignmentModal from '@/components/ApplicationProjectAssignmentModal.vue'
@@ -120,9 +122,10 @@ interface ReleasePlanEditorValue{id:string;description:string;groups:Array<{id:s
 const applications=ref<Application[]>([]),repositories=ref<Repository[]>([]),credentials=ref<Credential[]>([]),workflowTemplates=ref<WorkflowTemplate[]>([]),buildPlans=ref<BuildPlan[]>([]),registries=ref<Registry[]>([]),runs=ref<Run[]>([]),releasePlans=ref<ReleasePlan[]>([]),deployments=ref<DeploymentRecord[]>([]),deploymentPlans=ref<DeploymentPlan[]>([]),artifacts=ref<Artifact[]>([])
 const loading=ref(false),saving=ref(false),workflowRemovalID=ref(''),resourceMutationID=ref(''),formOpen=ref(false),editingID=ref(''),selectedWorkflowTemplateID=ref(''),registryTested=ref(false),testing=ref(false),repositoryTestingID=ref(''),manualApplicationID=ref(''),manualWorkflowID=ref(''),commitOpen=ref(false),commitOptions=ref<Array<{ref:string;name:string;sha:string;kind:'branch'|'tag'}>>([]),manualArtifacts=ref<ManualArtifact[]>([]),manualExecutionMode=ref<'code'|'artifact'>('code'),selectedArtifactID=ref(''),manualReferenceError=ref(''),selectedRef=ref(''),selectedSource=ref(''),manualSources=ref<Array<{id:string;name:string;environment?:string}>>([]),currentRun=ref<Run|null>(null),currentRunSelectionKey=ref(''),selectedRunID=ref(''),log=ref({open:false,runID:'',nodeID:'',title:'',status:''})
 const expandedApplications=ref<Record<string,boolean>>({}),expandedDeployments=ref<Record<string,boolean>>({}),dockerRuntimeContainers=ref<Record<string,DockerContainerRecord[]>>({}),dockerRuntimeLoading=ref<Record<string,boolean>>({}),dockerRuntimeLoaded=ref<Record<string,boolean>>({}),dockerRuntimeErrors=ref<Record<string,string>>({})
-type ApplicationFilter='all'|'running'|'attention'|'inactive'
 type ApplicationDetailTab='workflows'|'deployments'|'environment'|'versions'
-const applicationSearch=ref(''),applicationFilter=ref<ApplicationFilter>('all')
+const applicationSearch=ref(''),applicationFilter=ref<ApplicationStatusFilter>('all')
+const applicationRefreshMode=ref<ApplicationRefreshMode>('auto'),applicationManualRefreshing=ref(false)
+let applicationManualRefreshRevision=0
 const applicationDetailTabs=ref<Record<string,ApplicationDetailTab>>({}),checkingApplicationIDs=ref<Record<string,boolean>>({})
 const deploymentRuntimeStates=ref<Record<string,DeploymentRuntimeState>>({}),deploymentRuntimeLoading=ref<Record<string,boolean>>({}),deploymentRuntimeErrors=ref<Record<string,string>>({}),deploymentRuntimeAction=ref('')
 const deploymentRuntimeSnapshots=ref<Record<string,ResourceSnapshot>>({}),dockerRuntimeSnapshots=ref<Record<string,ResourceSnapshot>>({})
@@ -163,6 +166,8 @@ let deliveryConnected=false
 let lastDeliverySync=0
 let deliveryRefreshTimer: ReturnType<typeof setTimeout>|undefined
 let applicationSyncOnly=false
+let deliveryRefreshAutomatic=false
+let applicationIntervalTimer:ReturnType<typeof setTimeout>|undefined
 const relativeTimeNow=ref(Date.now())
 let planExecutionController:AbortController|null=null
 function selectedResourceProject(){return typeof localStorage==='undefined'?'':localStorage.getItem?.('edo.project')||''}
@@ -584,9 +589,8 @@ const applicationCards=computed(()=>applications.value.map(application=>{
  }
 }))
 type ApplicationCard=(typeof applicationCards.value)[number]
-function matchesApplicationFilter(card:ApplicationCard,filter:ApplicationFilter){
+function matchesApplicationFilter(card:ApplicationCard,filter:ApplicationStatusFilter){
  if(filter==='running')return card.state.live
- if(filter==='attention')return card.state.tone==='danger'||card.sync.tone==='danger'||card.sync.tone==='warning'
  if(filter==='inactive')return !card.application.is_active
  return true
 }
@@ -594,7 +598,8 @@ const searchedApplicationCards=computed(()=>{
  const query=applicationSearch.value.trim().toLocaleLowerCase()
  return applicationCards.value.filter(card=>!query||[card.application.name,card.application.description,card.repository?.name,...card.workflowSummaries.map(item=>item.workflow.name)].some(value=>value?.toLocaleLowerCase().includes(query)))
 })
-const applicationFilters=computed(()=>(['all','running','attention','inactive'] as ApplicationFilter[]).map(key=>({key,label:t(`applicationWorkspace.filters.${key}`),count:searchedApplicationCards.value.filter(card=>matchesApplicationFilter(card,key)).length})))
+const applicationFilters=computed(()=>APPLICATION_STATUS_FILTERS.map(key=>({key,label:t(`applicationWorkspace.filters.${key}`),count:searchedApplicationCards.value.filter(card=>matchesApplicationFilter(card,key)).length})))
+const applicationFilterOptions=computed(()=>applicationFilters.value.map(filter=>({value:filter.key,label:`${filter.label} (${filter.count})`})))
 const visibleApplicationCards=computed(()=>searchedApplicationCards.value.filter(card=>matchesApplicationFilter(card,applicationFilter.value)))
 const applicationDrawerID=ref('')
 const applicationDrawerCard=computed(()=>applicationCards.value.find(card=>card.application.id===applicationDrawerID.value))
@@ -641,7 +646,10 @@ function setWorkflowRunPanel(workflowID:string,panel:unknown){
 }
 function applicationTableRow(card:ApplicationCard){return {id:`application-${card.application.id}`}}
 function applicationTableRowClass(card:ApplicationCard){return ['apps-table-row',applicationDetailsOpen(card.application.id)?'is-expanded':'',activeApplicationID.value===card.application.id?'is-linked':''].join(' ')}
-function resetApplicationFilters(){applicationSearch.value='';applicationFilter.value='all'}
+function resetApplicationFilters(persist=false){
+ applicationSearch.value='';applicationFilter.value='all'
+ if(persist)persistApplicationBrowsingPreferences()
+}
 const currentDeploymentRecords=computed(()=>applicationCards.value.flatMap(card=>card.deploymentInstances))
 const currentDeploymentIDs=computed(()=>new Set(currentDeploymentRecords.value.map(record=>record.id)))
 const staleDeploymentIDs=new Set<string>()
@@ -2428,48 +2436,103 @@ function runStatusColor(status:string){return status==='succeeded'?'success':sta
 function refreshVisibleState(){
  relativeTimeNow.value=Date.now()
  if(document.hidden)return
- if(props.section==='applications')refreshVisibleDeploymentRuntime()
+ if(props.section==='applications'){
+  if(applicationRefreshMode.value!=='auto')return
+  refreshVisibleDeploymentRuntime()
+ }
  if(props.section==='build-plans'&&buildPlanView.value==='artifacts')void loadArtifacts()
  // 执行项与整体计划异步收敛，忙碌计划短期补同步；终态恢复原有低频校准。
  const activePlan=props.section==='release-plans'&&releaseView.value==='plans'&&auth.canAny(['release_plan.read'])&&(executingReleasePlanIDs.value.length>0||releasePlans.value.some(plan=>['pending','running'].includes(plan.latest_execution?.status||'')))
- if(activePlan||Date.now()-lastDeliverySync>=(deliveryConnected?60_000:30_000))queueDeliveryRefresh()
+ if(activePlan||Date.now()-lastDeliverySync>=(deliveryConnected?60_000:30_000))queueDeliveryRefresh(false,true)
 }
-function queueDeliveryRefresh(syncOnly=false){
- if(!deliveryRefreshTimer)applicationSyncOnly=syncOnly
- else applicationSyncOnly=applicationSyncOnly&&syncOnly
+function applicationAutomaticRefreshAllowed(){return props.section!=='applications'||applicationRefreshMode.value!=='off'}
+function persistApplicationBrowsingPreferences(){
+ if(props.section!=='applications')return
+ writeApplicationBrowsingPreferences(auth.user?.id||'',planExecutionSelectedProject.value,{filter:applicationFilter.value,refreshMode:applicationRefreshMode.value})
+}
+function restoreApplicationBrowsingPreferences(){
+ if(props.section!=='applications')return
+ const preferences=readApplicationBrowsingPreferences(auth.user?.id||'',planExecutionSelectedProject.value)
+ applicationFilter.value=preferences.filter;applicationRefreshMode.value=preferences.refreshMode
+}
+function scheduleApplicationRefresh(){
+ clearTimeout(applicationIntervalTimer);applicationIntervalTimer=undefined
+ if(props.section!=='applications'||document.hidden||!auth.canAny(['application.read']))return
+ const interval=applicationRefreshInterval(applicationRefreshMode.value)
+ if(interval===null)return
+ const scope=resourceScopeKey(),mode=applicationRefreshMode.value
+ applicationIntervalTimer=setTimeout(()=>{
+  applicationIntervalTimer=undefined
+  if(scope!==resourceScopeKey()||mode!==applicationRefreshMode.value||document.hidden)return
+  queueDeliveryRefresh(false,true)
+  scheduleApplicationRefresh()
+ },interval)
+}
+function setApplicationRefreshMode(mode:ApplicationRefreshMode){
+ if(applicationRefreshMode.value===mode)return
+ applicationRefreshMode.value=mode
+ persistApplicationBrowsingPreferences()
+ connectDeliveryEvents(true);scheduleApplicationRefresh()
+}
+async function manuallyRefreshApplications(){
+ if(loading.value||applicationManualRefreshing.value||!auth.canAny(['application.read']))return
+ const revision=++applicationManualRefreshRevision,scope=resourceScopeKey()
+ applicationManualRefreshing.value=true
+ try{
+  await refresh()
+  if(revision!==applicationManualRefreshRevision||scope!==resourceScopeKey())return
+  refreshVisibleDeploymentRuntime()
+  lastDeliverySync=Date.now()
+ }
+ finally{if(revision===applicationManualRefreshRevision)applicationManualRefreshing.value=false}
+}
+function queueDeliveryRefresh(syncOnly=false,automatic=false){
+ if(automatic&&!applicationAutomaticRefreshAllowed())return
+ if(!deliveryRefreshTimer){applicationSyncOnly=syncOnly;deliveryRefreshAutomatic=automatic}
+ else{applicationSyncOnly=applicationSyncOnly&&syncOnly;deliveryRefreshAutomatic=deliveryRefreshAutomatic&&automatic}
  if(document.hidden||deliveryRefreshTimer||!['applications','release-plans'].includes(props.section))return
+ const scope=resourceScopeKey()
  deliveryRefreshTimer=setTimeout(async()=>{
   deliveryRefreshTimer=undefined
-  if(document.hidden)return
+  if(document.hidden||scope!==resourceScopeKey()||deliveryRefreshAutomatic&&!applicationAutomaticRefreshAllowed())return
   // 状态事件可能在上一轮 HTTP 同步期间到达，必须留到下一轮处理。
-  if(loading.value){queueDeliveryRefresh(applicationSyncOnly);return}
+  if(loading.value){queueDeliveryRefresh(applicationSyncOnly,deliveryRefreshAutomatic);return}
   if(!applicationSyncOnly)lastDeliverySync=Date.now()
-  if(props.section==='applications'&&applicationSyncOnly){
-   const scope=resourceScopeKey()
-   if(scope===resourceScopeKey())await resourceReaders.applications()
+  if(props.section==='applications'&&applicationSyncOnly)await resourceReaders.applications()
+  else if(props.section==='applications'){
+   if(applicationRefreshMode.value!=='auto')refreshVisibleDeploymentRuntime()
+   await refreshApplicationState()
   }
-  else if(props.section==='applications')await refreshApplicationState()
   else if(props.section==='release-plans'&&releaseView.value==='runs')await refreshRunState()
   else if(props.section==='release-plans')await refreshReleasePlanState()
  },300)
 }
 function onDeliveryPageVisible(){
  relativeTimeNow.value=Date.now()
- if(!document.hidden)queueDeliveryRefresh()
+ if(document.hidden){clearTimeout(applicationIntervalTimer);applicationIntervalTimer=undefined;return}
+ queueDeliveryRefresh(false,true)
+ if(!applicationIntervalTimer)scheduleApplicationRefresh()
 }
-function connectDeliveryEvents(){
+function connectDeliveryEvents(modeChanged=false){
  stopDeliveryEvents?.();stopDeliveryEvents=undefined;deliveryConnected=false
- clearTimeout(deliveryRefreshTimer);deliveryRefreshTimer=undefined
- if(!['applications','release-plans'].includes(props.section)||!auth.canAny([`${sectionPermission.value}.read`]))return
+ // 切换刷新频率只取消自动更新，仍需回填刚完成的用户操作。
+ if(!modeChanged||deliveryRefreshAutomatic){
+  clearTimeout(deliveryRefreshTimer);deliveryRefreshTimer=undefined
+ }
+ if(!['applications','release-plans'].includes(props.section)||!auth.canAny([`${sectionPermission.value}.read`])||props.section==='applications'&&applicationRefreshMode.value!=='auto')return
  stopDeliveryEvents=subscribeDeliveryEvents({
   event:event=>{
-   if(event.type==='resync'){queueDeliveryRefresh();return}
+   if(event.type==='resync'){queueDeliveryRefresh(false,true);return}
    const resources=event.resources||[]
    if(props.section!=='applications'&&!rollbackDialog.open&&!releasePlanResources.open&&resources.every(resource=>resource==='application_sync'||resource==='deployments'||resource==='deployment_plans')&&(!visibleDeploymentRunIDs().length||!resources.includes('deployments')))return
-   queueDeliveryRefresh(resources.length>0&&resources.every(resource=>resource==='application_sync'))
+   queueDeliveryRefresh(resources.length>0&&resources.every(resource=>resource==='application_sync'),true)
   },
   state:value=>{deliveryConnected=value==='connected'},
  })
+}
+function resetApplicationRefreshScope(){
+ applicationManualRefreshRevision++;applicationManualRefreshing.value=false
+ restoreApplicationBrowsingPreferences();connectDeliveryEvents();scheduleApplicationRefresh()
 }
 function syncBuildPlanSelection(){
  if(props.section!=='build-plans'){
@@ -2544,29 +2607,30 @@ watch(planExecutionScopeIdentity,resetResourceStatus,{flush:'sync'})
 watch(planExecutionScopeIdentity,closeApplicationAssignment,{flush:'sync'})
 watch(()=>JSON.stringify([resourceScopeKey(),auth.authorizationState,applicationDrawerOpen.value,applicationDrawerID.value,applicationDetailTab(applicationDrawerID.value),expandedDeployments.value,[...currentDeploymentIDs.value],composeStream.value,composeStream.value&&deploymentRuntimeStates.value[composeStream.value.deploymentID]?.services?.map(service=>service.containers?.map(container=>container.id))]),syncComposeContainerContext,{flush:'sync'})
 watch([planExecutionScopeIdentity,()=>auth.authorizationReady],refreshAuthorizedResourceScope,{flush:'post'})
-watch(()=>props.section,connectDeliveryEvents)
-onMounted(()=>{window.addEventListener('edo:projects-changed',syncPlanExecutionProject)})
-onMounted(()=>{connectDeliveryEvents();void refresh().then(()=>{lastDeliverySync=Date.now();syncBuildPlanSelection();consumeBuildEditRequest();consumeBuildCreateRequest();consumeDeliveryRequest();void revealActiveApplication()});releaseTimer=window.setInterval(refreshVisibleState,5000);document.addEventListener('visibilitychange',onDeliveryPageVisible);window.addEventListener('focus',onDeliveryPageVisible)})
-onBeforeUnmount(()=>{for(const controller of runApprovalRequests.values())controller.abort();runListController?.abort();executionController?.abort();runQueryRevision++;executionRevision++;stopDeliveryEvents?.();clearTimeout(deliveryRefreshTimer);resetPlanExecution();clearInterval(releaseTimer);document.removeEventListener('visibilitychange',onDeliveryPageVisible);window.removeEventListener('focus',onDeliveryPageVisible)})
+onMounted(()=>{
+ window.addEventListener('edo:projects-changed',syncPlanExecutionProject)
+ watch(planExecutionScopeIdentity,resetApplicationRefreshScope,{immediate:true})
+ void refresh().then(()=>{lastDeliverySync=Date.now();syncBuildPlanSelection();consumeBuildEditRequest();consumeBuildCreateRequest();consumeDeliveryRequest();void revealActiveApplication()})
+ releaseTimer=window.setInterval(refreshVisibleState,5000)
+ document.addEventListener('visibilitychange',onDeliveryPageVisible)
+ window.addEventListener('focus',onDeliveryPageVisible)
+})
+onBeforeUnmount(()=>{for(const controller of runApprovalRequests.values())controller.abort();runListController?.abort();executionController?.abort();runQueryRevision++;executionRevision++;stopDeliveryEvents?.();clearTimeout(deliveryRefreshTimer);clearTimeout(applicationIntervalTimer);resetPlanExecution();clearInterval(releaseTimer);document.removeEventListener('visibilitychange',onDeliveryPageVisible);window.removeEventListener('focus',onDeliveryPageVisible)})
 onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();composeContainerController?.abort();resetArtifactRequests();formOpen.value=false;resetResourceForm();resetPlanExecutionScope();resetResourceStatus();window.removeEventListener('edo:projects-changed',syncPlanExecutionProject)})
 </script>
 
 <template><section :class="{'applications-page':props.section==='applications'}">
 <div v-if="props.section==='applications'" class="apps-workspace">
-  <div class="apps-filter-bar">
-    <a-input v-model:value="applicationSearch" allow-clear :placeholder="t('applicationWorkspace.search')" :aria-label="t('applicationWorkspace.search')" class="apps-search"><template #prefix><Search :size="16"/></template></a-input>
-    <div class="edo-segmented-tabs" role="group" :aria-label="t('applicationWorkspace.filterLabel')">
-      <button v-for="filter in applicationFilters" :key="filter.key" type="button" class="edo-tab-item" :aria-pressed="applicationFilter===filter.key" @click="applicationFilter=filter.key">{{ filter.label }}<span class="edo-tab-count">{{ filter.count }}</span></button>
-    </div>
-    <div class="apps-filter-actions">
-      <ResourceLoadStatus :errors="resourceStatusErrors" :pending="resourceStatusPending" :labels="resourceLabels" @retry="retryResourceReads" />
-      <a-tag color="processing">{{ t('applicationCard.autoRefresh') }}</a-tag>
-      <a-button :loading="loading" @click="refresh"><RefreshCw :size="15"/>刷新</a-button>
-      <a-button v-if="canUseMarket" @click="showMarket('templates')">应用模板市场</a-button>
-      <a-button v-if="canUseMarket" @click="showMarket('quick')">快速发布</a-button>
-      <a-button v-if="canCreate" type="primary" @click="create"><Plus :size="15"/>{{ t('applicationWorkspace.create') }}</a-button>
-    </div>
-  </div>
+  <PageToolbar class="apps-filter-bar">
+    <template #filters>
+      <a-input v-model:value="applicationSearch" allow-clear :placeholder="t('applicationWorkspace.search')" :aria-label="t('applicationWorkspace.search')" class="apps-search"><template #prefix><Search :size="16"/></template></a-input>
+      <a-select v-model:value="applicationFilter" :options="applicationFilterOptions" :aria-label="t('applicationWorkspace.filterLabel')" class="apps-status-filter" @change="persistApplicationBrowsingPreferences"/>
+    </template>
+    <RefreshControl :model-value="applicationRefreshMode" :refreshing="applicationManualRefreshing" :refresh-disabled="loading" :errors="resourceStatusErrors" :pending="resourceStatusPending" :labels="resourceLabels" @update:model-value="setApplicationRefreshMode" @refresh="manuallyRefreshApplications" @retry="retryResourceReads"/>
+    <a-button v-if="canUseMarket" @click="showMarket('templates')">应用模板市场</a-button>
+    <a-button v-if="canUseMarket" @click="showMarket('quick')">快速发布</a-button>
+    <a-button v-if="canCreate" type="primary" @click="create"><Plus :size="15"/>{{ t('applicationWorkspace.create') }}</a-button>
+  </PageToolbar>
   <a-table v-if="visibleApplicationCards.length" class="apps-table resource-list-table" size="small" table-layout="fixed"
     :columns="applicationColumns" :data-source="visibleApplicationCards" :row-key="(card:ApplicationCard)=>card.application.id"
     :pagination="applicationPagination" :scroll="{x:applicationColumns.reduce((width,column)=>width+column.width,0)}" @change="changeApplicationPage"
@@ -2753,7 +2817,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
     <Search v-if="applicationCards.length" :size="28"/><Boxes v-else :size="28"/>
     <strong>{{ applicationCards.length?t('applicationWorkspace.noResults'):t('applicationCard.empty') }}</strong>
     <p v-if="!applicationCards.length">{{ t('applicationWorkspace.emptyHint') }}</p>
-    <a-button v-if="applicationCards.length" @click="resetApplicationFilters">{{ t('applicationWorkspace.clearFilters') }}</a-button>
+    <a-button v-if="applicationCards.length" @click="resetApplicationFilters(true)">{{ t('applicationWorkspace.clearFilters') }}</a-button>
   </div>
 </div>
 <BuildPlanWorkspace

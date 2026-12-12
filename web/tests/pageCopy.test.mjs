@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { parse } from '@vue/compiler-sfc'
 
 const views = new URL('../src/views/', import.meta.url)
 const files = readdirSync(views).filter(name => name.endsWith('.vue'))
@@ -77,12 +78,23 @@ test('同类列表页统一把操作栏与筛选放进内容卡片', () => {
     assert.ok(pattern.test(source(name)), name + ' 的操作栏应在内容卡片内')
   }
 })
-test('应用列表把自动更新、刷新、新建收进筛选行，保持单行', () => {
-  const devops = source('DevOpsView.vue')
-  assert.ok(/<PageToolbar v-if="props.section==='build-plans'\\|\\|\(props.section==='release-plans'&&releaseView==='plans'\)">/.test(devops), '应用页与通用列表不再单独占一行操作栏')
-  assert.ok(devops.includes('apps-filter-actions'), '应用筛选行包含操作按钮')
-  const css = readFileSync(new URL('../src/styles/application-workspace.css', import.meta.url), 'utf8')
-  assert.ok(css.includes('.apps-filter-actions'), '筛选行操作区样式存在')
+test('应用列表使用共用工具栏：下拉筛选居左，刷新菜单与新建操作居右', () => {
+  const devops = source('DevOpsView.vue'),toolbars=[]
+  function visit(node){
+    if(node.type===1&&node.tag==='PageToolbar'&&node.props.some(prop=>prop.type===6&&prop.name==='class'&&prop.value?.content.split(' ').includes('apps-filter-bar')))toolbars.push(node)
+    for(const child of node.children||[])visit(child)
+  }
+  visit(parse(devops).descriptor.template.ast)
+  assert.equal(toolbars.length,1,'应用页复用共用工具栏')
+  const toolbar=toolbars[0],filters=toolbar.children.find(node=>node.type===1&&node.props.some(prop=>prop.type===7&&prop.name==='slot'&&prop.arg?.content==='filters'))
+  assert.ok(filters,'状态及搜索进入左侧筛选插槽')
+  assert.ok(filters.loc.source.includes('<a-select')&&filters.loc.source.includes('applicationFilter'),'状态通过下拉选择')
+  assert.ok(filters.loc.source.includes('applicationSearch'),'搜索保留在左侧筛选区')
+  const refresh=toolbar.children.find(node=>node.type===1&&node.tag==='RefreshControl')
+  assert.ok(refresh,'右侧使用带更新间隔菜单的刷新控件')
+  assert.ok(toolbar.children.indexOf(refresh)>toolbar.children.indexOf(filters),'视觉及键盘顺序沿用模板声明')
+  assert.ok(toolbar.loc.source.includes("applicationWorkspace.create"),'创建应用操作仍保留')
+  assert.doesNotMatch(toolbar.loc.source, /ResourceLoadStatus|applicationCard\.autoRefresh|edo-segmented-tabs/,'删除独立同步状态、自动更新标记及旧分段筛选')
 })
 test('凭据、环境、登录方式、部署方案列表同样把操作栏放进卡片顶部', () => {
   const expectations = [

@@ -1,3 +1,4 @@
+import { refreshControlZh, refreshControlEn } from './refreshControl'
 import { projectInfrastructureAuthorizationZh, projectInfrastructureAuthorizationEn } from './projectInfrastructureAuthorization'
 import { createI18n } from 'vue-i18n'
 import { workspaceZh, workspaceEn } from './workspace'
@@ -17,6 +18,7 @@ import { deploymentResourcesZh, deploymentResourcesEn } from './deploymentResour
 
 export const messages = {
   'zh-CN': {
+    refreshControl: refreshControlZh,
     runtimeSettings: {
       storage: '存储设置', storageHeading: '运行目录与制品', artifactLimit: '单个文件制品上限（MiB）',
       artifactLimitInvalid: '请输入 1 字节到 1 TiB 之间的大小', storageSaved: '存储设置已生效',
@@ -175,7 +177,7 @@ export const messages = {
     },
     applicationWorkspace: {
       create: '新建应用', search: '搜索应用、仓库或流水线', filterLabel: '筛选应用', instances: '实例', environmentVariables: '配置', environmentConfiguration: '配置',
-      filters: { all: '全部应用', running: '进行中', attention: '需要关注', inactive: '已停用' },
+      filters: { all: '全部应用', running: '进行中', inactive: '已停用' },
       columns: { application: '应用', resources: '关联资源', actions: '操作', status: '启用状态', source: '触发规则', template: '绑定方案', tasks: '任务构成', runTime: '运行时间' },
       noResults: '没有符合条件的应用', clearFilters: '清除筛选',
       emptyHint: '先创建应用并连接代码仓库，再配置流水线。', noRunHint: '运行后将在这里显示提交与执行进度。', template: '绑定方案：{name}',
@@ -271,6 +273,7 @@ export const messages = {
     },
   },
   'en-US': {
+    refreshControl: refreshControlEn,
     runtimeSettings: {
       storage: 'Storage settings', storageHeading: 'Runtime directories and artifacts', artifactLimit: 'Single artifact file limit (MiB)',
       artifactLimitInvalid: 'Enter a size from 1 byte to 1 TiB', storageSaved: 'Storage settings applied',
@@ -429,7 +432,7 @@ export const messages = {
     },
     applicationWorkspace: {
       create: 'New application', search: 'Search apps, repositories, or pipelines', filterLabel: 'Filter applications', instances: 'Instances', environmentVariables: 'Configuration', environmentConfiguration: 'Configuration',
-      filters: { all: 'All applications', running: 'In progress', attention: 'Needs attention', inactive: 'Disabled' },
+      filters: { all: 'All applications', running: 'In progress', inactive: 'Disabled' },
       columns: { application: 'Application', resources: 'Resources', actions: 'Actions', status: 'Enabled', source: 'Trigger rules', template: 'Linked template', tasks: 'Tasks', runTime: 'Run time' },
       noResults: 'No matching applications', clearFilters: 'Clear filters',
       emptyHint: 'Create an application, connect its repository, and configure a pipeline.', noRunHint: 'Commits and progress will appear after the first run.', template: 'Linked template: {name}',
