@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 func TestBackgroundInventoryKeepsOrdinaryReadsOffUpstream(t *testing.T) {
@@ -297,5 +299,90 @@ func TestBackgroundInventoryUsesSyncedActorWhenConnectorCanOnlyImpersonate(t *te
 	}
 	if _, err := f.service.ListResources(WithInventoryRead(f.adminCtx), cluster.ID, "deployments", "test", ""); !errors.Is(err, ErrResourceForbidden) {
 		t.Fatalf("基础身份错误复用了成员模拟缓存: %v", err)
+	}
+}
+
+func TestInventoryQueueRefillsImmediatelyAndFairly(t *testing.T) {
+	var pending inventoryQueue
+	for _, cluster := range []string{"a", "b", "c", "d", "e"} {
+		var queue []inventoryTarget
+		for _, resource := range []string{"one", "two", "three", "four"} {
+			queue = append(queue, inventoryTarget{key: inventoryCollectionKey{cluster: cluster, resource: resource}})
+		}
+		pending = append(pending, queue)
+	}
+	active := map[inventoryCollectionKey]bool{}
+	seen := map[inventoryCollectionKey]bool{}
+	start := func(target inventoryTarget) {
+		if seen[target.key] || !active[target.key] || len(active) > inventoryConcurrent {
+			t.Fatalf("重复或超量执行 %v", target.key)
+		}
+		seen[target.key] = true
+	}
+	pending.dispatch(t.Context(), active, start)
+	counts := map[string]int{}
+	for key := range active {
+		counts[key.cluster]++
+	}
+	if len(counts) != len(pending) || len(active) != inventoryConcurrent {
+		t.Fatalf("首轮不公平: %v", counts)
+	}
+	for len(active) > 0 {
+		for key := range active {
+			delete(active, key)
+			break
+		}
+		pending.dispatch(t.Context(), active, start)
+		counts = map[string]int{}
+		for key := range active {
+			counts[key.cluster]++
+			if counts[key.cluster] > inventoryPerCluster {
+				t.Fatal("超过单集群上限")
+			}
+		}
+	}
+	if len(seen) != 20 {
+		t.Fatalf("有任务未补位 %d", len(seen))
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	inventoryQueue{{{}}}.dispatch(ctx, active, start)
+	if len(active) != 0 {
+		t.Fatal("取消后仍派发任务")
+	}
+}
+
+func TestInventoryTooLargeKeepsLastGoodAndUsesNamespace(t *testing.T) {
+	def, _ := ResourceType("pods")
+	collection := &inventoryCollection{bytes: inventoryCollectionLimit}
+	if err := collection.add(def, &unstructured.Unstructured{Object: map[string]any{"kind": "Pod"}}); !errors.Is(resourceError("pods", err), ErrInventoryTooLarge) {
+		t.Fatalf("超出容量不应提示集群失联: %v", err)
+	}
+	cache := &resourceInventory{entries: map[inventoryCollectionKey]inventoryEntry{}}
+	query := &clusterQueries{clusterID: "a"}
+	key := inventoryKey("a", query.connectionVersion, def, "")
+	cache.store(key, def, nil, ErrInventoryTooLarge)
+	if _, err := cache.collection(t.Context(), query, def, ""); !errors.Is(err, ErrInventoryTooLarge) {
+		t.Fatal(err)
+	}
+	old := &inventoryCollection{at: time.Now().Add(-time.Minute)}
+	cache.store(key, def, old, nil)
+	cache.store(key, def, nil, ErrInventoryTooLarge)
+	ctx := WithInventoryRead(t.Context())
+	if got, err := cache.collection(ctx, query, def, "dev"); err != nil || got != old {
+		t.Fatalf("丢失快照: %v", err)
+	}
+	if _, stale := InventoryReadStatus(ctx); !stale {
+		t.Fatal("缺少过期标识")
+	}
+	scoped := key
+	scoped.namespace = "dev"
+	fresh := &inventoryCollection{at: time.Now()}
+	cache.store(scoped, def, fresh, nil)
+	if got, err := cache.collection(t.Context(), query, def, "dev"); err != nil || got != fresh {
+		t.Fatalf("无法使用独立命名空间快照: %v", err)
+	}
+	if got, _ := cache.collection(t.Context(), query, def, "prod"); got != old {
+		t.Fatal("跨命名空间使用快照")
 	}
 }

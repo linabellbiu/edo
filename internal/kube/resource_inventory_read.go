@@ -66,10 +66,12 @@ func (cache *resourceInventory) collection(ctx context.Context, q *clusterQuerie
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	entry := cache.entries[key]
-	if namespace != "" && entry.last == nil {
+	if namespace != "" && (entry.last == nil || errors.Is(entry.err, ErrInventoryTooLarge)) {
 		scoped := key
 		scoped.namespace = namespace
-		if candidate, exists := cache.entries[scoped]; exists || errors.Is(entry.err, ErrResourceForbidden) {
+		candidate, exists := cache.entries[scoped]
+		newer := candidate.last != nil && (entry.last == nil || candidate.last.at.After(entry.last.at))
+		if errors.Is(entry.err, ErrResourceForbidden) || exists && (entry.last == nil || newer || errors.Is(candidate.err, ErrResourceForbidden)) {
 			key, entry = scoped, candidate
 		}
 	}

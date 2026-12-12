@@ -635,7 +635,7 @@ func resourceError(resource string, err error) error {
 	}
 	// Internal validation/scope errors are already stable and must retain their
 	// identity, especially when Secret API errors are deliberately redacted.
-	for _, stable := range []error{ErrClusterNotFound, ErrInvalidCluster, ErrInvalidResource, ErrResourceNotFound, ErrResourceConflict, ErrResourceForbidden, ErrResourceProtected, ErrRBACForbidden, ErrRBACSyncPending, ErrInventoryPending} {
+	for _, stable := range []error{ErrClusterNotFound, ErrInvalidCluster, ErrInvalidResource, ErrResourceNotFound, ErrResourceConflict, ErrResourceForbidden, ErrResourceProtected, ErrRBACForbidden, ErrRBACSyncPending, ErrInventoryPending, ErrInventoryTooLarge} {
 		if errors.Is(err, stable) {
 			return err
 		}

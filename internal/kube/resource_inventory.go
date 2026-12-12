@@ -23,6 +23,8 @@ import (
 
 var ErrInventoryPending = errors.New("Kubernetes 资源暂未同步，请等待后台同步")
 
+var ErrInventoryTooLarge = errors.New("资源数量或大小超出同步上限，请缩小查询范围")
+
 const (
 	inventoryScanInterval    = 2 * time.Second
 	inventoryRefreshInterval = 20 * time.Second
@@ -96,8 +98,8 @@ func (s *Service) RunInventoryMonitoring(ctx context.Context) error {
 	defer ticker.Stop()
 	finished := make(chan inventoryCollectionKey, inventoryConcurrent)
 	active := make(map[inventoryCollectionKey]bool)
+	pending := s.scheduleInventory(ctx, finished, active)
 	for {
-		s.scheduleInventory(ctx, finished, active)
 		select {
 		case <-ctx.Done():
 			for range len(active) {
@@ -106,15 +108,13 @@ func (s *Service) RunInventoryMonitoring(ctx context.Context) error {
 			return nil
 		case key := <-finished:
 			delete(active, key)
-			// 下次轮询才扫描数据库；先回收同批已结束的任务。
 			for len(finished) != 0 {
 				delete(active, <-finished)
 			}
-			select {
-			case <-ticker.C:
-			case <-ctx.Done():
-			}
+			pending.dispatch(ctx, active, func(target inventoryTarget) { s.startInventory(ctx, target, finished) })
 		case <-ticker.C:
+			// 仅按扫描周期读取目录和授权，每轮替换尚未开始的任务。
+			pending = s.scheduleInventory(ctx, finished, active)
 		}
 	}
 }
@@ -127,9 +127,9 @@ type inventoryTarget struct {
 	subject  *model.KubernetesRBACSubject
 }
 
-func (s *Service) scheduleInventory(ctx context.Context, finished chan<- inventoryCollectionKey, active map[inventoryCollectionKey]bool) {
-	if ctx.Err() != nil || len(active) >= inventoryConcurrent {
-		return
+func (s *Service) scheduleInventory(ctx context.Context, finished chan<- inventoryCollectionKey, active map[inventoryCollectionKey]bool) inventoryQueue {
+	if ctx.Err() != nil {
+		return nil
 	}
 	queryCtx, cancel := context.WithTimeout(ctx, inventoryScanInterval)
 	defer cancel()
@@ -140,7 +140,7 @@ func (s *Service) scheduleInventory(ctx context.Context, finished chan<- invento
 		if ctx.Err() == nil {
 			slog.WarnContext(ctx, "读取待同步的集群失败", "operation", "kubernetes_inventory_clusters", "err", err)
 		}
-		return
+		return nil
 	}
 	var grants []struct {
 		ClusterID string
@@ -179,7 +179,7 @@ func (s *Service) scheduleInventory(ctx context.Context, finished chan<- invento
 		for _, def := range definitions {
 			key := inventoryKey(cluster.ID, version, def, "")
 			entry := consider(key, cluster, def)
-			if (!def.Namespaced && def.Resource != "namespaces") || !errors.Is(entry.err, ErrResourceForbidden) {
+			if (!def.Namespaced && def.Resource != "namespaces") || !(errors.Is(entry.err, ErrResourceForbidden) || errors.Is(entry.err, ErrInventoryTooLarge)) {
 				continue
 			}
 			visible := []string{cluster.DefaultNamespace}
@@ -207,24 +207,59 @@ func (s *Service) scheduleInventory(ctx context.Context, finished chan<- invento
 	inventory.mu.Unlock()
 	targets = append(targets, s.inventorySubjectTargets(queryCtx, denied, active, now)...)
 	sort.SliceStable(targets, func(i, j int) bool { return targets[i].previous.Before(targets[j].previous) })
-	clustersActive := make(map[string]int)
-	for key := range active {
-		clustersActive[key.cluster]++
-	}
+	var pending inventoryQueue
+	byCluster := make(map[string]int)
 	for _, target := range targets {
-		if len(active) >= inventoryConcurrent {
+		index, exists := byCluster[target.key.cluster]
+		if !exists {
+			index = len(pending)
+			byCluster[target.key.cluster] = index
+			pending = append(pending, nil)
+		}
+		pending[index] = append(pending[index], target)
+	}
+	pending.dispatch(ctx, active, func(target inventoryTarget) { s.startInventory(ctx, target, finished) })
+	return pending
+}
+
+// 每个集群保留按上次采集时间排序的队列。任务完成便补位，不为补位重读全部集群。
+type inventoryQueue [][]inventoryTarget
+
+func (pending inventoryQueue) dispatch(ctx context.Context, active map[inventoryCollectionKey]bool, start func(inventoryTarget)) {
+	counts := make(map[string]int)
+	for key := range active {
+		counts[key.cluster]++
+	}
+	for len(active) < inventoryConcurrent && ctx.Err() == nil {
+		next := -1
+		for i, queue := range pending {
+			if len(queue) == 0 || counts[queue[0].key.cluster] >= inventoryPerCluster {
+				continue
+			}
+			if next < 0 || queue[0].previous.Before(pending[next][0].previous) ||
+				(queue[0].previous.Equal(pending[next][0].previous) && counts[queue[0].key.cluster] < counts[pending[next][0].key.cluster]) {
+				next = i
+			}
+		}
+		if next < 0 {
 			return
 		}
-		if clustersActive[target.key.cluster] >= inventoryPerCluster {
+		target := pending[next][0]
+		pending[next] = pending[next][1:]
+		if active[target.key] {
 			continue
 		}
 		active[target.key] = true
-		clustersActive[target.key.cluster]++
-		go func() {
-			defer func() { finished <- target.key }()
-			s.fetchInventory(ctx, target)
-		}()
+		counts[target.key.cluster]++
+		start(target)
 	}
+}
+
+func (s *Service) startInventory(ctx context.Context, target inventoryTarget, finished chan<- inventoryCollectionKey) {
+	go func() {
+		defer func() { finished <- target.key }()
+		s.fetchInventory(ctx, target)
+	}()
 }
 
 // 只有基础凭据明确被拒绝时，才按已同步成员身份采集该资源范围。
@@ -312,7 +347,7 @@ func (s *Service) fetchInventory(ctx context.Context, target inventoryTarget) {
 			"cluster_id", cluster.ID, "resource", target.def.Resource, "namespace", target.key.namespace, "err", diagnostic)
 		classified := resourceError(target.def.Resource, err)
 		err = ErrClusterUnreachable
-		for _, reason := range []error{ErrInvalidCluster, ErrInvalidResource, ErrResourceNotFound, ErrResourceConflict, ErrResourceForbidden, ErrRBACForbidden, ErrRBACSyncPending} {
+		for _, reason := range []error{ErrInvalidCluster, ErrInvalidResource, ErrResourceNotFound, ErrResourceConflict, ErrResourceForbidden, ErrRBACForbidden, ErrRBACSyncPending, ErrInventoryTooLarge} {
 			if errors.Is(classified, reason) {
 				err = reason
 				break
@@ -354,7 +389,7 @@ func collectInventory(ctx context.Context, query *clusterQueries, def ResourceDe
 			return nil, err
 		}
 		if len(result.items)+len(items.Items) > inventoryItemLimit {
-			return nil, ErrClusterUnreachable
+			return nil, ErrInventoryTooLarge
 		}
 		for i := range items.Items {
 			if err := result.add(def, &items.Items[i]); err != nil {
@@ -370,11 +405,11 @@ func collectInventory(ctx context.Context, query *clusterQueries, def ResourceDe
 			return result, nil
 		}
 		if continuation == options.Continue {
-			break
+			return nil, ErrClusterUnreachable
 		}
 		options.Continue = continuation
 	}
-	return nil, ErrClusterUnreachable
+	return nil, ErrInventoryTooLarge
 }
 
 func (c *inventoryCollection) add(def ResourceDefinition, item *unstructured.Unstructured) error {
@@ -385,7 +420,7 @@ func (c *inventoryCollection) add(def ResourceDefinition, item *unstructured.Uns
 	}
 	c.bytes += len(data)
 	if c.bytes > inventoryCollectionLimit {
-		return ErrClusterUnreachable
+		return ErrInventoryTooLarge
 	}
 	c.items = append(c.items, view)
 	scope := view.GetNamespace()

@@ -10,6 +10,9 @@ import (
 	"testing"
 
 	"edo/internal/database"
+	"edo/internal/kube"
+	"github.com/gin-gonic/gin"
+	"log/slog"
 )
 
 func TestKubernetesResourcePermissionsAndSecretAudit(t *testing.T) {
@@ -79,5 +82,16 @@ func TestKubernetesResourcePermissionsAndSecretAudit(t *testing.T) {
 	}
 	if !strings.Contains(audits.Body.String(), "kubernetes.secret.reveal") || !strings.Contains(audits.Body.String(), "secrets/default/private") || strings.Contains(audits.Body.String(), "cHJpdmF0ZS") || strings.Contains(audits.Body.String(), "private-password") {
 		t.Fatal("密钥审计缺失或包含密钥", audits.Body.String())
+	}
+}
+
+func TestKubernetesSnapshotTooLargeResponse(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodGet, "/resources/pods", nil)
+	handler := clusterHandler{logger: slog.Default()}
+	handler.resourceError(c, "list", kube.ErrInventoryTooLarge)
+	if recorder.Code != http.StatusUnprocessableEntity || !strings.Contains(recorder.Body.String(), "kubernetes_snapshot_too_large") || strings.Contains(recorder.Body.String(), "kubernetes_unavailable") || recorder.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("超限响应错误: %d %s", recorder.Code, recorder.Body.String())
 	}
 }

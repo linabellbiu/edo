@@ -230,6 +230,13 @@ func (h clusterHandler) resourceError(c *gin.Context, operation string, err erro
 }
 
 func writeKubernetesInventoryPending(c *gin.Context, logger *slog.Logger, operation string, err error) bool {
+	if errors.Is(err, kube.ErrInventoryTooLarge) {
+		logger.WarnContext(c.Request.Context(), "资源快照超出同步上限", "operation", operation, "cluster_id", c.Param("id"),
+			"resource", c.Param("resource"), "namespace", c.Query("namespace"), "request_id", requestIDFrom(c), "err", err)
+		c.Header("Cache-Control", "no-store")
+		writeError(c, http.StatusUnprocessableEntity, "kubernetes_snapshot_too_large", kube.ErrInventoryTooLarge.Error())
+		return true
+	}
 	if !errors.Is(err, kube.ErrInventoryPending) {
 		return false
 	}
