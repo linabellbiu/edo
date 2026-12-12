@@ -23,3 +23,13 @@ export interface ProjectAuthorization {
 }
 
 export type ProjectAuthorizationUpdate = Pick<ProjectAuthorization, 'revision' | 'members'>
+
+export interface PermissionDiagnosis {
+  permission: string
+  mode: ProjectAuthorization['mode']
+  role_ids: string[]
+  global_effect?: 'allow' | 'deny'
+  project_effect?: 'allow' | 'deny'
+  allowed: boolean
+  reason: 'role' | 'personal' | 'superuser' | 'global_deny' | 'project_deny' | 'missing' | 'not_member' | 'user_inactive' | 'project_inactive' | 'policy_pending'
+}

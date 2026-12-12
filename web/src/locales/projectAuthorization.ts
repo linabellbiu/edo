@@ -1,4 +1,10 @@
 export const projectAuthorizationZh = {
+  diagnosis: '权限诊断', check: '检查已保存权限', member: '选择成员', action: '选择操作',
+  granted: '允许', denied: '未允许', role: '角色已授权', personal: '个人已授权', superuser: '系统超级管理员',
+  global_deny: '全局个人拒绝优先，请检查用户权限。', project_deny: '项目个人拒绝优先，请检查成员权限例外。',
+  missing: '未授予此操作，请检查成员角色和个人允许。', not_member: '用户不在当前项目中，请刷新成员列表。',
+  user_inactive: '成员已停用', project_inactive: '项目已停用', policy_pending: '授权尚未同步，请稍后重新检查。',
+  scope: '诊断仅检查项目操作权限。部署目标、凭据和审批要求需单独核对。',
   title: '项目权限', inherited: '继承全局授权', independent: '项目独立授权',
   inheritedHint: '当前为继承预览，尚未启用项目独立授权。',
   independentHint: '成员业务权限由本项目单独配置，新加入的成员需显式授权。',
@@ -13,6 +19,12 @@ export const projectAuthorizationZh = {
 }
 
 export const projectAuthorizationEn: Record<keyof typeof projectAuthorizationZh, string> = {
+  diagnosis: 'Permission diagnosis', check: 'Check saved permissions', member: 'Select member', action: 'Select action',
+  granted: 'Allowed', denied: 'Denied', role: 'Granted by role', personal: 'Personal grant', superuser: 'System superuser',
+  global_deny: 'A global personal deny takes priority. Check user permissions.', project_deny: 'A project deny takes priority. Check member overrides.',
+  missing: 'Check member roles and personal grants.', not_member: 'This user is outside the project. Refresh members.',
+  user_inactive: 'Account disabled', project_inactive: 'Project disabled', policy_pending: 'Policy sync pending. Check again later.',
+  scope: 'Checks project actions only. Verify deployment targets, credentials and approvals separately.',
   title: 'Project permissions', inherited: 'Inherited authorization', independent: 'Independent authorization',
   inheritedHint: 'This is an inherited preview. Independent project authorization is not enabled.',
   independentHint: 'Business permissions are configured in this project. New members need explicit grants.',

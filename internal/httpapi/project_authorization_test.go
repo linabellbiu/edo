@@ -89,6 +89,16 @@ func TestProjectAuthorizationHTTPContractAndAtomicAudit(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("独立授权保存失败: %d %s", response.Code, response.Body.String())
 	}
+	diagnosisPath := path + "/diagnosis?user_id=" + memberID + "&permission=application.read"
+	blocked := performJSONRequest(t, router, http.MethodGet, diagnosisPath, nil, memberCookie)
+	if blocked.Code != http.StatusForbidden || strings.Contains(blocked.Body.String(), roleID) {
+		t.Fatalf("普通成员读取了诊断: %d", blocked.Code)
+	}
+	diagnosis := performJSONRequest(t, router, http.MethodGet, diagnosisPath, nil, adminCookie)
+	var result access.PermissionDiagnosis
+	if diagnosis.Code != http.StatusOK || diagnosis.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(diagnosis.Body.Bytes(), &result) != nil || !result.Allowed || result.Reason != "role" || !slices.Contains(result.RoleIDs, roleID) {
+		t.Fatalf("项目管理员未收到正确的授权诊断: %d %s", diagnosis.Code, diagnosis.Body.String())
+	}
 	var saved access.ProjectAuthorizationView
 	if err := json.Unmarshal(response.Body.Bytes(), &saved); err != nil {
 		t.Fatal(err)

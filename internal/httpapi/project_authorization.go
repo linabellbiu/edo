@@ -40,3 +40,14 @@ func (h projectHandler) saveAuthorization(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, result)
 }
+
+func (h projectHandler) diagnosePermission(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	actor, _ := currentUser(c)
+	result, err := h.service.DiagnoseProjectPermission(c.Request.Context(), actor, c.Param("id"), c.Query("user_id"), c.Query("permission"))
+	if err != nil {
+		h.fail(c, "project_permission_diagnosis", err)
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}

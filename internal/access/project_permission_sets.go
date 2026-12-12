@@ -10,6 +10,11 @@ import (
 // 调用方负责在同一事务内核验有效身份、项目启用状态和操作范围；返回值仍需与 Casbin 相交。
 // 成员资格、继承/独立模式、项目例外及全局个人拒绝在这里使用唯一计算来源。
 func ProjectPermissionSetsFromDB(tx *gorm.DB, userID string, projectIDs []string) (map[string]map[string]bool, error) {
+	return projectPermissionSets(tx, userID, projectIDs, nil)
+}
+
+// 诊断只跟踪单个项目的一个权限，业务授权与诊断共用计算过程。
+func projectPermissionSets(tx *gorm.DB, userID string, projectIDs []string, trace *PermissionDiagnosis) (map[string]map[string]bool, error) {
 	result := map[string]map[string]bool{}
 	projectIDs = uniqueSorted(projectIDs)
 	if userID == "" || len(projectIDs) == 0 {
@@ -39,12 +44,16 @@ func ProjectPermissionSetsFromDB(tx *gorm.DB, userID string, projectIDs []string
 		}
 	}
 	if len(inherited) > 0 {
-		var codes []string
-		if err := tx.Model(&model.RolePermission{}).Select("role_permissions.permission").Joins("JOIN user_roles ON user_roles.role_id = role_permissions.role_id").Where("user_roles.user_id = ?", userID).Pluck("role_permissions.permission", &codes).Error; err != nil {
+		var rules []struct{ RoleID, Permission string }
+		if err := tx.Model(&model.RolePermission{}).Select("role_permissions.role_id, role_permissions.permission").Joins("JOIN user_roles ON user_roles.role_id = role_permissions.role_id").Where("user_roles.user_id = ?", userID).Scan(&rules).Error; err != nil {
 			return nil, err
 		}
 		for _, id := range inherited {
-			for _, code := range codes {
+			for _, rule := range rules {
+				code := rule.Permission
+				if trace != nil && code == trace.Permission {
+					trace.RoleIDs = append(trace.RoleIDs, rule.RoleID)
+				}
 				if ProjectPermission(code) {
 					result[id][code] = true
 				}
@@ -52,11 +61,17 @@ func ProjectPermissionSetsFromDB(tx *gorm.DB, userID string, projectIDs []string
 		}
 	}
 	if len(independentIDs) > 0 {
-		var rules []struct{ ProjectID, Permission string }
-		if err := tx.Model(&model.RolePermission{}).Select("project_member_roles.project_id, role_permissions.permission").Joins("JOIN project_member_roles ON project_member_roles.role_id = role_permissions.role_id").Where("project_member_roles.user_id = ? AND project_member_roles.project_id IN ?", userID, independentIDs).Scan(&rules).Error; err != nil {
+		if trace != nil {
+			trace.Mode = "independent"
+		}
+		var rules []struct{ ProjectID, RoleID, Permission string }
+		if err := tx.Model(&model.RolePermission{}).Select("project_member_roles.project_id, role_permissions.role_id, role_permissions.permission").Joins("JOIN project_member_roles ON project_member_roles.role_id = role_permissions.role_id").Where("project_member_roles.user_id = ? AND project_member_roles.project_id IN ?", userID, independentIDs).Scan(&rules).Error; err != nil {
 			return nil, err
 		}
 		for _, rule := range rules {
+			if trace != nil && rule.Permission == trace.Permission {
+				trace.RoleIDs = append(trace.RoleIDs, rule.RoleID)
+			}
 			if ProjectPermission(rule.Permission) {
 				result[rule.ProjectID][rule.Permission] = true
 			}
@@ -66,6 +81,9 @@ func ProjectPermissionSetsFromDB(tx *gorm.DB, userID string, projectIDs []string
 			return nil, err
 		}
 		for _, item := range overrides {
+			if trace != nil && item.Permission == trace.Permission {
+				trace.ProjectEffect = string(item.Effect)
+			}
 			if item.Effect == model.PermissionAllow && ProjectPermission(item.Permission) {
 				result[item.ProjectID][item.Permission] = true
 			}
@@ -81,6 +99,9 @@ func ProjectPermissionSetsFromDB(tx *gorm.DB, userID string, projectIDs []string
 		return nil, err
 	}
 	for _, item := range globalOverrides {
+		if trace != nil && item.Permission == trace.Permission {
+			trace.GlobalEffect = string(item.Effect)
+		}
 		if item.Effect == model.PermissionAllow && ProjectPermission(item.Permission) {
 			for _, id := range inherited {
 				result[id][item.Permission] = true

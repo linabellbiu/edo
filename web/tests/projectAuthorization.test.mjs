@@ -468,3 +468,29 @@ test('关闭重开或切换详情后的迟到拒绝不能写入新授权工作�
     assert.equal(h.state.authorizationSnapshot.value.revision, 'new-workspace')
   }
 })
+
+test('权限诊断只查已保存的操作权限，切换选择或撤权后丢弃旧结果', async t => {
+  const pending = deferred()
+  let calls = 0
+  const h = await harness(t, { getDetail: () => ++calls === 1 ? pending.promise : { data: { reason: 'global_deny', role_ids: ['reader'], allowed: false, mode: 'independent' } } })
+  await h.click('项目权限')
+  await h.click('权限诊断')
+  h.state.diagnosticUser.value = 'member-a'
+  h.state.diagnosticPermission.value = 'application.read'
+  h.state.authorizationDraft.value[0].role_ids.push('editor')
+  await h.click('检查已保存权限')
+  const req = h.requests.at(-1)
+  assert.equal(req.path, '/projects/project%2Fa/authorization/diagnosis')
+  assert.deepEqual(req.options.params, { user_id: 'member-a', permission: 'application.read' })
+  h.state.diagnosticPermission.value = 'application.update'
+  assert.equal(req.options.signal.aborted, true)
+  pending.resolve({ data: { reason: 'role', allowed: true } })
+  await settle()
+  assert.equal(h.state.diagnosticResult.value, undefined)
+  await h.click('检查已保存权限')
+  assert.match(await h.render(), /全局个人拒绝优先/)
+  assert.equal(h.requests.some(item => item.method !== 'get'), false)
+  h.auth.authorizationState = 'checking'
+  await settle()
+  assert.equal(h.state.diagnosticResult.value, undefined)
+})

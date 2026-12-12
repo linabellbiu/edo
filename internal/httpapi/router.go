@@ -139,6 +139,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	protected.POST("/projects", auditAction(deps.Audits, deps.Logger, "project.create", "project"), requirePermission(deps.Access, deps.Logger, "project.create"), projectAPI.create)
 	protected.GET("/projects/:id", projectAPI.detail)
 	protected.GET("/projects/:id/authorization", requirePermission(deps.Access, deps.Logger, "project.member.update"), projectAPI.authorization)
+	protected.GET("/projects/:id/authorization/diagnosis", requirePermission(deps.Access, deps.Logger, "project.member.update"), projectAPI.diagnosePermission)
 	protected.PUT("/projects/:id/authorization", auditAction(deps.Audits, deps.Logger, "project.member.update", "project"), requirePermission(deps.Access, deps.Logger, "project.member.update"), projectAPI.saveAuthorization)
 	protected.PUT("/projects/:id", auditAction(deps.Audits, deps.Logger, "project.update", "project"), projectAPI.update)
 	protected.DELETE("/projects/:id", auditAction(deps.Audits, deps.Logger, "project.delete", "project"), projectAPI.remove)

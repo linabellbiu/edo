@@ -6,8 +6,8 @@ import { FolderInput, Plus, RefreshCw } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import client from '@/api/client'
 import { apiErrorMessage, isMutationAcknowledged, type ResourceRecord } from '@/api/resources'
-import { getProjectAuthorization, updateProjectAuthorization } from '@/api/projectAuthorization'
-import type { ProjectAuthorization, ProjectMemberAuthorization } from '@/types/projectAuthorization'
+import { diagnoseProjectPermission, getProjectAuthorization, updateProjectAuthorization } from '@/api/projectAuthorization'
+import type { PermissionDiagnosis, ProjectAuthorization, ProjectMemberAuthorization } from '@/types/projectAuthorization'
 import { useAuthStore } from '@/stores/auth'
 import PageToolbar from '@/components/PageToolbar.vue'
 import ResourceTable from '@/components/ResourceTable.vue'
@@ -70,7 +70,39 @@ const authorizationDirty=computed(()=>!!authorizationSnapshot.value&&JSON.string
 const authorizationRoleOptions=computed(()=>authorizationSnapshot.value?.roles.map(role=>({value:role.id,label:role.display_name||role.name}))??[])
 const authorizationPermissionOptions=computed(()=>authorizationSnapshot.value?.catalog.map(item=>({value:item.code,label:`${item.resource_name} · ${item.action_name}`}))??[])
 let authorizationEpoch=0,authorizationSession=0,authorizationController:AbortController|undefined,authorizationConfirmation:ReturnType<typeof Modal.confirm>|undefined
+const diagnosticOpen=ref(false),diagnosticUser=ref(''),diagnosticPermission=ref('')
+const diagnosticResult=ref<PermissionDiagnosis>(),diagnosticError=ref(''),diagnosticBusy=ref(false)
+const diagnosticMembers=computed(()=>authorizationSnapshot.value?.members.map(item=>({value:item.user_id,label:authorizationMemberLabel(item.user_id)}))??[])
+const diagnosticRoles=computed(()=>authorizationRoleOptions.value.filter(item=>diagnosticResult.value?.role_ids.includes(item.value)).map(item=>item.label).join('、'))
+let diagnosticController:AbortController|undefined
+function clearDiagnosis(){
+ diagnosticController?.abort()
+ diagnosticController=undefined
+ diagnosticBusy.value=false
+ diagnosticResult.value=undefined
+ diagnosticError.value=''
+}
+watch([diagnosticUser,diagnosticPermission,diagnosticOpen],clearDiagnosis,{flush:'sync'})
+async function checkPermission(){
+ const id=authorizationProject.value?.id
+ if(!id||!diagnosticOpen.value||diagnosticBusy.value||!canManageAuthorization.value||authorizationConflict.value||
+    !diagnosticMembers.value.some(o=>o.value===diagnosticUser.value)||!authorizationPermissionOptions.value.some(o=>o.value===diagnosticPermission.value))return
+ clearDiagnosis()
+ const controller=new AbortController(),current=authorizationContext()
+ diagnosticController=controller
+ diagnosticBusy.value=true
+ try{
+  const result=await diagnoseProjectPermission(id,diagnosticUser.value,diagnosticPermission.value,controller.signal)
+  if(current()&&!controller.signal.aborted)diagnosticResult.value=result
+ }catch(error){
+  if(current()&&!controller.signal.aborted)diagnosticError.value=apiErrorMessage(error)
+ }finally{
+  if(controller===diagnosticController){diagnosticBusy.value=false;diagnosticController=undefined}
+ }
+}
 function invalidateAuthorization(){
+ clearDiagnosis()
+ diagnosticOpen.value=false;diagnosticUser.value='';diagnosticPermission.value=''
  authorizationEpoch++;authorizationController?.abort();authorizationController=undefined
  authorizationConfirmation?.destroy();authorizationConfirmation=undefined
  authorizationLoading.value=false;authorizationSaving.value=false;authorizationConfirming.value=false
@@ -276,6 +308,21 @@ onMounted(load)
   <template v-if="authorizationSnapshot">
     <p class="project-authorization-hint">{{t(authorizationSnapshot.mode==='inherited'?'projectAuthorization.inheritedHint':'projectAuthorization.independentHint')}}</p>
     <p class="project-authorization-hint">{{t('projectAuthorization.denyHint')}}</p>
+    <template v-if="canManageAuthorization&&authorizationSnapshot.members.length&&!authorizationConflict&&!authorizationLoading">
+      <a-button size="small" :aria-expanded="diagnosticOpen" :disabled="authorizationSaving||authorizationConfirming" @click="diagnosticOpen=!diagnosticOpen">{{t('projectAuthorization.diagnosis')}}</a-button>
+      <div v-if="diagnosticOpen" class="permission-diagnosis">
+        <a-select v-model:value="diagnosticUser" show-search option-filter-prop="label" :aria-label="t('projectAuthorization.member')" :placeholder="t('projectAuthorization.member')" :options="diagnosticMembers"/>
+        <a-select v-model:value="diagnosticPermission" show-search option-filter-prop="label" :aria-label="t('projectAuthorization.action')" :placeholder="t('projectAuthorization.action')" :options="authorizationPermissionOptions"/>
+        <a-button type="primary" :loading="diagnosticBusy" :disabled="!diagnosticUser||!diagnosticPermission||diagnosticBusy" @click="checkPermission">{{t('projectAuthorization.check')}}</a-button>
+        <div v-if="diagnosticResult" role="status">
+          <a-tag :color="diagnosticResult.allowed?'success':'error'">{{t(diagnosticResult.allowed?'projectAuthorization.granted':'projectAuthorization.denied')}}</a-tag>
+          {{t('projectAuthorization.'+diagnosticResult.mode)}} · {{t('projectAuthorization.'+diagnosticResult.reason)}}
+          <div v-if="diagnosticRoles">{{t('projectAuthorization.roles')}} · {{diagnosticRoles}}</div>
+          <p class="project-authorization-hint">{{t('projectAuthorization.scope')}}</p>
+        </div>
+        <a-alert v-if="diagnosticError" type="error" :message="diagnosticError"/>
+      </div>
+    </template>
     <a-collapse :bordered="false" class="project-authorization-roles">
       <a-collapse-panel key="roles" :header="t('projectAuthorization.rolePermissions')">
         <a-collapse :bordered="false">
@@ -311,5 +358,9 @@ onMounted(load)
   </div></template>
 </a-drawer>
 <a-drawer v-model:open="formOpen" :title="editingID?t('workspace.edit'):t('workspace.create')" width="min(620px, 94vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving"><a-form layout="vertical" :disabled="!authorizationAvailable()||saving" @finish="save"><a-form-item :label="t('workspace.name')" required><a-input v-model:value="form.name" :maxlength="96"/></a-form-item><a-form-item :label="t('workspace.department')"><a-select v-if="auth.user?.is_superuser&&!editingID" v-model:value="form.department_id" :options="departments.map(item=>({value:item.id,label:item.name}))"/><a-input v-else :value="rows.find(item=>item.id===editingID)?.is_default?t('workspace.global'):departments.find(item=>item.id===form.department_id)?.name||rows.find(item=>item.department_id===form.department_id)?.department_name||auth.user?.department_name" disabled/></a-form-item><a-form-item :label="t('workspace.descriptionField')"><a-textarea v-model:value="form.description" :maxlength="255" :rows="3"/></a-form-item><a-form-item v-if="editingID" :label="t('workspace.status')"><a-switch v-model:checked="form.is_active" :disabled="selected?.project.is_default"/></a-form-item></a-form><template #footer><div class="drawer-actions"><a-button :disabled="saving" @click="formOpen=false">{{t('workspace.cancel')}}</a-button><a-button type="primary" :loading="saving" :disabled="!authorizationAvailable()" @click="save">{{t('workspace.save')}}</a-button></div></template></a-drawer></section></template>
-<style scoped>.projects-card{overflow:hidden}.workspace-search{width:300px;flex:0 1 300px}@media(max-width:560px){.workspace-search{width:100%;flex:1 1 100%}}.project-name{border:0;background:none;color:var(--edo-primary);font-weight:600;padding:0;cursor:pointer;font-size:14px}.muted{font-size:12px;color:var(--edo-muted);margin:6px 0;max-width:560px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.default-tag{margin-inline-start:10px}.member-add{display:flex;gap:10px;margin:14px 0;flex-wrap:wrap}.member-add .ant-select{min-width:200px;flex:1}.drawer-actions{display:flex;justify-content:flex-end;gap:8px}.project-members :deep(.resource-table){min-width:620px}.project-members-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}.project-members-heading h4{margin:0}.project-authorization-summary{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.project-authorization-summary strong{overflow-wrap:anywhere;min-width:0}.project-authorization-summary .ant-btn{margin-inline-start:auto}.project-authorization-feedback{min-height:24px;padding-block:6px}.project-authorization-feedback .ant-alert+.ant-alert{margin-top:8px}.project-authorization-hint{color:var(--edo-muted);font-size:13px;line-height:1.6;margin:8px 0}.project-authorization-roles{margin-block:12px}.project-authorization-member{min-width:0;margin-top:16px}.project-authorization-member .ant-select{width:100%;min-width:0}.project-authorization-member .edo-drawer-section-heading{overflow-wrap:anywhere}.project-authorization-member :deep(.ant-select-selection-item-content){overflow:hidden;text-overflow:ellipsis}@media(max-width:560px){.project-authorization-member :deep(.ant-collapse-content-box){padding-inline:8px}}
+<style scoped>
+.permission-diagnosis{display:flex;flex-wrap:wrap;gap:8px;margin-block:10px;align-items:center}
+.permission-diagnosis .ant-select{flex:1 1 180px;min-width:0;max-width:100%}
+.permission-diagnosis [role=status],.permission-diagnosis .ant-alert{flex:1 0 100%;overflow-wrap:anywhere}
+.projects-card{overflow:hidden}.workspace-search{width:300px;flex:0 1 300px}@media(max-width:560px){.workspace-search{width:100%;flex:1 1 100%}}.project-name{border:0;background:none;color:var(--edo-primary);font-weight:600;padding:0;cursor:pointer;font-size:14px}.muted{font-size:12px;color:var(--edo-muted);margin:6px 0;max-width:560px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.default-tag{margin-inline-start:10px}.member-add{display:flex;gap:10px;margin:14px 0;flex-wrap:wrap}.member-add .ant-select{min-width:200px;flex:1}.drawer-actions{display:flex;justify-content:flex-end;gap:8px}.project-members :deep(.resource-table){min-width:620px}.project-members-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}.project-members-heading h4{margin:0}.project-authorization-summary{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.project-authorization-summary strong{overflow-wrap:anywhere;min-width:0}.project-authorization-summary .ant-btn{margin-inline-start:auto}.project-authorization-feedback{min-height:24px;padding-block:6px}.project-authorization-feedback .ant-alert+.ant-alert{margin-top:8px}.project-authorization-hint{color:var(--edo-muted);font-size:13px;line-height:1.6;margin:8px 0}.project-authorization-roles{margin-block:12px}.project-authorization-member{min-width:0;margin-top:16px}.project-authorization-member .ant-select{width:100%;min-width:0}.project-authorization-member .edo-drawer-section-heading{overflow-wrap:anywhere}.project-authorization-member :deep(.ant-select-selection-item-content){overflow:hidden;text-overflow:ellipsis}@media(max-width:560px){.project-authorization-member :deep(.ant-collapse-content-box){padding-inline:8px}}
 </style>
