@@ -748,3 +748,48 @@ test('失败部署与当前成功实例分开展示，回退保留来源运行�
   assert.equal(state.applicationPageState.current, 2)
   assert.deepEqual(navigation, [])
 })
+
+test('单容器操作无需展开，停止、重启和重建始终绑定当前容器并复核权限',()=>{
+  const {state,auth,submissions}=harness()
+  const target={id:'target',platform:'docker',runtime_id:'endpoint',container_name:'api'}
+  const record={...target,id:'docker',target_id:target.id,application_id:'api',pipeline_run_id:'run',deployment_plan_id:'plan',deployment_plan_kind:'docker',status:'succeeded',created_at:'2026-12-12T06:00:00Z'}
+  state.deploymentPlans.value=[{id:'plan',kind:'docker',deployment_target:target}]
+  state.applications.value[0].workflows[0].stages=[{tasks:[{type:'deploy',config:{deployment_plan_id:'plan'}}]}]
+  state.deployments.value=[record]
+  state.toggleApplicationDetails(state.applicationCards.value[0],'deployments')
+  const id='d'.repeat(64)
+  state.deploymentRuntimeStates.value.docker={deployment_id:record.id,kind:'docker',resource_id:id,state:'running',running:true}
+  assert.equal(state.deploymentDetailsAvailable(record),false)
+  for(const action of ['stop','restart','recreate']){
+    if(action==='recreate')state.openComposeContainerControl(record,id,action)
+    else state.confirmDeploymentRuntimeAction(record,action)
+    assert.deepEqual({...state.containerControlDialog},{open:true,deploymentID:'docker',containerID:id,action})
+    state.syncComposeContainerContext()
+    assert.equal(state.containerControlDialog.open,true)
+    state.containerControlDialog.open=false
+  }
+  state.openComposeContainerControl(record,id,'stop')
+  state.deploymentRuntimeStates.value.docker.resource_id='e'.repeat(64)
+  state.syncComposeContainerContext()
+  assert.equal(state.containerControlDialog.open,false,'原容器已被替换')
+  state.openComposeContainerControl(record,id,'recreate')
+  assert.equal(state.containerControlDialog.open,false)
+  auth.canAny=permissions=>!permissions.includes('deployment.container.stop')
+  state.confirmDeploymentRuntimeAction(record,'stop')
+  assert.equal(state.containerControlDialog.open,false,'撤权后不再打开')
+  state.closeApplicationDetails()
+  state.confirmDeploymentRuntimeAction(record,'restart')
+  assert.equal(state.containerControlDialog.open,false)
+  assert.deepEqual(submissions,[],'打开确认框不直接执行')
+})
+
+test('Compose 容器仍要求对应的服务列表可见，收起后关闭确认框',()=>{
+  const {state,record,containers}=composeContainerHarness()
+  state.openComposeContainerControl(record,containers[0].id,'restart')
+  assert.equal(state.containerControlDialog.open,true)
+  state.expandedDeployments.value.compose=false
+  state.syncComposeContainerContext()
+  assert.equal(state.containerControlDialog.open,false)
+  state.openComposeContainerControl(record,containers[0].id,'stop')
+  assert.equal(state.containerControlDialog.open,false)
+})

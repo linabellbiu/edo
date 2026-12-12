@@ -19,7 +19,7 @@ function harness(post){
   'ant-design-vue':{message:{error:value=>notifications.push(value),success:value=>notifications.push(value)}},
   '@/api/client':{__esModule:true,default:client},'@/api/resources':{apiErrorMessage:()=> '配置失败'},
   '@/api/delivery':{deliveryKinds:['docker','compose','kubernetes','script'],getDeliveryDefaults:async()=>[],oneDeliveryTask:()=>true},
-  '@/api/infrastructure':{listEnvironments:async()=>[],listHosts:async()=>[],environmentIDsOf:host=>host.environment_ids||[]},
+  '@/api/infrastructure':loadFrontend('../src/api/infrastructure.ts'),
   '@/utils/composeDelivery':forms,'@/stores/auth':{useAuthStore:()=>auth},
  },{localStorage:{getItem:()=>storage.project},window:new EventTarget()}).default
  const scope=vue.effectScope();const state=scope.run(()=>component.setup(props,{expose(){},emit:(...args)=>events.push(args)}))

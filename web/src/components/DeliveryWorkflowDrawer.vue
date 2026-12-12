@@ -6,7 +6,7 @@ import client from '@/api/client'
 import {apiErrorMessage} from '@/api/resources'
 import {deliveryKinds,getDeliveryDefaults,oneDeliveryTask,type DeliveryKind,type DeliveryDefault,type DeliveryPlan,type DeliveryTemplate} from '@/api/delivery'
 import {deploymentInfrastructureOptions,deploymentNamespaceOptions,namespaceOutsideGrant} from '@/api/projectInfrastructureAuthorization'
-import {environmentIDsOf,type InfrastructureHost,type InfrastructureEnvironment,type InfrastructureCluster} from '@/api/infrastructure'
+import {capabilityOf,environmentIDsOf,type InfrastructureHost,type InfrastructureEnvironment,type InfrastructureCluster} from '@/api/infrastructure'
 import type {PipelineBuildPlan,WorkflowResponse} from '@/types/pipeline'
 import {kubernetesResourceName,kubernetesDeploymentTargetNameError} from '@/utils/kubernetesDeployment'
 import ComposeDeliveryFields from '@/components/ComposeDeliveryFields.vue'
@@ -83,8 +83,24 @@ const registryIssue=computed(()=>{
  return ''
 })
 const environmentHosts=computed(()=>hosts.value.filter(host=>host.is_active&&(!form.environment||environmentIDsOf(host).includes(form.environment))))
-function supported(host:InfrastructureHost){if(existingCompose.value)return host.mode==='ssh'&&host.capabilities.some(cap=>cap.kind==='ssh'&&cap.status==='ready')&&host.capabilities.some(cap=>cap.kind==='docker'&&cap.status==='ready');return host.capabilities.some(cap=>cap.status==='ready'&&(form.kind==='kubernetes'?cap.kind==='kubernetes':form.kind==='script'?['ssh','local_exec'].includes(cap.kind):cap.kind==='docker'))}
-const hostOptions=computed(()=>environmentHosts.value.filter(supported).map(host=>({value:host.id,label:host.name})))
+const hostOptions=computed(()=>{
+ const options:Array<{value:string;label:string;disabled?:boolean}>=[]
+ if(form.kind==='kubernetes')return options
+ for(const host of environmentHosts.value){
+  if(existingCompose.value&&host.mode!=='ssh')continue
+  // 只用当前项目候选中的实际能力，区分“未配置”和“已配置但不可用”。
+  const required=existingCompose.value?[capabilityOf(host,'ssh'),capabilityOf(host,'docker')]
+   :form.kind==='script'?[capabilityOf(host,'ssh')??capabilityOf(host,'local_exec')]
+   :[capabilityOf(host,'docker')]
+  if(required.some(cap=>!cap||!['ready','unchecked','unreachable'].includes(cap.status)))continue
+  const issue=required.find(cap=>cap?.status==='unreachable')??required.find(cap=>cap?.status==='unchecked')
+  if(!issue){options.push({value:host.id,label:host.name});continue}
+  const capability=issue.kind==='local_exec'?t('delivery.localExec'):issue.kind==='ssh'?'SSH':'Docker'
+  const reason=t(issue.status==='unchecked'?'delivery.hostUnchecked':'delivery.hostUnreachable',{capability})
+  options.push({value:host.id,label:`${host.name} · ${reason}`,disabled:true})
+ }
+ return options
+})
 // 集群列表已由接口按项目和权限过滤，独立集群不依赖环境中的 SSH 主机。
 const clusterOptions=computed(()=>clusters.value.filter(cluster=>cluster.is_active).map(cluster=>({value:cluster.id,label:cluster.name})))
 const selectedCluster=computed(()=>clusters.value.find(cluster=>cluster.is_active&&cluster.id===form.cluster))

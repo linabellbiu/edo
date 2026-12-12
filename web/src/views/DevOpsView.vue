@@ -1213,11 +1213,19 @@ async function openDeploymentTerminal(record:DeploymentRecord){
   path:`/api/v1/terminals/docker/${encodeURIComponent(record.runtime_id)}/containers/${encodeURIComponent(container.id)}/ws`,
  }
 }
-function composeInstanceVisible(deploymentID:string){
- return props.section==='applications'&&applicationDrawerOpen.value&&applicationDetailTab(applicationDrawerID.value)==='deployments'&&Boolean(expandedDeployments.value[deploymentID])&&localDeploymentIDs.value.has(deploymentID)&&Boolean(applicationDrawerCard.value?.deploymentInstances.some(record=>record.id===deploymentID))
+function containerInstanceVisible(deploymentID:string,containerID?:string){
+ if(props.section!=='applications'||!applicationDrawerOpen.value||applicationDetailTab(applicationDrawerID.value)!=='deployments'||!localDeploymentIDs.value.has(deploymentID))return false
+ const record=applicationDrawerCard.value?.deploymentInstances.find(item=>item.id===deploymentID)
+ if(!record||record.shared_read_only)return false
+ // 单容器操作就在实例行上。只有服务列表中的容器需要展开后才能操作。
+ if(record.deployment_plan_kind==='docker'){
+  const runtime=deploymentRuntimeStates.value[deploymentID]
+  return !!containerID&&runtime?.kind==='docker'&&runtime.resource_id===containerID
+ }
+ return Boolean(expandedDeployments.value[deploymentID])
 }
 function composeContainerAccess(deploymentID:string,action:'logs'|'terminal'){
- return auth.authorizationState==='ready'&&canReadDeployments.value&&canReadContainerLogs.value&&(action==='logs'||canOpenContainerTerminal.value)&&composeInstanceVisible(deploymentID)
+ return auth.authorizationState==='ready'&&canReadDeployments.value&&canReadContainerLogs.value&&(action==='logs'||canOpenContainerTerminal.value)&&containerInstanceVisible(deploymentID)
 }
 async function openComposeContainerStream(record:DeploymentRecord,containerID:string,action:'logs'|'terminal'){
  if(!['compose','custom'].includes(deploymentRuntimeStates.value[record.id]?.kind||'')||!composeContainerAccess(record.id,action)||composeContainerOpening.value)return
@@ -1244,7 +1252,7 @@ async function openComposeContainerStream(record:DeploymentRecord,containerID:st
  finally{if(composeContainerController===controller){composeContainerController=undefined;composeContainerOpening.value='';composeActionDeploymentID=''}}
 }
 function syncComposeContainerContext(){
- if(containerControlDialog.open&&(!composeInstanceVisible(containerControlDialog.deploymentID)||!canComposeContainerControl(containerControlDialog.action)))containerControlDialog.open=false
+ if(containerControlDialog.open&&(!containerInstanceVisible(containerControlDialog.deploymentID,containerControlDialog.containerID)||!canComposeContainerControl(containerControlDialog.action)))containerControlDialog.open=false
  if(composeContainerController&&(composeActionScope!==resourceScopeKey()||!composeContainerAccess(composeActionDeploymentID,'logs'))){composeContainerController.abort();composeContainerController=undefined;composeContainerOpening.value=''}
  const stream=composeStream.value
  if(stream){
@@ -1257,7 +1265,7 @@ function syncComposeContainerContext(){
 }
 function canComposeContainerControl(action:ContainerControlAction){return canReadDeployments.value&&auth.authorizationState==='ready'&&auth.canAny([`deployment.container.${action}`])}
 function openComposeContainerControl(record:DeploymentRecord,containerID:string,action:ContainerControlAction){
- if(deploymentRuntimeAction.value||!composeInstanceVisible(record.id)||!canComposeContainerControl(action))return
+ if(deploymentRuntimeAction.value||!containerInstanceVisible(record.id,containerID)||!canComposeContainerControl(action))return
  Object.assign(containerControlDialog,{deploymentID:record.id,containerID,action,open:true})
 }
 function containerControlCompleted(runtime:DeploymentRuntimeState){
@@ -2708,7 +2716,9 @@ watch(approvalScope,()=>{for(const controller of runApprovalRequests.values())co
 watch(planExecutionScopeIdentity,resetPlanExecutionScope,{flush:'sync'})
 watch(planExecutionScopeIdentity,resetResourceStatus,{flush:'sync'})
 watch(planExecutionScopeIdentity,closeApplicationAssignment,{flush:'sync'})
-watch(()=>JSON.stringify([resourceScopeKey(),auth.authorizationState,applicationDrawerOpen.value,applicationDrawerID.value,applicationDetailTab(applicationDrawerID.value),expandedDeployments.value,[...localDeploymentIDs.value],composeStream.value,composeStream.value&&deploymentRuntimeStates.value[composeStream.value.deploymentID]?.services?.map(service=>service.containers?.map(container=>container.id))]),syncComposeContainerContext,{flush:'sync'})
+watch(()=>JSON.stringify([resourceScopeKey(),auth.authorizationState,applicationDrawerOpen.value,applicationDrawerID.value,applicationDetailTab(applicationDrawerID.value),expandedDeployments.value,[...localDeploymentIDs.value],
+ containerControlDialog.open&&deploymentRuntimeStates.value[containerControlDialog.deploymentID]?.resource_id,
+ composeStream.value,composeStream.value&&deploymentRuntimeStates.value[composeStream.value.deploymentID]?.services?.map(service=>service.containers?.map(container=>container.id))]),syncComposeContainerContext,{flush:'sync'})
 watch([planExecutionScopeIdentity,()=>auth.authorizationReady],refreshAuthorizedResourceScope,{flush:'post'})
 onMounted(()=>{
  window.addEventListener('edo:projects-changed',syncPlanExecutionProject)
