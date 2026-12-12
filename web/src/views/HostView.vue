@@ -105,6 +105,8 @@ const resourceHostID = ref('')
 const clusterCreateOpen = ref(false)
 const clusterProvisionOpen = ref(false)
 const k3sUninstallOpen = ref(false)
+// 保留详情路由和选中主机，操作期间只显示一个抽屉，避免层级取决于首次挂载顺序。
+const detailVisible = computed(() => detailOpen.value && !drawerOpen.value && !relationOpen.value && !k3sUninstallOpen.value)
 const k3sUninstallHostID = ref('')
 const k3sUninstallHost = computed(() => hosts.value.find(host => host.id === k3sUninstallHostID.value))
 const editingHost = ref<InfrastructureHost>()
@@ -935,7 +937,7 @@ onBeforeUnmount(() => {
       </main>
     </div>
 
-    <ResourceDetailDrawer v-model:open="detailOpen" class="host-detail-drawer" :title="selected ? selected.name : '运行资源'" :width="detailTab === 'resources' ? 'min(1440px, 96vw)' : 'min(960px, 94vw)'" @close="closeDetails">
+    <ResourceDetailDrawer :open="detailVisible" class="host-detail-drawer" :title="selected ? selected.name : '运行资源'" :width="detailTab === 'resources' ? 'min(1440px, 96vw)' : 'min(960px, 94vw)'" @close="closeDetails">
       <template v-if="selected && detailTab === 'info'" #actions>
         <a-space>
           <a-button v-if="auth.canAny(['cluster.update'])" @click="edit(selected)"><Pencil :size="14" />编辑</a-button>

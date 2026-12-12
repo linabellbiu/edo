@@ -147,6 +147,60 @@ test('主机预览外壳可独立编译，提供浅深主题、场景选择及37
   assert.match(descriptor.styles[0].content, /min-width:0/)
 })
 
+test('从主机详情编辑时仅显示操作抽屉，取消或保存刷新后返回原主机', async t => {
+  const { descriptor } = parse(read('../src/views/HostView.vue'))
+  assert.match(descriptor.template.content, /<ResourceDetailDrawer\b[^>]*:open="detailVisible"/)
+  const h = hostView(); t.after(h.stop)
+  const { state, route } = h
+  await state.refresh()
+  // 先打开添加表单，复现编辑抽屉先于详情挂载的顺序。
+  state.create()
+  state.drawerOpen.value = false
+  state.openDetails(state.hosts.value.find(host => host.id === 'preview-edge'))
+  route.query = h.replacements.at(-1).query
+  await vue.nextTick()
+  assert.equal(state.detailVisible.value, true)
+  state.edit(state.selected.value)
+  assert.equal(state.editingHost.value.id, 'preview-edge')
+  assert.equal(state.drawerOpen.value, true)
+  assert.equal(state.detailVisible.value, false)
+  state.drawerOpen.value = false
+  assert.equal(state.detailVisible.value, true)
+  assert.equal(state.selected.value.id, 'preview-edge')
+
+  state.edit(state.selected.value)
+  h.data.hosts.find(host => host.id === 'preview-edge').name = '更新后的主机'
+  await state.hostSaved()
+  assert.equal(state.detailVisible.value, false, '刷新不能让详情盖住仍在关闭的编辑表单')
+  state.drawerOpen.value = false
+  assert.equal(state.detailVisible.value, true)
+  assert.equal(state.selected.value.name, '更新后的主机')
+  assert.equal(h.replacements.length, 1)
+})
+
+test('关联集群和卸载窗口保留详情上下文，从列表直接编辑结束不弹出详情', async t => {
+  const h = hostView('ready', { host: 'preview-edge' }); t.after(h.stop)
+  const { state } = h
+  await state.refresh()
+  state.editHostCluster(state.selected.value)
+  assert.equal(state.relationOpen.value, true)
+  assert.equal(state.detailVisible.value, false)
+  state.relationOpen.value = false
+  assert.equal(state.detailVisible.value, true)
+  h.auth.permissions.add('kubernetes.k3s.uninstall')
+  h.auth.user.project_id = 'host-preview'
+  state.openK3sUninstall(state.selected.value)
+  assert.equal(state.k3sUninstallOpen.value, true)
+  assert.equal(state.detailVisible.value, false)
+  state.k3sUninstallOpen.value = false
+  assert.equal(state.detailVisible.value, true)
+  state.closeDetails()
+  state.handleHostAction(state.hosts.value[0], 'edit')
+  assert.equal(state.drawerOpen.value, true)
+  state.drawerOpen.value = false
+  assert.equal(state.detailVisible.value, false)
+})
+
 test('真实HostView的Docker入口直接选择该主机运行时，不再要求先查看详情；离线目标不触发', async t => {
   const h = hostView(); t.after(h.stop)
   await h.state.refresh()
