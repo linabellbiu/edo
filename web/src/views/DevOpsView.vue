@@ -861,7 +861,7 @@ async function checkApplicationUpdates(application:Application){
  }catch(error){message.error(apiErrorMessage(error))}
  finally{delete checkingApplicationIDs.value[application.id]}
 }
-function deploymentDetailsOpen(record:DeploymentRecord){return !record.shared_read_only&&Boolean(expandedDeployments.value[record.id])}
+function deploymentDetailsOpen(record:DeploymentRecord){return Boolean(expandedDeployments.value[record.id])&&deploymentDetailsAvailable(record)}
 function lifecycleScriptAvailable(record:DeploymentRecord,action:'restart'|'stop'){
  if(record.deployment_plan_kind==='compose_stack'){
   const runtime=deploymentRuntimeStates.value[record.id]

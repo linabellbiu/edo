@@ -311,7 +311,10 @@ func (s *Service) executeStackRollback(ctx context.Context, record *model.Deploy
 	if err := s.requireExecutionPermission(ctx, record); err != nil {
 		return nil, err
 	}
-	result, err := s.ssh.RunHostDeploymentScript(ctx, sshdeploy.Input{HostID: source.HostID, EnvironmentID: source.EnvironmentID, WorkingDirectory: source.WorkingDirectory, Script: script, Timeout: time.Duration(plan.Timeout) * time.Second})
+	result, err := s.ssh.RunHostDeploymentScript(ctx, sshdeploy.Input{
+		HostID: source.HostID, EnvironmentID: source.EnvironmentID, WorkingDirectory: source.WorkingDirectory,
+		ComposeDockerSudo: plan.UseSudo, Script: script, Timeout: time.Duration(plan.Timeout) * time.Second,
+	})
 	if !result.Started {
 		return nil, errors.Join(errors.New("Compose 项目回退未启动"), err)
 	}

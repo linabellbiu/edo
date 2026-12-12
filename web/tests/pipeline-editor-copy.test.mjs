@@ -68,6 +68,18 @@ test('通知渠道读取权限提醒和已有渠道下的未配置通知提醒�
   const available = await render(notificationTemplate, notificationState({ activeNotificationChannels: [{ id: 'channel' }] }))
   assert.match(available, /当前任务尚未配置通知/)
 })
+test('Compose 快速发布和部署任务的 sudo 选项不限定免密方式', async () => {
+  const find = node => node.tag === 'a-checkbox' && node.props.some(prop => prop.exp?.content.endsWith('.use_sudo'))
+    ? node : node.children?.map(find).find(Boolean)
+  for (const source of [template('../src/components/ComposeDeliveryFields.vue'), composeTemplate]) {
+    const checkbox = find(baseParse(source)).loc.source
+    const html = await render(checkbox, {form:{use_sudo:true}, settings:{use_sudo:true}, disabled:true})
+    assert.match(html, /使用 sudo 执行 Docker/)
+    assert.doesNotMatch(html, /免密/)
+    assert.match(html, /checked/)
+    assert.match(html, /disabled/)
+  }
+})
 test('部署任务自动管理项目名，保留 Docker Compose 名称和服务提示', async () => {
   const html = await render(composeTemplate, {
     error: '', kind: 'compose_stack', disabled: false,

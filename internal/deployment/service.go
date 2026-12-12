@@ -101,6 +101,7 @@ type RequestInput struct {
 }
 
 type CommandRequestInput struct {
+	ComposeDockerSudo       bool
 	ManagedWorkingDirectory bool
 	UsesDeliveryVariables   bool
 	TargetID                string
@@ -454,6 +455,7 @@ func (s *Service) requestAndRun(
 }
 
 type commandExecution struct {
+	composeDockerSudo       bool
 	managedWorkingDirectory bool
 	environment             map[string]string
 	artifact                io.Reader
@@ -465,6 +467,10 @@ type commandExecution struct {
 }
 
 func (s *Service) RequestCommandAndRun(ctx context.Context, actorID string, input CommandRequestInput) (*model.DeploymentRecord, error) {
+	if input.ComposeDockerSudo {
+		s.logger.ErrorContext(ctx, "手动命令不能使用 Compose 主机认证", "operation", "deployment_compose_auth", "target_id", input.TargetID, "err", ErrInvalidTarget)
+		return nil, ErrInvalidTarget
+	}
 	// 只有流水线冻结的 Compose 自动目录允许创建，手动目标始终要求目录已存在。
 	if input.ManagedWorkingDirectory {
 		s.logger.ErrorContext(ctx, "手动部署目标不允许自动创建工作目录", "operation", "deployment_directory_validate", "target_id", input.TargetID, "err", ErrInvalidTarget)
@@ -497,6 +503,10 @@ func (s *Service) requestCommandAndRun(
 		return nil, ErrInvalidTarget
 	}
 	input.ScriptDigest = strings.TrimSpace(input.ScriptDigest)
+	if input.ComposeDockerSudo && (input.PlanKind != model.DeploymentPlanComposeStack || target.Platform != model.DeploymentSSH) {
+		s.logger.ErrorContext(ctx, "Compose 主机认证与部署方式不符", "operation", "deployment_compose_auth", "target_id", input.TargetID, "err", ErrInvalidTarget)
+		return nil, ErrInvalidTarget
+	}
 	if input.ManagedWorkingDirectory && (input.PlanKind != model.DeploymentPlanComposeStack || !validWorkingDirectory(target.WorkingDirectory)) {
 		s.logger.ErrorContext(ctx, "自动部署目录快照无效", "operation", "deployment_directory_validate", "target_id", input.TargetID, "err", ErrInvalidTarget)
 		return nil, ErrInvalidTarget
@@ -548,6 +558,7 @@ func (s *Service) requestCommandAndRun(
 	}
 	environment["EDO_DEPLOYMENT_ID"] = record.ID
 	executionErr := s.run(ctx, record.ID, "", &commandExecution{
+		composeDockerSudo:       input.ComposeDockerSudo,
 		managedWorkingDirectory: input.ManagedWorkingDirectory,
 		environment:             environment, artifact: input.Artifact, artifactName: input.ArtifactName,
 		artifactDigest: input.ArtifactDigest, stdout: input.Stdout, stderr: input.Stderr,
@@ -1179,6 +1190,7 @@ func (s *Service) run(ctx context.Context, deploymentID, expectedImageID string,
 		}
 		result, commandErr := s.ssh.RunHostDeploymentScript(ctx, sshdeploy.Input{
 			HostID: record.HostID, EnvironmentID: record.EnvironmentID,
+			ComposeDockerSudo:       command.composeDockerSudo,
 			ManagedWorkingDirectory: command.managedWorkingDirectory,
 			WorkingDirectory:        record.WorkingDirectory, Script: record.CommandScript,
 			Timeout: commandTimeout, Environment: command.environment,
@@ -1446,6 +1458,8 @@ func dockerComposeFailureDetails(err error) (string, string) {
 
 func sshCommandFailureDetails(err error, exitCode *int) (string, string) {
 	switch {
+	case errors.Is(err, sshdeploy.ErrComposeDockerSudo):
+		return "compose_docker_sudo_unavailable", sshdeploy.ErrComposeDockerSudo.Error()
 	case errors.Is(err, context.DeadlineExceeded):
 		return "ssh_command_timeout", "命令脚本部署超时：目标主机未在规定时间内执行完成"
 	case errors.Is(err, context.Canceled):

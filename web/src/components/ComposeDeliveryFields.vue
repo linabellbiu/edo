@@ -57,7 +57,7 @@ defineExpose({validate})
 
  <a-form-item label="健康检查地址（可选）" :validate-status="error('health_url')?'error':undefined" :help="error('health_url')||'从目标主机访问；检查失败时本次发布失败并尝试恢复上一镜像。'"><a-input v-model:value="form.health_url" :disabled="disabled" aria-label="健康检查地址（可选）" placeholder="http://127.0.0.1:8080/health" @blur="blur('health_url')"/></a-form-item>
  <a-checkbox v-model:checked="form.adopt_existing" :disabled="disabled">接管已有 Docker Compose 项目，部署前核对原服务和工作目录</a-checkbox>
- <a-checkbox v-model:checked="form.use_sudo" :disabled="disabled">使用免密码 sudo 执行 Docker</a-checkbox>
+ <a-checkbox v-model:checked="form.use_sudo" :disabled="disabled">使用 sudo 执行 Docker</a-checkbox>
  <p class="pull-hint">镜像仓库及构建方式沿用各自构建方案。敏感配置使用项目变量、密钥或环境文件；不要在 Docker Compose 中填写明文密码。保存只创建草稿，启用和发布仍在流水线页面操作。</p>
 </section>
 </template>

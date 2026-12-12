@@ -62,6 +62,18 @@ func TestComposeDirectorySnapshotPreservesScriptAndScope(t *testing.T) {
 					t.Fatalf("手动目标不应允许请求自动创建目录: %v", err)
 				}
 			}
+			input.ComposeDockerSudo = !managed
+			if input.ComposeDockerSudo {
+				if _, err := service.RequestCommandAndRun(ctx, "operator", input); !errors.Is(err, ErrInvalidTarget) {
+					t.Fatal("手动命令不能选择 Compose 主机认证")
+				}
+				ordinary := input
+				ordinary.PlanKind = model.DeploymentPlanScript
+				ordinary.ScriptDigest = model.DeploymentPlanExecutionDigest(ordinary.PlanKind, script, 90)
+				if _, err := service.RequestCommandSnapshotAndRun(ctx, "operator", *target, ordinary); !errors.Is(err, ErrInvalidTarget) {
+					t.Fatal("普通脚本不能使用 Compose 主机认证")
+				}
+			}
 			record, err := service.RequestCommandSnapshotAndRun(ctx, "operator", *target, input)
 			if err != nil || record == nil || record.Status != model.DeploymentSucceeded || record.CommandScript != script ||
 				record.CommandDigest != input.ScriptDigest || record.WorkingDirectory != target.WorkingDirectory {
@@ -69,6 +81,9 @@ func TestComposeDirectorySnapshotPreservesScriptAndScope(t *testing.T) {
 			}
 			if len(runner.inputs) != 2 || runner.inputs[0].Script != ":" || runner.inputs[1].Script != script {
 				t.Fatal("文件传输和正式部署均应使用原始脚本")
+			}
+			if runner.inputs[0].ComposeDockerSudo || runner.inputs[1].ComposeDockerSudo != input.ComposeDockerSudo {
+				t.Fatal("只有启用 sudo 的正式 Compose 命令可以使用主机认证")
 			}
 			for _, call := range runner.inputs {
 				if call.ManagedWorkingDirectory != managed || call.WorkingDirectory != target.WorkingDirectory ||

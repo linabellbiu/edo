@@ -250,7 +250,7 @@ func TestComposeDirectImagesPropagateDownstreamArchitecture(t *testing.T) {
 }
 
 func TestComposeInlineScriptFailurePreservesOrRestoresImages(t *testing.T) {
-	for _, mode := range []string{"success", "pull-fails", "update-fails"} {
+	for _, mode := range []string{"success", "pull-fails", "update-fails", "sudo-first", "sudo-update", "sudo-inspect-fails"} {
 		t.Run(mode, func(t *testing.T) {
 			work := t.TempDir()
 			bin := filepath.Join(work, "bin")
@@ -258,9 +258,31 @@ func TestComposeInlineScriptFailurePreservesOrRestoresImages(t *testing.T) {
 				t.Fatal(err)
 			}
 			installUncontendedComposeTestFlock(t, bin)
+			settings := composeTestConfig()
+			settings.Compose.UseSudo = strings.HasPrefix(mode, "sudo-")
+			if mode == "sudo-first" {
+				settings.Compose.AdoptExisting = false
+			}
+			if settings.Compose.UseSudo {
+				// 模拟按父进程缓存的 sudo，仅允许测试 shell 调用本目录内的 Docker 替身。
+				sudo := `#!/bin/sh
+set -eu
+[ "$PPID" = "$AUTHENTICATED_SHELL" ] && [ "$1" = -n ] && [ "$2" = docker ] || exit 85
+export TEST_SUDO_PARENT="$PPID"
+shift 2
+exec ./bin/docker "$@"
+`
+				if err := os.WriteFile(filepath.Join(bin, "sudo"), []byte(sudo), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
 			fake := `#!/bin/sh
 set -eu
+case "$MODE" in sudo-*) [ "${TEST_SUDO_PARENT:-}" = "$AUTHENTICATED_SHELL" ] || exit 86;; esac
 printf '%s\n' "$*" >> "$TRACE"
+if [ "$MODE" = sudo-inspect-fails ] && [ "$1" = inspect ]; then
+ case "$3" in *State.Status*) echo 'private-inspect-result'; echo 'status unavailable' >&2; exit 37;; esac
+fi
 if [ "$1" = inspect ]; then case "$3" in *working_dir*) pwd;; *RestartCount*) echo 0;; *State.Status*) echo 'running 0 ';; *) cat "$STATE";; esac; exit 0; fi
 if [ "$1" = image ]; then echo "sha256:$NEW_ID"; exit 0; fi
 for arg in "$@"; do
@@ -268,7 +290,9 @@ for arg in "$@"; do
  config)
   case "$*" in *--images*) echo "registry.example.com/web@sha256:$NEW_ID";; *--format*) printf '{"services":{"web":{"image":"sha256:%s"}}}\n' "$OLD_ID";; esac
   exit 0;;
- ps) echo test-container; exit 0;;
+ ps)
+  if [ "$MODE" = sudo-first ] && [ ! -f .edo/compose/sample/current.yml ]; then exit 0; fi
+  echo test-container; exit 0;;
  pull) [ "$MODE" != pull-fails ]; exit $?;;
  up)
   if [ "$MODE" = update-fails ] && [ ! -f "$FAILED" ]; then touch "$FAILED"; echo broken > "$STATE"; exit 9; fi
@@ -287,21 +311,33 @@ exit 99
 				t.Fatal(err)
 			}
 			content := "services:\n  web:\n    image: registry.example.com/web@sha256:" + newID + "\n"
-			script, err := composeStackScript(content, composeTestConfig(), work, 120, "")
+			script, err := composeStackScript(content, settings, work, 120, "")
 			if err != nil {
 				t.Fatal(err)
 			}
 			cmd := exec.CommandContext(context.Background(), "sh", "-se")
 			cmd.Dir = work
-			cmd.Stdin = strings.NewReader(script)
+			cmd.Stdin = strings.NewReader("export AUTHENTICATED_SHELL=$$\n" + script)
 			cmd.Env = append(os.Environ(), "PATH="+bin+":/usr/bin:/bin", "TRACE="+trace, "STATE="+state, "OLD_ID="+oldID, "NEW_ID="+newID, "MODE="+mode, "FAILED="+filepath.Join(work, "failed"), "EDO_DEPLOYMENT_ID=deployment-one", "EDO_DEPLOYMENT_TARGET_ID=target-one", "EDO_COMMIT_SHA="+strings.Repeat("c", 40))
 			output, err := cmd.CombinedOutput()
-			if (err == nil) != (mode == "success") {
+			success := mode == "success" || mode == "sudo-first" || mode == "sudo-update"
+			if (err == nil) != success {
 				t.Fatalf("结果错误: %s %v %s", mode, err, output)
+			}
+			release := filepath.Join(work, ".edo", "compose", "sample", "deployment-one")
+			if files, err := filepath.Glob(filepath.Join(release, ".docker-result-*")); err != nil || len(files) > 0 {
+				t.Fatal("发布结束后不应保留 Docker 查询结果", files, err)
+			}
+			if mode == "sudo-inspect-fails" {
+				logs := string(output)
+				if !strings.Contains(logs, "读取容器运行状态失败（退出码 37）") || !strings.Contains(logs, "status unavailable") ||
+					!strings.Contains(logs, "已恢复上一镜像配置") || strings.Contains(logs, "private-inspect-result") {
+					t.Fatalf("验收错误、回滚或结果隔离不符合预期: %s", logs)
+				}
 			}
 			actual, _ := os.ReadFile(state)
 			expected := "sha256:" + oldID
-			if mode == "success" {
+			if success {
 				expected = "sha256:" + newID
 			}
 			if strings.TrimSpace(string(actual)) != expected {

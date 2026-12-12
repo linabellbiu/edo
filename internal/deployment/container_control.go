@@ -333,7 +333,11 @@ func (s *Service) recreateComposeService(ctx context.Context, record *model.Depl
 		writes += "export EDO_CONFIGURATION_DIRECTORY=\"$edo_configuration_directory\"\n"
 		script = strings.Replace(script, "# EDO_CONFIGURATION_WRITES", writes, 1)
 	}
-	result, err := s.ssh.RunHostDeploymentScript(ctx, sshdeploy.Input{HostID: record.HostID, EnvironmentID: record.EnvironmentID, WorkingDirectory: record.WorkingDirectory, Script: script, Timeout: timeout, Environment: environment, Stdout: io.Discard, Stderr: io.Discard})
+	result, err := s.ssh.RunHostDeploymentScript(ctx, sshdeploy.Input{
+		HostID: record.HostID, EnvironmentID: record.EnvironmentID, WorkingDirectory: record.WorkingDirectory,
+		ComposeDockerSudo: scope.UseSudo, Script: script, Timeout: timeout, Environment: environment,
+		Stdout: io.Discard, Stderr: io.Discard,
+	})
 	if err != nil || result.ExitCode != 0 {
 		if result.ExitCode == 23 {
 			return dockerengine.RuntimeState{}, errors.Join(ErrContainerControlBusy, err)
@@ -419,9 +423,13 @@ func composeRecreateScript(deploymentID string, scope dockerengine.ComposeProjec
 		script.WriteString("export EDO_APP_CONFIG_PATH=\"$EDO_CONFIGURATION_DIRECTORY\"\n")
 	}
 	script.WriteString("[ ! -L \"$log\" ] && [ ! -d \"$log\" ] || exit 21\n")
-	fmt.Fprintf(&script, "actual=$(dc ps --all --quiet \"$service\" 2>>\"$log\" | sort)\n[ \"$actual\" = %s ] || exit 24\n", quote(strings.Join(ids, "\n")))
+	script.WriteString(composeCaptureScript)
+	fmt.Fprintf(&script, `capture_docker dc ps --all --quiet "$service" 2>>"$log" || exit 24
+actual=$(printf '%%s\n' "$edo_output" | LC_ALL=C sort) || exit 24
+[ "$actual" = %s ] || exit 24
+`, quote(strings.Join(ids, "\n")))
 	if len(scope.ConfigurationFiles) == 0 {
-		script.WriteString("hash=$(dc config --hash \"$service\" 2>>\"$log\") || exit 25\nhash=${hash#* }\n")
+		script.WriteString("capture_docker dc config --hash \"$service\" 2>>\"$log\" || exit 25\nhash=${edo_output#* }\n")
 	}
 	for _, container := range plan.Containers {
 		expectedHash := "\"$hash\""
@@ -431,7 +439,10 @@ func composeRecreateScript(deploymentID string, scope dockerengine.ComposeProjec
 			}
 			expectedHash = quote(container.ConfigurationHash)
 		}
-		fmt.Fprintf(&script, "[ \"$(docker_command inspect --format '{{index .Config.Labels \"com.docker.compose.config-hash\"}}' %s)\" = %s ] || exit 26\nimage=$(docker_command inspect --format '{{.Config.Image}}' %s)\n[ \"$(docker_command image inspect --format '{{.Id}}' \"$image\")\" = %s ] || exit 27\n", quote(container.ID), expectedHash, quote(container.ID), quote(container.ImageID))
+		fmt.Fprintf(&script, `capture_docker docker_command inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' %s && [ "$edo_output" = %s ] || exit 26
+capture_docker docker_command inspect --format '{{.Config.Image}}' %s || exit 27
+capture_docker docker_command image inspect --format '{{.Id}}' "$edo_output" && [ "$edo_output" = %s ] || exit 27
+`, quote(container.ID), expectedHash, quote(container.ID), quote(container.ImageID))
 	}
 	if len(scope.ConfigurationFiles) > 0 {
 		script.WriteString("# EDO_CONFIGURATION_WRITES\n")

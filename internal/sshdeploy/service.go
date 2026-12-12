@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -46,6 +47,7 @@ var environmentKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 
 type Input struct {
 	ManagedWorkingDirectory bool
+	ComposeDockerSudo       bool
 	Files                   []FileInput
 	HostID                  string
 	EnvironmentID           string
@@ -158,26 +160,30 @@ func (s *Service) RunHostDeploymentScript(ctx context.Context, input Input) (Res
 		}
 		input.Environment = withArtifactEnvironment(input.Environment, artifactPath, input.ArtifactDigest)
 	}
+	body, err := deploymentScriptInput(input)
+	if err != nil {
+		return Result{ExitCode: -1}, err
+	}
+	command, stdin, err := composeSSHInput(input.ComposeDockerSudo, bundle, body, func() (bool, error) {
+		return probeComposeDockerSudo(commandContext, client)
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "无法确认 Compose 的 Docker 执行权限", "operation", "compose_docker_sudo_probe", "host_id", input.HostID, "err", err)
+		if errors.Is(err, ErrComposeDockerSudo) {
+			return Result{ExitCode: -1}, ErrComposeDockerSudo
+		}
+		if commandContext.Err() != nil {
+			return Result{ExitCode: -1}, commandContext.Err()
+		}
+		return Result{ExitCode: -1}, ErrHostUnavailable
+	}
 	session, err := client.NewSession()
 	if err != nil {
 		return Result{ExitCode: -1}, fmt.Errorf("%w: %v", ErrHostUnavailable, err)
 	}
 	defer session.Close()
-
-	stdout, stderr := input.Stdout, input.Stderr
-	if stdout == nil {
-		stdout = io.Discard
-	}
-	if stderr == nil {
-		stderr = io.Discard
-	}
-	session.Stdout, session.Stderr = stdout, stderr
-	body, err := deploymentScriptInput(input)
-	if err != nil {
-		return Result{ExitCode: -1}, err
-	}
-	session.Stdin = strings.NewReader(body)
-	if err := session.Start("sh -se"); err != nil {
+	session.Stdout, session.Stderr, session.Stdin = input.Stdout, input.Stderr, stdin
+	if err := session.Start(command); err != nil {
 		return Result{ExitCode: -1}, fmt.Errorf("%w: %v", ErrHostUnavailable, err)
 	}
 	result := Result{ExitCode: -1, Started: true}
@@ -192,6 +198,11 @@ func (s *Service) RunHostDeploymentScript(ctx context.Context, input Input) (Res
 		var exitError *ssh.ExitError
 		if errors.As(err, &exitError) {
 			result.ExitCode = exitError.ExitStatus()
+			// 仅内置 Compose 的认证入口保留此退出码，普通脚本仍按真实退出状态处理。
+			if command == composeSudoCommand && result.ExitCode == 78 {
+				slog.ErrorContext(ctx, "主机的 Docker 执行授权校验失败", "operation", "compose_docker_sudo_verify", "host_id", input.HostID, "err", err)
+				return result, ErrComposeDockerSudo
+			}
 			return result, &CommandError{ExitCode: result.ExitCode, cause: err}
 		}
 		return result, fmt.Errorf("%w: %v", ErrCommandFailed, err)

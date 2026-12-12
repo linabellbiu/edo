@@ -68,7 +68,7 @@ function updateSettings(patch: Partial<NonNullable<WorkflowNodeConfig['compose']
    <a-select mode="multiple" allow-clear :value="settings.services||[]" :disabled="disabled" :options="services.map(value=>({value,label:value}))" placeholder="全部服务" aria-label="启动服务（可选）" @update:value="updateSettings({services:$event as string[]})"/>
   </a-form-item>
   <a-checkbox :checked="settings.adopt_existing" :disabled="disabled" @change="updateSettings({adopt_existing:$event.target.checked})">接管已有项目，核对原服务与工作目录</a-checkbox>
-  <a-checkbox :checked="settings.use_sudo" :disabled="disabled" @change="updateSettings({use_sudo:$event.target.checked})">使用免密码 sudo 执行 Docker</a-checkbox>
+  <a-checkbox :checked="settings.use_sudo" :disabled="disabled" @change="updateSettings({use_sudo:$event.target.checked})">使用 sudo 执行 Docker</a-checkbox>
  </section>
  <a-alert v-else-if="node.config.compose&&!hideComposeSettings" type="warning" show-icon message="当前任务含 Docker Compose 配置，请选择 Docker Compose 部署方案。"/>
  <DeploymentConfigurationFields :report-validation="reportValidation" @validation-change="configurationIssues=$event" :registry-only="registryOnly" v-if="['docker','compose','compose_stack','script','kubernetes'].includes(kind)" :config="node.config" :build-nodes="buildNodes" :build-plans="buildPlans" :edit-permission="editPermission" :hide-script="hideScript" :registry-target="registryTarget" :deploymentPlan="deploymentPlan" :applicationID="applicationID" :applicationName="applicationName" :environmentID="environmentID" :disabled="disabled" @change="change"/>

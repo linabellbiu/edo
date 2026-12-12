@@ -430,6 +430,7 @@ func (s *Service) executeComposeStackDeployment(ctx context.Context, prepared *e
 		environment[envtext.TransportKey(name)] = value
 	}
 	record, err := s.deployments.RequestCommandSnapshotAndRun(ctx, prepared.run.CreatedBy, prepared.target, deployment.CommandRequestInput{
+		ComposeDockerSudo:       prepared.node.Config.Compose.UseSudo,
 		UsesDeliveryVariables:   len(prepared.snapshot.VariableBindings[prepared.node.ID]) > 0 || prepared.configuration != nil,
 		ManagedWorkingDirectory: prepared.snapshot.DeploymentTargets[prepared.node.ID].ManagedWorkingDirectory,
 		TargetID:                prepared.target.ID, ApplicationID: prepared.application.ID, ArtifactID: prepared.artifact.ID, Image: prepared.artifact.ImageRef,

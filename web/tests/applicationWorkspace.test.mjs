@@ -788,6 +788,11 @@ test('容器操作完成后忽略迟到的刷新结果，重建后同名旧容�
 test('单容器操作无需展开，停止、重启和重建始终绑定当前容器并复核权限',()=>{
   const {state,auth,submissions,record,id}=singleDockerInstance()
   assert.equal(state.deploymentDetailsAvailable(record),false)
+  state.completeRollbackRecord(record)
+  assert.equal(state.deploymentDetailsOpen(record),false,'回退成功后不应展开没有详情的容器或重复显示过期状态')
+  state.deploymentRuntimeErrors.value[record.id]='未能读取实例'
+  assert.equal(state.deploymentDetailsOpen(record),true,'仍可显示真实的实例错误')
+  delete state.deploymentRuntimeErrors.value[record.id]
   for(const action of ['stop','restart','recreate']){
     if(action==='recreate')state.openComposeContainerControl(record,id,action)
     else state.confirmDeploymentRuntimeAction(record,action)

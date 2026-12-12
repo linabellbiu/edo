@@ -10,6 +10,18 @@ import (
 	"edo/internal/dockerengine"
 )
 
+// 仅在已核验并锁定的项目目录中捕获输出。Docker 必须由主 shell 直接调用，
+// 否则命令替换或管道创建的子 shell 可能无法使用原 SSH 会话的 sudo 验证。
+const composeCaptureScript = `edo_capture_root=$(pwd -P) || exit 21
+edo_capture_file=$(mktemp "$edo_capture_root/$state/.edo-capture-XXXXXXXX") || exit 21
+trap 'rm -f -- "$edo_capture_file"' EXIT
+capture_docker() {
+ [ -f "$edo_capture_file" ] && [ ! -L "$edo_capture_file" ] || return 1
+ "$@" >"$edo_capture_file" || return 1
+ edo_output=$(cat "$edo_capture_file") || return 1
+}
+`
+
 // 只使用受管目录中已核实的两份 Compose 文件。生成固定操作，不重放历史部署脚本。
 func stackRollbackScript(plan *stackRollbackPlan, attemptID string) (string, error) {
 	if plan == nil || uuid.Validate(attemptID) != nil || uuid.Validate(plan.SourceID) != nil || uuid.Validate(plan.PreviousID) != nil ||
@@ -60,6 +72,7 @@ dc() {
 dc "$current" config --quiet >/dev/null 2>&1 || exit 25
 dc "$prior" config --quiet >/dev/null 2>&1 || exit 25
 `, quote(plan.Project), quote(plan.Directory), plan.SourceID, plan.PreviousID, attemptID, lock, quote(plan.CurrentFileHash), quote(plan.CurrentFileHash), quote(plan.TargetFileHash), docker)
+	script.WriteString(composeCaptureScript)
 	var services, scales []string
 	var targetChecks, sourceChecks strings.Builder
 	for _, change := range plan.Services {
@@ -73,14 +86,15 @@ dc "$prior" config --quiet >/dev/null 2>&1 || exit 25
 			}
 		}
 		service := quote(change.Service)
-		fmt.Fprintf(&script, `ids=$(dc "$current" ps --all --quiet %s 2>/dev/null) || exit 24
+		fmt.Fprintf(&script, `capture_docker dc "$current" ps --all --quiet %s 2>/dev/null || exit 24
+ids=$edo_output
 [ "$(printf '%%s\n' "$ids" | LC_ALL=C sort)" = %s ] || exit 24
-hash=$(dc "$current" config --hash %s 2>/dev/null) || exit 25
-[ "${hash#* }" = %s ] || exit 26
-[ "$(docker_command image inspect --format '{{.Id}}' %s)" = %s ] || exit 27
-[ "$(docker_command image inspect --format '{{.Id}}' %s)" = %s ] || exit 27
+capture_docker dc "$current" config --hash %s 2>/dev/null || exit 25
+[ "${edo_output#* }" = %s ] || exit 26
+capture_docker docker_command image inspect --format '{{.Id}}' %s && [ "$edo_output" = %s ] || exit 27
+capture_docker docker_command image inspect --format '{{.Id}}' %s && [ "$edo_output" = %s ] || exit 27
 for id in $ids; do
- [ "$(docker_command inspect --format '{{.Image}} {{.State.Running}} {{index .Config.Labels "com.docker.compose.config-hash"}}' "$id")" = %s ] || exit 28
+ capture_docker docker_command inspect --format '{{.Image}} {{.State.Running}} {{index .Config.Labels "com.docker.compose.config-hash"}}' "$id" && [ "$edo_output" = %s ] || exit 28
 done
 `, service, quote(strings.Join(change.Containers, "\n")), service, quote(change.ConfigHash), quote(change.Current), quote(change.CurrentID), quote(change.Target), quote(change.TargetID), quote(change.CurrentID+" true "+change.ConfigHash))
 		if change.Current == change.Target {
@@ -98,15 +112,16 @@ done
 cp "$prior" "$release/compose.yml"
 file_hash "$release/compose.yml" %s || exit 22
 verify_service() {
- verified_hash=$(dc "$1" config --hash "$2" 2>/dev/null) || return 1
- verified_hash=${verified_hash#* }
+ capture_docker dc "$1" config --hash "$2" 2>/dev/null || return 1
+ verified_hash=${edo_output#* }
  [ -n "$verified_hash" ] || return 1
- verified_ids=$(dc "$1" ps --all --quiet "$2" 2>/dev/null) || return 1
+ capture_docker dc "$1" ps --all --quiet "$2" 2>/dev/null || return 1
+ verified_ids=$edo_output
  verified_count=0
  for item in $verified_ids; do
-  [ "$(docker_command inspect --format '{{.Config.Image}} {{index .Config.Labels "com.docker.compose.config-hash"}}' "$item")" = "$5 $verified_hash" ] || return 1
-  actual=$(docker_command inspect --format '{{.Image}} {{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$item") || return 1
-  case "$actual" in "$4 true healthy"|"$4 true none") ;; *) return 1;; esac
+  capture_docker docker_command inspect --format '{{.Config.Image}} {{index .Config.Labels "com.docker.compose.config-hash"}}' "$item" && [ "$edo_output" = "$5 $verified_hash" ] || return 1
+  capture_docker docker_command inspect --format '{{.Image}} {{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$item" || return 1
+  case "$edo_output" in "$4 true healthy"|"$4 true none") ;; *) return 1;; esac
   verified_count=$((verified_count+1))
  done
  [ "$verified_count" = "$3" ]

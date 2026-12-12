@@ -48,6 +48,17 @@ show_error_details() {
  return 0
 }
 error() { edo_command_exit=$?; printf '%s（退出码 %s）\n' "$1" "$edo_command_exit" >&2; show_error_details; exit 1; }
+# 部分主机按父进程缓存 sudo 验证结果。Docker 始终由当前 shell 调用，只有读取结果时才使用命令替换。
+edo_result_file=$(mktemp "$release/.docker-result-XXXXXXXX" 2>>"$log") || error '无法创建 Docker 结果文件'
+trap 'rm -f "$edo_result_file"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+capture_docker() {
+ "$@" >"$edo_result_file" 2>>"$log" || return $?
+ edo_result=$(cat "$edo_result_file" 2>>"$log") || return $?
+ : >"$edo_result_file"
+}
 __EDO_WRITE_ENV_FILES__
 __EDO_WRITE_COMPOSE__
 printf '生成 Compose 文件：%s\n' "$release/compose.yml" >&3
@@ -56,7 +67,8 @@ printf 'services:\n' >"$release/old-images.yml"
 : >"$release/old-restarts"
 existing=false
 for service in __EDO_SERVICES__; do
- ids=$(dc "$release/compose.yml" ps --all --quiet "$service" 2>>"$log") || error '无法读取原服务实例'
+ capture_docker dc "$release/compose.yml" ps --all --quiet "$service" || error '无法读取原服务实例'
+ ids=$edo_result
  if [ -z "$ids" ]; then
   [ __EDO_ADOPT_EXISTING__ != true ] || error '所选服务不存在，已停止接管已有项目'
   continue
@@ -64,15 +76,18 @@ for service in __EDO_SERVICES__; do
  existing=true
  previous=''
  for id in $ids; do
-  original_directory=$(docker_command inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$id" 2>>"$log") || error '无法核对原 Compose 工作目录'
+  capture_docker docker_command inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$id" || error '无法核对原 Compose 工作目录'
+  original_directory=$edo_result
   case "$original_directory" in /*) ;; *) error '原 Compose 工作目录无效';; esac
   original_path=$(CDPATH= cd "$original_directory" && pwd -P) || error '原 Compose 工作目录不可访问'
   [ "$original_path" = "$(pwd -P)" ] || error '原 Compose 工作目录与所选目录不一致'
-  image=$(docker_command inspect --format '{{.Image}}' "$id" 2>>"$log") || error '无法记录原镜像'
+  capture_docker docker_command inspect --format '{{.Image}}' "$id" || error '无法记录原镜像'
+  image=$edo_result
   printf '%s' "$image" | grep -Eq '^sha256:[a-f0-9]{64}$' || error '原镜像身份无效'
   [ -z "$previous" ] || [ "$image" = "$previous" ] || error '同一服务存在不同版本，请先核对基线'
   previous=$image
-  restarts=$(docker_command inspect --format '{{.RestartCount}}' "$id" 2>>"$log") || error '无法读取原服务运行状态'
+  capture_docker docker_command inspect --format '{{.RestartCount}}' "$id" || error '无法读取原服务运行状态'
+  restarts=$edo_result
   printf '%s %s\n' "$id" "$restarts" >>"$release/old-restarts"
  done
  printf '  "%s":\n    image: "%s"\n' "$service" "$previous" >>"$release/old-images.yml"
@@ -114,13 +129,19 @@ dc "$current" up -d --no-build --pull never --wait --wait-timeout __EDO_TIMEOUT_
 for service in __EDO_SERVICES__; do
  expected=$(expected_image "$service") || expected=''
  expected_id=''
- if [ -n "$expected" ]; then expected_id=$(docker_command image inspect --format '{{.Id}}' "$expected" 2>>"$log") || rollback '读取目标镜像失败'; fi
- ids=$(dc "$current" ps --all --quiet "$service" 2>>"$log") || rollback '读取部署后服务实例失败'
+ if [ -n "$expected" ]; then
+  capture_docker docker_command image inspect --format '{{.Id}}' "$expected" || rollback '读取目标镜像失败'
+  expected_id=$edo_result
+ fi
+ capture_docker dc "$current" ps --all --quiet "$service" || rollback '读取部署后服务实例失败'
+ ids=$edo_result
  [ -n "$ids" ] || rollback '部署后未找到服务实例'
  for id in $ids; do
-  actual=$(docker_command inspect --format '{{.Image}}' "$id" 2>>"$log") || rollback '读取部署后容器镜像失败'
+  capture_docker docker_command inspect --format '{{.Image}}' "$id" || rollback '读取部署后容器镜像失败'
+  actual=$edo_result
   [ -z "$expected_id" ] || [ "$actual" = "$expected_id" ] || rollback '部署后容器镜像与目标镜像不一致'
-  restarts=$(docker_command inspect --format '{{.RestartCount}}' "$id" 2>>"$log") || rollback '读取部署后容器重启次数失败'
+  capture_docker docker_command inspect --format '{{.RestartCount}}' "$id" || rollback '读取部署后容器重启次数失败'
+  restarts=$edo_result
   previous_restarts=$(awk -v id="$id" '$1 == id {print $2}' "$release/old-restarts")
   [ "$restarts" = "${previous_restarts:-0}" ] || rollback '部署后容器发生异常重启'
   printf '%s %s\n' "$id" "$restarts" >>"$release/verified-instances"
@@ -128,9 +149,11 @@ for service in __EDO_SERVICES__; do
 done
 sleep 2
 while read -r id previous_restarts; do
- restarts=$(docker_command inspect --format '{{.RestartCount}}' "$id" 2>>"$log") || rollback '读取验收时容器重启次数失败'
+ capture_docker docker_command inspect --format '{{.RestartCount}}' "$id" || rollback '读取验收时容器重启次数失败'
+ restarts=$edo_result
  [ "$restarts" = "$previous_restarts" ] || rollback '验收期间容器发生异常重启'
- status=$(docker_command inspect --format '{{.State.Status}} {{.State.ExitCode}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id" 2>>"$log") || rollback '读取容器运行状态失败'
+ capture_docker docker_command inspect --format '{{.State.Status}} {{.State.ExitCode}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id" || rollback '读取容器运行状态失败'
+ status=$edo_result
  case "$status" in 'running 0 '| 'running 0 healthy' | 'exited 0 ') ;; *) rollback '容器运行状态或健康检查未通过';; esac
 done <"$release/verified-instances"
 __EDO_HEALTH_CHECK__ >>"$log" 2>&1 || rollback '健康检查地址访问失败'
