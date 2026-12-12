@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { Modal, message } from 'ant-design-vue'
-import { Plus, RefreshCw, Building2, FolderClosed, UserRound, UserPlus, MoreHorizontal, ChevronRight, Search } from 'lucide-vue-next'
+import { Plus, RefreshCw, Building2, FolderClosed, UserRound, UserPlus, MoreHorizontal, ChevronRight } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import client from '@/api/client'
 import { apiErrorMessage, isMutationAcknowledged, type ResourceRecord } from '@/api/resources'
 import { useAuthStore } from '@/stores/auth'
+import MemberAccessDrawer from '@/components/MemberAccessDrawer.vue'
+import { permissionRows } from '@/utils/memberPermissions'
 import { explicitProjectIDs, projectSelectOptions, type ProjectOptionSource } from '@/utils/projectOptions'
 
 interface Department extends ResourceRecord { id:string; parent_id:string; name:string; description:string; member_count:number; is_default:boolean; is_active?:boolean }
@@ -22,7 +24,6 @@ interface DepartmentMember {
  project_ids?:string[]
  role_names?:Record<string,string>
  permission_overrides?:{ allow:string[]; deny:string[] }
- effective_permissions?:string[]
  last_login_at?:string
 }
 interface RoleOption { id:string; name?:string; display_name:string; permissions:string[] }
@@ -38,8 +39,6 @@ interface PermissionCatalogItem {
  description?:string
  dangerous?:boolean
 }
-interface PermissionResource { key:string; name:string; items:PermissionCatalogItem[] }
-interface PermissionGroup { name:string; resources:PermissionResource[] }
 interface OrganizationNode { key:string; title:string; department?:Department; children:OrganizationNode[] }
 
 const {t}=useI18n(),auth=useAuthStore()
@@ -57,7 +56,6 @@ const passwordTarget=ref<{id:string;username:string;department_id:string;scope:s
 const userPasswordForm=reactive({next:'',confirm:''})
 const editingUser=ref<DepartmentMember|null>(null)
 const accessForm=reactive({role_ids:[] as string[],project_ids:[] as string[],effects:{} as Record<string,'inherit'|'allow'|'deny'>})
-const accessPermissionQuery=ref(''),accessOnlyChanged=ref(false)
 const candidateUsers=ref<DepartmentMember[]>([]),candidatesLoading=ref(false),candidatesError=ref('')
 const roles=ref<RoleOption[]>([]),permissions=ref<PermissionCatalogItem[]>([]),rolesLoading=ref(false)
 const assignableProjects=ref<ProjectOptionSource[]>([]),projectsLoading=ref(false)
@@ -206,7 +204,7 @@ const memberColumns=computed(()=>[
  {title:t('workspace.memberName'),key:'name',width:210},
  {title:t('workspace.department'),key:'department',width:140},
  {title:t('workspace.rolesColumn'),key:'roles',width:200},
- {title:t('workspace.effectivePermissions'),key:'effective_permissions',width:100},
+ {title:t('memberAccess.personal'),key:'personal',width:146},
  {title:t('workspace.status'),key:'status',width:96},
  {title:t('workspace.lastLogin'),key:'last_login_at',width:160},
  ...(showMemberActions.value?[{title:t('workspace.actions'),key:'actions',width:148,fixed:'right' as const}]:[]),
@@ -218,47 +216,15 @@ const userStatusTabs=computed(()=>[
  {key:'inactive' as const,label:t('workspace.disabled')},
 ])
 
-const permissionGroups=computed<PermissionGroup[]>(()=>{
- const groups=new Map<string,Map<string,PermissionResource>>()
- for(const item of permissions.value){
-  const groupName=item.group||'其他'
-  const resourceKey=item.resource||'other'
-  if(!groups.has(groupName))groups.set(groupName,new Map())
-  const resources=groups.get(groupName)!
-  if(!resources.has(resourceKey))resources.set(resourceKey,{key:resourceKey,name:item.resource_name||resourceKey,items:[]})
-  resources.get(resourceKey)!.items.push(item)
- }
- return Array.from(groups.entries()).map(([name,resources])=>({name,resources:Array.from(resources.values())}))
-})
-const accessRolePermissionCodes=computed(()=>{
- const codes=new Set<string>()
- for(const id of accessForm.role_ids){
-  for(const permission of roles.value.find(role=>role.id===id)?.permissions||[])codes.add(permission)
- }
- return codes
-})
-const accessEffectivePermissionCodes=computed(()=>{
- const codes=new Set<string>(accessRolePermissionCodes.value)
- for(const [code,effect] of Object.entries(accessForm.effects)){
-  if(effect==='allow')codes.add(code)
- }
- for(const [code,effect] of Object.entries(accessForm.effects)){
-  if(effect==='deny')codes.delete(code)
- }
- return codes
-})
-const accessOverrideCount=computed(()=>Object.values(accessForm.effects).filter(effect=>effect==='allow'||effect==='deny').length)
-const filteredAccessPermissionGroups=computed(()=>filterPermissionGroups(permissionGroups.value,accessPermissionQuery.value,item=>!accessOnlyChanged.value||accessForm.effects[item.code]==='allow'||accessForm.effects[item.code]==='deny'))
+const accessRows = computed(() => permissionRows(
+  permissions.value, roles.value, accessForm.role_ids, accessForm.effects, editingUser.value || {},
+))
 
-function filterPermissionGroups(groups:PermissionGroup[],searchText:string,predicate:(item:PermissionCatalogItem)=>boolean){
- const keyword=searchText.trim().toLowerCase()
- return groups.map(group=>({
-  name:group.name,
-  resources:group.resources.map(resource=>({
-   ...resource,
-   items:resource.items.filter(item=>predicate(item)&&(!keyword||`${group.name} ${resource.name} ${item.name||''} ${item.description||''} ${item.code}`.toLowerCase().includes(keyword))),
-  })).filter(resource=>resource.items.length>0),
- })).filter(group=>group.resources.length>0)
+function personalSummary(item:DepartmentMember){
+ if(item.is_superuser)return t('workspace.allPermissions')
+ if(!item.permission_overrides)return '—'
+ const allow=item.permission_overrides.allow?.length||0,deny=item.permission_overrides.deny?.length||0
+ return allow||deny?t('memberAccess.summary',{allow,deny}):t('memberAccess.follow')
 }
 function formatLastLogin(value?:string){
  if(!value)return t('workspace.neverLoggedIn')
@@ -315,7 +281,7 @@ function clearUserDrawers(){
  Object.assign(addUserForm,{department_id:'',user_ids:[]})
  Object.assign(createUserForm,{username:'',nickname:'',password:'',department_id:'',role_ids:[]})
  Object.assign(userDepartmentForm,{department_id:''})
- accessForm.role_ids=[];accessForm.effects={};accessPermissionQuery.value='';accessOnlyChanged.value=false
+ accessForm.role_ids=[];accessForm.project_ids=[];accessForm.effects={}
  candidateUsers.value=[];candidatesLoading.value=false;candidatesError.value=''
  roles.value=[];permissions.value=[];rolesLoading.value=false
 }
@@ -373,7 +339,7 @@ async function load(){
  const memberRequest=loadMembers(current)
  // 非超管具备 user.update 时预加载角色与权限目录，以便行内准确计算可委派权限范围；
  // 只读用户绝不加载角色或权限目录，超管在打开对应抽屉时再按需读取。
- const catalogRequest=!auth.user?.is_superuser&&auth.canAny(['user.update'])?loadAccessCatalog(current):Promise.resolve()
+ const catalogRequest=(!auth.user?.is_superuser||accessOpen.value)&&auth.canAny(['user.update'])?loadAccessCatalog(current):Promise.resolve()
  try{
   const [organization,departments]=await Promise.all([
    auth.canAny(['organization.read','organization.update'])?client.get('/organization'):null,
@@ -482,21 +448,22 @@ async function saveUserPassword(){
 }
 function openAccess(item:DepartmentMember){
  if(!canManageUserAccess(item)||saving.value)return
- const revision=++drawerRevision,scope=scopeIdentity()
+ drawerRevision++
  editingUser.value=item
  accessForm.role_ids=[...(item.role_ids||[])]
  accessForm.project_ids=explicitProjectIDs(item.project_ids||[],assignableProjects.value)
  accessForm.effects={}
- accessPermissionQuery.value=''
- accessOnlyChanged.value=false
  for(const code of item.permission_overrides?.allow||[])accessForm.effects[code]='allow'
  for(const code of item.permission_overrides?.deny||[])accessForm.effects[code]='deny'
  accessOpen.value=true
- if(!roles.value.length||!permissions.value.length){
-  void loadAccessCatalog(()=>!disposed&&revision===drawerRevision&&authorizationAvailable()&&scope===scopeIdentity()&&accessOpen.value)
- }
+ if(accessForm.project_ids.length)void loadAssignableProjects()
+ if(!permissions.value.length)reloadAccessCatalog()
 }
-function closeAccess(){if(!saving.value){drawerRevision++;accessOpen.value=false;editingUser.value=null;accessForm.role_ids=[];accessForm.project_ids=[];accessForm.effects={};accessPermissionQuery.value='';accessOnlyChanged.value=false}}
+function reloadAccessCatalog(){
+ const revision=drawerRevision,scope=scopeIdentity()
+ void loadAccessCatalog(()=>!disposed&&revision===drawerRevision&&authorizationAvailable()&&scope===scopeIdentity()&&accessOpen.value)
+}
+function closeAccess(){if(!saving.value){drawerRevision++;accessOpen.value=false;editingUser.value=null;accessForm.role_ids=[];accessForm.project_ids=[];accessForm.effects={}}}
 
 async function submitAddUsers(){
  if(!authorizationAvailable()||!canAddUser.value||saving.value)return
@@ -674,7 +641,10 @@ watch([()=>auth.authorizationState,scopeIdentity],([state,scope],[previous,oldSc
    clearUserDrawers()
   }
  }
- if(authorizationAvailable()&&(previous==='checking'||previous==='unavailable'||scopeChanged))void load()
+ if(authorizationAvailable()&&(previous==='checking'||previous==='unavailable'||scopeChanged)){
+  void load()
+  if(accessOpen.value&&accessForm.project_ids.length)void loadAssignableProjects()
+ }
 },{flush:'sync'})
 onBeforeUnmount(()=>{disposed=true;loadRevision++;drawerRevision++;clearUserPassword()})
 onMounted(load)
@@ -744,7 +714,7 @@ onMounted(load)
      <a-tag v-for="role in (userRoleLabels.get(record.id)||[])" :key="role.id">{{role.name}}</a-tag>
      <span v-if="!record.is_superuser&&!(userRoleLabels.get(record.id)||[]).length" class="directory-muted">—</span>
     </div>
-    <span v-else-if="column.key==='effective_permissions'" class="directory-perm-count">{{record.is_superuser?t('workspace.allPermissions'):t('workspace.permissionCount',{count:(record.effective_permissions||[]).length})}}</span>
+    <span v-else-if="column.key==='personal'" class="directory-perm-count">{{personalSummary(record)}}</span>
     <span v-else-if="column.key==='status'" class="directory-member-status" :class="{'is-active':record.is_active===true,'is-disabled':record.is_active===false}"><i v-if="typeof record.is_active==='boolean'" aria-hidden="true"/>{{record.is_active===true?t('workspace.enabled'):record.is_active===false?t('workspace.disabled'):'—'}}</span>
     <span v-else-if="column.key==='last_login_at'" class="directory-muted directory-time">{{formatLastLogin(record.last_login_at)}}</span>
     <div v-else-if="column.key==='actions'" class="directory-row-actions">
@@ -810,77 +780,13 @@ onMounted(load)
  </a-form>
  <template #footer><div class="drawer-actions"><a-button :disabled="saving" @click="closeUserDepartment">{{t('workspace.cancel')}}</a-button><a-button type="primary" :loading="saving" :disabled="!authorizationAvailable()||!userDepartmentForm.department_id" @click="saveUserDepartment">{{t('workspace.save')}}</a-button></div></template>
 </a-drawer>
-<a-drawer :open="accessOpen" :title="`${t('workspace.configureAccess')} · ${editingUser?.nickname||editingUser?.username||''}`" width="min(780px,96vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving" @close="closeAccess">
- <a-spin :spinning="rolesLoading">
-  <section class="access-role-section">
-   <header>
-    <div>
-     <h3>{{t('workspace.roles')}}</h3>
-     <small>{{t('workspace.roleHint')}}</small>
-    </div>
-   </header>
-   <a-select v-model:value="accessForm.role_ids" mode="multiple" style="width:100%" :disabled="saving||!authorizationAvailable()" :options="delegableRoleOptions" :placeholder="t('workspace.selectRoles')"/>
-  </section>
-  <section class="access-role-section">
-   <header>
-    <div>
-     <h3>{{t('workspace.projectAccess')}}</h3>
-     <small>{{t('workspace.projectAccessHint')}}</small>
-    </div>
-   </header>
-   <a-select v-model:value="accessForm.project_ids" mode="multiple" show-search option-filter-prop="label" style="width:100%" :disabled="saving||!authorizationAvailable()" :loading="projectsLoading" :options="projectOptions" :placeholder="t('workspace.selectProjects')" @dropdown-visible-change="(open:boolean)=>{if(open)void loadAssignableProjects()}"/>
-  </section>
-  <section class="access-impact-summary">
-   <article>
-    <strong>{{accessRolePermissionCodes.size}}</strong>
-    <span>{{t('workspace.roleInherited')}}</span>
-   </article>
-   <article>
-    <strong>{{accessOverrideCount}}</strong>
-    <span>{{t('workspace.personalOverrides')}}</span>
-   </article>
-   <article>
-    <strong>{{accessEffectivePermissionCodes.size}}</strong>
-    <span>{{t('workspace.finalEffective')}}</span>
-   </article>
-  </section>
-  <a-collapse class="override-collapse" :bordered="false">
-   <a-collapse-panel key="overrides" :header="`${t('workspace.permissionExceptions')} · ${accessOverrideCount}`">
-    <div class="permission-editor-toolbar">
-     <a-input v-model:value="accessPermissionQuery" :placeholder="t('workspace.searchPermissions')" allow-clear>
-      <template #prefix><Search :size="14"/></template>
-     </a-input>
-     <a-switch v-model:checked="accessOnlyChanged" :checked-children="t('workspace.onlyOverrides')" :un-checked-children="t('workspace.allStatus')"/>
-     <span>{{t('workspace.permissionCount',{count:accessEffectivePermissionCodes.size})}}</span>
-    </div>
-    <div v-for="group in filteredAccessPermissionGroups" :key="group.name" class="override-group">
-     <h3>{{group.name}}</h3>
-     <div v-for="resource in group.resources" :key="resource.key" class="override-resource">
-      <h4>{{resource.name}}</h4>
-      <div v-for="item in resource.items" :key="item.code" class="override-row" :class="accessForm.effects[item.code]||'inherit'">
-       <span>
-        <b>
-         {{item.name||item.code}}
-         <a-tag v-if="item.scope==='project'" color="blue">{{t('workspace.projectScope')}}</a-tag>
-         <a-tag v-if="accessRolePermissionCodes.has(item.code)" color="processing">{{t('workspace.roleInherited')}}</a-tag>
-         <a-tag v-if="item.dangerous" color="error">高风险</a-tag>
-        </b>
-        <small v-if="item.description">{{item.description}}</small>
-        <code>{{item.code}}</code>
-       </span>
-       <a-radio-group :value="accessForm.effects[item.code]||'inherit'" size="small" button-style="solid" :disabled="saving||!authorizationAvailable()" @update:value="(value:string)=>{accessForm.effects[item.code]=value as 'inherit'|'allow'|'deny'}">
-        <a-radio-button value="inherit">{{t('workspace.overrideInherit')}}</a-radio-button>
-        <a-radio-button value="allow" :disabled="!canDelegatePermission(item.code)">{{t('workspace.overrideAllow')}}</a-radio-button>
-        <a-radio-button value="deny">{{t('workspace.overrideDeny')}}</a-radio-button>
-       </a-radio-group>
-      </div>
-     </div>
-    </div>
-   </a-collapse-panel>
-  </a-collapse>
- </a-spin>
- <template #footer><div class="drawer-actions"><a-button :disabled="saving" @click="closeAccess">{{t('workspace.cancel')}}</a-button><a-button type="primary" :loading="saving" :disabled="!authorizationAvailable()" @click="saveAccess">{{t('workspace.saveAccess')}}</a-button></div></template>
-</a-drawer>
+<MemberAccessDrawer v-if="accessOpen && editingUser" :key="editingUser.id" :member="editingUser" :rows="accessRows"
+  v-model:role-ids="accessForm.role_ids" v-model:project-ids="accessForm.project_ids"
+  :original-projects="explicitProjectIDs(editingUser.project_ids || [], assignableProjects)"
+  :role-options="delegableRoleOptions" :project-options="projectOptions" :can-delegate="canDelegatePermission"
+  :disabled="!authorizationAvailable()" :saving="saving" :loading="rolesLoading" :catalog-ready="permissions.length > 0"
+  @effect="(code, effect) => { accessForm.effects[code] = effect }"
+  :projects-loading="projectsLoading" @projects="loadAssignableProjects" @retry="reloadAccessCatalog" @close="closeAccess" @save="saveAccess" />
 </section></template>
 <style scoped>
 :global(.org-user-drawer .ant-select-selection-placeholder){color:var(--edo-muted)}
@@ -952,33 +858,7 @@ onMounted(load)
 .directory-department-link:focus-visible{outline:2px solid var(--edo-primary);outline-offset:4px;border-radius:2px}
 .drawer-alert{margin-bottom:16px}
 .drawer-actions{display:flex;justify-content:flex-end;gap:8px}
-.access-role-section{padding:14px 16px;border:1px solid var(--edo-border);border-radius:9px;background:var(--edo-surface-soft)}
-.access-role-section>header{margin-bottom:12px}
-.access-role-section h3,.access-role-section small{display:block;margin:0}
-.access-role-section h3{font-size:14px;font-weight:600;margin-bottom:4px}
-.access-role-section small{color:var(--edo-muted);font-size:12px}
-.access-impact-summary{display:grid;grid-template-columns:repeat(3,1fr);margin:14px 0;border:1px solid var(--edo-border);border-radius:9px}
-.access-impact-summary article{padding:11px 14px;border-right:1px solid var(--edo-border)}
-.access-impact-summary article:last-child{border-right:0}
-.access-impact-summary strong,.access-impact-summary span{display:block}
-.access-impact-summary strong{font-size:18px;font-variant-numeric:tabular-nums}
-.access-impact-summary span{color:var(--edo-muted);font-size:11px}
-.override-collapse{margin-bottom:8px}
-.permission-editor-toolbar{display:grid;grid-template-columns:minmax(200px,1fr) auto auto;align-items:center;margin:10px 0 14px;gap:10px}
-.permission-editor-toolbar>span{color:var(--edo-muted);font-size:12px;white-space:nowrap}
-.override-group{margin:12px 0;padding:14px;border:1px solid var(--edo-border);border-radius:9px}
-.override-group>h3{margin:0 0 10px;font-size:14px;font-weight:600}
-.override-resource{padding:10px 0;border-top:1px solid var(--edo-border)}
-.override-resource h4{margin:0 0 8px;color:var(--edo-muted);font-size:12px;font-weight:600}
-.override-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-top:1px dashed var(--edo-border)}
-.override-row.allow{border-left:3px solid #28a875;padding-left:10px}
-.override-row.deny{border-left:3px solid #ef5865;padding-left:10px}
-.override-row span b,.override-row span small,.override-row span code{display:block}
-.override-row b{color:var(--edo-text);font-size:13px;font-weight:500}
-.override-row b :deep(.ant-tag){margin-inline-start:6px}
-.override-row small{margin-top:2px;color:var(--edo-muted);font-size:12px}
-.override-row code{margin-top:3px;color:var(--edo-muted);font-size:11px;opacity:.75}
 @media(max-width:1050px){.directory-workspace{grid-template-columns:256px minmax(0,1fr)}.directory-member-toolbar{padding:12px 18px}.directory-member-table{padding:0 18px 18px}}
-@media(max-width:760px){.directory-workspace{grid-template-columns:minmax(0,1fr);min-height:0}.directory-nav{max-height:290px;overflow-y:auto;border-right:0;border-bottom:1px solid var(--edo-border)}.directory-nav-heading{padding-top:16px}.directory-member-toolbar{padding:12px 16px}.directory-member-search,.directory-role-filter{flex:1;min-width:160px;width:auto}.directory-member-table{padding:0 12px 16px}.directory-message{margin:0 16px 16px}.permission-editor-toolbar{grid-template-columns:1fr}.override-row{flex-direction:column;align-items:flex-start}}
+@media(max-width:760px){.directory-workspace{grid-template-columns:minmax(0,1fr);min-height:0}.directory-nav{max-height:290px;overflow-y:auto;border-right:0;border-bottom:1px solid var(--edo-border)}.directory-nav-heading{padding-top:16px}.directory-member-toolbar{padding:12px 16px}.directory-member-search,.directory-role-filter{flex:1;min-width:160px;width:auto}.directory-member-table{padding:0 12px 16px}.directory-message{margin:0 16px 16px}}
 @media(prefers-reduced-motion:reduce){.directory-chevron{transition:none}}
 </style>

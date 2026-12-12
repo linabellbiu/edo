@@ -125,12 +125,17 @@ test('用户级拒绝优先于角色允许，继承不产生额外规则，权�
   h.state.roles.value=[role('reader',['user.read']),role('manager',['user.delete'])]
   const target={...user(),role_ids:['reader'],permission_overrides:{allow:['role.update'],deny:['user.read']}}
   h.state.editAccess(target)
-  assert.equal(h.state.accessRolePermissionCodes.value.has('user.read'),true)
-  assert.equal(h.state.accessEffectivePermissionCodes.value.has('user.read'),false)
-  assert.equal(h.state.accessEffectivePermissionCodes.value.has('role.update'),true)
+  const permission=code=>h.state.accessRows.value.find(row=>row.item.code===code)
+  assert.deepEqual(permission('user.read').roles,['角色 reader'])
+  assert.equal(permission('user.read').allowed,false)
+  assert.equal(permission('role.update').allowed,true)
   h.state.accessForm.role_ids.push('manager')
   assert.deepEqual(target.role_ids,['reader'])
   h.state.accessForm.effects['role.update']='inherit'
+  assert.equal(permission('role.update').allowed,false)
+  assert.equal(permission('role.update').changed,true)
+  assert.equal(permission('user.delete').allowed,true)
+  assert.equal(permission('user.read').effect,'deny')
   await h.state.saveAccess()
   assert.deepEqual(writes(h)[0],{method:'put',path:'/users/member/access',body:{role_ids:['reader','manager'],project_ids:[],allow:[],deny:['user.read']},options:undefined})
   assert.equal(h.state.accessOpen.value,false)

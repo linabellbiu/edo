@@ -15,6 +15,8 @@ import PageToolbar from '@/components/PageToolbar.vue'
 import ResourceTable from '@/components/ResourceTable.vue'
 import ClusterRbacDrawer from '@/components/ClusterRbacDrawer.vue'
 import { useAuthStore } from '@/stores/auth'
+import MemberAccessDrawer from '@/components/MemberAccessDrawer.vue'
+import { permissionRows } from '@/utils/memberPermissions'
 import { explicitProjectIDs, projectSelectOptions, type ProjectOptionSource } from '@/utils/projectOptions'
 
 const {t}=useI18n()
@@ -128,8 +130,6 @@ const saving = ref(false)
 const roleQuery = ref('')
 const rolePermissionQuery = ref('')
 const rolePermissionOnlySelected = ref(false)
-const accessPermissionQuery = ref('')
-const accessOnlyChanged = ref(false)
 
 const roleFormOpen = ref(false)
 const accessOpen = ref(false)
@@ -287,22 +287,9 @@ const filteredRoles = computed(() => {
 
 const associatedUsers = computed(() => users.value.filter((item) => item.role_ids.includes(memberContext.id)))
 
-const accessRolePermissionCodes = computed(() => {
-  const values = new Set<string>()
-  accessForm.role_ids.forEach((id) => roleMap.value.get(id)?.permissions.forEach((permission) => values.add(permission)))
-  return values
-})
-
-const accessEffectivePermissionCodes = computed(() => {
-  const values = new Set(accessRolePermissionCodes.value)
-  Object.entries(accessForm.effects).forEach(([permission, effect]) => {
-    if (effect === 'allow') values.add(permission)
-    if (effect === 'deny') values.delete(permission)
-  })
-  return values
-})
-
-const accessOverrideCount = computed(() => Object.values(accessForm.effects).filter((effect) => effect !== 'inherit').length)
+const accessRows = computed(() => permissionRows(
+  permissions.value, roles.value, accessForm.role_ids, accessForm.effects, editingUser.value || {},
+))
 
 const permissionGroups = computed<PermissionGroup[]>(() => {
   const groups = new Map<string, Map<string, PermissionResource>>()
@@ -344,11 +331,6 @@ function filterPermissionGroups(query: string, include: (permission: Permission)
 const visibleRolePermissionGroups = computed(() => filterPermissionGroups(
   rolePermissionQuery.value,
   (permission) => !rolePermissionOnlySelected.value || roleForm.permissions.includes(permission.code),
-))
-
-const visibleAccessPermissionGroups = computed(() => filterPermissionGroups(
-  accessPermissionQuery.value,
-  (permission) => !accessOnlyChanged.value || accessForm.effects[permission.code] !== 'inherit',
 ))
 
 const roleColumns = [
@@ -649,14 +631,9 @@ function openMembers(item: Role) {
 
 function editAccess(item: ManagedUser) {
   editingUser.value = item
-  accessPermissionQuery.value = ''
-  accessOnlyChanged.value = false
   accessForm.role_ids = [...item.role_ids]
   accessForm.project_ids = explicitProjectIDs(item.project_ids || [], projects.value)
   accessForm.effects = {}
-  permissions.value.forEach((permission) => {
-    accessForm.effects[permission.code] = 'inherit'
-  })
   item.permission_overrides.allow.forEach((permission) => {
     accessForm.effects[permission] = 'allow'
   })
@@ -668,7 +645,7 @@ function editAccess(item: ManagedUser) {
 
 async function saveAccess() {
   if (!authorizationReady.value) return
-  if (!editingUser.value) return
+  if (!editingUser.value || saving.value) return
   const current = beginMutation()
   saving.value = true
   try {
@@ -957,76 +934,13 @@ onMounted(() => {
         </a-button></div></template>
     </a-drawer>
 
-    <a-drawer
-      v-model:open="accessOpen"
-      :title="`配置 ${editingUser?.nickname || editingUser?.username || ''}`"
-      width="800"
-    >
-      <a-alert
-        type="info"
-        show-icon
-        message="角色和用户权限例外会原子保存；用户级拒绝优先于角色允许，“继承”不会创建用户规则。"
-      />
-      <section class="access-role-section">
-        <header><div><h3>{{t('workspace.roles')}}</h3><small>{{t('workspace.roleHint')}}</small></div><a-tag>{{ accessForm.role_ids.length }} 个</a-tag></header>
-        <a-checkbox-group v-model:value="accessForm.role_ids" :options="delegableRoleOptions" :disabled="!authorizationReady" />
-      </section>
-      <section class="access-role-section">
-        <header><div><h3>{{t('workspace.projectAccess')}}</h3><small>{{t('workspace.projectAccessHint')}}</small></div><a-tag>{{ accessForm.project_ids.length }} 个</a-tag></header>
-        <a-select
-          v-model:value="accessForm.project_ids"
-          mode="multiple"
-          show-search
-          option-filter-prop="label"
-          style="width:100%"
-          :disabled="!authorizationReady"
-          :placeholder="t('workspace.selectProjects')"
-          :options="projectOptions"
-        />
-      </section>
-      <div class="access-impact-summary">
-        <article><strong>{{ accessRolePermissionCodes.size }}</strong><span>角色继承</span></article>
-        <article><strong>{{ accessOverrideCount }}</strong><span>用户例外</span></article>
-        <article><strong>{{ accessEffectivePermissionCodes.size }}</strong><span>最终有效</span></article>
-      </div>
-      <a-collapse class="override-collapse">
-        <a-collapse-panel key="overrides" :header="`用户权限例外（${accessOverrideCount}）`">
-          <div class="permission-editor-toolbar">
-            <a-input v-model:value="accessPermissionQuery" allow-clear placeholder="搜索权限名称、说明或代码">
-              <template #prefix><Search :size="15" /></template>
-            </a-input>
-            <a-switch v-model:checked="accessOnlyChanged" checked-children="只看例外" un-checked-children="全部权限" />
-          </div>
-          <a-empty v-if="visibleAccessPermissionGroups.length === 0" description="没有符合条件的权限例外" />
-          <section v-for="group in visibleAccessPermissionGroups" :key="group.name" class="override-group">
-            <h3>{{ group.name }}</h3>
-            <div v-for="resource in group.resources" :key="resource.key" class="override-resource">
-              <h4>{{ resource.name }}</h4>
-              <div v-for="item in resource.items" :key="item.code" class="override-row" :class="accessForm.effects[item.code]">
-                <span>
-                  <b>
-                    {{ permissionTitle(item) }}
-                    <a-tag v-if="item.dangerous" color="error">高风险</a-tag>
-                  </b>
-                  <small>{{ item.description }}</small>
-                  <code>{{ item.code }}</code>
-                </span>
-                <a-segmented
-                  v-model:value="accessForm.effects[item.code]"
-                  :disabled="!authorizationReady"
-                  :options="[
-                    { label: '继承', value: 'inherit' },
-                    { label: '允许', value: 'allow', disabled: !canDelegatePermission(item.code) },
-                    { label: '拒绝', value: 'deny' },
-                  ]"
-                />
-              </div>
-            </div>
-          </section>
-        </a-collapse-panel>
-      </a-collapse>
-      <template #footer><div class="edo-drawer-actions"><a-button :disabled="saving" @click="accessOpen=false">取消</a-button><a-button class="drawer-save" type="primary" :loading="saving" :disabled="!authorizationReady" @click="saveAccess">保存角色与权限</a-button></div></template>
-    </a-drawer>
+    <MemberAccessDrawer v-if="accessOpen && editingUser" :key="editingUser.id" :member="editingUser" :rows="accessRows"
+      v-model:role-ids="accessForm.role_ids" v-model:project-ids="accessForm.project_ids"
+      :original-projects="explicitProjectIDs(editingUser.project_ids || [], projects)"
+      :role-options="delegableRoleOptions" :project-options="projectOptions" :can-delegate="canDelegatePermission"
+      :disabled="!authorizationReady" :saving="saving" :loading="loading" :catalog-ready="permissions.length > 0"
+      @effect="(code, effect) => { accessForm.effects[code] = effect }"
+      @retry="refresh" @close="accessOpen = false" @save="saveAccess" />
 
     <ClusterRbacDrawer v-model:open="clusterRbacOpen" :role-id="clusterRbacRoleID" />
     <a-drawer v-model:open="memberDrawerOpen" :title="`${memberContext.name} · 关联成员`" width="620">
@@ -1134,28 +1048,24 @@ onMounted(() => {
   white-space: nowrap;
 }
 
-.permission-group,
-.override-group {
+.permission-group {
   margin: 16px 0;
   padding: 15px;
   border: 1px solid var(--edo-border);
   border-radius: 9px;
 }
 
-.permission-group > h3,
-.override-group > h3 {
+.permission-group > h3 {
   margin: 0 0 13px;
   font-size: 15px;
 }
 
-.permission-resource,
-.override-resource {
+.permission-resource {
   padding: 12px 0;
   border-top: 1px solid var(--edo-border);
 }
 
-.permission-resource > header,
-.override-resource h4 {
+.permission-resource > header {
   margin: 0 0 10px;
   color: var(--edo-muted);
   font-size: 12px;
@@ -1194,116 +1104,29 @@ onMounted(() => {
 
 .permission-name,
 .permission-options small,
-.permission-options code,
-.override-row span b,
-.override-row span small,
-.override-row span code {
+.permission-options code {
   display: block;
 }
 
-.permission-name,
-.override-row b {
+.permission-name {
   color: var(--edo-text);
 }
 
-.permission-options small,
-.override-row small {
+.permission-options small {
   margin-top: 3px;
   color: var(--edo-muted);
   font-size: 12px;
 }
 
-.permission-options code,
-.override-row code {
+.permission-options code {
   margin-top: 4px;
   color: var(--edo-muted);
   font-size: 10px;
   opacity: 0.72;
 }
 
-.permission-name :deep(.ant-tag),
-.override-row b :deep(.ant-tag) {
+.permission-name :deep(.ant-tag) {
   margin-inline-start: 6px;
-}
-
-.override-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 10px 0;
-  border-top: 1px dashed var(--edo-border);
-}
-
-.override-row.allow {
-  border-left: 3px solid #28a875;
-  padding-left: 10px;
-}
-
-.override-row.deny {
-  border-left: 3px solid #ef5865;
-  padding-left: 10px;
-}
-
-.access-role-section {
-  margin-top: 18px;
-  padding: 16px;
-  border: 1px solid var(--edo-border);
-  border-radius: 9px;
-  background: var(--edo-surface-soft);
-}
-
-.access-role-section > header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  margin-bottom: 14px;
-}
-
-.access-role-section h3,
-.access-role-section small {
-  display: block;
-  margin: 0;
-}
-
-.access-role-section small {
-  color: var(--edo-muted);
-  font-size: 12px;
-}
-
-.access-impact-summary {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  margin: 14px 0;
-  border: 1px solid var(--edo-border);
-  border-radius: 9px;
-}
-
-.access-impact-summary article {
-  padding: 12px 14px;
-  border-right: 1px solid var(--edo-border);
-}
-
-.access-impact-summary article:last-child {
-  border-right: 0;
-}
-
-.access-impact-summary strong,
-.access-impact-summary span {
-  display: block;
-}
-
-.access-impact-summary strong {
-  font-size: 18px;
-}
-
-.access-impact-summary span {
-  color: var(--edo-muted);
-  font-size: 11px;
-}
-
-.override-collapse {
-  margin-bottom: 16px;
 }
 
 .drawer-save {
@@ -1381,11 +1204,6 @@ h3 {
 
   .permission-options {
     grid-template-columns: 1fr;
-  }
-
-  .override-row {
-    align-items: flex-start;
-    flex-direction: column;
   }
 
   .member-list article {
