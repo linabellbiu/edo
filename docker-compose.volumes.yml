@@ -1,0 +1,35 @@
+# 可选的 Docker 命名卷布局，适用于宿主机共享目录无法保留 Linux UID/GID 的环境。
+# 仅改变存储位置。已有安装应保留原有挂载，切换布局不会迁移数据。
+services:
+  bootstrap:
+    volumes:
+      - edo-data:/app/data
+      - edo-deployment-files:/app/data/edo/deply
+  migrate:
+    volumes:
+      - edo-data:/app/data
+  api:
+    volumes:
+      - edo-data:/app/data
+      - edo-deployment-files:/app/data/edo/deply
+  postgres:
+    volumes:
+      # PostgreSQL 仍只得到数据库密码子目录，不挂载整个应用数据卷。
+      - type: volume
+        source: edo-data
+        target: /run/edo-postgres
+        read_only: true
+        volume:
+          subpath: bootstrap/postgres
+  redis:
+    volumes:
+      - edo-redis-data:/data
+  nats:
+    volumes:
+      - edo-nats-data:/data
+
+volumes:
+  edo-data:
+  edo-deployment-files:
+  edo-redis-data:
+  edo-nats-data:

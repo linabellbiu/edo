@@ -12,7 +12,7 @@ EDO（EasyDevOps）是一个简单、轻量的自动发布工具，面向没有�
 
 支持 Linux 和 macOS。准备好 Git、Docker、Compose v2.24.0 或更新版本及 Buildx 插件，确认当前用户可以运行 Docker。macOS 可使用 Docker Desktop。
 
-Apple Silicon 和其他 ARM64 机器用 `.env.arm64.example` 生成 `.env`。
+AMD64 和 ARM64（含 Apple Silicon）使用相同的启动命令，无需创建 `.env`。
 
 ```bash
 git clone --branch main https://github.com/linabellbiu/edo.git
@@ -115,7 +115,7 @@ docker compose up -d --build
 
 更新后重新检查健康接口和页面。停止服务使用 `docker compose down`，再次启动使用 `docker compose up -d`。
 
-备份时需要保留 PostgreSQL 数据库、整个 `data/` 目录和 `.env`。加密密钥保存在 `data/bootstrap/`，丢失后无法解密已有凭据。数据库使用 `pg_dump` 备份；构建器中部署的应用数据另行备份。不要用 `down -v` 或清空 `data/` 来重启服务。完整步骤见[备份与恢复](docs/deployment.md#备份与恢复)。
+备份时需要保留 PostgreSQL 数据库、实际使用的 `.env`、应用数据与部署文件。默认布局下加密密钥保存在 `data/bootstrap/`，使用命名卷时保存在应用数据卷内，丢失后无法解密已有凭据。不要用 `down -v` 或清空 `data/` 来重启服务。完整步骤见[备份与恢复](docs/deployment.md#备份与恢复)。
 
 ## 本地启动
 

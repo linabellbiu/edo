@@ -119,10 +119,10 @@ func TestWorkflowBuildTargetOverrideRejectsListsAndKeepsExplicitEmptyJSON(t *tes
 }
 
 func TestBuildPlatformOnlyAllowsSingleSupportedArchitecture(t *testing.T) {
-	for _, value := range []string{"", "linux/amd64", "linux/arm64"} {
+	for value, want := range map[string]string{"": "linux/amd64", "linux/amd64": "linux/amd64", "linux/arm64": "linux/arm64"} {
 		plan, err := normalizeBuildPlanInput(BuildPlanInput{Name: "构建平台", Kind: model.BuildPlanDockerfile, Platform: value})
-		if err != nil || plan.Platform == "" || (value != "" && plan.Platform != value) {
-			t.Fatalf("有效平台未保存: %q %+v %v", value, plan, err)
+		if err != nil || plan.Platform != want {
+			t.Fatalf("应用构建平台不符合预期: input=%q want=%q got=%q err=%v", value, want, plan.Platform, err)
 		}
 	}
 	for _, value := range []string{"linux/386", "arm64", "linux/amd64,linux/arm64", "linux/arm/v7"} {

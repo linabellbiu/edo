@@ -1,6 +1,6 @@
 # 运行配置
 
-首次安装使用 `docker compose up -d --build` 在本机构建 API 与 Web。需要覆盖端口、镜像或依赖连接时，在仓库根目录的 `.env` 中填写变更项。Apple Silicon 和其他 ARM64 主机首次安装使用 `.env.arm64.example` 取得平台和镜像源覆盖。[部署说明](deployment.md)
+首次安装使用 `docker compose up -d --build` 在本机构建 API 与 Web。需要覆盖端口、镜像或依赖连接时，在仓库根目录的 `.env` 中填写变更项。Docker 自动选择宿主机架构，流水线单独选择应用镜像的构建平台。[部署说明](deployment.md)
 
 ## 系统设置
 
@@ -17,13 +17,12 @@
 
 ## Compose 配置
 
-在 `.env` 填写 Compose 需要的覆盖项。应用镜像、平台、端口和依赖连接会在 `docker compose up -d` 时按新配置创建或更新受影响的容器。首次安装及源码更新时使用 `docker compose up -d --build` 在本机构建镜像。
+在 `.env` 填写 Compose 需要的覆盖项。应用镜像、端口和依赖连接会在 `docker compose up -d` 时按新配置创建或更新受影响的容器。首次安装及源码更新时使用 `docker compose up -d --build` 在本机构建镜像。
 
 | 变量 | 默认值或用途 |
 | --- | --- |
 | `EDO_HTTP_BIND`、`EDO_HTTP_PORT` | `0.0.0.0`、`8080`。仅本机访问使用 `127.0.0.1` |
 | `EDO_WEB_PORT`、`EDO_REDIS_PORT`、`EDO_NATS_PORT`、`EDO_NATS_MONITOR_PORT` | 开发 Compose 的映射端口，默认 `5173`、`6379`、`4222`、`8222` |
-| `EDO_DOCKER_PLATFORM`、`EDO_DOCKER_BUILDER_PLATFORM` | 正式部署默认 `linux/amd64`。构建器平台默认继承部署平台 |
 | `EDO_IMAGE`、`EDO_WEB_IMAGE`、`EDO_VERSION` | 默认本地构建镜像名为 `edo:local`、`edo-web:local`，`EDO_VERSION` 默认 `dev` 并写入 `edo version` |
 | `EDO_BOOTSTRAP_IMAGE`、`EDO_POSTGRES_IMAGE`、`EDO_REDIS_IMAGE`、`EDO_NATS_IMAGE`、`EDO_DOCKER_BUILDER_IMAGE` | 部署依赖镜像。内置数据库是 PostgreSQL 18.6。镜像源与版本见部署说明 |
 | `EDO_DOCKER_CLI_IMAGE`、`EDO_GO_BUILD_IMAGE`、`EDO_API_BASE_IMAGE`、`EDO_NODE_BUILD_IMAGE`、`EDO_WEB_BASE_IMAGE` | API 和 Web 的构建及运行基础镜像 |
@@ -34,13 +33,13 @@
 | `EDO_SECRETS_KEY` | 固定加密密钥。正式 Compose 首次自动生成并复用持久化文件，宿主机和开发 Compose 使用用户提供的 32 字节 Base64 值 |
 | `EDO_AUTH_COOKIE_SECURE` | 正式 Compose 默认 `false`，供 HTTP 启动使用。配置 HTTPS 后设为 `true` |
 | `EDO_COMPOSE_SERVER_TRUSTED_PROXIES` | 默认空。仅填写受控反向代理的 IP 或 CIDR，多个值用逗号分隔 |
-| `EDO_DEPLOY_HOST_DIRECTORY` | 非 ARM64 卷模板的宿主机部署文件目录，默认 `~/edo/deply` |
+| `EDO_DEPLOY_HOST_DIRECTORY` | 宿主机部署文件目录，默认 `~/edo/deply`，使用命名卷时不生效 |
 
 已通过 `.env` 或启动命令设置的 `EDO_LOG_LEVEL`、`EDO_LOG_FILE_ENABLED`、`EDO_LOG_MAX_FILE_SIZE_MB`、`EDO_LOG_COMPRESS_AFTER_DAYS`、`EDO_ARTIFACTS_MAX_BYTES` 继续有效，四个目录的原 `EDO_COMPOSE_GIT_DIRECTORY`、`EDO_COMPOSE_GIT_CACHE_DIRECTORY`、`EDO_COMPOSE_BUILD_DIRECTORY`、`EDO_COMPOSE_ARTIFACTS_DIRECTORY` 也继续读取。可以在相应的系统设置保存当前值，后续在网页管理。
 
 ## 后端启动参数
 
-需要调整后端进程初始化参数时，在仓库根目录创建 `.env.runtime`。该文件只注入 API 和迁移服务，优先于上一节的旧应用覆盖项。宿主机运行使用根目录 `.env` 或实际进程环境，进程环境优先。Compose 模板要求 v2.24.0 或更新版本，ARM64 数据子卷挂载要求见[部署说明](deployment.md)。
+需要调整后端进程初始化参数时，在仓库根目录创建 `.env.runtime`。该文件只注入 API 和迁移服务，优先于上一节的旧应用覆盖项。宿主机运行使用根目录 `.env` 或实际进程环境，进程环境优先。Compose 模板要求 v2.24.0 或更新版本，可选的命名卷布局要求见[部署说明](deployment.md)。
 
 ```dotenv
 EDO_WORKER_CONCURRENCY=4

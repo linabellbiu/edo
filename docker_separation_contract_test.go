@@ -12,22 +12,27 @@ import (
 )
 
 type separationComposeService struct {
-	PullPolicy  string                                       `yaml:"pull_policy"`
-	Image       string                                       `yaml:"image"`
-	Build       struct{ Context, Dockerfile, Target string } `yaml:"build"`
-	Environment map[string]string                            `yaml:"environment"`
-	Command     []string                                     `yaml:"command"`
-	Ports       []string                                     `yaml:"ports"`
-	Volumes     []string                                     `yaml:"volumes"`
-	Networks    []string                                     `yaml:"networks"`
-	DependsOn   map[string]struct{ Condition string }        `yaml:"depends_on"`
-	ReadOnly    bool                                         `yaml:"read_only"`
-	Init        bool                                         `yaml:"init"`
-	User        string                                       `yaml:"user"`
-	SecurityOpt []string                                     `yaml:"security_opt"`
-	CapDrop     []string                                     `yaml:"cap_drop"`
-	Tmpfs       []string                                     `yaml:"tmpfs"`
-	Healthcheck struct{ Test []string }                      `yaml:"healthcheck"`
+	PullPolicy string `yaml:"pull_policy"`
+	Image      string `yaml:"image"`
+	Platform   string `yaml:"platform"`
+	Build      struct {
+		Context, Dockerfile, Target string
+		Platforms                   []string
+		Args                        map[string]string
+	} `yaml:"build"`
+	Environment map[string]string                     `yaml:"environment"`
+	Command     []string                              `yaml:"command"`
+	Ports       []string                              `yaml:"ports"`
+	Volumes     []string                              `yaml:"volumes"`
+	Networks    []string                              `yaml:"networks"`
+	DependsOn   map[string]struct{ Condition string } `yaml:"depends_on"`
+	ReadOnly    bool                                  `yaml:"read_only"`
+	Init        bool                                  `yaml:"init"`
+	User        string                                `yaml:"user"`
+	SecurityOpt []string                              `yaml:"security_opt"`
+	CapDrop     []string                              `yaml:"cap_drop"`
+	Tmpfs       []string                              `yaml:"tmpfs"`
+	Healthcheck struct{ Test []string }               `yaml:"healthcheck"`
 }
 
 func separationReadFile(t *testing.T, path string) string {
@@ -181,31 +186,55 @@ func TestReleaseWaitsForImagesAndExcludesBuildRecords(t *testing.T) {
 	t.Fatal("下载发布包时必须排除 Docker 构建记录")
 }
 
-func TestPostgresTemplatesMatchComposeVersion(t *testing.T) {
-	value := separationComposeServices(t, "docker-compose.yml")["postgres"].Image
-	image := strings.TrimSuffix(strings.TrimPrefix(value, "${EDO_POSTGRES_IMAGE:-"), "}")
-	named, err := reference.ParseNormalizedNamed(image)
-	if err != nil {
-		t.Fatalf("解析 Compose 默认 PostgreSQL 镜像失败：%v", err)
-	}
-	tagged, ok := named.(reference.Tagged)
-	if !ok {
-		t.Fatal("Compose 默认 PostgreSQL 镜像必须指定版本")
+func TestProductionComposeUsesNativePlatform(t *testing.T) {
+	services := separationComposeServices(t, "docker-compose.yml")
+	for name, service := range services {
+		if service.Platform != "" || len(service.Build.Platforms) != 0 {
+			t.Errorf("%s 的运行和构建平台应由 Docker 根据宿主机选择", name)
+		}
 	}
 	base, err := godotenv.Read(".env.example")
 	if err != nil {
 		t.Fatalf("读取默认环境模板失败：%v", err)
 	}
-	if _, exists := base["EDO_POSTGRES_IMAGE"]; exists {
-		t.Error("默认环境模板应继承 Compose 的 PostgreSQL 镜像")
+	for _, key := range []string{"COMPOSE_FILE", "DOCKER_DEFAULT_PLATFORM", "EDO_DOCKER_PLATFORM", "EDO_DOCKER_BUILDER_PLATFORM"} {
+		if _, exists := base[key]; exists {
+			t.Errorf("默认环境模板不应通过 %s 指定平台或额外部署文件", key)
+		}
 	}
-	arm64, err := godotenv.Read(".env.arm64.example")
-	if err != nil {
-		t.Fatalf("读取 ARM64 环境模板失败：%v", err)
+	// 运行依赖与构建阶段都必须保留镜像覆盖入口，默认使用带版本的官方多架构镜像。
+	checkImage := func(key, value, repository string) {
+		t.Helper()
+		if _, exists := base[key]; exists {
+			t.Errorf("默认环境模板应继承 Compose 中的 %s", key)
+		}
+		image, ok := strings.CutPrefix(value, "${"+key+":-")
+		if !ok || !strings.HasSuffix(image, "}") {
+			t.Fatalf("缺少 %s 的镜像覆盖或默认值：%s", key, value)
+		}
+		named, err := reference.ParseNormalizedNamed(strings.TrimSuffix(image, "}"))
+		if err != nil {
+			t.Fatalf("解析 %s 默认镜像失败：%v", key, err)
+		}
+		tagged, ok := named.(reference.Tagged)
+		if named.Name() != "docker.io/library/"+repository || !ok || tagged.Tag() == "latest" {
+			t.Errorf("%s 应使用 Docker 官方仓库和明确版本，实际为 %s", key, named)
+		}
 	}
-	if !strings.HasSuffix(arm64["EDO_POSTGRES_IMAGE"], ":"+tagged.Tag()) {
-		t.Errorf("ARM64 的 PostgreSQL 镜像版本必须与 Compose 默认版本 %s 一致", tagged.Tag())
+	checkImage("EDO_BOOTSTRAP_IMAGE", services["bootstrap"].Image, "alpine")
+	checkImage("EDO_POSTGRES_IMAGE", services["postgres"].Image, "postgres")
+	checkImage("EDO_REDIS_IMAGE", services["redis"].Image, "redis")
+	checkImage("EDO_NATS_IMAGE", services["nats"].Image, "nats")
+	checkImage("EDO_DOCKER_BUILDER_IMAGE", services["docker-builder"].Image, "docker")
+	for _, service := range []string{"api", "migrate"} {
+		args := services[service].Build.Args
+		checkImage("EDO_DOCKER_CLI_IMAGE", args["EDO_DOCKER_CLI_IMAGE"], "docker")
+		checkImage("EDO_GO_BUILD_IMAGE", args["EDO_GO_BUILD_IMAGE"], "golang")
+		checkImage("EDO_API_BASE_IMAGE", args["EDO_API_BASE_IMAGE"], "debian")
 	}
+	web := services["web"].Build.Args
+	checkImage("EDO_NODE_BUILD_IMAGE", web["EDO_NODE_BUILD_IMAGE"], "node")
+	checkImage("EDO_WEB_BASE_IMAGE", web["EDO_WEB_BASE_IMAGE"], "nginx")
 }
 
 func TestDockerAPIRuntimeDoesNotDependOnWebBuild(t *testing.T) {

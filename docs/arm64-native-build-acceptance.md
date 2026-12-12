@@ -29,15 +29,19 @@ Go HTTP 测试源码提交为 `12ae7faa820430d695d8b7536eb3527157292242`；成�
 
 首轮极简验收夹具曾假设 Alpine 自带 `httpd`，运行检查发现该工具不存在。随后仅修改本次创建的测试仓库，改为独立 Go HTTP 服务，并重新执行整条构建流水线；原记录保留。这属于验收夹具问题，没有修改业务仓库或产品运行逻辑。
 
-## 复现入口
+## 当前安装入口
 
-待修复提交推送后，全新 ARM64 安装使用：
+上面的专用模板仅记录当时的验收环境。当前 AMD64 和 ARM64 均按[部署说明](deployment.md)直接启动。
 
 ```bash
 git clone --branch main https://github.com/linabellbiu/edo.git
 cd edo
-cp .env.arm64.example .env
 docker compose up -d --build
 ```
 
-在 EDO 创建构建任务，高级配置分别选择 `linux/arm64` 和 `linux/amd64`。EDO 与 DinD 保持原生 ARM64，目标平台进入本次运行快照并传给 Buildx。跨架构执行依赖宿主 Docker 提供的仿真支持，本次已在该 ARM64 Mac 的 Docker 环境实测。
+## 统一入口复验（2026-12-12）
+
+- 在 ARM64 Mac 的隔离 Compose 项目中使用空数据目录和新卷，未创建 `.env`，只覆盖测试项目名、镜像名、回环端口和临时部署目录。初始化与迁移正常退出，六个常驻服务健康。八个容器对应的镜像均为 `linux/arm64`，首页、静态资源与就绪探针可访问。
+- 从该 API 容器通过 mTLS 调用隔离构建器，用同一份 Dockerfile 分别构建并运行 `linux/arm64` 和 `linux/amd64` 镜像。构建时的 `uname -m` 分别为 `aarch64` 与 `x86_64`。这次直接验证 Buildx，没有触发业务流水线。
+- 保留数据并重建测试容器，PostgreSQL 系统标识、部署目录中的测试文件和构建器中的两个镜像均保留。旧命名卷入口与通用命名卷入口展开后相同。
+- 核对了全部十个默认依赖和构建阶段镜像的官方清单，均提供 AMD64 与 ARM64。未在独立 AMD64 宿主机上重做整套安装。
