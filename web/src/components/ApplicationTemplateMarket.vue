@@ -112,7 +112,7 @@ async function create(){
   <a-form layout="vertical">
    <div class="market-grid">
     <a-form-item label="应用" required>
-     <a-select v-model:value="app" show-search option-filter-prop="label" placeholder="选择当前项目的应用" :disabled="saving" :options="allowedApps.map(item=>({label:item.name,value:item.id}))" />
+     <a-select :value="app||undefined" @update:value="app=$event" aria-label="选择应用" show-search option-filter-prop="label" placeholder="选择当前项目的应用" :disabled="saving" :options="allowedApps.map(item=>({label:item.name,value:item.id}))" />
     </a-form-item>
     <a-form-item label="流水线名称"><a-input v-model:value="name" :maxlength="128" placeholder="默认使用模板名称" :disabled="saving"/></a-form-item>
    </div>

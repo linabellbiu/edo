@@ -311,8 +311,8 @@ onMounted(load)
     <template v-if="canManageAuthorization&&authorizationSnapshot.members.length&&!authorizationConflict&&!authorizationLoading">
       <a-button size="small" :aria-expanded="diagnosticOpen" :disabled="authorizationSaving||authorizationConfirming" @click="diagnosticOpen=!diagnosticOpen">{{t('projectAuthorization.diagnosis')}}</a-button>
       <div v-if="diagnosticOpen" class="permission-diagnosis">
-        <a-select v-model:value="diagnosticUser" show-search option-filter-prop="label" :aria-label="t('projectAuthorization.member')" :placeholder="t('projectAuthorization.member')" :options="diagnosticMembers"/>
-        <a-select v-model:value="diagnosticPermission" show-search option-filter-prop="label" :aria-label="t('projectAuthorization.action')" :placeholder="t('projectAuthorization.action')" :options="authorizationPermissionOptions"/>
+        <a-select :value="diagnosticUser||undefined" @update:value="diagnosticUser=$event" show-search option-filter-prop="label" :aria-label="t('projectAuthorization.member')" :placeholder="t('projectAuthorization.member')" :options="diagnosticMembers"/>
+        <a-select :value="diagnosticPermission||undefined" @update:value="diagnosticPermission=$event" show-search option-filter-prop="label" :aria-label="t('projectAuthorization.action')" :placeholder="t('projectAuthorization.action')" :options="authorizationPermissionOptions"/>
         <a-button type="primary" :loading="diagnosticBusy" :disabled="!diagnosticUser||!diagnosticPermission||diagnosticBusy" @click="checkPermission">{{t('projectAuthorization.check')}}</a-button>
         <div v-if="diagnosticResult" role="status">
           <a-tag :color="diagnosticResult.allowed?'success':'error'">{{t(diagnosticResult.allowed?'projectAuthorization.granted':'projectAuthorization.denied')}}</a-tag>

@@ -38,6 +38,11 @@ const days = computed(() => deployments.data.value?.days.slice(-range.value) ?? 
 const totals = computed(() => days.value.length ? deliveryTotals(days.value) : undefined)
 const peak = computed(() => Math.max(1, ...days.value.map(day => day.total)))
 const date = ref('')
+const chartScroll = ref<HTMLDivElement>()
+watch([chartScroll, range], ([node]) => {
+  if (node) node.scrollLeft = node.scrollWidth
+}, { flush: 'post' })
+watch([range, preference], () => { date.value = '' })
 const selected = computed(() => days.value.find(day => day.date === date.value) ?? today.value)
 const metrics = (day?: DeliveryDay) => [
   ['发布次数', day?.total ?? '—'], ['成功率', successRate(day)], ['失败次数', day?.failed ?? '—'], ['平均耗时', meanDuration(day)],
@@ -101,11 +106,11 @@ const created = (value: string) => new Date(value).toLocaleString('zh-CN', { tim
         <strong>发布趋势</strong>
         <a-segmented v-model:value="range" :options="ranges" aria-label="发布统计范围" />
       </header>
-      <div v-if="totals" class="summary">
+      <div v-if="totals?.total" class="summary">
         <span>日均 {{ (totals.total / range).toFixed(1) }} 次</span><span>成功率 {{ successRate(totals) }}</span>
         <span>平均耗时 {{ meanDuration(totals) }}</span><span>回退 {{ totals.rollbacks }} 次</span>
       </div>
-      <div class="trend-scroll">
+      <div v-if="totals?.total" ref="chartScroll" class="trend-scroll">
         <div class="trend" :class="{ month: range === 30 }" role="group" aria-label="每日发布，选择日期查看数据">
           <button v-for="(day, i) in days" :key="day.date" type="button" :aria-label="dayDescription(day)"
             :aria-pressed="selected?.date === day.date" :title="dayDescription(day)" @click="date = day.date" @focus="date = day.date">
@@ -118,13 +123,14 @@ const created = (value: string) => new Date(value).toLocaleString('zh-CN', { tim
           </button>
         </div>
       </div>
-      <div v-if="selected" class="summary">
+      <div v-else-if="totals" class="trend-empty" role="status">近 {{ range }} 天暂无发布记录</div>
+      <div v-if="selected && totals?.total" class="summary">
         <b>{{ selected.date.slice(5) }} · {{ selected.total }} 次</b>
         <span><i class="good" />成功 {{ selected.succeeded }}</span>
         <span><i class="bad" />失败 {{ selected.failed }}</span>
         <span><i class="other" />其他 {{ selected.total - selected.succeeded - selected.failed }}</span>
       </div>
-      <p>按发布和回退请求的创建日统计。成功率只计成功和失败，耗时只计有完整起止时间的成功和失败记录。</p>
+      <p v-if="totals?.total">按提交日期统计发布和回退。成功率与耗时只统计成功和失败的记录，耗时另需完整起止时间。</p>
     </section>
     <aside class="rail" :class="{ full: !canDeployments() }">
       <section v-if="canRuns()" class="vben-card delivery-panel">
@@ -225,7 +231,9 @@ p { margin: 10px 0 0; }
 .rows b { font-variant-numeric: tabular-nums; font-weight: 600; }
 .infra { grid-template-columns: 1fr; }
 .infra > div { display: flex; gap: 4px; align-items: center; }
-.infra button { flex: 1; }
+.infra button:not(.ant-btn) { flex: 1; }
+.infra .ant-btn { flex: none; }
+.trend-empty { display: grid; place-items: center; min-height: 96px; color: var(--edo-muted); font-size: 13px; }
 .records table { width: 100%; border-collapse: collapse; text-align: left; font-size: 13px; }
 .records td, .records th { max-width: 200px; padding: 8px; border-bottom: 1px solid var(--edo-border); text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
 .records th { color: var(--edo-muted); font-weight: 500; }
