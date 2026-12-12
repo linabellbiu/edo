@@ -3,6 +3,7 @@ package dnsmanager
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,7 +52,12 @@ func (m *managedRecords) read(ctx context.Context) (recordPair, error) {
 		rr := canonicalRR(item.RR(), m.domain.Name)
 		switch rr.Name {
 		case m.marker.RR().Name:
-			if pair.marker != nil || !sameRecordValue(rr, m.marker.RR()) {
+			expected := m.marker.RR()
+			// PowerDNS 返回带引号的 TXT。只识别完整标记，指纹与删除仍使用厂商原始记录。
+			if m.domain.Account.Provider == model.DNSProviderPowerDNS && rr.Data == strconv.Quote(expected.Data) {
+				rr.Data = expected.Data
+			}
+			if pair.marker != nil || !sameRecordValue(rr, expected) {
 				return pair, ErrChanged
 			}
 			pair.marker = item

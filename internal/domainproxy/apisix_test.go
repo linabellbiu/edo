@@ -153,3 +153,29 @@ func TestAPISIXAuthenticationFailureAndRedirect(t *testing.T) {
 		})
 	}
 }
+
+func TestAPISIXEmptyResourceLists(t *testing.T) {
+	for _, tc := range []struct {
+		body  string
+		valid bool
+	}{
+		{`{"total":0,"list":[]}`, true},
+		{`{"total":0,"list":{}}`, true},
+		{`{"total":1,"list":{}}`, false},
+		{`{"total":0,"list":{"other":{}}}`, false},
+		{`{"total":0,"list":null}`, false},
+		{`{"total":0}`, false},
+		{`{"list":[]}`, false},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			a := adminAPI{client: server.Client(), base: server.URL + "/", site: demoSite()}
+			if err := a.verifyList(t.Context(), "routes", false); (err == nil) != tc.valid {
+				t.Fatalf("列表完整性校验有误: %v", err)
+			}
+		})
+	}
+}

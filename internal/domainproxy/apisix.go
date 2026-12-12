@@ -26,6 +26,17 @@ type apiItem struct {
 	} `json:"value"`
 }
 
+type apiList []apiItem
+
+func (items *apiList) UnmarshalJSON(data []byte) error {
+	// APISIX 3.19 的 Lua 空表可能序列化为 {}。后续仍须核对 total 恰为 0。
+	if bytes.Equal(data, []byte("{}")) {
+		*items = apiList{}
+		return nil
+	}
+	return json.Unmarshal(data, (*[]apiItem)(items))
+}
+
 type adminAPI struct {
 	client    *http.Client
 	base, key string
@@ -82,14 +93,14 @@ func (a adminAPI) verifyList(ctx context.Context, kind string, expectMissing boo
 	seen := make(map[string]bool)
 	for page := 1; page <= 100; page++ {
 		var result struct {
-			Total *int      `json:"total"`
-			List  []apiItem `json:"list"`
+			Total *int    `json:"total"`
+			List  apiList `json:"list"`
 		}
 		found, err := a.request(ctx, http.MethodGet, fmt.Sprintf("%s?page=%d&page_size=%d", kind, page, size), nil, &result)
 		if err != nil {
 			return err
 		}
-		if !found || result.Total == nil || *result.Total < 0 || len(result.List) == 0 && *result.Total != 0 {
+		if !found || result.Total == nil || *result.Total < 0 || result.List == nil || len(result.List) == 0 && *result.Total != 0 {
 			return errors.New("网关未返回完整的资源列表")
 		}
 		for _, item := range result.List {

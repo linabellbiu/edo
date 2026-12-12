@@ -112,6 +112,38 @@ func (f *domainFixture) change(t *testing.T, b model.ApplicationDomain, release 
 	mustDomain(t, f.ChangeBinding(f.ctx, f.app.ProjectID, f.app.ID, b.ID, "", release))
 }
 
+func TestPowerDNSOwnershipTXT(t *testing.T) {
+	const zone = "example.com"
+	marker := libdns.TXT{Name: "_edo.app", Text: "edo-verification=" + uuid.NewString(), TTL: 5 * time.Minute}
+	quoted := `"` + marker.Text + `"`
+	provider := &fakeDNSProvider{}
+	m := managedRecords{provider: provider, domain: &model.DNSDomain{Name: zone, Account: model.DNSProviderAccount{Provider: model.DNSProviderPowerDNS}}, marker: marker, address: libdns.RR{Name: "app"}}
+	for _, tc := range []struct {
+		data, kind string
+		ok         bool
+	}{
+		{marker.Text, "TXT", true}, {quoted, "TXT", true},
+		{quoted, "CNAME", false}, {quoted + `"`, "TXT", false},
+		{`"` + quoted + `"`, "TXT", false}, {quoted + " ", "TXT", false},
+		{"edo-verification=" + uuid.NewString(), "TXT", false},
+	} {
+		record := libdns.RR{Name: marker.Name, Type: tc.kind, Data: tc.data, TTL: marker.TTL}
+		provider.records = []libdns.Record{record}
+		pair, err := m.read(t.Context())
+		if tc.ok {
+			if err != nil || pair.marker == nil || !sameRR(pair.marker.RR(), record) {
+				t.Fatalf("未保留厂商原始记录 %q: %v", tc.data, err)
+			}
+		} else if !errors.Is(err, ErrChanged) {
+			t.Fatalf("误认领记录 %q: %v", tc.data, err)
+		}
+	}
+	provider.records = []libdns.Record{marker, libdns.TXT{Name: marker.Name, Text: quoted}}
+	if _, err := m.read(t.Context()); !errors.Is(err, ErrChanged) {
+		t.Fatal("重复标记应阻止回收")
+	}
+}
+
 func TestDomainRegistrationRenewAndRelease(t *testing.T) {
 	f := newDomainFixture(t, true)
 	b := f.register(t)

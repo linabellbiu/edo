@@ -52,4 +52,13 @@ EDO 按绑定 UUID 创建路由，匹配精确主机名和 `/*`，启用 WebSock
 EDO_NGINX_TEST_IMAGE=nginx:alpine go test -count=1 ./internal/domainproxy -run TestNginxExistingGateway
 ```
 
+Nginx 的 SSH 验收还需要镜像内的 `nc`、`sed`、`stat`，通过临时回环 SSH 服务在隔离容器中执行网关命令。另有两组测试使用仓库的 `./edo-compose` 做网络检查，不开放宿主机端口。先准备 Go、OpenSSL、Docker Compose 和下列本地镜像，脚本不会自动拉取镜像。
+
+| 验收命令 | 所需镜像 | 检查项目 |
+| --- | --- | --- |
+| `sh internal/domainproxy/apisix_docker_test.sh` | `apache/apisix:3.19.0-ubuntu`、`gcr.io/etcd-development/etcd:v3.6.8`、`alpine:3.22` | 空网关首次发布、HTTP 与 HTTPS 转发、换证、冲突保护和重复释放 |
+| `sh internal/dns/registration_docker_test.sh` | 上述镜像以及 `powerdns/pdns-auth-50:latest`、`nginx:alpine` | 厂商凭据保存、等待部署、权威 A 和 TXT 查询、APISIX 转发至 Nginx、暂停注册和释放 |
+
+测试使用独立凭据、临时数据库、测试部署记录和保留域名。网关换证使用临时证书，不会向公网证书机构下单。验收结束后核对脚本退出状态，若容器清理失败，按脚本提示检查对应临时项目。
+
 实现复用项目已有的 [Go ACME 客户端](https://pkg.go.dev/golang.org/x/crypto/acme)、[libdns](https://pkg.go.dev/github.com/libdns/libdns) 和 SSH 连接层。网关侧使用 Nginx 自带命令及 APISIX 官方 HTTP 接口，无需额外部署证书代理或引入新的 SDK。EDO 维护绑定归属、写入顺序、冲突校验与恢复逻辑。升级网关时应复查 APISIX 的分页和资源封装格式，以及 Nginx 配置展开格式。
