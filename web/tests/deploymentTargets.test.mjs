@@ -50,12 +50,14 @@ function harness(t, denied = [], props = {}, query = {}, operationResources) {
         if (path !== '/deployment-plans') return { data: {} }
         const saved = { ...body, id: 'plan' }
         if (body.deployment_target) Object.assign(saved, { deployment_target_id: 'target', deployment_target: { ...body.deployment_target, id: 'target' } })
+        if (saved.deployment_target?.environment_id === '') delete saved.deployment_target.environment_id
         state.plans.value = [saved]
         return { data: { deployment_plan: saved } }
       },
       put: async (path, body) => {
         requests.push({ method: 'PUT', path, body })
         const saved = { ...body, id: 'plan', deployment_target_id: 'target', deployment_target: { ...body.deployment_target, id: 'target' } }
+        if (saved.deployment_target.environment_id === '') delete saved.deployment_target.environment_id
         if (saved.deployment_target.platform === 'kubernetes') delete saved.deployment_target.host_id
         state.plans.value = [saved]
         return { data: { deployment_plan: saved } }
@@ -450,6 +452,14 @@ test('快速发布保存的单台 Docker 主机没有主机组时，重开、检
   assert.equal(result.host_id, host.id)
   assert.equal(result.runtime_id, 'docker-runtime')
   assert.equal(result.host_ids, undefined)
+  const response = state.plans.value[0]
+  assert.equal(Object.hasOwn(response.deployment_target, 'environment_id'), false)
+  state.edit(response)
+  assert.equal(state.savedTargetMatchesForm(response), true)
+  const changed = patch => ({...response, deployment_target:{...response.deployment_target, ...patch}})
+  assert.equal(state.savedTargetMatchesForm(changed({environment_id:'other-env'})), false)
+  assert.equal(state.savedTargetMatchesForm(changed({host_id:'other-host'})), false)
+  assert.equal(state.savedTargetMatchesForm(changed({runtime_id:'other-docker'})), false)
 })
 
 test('已保存的单台主机移组后不能改选组里另一台，失效后禁止保存', async t => {

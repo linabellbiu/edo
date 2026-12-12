@@ -923,7 +923,8 @@ function savedTargetMatchesForm(plan: DeploymentPlan) {
   const target = plan.deployment_target
   if (!plan.deployment_target_id || !target || target.id !== plan.deployment_target_id || target.platform !== platform.value) return false
   if (JSON.stringify(target.host_ids||null)!==JSON.stringify(form.host_ids||null)) return false
-  if (target.environment_id !== form.environment_id || (platform.value !== 'kubernetes' && (target.host_id || '') !== form.host_id)) return false
+  // 服务端会省略空主机组。已选组、主机和运行时仍须逐一匹配。
+  if ((target.environment_id ?? '') !== form.environment_id || (platform.value !== 'kubernetes' && (target.host_id || '') !== form.host_id)) return false
   if (platform.value === 'ssh') return true
   return target.runtime_id === form.runtime_id
 }
