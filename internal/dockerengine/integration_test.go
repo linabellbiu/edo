@@ -229,6 +229,27 @@ func TestDockerBuildAndComposeIntegration(t *testing.T) {
 		_ = command.Run()
 	}()
 	var composeOutput bytes.Buffer
+	// 发布标签变化时 Compose 会重建容器，每次发布后都要按项目和服务重新确认当前实例。
+	assertComposeRelease := func(deploymentID string) string {
+		t.Helper()
+		containers, err := composeServiceContainers(ctx, apiClient, project, "app")
+		if err != nil || len(containers) != 1 {
+			t.Fatalf("Compose 服务必须恰有一个容器: project=%s count=%d err=%v", project, len(containers), err)
+		}
+		deployed, err := apiClient.ContainerInspect(ctx, containers[0].ID, client.ContainerInspectOptions{})
+		container := deployed.Container
+		if err != nil || container.State == nil || !container.State.Running || container.Config == nil {
+			t.Fatalf("Compose 发布后服务未保持运行: project=%s container=%s err=%v", project, containers[0].ID, err)
+		}
+		labels := container.Config.Labels
+		if labels["com.docker.compose.project"] != project || labels["com.docker.compose.service"] != "app" || labels[composeReleaseLabel] != deploymentID {
+			t.Fatalf("Compose 容器与本次发布不符: project=%s container=%s deployment=%s", project, container.ID, labels[composeReleaseLabel])
+		}
+		if container.Config.Image != imageID || container.Image != imageID {
+			t.Fatalf("Compose 没有直接按固定 Image ID 启动: expected=%s configured=%s actual=%s", imageID, container.Config.Image, container.Image)
+		}
+		return container.ID
+	}
 	previous, err := service.DeployCompose(ctx, ComposeDeployInput{
 		EndpointID: LocalEndpointID, TargetID: targetID, ServiceName: "app", YAML: composeYAML,
 		Image: image, ExpectedImageID: imageID, DeploymentID: "deployment-" + identity,
@@ -240,20 +261,7 @@ func TestDockerBuildAndComposeIntegration(t *testing.T) {
 	if previous != "" {
 		t.Fatalf("首次 Compose 发布不应存在上一镜像: %q", previous)
 	}
-	containers, err := apiClient.ContainerList(ctx, client.ContainerListOptions{
-		All: true,
-		Filters: client.Filters{"label": {
-			"com.docker.compose.project=" + project: true,
-			"com.docker.compose.service=app":        true,
-		}},
-	})
-	if err != nil || len(containers.Items) != 1 {
-		t.Fatalf("读取真实 Compose 容器失败: containers=%+v err=%v", containers.Items, err)
-	}
-	deployed, err := apiClient.ContainerInspect(ctx, containers.Items[0].ID, client.ContainerInspectOptions{})
-	if err != nil || deployed.Container.Config == nil || deployed.Container.Config.Image != imageID || deployed.Container.Image != imageID {
-		t.Fatalf("Compose 没有直接按固定 Image ID 启动: container=%+v err=%v", deployed.Container, err)
-	}
+	deployedID := assertComposeRelease("deployment-" + identity)
 	composeState, err := service.ControlCompose(ctx, LocalEndpointID, targetID, "app", "stop")
 	if err != nil || composeState.Running {
 		t.Fatalf("真实 Docker Compose 服务停止失败: state=%+v err=%v", composeState, err)
@@ -263,7 +271,7 @@ func TestDockerBuildAndComposeIntegration(t *testing.T) {
 		t.Fatalf("真实 Docker Compose 服务重启失败: state=%+v err=%v", composeState, err)
 	}
 	composeStopTimeout := 2
-	if _, err := apiClient.ContainerStop(ctx, deployed.Container.ID, client.ContainerStopOptions{Timeout: &composeStopTimeout}); err != nil {
+	if _, err := apiClient.ContainerStop(ctx, deployedID, client.ContainerStopOptions{Timeout: &composeStopTimeout}); err != nil {
 		t.Fatalf("准备已停止 Compose 服务的恢复测试失败: %v", err)
 	}
 	composeOutput.Reset()
@@ -275,10 +283,7 @@ func TestDockerBuildAndComposeIntegration(t *testing.T) {
 	if err != nil || previous != imageID {
 		t.Fatalf("已停止的 Docker Compose 服务无法重新发布: previous=%q err=%v\n%s", previous, err, composeOutput.String())
 	}
-	recoveredCompose, err := apiClient.ContainerInspect(ctx, deployed.Container.ID, client.ContainerInspectOptions{})
-	if err != nil || recoveredCompose.Container.State == nil || !recoveredCompose.Container.State.Running {
-		t.Fatalf("Docker Compose 重新发布后服务没有保持运行: container=%+v err=%v", recoveredCompose.Container, err)
-	}
+	assertComposeRelease("deployment-recovery-" + identity)
 }
 
 func readDockerLogFrame(reader io.Reader) ([]byte, error) {
