@@ -61,6 +61,95 @@ function allowManual(application, id = 'second-flow') {
   return flow
 }
 
+function assignedInstances() {
+  const h = harness(), { auth, state } = h
+  auth.user = { id:'operator', project_id:'project-a' }
+  const app = state.applications.value[0], flow = app.workflows[0]
+  Object.assign(app,{ owner_project_id:'owner', project_id:'owner', access_project_id:'project-a', is_shared:true })
+  const kube = { platform:'kubernetes', runtime_id:'cluster', namespace:'test', workload_name:'api', container_name:'api' }
+  flow.stages = [{tasks:[
+    {id:'container',type:'deploy',config:{deployment_plan_id:'docker-plan'}},
+    {id:'workload',type:'deploy',config:{inline_deployment_plan:{kind:'kubernetes',deployment_target:kube}}},
+  ]}]
+  const derived = instances.workflowDeploymentIDs(flow.id,'workload')
+  const common = { shared_read_only:true, application_id:app.id, project_id:'owner', workflow_id:flow.id, pipeline_run_id:'run', status:'succeeded', created_at:'2026-12-01T12:00:00Z' }
+  const docker = {...common,id:'docker',platform:'docker',deployment_plan_kind:'docker',deployment_plan_id:'docker-plan',target_id:'host',runtime_id:'endpoint',container_name:'api'}
+  const workload = {...common,...kube,id:'workload',deployment_plan_kind:'kubernetes',deployment_plan_id:derived.planID,target_id:derived.targetID}
+  state.deployments.value=[docker,workload]
+  state.resourceReady.value.deployments=true
+  return {...h,app,flow,docker,workload,card:()=>state.applicationCards.value[0]}
+}
+
+test('分配项目仅展示归属、当前流水线和部署目标一致的已验证摘要，无须读取所属项目目录', () => {
+  const { state, app, flow, docker, workload, card, requests } = assignedInstances()
+  assert.equal(card().countReady,true)
+  assert.deepEqual(card().deploymentInstances.map(record=>record.id),['docker','workload'])
+  for(const patch of [
+    {shared_read_only:false},{project_id:'another'},{application_id:'web'},{workflow_id:'old-flow'},
+    {deployment_plan_id:'retired'},{target_id:''},{pipeline_run_id:''},{status:'failed'},{runtime_deleted_at:'2026-12-02'},
+  ])state.deployments.value.push({...docker,id:'unrelated',...patch})
+  assert.deepEqual(card().deploymentInstances.map(record=>record.id),['docker','workload'])
+  flow.stages[0].tasks[1].config.inline_deployment_plan.deployment_target.namespace='changed'
+  assert.deepEqual(card().deploymentInstances.map(record=>record.id),['docker'])
+  flow.stages[0].tasks[0].config.deployment_plan_id='different'
+  assert.deepEqual(card().deploymentInstances,[])
+  assert.deepEqual(card().locations,{waiting:[],history:[]})
+  state.deployments.value=[workload]
+  const config=flow.stages[0].tasks[1].config
+  config.deployment_plan_id='template'
+  config.deployment_override={plan_snapshot:{kind:'kubernetes'},deployment_target:config.inline_deployment_plan.deployment_target}
+  delete config.inline_deployment_plan
+  assert.deepEqual(card().deploymentInstances,[],'阶段覆盖位置已修改，不能展示同一方案在原位置的记录')
+  config.deployment_override.deployment_target.namespace=workload.namespace
+  assert.deepEqual(card().deploymentInstances.map(record=>record.id),['workload'])
+  app.access_project_id='other'
+  assert.deepEqual(card().deploymentInstances,[])
+  assert.deepEqual(requests,[])
+})
+
+test('分配项目没有流水线读取权限时，仅接受服务端核对过的当前应用摘要，撤权后不接收迟到状态', async () => {
+  const { auth, state, flow, card, runtimePending, docker } = assignedInstances()
+  const permissions=vue.reactive(new Set(['application.read','deployment.read']))
+  auth.canAny = codes=>codes.some(code=>permissions.has(code))
+  flow.stages=null
+  assert.equal(card().deploymentInstances.length,2)
+  permissions.add('workflow.read')
+  assert.deepEqual(card().deploymentInstances,[])
+  permissions.delete('workflow.read')
+  const request=state.loadDeploymentRuntime(docker)
+  permissions.delete('deployment.read')
+  runtimePending[0].resolve({data:{runtime:{deployment_id:docker.id,kind:'docker',running:true}}})
+  await request
+  assert.deepEqual(card().deploymentInstances,[])
+  assert.deepEqual(state.deploymentRuntimeStates.value,{})
+})
+
+test('共享实例只读取单个运行摘要，即使本项目有操作权限也不读取 Docker 目录、日志或控制入口', async () => {
+  const { state, requests, confirmations, runtimePending, card, docker, workload } = assignedInstances()
+  state.toggleApplicationDetails(card(),'deployments')
+  state.refreshVisibleDeploymentRuntime()
+  assert.deepEqual(requests,['/deployments/docker/runtime','/deployments/workload/runtime'])
+  runtimePending[0].resolve({data:{runtime:{deployment_id:'docker',kind:'docker',running:true}}})
+  runtimePending[1].resolve({data:{runtime:{deployment_id:'workload',kind:'kubernetes',running:true,replicas:2,ready_replicas:2}}})
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(state.currentDeploymentStatus(docker).label,'运行中')
+  assert.equal(state.deploymentReplicasLabel(workload),'2 / 2 就绪')
+  for(const record of [docker,workload]){
+    state.toggleDeploymentDetails(record)
+    state.confirmDeploymentRuntimeAction(record,'restart')
+    state.confirmDeploymentRuntimeRemoval(record)
+    state.openScaleDialog(record)
+    state.openDeploymentRollback(record)
+    await state.openInstanceLogs(record)
+    assert.equal(state.deploymentDetailsOpen(record),false)
+  }
+  await state.openDeploymentTerminal(docker)
+  assert.equal(state.scaleDialog.open,false)
+  assert.equal(state.rollbackDialog.open,false)
+  assert.deepEqual(confirmations,[])
+  assert.deepEqual(requests,['/deployments/docker/runtime','/deployments/workload/runtime'])
+})
+
 test('SSH Compose 多镜像正确识别，不显示 Shell 配置；状态完整后提供受限运行操作',()=>{
   const {state}=harness()
   const record={id:'compose',deployment_plan_kind:'compose_stack',platform:'ssh',status:'succeeded'}

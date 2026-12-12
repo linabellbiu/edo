@@ -18,10 +18,38 @@ import (
 
 // CachedRuntimeState 只读取后台展示快照，运行操作的预检仍核对实际实例。
 func (s *Service) CachedRuntimeState(ctx context.Context, id string) (*RuntimeState, cache.SnapshotStatus, error) {
+	id = strings.TrimSpace(id)
 	record, err := s.currentDeployment(ctx, id)
+	if errors.Is(err, ErrDeploymentNotFound) && id != "" && len(id) <= 36 {
+		rows, readErr := s.sharedApplicationLocations(ctx, id)
+		if readErr != nil {
+			return nil, cache.SnapshotStatus{}, readErr
+		}
+		if len(rows) == 1 {
+			shared := &rows[0].DeploymentRecord
+			if shared.Platform == model.DeploymentKubernetes && (s.kube == nil || shared.KubernetesUID == "") {
+				return nil, cache.SnapshotStatus{State: cache.SnapshotUnavailable}, nil
+			}
+			state, status, err := s.cachedRuntimeState(ctx, shared)
+			if err != nil || state == nil {
+				return nil, status, err
+			}
+			// 不向分配项目传递实例操作配置、命令输出或同一主机上的其他服务。
+			return &RuntimeState{
+				DeploymentID: id, Kind: state.Kind, State: state.State, Running: state.Running, Count: state.Count,
+				Replicas: state.Replicas, ReadyReplicas: state.ReadyReplicas,
+				AvailableReplicas: state.AvailableReplicas, UnavailableReplicas: state.UnavailableReplicas,
+			}, status, nil
+		}
+	}
 	if err != nil {
 		return nil, cache.SnapshotStatus{}, err
 	}
+	return s.cachedRuntimeState(ctx, record)
+}
+
+func (s *Service) cachedRuntimeState(ctx context.Context, record *model.DeploymentRecord) (*RuntimeState, cache.SnapshotStatus, error) {
+	id := record.ID
 	if record.Platform == model.DeploymentKubernetes && s.kube != nil {
 		state, stamp, err := s.kube.CachedDeploymentState(ctx, record.RuntimeID, record.Namespace, record.WorkloadName, record.KubernetesUID)
 		if err != nil || state == nil {

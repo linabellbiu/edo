@@ -68,7 +68,8 @@ func (h deploymentHandler) list(c *gin.Context) {
 }
 
 func (h deploymentHandler) locations(c *gin.Context) {
-	records, err := h.service.ListApplicationLocations(c.Request.Context())
+	actor, _ := currentUser(c)
+	records, err := h.service.ListApplicationLocations(deployment.WithLocationReader(c.Request.Context(), actor))
 	if err != nil {
 		h.logger.ErrorContext(c.Request.Context(), "读取应用部署位置失败", "operation", "deployment_locations", "request_id", requestIDFrom(c), "err", err)
 		writeInternalError(c)
@@ -113,7 +114,8 @@ func (h deploymentHandler) locationObservation(c *gin.Context) {
 }
 
 func (h deploymentHandler) runtimeState(c *gin.Context) {
-	state, snapshot, err := h.service.CachedRuntimeState(c.Request.Context(), c.Param("id"))
+	actor, _ := currentUser(c)
+	state, snapshot, err := h.service.CachedRuntimeState(deployment.WithLocationReader(c.Request.Context(), actor), c.Param("id"))
 	if err != nil {
 		h.writeRuntimeError(c, "deployment_runtime_state", err)
 		return

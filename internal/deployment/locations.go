@@ -14,6 +14,7 @@ import (
 type LocationRecord struct {
 	model.DeploymentRecord
 	ScopeApplicationID string `json:"-"`
+	SharedReadOnly     bool   `json:"shared_read_only,omitempty"`
 	WorkflowID         string `json:"workflow_id,omitempty"`
 	WorkflowName       string `json:"workflow_name,omitempty"`
 	TaskName           string `json:"task_name,omitempty"`
@@ -48,7 +49,11 @@ func (s *Service) ListApplicationLocations(ctx context.Context) ([]LocationRecor
 		s.logger.ErrorContext(ctx, "读取应用部署位置失败", "operation", "application_deployment_locations", "err", err)
 		return nil, errors.New("读取应用部署位置失败，请稍后重试")
 	}
-	return rows, nil
+	shared, err := s.sharedApplicationLocations(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	return append(rows, shared...), nil
 }
 
 // Compose 项目名及展开前的主机任务名由执行快照确定；只解码展示所需字段。
@@ -135,12 +140,39 @@ func (s *Service) checkApplicationBindings(ctx context.Context, record *model.De
 	if err := db.Select("uuid", "stages").Where("application_id = ? AND project_id = ? AND department_id = ?", record.ApplicationID, record.ProjectID, record.DepartmentID).Find(&workflows).Error; err != nil {
 		return err
 	}
-	type binding struct {
-		workflowID string
-		task       model.WorkflowNode
+	inline, references := locationReferences(record, workflows)
+	if inline {
+		return nil
 	}
-	var references []binding
-	var planIDs []string
+	planIDs := make([]string, 0, len(references))
+	for _, ref := range references {
+		planIDs = append(planIDs, ref.task.Config.DeploymentPlanID)
+	}
+	if len(references) == 0 {
+		return ErrDeploymentNotCurrent
+	}
+	var plans []model.DeploymentPlan
+	if err := db.Select("uuid", "kind", "deployment_target_id", "service_name").Preload("DeploymentTarget", "project_id = ? AND department_id = ?", record.ProjectID, record.DepartmentID).
+		Where("uuid IN ? AND project_id = ? AND department_id = ?", planIDs, record.ProjectID, record.DepartmentID).Find(&plans).Error; err != nil {
+		return err
+	}
+	for _, ref := range references {
+		for _, plan := range plans {
+			if ref.matches(record, plan) {
+				return nil
+			}
+		}
+	}
+	return ErrDeploymentNotCurrent
+}
+
+type locationBinding struct {
+	workflowID string
+	task       model.WorkflowNode
+}
+
+func locationReferences(record *model.DeploymentRecord, workflows []model.ReleaseWorkflow) (bool, []locationBinding) {
+	var references []locationBinding
 	for _, workflow := range workflows {
 		for _, stage := range workflow.Stages {
 			for _, task := range stage.Tasks {
@@ -154,57 +186,45 @@ func (s *Service) checkApplicationBindings(ctx context.Context, record *model.De
 					}
 					planID, targetID := model.InlineDeploymentIdentity(workflow.ID, nodeID)
 					if planID == record.DeploymentPlanID && targetID == record.TargetID && savedLocationMatches(record, inline.Kind, inline.DeploymentTarget, inline.ServiceName) {
-						return nil
+						return true, nil
 					}
 					continue
 				}
 				id := task.Config.DeploymentPlanID
 				derived, _ := model.InlineDeploymentIdentity(workflow.ID, task.ID)
 				if id != "" && (record.DeploymentPlanID == id || record.DeploymentPlanID == derived) {
-					references = append(references, binding{workflow.ID, task})
-					planIDs = append(planIDs, id)
+					references = append(references, locationBinding{workflow.ID, task})
 				}
 			}
 		}
 	}
-	if len(references) == 0 {
-		return ErrDeploymentNotCurrent
+	return false, references
+}
+
+func (ref locationBinding) matches(record *model.DeploymentRecord, plan model.DeploymentPlan) bool {
+	if plan.ID != ref.task.Config.DeploymentPlanID {
+		return false
 	}
-	var plans []model.DeploymentPlan
-	if err := db.Select("uuid", "kind", "deployment_target_id", "service_name").Preload("DeploymentTarget", "project_id = ? AND department_id = ?", record.ProjectID, record.DepartmentID).
-		Where("uuid IN ? AND project_id = ? AND department_id = ?", planIDs, record.ProjectID, record.DepartmentID).Find(&plans).Error; err != nil {
-		return err
-	}
-	for _, ref := range references {
-		for _, plan := range plans {
-			if plan.ID != ref.task.Config.DeploymentPlanID {
-				continue
+	override := ref.task.Config.DeploymentOverride
+	base := model.WorkflowDeploymentSnapshotBase(plan, override)
+	target := base.DeploymentTarget
+	planID, targetID := base.ID, base.DeploymentTargetID
+	if base.Kind == model.DeploymentPlanKubernetes && (target == nil || model.HasWorkflowDeploymentOverride(override)) {
+		planID, targetID = model.InlineDeploymentIdentity(ref.workflowID, ref.task.ID)
+		if override != nil && override.DeploymentTarget != nil {
+			selected := *override.DeploymentTarget
+			if target != nil {
+				selected.EnvironmentID = target.EnvironmentID
 			}
-			override := ref.task.Config.DeploymentOverride
-			base := model.WorkflowDeploymentSnapshotBase(plan, override)
-			target := base.DeploymentTarget
-			planID, targetID := base.ID, base.DeploymentTargetID
-			if base.Kind == model.DeploymentPlanKubernetes && (target == nil || model.HasWorkflowDeploymentOverride(override)) {
-				planID, targetID = model.InlineDeploymentIdentity(ref.workflowID, ref.task.ID)
-				if override != nil && override.DeploymentTarget != nil {
-					selected := *override.DeploymentTarget
-					if target != nil {
-						selected.EnvironmentID = target.EnvironmentID
-					}
-					target = &selected
-				}
-				if base.DeploymentTarget != nil && target != nil && sameKubernetesLocation(base.DeploymentTarget, target) {
-					targetID = base.DeploymentTargetID
-				}
-			} else if target != nil && target.HostIDs != nil {
-				targetID = model.DeploymentHostNodeID(target.ID, record.HostID)
-			}
-			if planID == record.DeploymentPlanID && targetID == record.TargetID && savedLocationMatches(record, base.Kind, target, base.ServiceName) {
-				return nil
-			}
+			target = &selected
 		}
+		if base.DeploymentTarget != nil && target != nil && sameKubernetesLocation(base.DeploymentTarget, target) {
+			targetID = base.DeploymentTargetID
+		}
+	} else if target != nil && target.HostIDs != nil {
+		targetID = model.DeploymentHostNodeID(target.ID, record.HostID)
 	}
-	return ErrDeploymentNotCurrent
+	return planID == record.DeploymentPlanID && targetID == record.TargetID && savedLocationMatches(record, base.Kind, target, base.ServiceName)
 }
 
 func sameKubernetesLocation(a, b *model.DeploymentTarget) bool {

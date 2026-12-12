@@ -14,8 +14,38 @@ import (
 
 	"edo/internal/access"
 	"edo/internal/database"
+	"edo/internal/infrastructure"
 	"edo/internal/model"
 )
+
+// DeploymentReadFilter 仅用于批量筛选部署位置。实际读取快照仍按访问者独立核对资源权限。
+func DeploymentReadFilter(tx *gorm.DB, ids []string, actor *access.FreshProjectAuthorization, policy infrastructure.UsePolicy) (func(string, string) bool, error) {
+	def, _ := ResourceType("deployments")
+	if len(ids) == 0 || actor == nil || !actor.Permissions[access.PermissionClusterRead] || !actor.Permissions[resourcePermissionCode(def, "read")] {
+		return func(string, string) bool { return false }, nil
+	}
+	var clusters []model.KubernetesCluster
+	query := tx.Where("uuid IN ? AND is_active = ?", ids, true)
+	if !actor.User.IsSuperuser {
+		query = query.Where("department_id = ?", actor.User.DepartmentID)
+	}
+	if err := query.Find(&clusters).Error; err != nil {
+		return nil, err
+	}
+	auth, err := connectionAuthorizations(tx, clusters, actor)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]model.KubernetesCluster, len(clusters))
+	for _, c := range clusters {
+		byID[c.ID] = model.KubernetesCluster{ID: c.ID, DepartmentID: c.DepartmentID, IsActive: c.IsActive}
+	}
+	return func(id, namespace string) bool {
+		decision := auth[id]
+		return namespace != "" && namespace != "*" && decision.err == nil && decision.authorization != nil &&
+			policy.AllowsCluster(byID[id], namespace) && decision.authorization.permitsResourceOperation(def, namespace, "read", false)
+	}, nil
+}
 
 func rbacHash(value any) string {
 	encoded, _ := json.Marshal(value)

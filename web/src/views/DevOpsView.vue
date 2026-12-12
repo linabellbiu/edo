@@ -97,11 +97,11 @@ interface Registry extends ResourceRecord{id:string;name:string;provider:Registr
 interface Artifact extends ResourceRecord{id:string;application_id:string;build_run_id:string;pipeline_run_id?:string;kind:'oci_image'|'file_bundle';status:'available'|'expired'|'corrupt';name:string;original_name?:string;media_type?:string;digest:string;size_bytes:number;storage_kind:'local_file'|'registry'|'docker_daemon';image_ref?:string;created_at:string;updated_at:string}
 interface ApplicationWorkflow extends PipelineWorkflow{workflow_template?:{id:string;name:string}}
 interface WorkflowTemplate extends PipelineWorkflow{description?:string}
-interface Application extends ResourceRecord{id:string;name:string;project_id?:string;owner_project_id?:string;access_project_id?:string;description:string;repository_id:string;poll_interval_seconds:number;last_observed_commit?:string;sync_status:string;sync_message?:string;last_checked_at?:string;is_active:boolean;repository?:Repository;workflows:ApplicationWorkflow[]}
+interface Application extends ResourceRecord{id:string;name:string;project_id?:string;owner_project_id?:string;access_project_id?:string;is_shared?:boolean;description:string;repository_id:string;poll_interval_seconds:number;last_observed_commit?:string;sync_status:string;sync_message?:string;last_checked_at?:string;is_active:boolean;repository?:Repository;workflows:ApplicationWorkflow[]}
 interface Run extends ResourceRecord,PipelineRunProgressRecord{retry_allowed?:boolean;approval?:PipelineRunApproval;row_id?:number;id:string;application_id:string;workflow_id?:string;deployment_id?:string;release_plan_id?:string;release_plan_execution_id?:string;release_plan_execution_item_id?:string;retry_of_id?:string;artifact_id?:string;selected_artifact?:{id:string;name:string;kind:'oci_image'|'file_bundle';digest:string};selected_artifacts?:Array<{id:string;name:string;kind:'oci_image'|'file_bundle';digest:string}>;trigger:string;ref:string;commit_sha:string;commit_message?:string;status:string;stage:string;message?:string;created_at:string;updated_at?:string;application?:Application;environment?:string;current_node_id?:string;current_node_name?:string;created_by?:string;image?:string;execution_graph?:PipelineExecutionGraph}
 interface DeploymentTarget extends ResourceRecord{id:string;platform:string;environment_id:string;host_ids?:string[]|null;host_id:string;runtime_id:string;namespace?:string;workload_name?:string;container_name?:string}
 interface DeploymentPlan extends ResourceRecord{id:string;kind?:string;service_name?:string;deployment_target_id:string;deployment_target?:DeploymentTarget}
-interface DeploymentRecord extends ResourceRecord{id:string;row_id?:number;pipeline_run_id?:string;application_id?:string;workflow_id?:string;workflow_name?:string;task_name?:string;host_name?:string;compose_project?:string;target_id:string;target_name:string;platform:string;environment_id:string;host_id:string;runtime_id:string;namespace:string;workload_name:string;container_name:string;deployment_plan_id?:string;deployment_plan_kind?:string;compose_service?:string;operation:string;image:string;image_display?:string;status:string;error_message?:string;runtime_deleted_at?:string;created_at:string;updated_at:string;finished_at?:string}
+interface DeploymentRecord extends ResourceRecord{id:string;row_id?:number;project_id?:string;shared_read_only?:boolean;pipeline_run_id?:string;application_id?:string;workflow_id?:string;workflow_name?:string;task_name?:string;host_name?:string;compose_project?:string;target_id:string;target_name:string;platform:string;environment_id:string;host_id:string;runtime_id:string;namespace:string;workload_name:string;container_name:string;deployment_plan_id?:string;deployment_plan_kind?:string;compose_service?:string;operation:string;image:string;image_display?:string;status:string;error_message?:string;runtime_deleted_at?:string;created_at:string;updated_at:string;finished_at?:string}
 interface DockerContainerRecord extends ResourceRecord{id:string;names:string[];state:string;status:string}
 interface ShellControlConfiguration{deployment_id:string;restart_script:string;stop_script:string;timeout_seconds:number}
 type StatusTone='neutral'|'info'|'success'|'warning'|'danger'
@@ -517,9 +517,10 @@ const activeApplicationID=computed(()=>props.section==='applications'&&typeof ro
 const activeReleasePlanID=computed(()=>props.section==='release-plans'&&typeof route.query.plan==='string'?route.query.plan:'')
 const activeColumns=computed(()=>props.section==='applications'?[{key:'name',label:'应用'},{key:'repository',label:'代码仓库'},{key:'workflows',label:'流水线'},{key:'sync_status',label:'代码状态'},{key:'last_checked_at',label:'最近检查'}]:props.section==='repositories'?[{key:'name',label:'名称'},{key:'provider',label:'平台'},{key:'clone_url',label:'Git 地址'},{key:'default_branch',label:'默认分支'},{key:'is_active',label:'状态'}]:props.section==='image-registries'?[{key:'name',label:'名称'},{key:'provider',label:'类型'},{key:'endpoint',label:'地址'},{key:'namespace',label:'命名空间'},{key:'has_credential',label:'凭据'}]:[])
 
-function applicationInstanceScope(application:Application,records:DeploymentRecord[]){
+function applicationInstanceScope(application:Application,records:DeploymentRecord[],shared=false){
  const plans:InstancePlan[]=[]
  const ids=new Set<string>(),unresolved=new Set<string>()
+ const sharedReferences=new Set<string>()
  const recordsByTarget=new Map<string,DeploymentRecord[]>()
  for(const record of [...records].sort((a,b)=>(b.row_id||0)-(a.row_id||0)||Date.parse(b.created_at)-Date.parse(a.created_at))){
   if(record.application_id&&record.application_id!==application.id)continue
@@ -529,7 +530,7 @@ function applicationInstanceScope(application:Application,records:DeploymentReco
   else recordsByTarget.set(key,[record])
  }
  const latest=(planID:string,targetID:string,hostID?:string,successOnly=true)=>recordsByTarget.get(JSON.stringify([planID,targetID]))?.find(record=>(!successOnly||record.status==='succeeded')&&(!hostID||record.host_id===hostID))
- for(const workflow of application.workflows||[])for(const stage of workflow.stages)for(const task of stage.tasks){
+ for(const workflow of application.workflows||[])for(const stage of workflow.stages||[])for(const task of stage.tasks){
   if(task.type!=='deploy')continue
   const add=(plan:InstancePlan)=>plans.push({...plan,workflowName:workflow.name,taskName:task.name})
   const inline=task.config.inline_deployment_plan
@@ -556,6 +557,18 @@ function applicationInstanceScope(application:Application,records:DeploymentReco
    }
   }else if(task.config.deployment_plan_id){
    ids.add(task.config.deployment_plan_id)
+   if(shared){
+    const override=task.config.deployment_override
+    if(override?.plan_snapshot){
+     const effective=kubernetesInstancePlan(workflow.id,task.id,{id:task.config.deployment_plan_id,kind:override.plan_snapshot.kind},override)
+     if(effective){ids.add(effective.id);add(effective)}
+     continue
+    }
+    // 分配项目的方案目录不包含所属项目的目标。只记录当前任务实际引用的方案及阶段覆盖身份。
+    sharedReferences.add(JSON.stringify([workflow.id,task.config.deployment_plan_id]))
+    if(override)sharedReferences.add(JSON.stringify([workflow.id,workflowDeploymentIDs(workflow.id,task.id).planID]))
+    continue
+   }
    const plan=deploymentPlans.value.find(plan=>plan.id===task.config.deployment_plan_id)
    if(!plan){unresolved.add(task.config.deployment_plan_id);unresolved.add(workflowDeploymentIDs(workflow.id,task.id).planID);continue}
    if(plan.kind==='kubernetes'||task.config.deployment_override?.plan_snapshot?.kind==='kubernetes'){
@@ -575,14 +588,30 @@ function applicationInstanceScope(application:Application,records:DeploymentReco
    }
   }
  }
- return {plans,ids,unresolved}
+ return {plans,ids,unresolved,sharedReferences}
+}
+function sharedApplicationInstances(application:Application,records:DeploymentRecord[],matched:DeploymentRecord[],references:Set<string>){
+ const project=planExecutionSelectedProject.value,owner=application.owner_project_id||application.project_id
+ if(!owner||!project||owner===project||application.access_project_id!==project||auth.user?.project_id!==project||
+    auth.authorizationState!=='ready'||!auth.canAny(['application.read'])||!canReadDeployments.value)return []
+ const workflows=new Map((application.workflows||[]).map(workflow=>[workflow.id,workflow]))
+ const matchedIDs=new Set(matched.map(record=>record.id))
+ return records.filter(record=>{
+  if(!record.id||record.shared_read_only!==true||record.application_id!==application.id||record.project_id!==owner||
+     !record.pipeline_run_id||!record.target_id||!record.deployment_plan_id||!record.workflow_id||record.runtime_deleted_at||record.status!=='succeeded')return false
+  const workflow=workflows.get(record.workflow_id)
+  if(!workflow)return false
+  // 没有流水线读取权限时阶段被服务端隐藏，只接收已核对当前绑定和目标的只读摘要。
+  if(!workflow.stages)return !auth.canAny(['workflow.read'])
+  return matchedIDs.has(record.id)||references.has(JSON.stringify([workflow.id,record.deployment_plan_id]))
+ })
 }
 const applicationCards=computed(()=>applications.value.map(application=>{
  const related=runs.value.filter(run=>run.application_id===application.id).sort((left,right)=>(right.row_id||0)-(left.row_id||0)||Date.parse(right.created_at)-Date.parse(left.created_at))
  const run=related[0]
  const repository=application.repository?.id?application.repository:repositories.value.find(item=>item.id===application.repository_id)
  const workflowSummaries=(application.workflows||[]).map(workflow=>{
-  const tasks=workflow.stages.flatMap(stage=>stage.tasks)
+  const tasks=(workflow.stages||[]).flatMap(stage=>stage.tasks)
   const latestRun=related.find(item=>item.workflow_id===workflow.id)
   return {
    workflow,
@@ -595,15 +624,19 @@ const applicationCards=computed(()=>applications.value.map(application=>{
   }
  })
  const runIDs=new Set(related.map(item=>item.id))
- const records=deployments.value.filter(record=>record.application_id?record.application_id===application.id:runIDs.has(record.pipeline_run_id||''))
- const {plans,ids,unresolved}=applicationInstanceScope(application,records)
- const deploymentInstances=selectCurrentDeploymentInstances(application.id,records,runIDs,ids,plans)
- const locations=applicationDeploymentLocations(application.id,records,runIDs,plans,deploymentInstances,unresolved)
- const failed=selectLatestFailedDeploymentAttempts(application.id,records,runIDs,ids,plans)
+ const owner=application.owner_project_id||application.project_id
+ const shared=Boolean(application.is_shared||owner&&owner!==planExecutionSelectedProject.value)
+ const records=deployments.value.filter(record=>Boolean(record.shared_read_only)===shared&&
+  (record.application_id?record.application_id===application.id:runIDs.has(record.pipeline_run_id||'')))
+ const {plans,ids,unresolved,sharedReferences}=applicationInstanceScope(application,records,shared)
+ const matched=selectCurrentDeploymentInstances(application.id,records,runIDs,ids,plans)
+ const deploymentInstances=shared?sharedApplicationInstances(application,records,matched,sharedReferences):matched
+ const locations=shared?{waiting:[],history:[]}:applicationDeploymentLocations(application.id,records,runIDs,plans,deploymentInstances,unresolved)
+ const failed=shared?[]:selectLatestFailedDeploymentAttempts(application.id,records,runIDs,ids,plans)
  const pendingAttempts=new Set(locations.waiting.map(item=>item.attempt?.id))
- const countReady=resourceReady.value.deployments&&(!application.workflows?.some(workflow=>workflow.stages.some(stage=>stage.tasks.some(task=>task.config?.deployment_plan_id)))||resourceReady.value['deployment-plans'])
+ const countReady=resourceReady.value.deployments&&(shared||!application.workflows?.some(workflow=>workflow.stages?.some(stage=>stage.tasks.some(task=>task.config?.deployment_plan_id)))||resourceReady.value['deployment-plans'])
  return {
-  application,run,repository,workflowSummaries,deploymentInstances,locations,failed:failed.filter(record=>!pendingAttempts.has(record.id)),countReady,
+  application,run,repository,workflowSummaries,deploymentInstances,locations,shared,failed:failed.filter(record=>!pendingAttempts.has(record.id)),countReady,
   enabledWorkflowCount:workflowSummaries.filter(item=>item.workflow.is_active).length,
   state:applicationRunStatus(run),sync:applicationSyncStatus(application.sync_status),
  }
@@ -672,6 +705,7 @@ function resetApplicationFilters(persist=false){
 }
 const currentDeploymentRecords=computed(()=>applicationCards.value.flatMap(card=>card.deploymentInstances))
 const currentDeploymentIDs=computed(()=>new Set(currentDeploymentRecords.value.map(record=>record.id)))
+const localDeploymentIDs=computed(()=>new Set(currentDeploymentRecords.value.filter(record=>!record.shared_read_only).map(record=>record.id)))
 const staleDeploymentIDs=new Set<string>()
 
 function clearStaleDeploymentState(){
@@ -728,6 +762,7 @@ function deploymentKind(record:DeploymentRecord){
  return ['docker','compose','kubernetes','script'].includes(kind)?kind:'script'
 }
 function deploymentKindLabel(record:DeploymentRecord){return record.deployment_plan_kind==='compose_stack'?'Docker Compose':t(`applicationCard.deploymentKind.${deploymentKind(record)}`)}
+function usesProjectDocker(record:DeploymentRecord){return !record.shared_read_only&&deploymentKind(record)==='docker'}
 function deploymentInstanceName(record:DeploymentRecord){return record.container_name||record.compose_service||record.workload_name||record.target_name||t('applicationCard.unknownInstance')}
 function locationTitle(target:NonNullable<InstancePlan['deployment_target']>,resource?:string,hostName?:string){
  if(target.platform==='kubernetes')return [clustersByID.value.get(target.runtime_id||'')||target.runtime_id,target.namespace,target.workload_name].filter(Boolean).join(' / ')
@@ -776,7 +811,7 @@ function currentDeploymentStatus(record:DeploymentRecord):StatusMeta{
    return {tone:'neutral',label:'已停止',live:false}
   }
  }
- if(deploymentKind(record)!=='docker'||!canReadContainerLogs.value)return deploymentStatus(record)
+ if(!usesProjectDocker(record)||!canReadContainerLogs.value)return deploymentStatus(record)
  if(dockerRuntimeSnapshots.value[record.runtime_id]?.state==='pending')return {tone:'neutral',label:'等待后台同步',live:false}
  if(dockerRuntimeSnapshots.value[record.runtime_id]?.state==='stale')return {tone:'warning',label:'上次同步结果',live:false}
  if(dockerRuntimeErrors.value[record.runtime_id]||dockerRuntimeSnapshots.value[record.runtime_id]?.state==='unavailable')return {tone:'warning',label:t('applicationCard.containerState.unavailable'),live:false}
@@ -802,7 +837,7 @@ function toggleApplicationDetails(card:ApplicationCard,tab:ApplicationDetailTab=
  applicationDetailTabs.value[applicationID]=tab
  expandedApplications.value={[applicationID]:open}
  if(open&&tab==='deployments'&&canReadContainerLogs.value){
-  for(const record of card.deploymentInstances)if(deploymentKind(record)==='docker')void loadDockerRuntime(record.runtime_id,true)
+  for(const record of card.deploymentInstances)if(usesProjectDocker(record))void loadDockerRuntime(record.runtime_id,true)
  }
 }
 async function checkApplicationUpdates(application:Application){
@@ -814,7 +849,7 @@ async function checkApplicationUpdates(application:Application){
  }catch(error){message.error(apiErrorMessage(error))}
  finally{delete checkingApplicationIDs.value[application.id]}
 }
-function deploymentDetailsOpen(record:DeploymentRecord){return Boolean(expandedDeployments.value[record.id])}
+function deploymentDetailsOpen(record:DeploymentRecord){return !record.shared_read_only&&Boolean(expandedDeployments.value[record.id])}
 function lifecycleScriptAvailable(record:DeploymentRecord,action:'restart'|'stop'){
  if(record.deployment_plan_kind==='compose_stack'){
   const runtime=deploymentRuntimeStates.value[record.id]
@@ -826,6 +861,7 @@ function lifecycleScriptAvailable(record:DeploymentRecord,action:'restart'|'stop
 }
 function runtimeActionKey(record:DeploymentRecord,action:string){return `${record.id}:${action}`}
 function supportsImageRollback(record:DeploymentRecord){
+ if(record.shared_read_only)return false
  return ['docker','kubernetes'].includes(deploymentKind(record))||record.status==='succeeded'&&(record.deployment_plan_kind==='compose'&&Boolean(record.compose_service)||record.deployment_plan_kind==='compose_stack'&&record.platform==='ssh')
 }
 function deploymentRollbackTitle(record:DeploymentRecord){
@@ -887,6 +923,7 @@ async function loadDeploymentRuntime(record:DeploymentRecord,force=false){
  }finally{if(scope===resourceScopeKey())delete deploymentRuntimeLoading.value[record.id]}
 }
 async function executeDeploymentRuntimeAction(record:DeploymentRecord,action:'restart'|'stop',replicas?:number){
+ if(record.shared_read_only)return
  const key=runtimeActionKey(record,action)
  deploymentRuntimeAction.value=key
  try{
@@ -901,12 +938,13 @@ async function executeDeploymentRuntimeAction(record:DeploymentRecord,action:'re
  }catch(error){message.error(apiErrorMessage(error))}finally{deploymentRuntimeAction.value=''}
 }
 function confirmDeploymentRuntimeAction(record:DeploymentRecord,action:'restart'|'stop'){
+ if(record.shared_read_only)return
  if(record.deployment_plan_kind==='docker'){
   const containerID=deploymentRuntimeStates.value[record.id]?.resource_id||dockerContainerForDeployment(record)?.id
   if(containerID)openComposeContainerControl(record,containerID,action)
   return
  }
- if(!canControlDeployments.value||!currentDeploymentIDs.value.has(record.id)||deploymentRuntimeAction.value)return
+ if(!canControlDeployments.value||!localDeploymentIDs.value.has(record.id)||deploymentRuntimeAction.value)return
  if(record.deployment_plan_kind==='compose_stack'&&!canComposeContainerControl(action))return
  if(!lifecycleScriptAvailable(record,action)){message.warning(deploymentKind(record)==='script'?`请先在该 Shell 部署实例中保存${action==='restart'?'重启':'停止'}命令`:'请先确认当前 Compose 服务状态完整可用');return}
  const actionLabel=action==='restart'?'重启':'停止'
@@ -918,6 +956,7 @@ function confirmDeploymentRuntimeAction(record:DeploymentRecord,action:'restart'
  })
 }
 async function removeDeploymentRuntime(record:DeploymentRecord){
+ if(record.shared_read_only)return
  const key=runtimeActionKey(record,'remove')
  deploymentRuntimeAction.value=key
  try{
@@ -933,6 +972,7 @@ async function removeDeploymentRuntime(record:DeploymentRecord){
  }catch(error){message.error(apiErrorMessage(error))}finally{deploymentRuntimeAction.value=''}
 }
 function confirmDeploymentRuntimeRemoval(record:DeploymentRecord){
+ if(record.shared_read_only)return
  Modal.confirm({
   title:`确认删除容器实例 ${deploymentInstanceName(record)}？`,
   content:'容器会被强制停止并删除，但不会删除镜像和数据卷。删除后不再监控这条实例，直到下一次部署成功。',
@@ -941,6 +981,7 @@ function confirmDeploymentRuntimeRemoval(record:DeploymentRecord){
  })
 }
 async function openShellControlConfiguration(record:DeploymentRecord){
+ if(record.shared_read_only)return
  shellControlDialog.open=true;shellControlDialog.record=record;shellControlDialog.loading=true
  shellControlDialog.restart_script='';shellControlDialog.stop_script='';shellControlDialog.timeout_seconds=300
  try{
@@ -953,7 +994,7 @@ async function openShellControlConfiguration(record:DeploymentRecord){
 }
 async function saveShellControlConfiguration(){
  const record=shellControlDialog.record
- if(!record)return
+ if(!record||record.shared_read_only)return
  shellControlDialog.saving=true
  try{
   await client.put(`/deployments/${encodeURIComponent(record.id)}/runtime/configuration`,{
@@ -966,6 +1007,7 @@ async function saveShellControlConfiguration(){
  }catch(error){message.error(apiErrorMessage(error))}finally{shellControlDialog.saving=false}
 }
 function deploymentDetailsAvailable(record:DeploymentRecord){
+ if(record.shared_read_only)return false
  return Boolean(deploymentRuntimeErrors.value[record.id])||Boolean(deploymentRuntimeStates.value[record.id]?.services?.length)
 }
 function dockerContainerTone(record:DeploymentRecord){
@@ -973,6 +1015,7 @@ function dockerContainerTone(record:DeploymentRecord){
  return state==='running'?'is-ready':/missing|unavailable|unchecked|noPermission/.test(state)||state==='—'?'is-unknown':'is-idle'
 }
 async function openKubernetesDeploymentLogs(record:DeploymentRecord){
+ if(record.shared_read_only)return
  if(!canReadKubernetesWorkload.value){message.warning('没有读取 Kubernetes 工作负载日志的权限');return}
  const runtime=deploymentRuntimeStates.value[record.id]
  const cluster=record.runtime_id, namespace=record.namespace||runtime?.namespace, workload=record.workload_name||runtime?.name
@@ -1050,7 +1093,7 @@ watch([() => scaleDialog.open, resourceScopeKey], ([open, scope], [, previousSco
  }
 }, { flush:'sync' })
 function openScaleDialog(record:DeploymentRecord){
- if(!canControlDeployments.value||deploymentRuntimeAction.value||scaleDialog.submitting||!currentDeploymentIDs.value.has(record.id))return
+ if(!canControlDeployments.value||deploymentRuntimeAction.value||scaleDialog.submitting||!localDeploymentIDs.value.has(record.id))return
  const runtime=deploymentRuntimeStates.value[record.id]
  scaleDialog.record=record;scaleDialog.replicas=runtime?.replicas??null;scaleDialog.open=true
  if(runtime?.replicas===undefined)void loadDeploymentRuntime(record,true)
@@ -1058,7 +1101,7 @@ function openScaleDialog(record:DeploymentRecord){
 }
 async function submitScale(){
  const record=scaleDialog.record,replicas=scaleDialog.replicas,scope=resourceScopeKey(),desired=scaleRuntime.value?.replicas
- if(!scaleDialog.open||!record||!canControlDeployments.value||!currentDeploymentIDs.value.has(record.id)||deploymentRuntimeAction.value||scaleDialog.submitting||desired===undefined||
+ if(!scaleDialog.open||!record||!canControlDeployments.value||!localDeploymentIDs.value.has(record.id)||deploymentRuntimeAction.value||scaleDialog.submitting||desired===undefined||
   replicas===null||!Number.isInteger(replicas)||replicas<0||replicas>1000||replicas===desired)return
  scaleDialog.submitting=true
  const current=()=>scaleDialog.open&&scaleDialog.record?.id===record.id&&resourceScopeKey()===scope&&canControlDeployments.value
@@ -1073,6 +1116,7 @@ async function submitScale(){
 function normalizeContainerName(value:string){return value.trim().replace(/^\/+/, '')}
 function deploymentContainerName(record:DeploymentRecord){return normalizeContainerName(record.container_name||record.workload_name||'')}
 function dockerContainerForDeployment(record:DeploymentRecord){
+ if(record.shared_read_only)return undefined
  const name=deploymentContainerName(record)
  if(!name)return undefined
  return (dockerRuntimeContainers.value[record.runtime_id]||[]).find(container=>container.id===name||(container.names||[]).some(item=>normalizeContainerName(item)===name))
@@ -1114,6 +1158,7 @@ async function loadDockerRuntime(runtimeID:string,force=false,silent=false){
  }
 }
 function toggleDeploymentDetails(record:DeploymentRecord){
+ if(record.shared_read_only)return
  const open=!expandedDeployments.value[record.id]
  expandedDeployments.value[record.id]=open
  if(open)void loadDeploymentRuntime(record)
@@ -1126,6 +1171,7 @@ function deploymentStreamPath(record:DeploymentRecord,terminal=false){
  return terminal?`/api/v1/terminals/docker/${endpoint}/containers/${id}/ws`:`/api/v1/docker/endpoints/${endpoint}/containers/${id}/logs/ws`
 }
 async function openDeploymentLogs(record:DeploymentRecord){
+ if(record.shared_read_only)return
  if(!canReadContainerLogs.value){message.warning('没有读取容器日志的权限');return}
  await loadDockerRuntime(record.runtime_id,true)
  const container=dockerContainerForDeployment(record)
@@ -1139,6 +1185,7 @@ async function openDeploymentLogs(record:DeploymentRecord){
  }
 }
 async function openDeploymentTerminal(record:DeploymentRecord){
+ if(record.shared_read_only)return
  if(!canReadContainerLogs.value||!canOpenContainerTerminal.value){message.warning('没有打开容器终端的权限');return}
  await loadDockerRuntime(record.runtime_id,true)
  const container=dockerContainerForDeployment(record)
@@ -1152,7 +1199,7 @@ async function openDeploymentTerminal(record:DeploymentRecord){
  }
 }
 function composeInstanceVisible(deploymentID:string){
- return props.section==='applications'&&applicationDrawerOpen.value&&applicationDetailTab(applicationDrawerID.value)==='deployments'&&Boolean(expandedDeployments.value[deploymentID])&&currentDeploymentIDs.value.has(deploymentID)&&Boolean(applicationDrawerCard.value?.deploymentInstances.some(record=>record.id===deploymentID))
+ return props.section==='applications'&&applicationDrawerOpen.value&&applicationDetailTab(applicationDrawerID.value)==='deployments'&&Boolean(expandedDeployments.value[deploymentID])&&localDeploymentIDs.value.has(deploymentID)&&Boolean(applicationDrawerCard.value?.deploymentInstances.some(record=>record.id===deploymentID))
 }
 function composeContainerAccess(deploymentID:string,action:'logs'|'terminal'){
  return auth.authorizationState==='ready'&&canReadDeployments.value&&canReadContainerLogs.value&&(action==='logs'||canOpenContainerTerminal.value)&&composeInstanceVisible(deploymentID)
@@ -1199,7 +1246,7 @@ function openComposeContainerControl(record:DeploymentRecord,containerID:string,
  Object.assign(containerControlDialog,{deploymentID:record.id,containerID,action,open:true})
 }
 function containerControlCompleted(runtime:DeploymentRuntimeState){
- if(!currentDeploymentIDs.value.has(runtime.deployment_id))return
+ if(!localDeploymentIDs.value.has(runtime.deployment_id))return
  deploymentRuntimeStates.value[runtime.deployment_id]=runtime;delete deploymentRuntimeErrors.value[runtime.deployment_id]
  delete deploymentRuntimeSnapshots.value[runtime.deployment_id]
  message.success('容器操作完成')
@@ -1474,7 +1521,7 @@ function refreshVisibleDeploymentRuntime(){
   for(const record of applicationDrawerCard.value?.deploymentInstances??[])instanceRecords.set(record.id,record)
  }
  visibleRecords.splice(0,visibleRecords.length,...instanceRecords.values())
- const visibleRuntimeIDs=new Set(visibleRecords.filter(record=>deploymentKind(record)==='docker').map(record=>record.runtime_id).filter(Boolean))
+ const visibleRuntimeIDs=new Set(visibleRecords.filter(usesProjectDocker).map(record=>record.runtime_id).filter(Boolean))
  for(const runtimeID of visibleRuntimeIDs)void loadDockerRuntime(runtimeID,true,true)
  for(const record of visibleRecords)void loadDeploymentRuntime(record,true)
 }
@@ -1482,7 +1529,7 @@ watch(()=>[applicationDrawerOpen.value,applicationDetailTab(applicationDrawerID.
  if(!applicationDrawerOpen.value||applicationDetailTab(applicationDrawerID.value)!=='deployments')return
  for(const record of applicationDrawerCard.value?.deploymentInstances??[]){
   void loadDeploymentRuntime(record)
-  if(deploymentKind(record)==='docker')void loadDockerRuntime(record.runtime_id)
+  if(usesProjectDocker(record))void loadDockerRuntime(record.runtime_id)
  }
 },{immediate:true})
 async function refreshReleasePlanState(scope?:PlanExecutionScope,_options?:{headers:{'X-EDO-Project-ID':string};signal:AbortSignal}){
@@ -2646,7 +2693,7 @@ watch(approvalScope,()=>{for(const controller of runApprovalRequests.values())co
 watch(planExecutionScopeIdentity,resetPlanExecutionScope,{flush:'sync'})
 watch(planExecutionScopeIdentity,resetResourceStatus,{flush:'sync'})
 watch(planExecutionScopeIdentity,closeApplicationAssignment,{flush:'sync'})
-watch(()=>JSON.stringify([resourceScopeKey(),auth.authorizationState,applicationDrawerOpen.value,applicationDrawerID.value,applicationDetailTab(applicationDrawerID.value),expandedDeployments.value,[...currentDeploymentIDs.value],composeStream.value,composeStream.value&&deploymentRuntimeStates.value[composeStream.value.deploymentID]?.services?.map(service=>service.containers?.map(container=>container.id))]),syncComposeContainerContext,{flush:'sync'})
+watch(()=>JSON.stringify([resourceScopeKey(),auth.authorizationState,applicationDrawerOpen.value,applicationDrawerID.value,applicationDetailTab(applicationDrawerID.value),expandedDeployments.value,[...localDeploymentIDs.value],composeStream.value,composeStream.value&&deploymentRuntimeStates.value[composeStream.value.deploymentID]?.services?.map(service=>service.containers?.map(container=>container.id))]),syncComposeContainerContext,{flush:'sync'})
 watch([planExecutionScopeIdentity,()=>auth.authorizationReady],refreshAuthorizedResourceScope,{flush:'post'})
 onMounted(()=>{
  window.addEventListener('edo:projects-changed',syncPlanExecutionProject)
@@ -2758,7 +2805,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
           <div v-else class="apps-empty-inline"><Workflow :size="20"/><span>{{ t('applicationCard.noWorkflows') }}</span></div>
         </template>
         <template v-else-if="applicationDetailTab(card.application.id)==='versions'">
-          <ApplicationVersions v-if="canReadVersions" :key="resourceScopeKey()+card.application.id" :application-i-d="card.application.id" :current-i-ds="card.deploymentInstances.map(item=>item.id)" :workflows="card.application.workflows||[]" :can-promote="canPromoteVersions&&card.application.is_active" :can-rollback="canControlDeployments" @rollback="rollbackApplicationVersion" @promoted="queueDeliveryRefresh"/>
+          <ApplicationVersions v-if="canReadVersions" :key="resourceScopeKey()+card.application.id" :application-i-d="card.application.id" :current-i-ds="card.deploymentInstances.map(item=>item.id)" :workflows="card.application.workflows||[]" :can-promote="canPromoteVersions&&card.application.is_active" :can-rollback="canControlDeployments&&!card.shared" @rollback="rollbackApplicationVersion" @promoted="queueDeliveryRefresh"/>
         </template>
         <DeliveryVariablesView v-else-if="applicationDetailTab(card.application.id)==='environment'" :key="card.application.id" :application-id="card.application.id" :application-name="card.application.name"/>
         <div v-else class="apps-deployments">
@@ -2788,11 +2835,12 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
                 <div v-if="deploymentKind(record)==='kubernetes'&&record.namespace"><dt>命名空间</dt><dd>{{ record.namespace }}</dd></div>
                 <div v-if="deploymentKind(record)==='kubernetes'&&record.workload_name"><dt>工作负载</dt><dd>{{ record.workload_name }}</dd></div>
                 <div v-if="deploymentKind(record)==='kubernetes'"><dt>副本</dt><dd class="meta-replicas" :class="deploymentReplicasTone(record)" :title="deploymentRuntimeErrors[record.id] || ''">{{ deploymentReplicasLabel(record) }}</dd></div>
-                <div v-if="deploymentKind(record)==='docker'"><dt>容器</dt><dd class="meta-replicas" :class="dockerContainerTone(record)">{{ dockerContainerState(record) }}</dd></div>
-                <div v-if="deploymentKind(record)==='script'"><dt>运行命令</dt><dd>{{ lifecycleScriptAvailable(record,'stop')||lifecycleScriptAvailable(record,'restart')?'已配置':'未配置' }}</dd></div>
+                <div v-if="usesProjectDocker(record)"><dt>容器</dt><dd class="meta-replicas" :class="dockerContainerTone(record)">{{ dockerContainerState(record) }}</dd></div>
+                <div v-if="!record.shared_read_only&&deploymentKind(record)==='script'"><dt>运行命令</dt><dd>{{ lifecycleScriptAvailable(record,'stop')||lifecycleScriptAvailable(record,'restart')?'已配置':'未配置' }}</dd></div>
                 <div v-if="deploymentKind(record)!=='script'&&record.deployment_plan_kind!=='compose_stack'" class="meta-image"><dt>镜像</dt><dd :title="deploymentImageLabel(record)">{{ deploymentImageLabel(record) }}</dd></div>
               </dl>
-<div class="application-deployment-actions resource-row-actions">
+              <span v-if="record.shared_read_only" class="application-instance-kind">{{ t('applicationCard.sharedReadOnly') }}</span>
+              <div v-else class="application-deployment-actions resource-row-actions">
                   <a-button v-if="canReadKubernetesWorkload&&deploymentKind(record)==='kubernetes'" size="small" :loading="kubernetesLogOpening===record.id" @click="openInstanceLogs(record)"><FileText/>日志</a-button>
                   <SessionAction v-if="deploymentKind(record)==='docker'&&canReadContainerLogs" kind="container-log" :path="deploymentStreamPath(record)" :title="`容器日志：${deploymentContainerName(record)}`" :disabled="dockerRuntimeLoading[record.runtime_id]||!dockerContainerForDeployment(record)" ><a-button v-if="deploymentKind(record)==='docker'&&canReadContainerLogs" size="small" :loading="dockerRuntimeLoading[record.runtime_id]" :disabled="!dockerContainerForDeployment(record)" @click="openDeploymentLogs(record)"><FileText/>{{ t('containerLogs.button') }}</a-button></SessionAction>
                   <SessionAction v-if="deploymentKind(record)==='docker'&&canOpenContainerTerminal&&canReadContainerLogs" kind="terminal" :path="deploymentStreamPath(record,true)" :title="`容器终端：${deploymentContainerName(record)}`" :disabled="dockerRuntimeLoading[record.runtime_id]||dockerContainerForDeployment(record)?.state!=='running'" ><a-button v-if="deploymentKind(record)==='docker'&&canOpenContainerTerminal&&canReadContainerLogs" size="small" :disabled="dockerRuntimeLoading[record.runtime_id]||dockerContainerForDeployment(record)?.state!=='running'" :title="dockerContainerForDeployment(record)?.state==='running'?'':t('applicationCard.terminalRunningOnly')" @click="openDeploymentTerminal(record)"><TerminalSquare/>{{ t('applicationCard.terminal') }}</a-button></SessionAction>
@@ -3266,7 +3314,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
  <div class="scale-dialog">
   <WorkloadScalePanel v-model="scaleDialog.replicas" :desired="scaleRuntime?.replicas" :ready="scaleRuntime?.ready_replicas"
     :unavailable="scaleRuntime?.unavailable_replicas" :submitting="scaleDialog.submitting"
-    :disabled="!canControlDeployments || !scaleDialog.record || !currentDeploymentIDs.has(scaleDialog.record.id)" @submit="submitScale">
+    :disabled="!canControlDeployments || !scaleDialog.record || !localDeploymentIDs.has(scaleDialog.record.id)" @submit="submitScale">
     <p v-if="scaleDialog.record && deploymentRuntimeErrors[scaleDialog.record.id]" class="scale-error" role="alert">{{ deploymentRuntimeErrors[scaleDialog.record.id] }}</p>
     <p v-if="scaleDialog.replicas===0" class="scale-hint">设置为 0 会停止工作负载。</p>
   </WorkloadScalePanel>
