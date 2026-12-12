@@ -18,6 +18,33 @@ function harness(t, { editing = false, api = {}, codes = ['build_plan.read', 'bu
 }
 const writes = h => h.requests.filter(item => item.method !== 'get')
 
+test('新建及编辑构建方案名称按服务端的字符范围和长度提示，修改后可直接保存', async t => {
+  for (const editing of [false,true]) {
+    const h = harness(t, { editing })
+    for (const [name, issue] of [
+      ['   ', 'required'], ['-首字符', 'invalidStart'], ['_开头', 'invalidStart'],
+      ['服务端 · 构建', 'invalidCharacter'], ['API/发布', 'invalidCharacter'],
+      ['API\t发布', 'invalidCharacter'], ['构'.repeat(129), 'tooLong'],
+    ]) {
+      h.state.buildForm.name = name
+      assert.equal(h.state.buildPlanNameError.value, 'buildPlanName.' + issue)
+      await h.state.save()
+      assert.equal(h.notifications.at(-1).value, 'buildPlanName.' + issue)
+      assert.equal(writes(h).length, 0)
+      assert.equal(h.state.formOpen.value, true)
+      assert.equal(h.state.buildForm.name, name)
+    }
+    for (const name of ['1.2.3', '服务 A_b-01.2', '\u0085ABC_..\u3000', '𠀀'.repeat(128)]) {
+      h.state.buildForm.name = name
+      assert.equal(h.state.buildPlanNameError.value, '')
+    }
+    await h.state.save()
+    assert.equal(writes(h).length, 1)
+    assert.equal(writes(h).at(-1).method, editing ? 'put' : 'post')
+    assert.equal(writes(h).at(-1).body.name, '𠀀'.repeat(128))
+  }
+})
+
 for (const editing of [false, true]) for (const kind of ['script', 'dockerfile']) {
   test(`${editing ? '编辑' : '新建'}切换为 ${kind} 后，隐藏方式的无效参数不得阻止保存或进入请求`, async t => {
     const h = harness(t, { editing })

@@ -6,7 +6,7 @@ import ClusterConnectionBadge from '@/components/ClusterConnectionBadge.vue'
 interface ClusterOption { value: string; label: string; disabled?: boolean }
 interface ConnectionOption extends ClusterOption { name: string; cluster: ConnectionCluster; connection?: ClusterConnection }
 defineOptions({ inheritAttrs: false })
-const props = defineProps<{ clusters: ConnectionCluster[]; options?: ClusterOption[]; value?: string; disabled?: boolean; placeholder?: string; readConnectionStatus?: boolean }>()
+const props = withDefaults(defineProps<{ clusters: ConnectionCluster[]; options?: ClusterOption[]; value?: string; disabled?: boolean; placeholder?: string; readConnectionStatus?: boolean }>(), { readConnectionStatus: true })
 const emit = defineEmits<{ 'update:value': [value: string]; change: [value: string] }>()
 const search = ref('')
 const selected = computed(() => props.clusters.find(cluster => cluster.id === props.value))

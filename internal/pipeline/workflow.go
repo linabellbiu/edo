@@ -1072,13 +1072,18 @@ func (s *Service) validateWorkflowWithMode(
 		plan, target, err := s.resolveInlineDeploymentPlan(ctx, application, "", tasks[i])
 		if err != nil {
 			s.logger.ErrorContext(ctx, "校验流水线自定义部署失败", "operation", "workflow_inline_validate", "node_id", tasks[i].ID, "err", err)
-			issues = append(issues, WorkflowIssue{Code: "invalid_inline_deployment", Message: "自定义部署方案的执行目标不可用", NodeID: tasks[i].ID})
+			message := "自定义部署方案的执行目标不可用"
+			if errors.Is(err, ErrKubernetesTemplatePermission) {
+				message = KubernetesTemplatePermissionMessage(err)
+			}
+			issues = append(issues, WorkflowIssue{Code: "invalid_inline_deployment", Message: message, NodeID: tasks[i].ID})
 			continue
 		}
 		tasks[i].Config.DeploymentPlanID = plan.ID
 		activeDeploymentPlans[plan.ID] = *plan
 		activeTargets[target.ID] = *target
 	}
+	failedOverrides := make(map[string]bool)
 	for i := range tasks {
 		node := &tasks[i]
 		if node.Type != model.WorkflowNodeDeploy || node.Config.InlineDeploymentPlan != nil || !model.HasWorkflowDeploymentOverride(node.Config.DeploymentOverride) {
@@ -1096,6 +1101,7 @@ func (s *Service) validateWorkflowWithMode(
 		}
 		plan, target, err := s.resolveWorkflowLibraryPlan(ctx, application, "", *node, base, originalTarget, s.db)
 		if err != nil {
+			failedOverrides[node.ID] = true
 			code := "invalid_deployment_override"
 			if errors.Is(err, ErrKubernetesTemplatePermission) {
 				code = "deployment_override_permission_denied"
@@ -1230,7 +1236,8 @@ func (s *Service) validateWorkflowWithMode(
 			case model.WorkflowNodeDeploy:
 				plan, ok := activeDeploymentPlans[workflowDeploymentPlanKey(node)]
 				if !ok {
-					if node.Config.InlineDeploymentPlan != nil {
+					// 已找到方案但解析失败时，上方已记录具体原因。
+					if node.Config.InlineDeploymentPlan != nil || failedOverrides[node.ID] {
 						break
 					}
 					message := fmt.Sprintf("部署任务“%s”需要选择可用的部署方案", node.Name)

@@ -17,6 +17,9 @@ var errWorkflowSnapshotUnavailable = errors.New("流水线运行配置暂时无�
 
 // 只展示登记过的稳定业务错误；底层包装错误可能包含连接地址或其他内部诊断。
 func workflowResourceFailureMessage(resource string, err error) string {
+	if errors.Is(err, ErrKubernetesTemplatePermission) {
+		return resource + "：" + KubernetesTemplatePermissionMessage(err)
+	}
 	for _, safe := range []error{
 		kube.ErrNodeArchitectureConnection,
 		kube.ErrNodeArchitectureTimeout,
@@ -46,7 +49,6 @@ func workflowResourceFailureMessage(resource string, err error) string {
 		ErrDeploymentRegistryUnavailable,
 		ErrBuildPlanNotFound,
 		ErrDeploymentPlanNotFound,
-		ErrKubernetesTemplatePermission,
 		ErrDeploymentPlanTargetMismatch,
 		ErrInvalidBuildPlatform,
 		ErrInvalidBuildTarget,

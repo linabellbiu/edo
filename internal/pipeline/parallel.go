@@ -79,6 +79,21 @@ func (s *Service) advanceParallelRun(ctx context.Context, run *model.PipelineRun
 			if err := tx.First(&producer, "uuid = ? AND application_id = ?", selected.BuildRunID, current.ApplicationID).Error; err != nil {
 				return err
 			}
+			buildNodeID := producer.WorkflowNodeID
+			// 其他流水线使用同一构建方案时节点编号可能不同，按选版时的规则在本次快照中定位。
+			if current.Trigger == "manual" || current.Trigger == "release_plan" {
+				for _, plan := range snapshot.BuildPlans {
+					if plan.ID != producer.BuildPlanID {
+						continue
+					}
+					buildNode, resume, ok := manualArtifactBuildNodes(&model.ReleaseWorkflow{ID: current.WorkflowID, Stages: snapshot.Stages}, producer, model.BuildPlan{ID: plan.ID, Kind: plan.Kind}, selected)
+					if !ok || resume.ID != current.CurrentNodeID {
+						return ErrManualArtifactInvalid
+					}
+					buildNodeID = buildNode.ID
+					break
+				}
+			}
 			for _, node := range workflowTasks(snapshot.Stages) {
 				// 已有制品只能省去构建和检查，不能绕过审核、放行或数据库变更。
 				if (node.Type != model.WorkflowNodeBuild && node.Type != model.WorkflowNodeShell) || node.Config.Migration != nil {
@@ -92,7 +107,7 @@ func (s *Service) advanceParallelRun(ctx context.Context, run *model.PipelineRun
 				record.Stage = "skipped"
 				record.FinishedAt = &now
 				record.Message = "本次使用已选择的制品，跳过重新构建"
-				if node.Type == model.WorkflowNodeBuild && node.Config.BuildPlanID == producer.BuildPlanID && (producer.WorkflowNodeID == "" || producer.WorkflowNodeID == node.ID) {
+				if node.Type == model.WorkflowNodeBuild && node.Config.BuildPlanID == producer.BuildPlanID && (buildNodeID == "" || buildNodeID == node.ID) {
 					record.ArtifactID = selected.ID
 				}
 				if err := tx.Create(&record).Error; err != nil {
@@ -386,26 +401,53 @@ func (s *Service) loadNodeExecution(ctx context.Context, runID, jobID, nodeID st
 }
 
 func (s *Service) updateNodePhase(ctx context.Context, run *model.PipelineRun, stage, message string) error {
-	var parent model.PipelineRun
-	if err := s.db.WithContext(ctx).Select("uuid", "status", "stage").First(&parent, "uuid = ?", run.ID).Error; err != nil {
+	var now time.Time
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 与完成、失败和停止保持相同的加锁顺序。一次读取同时确认当前任务及失败提示。
+		var parent struct {
+			Stage, CurrentNodeID, ExecutionJobID, NodeName string
+			FailedSibling                                  bool
+		}
+		nodes := tx.Model(&model.PipelineNodeRun{}).Where("pipeline_run_id = ?", run.ID).Session(&gorm.Session{})
+		node := nodes.Where("node_id = ? AND job_id = ? AND status = ?", run.CurrentNodeID, run.ExecutionJobID, model.PipelineRunRunning).Session(&gorm.Session{})
+		failed := nodes.Select("1").Where("node_id <> ? AND status IN ?", run.CurrentNodeID, []model.PipelineRunStatus{model.PipelineRunFailed, model.PipelineRunCanceled})
+		active := tx.Model(&model.PipelineRun{}).Where("uuid = ? AND status = ? AND stage <> ?", run.ID, model.PipelineRunRunning, stoppingStage).Session(&gorm.Session{})
+		err := active.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("stage, current_node_id, execution_job_id, (?) AS node_name, EXISTS (?) AS failed_sibling", node.Select("name"), failed).
+			Take(&parent).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrInvalidWorkflowTransition
+		}
+		if err != nil {
+			return err
+		}
+		now = time.Now().UTC()
+		updates := map[string]any{"updated_at": now}
+		if parent.Stage != "parallel" {
+			if parent.CurrentNodeID != run.CurrentNodeID || parent.ExecutionJobID != run.ExecutionJobID {
+				return ErrInvalidWorkflowTransition
+			}
+			suffix := ""
+			if parent.FailedSibling {
+				suffix = "；本阶段存在失败任务，其他独立任务继续执行"
+			}
+			updates["stage"] = stage
+			updates["message"] = truncateWorkflowNotificationText("当前任务："+parent.NodeName+"；"+message, 255-len([]rune(suffix))) + suffix
+		}
+		result := node.Updates(map[string]any{"stage": stage, "message": message, "started_at": gorm.Expr("COALESCE(started_at, ?)", now), "updated_at": now})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrInvalidWorkflowTransition
+		}
+		// 父运行已加锁。并行任务同一毫秒内仅刷新时间时，MySQL 可能报告零行变化。
+		return active.Updates(updates).Error
+	})
+	if err != nil {
+		s.logger.WarnContext(ctx, "更新流水线任务进度失败", "operation", "pipeline_node_phase", "pipeline_run_id", run.ID, "node_id", run.CurrentNodeID, "job_id", run.ExecutionJobID, "stage", stage, "err", err)
 		return err
 	}
-	if parent.Status != model.PipelineRunRunning || parent.Stage == stoppingStage {
-		return ErrInvalidWorkflowTransition
-	}
-	now := time.Now().UTC()
-	result := s.db.WithContext(ctx).Model(&model.PipelineNodeRun{}).Where("pipeline_run_id = ? AND node_id = ? AND job_id = ? AND status = ?", run.ID, run.CurrentNodeID, run.ExecutionJobID, model.PipelineRunRunning).
-		Updates(map[string]any{"stage": stage, "message": message, "started_at": gorm.Expr("COALESCE(started_at, ?)", now), "updated_at": now})
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected != 1 {
-		return ErrInvalidWorkflowTransition
-	}
-	if err := s.db.WithContext(ctx).Model(&model.PipelineRun{}).Where("uuid = ? AND status = ? AND stage <> ?", run.ID, model.PipelineRunRunning, stoppingStage).Update("updated_at", now).Error; err != nil {
-		return err
-	}
-	s.realtime.Changed(ctx, "pipeline_runs", run.ID)
 	run.Stage, run.Message, run.UpdatedAt = stage, message, now
 	s.appendRunLog(ctx, run.ID, stage, "info", message)
 	return nil

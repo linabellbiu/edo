@@ -182,6 +182,11 @@ export const messages = {
       checking: '正在重新核验权限…', connecting: '连接中', connected: '实时日志', complete: '日志已结束', error: '连接异常', readFailed: '读取容器日志失败',
       invalidEvent: '收到无法识别的日志事件', disconnected: '日志连接已断开',
     },
+    buildPlanName: {
+      required: '请输入构建方案名称', tooLong: '构建方案名称最多 128 个字符',
+      invalidStart: '构建方案名称请以汉字、英文字母或数字开头',
+      invalidCharacter: '构建方案名称只能包含汉字、英文字母、数字、空格、下划线（_）、英文句点（.）和连字符（-）',
+    },
     applicationWorkspace: {
       create: '新建应用', search: '搜索应用、仓库或流水线', filterLabel: '筛选应用', instances: '实例', environmentVariables: '配置', environmentConfiguration: '配置',
       filters: { all: '全部应用', running: '进行中', inactive: '已停用' },
@@ -442,6 +447,11 @@ export const messages = {
       button: 'Logs', title: 'Console logs: {name}', recent: 'Recent lines', follow: 'Follow', clear: 'Clear', reconnect: 'Reconnect',
       checking: 'Checking permissions…', connecting: 'Connecting', connected: 'Live', complete: 'Log ended', error: 'Connection error', readFailed: 'Unable to read container logs',
       invalidEvent: 'Received an invalid log event', disconnected: 'Log connection closed',
+    },
+    buildPlanName: {
+      required: 'Enter a build plan name', tooLong: 'Build plan names can contain up to 128 characters',
+      invalidStart: 'Start the build plan name with a Chinese character, an English letter or a digit',
+      invalidCharacter: 'Use only Chinese characters, English letters, digits, spaces, underscores (_), periods (.) and hyphens (-)',
     },
     applicationWorkspace: {
       create: 'New application', search: 'Search apps, repositories, or pipelines', filterLabel: 'Filter applications', instances: 'Instances', environmentVariables: 'Configuration', environmentConfiguration: 'Configuration',

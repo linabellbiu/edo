@@ -7,18 +7,47 @@ const settle = () => new Promise(resolve => setImmediate(resolve))
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no }); return { promise, resolve, reject } }
 const cluster = (id, is_active = true) => ({ id, name: id, is_active })
 const status = (cluster_id, state, message = '', expires_at = '2030-01-01T00:00:00Z') => ({ cluster_id, status: state, reason: '', message, expires_at, checked_at: state === 'checking' ? undefined : '2026-11-18T00:00:00Z', checking: state === 'checking' })
-function harness(t, read) {
+function connectionAPI(read) {
   const storage = { project: 'project-a' }, auth = vue.reactive({ authorizationReady: true, user: { id: 'operator', project_id: 'project-a', permissions: ['cluster.read'] }, canAny: codes => codes.includes('cluster.read') })
   const calls = [], timers = new Map(), callbacks = new Map()
   let timerID = 0
   const modules = { vue, '@/stores/auth': { useAuthStore: () => auth }, '@/api/resources': { apiErrorMessage: error => error.message }, '@/api/client': { __esModule: true, default: { get: (path, options) => { calls.push({ path, options }); return read(calls.length, options) } } } }
   const globals = { localStorage: { getItem: () => storage.project }, window: { addEventListener: (event, callback) => callbacks.set(event, callback), removeEventListener: event => callbacks.delete(event) }, setTimeout: (callback, delay) => { timers.set(++timerID, { callback, delay }); return timerID }, clearTimeout: id => timers.delete(id) }
   const api = loadFrontend('../src/utils/clusterConnection.ts', modules, globals)
-  const clusters = vue.ref([cluster('fast'), cluster('slow')]), enabled = vue.ref(true), scope = vue.effectScope()
-  const state = scope.run(() => api.useClusterConnections(() => clusters.value, () => enabled.value))
-  t.after(() => scope.stop())
-  return { state, api, auth, clusters, enabled, storage, calls, timers, callbacks }
+  return { api, auth, storage, calls, timers, callbacks }
 }
+function harness(t, read) {
+  const h = connectionAPI(read)
+  const clusters = vue.ref([cluster('fast'), cluster('slow')]), enabled = vue.ref(true), scope = vue.effectScope()
+  const state = scope.run(() => h.api.useClusterConnections(() => clusters.value, () => enabled.value))
+  t.after(() => scope.stop())
+  return { ...h, state, clusters, enabled }
+}
+
+test('快速发布省略连接开关时读取现有快照，显式禁用后清空状态并停止读取', async t => {
+  const h = connectionAPI(() => Promise.resolve({ data: { statuses: [status('active', 'connected'), status('other', 'restricted')] } }))
+  const select = loadFrontend('../src/components/KubernetesClusterSelect.vue', { vue, '@/utils/clusterConnection': h.api }).default
+  // 由 Vue 挂载并解析布尔属性，直接调用 setup 会跳过省略属性时的默认值处理。
+  let state
+  const component = { ...select, setup(props, context) { state = select.setup(props, context); return () => null } }
+  const props = vue.reactive({ clusters: [cluster('active'), cluster('other')], value: 'active' })
+  const renderer = vue.createRenderer({ createComment: () => ({}), insert() {}, remove() {}, parentNode() {}, nextSibling() {} })
+  const app = renderer.createApp(() => vue.h(component, { ...props }))
+  app.mount({})
+  t.after(() => app.unmount())
+  await settle()
+  assert.equal(h.calls.length, 1)
+  assert.equal(h.calls[0].path, '/kubernetes/clusters/connection-statuses')
+  assert.deepEqual(h.calls[0].options.params, { ids: 'active,other' })
+  assert.equal(h.calls[0].options.headers['X-EDO-Project-ID'], 'project-a')
+  assert.equal(state.selectedConnection.value.status, 'connected')
+  assert.deepEqual(state.options.value.map(option => option.label), ['active · 已连接', 'other · 访问受限'])
+  props.readConnectionStatus = false
+  await settle()
+  assert.equal(state.selectedConnection.value, undefined)
+  assert.equal(h.timers.size, 0)
+  assert.equal(h.calls.length, 1)
+})
 
 test('慢集群检测不会阻塞快集群回填；使用批量接口并独立保留状态', async t => {
   const h = harness(t, call => Promise.resolve({ data: { statuses: call === 1 ? [status('fast', 'connected', '连接正常'), status('slow', 'checking', '正在检测集群连接')] : [status('fast', 'connected', '连接正常'), status('slow', 'unreachable', 'EDO 无法连接集群，请检查网络')] } }))

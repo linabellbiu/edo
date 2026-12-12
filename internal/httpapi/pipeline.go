@@ -218,7 +218,7 @@ func (h pipelineHandler) syncApplication(c *gin.Context) {
 }
 
 func (h pipelineHandler) listApplicationRefs(c *gin.Context) {
-	refs, err := h.service.ListWorkflowRefs(pipelineRequestContext(c), c.Param("id"), c.Param("workflow_id"))
+	refs, err := h.service.ListWorkflowRefs(pipelineRequestContext(c), c.Param("id"), c.Param("workflow_id"), c.Query("manual_run") == "true")
 	if err != nil {
 		h.writeError(c, "application_refs", err)
 		return
@@ -865,7 +865,7 @@ func (h pipelineHandler) writeError(c *gin.Context, operation string, err error)
 	case errors.Is(err, pipeline.ErrRegistryConnectionFailed):
 		writeError(c, http.StatusBadGateway, "image_registry_connection_failed", pipeline.ErrRegistryConnectionFailed.Error())
 	case errors.Is(err, pipeline.ErrKubernetesTemplatePermission):
-		writeError(c, http.StatusForbidden, "kubernetes_template_permission_denied", pipeline.ErrKubernetesTemplatePermission.Error())
+		writeError(c, http.StatusForbidden, "kubernetes_template_permission_denied", pipeline.KubernetesTemplatePermissionMessage(err))
 	case errors.Is(err, pipeline.ErrDeploymentShortcutPermission):
 		writeError(c, http.StatusForbidden, "deployment_shortcut_permission_denied", pipeline.ErrDeploymentShortcutPermission.Error())
 	case errors.Is(err, pipeline.ErrDeploymentShortcutUpstream):

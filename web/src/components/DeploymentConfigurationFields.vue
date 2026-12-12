@@ -113,6 +113,13 @@ async function setDeploymentRegistry(id:string){
   change({deployment_registry_id:id,deployment_inputs:selected.value.map((item,i)=>i===index?{...item,registry_id:id,image:'',tag:kubernetesImage.value?'${EDO_IMAGE_TAG}':''}:item)})
   await nextTick();await registryOptions(index,false);return
  }
+ if(props.deploymentPlan?.kind==='docker'){
+  const upstream=props.config.artifact_node_id||props.config.artifact_build_plan_id||(
+   props.config.deployment_input_version!==1&&props.buildNodes?.some(node=>
+    (node.config.inline_build||props.buildPlans?.find(plan=>plan.id===node.config.build_plan_id))?.kind==='dockerfile'))
+  // 仅设置方案仓库或沿用上游构建时，保留原输入模式。切换成版本 1 会要求显式镜像。
+  if(props.registryOnly||upstream){emit('change',{deployment_registry_id:id});return}
+ }
  if(['compose','compose_stack'].includes(props.deploymentPlan?.kind||'')){change({deployment_registry_id:id});return}
  const indexToLoad=selected.value.length
  change({deployment_registry_id:id,deployment_inputs:[...selected.value,{kind:'registry',registry_id:id,image:'',tag:kubernetesImage.value?'${EDO_IMAGE_TAG}':''}]})

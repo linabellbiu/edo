@@ -1174,7 +1174,7 @@ onBeforeUnmount(() => { disposed = true; resetMutation(); reset(); window.remove
         <p v-else-if="detailPlan.execution_config?.compose_source">{{ composeSourceLabel(detailPlan.execution_config.compose_source) }}</p>
         <pre v-else class="resource-code">{{ detailPlan.script }}</pre>
       </section>
-      <a-form v-if="detailPlan?.execution_config" layout="vertical"><KubernetesDeploymentTemplateFields v-if="detailPlan.kind==='kubernetes'" :model-value="detailPlan.execution_config.kubernetes" disabled/><DeploymentExecutionFields kubernetes-registry-only :model-value="detailPlan.execution_config" :plan="detailPlan" disabled :hide-script="detailPlan.kind==='script' && !detailPlan.execution_config.deployment_script" /></a-form>
+      <a-form v-if="detailPlan?.execution_config" layout="vertical"><KubernetesDeploymentTemplateFields v-if="detailPlan.kind==='kubernetes'" :model-value="detailPlan.execution_config.kubernetes" disabled/><DeploymentExecutionFields registry-only :model-value="detailPlan.execution_config" :plan="detailPlan" disabled :hide-script="detailPlan.kind==='script' && !detailPlan.execution_config.deployment_script" /></a-form>
     </ResourceDetailDrawer>
 
     <a-drawer v-model:open="formOpen" :title="inline?'流水线自定义部署方案':editingID ? '编辑部署方案' : '新建部署方案'" width="min(720px, 100vw)">
@@ -1351,7 +1351,7 @@ onBeforeUnmount(() => { disposed = true; resetMutation(); reset(); window.remove
 
           </template>
           <KubernetesDeploymentTemplateFields @invalid="kubernetesEditorError=$event" v-if="form.kind==='kubernetes'" :model-value="form.execution_config?.kubernetes" :disabled="!canUseForm()" :k3d="Boolean(clusterByID.get(form.runtime_id)?.k3d)" @update:model-value="updateExecution({...form.execution_config,kubernetes:$event})"/>
-          <DeploymentExecutionFields kubernetes-registry-only :model-value="form.execution_config || {}" :plan="executionPlan" :disabled="!canUseForm()" :edit-permission="executionPermission" :applicationID="applicationID" :applicationName="applicationName" :build-nodes="buildNodes" :hide-script="form.kind==='script'" :registry-target="registryHost" @update:timeout-seconds="form.timeout_seconds=$event" @update:model-value="updateExecution" />
+          <DeploymentExecutionFields registry-only :model-value="form.execution_config || {}" :plan="executionPlan" :disabled="!canUseForm()" :edit-permission="executionPermission" :applicationID="applicationID" :applicationName="applicationName" :build-nodes="buildNodes" :hide-script="form.kind==='script'" :registry-target="registryHost" @update:timeout-seconds="form.timeout_seconds=$event" @update:model-value="updateExecution" />
           </template>
         </div>
       </a-form>

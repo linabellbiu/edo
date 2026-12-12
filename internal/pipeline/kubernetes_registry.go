@@ -44,6 +44,7 @@ func (s *Service) loadKubernetesRegistryImage(ctx context.Context, prepared *exe
 	}
 	candidate := initial.node
 	frozen := initial.snapshot.RegistryInputs[nodeID]
+	var selected *model.Artifact
 	if len(frozen) == 0 {
 		input := candidate.Config.DeploymentInputs[0]
 		if !initial.snapshot.DeferredKubernetesRegistryImages || initial.snapshot.ImageTagIncludesName || input.Tag != prepared.node.Config.DeploymentInputs[0].Tag {
@@ -51,7 +52,8 @@ func (s *Service) loadKubernetesRegistryImage(ctx context.Context, prepared *exe
 		}
 		local := *prepared
 		local.run, local.node, local.snapshot = initial.run, initial.node, *initial.snapshot
-		tag, err := s.resolveKubernetesRegistryTag(ctx, &local, input.Tag)
+		var tag string
+		tag, selected, err = s.resolveKubernetesRegistryTag(ctx, &local, input.Tag)
 		if err != nil {
 			return s.kubernetesRegistryFailure(ctx, "kubernetes_registry_tag", nodeID, err)
 		}
@@ -61,6 +63,9 @@ func (s *Service) loadKubernetesRegistryImage(ctx context.Context, prepared *exe
 		image, err := s.freezeDeploymentRegistryInput(ctx, nodeID, 0, candidate.Config.DeploymentInputs[0], initial.registry)
 		if err != nil {
 			return s.kubernetesRegistryFailure(ctx, "kubernetes_registry_resolve", nodeID, err)
+		}
+		if selected != nil && !selectedRegistryTagMatches(*selected, image) {
+			return s.kubernetesRegistryFailure(ctx, "kubernetes_registry_selected_digest", nodeID, ErrDeploymentInputs)
 		}
 		frozen = []workflowRegistryInput{image}
 	}
@@ -79,6 +84,18 @@ func (s *Service) loadKubernetesRegistryImage(ctx context.Context, prepared *exe
 			// 仅允许其他节点更新自己的快照；当前来源、授权和仓库必须仍与远端查询一致。
 			if !sameKubernetesRegistrySource(initial, current, nodeID) {
 				return ErrPipelineExecutionConfig
+			}
+			if selected != nil {
+				// 查询仓库期间可能已撤回或更换制品，写入前按锁定的运行重新核对。
+				local := *prepared
+				local.run, local.node, local.snapshot = current.run, current.node, *current.snapshot
+				_, latest, err := kubernetesPriorImageTag(ctx, tx, &local)
+				if err != nil {
+					return err
+				}
+				if !reflect.DeepEqual(latest, selected) {
+					return ErrKubernetesRegistryTag
+				}
 			}
 			encoded, err := freezeKubernetesRegistrySnapshot(current.run.WorkflowSnapshot, nodeID, candidate.Config.DeploymentInputs, frozen)
 			if err != nil {
@@ -198,16 +215,16 @@ func sameKubernetesRegistrySource(before, after *kubernetesRegistryState, nodeID
 		before.run.Trigger == after.run.Trigger && before.run.RetryOfID == after.run.RetryOfID
 }
 
-func (s *Service) resolveKubernetesRegistryTag(ctx context.Context, prepared *executionContext, template string) (string, error) {
+func (s *Service) resolveKubernetesRegistryTag(ctx context.Context, prepared *executionContext, template string) (string, *model.Artifact, error) {
 	bindings := prepared.snapshot.VariableBindings[prepared.node.ID]
 	if len(bindings) > 0 {
 		if err := s.requireDeliveryPermission(ctx, prepared.snapshot.AuthorityID, "delivery_variable.execute"); err != nil {
-			return "", err
+			return "", nil, err
 		}
 	}
 	values, files, redactions, err := s.Delivery().ResolveVariables(ctx, prepared.run.ProjectID, prepared.run.Ref, bindings)
 	if err != nil || len(files) > 0 {
-		return "", ErrDeploymentInputs
+		return "", nil, ErrDeploymentInputs
 	}
 	local := *prepared
 	local.variables = values
@@ -216,17 +233,19 @@ func (s *Service) resolveKubernetesRegistryTag(ctx context.Context, prepared *ex
 	local.node.Config.Compose = nil
 	local.deploymentPlan.Script, local.deploymentPlan.ComposeYAML, local.deploymentPlan.DockerConfig.DeploymentScript = "", "", ""
 	if err = s.addDeploymentPipelineVariables(ctx, &local); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	delete(values, "EDO_IMAGE_TAG")
 	delete(values, "IMAGE_TAG")
 	references := composetemplate.ExtractVariables(map[string]any{"tag": template}, nil)
 	_, usesTag := references["EDO_IMAGE_TAG"]
 	_, usesLegacyTag := references["IMAGE_TAG"]
+	var selected *model.Artifact
 	if usesTag || usesLegacyTag {
-		tag, err := s.kubernetesPriorImageTag(ctx, prepared)
+		var tag string
+		tag, selected, err = kubernetesPriorImageTag(ctx, s.db, prepared)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		values["EDO_IMAGE_TAG"], values["IMAGE_TAG"] = tag, tag
 	}
@@ -237,17 +256,44 @@ func (s *Service) resolveKubernetesRegistryTag(ctx context.Context, prepared *ex
 		return value, exists
 	}, composetemplate.WithoutLogging)
 	if err != nil || missing || !pipelineImageTagPattern.MatchString(expanded) {
-		return "", ErrKubernetesRegistryTag
+		return "", nil, ErrKubernetesRegistryTag
 	}
 	for _, secret := range redactions {
 		if secret != "" && strings.Contains(expanded, secret) {
-			return "", ErrKubernetesRegistryTag
+			return "", nil, ErrKubernetesRegistryTag
 		}
 	}
-	return expanded, nil
+	return expanded, selected, nil
 }
 
-func (s *Service) kubernetesPriorImageTag(ctx context.Context, prepared *executionContext) (string, error) {
+// Tag 变量不改写配置的镜像名。部署同一镜像和 Tag 时，不能使用已被重新推送的其他内容。
+func selectedRegistryTagMatches(selected model.Artifact, resolved workflowRegistryInput) bool {
+	named, err := reference.ParseNormalizedNamed(selected.Name)
+	if err != nil {
+		return false
+	}
+	tagged, ok := named.(reference.NamedTagged)
+	source, err := reference.ParseNormalizedNamed(selected.ImageRef)
+	// 制品名称仅保留末级名称和版本，仓库及路径以登记的不可变引用为准。
+	if !ok || err != nil || path.Base(source.Name()) != path.Base(tagged.Name()) {
+		return false
+	}
+	pinned, ok := source.(reference.Canonical)
+	if !ok || pinned.Digest().String() != selected.Digest {
+		return false
+	}
+	target, err := reference.ParseNormalizedNamed(resolved.ImageRef)
+	if err != nil {
+		return false
+	}
+	if target.Name() != source.Name() || resolved.Tag != tagged.Tag() {
+		return true
+	}
+	actual, ok := target.(reference.Canonical)
+	return ok && actual.Digest() == pinned.Digest()
+}
+
+func kubernetesPriorImageTag(ctx context.Context, db *gorm.DB, prepared *executionContext) (string, *model.Artifact, error) {
 	prior := []string{}
 	for _, stage := range prepared.snapshot.Stages {
 		for _, node := range stage.Tasks {
@@ -263,40 +309,62 @@ func (s *Service) kubernetesPriorImageTag(ctx context.Context, prepared *executi
 	}
 collected:
 	if len(prior) == 0 {
-		return "", ErrKubernetesRegistryTag
+		return "", nil, ErrKubernetesRegistryTag
 	}
-	var images []model.Artifact
-	sourceRuns := []string{prepared.run.ID}
-	if prepared.run.Trigger == "retry" && prepared.run.RetryOfID != "" {
-		sourceRuns = append(sourceRuns, prepared.run.RetryOfID)
+	var images []struct {
+		model.Artifact
+		NodeID      string
+		BuildPlanID string
 	}
-	err := s.db.WithContext(ctx).Model(&model.Artifact{}).Select("artifacts.name").
+	run := prepared.run
+	sourceRuns := []string{run.ID}
+	if run.Trigger == "retry" && run.RetryOfID != "" {
+		sourceRuns = append(sourceRuns, run.RetryOfID)
+	}
+	sources := db.Where("artifacts.pipeline_run_id IN ? AND build_runs.workflow_node_id = pipeline_node_runs.node_id", sourceRuns)
+	// 手动选版和发布计划可以复用历史制品，但必须由本次跳过的构建节点及父运行同时指向同一份制品。
+	if (run.Trigger == "manual" || run.Trigger == "release_plan") && run.ArtifactID != "" && run.Ref != "" && run.CommitSHA != "" {
+		sources = sources.Or("pipeline_node_runs.status = ? AND artifacts.uuid = ? AND artifacts.pipeline_run_id NOT IN ? AND build_runs.ref = ? AND build_runs.producer_kind = ?",
+			model.PipelineRunSkipped, run.ArtifactID, []string{"", run.ID}, run.Ref, model.BuildRunProducerDockerfile)
+	}
+	err := db.WithContext(ctx).Model(&model.Artifact{}).
+		Select("artifacts.uuid, artifacts.name, artifacts.pipeline_run_id, artifacts.build_run_id, artifacts.image_ref, artifacts.image_registry_id, artifacts.digest, pipeline_node_runs.node_id, build_runs.build_plan_id").
 		Joins("JOIN pipeline_node_runs ON pipeline_node_runs.artifact_id = artifacts.uuid").
-		Joins("JOIN build_runs ON build_runs.uuid = artifacts.build_run_id AND build_runs.workflow_node_id = pipeline_node_runs.node_id AND build_runs.pipeline_run_id = artifacts.pipeline_run_id").
-		Where("pipeline_node_runs.pipeline_run_id = ? AND pipeline_node_runs.project_id = ? AND pipeline_node_runs.node_id IN ? AND pipeline_node_runs.status IN ?", prepared.run.ID, prepared.run.ProjectID, prior, []model.PipelineRunStatus{model.PipelineRunSucceeded, model.PipelineRunSkipped}).
-		Where("artifacts.pipeline_run_id IN ? AND artifacts.project_id = ? AND artifacts.application_id = ? AND artifacts.kind = ? AND artifacts.storage_kind = ? AND artifacts.status = ?", sourceRuns, prepared.run.ProjectID, prepared.run.ApplicationID, model.ArtifactKindOCIImage, model.ArtifactStorageKindRegistry, model.ArtifactStatusAvailable).
-		Where("build_runs.project_id = ? AND build_runs.application_id = ? AND build_runs.commit_sha = ? AND build_runs.status = ?", prepared.run.ProjectID, prepared.run.ApplicationID, prepared.run.CommitSHA, model.BuildRunStatusSucceeded).Find(&images).Error
+		Joins("JOIN build_runs ON build_runs.uuid = artifacts.build_run_id AND build_runs.pipeline_run_id = artifacts.pipeline_run_id").
+		Where(sources).
+		Where("pipeline_node_runs.type = ? AND pipeline_node_runs.department_id = ? AND build_runs.department_id = ? AND artifacts.department_id = ?", model.WorkflowNodeBuild, run.DepartmentID, run.DepartmentID, run.DepartmentID).
+		Where("pipeline_node_runs.pipeline_run_id = ? AND pipeline_node_runs.project_id = ? AND pipeline_node_runs.node_id IN ? AND pipeline_node_runs.status IN ?", run.ID, run.ProjectID, prior, []model.PipelineRunStatus{model.PipelineRunSucceeded, model.PipelineRunSkipped}).
+		Where("artifacts.project_id = ? AND artifacts.application_id = ? AND artifacts.kind = ? AND artifacts.storage_kind = ? AND artifacts.status = ?", run.ProjectID, run.ApplicationID, model.ArtifactKindOCIImage, model.ArtifactStorageKindRegistry, model.ArtifactStatusAvailable).
+		Where("build_runs.project_id = ? AND build_runs.application_id = ? AND build_runs.commit_sha = ? AND build_runs.status = ?", run.ProjectID, run.ApplicationID, run.CommitSHA, model.BuildRunStatusSucceeded).Find(&images).Error
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	tags := map[string]bool{}
+	var selected *model.Artifact
 	for _, image := range images {
+		if image.PipelineRunID != run.ID && run.Trigger != "retry" {
+			plan := prepared.snapshot.BuildPlans[image.NodeID]
+			if selected != nil || image.ID != run.ArtifactID || plan.ID == "" || plan.ID != image.BuildPlanID || image.ImageRegistryID == "" || image.ImageRegistryID != plan.ImageRegistryID {
+				return "", nil, ErrKubernetesRegistryTag
+			}
+			selected = &image.Artifact
+		}
 		named, err := reference.ParseNormalizedNamed(image.Name)
 		if err != nil {
-			return "", ErrKubernetesRegistryTag
+			return "", nil, ErrKubernetesRegistryTag
 		}
 		tagged, ok := named.(reference.NamedTagged)
 		if !ok {
-			return "", ErrKubernetesRegistryTag
+			return "", nil, ErrKubernetesRegistryTag
 		}
 		tags[tagged.Tag()] = true
 	}
 	if len(tags) == 1 {
 		for tag := range tags {
-			return tag, nil
+			return tag, selected, nil
 		}
 	}
-	return "", ErrKubernetesRegistryTag
+	return "", nil, ErrKubernetesRegistryTag
 }
 
 func kubernetesRegistryArtifact(node model.WorkflowNode, inputs []workflowRegistryInput, registry model.ImageRegistry) (model.Artifact, error) {

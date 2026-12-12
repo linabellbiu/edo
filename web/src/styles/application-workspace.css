@@ -62,6 +62,14 @@
 .apps-resource-switch button:hover, .apps-resource-switch button.is-selected { color: var(--edo-primary); background: var(--edo-primary-soft); }
 .apps-resource-switch button.is-selected { border-color: color-mix(in srgb, var(--edo-primary) 30%, var(--edo-border)); }
 .apps-count { font-size: 12px; font-variant-numeric: tabular-nums; }
+.apps-table .apps-status, .apps-table .apps-cell-stack .apps-time { white-space: normal; }
+@container applications (max-width: 1280px) {
+  .apps-table :deep(.ant-table-thead > tr > th),
+  .apps-table :deep(.ant-table-tbody > tr.apps-table-row > td) { padding-inline: 8px; }
+  .apps-mark { display: none; }
+  .apps-resource-switch button { gap: 2px; padding-inline: 4px; }
+  .apps-run-context { gap: 6px; }
+}
 .apps-details-content { overflow: hidden; border: 1px solid var(--edo-border); border-radius: 7px; background: var(--edo-surface); }
 .apps-workflow-table :deep(.ant-table-thead > tr > th) { padding: 8px 12px; background: var(--edo-surface-soft); }
 .apps-workflow-table :deep(.ant-table-tbody > tr > td) { height: 48px; padding: 9px 12px; border-bottom-color: var(--edo-border); white-space: nowrap; }

@@ -167,6 +167,109 @@ func TestKubernetesRegistryVariableTagRequiresActualUniquePriorBuild(t *testing.
 	}
 }
 
+// 使用选版入口交给调度器的真实字段，在运行中创建跳过记录和下一阶段的部署任务。
+func (f *kubernetesRegistryFixture) startWithSelectedImage(t *testing.T, trigger, sourceNode string) model.Artifact {
+	t.Helper()
+	run := &f.prepared.run
+	build := model.WorkflowNode{ID: "build", Type: model.WorkflowNodeBuild, Config: model.WorkflowNodeConfig{BuildPlanID: "shared-plan"}}
+	snapshot := &f.prepared.snapshot
+	snapshot.Stages = append([]model.WorkflowStage{{ID: "build-stage", Tasks: []model.WorkflowNode{build}}}, snapshot.Stages...)
+	snapshot.BuildPlans = map[string]workflowBuildPlanSnapshot{build.ID: {ID: build.Config.BuildPlanID, Kind: model.BuildPlanDockerfile, ImageRegistryID: f.registry.ID}}
+	f.saveSnapshot(t)
+	producer := model.BuildRun{
+		ID: uuid.NewString(), PipelineRunID: uuid.NewString(), WorkflowNodeID: sourceNode, BuildPlanID: build.Config.BuildPlanID,
+		ProjectID: run.ProjectID, DepartmentID: run.DepartmentID, ApplicationID: run.ApplicationID, Ref: run.Ref, CommitSHA: run.CommitSHA,
+		Status: model.BuildRunStatusSucceeded, ProducerKind: model.BuildRunProducerDockerfile,
+	}
+	digest := "sha256:" + strings.Repeat("a", 64)
+	image := model.Artifact{
+		ID: uuid.NewString(), PipelineRunID: producer.PipelineRunID, BuildRunID: producer.ID, ProjectID: run.ProjectID, DepartmentID: run.DepartmentID, ApplicationID: run.ApplicationID,
+		Kind: model.ArtifactKindOCIImage, StorageKind: model.ArtifactStorageKindRegistry, Status: model.ArtifactStatusAvailable, ImageRegistryID: f.registry.ID,
+		Name: "api:previous-release", ImageRef: strings.TrimPrefix(f.registry.Endpoint, "http://") + "/team/api@" + digest, Digest: digest,
+	}
+	component := model.PipelineRunRepository{ID: uuid.NewString(), PipelineRunID: run.ID, RepositoryID: f.prepared.application.RepositoryID, Ref: run.Ref, CommitSHA: run.CommitSHA}
+	for _, row := range []any{&producer, &image, &component} {
+		if err := f.s.db.WithContext(f.ctx).Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.s.db.Model(run).Updates(map[string]any{"trigger": trigger, "artifact_id": image.ID, "image": image.ImageRef, "current_node_id": build.ID, "status": model.PipelineRunReady, "stage": "task_succeeded"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	started, err := f.s.advanceParallelRun(f.ctx, run, snapshot, "admin", "")
+	if err != nil || started.CurrentNodeID != f.prepared.node.ID || started.ExecutionJobID == "" {
+		t.Fatalf("沿用制品没有进入部署任务: %v", err)
+	}
+	var skipped model.PipelineNodeRun
+	if err = f.s.db.First(&skipped, "pipeline_run_id = ? AND node_id = ?", run.ID, build.ID).Error; err != nil || skipped.ArtifactID != image.ID || skipped.Status != model.PipelineRunSkipped {
+		t.Fatalf("跳过的构建未固定所选制品: %v", err)
+	}
+	return image
+}
+
+func TestKubernetesRegistrySelectedImageReusesExactArtifact(t *testing.T) {
+	for _, tc := range []struct{ trigger, producerNode string }{{"manual", "build"}, {"manual", "other-workflow-build"}, {"release_plan", "build"}} {
+		t.Run(tc.trigger+"/"+tc.producerNode, func(t *testing.T) {
+			f := newKubernetesRegistryFixture(t, "${EDO_IMAGE_TAG}")
+			image := f.startWithSelectedImage(t, tc.trigger, tc.producerNode)
+			run := f.prepared.run
+			payload := DeployTaskPayload{PipelineRunID: run.ID, WorkflowNodeID: f.prepared.node.ID}
+			for attempt := 0; attempt < 2; attempt++ {
+				loaded, err := f.s.loadExecution(context.Background(), payload, run.ExecutionJobID)
+				if err != nil {
+					t.Fatalf("沿用已选镜像失败: %v", err)
+				}
+				if loaded.run.Ref != run.Ref || loaded.run.CommitSHA != run.CommitSHA || loaded.node.Config.DeploymentInputs[0].Tag != "previous-release" ||
+					loaded.artifact.ImageRef != image.ImageRef || f.heads.Load() != 1 {
+					t.Fatal("部署未保留选定版本和镜像，或任务重投重复解析了 Tag")
+				}
+			}
+		})
+	}
+}
+
+func TestKubernetesRegistrySelectedImageRejectsChangedSource(t *testing.T) {
+	for _, mutation := range []string{"其他应用", "制品不一致", "其他方案", "其他分支", "其他提交", "非跳过节点", "制品已撤回", "解析期间撤回", "同名Tag已覆盖"} {
+		t.Run(mutation, func(t *testing.T) {
+			f := newKubernetesRegistryFixture(t, "${EDO_IMAGE_TAG}")
+			image := f.startWithSelectedImage(t, "manual", "build")
+			run, db := f.prepared.run, f.s.db
+			var err error
+			var expectedHeads int32
+			switch mutation {
+			case "其他应用":
+				err = db.Model(&image).Update("application_id", "another-app").Error
+			case "制品不一致":
+				err = db.Model(&run).Update("artifact_id", "different-artifact").Error
+			case "其他方案", "其他分支", "其他提交":
+				field := map[string]string{"其他方案": "build_plan_id", "其他分支": "ref", "其他提交": "commit_sha"}[mutation]
+				err = db.Model(&model.BuildRun{}).Where("uuid = ?", image.BuildRunID).Update(field, "different").Error
+			case "非跳过节点":
+				err = db.Model(&model.PipelineNodeRun{}).Where("pipeline_run_id = ? AND node_id = ?", run.ID, "build").Update("status", model.PipelineRunSucceeded).Error
+			case "制品已撤回":
+				err = db.Model(&image).Update("status", model.ArtifactStatusExpired).Error
+			case "解析期间撤回":
+				expectedHeads = 1
+				f.beforeManifest = func(*http.Request) {
+					if err := db.Model(&image).Update("status", model.ArtifactStatusExpired).Error; err != nil {
+						t.Error(err)
+					}
+				}
+			case "同名Tag已覆盖":
+				expectedHeads = 1
+				f.revision.Store(1)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = f.s.loadExecution(context.Background(), DeployTaskPayload{PipelineRunID: run.ID, WorkflowNodeID: f.prepared.node.ID}, run.ExecutionJobID)
+			if !errors.Is(err, ErrDeploymentInputs) || f.heads.Load() != expectedHeads {
+				t.Fatalf("失效来源未被阻止或意外访问仓库: requests=%d err=%v", f.heads.Load(), err)
+			}
+		})
+	}
+}
+
 func TestKubernetesRegistryRetryTagOnlyUsesTheAccurateOriginalRun(t *testing.T) {
 	for _, accurateSource := range []bool{true, false} {
 		t.Run(fmt.Sprint("accurate=", accurateSource), func(t *testing.T) {

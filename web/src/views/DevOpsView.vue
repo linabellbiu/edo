@@ -113,7 +113,7 @@ type ReleasePlanGroup=NonNullable<ReleasePlan['groups']>[number]
 type ReleasePlanGroupApplication=ReleasePlanGroup['applications'][number]
 interface GitRef{name:string;sha:string}
 interface ManualArtifact{id:string;name:string;kind:'oci_image'|'file_bundle';digest:string;build_plan_id:string;ref?:string;commit_sha?:string;created_at:string}
-interface RefResult{branches:GitRef[];tags:GitRef[];manual_sources?:Array<{id:string;name:string;environment?:string}>;artifacts?:ManualArtifact[];reference_error?:string}
+interface RefResult{branches:GitRef[];tags:GitRef[];manual_sources?:Array<{id:string;name:string;environment?:string}>;artifacts?:ManualArtifact[];reference_error?:string;permission_warnings?:string[]}
 interface RetryArtifactGroup{node_id:string;node_name:string;artifacts:ManualArtifact[]}
 interface RetryRunOptions{ref:string;commit_sha:string;commit_message?:string;build_nodes:RetryArtifactGroup[]}
 type PlanExecutionLoadState='idle'|'loading'|'ready'|'blocked'|'error'
@@ -162,6 +162,7 @@ const retryOpen=ref(false),retryLoading=ref(false),retrySubmitting=ref(false),re
 let retryRequestRevision=0
 const stoppingRunID=ref('')
 const manualPicker=reactive({open:false,applicationID:'',workflowID:''})
+const manualPermissionWarnings=ref<string[]>([])
 const rollbackDialog=reactive({open:false,sourceID:'',pipelineRunID:''})
 const releasePlanEditorOpen=ref(false),releasePlanEditorPlan=ref<ReleasePlan|null>(null),releasePlanMutationID=ref('')
 const releasePlanAddApplicationOpen=ref(false),releasePlanAddApplicationPlanID=ref(''),releasePlanAddApplicationGroupID=ref(''),releasePlanAddApplicationIDs=ref<string[]>([])
@@ -208,6 +209,14 @@ const DEFAULT_RUNTIME_IMAGE='alpine:3.22'
 const runtimeImageOptions=['alpine:3.22','node:24-alpine','golang:1.26-alpine','maven:3.9-eclipse-temurin-21-alpine'].map(value=>({value}))
 const buildForm=reactive({name:'',kind:'dockerfile' as 'dockerfile'|'script',description:'',script:'',dockerfile_path:'Dockerfile',context_path:'.',working_directory:'.',artifact_path:'',runtime_image:DEFAULT_RUNTIME_IMAGE,image_registry_id:'',target_stage:'',platform:'linux/amd64',pull:true,cache_enabled:true,timeout_seconds:1800})
 const registryForm=reactive({name:'',provider:'generic' as RegistryProvider,endpoint:'https://',namespace:'',username:'',credential:'',allow_insecure_http:false})
+const buildPlanNameError=computed(()=>{
+ // 与服务端 strings.TrimSpace 和 validResourceName 一致，按 Unicode 字符计数。
+ const name=buildForm.name.replace(/^\p{White_Space}+|\p{White_Space}+$/gu,'')
+ if(!name)return t('buildPlanName.required')
+ if([...name].length>128)return t('buildPlanName.tooLong')
+ if(!/^[A-Za-z0-9\p{Script=Han}]/u.test(name))return t('buildPlanName.invalidStart')
+ return /[^A-Za-z0-9\p{Script=Han}_. -]/u.test(name)?t('buildPlanName.invalidCharacter'):''
+})
 const dockerHubRegistry=computed(()=>registryForm.provider==='docker_hub')
 const selectedBuildRegistry=computed(()=>registries.value.find(item=>item.id===buildForm.image_registry_id))
 const buildImagePathPreview=computed(()=>{
@@ -624,13 +633,13 @@ watch([applicationSearch,applicationFilter],()=>{applicationPageState.current=1}
 watch(()=>applicationCards.value.map(card=>card.application.id).join(','),()=>{if(applicationDrawerID.value&&!applicationDrawerCard.value)closeApplicationDetails()})
 const expandedApplicationIDs=computed(()=>visibleApplicationCards.value.filter(card=>applicationDetailsOpen(card.application.id)).map(card=>card.application.id))
 const applicationColumns=computed(()=>[
- {key:'application',title:t('applicationWorkspace.columns.application'),width:230},
- {key:'repository',title:t('applicationCard.repository'),width:180},
- {key:'run',title:t('applicationCard.latestRun'),width:380},
- {key:'status',title:t('applicationCard.currentNode'),width:150},
- {key:'sync',title:t('applicationCard.codeStatus'),width:125},
- {key:'resources',title:t('applicationWorkspace.columns.resources'),width:285},
- {key:'actions',title:t('applicationWorkspace.columns.actions'),width:165,fixed:'right' as const,align:'right' as const},
+ {key:'application',title:t('applicationWorkspace.columns.application'),width:134},
+ {key:'repository',title:t('applicationCard.repository'),width:104},
+ {key:'run',title:t('applicationCard.latestRun'),width:210},
+ {key:'status',title:t('applicationCard.currentNode'),width:90},
+ {key:'sync',title:t('applicationCard.codeStatus'),width:86},
+ {key:'resources',title:t('applicationWorkspace.columns.resources'),width:auth.canAny(['delivery_variable.read'])?218:170},
+ {key:'actions',title:t('applicationWorkspace.columns.actions'),width:canExecute.value?156:70,fixed:'right' as const,align:'right' as const},
 ].filter(column=>column.key!=='actions'||canExecute.value||canUpdate.value||applications.value.some(item=>canDeleteApplication(item)||canAssignApplication(item))))
 const applicationWorkflowColumns=computed(()=>[
  {key:'name',title:t('applicationCard.workflow'),width:300},
@@ -1617,7 +1626,7 @@ async function save(){
    method=resourceID?'put':'post'
   }
   if(props.section==='build-plans'){
-   if(!buildForm.name.trim()){message.error('请输入构建方案名称');return}
+   if(buildPlanNameError.value){message.error(buildPlanNameError.value);return}
    if(buildForm.kind==='dockerfile'&&(!buildForm.dockerfile_path.trim()||!buildForm.context_path.trim())){message.error('请填写 Dockerfile 路径和构建上下文');return}
    if(buildForm.kind==='dockerfile'&&buildImageDestination.value==='registry'&&!buildForm.image_registry_id){message.error('请选择镜像仓库');return}
 	   if(buildForm.kind==='script'&&!buildForm.script.trim()){message.error('请填写构建脚本');return}
@@ -1952,6 +1961,7 @@ function openTaskLogs(run:Pick<Run,'id'|'status'>,node:{id:string;name:string}){
 function openLogs(run:Pick<Run,'id'|'status'|'application_id'|'application'>){log.value={open:true,runID:run.id,nodeID:'',title:`流水线日志：${applicationName(run)}`,status:run.status}}
 function resetManualFlow(){
  commitOpen.value=false
+ manualPermissionWarnings.value=[]
  manualApplicationID.value=''
  manualWorkflowID.value=''
 	 commitOptions.value=[]
@@ -1969,7 +1979,14 @@ const manualApplicationOptions=computed(()=>applications.value.filter(applicatio
 const manualWorkflowOptions=computed(()=>applicationManualWorkflows(applications.value.find(application=>application.id===manualPicker.applicationID)).map(workflow=>({value:workflow.id,label:workflowDisplayName(workflow)})))
 function openManualPicker(){
  if(!auth.canAny(['pipeline_run.execute'])||!auth.canAny(['application.read'])||saving.value)return
- resetManualFlow();manualPicker.applicationID='';manualPicker.workflowID='';manualPicker.open=true
+ resetManualFlow();manualPicker.applicationID='';manualPicker.workflowID='';manualPicker.open=false
+ if(props.section==='release-plans'&&releaseView.value==='runs'&&runFilters.value.application){
+  const {application,workflow}=runFilters.value
+  // 仅使用当前目录中的准确归属和状态；版本选择、制品选择和最终确认仍走同一入口。
+  if(workflow)return openManual(application,workflow)
+  if(applicationCanManualRelease(runScopeApplication.value))manualPicker.applicationID=application
+ }
+ manualPicker.open=true
 }
 function changeManualApplication(applicationID:string){manualPicker.applicationID=applicationID;manualPicker.workflowID=''}
 async function continueManualPicker(){
@@ -1980,7 +1997,7 @@ async function continueManualPicker(){
 async function openManual(applicationID:string,workflowID:string){
  if(saving.value)return
  const application=applications.value.find(item=>item.id===applicationID)
- const workflow=application?.workflows.find(item=>item.id===workflowID)
+ const workflow=application?.workflows?.find(item=>item.id===workflowID)
  const reason=manualWorkflowUnavailableReason(application,workflow)
  if(reason){message.warning(reason);return}
  resetManualFlow()
@@ -1990,28 +2007,38 @@ async function openManual(applicationID:string,workflowID:string){
 }
 async function nextManual(){
 	if(!manualApplicationID.value||!manualWorkflowID.value||saving.value)return
- const applicationID=manualApplicationID.value,workflowID=manualWorkflowID.value
+ const applicationID=manualApplicationID.value,workflowID=manualWorkflowID.value,scope=resourceScopeKey()
+ const current=()=>!planExecutionDisposed&&scope===resourceScopeKey()&&applicationID===manualApplicationID.value&&workflowID===manualWorkflowID.value
  saving.value=true
  try{
-			const data=(await client.get<RefResult>(`/applications/${applicationID}/workflows/${workflowID}/repository-refs`,{timeout:35000})).data
-  if(applicationID!==manualApplicationID.value||workflowID!==manualWorkflowID.value)return
+  const data=(await client.get<RefResult>(`/applications/${applicationID}/workflows/${workflowID}/repository-refs`,{timeout:35000,params:{manual_run:true}})).data
+  if(!current())return
+  const application=applications.value.find(item=>item.id===applicationID)
+  const reason=manualWorkflowUnavailableReason(application,application?.workflows?.find(item=>item.id===workflowID))
+  if(reason){message.warning(reason);return}
 	  commitOptions.value=[...(data.branches||[]).map(item=>({ref:`refs/heads/${item.name}`,name:item.name,sha:item.sha,kind:'branch' as const})),...(data.tags||[]).map(item=>({ref:`refs/tags/${item.name}`,name:item.name,sha:item.sha,kind:'tag' as const}))]
 	  manualArtifacts.value=data.artifacts||[]
 	  manualReferenceError.value=data.reference_error||''
+  manualPermissionWarnings.value=data.permission_warnings||[]
 	  manualSources.value=(data.manual_sources||[]).map(item=>({id:item.id,name:item.name,environment:item.environment}))
-  const application=applications.value.find(item=>item.id===manualApplicationID.value)
   selectedRef.value=commitOptions.value.find(item=>item.kind==='branch'&&item.name===application?.repository?.default_branch)?.ref||commitOptions.value.find(item=>item.kind==='branch')?.ref||commitOptions.value[0]?.ref||''
 	  selectedSource.value=manualSources.value[0]?.id||''
 	  manualExecutionMode.value=commitOptions.value.length?'code':'artifact'
 	  selectedArtifactID.value=manualArtifacts.value.length===1?manualArtifacts.value[0].id:''
 	  if((!commitOptions.value.length&&!manualArtifacts.value.length)||!manualSources.value.length){message.warning(t('manualRun.noVersionOrSource'));return}
   commitOpen.value=true
- }catch(error){message.error(apiErrorMessage(error))}finally{saving.value=false}
+ }catch(error){if(current())message.error(apiErrorMessage(error))}finally{saving.value=false}
 }
+watch([planExecutionScopeIdentity,()=>route.query.application,()=>route.query.workflow,releaseView],()=>{
+ manualPicker.open=false
+ resetManualFlow()
+},{flush:'sync'})
 async function executeCommit(){
  if(saving.value)return
+ const applicationID=manualApplicationID.value,workflowID=manualWorkflowID.value,scope=resourceScopeKey()
+ const current=()=>!planExecutionDisposed&&scope===resourceScopeKey()&&applicationID===manualApplicationID.value&&workflowID===manualWorkflowID.value
  const application=applications.value.find(item=>item.id===manualApplicationID.value)
- const reason=manualWorkflowUnavailableReason(application,application?.workflows.find(item=>item.id===manualWorkflowID.value))
+ const reason=manualWorkflowUnavailableReason(application,application?.workflows?.find(item=>item.id===manualWorkflowID.value))
  if(reason){message.warning(reason);return}
 	 const selected=commitOptions.value.find(item=>item.ref===selectedRef.value)
 	 const selectedArtifact=manualArtifacts.value.find(item=>item.id===selectedArtifactID.value)
@@ -2019,18 +2046,20 @@ async function executeCommit(){
 		 (manualExecutionMode.value==='code'&&!selected)||(manualExecutionMode.value==='artifact'&&!selectedArtifact))return
 	 saving.value=true
 	 try{
-			const selectionKey=[manualApplicationID.value,manualWorkflowID.value,manualExecutionMode.value,selected?.ref||'',selected?.sha||'',selectedArtifact?.id||'',selectedSource.value].join('\u0000')
+  const selectionKey=[applicationID,workflowID,manualExecutionMode.value,selected?.ref||'',selected?.sha||'',selectedArtifact?.id||'',selectedSource.value].join('\u0000')
+  const selection=manualExecutionMode.value==='artifact'?{artifact_id:selectedArtifact?.id,source_node_id:selectedSource.value}:{ref:selected?.ref,commit_sha:selected?.sha,source_node_id:selectedSource.value}
   if(!currentRun.value||currentRunSelectionKey.value!==selectionKey){
-		 currentRun.value=(await client.post<{pipeline_run:Run}>(`/applications/${manualApplicationID.value}/workflows/${manualWorkflowID.value}/pipeline-runs`)).data.pipeline_run
+   const run=(await client.post<{pipeline_run:Run}>(`/applications/${applicationID}/workflows/${workflowID}/pipeline-runs`)).data.pipeline_run
+   if(!current())return
+   currentRun.value=run
    currentRunSelectionKey.value=selectionKey
   }
-	  await client.post(`/pipeline-runs/${currentRun.value.id}/execute`,manualExecutionMode.value==='artifact'?{
-	   artifact_id:selectedArtifact?.id,source_node_id:selectedSource.value,
-	  }:{ref:selected?.ref,commit_sha:selected?.sha,source_node_id:selectedSource.value})
+  await client.post(`/pipeline-runs/${currentRun.value.id}/execute`,selection)
+  if(!current())return
   message.success(t('manualRun.started'))
   resetManualFlow()
   await refresh()
- }catch(error){message.error(apiErrorMessage(error))}finally{saving.value=false}
+ }catch(error){if(current())message.error(apiErrorMessage(error))}finally{saving.value=false}
 }
 function releasePlanTitle(plan:ReleasePlan){
  const legacyName=plan.name?.trim()
@@ -3121,7 +3150,9 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
  </div>
 </template>
 <template v-if="props.section==='build-plans'">
- <a-form-item label="名称" required><a-input v-model:value="buildForm.name" placeholder="例如 API 服务构建"/></a-form-item>
+ <a-form-item label="名称" required :validate-status="buildForm.name&&buildPlanNameError?'error':undefined" :help="buildForm.name&&buildPlanNameError||undefined">
+  <a-input v-model:value="buildForm.name" placeholder="例如 API 服务构建" :aria-invalid="Boolean(buildForm.name&&buildPlanNameError)"/>
+ </a-form-item>
  <BuildPlanFields :plan="buildForm as PipelineBuildPlan" :disabled="saving" :registries="registries.filter(item=>item.is_active)" v-model:image-destination="buildImageDestination" v-model:save-artifact="buildSaveArtifact" v-model:build-args-text="buildArgsText" v-model:environment-text="buildEnvironmentText" :edit-permission="editingID?'build_plan.update':'build_plan.create'" @change="Object.assign(buildForm,$event)"/>
  <a-form-item label="说明"><a-input v-model:value="buildForm.description" placeholder="说明适用应用或制品用途"/></a-form-item>
 </template>
@@ -3152,7 +3183,8 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 </a-modal>
 <a-modal v-model:open="commitOpen" :title="t('manualRun.versionTitle')" :confirm-loading="saving" :ok-button-props="{disabled:!selectedSource||(manualExecutionMode==='code'?!selectedRef:!selectedArtifactID)}" :ok-text="t('manualRun.confirm')" @ok="executeCommit" @cancel="resetManualFlow">
  <a-form layout="vertical">
-  <a-form-item :label="t('manualRun.title')"><strong>{{ applications.find(item=>item.id===manualApplicationID)?.name }} / {{ workflowDisplayName(applications.find(item=>item.id===manualApplicationID)?.workflows.find(item=>item.id===manualWorkflowID)) }}</strong></a-form-item>
+  <a-form-item :label="t('manualRun.title')"><strong>{{ applications.find(item=>item.id===manualApplicationID)?.name }} / {{ workflowDisplayName(applications.find(item=>item.id===manualApplicationID)?.workflows?.find(item=>item.id===manualWorkflowID)) }}</strong></a-form-item>
+  <a-alert v-if="manualPermissionWarnings.length" class="manual-release-note" type="warning" show-icon :message="manualPermissionWarnings.join(' ')"/>
   <a-alert class="manual-release-note" type="info" show-icon :message="manualExecutionMode==='artifact'?t('manualRun.artifactHint'):t('manualRun.executionHint')"/>
   <a-form-item v-if="manualSources.length" :label="t('manualRun.source')">
    <a-select v-model:value="selectedSource" :options="manualSourceOptions">

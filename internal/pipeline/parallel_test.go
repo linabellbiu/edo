@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"edo/internal/cicd"
 	"edo/internal/dockerengine"
 	"edo/internal/model"
@@ -20,6 +22,130 @@ func (f parallelScriptRunner) RunScriptContainer(ctx context.Context, in dockere
 
 func parallelShell(id string) model.WorkflowNode {
 	return model.WorkflowNode{ID: id, Type: model.WorkflowNodeShell, Name: id, Config: model.WorkflowNodeConfig{Script: id, RuntimeImage: model.DefaultRuntimeImage, WorkingDirectory: ".", TimeoutSeconds: 30}}
+}
+
+func TestParallelSingleTaskPhaseUpdatesParent(t *testing.T) {
+	for _, tc := range []struct {
+		name, suffix string
+	}{
+		{name: "单任务"},
+		{name: "同阶段另一个任务预检失败", suffix: "；本阶段存在失败任务，其他独立任务继续执行"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			task := parallelShell("first")
+			task.Name = "检查代码"
+			snapshot := workflowSnapshot{SchemaVersion: 1, ExecutionVersion: 2, Source: model.WorkflowNode{ID: "source", Type: model.WorkflowNodeTrigger}, Stages: []model.WorkflowStage{{ID: "checks", Tasks: []model.WorkflowNode{task}}}}
+			if tc.suffix != "" {
+				snapshot.Stages[0].Tasks = append(snapshot.Stages[0].Tasks, parallelShell("invalid"))
+				snapshot.TaskFailures = map[string]string{"invalid": "预检失败"}
+			}
+			s, db, _, run := newBuildExecutorTestRun(t, snapshot.Source, snapshot, map[string]string{"code.txt": "source"})
+			parent, err := s.AdvanceRun(ctx, run.ID, "admin", "")
+			if err != nil || parent.Stage != "queued" || parent.CurrentNodeID != task.ID {
+				t.Fatalf("任务未正常排队: %+v %v", parent, err)
+			}
+			execution, found, err := s.loadNodeExecution(ctx, run.ID, parent.ExecutionJobID, task.ID)
+			if err != nil || !found {
+				t.Fatalf("无法读取当前执行任务: %v", err)
+			}
+			var startedAt time.Time
+			for _, phase := range []struct{ stage, message string }{
+				{"checkout", "正在拉取代码"},
+				{"build", "正在构建镜像"},
+				{"deploy", strings.Repeat("镜", 260)},
+			} {
+				if err := s.updateExecutionPhase(ctx, execution, phase.stage, phase.message); err != nil {
+					t.Fatal(err)
+				}
+				var saved model.PipelineRun
+				var node model.PipelineNodeRun
+				if err := db.First(&saved, "uuid = ?", run.ID).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := db.First(&node, "pipeline_run_id = ? AND node_id = ?", run.ID, task.ID).Error; err != nil {
+					t.Fatal(err)
+				}
+				if saved.Status != model.PipelineRunRunning || saved.Stage != phase.stage || saved.CurrentNodeID != task.ID || saved.ExecutionJobID != node.JobID || !saved.UpdatedAt.Equal(node.UpdatedAt) {
+					t.Fatalf("流水线未跟随当前任务更新: %+v", saved)
+				}
+				if node.Stage != phase.stage || node.Message != phase.message || execution.Message != phase.message || node.StartedAt == nil || !startedAt.IsZero() && !node.StartedAt.Equal(startedAt) {
+					t.Fatalf("任务进度或首次开始时间不正确: %+v", node)
+				}
+				startedAt = *node.StartedAt
+				want := []rune("当前任务：检查代码；" + phase.message)
+				if saved.Message != string(want[:min(len(want), 255-len([]rune(tc.suffix)))])+tc.suffix {
+					t.Fatalf("流水线进度或失败提示不正确: %q", saved.Message)
+				}
+			}
+		})
+	}
+}
+
+func TestParallelRejectedTaskPhaseLeavesBothRecordsIntact(t *testing.T) {
+	writeErr := errors.New("流水线更新失败")
+	for _, tc := range []struct {
+		name          string
+		parent, child map[string]any
+		failWrite     bool
+	}{
+		{name: "停止中", parent: map[string]any{"stage": stoppingStage}},
+		{name: "已取消", parent: map[string]any{"status": model.PipelineRunCanceled}},
+		{name: "已失败", parent: map[string]any{"status": model.PipelineRunFailed}},
+		{name: "已完成", parent: map[string]any{"status": model.PipelineRunSucceeded}},
+		{name: "已换任务", parent: map[string]any{"current_node_id": "next"}},
+		{name: "已重新调度", parent: map[string]any{"execution_job_id": "next-job"}},
+		{name: "子任务已取消", child: map[string]any{"status": model.PipelineRunCanceled}},
+		{name: "父级写入出错", failWrite: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			snapshot := workflowSnapshot{SchemaVersion: 1, ExecutionVersion: 2, Source: model.WorkflowNode{ID: "source", Type: model.WorkflowNodeTrigger}, Stages: []model.WorkflowStage{{ID: "checks", Tasks: []model.WorkflowNode{parallelShell("first")}}}}
+			s, db, _, run := newBuildExecutorTestRun(t, snapshot.Source, snapshot, map[string]string{"code.txt": "source"})
+			parent, err := s.AdvanceRun(ctx, run.ID, "admin", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			execution, found, err := s.loadNodeExecution(ctx, run.ID, parent.ExecutionJobID, parent.CurrentNodeID)
+			if err != nil || !found {
+				t.Fatalf("无法读取当前执行任务: %v", err)
+			}
+			if tc.parent != nil {
+				if err := db.Model(parent).Updates(tc.parent).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.child != nil {
+				if err := db.Model(&model.PipelineNodeRun{}).Where("pipeline_run_id = ?", run.ID).Updates(tc.child).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := ErrInvalidWorkflowTransition
+			if tc.failWrite {
+				want = writeErr
+				const callback = "test:reject_parent_phase"
+				if err := db.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+					if tx.Statement.Table == "pipeline_runs" {
+						tx.AddError(writeErr)
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = db.Callback().Update().Remove(callback) })
+			}
+			if err := s.updateExecutionPhase(ctx, execution, "build", "迟到的进度"); !errors.Is(err, want) {
+				t.Fatalf("进度更新未按预期失败: %v", err)
+			}
+			var saved model.PipelineRun
+			var node model.PipelineNodeRun
+			if err := db.First(&saved, "uuid = ?", run.ID).Error; err != nil || saved.Stage != parent.Stage || saved.Message != parent.Message || saved.Status != parent.Status {
+				t.Fatalf("迟到的进度覆盖了流水线状态: %+v %v", saved, err)
+			}
+			if err := db.First(&node, "pipeline_run_id = ?", run.ID).Error; err != nil || node.Stage != "queued" || node.Message != "等待执行" || node.StartedAt != nil || execution.Stage != "queued" {
+				t.Fatalf("迟到的进度覆盖了任务状态: %+v %v", node, err)
+			}
+		})
+	}
 }
 
 func TestParallelManualGateRecordsCompletedMessage(t *testing.T) {
@@ -94,6 +220,11 @@ func TestParallelTasksExecuteTogetherAndWaitForStage(t *testing.T) {
 		close(release)
 		t.Fatal("并行任务共享了可变工作区")
 	}
+	var aggregate model.PipelineRun
+	if err := db.First(&aggregate, "uuid = ?", run.ID).Error; err != nil || aggregate.Stage != "parallel" || aggregate.Message != "当前阶段有 2 个任务正在执行" {
+		close(release)
+		t.Fatalf("单个任务进度覆盖了并行状态: %+v %v", aggregate, err)
+	}
 	var count int64
 	if err := db.Model(&model.PipelineNodeRun{}).Where("pipeline_run_id = ? AND node_id = ?", run.ID, third.ID).Count(&count).Error; err != nil || count != 0 {
 		close(release)
@@ -142,6 +273,13 @@ func TestParallelFailureKeepsSiblingResultAndPreventsFollowingStage(t *testing.T
 	other.ExecutionJobID = nodes[1].JobID
 	other.CurrentNodeID = nodes[1].NodeID
 	other.NodeExecution = true
+	if err = s.updateExecutionPhase(ctx, &other, "build", "正在执行独立检查"); err != nil {
+		t.Fatal(err)
+	}
+	var aggregate model.PipelineRun
+	if err = db.First(&aggregate, "uuid = ?", run.ID).Error; err != nil || aggregate.Stage != "parallel" || !strings.Contains(aggregate.Message, "存在失败任务") {
+		t.Fatalf("运行中任务覆盖了同阶段的失败提示: %+v %v", aggregate, err)
+	}
 	if err = s.completeNodeExecution(ctx, other, second, nil, nil); err != nil {
 		t.Fatalf("同阶段正常任务被失败任务阻断: %v", err)
 	}

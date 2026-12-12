@@ -7,7 +7,6 @@ import (
 
 	"gorm.io/gorm"
 
-	"edo/internal/access"
 	"edo/internal/database"
 	"edo/internal/model"
 )
@@ -67,20 +66,7 @@ func (s *Service) validateDeploymentOverrideNetworkPermission(ctx context.Contex
 	if !kubernetesNetworkSettingsDiffer(base, effective) {
 		return nil
 	}
-	scope, ok := database.DepartmentScopeFromContext(ctx)
-	if !ok || scope.UserID == "" || scope.ProjectID == "" {
-		s.logger.WarnContext(ctx, "修改部署阶段网络配置缺少操作者范围", "operation", "workflow_deployment_override_network", "deployment_plan_id", base.ID, "err", ErrKubernetesTemplatePermission)
-		return ErrKubernetesTemplatePermission
-	}
-	fresh, err := workflowInfrastructurePermissions(db, ctx, scope.UserID)
-	if err != nil || !fresh.Permissions["kubernetes.network.update"] {
-		if err == nil {
-			err = access.ErrAccessDelegationDenied
-		}
-		s.logger.WarnContext(ctx, "修改部署阶段网络配置权限不足", "operation", "workflow_deployment_override_network", "deployment_plan_id", base.ID, "user_id", scope.UserID, "project_id", scope.ProjectID, "err", err)
-		return ErrKubernetesTemplatePermission
-	}
-	return nil
+	return s.requireKubernetesTemplatePermissions(ctx, db, "workflow_deployment_override_network", false, true)
 }
 
 func kubernetesNetworkSettingsDiffer(base model.DeploymentPlan, effective *model.DeploymentPlan) bool {
@@ -206,29 +192,24 @@ func (s *Service) validateDeploymentOverridePatchPermission(ctx context.Context,
 	if override == nil || !model.HasWorkflowDeploymentOverride(&model.WorkflowDeploymentOverride{Kubernetes: override.Kubernetes}) {
 		return nil
 	}
-	var patch map[string]json.RawMessage
-	if err := json.Unmarshal(override.Kubernetes, &patch); err != nil {
+	network, err := deploymentPatchChangesNetwork(override.Kubernetes)
+	if err != nil {
 		s.logger.WarnContext(ctx, "解析阶段覆盖权限字段失败", "operation", "workflow_deployment_override_permission", "err", err)
 		return model.ErrDeploymentOverride
 	}
-	scope, ok := database.DepartmentScopeFromContext(ctx)
-	if !ok || scope.UserID == "" || scope.ProjectID == "" {
-		s.logger.WarnContext(ctx, "部署阶段覆盖缺少操作者范围", "operation", "workflow_deployment_override_permission", "err", ErrKubernetesTemplatePermission)
-		return ErrKubernetesTemplatePermission
+	return s.requireKubernetesTemplatePermissions(ctx, db, "workflow_deployment_override_permission", true, network)
+}
+
+func deploymentPatchChangesNetwork(value json.RawMessage) (bool, error) {
+	var patch map[string]json.RawMessage
+	if err := json.Unmarshal(value, &patch); err != nil {
+		return false, err
 	}
 	_, ports := patch["ports"]
 	_, nodePort := patch["node_port"]
 	_, serviceType := patch["service_type"]
 	_, externalName := patch["external_name"]
-	fresh, err := workflowInfrastructurePermissions(db, ctx, scope.UserID)
-	if err != nil || !fresh.Permissions["kubernetes.workload.update"] || ((ports || nodePort || serviceType || externalName) && !fresh.Permissions["kubernetes.network.update"]) {
-		if err == nil {
-			err = access.ErrAccessDelegationDenied
-		}
-		s.logger.WarnContext(ctx, "部署阶段覆盖修改权限不足", "operation", "workflow_deployment_override_permission", "user_id", scope.UserID, "project_id", scope.ProjectID, "err", err)
-		return ErrKubernetesTemplatePermission
-	}
-	return nil
+	return ports || nodePort || serviceType || externalName, nil
 }
 
 func kubernetesWorkloadSettingsDiffer(base model.DeploymentPlan, effective *model.DeploymentPlan) bool {
@@ -247,18 +228,5 @@ func kubernetesWorkloadSettingsDiffer(base model.DeploymentPlan, effective *mode
 }
 
 func (s *Service) requireWorkflowOverrideWorkloadPermission(ctx context.Context, db *gorm.DB) error {
-	scope, ok := database.DepartmentScopeFromContext(ctx)
-	if !ok || scope.UserID == "" || scope.ProjectID == "" {
-		s.logger.WarnContext(ctx, "修改已保存的阶段资源覆盖缺少操作者范围", "operation", "workflow_deployment_override_resource_change", "err", ErrKubernetesTemplatePermission)
-		return ErrKubernetesTemplatePermission
-	}
-	fresh, err := workflowInfrastructurePermissions(db, ctx, scope.UserID)
-	if err != nil || !fresh.Permissions["kubernetes.workload.update"] {
-		if err == nil {
-			err = access.ErrAccessDelegationDenied
-		}
-		s.logger.WarnContext(ctx, "修改已保存的阶段资源覆盖权限不足", "operation", "workflow_deployment_override_resource_change", "user_id", scope.UserID, "project_id", scope.ProjectID, "err", err)
-		return ErrKubernetesTemplatePermission
-	}
-	return nil
+	return s.requireKubernetesTemplatePermissions(ctx, db, "workflow_deployment_override_resource_change", true, false)
 }

@@ -29,11 +29,12 @@ type ManualRunSource struct {
 }
 
 type ManualRunOptions struct {
-	Branches       []repository.GitRef `json:"branches"`
-	Tags           []repository.GitRef `json:"tags"`
-	ManualSources  []ManualRunSource   `json:"manual_sources"`
-	Artifacts      []ManualRunArtifact `json:"artifacts"`
-	ReferenceError string              `json:"reference_error,omitempty"`
+	Branches           []repository.GitRef `json:"branches"`
+	Tags               []repository.GitRef `json:"tags"`
+	ManualSources      []ManualRunSource   `json:"manual_sources"`
+	Artifacts          []ManualRunArtifact `json:"artifacts"`
+	ReferenceError     string              `json:"reference_error,omitempty"`
+	PermissionWarnings []string            `json:"permission_warnings,omitempty"`
 }
 
 type ManualRunArtifact struct {
@@ -64,7 +65,7 @@ func (s *Service) ListApplicationRefs(ctx context.Context, applicationID string)
 	return s.listWorkflowRefs(ctx, application, application.Workflow)
 }
 
-func (s *Service) ListWorkflowRefs(ctx context.Context, applicationID, workflowID string) (ManualRunOptions, error) {
+func (s *Service) ListWorkflowRefs(ctx context.Context, applicationID, workflowID string, checkManualPermissions ...bool) (ManualRunOptions, error) {
 	application, err := s.FindApplication(ctx, applicationID)
 	if err != nil {
 		return ManualRunOptions{}, err
@@ -73,7 +74,11 @@ func (s *Service) ListWorkflowRefs(ctx context.Context, applicationID, workflowI
 	if err != nil {
 		return ManualRunOptions{}, err
 	}
-	return s.listWorkflowRefs(ctx, application, workflow)
+	options, err := s.listWorkflowRefs(ctx, application, workflow)
+	if err == nil && len(checkManualPermissions) > 0 && checkManualPermissions[0] && workflow.IsActive && len(options.ManualSources) > 0 {
+		options.PermissionWarnings = s.manualKubernetesWarnings(ctx, workflow)
+	}
+	return options, err
 }
 
 func (s *Service) listWorkflowRefs(ctx context.Context, application *model.Application, workflow *model.ReleaseWorkflow) (ManualRunOptions, error) {

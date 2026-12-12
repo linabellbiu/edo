@@ -7,6 +7,7 @@ import ts from 'typescript'
 import * as vue from 'vue'
 import * as instances from '../src/utils/deploymentInstances.ts'
 import * as compose from '../src/utils/composeRuntime.ts'
+import {runFilterModule} from './pipelineRunTestHarness.mjs'
 
 const source = readFileSync(new URL('../src/views/DevOpsView.vue', import.meta.url), 'utf8')
 const { outputText } = ts.transpileModule(compileScript(parse(source).descriptor, { id: 'application-workspace-test' }).content, {
@@ -15,16 +16,16 @@ const { outputText } = ts.transpileModule(compileScript(parse(source).descriptor
 const workflow = (id, name) => ({ id, name, is_active: true, source: { config: { branch: 'main', events: ['push'] } }, stages: [] })
 const application = (id, changes = {}) => ({ id, name: id, description: '', repository_id: 'repo', is_active: true, sync_status: 'synced', workflows: [workflow(`${id}-flow`, `${id} 流水线`)], ...changes })
 
-function harness({ allowed = true, executeAllowed = true, logsAllowed = true, terminalAllowed = true } = {}) {
+function harness({ allowed = true, executeAllowed = true, logsAllowed = true, terminalAllowed = true, section = 'applications', permissionWarnings = [] } = {}) {
   const requests = [], submissions = [], pending = [], runtimePending = [], errors = [], navigation = [], scrolls = [], confirmations = []
   const route = vue.reactive({ query: {} })
   let state
   const auth = vue.reactive({ authorizationState: 'ready', canAny: permissions => allowed && (!permissions.includes('pipeline_run.execute') || executeAllowed) && (!permissions.includes('cluster.read') || logsAllowed) && (!permissions.includes('terminal.open') || terminalAllowed) })
   const client = {
     post: (path, payload) => new Promise((resolve, reject) => { requests.push(path); submissions.push({ path, payload }); pending.push({ resolve, reject }) }),
-    get: async path => {
+    get: async (path, options) => {
       requests.push(path)
-      if (path.endsWith('/repository-refs')) return { data: { branches: [{ name: 'main', sha: 'commit-main' }], tags: [], manual_sources: [{ id: 'source', name: '代码源' }], artifacts: [{ id: 'old-artifact', name: '已有镜像', kind: 'oci_image' }] } }
+      if (path.endsWith('/repository-refs')) return { data: { branches: [{ name: 'main', sha: 'commit-main' }], tags: [], manual_sources: [{ id: 'source', name: '代码源' }], artifacts: [{ id: 'old-artifact', name: '已有镜像', kind: 'oci_image' }], permission_warnings: options?.params?.manual_run ? permissionWarnings : undefined } }
       if (path.endsWith('/runtime')) return new Promise((resolve, reject) => runtimePending.push({ resolve, reject }))
       return { data: { applications: [...state.applications.value], pipeline_runs: [...state.runs.value], deployment_plans: [...state.deploymentPlans.value], deployments: [...state.deployments.value], containers: [] } }
     },
@@ -41,13 +42,14 @@ function harness({ allowed = true, executeAllowed = true, logsAllowed = true, te
     '@/api/resources': { apiErrorMessage: () => '检查更新失败' },
     '@/utils/deploymentInstances': instances,
     '@/utils/composeRuntime': compose,
+    '@/utils/pipelineRunFilters': runFilterModule,
   }
   const module = { exports: {} }
   new Function('require', 'module', 'exports', 'document', 'localStorage', outputText)(name => modules[name] || {}, module, module.exports, {
     hidden: true,
     getElementById: id => ({ scrollIntoView: options => scrolls.push({ id, options }) }),
   }, { getItem: () => 'project-a' })
-  state = module.exports.default.setup({ section: 'applications' }, { expose() {} })
+  state = module.exports.default.setup({ section }, { expose() {} })
   state.applications.value = [application('api'), application('web', { is_active: false })]
   state.repositories.value = [{ id: 'repo', name: 'Platform' }]
   return { state, requests, submissions, pending, runtimePending, errors, navigation, route, scrolls, confirmations, auth }
@@ -267,6 +269,56 @@ test('运行页先显式选择应用和流水线，不默认取第一条；切�
   assert.equal(state.manualPicker.workflowID, '')
 })
 
+test('运行页已限定应用和流水线时直接选择版本，仍需用户确认才创建运行', async () => {
+  const permissionWarnings=['部署任务“应用发布”需要 Kubernetes 的「修改工作负载」权限。']
+  const {state,route,requests,submissions}=harness({section:'release-plans',permissionWarnings})
+  allowManual(state.applications.value[0],'first-flow')
+  allowManual(state.applications.value[0],'second-flow')
+  route.query={view:'runs',application:'api',workflow:'second-flow'}
+  await state.openManualPicker()
+  assert.equal(state.manualPicker.open,false)
+  assert.equal(state.manualWorkflowID.value,'second-flow')
+  assert.equal(state.commitOpen.value,true)
+  assert.deepEqual(state.manualPermissionWarnings.value,permissionWarnings)
+  assert.deepEqual(requests,['/applications/api/workflows/second-flow/repository-refs'])
+  assert.deepEqual(submissions,[])
+  route.query={view:'runs',application:'api'}
+  state.openManualPicker()
+  assert.equal(state.manualPicker.open,true)
+  assert.deepEqual(state.manualPermissionWarnings.value,[])
+  assert.equal(state.manualPicker.applicationID,'api')
+  assert.equal(state.manualPicker.workflowID,'')
+})
+
+test('限定的流水线停用、缺失、无手动触发或未获授权时不读取版本、不换用其他流水线',async()=>{
+  for(const variant of ['inactive','missing','unavailable','automatic','denied']){
+    const {state,route,requests}=harness({section:'release-plans',executeAllowed:variant!=='denied'})
+    const selected=allowManual(state.applications.value[0],'selected')
+    allowManual(state.applications.value[0],'other')
+    if(variant==='inactive')selected.is_active=false
+    if(variant==='automatic')selected.source.config.events=['push']
+    if(variant==='unavailable')state.applications.value[0].workflows=null
+    route.query={view:'runs',application:'api',workflow:variant==='missing'?'deleted':'selected'}
+    await state.openManualPicker()
+    assert.equal(state.commitOpen.value,false)
+    assert.equal(state.manualPicker.open,false)
+    assert.deepEqual(requests,[])
+  }
+})
+
+test('运行准备返回时原选择已失效，不以其他项目或清空后的版本继续提交', async () => {
+  const { state, route, submissions, pending } = harness({ section: 'release-plans' })
+  allowManual(state.applications.value[0])
+  route.query = { view: 'runs', application: 'api', workflow: 'second-flow' }
+  await state.openManualPicker()
+  const execution = state.executeCommit()
+  state.resetManualFlow()
+  pending[0].resolve({ data: { pipeline_run: { id: 'previous' } } })
+  await execution
+  assert.equal(submissions.length, 1)
+  assert.equal(state.currentRun.value, null)
+})
+
 test('没有执行或应用读取权限时不能从运行页打开手动执行选择', () => {
   for (const options of [{ allowed: false }, { executeAllowed: false }]) {
     const { state, requests } = harness(options)
@@ -384,6 +436,23 @@ test('应用详情工具栏保留流水线、部署实例与获权发布版本�
     const item = elements.find(node => node.tag === 'a-menu-item' && click(node) === handler)
     assert.ok(item, `列表菜单保留 ${handler}`)
     assert.ok(item.props.some(prop => prop.type === 7 && prop.name === 'if' && prop.exp?.content === 'canUpdate'))
+  }
+})
+
+test('1280 像素展开侧栏时，发布成员的关联资源和固定操作列同时可见', () => {
+  const { state, auth } = harness()
+  const permissions = vue.reactive(new Set(['application.read', 'application.execute', 'application.update', 'delivery_variable.read']))
+  auth.canAny = codes => codes.some(code => permissions.has(code))
+  const columns = state.applicationColumns.value
+  assert.deepEqual(columns.map(column => column.key), ['application', 'repository', 'run', 'status', 'sync', 'resources', 'actions'])
+  assert.equal(columns.at(-1).fixed, 'right')
+  // 展开侧栏、内容区两侧留白和表格边框占用的宽度。
+  const available = 1280 - 224 - 2 * 18 - 2
+  assert.ok(columns.reduce((width, column) => width + column.width, 0) <= available)
+  permissions.delete('delivery_variable.read')
+  permissions.delete('application.execute')
+  for (const key of ['resources', 'actions']) {
+    assert.ok(state.applicationColumns.value.find(column => column.key === key).width < columns.find(column => column.key === key).width)
   }
 })
 
