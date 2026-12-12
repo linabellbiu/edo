@@ -184,6 +184,7 @@ func newAuthTestRouter(t *testing.T, configure ...func(*Dependencies, *gorm.DB))
 	}
 	deploymentService := deployment.NewService(db, nil, nil, nil, nil, "", logger)
 	pipelineService.ConfigureExecution(nil, deploymentService, logger)
+	pipelineService.ConfigureDeliveryAccess(accessService)
 	pipelineService.ConfigureWorkflowRuntimeManager(authTestWorkflowRuntimeManager{})
 	testutil.CreateAdmin(t, db)
 	server := miniredis.RunT(t)

@@ -422,3 +422,32 @@ test('首次建连先保持checking待首条resync完成后进入ready，首连�
     assert.equal(fallback.store.authorizationState.value, 'ready')
   } finally { stopFallback() }
 })
+
+test('已经核验的 GET 持续拒绝时保留业务错误，后台核验发现撤权仍立即作废', async () => {
+  const h = harness(), stop = h.store.startPermissionSync()
+  const denied = readPath => h.window.dispatchEvent(new CustomEvent('edo:permissions-stale', { detail: { project: 'project-a', readPath } }))
+  const path = '/applications/a/operation-resources'
+  try {
+    denied(path)
+    assert.equal(h.store.authorizationState.value, 'checking')
+    h.requests[0].resolve(profile())
+    await tick()
+    assert.equal(h.store.authorizationState.value, 'ready')
+    h.advance(1100)
+    const start = h.freshness.length
+    denied(path)
+    assert.equal(h.store.authorizationState.value, 'ready')
+    assert.equal(h.requests.length, 2)
+    h.requests[1].resolve(profile())
+    await tick()
+    assert.deepEqual(h.freshness.slice(start), [])
+    h.advance(1100)
+    denied(path)
+    h.requests[2].resolve(profile([]))
+    await tick()
+    assert.equal(h.store.canAny(['cluster.read']), false)
+    assert.deepEqual(h.freshness.slice(start), [false, true])
+    denied(path)
+    assert.equal(h.store.authorizationState.value, 'checking')
+  } finally { stop() }
+})

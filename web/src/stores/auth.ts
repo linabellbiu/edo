@@ -256,8 +256,29 @@ export const useAuthStore = defineStore('auth', () => {
       if (!disposed && retry === undefined) retry = window.setTimeout(() => { retry = undefined; sync() }, 1000)
     }
     schedulePermissionSync = schedule
+    const rejectedReads = new Map<string, number>()
+    let lastProfile = ''
     const denied = (event: Event) => {
-      if ((event as CustomEvent<{ project: string }>).detail?.project !== selectedProject()) return
+      const detail = (event as CustomEvent<{ project: string; readPath?: string }>).detail
+      if (detail?.project !== selectedProject()) return
+      const profile = user.value && profileContext(user.value)
+      if (profile && profile !== lastProfile) {
+        rejectedReads.clear()
+        lastProfile = profile
+      }
+      if (profile && detail.readPath && authorizationReady.value && !document.hidden) {
+        // 同一权限范围完成核验后，重挂页面仍可能被拒绝。保留局部错误并后台复核，
+        // 避免再次卸载页面触发相同读取。真实授权变化仍由 applyProfile 立即作废。
+        const now = Date.now()
+        const previous = rejectedReads.get(detail.readPath)
+        if (previous !== undefined && now >= previous && now - previous < 15_000) {
+          sync()
+          return
+        }
+        rejectedReads.delete(detail.readPath)
+        if (rejectedReads.size >= 64) rejectedReads.delete(rejectedReads.keys().next().value!)
+        rejectedReads.set(detail.readPath, now)
+      }
       suspendAuthorization()
       // 在途核验会在响应后处理最新修订；合并突发拒绝，不另起并发请求。
       if (refresh?.subject === user.value && refresh.project === selectedProject() && refresh.revision === revision) return
@@ -269,6 +290,7 @@ export const useAuthStore = defineStore('auth', () => {
     // 只校准当前用户权限，不依赖业务通知权限，也不轮询业务列表。
     const interval = window.setInterval(sync, 60_000)
     const stopIdentity = watch([() => user.value?.id ?? '', identityRevision], ([id]) => {
+      rejectedReads.clear()
       const epoch = ++socketEpoch
       closeSocket?.()
       if (disposed || !id) return

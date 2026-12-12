@@ -128,7 +128,7 @@ test('Kubernetes 的项目级拒绝和未知403仍核验权限，集群错误码
       throw new axios.AxiosError('denied', 'ERR_BAD_REQUEST', config, undefined, { status: 403, config, data: { code } })
     }
     await assert.rejects(h.client.get(url), error => error.response?.status === 403)
-    assert.deepEqual(events, [{ project: 'project-a' }])
+    assert.deepEqual(events, [{ project: 'project-a', readPath: url }])
   }
 })
 
@@ -240,4 +240,12 @@ test('旧用户项目列表失败不向新用户显示过期错误', async t => 
   h.auth.authorizationState = 'ready'
   const old = h.state.reload(); h.auth.user.id = 'new-user'; fail(); await old
   assert.deepEqual(h.notifications, [])
+})
+
+test('拒绝事件区分只读路径，不传递查询参数', async () => {
+  const window = new EventTarget(), events = [], h = harness({ window })
+  window.addEventListener('edo:permissions-stale', event => events.push(event.detail))
+  h.client.defaults.adapter = async config => { throw new axios.AxiosError('denied', 'ERR_BAD_REQUEST', config, undefined, { status: 403, config }) }
+  await assert.rejects(h.client.get('/applications/a/operation-resources?version=x'))
+  assert.deepEqual(events, [{ project: 'project-a', readPath: '/applications/a/operation-resources' }])
 })
