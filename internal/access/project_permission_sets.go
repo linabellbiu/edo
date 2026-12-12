@@ -43,9 +43,13 @@ func projectPermissionSets(tx *gorm.DB, userID string, projectIDs []string, trac
 			inherited = append(inherited, id)
 		}
 	}
+	fields := "role_permissions.permission"
+	if trace != nil {
+		fields += ", role_permissions.role_id"
+	}
 	if len(inherited) > 0 {
 		var rules []struct{ RoleID, Permission string }
-		if err := tx.Model(&model.RolePermission{}).Select("role_permissions.role_id, role_permissions.permission").Joins("JOIN user_roles ON user_roles.role_id = role_permissions.role_id").Where("user_roles.user_id = ?", userID).Scan(&rules).Error; err != nil {
+		if err := tx.Model(&model.RolePermission{}).Select(fields).Joins("JOIN user_roles ON user_roles.role_id = role_permissions.role_id").Where("user_roles.user_id = ?", userID).Find(&rules).Error; err != nil {
 			return nil, err
 		}
 		for _, id := range inherited {
@@ -65,7 +69,7 @@ func projectPermissionSets(tx *gorm.DB, userID string, projectIDs []string, trac
 			trace.Mode = "independent"
 		}
 		var rules []struct{ ProjectID, RoleID, Permission string }
-		if err := tx.Model(&model.RolePermission{}).Select("project_member_roles.project_id, role_permissions.role_id, role_permissions.permission").Joins("JOIN project_member_roles ON project_member_roles.role_id = role_permissions.role_id").Where("project_member_roles.user_id = ? AND project_member_roles.project_id IN ?", userID, independentIDs).Scan(&rules).Error; err != nil {
+		if err := tx.Model(&model.RolePermission{}).Select("project_member_roles.project_id, "+fields).Joins("JOIN project_member_roles ON project_member_roles.role_id = role_permissions.role_id").Where("project_member_roles.user_id = ? AND project_member_roles.project_id IN ?", userID, independentIDs).Find(&rules).Error; err != nil {
 			return nil, err
 		}
 		for _, rule := range rules {
