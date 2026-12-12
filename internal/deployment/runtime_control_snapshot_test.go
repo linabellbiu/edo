@@ -72,8 +72,13 @@ func TestDockerControlPublishesStateAndDiscardsLateSnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := f.service
-	key := s.controlSnapshotKey(f.ctx, &f.record)
-	initial, err := s.readRuntimeState(f.ctx, &f.record)
+	// 快照键包含更新时间。与后台采集一致，使用数据库实际保存的时间精度。
+	record, err := s.currentDeployment(f.ctx, f.record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := s.controlSnapshotKey(f.ctx, record)
+	initial, err := s.readRuntimeState(f.ctx, record)
 	if err != nil || len(initial.usageContainers) != 1 {
 		t.Fatal("读取运行容器失败", err)
 	}
@@ -93,7 +98,7 @@ func TestDockerControlPublishesStateAndDiscardsLateSnapshots(t *testing.T) {
 	}
 	check(true, cache.SnapshotOK)
 	done := make(chan struct{})
-	go func() { defer close(done); s.collectDockerUsage(f.ctx, &f.record, key, initial) }()
+	go func() { defer close(done); s.collectDockerUsage(f.ctx, record, key, initial) }()
 	select {
 	case <-statsStarted:
 	case <-f.ctx.Done():
@@ -132,7 +137,7 @@ func TestDockerControlPublishesStateAndDiscardsLateSnapshots(t *testing.T) {
 	}
 	check(true, cache.SnapshotPending)
 	current, _ := s.runtimeSnapshots.Get(key, time.Now())
-	fresh, err := s.readRuntimeState(f.ctx, &f.record)
+	fresh, err := s.readRuntimeState(f.ctx, record)
 	if err != nil {
 		t.Fatal(err)
 	}

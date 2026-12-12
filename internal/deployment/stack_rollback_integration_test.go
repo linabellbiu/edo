@@ -62,14 +62,17 @@ func TestComposeStackRollbackIntegration(t *testing.T) {
 	if prior == current {
 		t.Fatal("升级镜像必须与原版本不同")
 	}
+	// 这些容器只执行 sleep，复用 Docker 默认网桥，避免临时项目额外分配宿主机子网。
 	content := func(image string) string {
 		return fmt.Sprintf(`services:
   api:
     image: %s
+    network_mode: bridge
     init: true
     command: [sleep, '300']
   cache:
     image: %s
+    network_mode: bridge
     init: true
     command: [sleep, '300']`, image, prior)
 	}
@@ -120,6 +123,9 @@ func TestComposeStackRollbackIntegration(t *testing.T) {
 	key, err := s.runtimeSnapshotKey(ctx, &source)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, published := s.publishRuntimeSample(key, nil, state); !published {
+		t.Fatal("未能发布首次采样的运行快照")
 	}
 	for range 2 {
 		s.collectDockerUsage(ctx, &source, key, state)
