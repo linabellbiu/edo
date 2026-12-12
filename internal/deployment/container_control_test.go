@@ -26,6 +26,7 @@ import (
 type containerControlFixture struct {
 	*runtimeAuthorizationFixture
 	writes                 atomic.Int32
+	statsRequests          atomic.Int32
 	states                 map[string]string
 	generations            map[string]int
 	configurationRevisions map[string]string
@@ -93,6 +94,20 @@ func newContainerControlFixture(t *testing.T) *containerControlFixture {
 			return
 		}
 		for id, state := range f.states {
+			if strings.HasSuffix(r.URL.Path, "/containers/"+id+"/stats") {
+				if state != "running" || r.URL.Query().Get("stream") != "false" || r.URL.Query().Has("one-shot") {
+					t.Errorf("容器采样范围或参数不正确: %s", r.URL)
+				}
+				f.statsRequests.Add(1)
+				at := time.Now().UTC()
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"id": id, "read": at, "preread": at.Add(-time.Second),
+					"cpu_stats":    map[string]any{"cpu_usage": map[string]uint64{"total_usage": 15}, "online_cpus": 2, "system_cpu_usage": 2000},
+					"precpu_stats": map[string]any{"cpu_usage": map[string]uint64{"total_usage": 10}, "system_cpu_usage": 1000},
+					"memory_stats": map[string]any{"usage": 2048, "stats": map[string]uint64{"inactive_file": 512}},
+				})
+				return
+			}
 			if strings.HasSuffix(r.URL.Path, "/containers/"+id+"/json") {
 				_ = json.NewEncoder(w).Encode(map[string]any{"Id": id, "Name": "/container-" + id[:1], "Image": "sha256:" + strings.Repeat("f", 64), "Config": map[string]any{"Labels": label(id), "Image": "alpine:3.22"}, "State": map[string]any{"Status": state, "Running": state == "running", "Health": map[string]any{"Status": "healthy"}, "ExitCode": 0, "StartedAt": fmt.Sprintf("2026-11-06T00:00:%02dZ", f.generations[id])}})
 				return

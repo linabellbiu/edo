@@ -91,6 +91,7 @@ func TestInventoryDetailsNeverFetchResourcesOnOpen(t *testing.T) {
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "web-1", Namespace: "demo", UID: types.UID("pod-1"), Labels: map[string]string{"app": "web"}, OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet", UID: revision.UID, Controller: &controller}}},
 		Spec:       corev1.PodSpec{NodeName: "worker", Containers: template.Spec.Containers},
+		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 	nodes, _ := ResourceType("nodes")
 	pods, _ := ResourceType("pods")
@@ -132,6 +133,15 @@ func TestInventoryDetailsNeverFetchResourcesOnOpen(t *testing.T) {
 	state, snapshot, err := service.CachedDeploymentState(read(), id, "demo", "web", "deployment-1")
 	if err != nil || state == nil || !state.Running || snapshot.CollectedAt == nil {
 		t.Fatalf("应用部署实例没有从同一快照读取: %+v %+v %v", state, snapshot, err)
+	}
+	seed(inventoryMetricDefinition("pods"), &unstructured.Unstructured{Object: map[string]any{
+		"metadata":   map[string]any{"name": "web-1", "namespace": "demo"},
+		"timestamp":  time.Now().UTC().Format(time.RFC3339Nano),
+		"containers": []any{map[string]any{"name": "web", "usage": map[string]any{"cpu": "500u", "memory": "12Mi"}}},
+	}})
+	background, _, err := service.CachedDeploymentState(WithInternalClusterAccess(read(), "resource-inventory"), id, "demo", "web", "deployment-1")
+	if err != nil || background == nil || background.UsageSample.CPUMillicores != 0.5 || background.UsageSample.MemoryBytes != 12<<20 {
+		t.Fatalf("后台没有按工作负载身份汇总 Pod 指标: %+v %v", background, err)
 	}
 	scope, err := service.DeploymentObservationScope(read(), id, "demo", "web")
 	if err != nil || scope == "" || scope != state.ObservationScope {

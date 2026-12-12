@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { loadFrontend } from './acceptanceHarness.mjs'
 
 const view = readFileSync(new URL('../src/views/DevOpsView.vue', import.meta.url), 'utf8')
 const css = readFileSync(new URL('../src/styles/application-workspace.css', import.meta.url), 'utf8')
@@ -36,10 +37,44 @@ test('行内操作包含日志、停止、重启、扩缩容与回退，K8s 日�
   assert.ok(inline.includes('openDeploymentRollback(record)') && inline.includes('deploymentRollbackTitle(record)'), '行内回退入口')
   assert.ok(view.includes("record.deployment_plan_kind==='compose_stack'?rollbackT('rollback.stackTitle'):rollbackT('rollback.title')"), '项目回退和上一镜像回退分开标注')
   assert.ok(view.includes('async function openKubernetesDeploymentLogs(record:DeploymentRecord)'))
-  assert.ok(view.includes("'/pods'"))
-  assert.ok(view.includes("'/logs/ws'"))
+  assert.ok(view.includes('readApplicationPods(record,request.signal'))
+  assert.ok(view.includes('applicationPodLogPath(record,pod,project)'))
+  assert.ok(!view.includes('item.name.startsWith(workload'))
   assert.ok(view.includes("kubernetes.workload.read"))
   assert.ok(view.includes('if(!pod){message.warning('), '没有运行中的 Pod 时必须明确提示')
+})
+
+test('应用内 Pod 列表按部署 UID 查询，固定日志的项目、Pod UID 和容器，拒绝同名重建或只读共享',async()=>{
+  const api=loadFrontend('../src/api/kubernetes.ts')
+  const record={id:'deploy',runtime_id:'cluster-a',namespace:'team',workload_name:'api',kubernetes_uid:'original',container_name:'server'}
+  const reads=[],signal=new AbortController().signal
+  const object={kind:'Deployment',metadata:{name:'api',uid:'original',namespace:'team',resourceVersion:'1'},spec:{template:{spec:{containers:[{name:'sidecar'},{name:'server'}]}}}}
+  const diagnostics={uid:'original',state:'ok',revisions:[
+    {uid:'rs-old',pods:[{uid:'old',name:'api-old',phase:'Running'}]},
+    {uid:'rs',current:true,pods:[{uid:'',name:'replaced'},{uid:'current',name:'api-current',phase:'Running'}]},
+  ]}
+  const client={get:async(url,{params})=>{reads.push([url,params]);return {data:url.endsWith('diagnostics')?diagnostics:{object}}}}
+  const {readApplicationPods,readApplicationWorkload,applicationPodLogPath}=loadFrontend('../src/utils/applicationWorkload.ts',{
+    '@/api/client':{__esModule:true,default:client},'@/api/kubernetes':api,
+  })
+  const base='/kubernetes/clusters/cluster-a/resources/deployments/api'
+  const detail=await readApplicationWorkload(record,signal,'changed')
+  assert.equal(detail.object,object)
+  const result=await readApplicationPods(record,signal,'changed')
+  assert.deepEqual(reads,[[base,{namespace:'team'}],[base+'/diagnostics',{namespace:'team',uid:'original'}]])
+  assert.deepEqual(result.items.map(item=>item.uid),['current','old'])
+  assert.equal(applicationPodLogPath(record,result.items[0],'selected'),'/api/v1/kubernetes/clusters/cluster-a/namespaces/team/pods/api-current/containers/server/logs/ws?project_id=selected&pod_uid=current')
+  for(const invalid of [{shared_read_only:true},{kubernetes_uid:''},{container_name:''}]){
+    await assert.rejects(readApplicationPods({...record,...invalid},signal,'changed'),api.KubeResourceChanged)
+    await assert.rejects(readApplicationWorkload({...record,...invalid},signal,'changed'),api.KubeResourceChanged)
+    assert.equal(applicationPodLogPath({...record,...invalid},result.items[0],'selected'),'')
+  }
+  assert.equal(reads.length,2)
+  for(const mismatch of [{container_name:'absent'},{kubernetes_uid:'new'},{namespace:'new'},{workload_name:'other'}]){
+    await assert.rejects(readApplicationWorkload({...record,...mismatch},signal,'changed'),api.KubeResourceChanged)
+  }
+  diagnostics.uid='replacement'
+  await assert.rejects(readApplicationPods(record,signal,'changed'),api.KubeResourceChanged)
 })
 
 test('停止与重启先二次确认，扩缩容使用真实运行时副本与 HPA 状态', () => {

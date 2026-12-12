@@ -7,14 +7,15 @@ import { podSpec, resourceURL, kubeTypes, listKubeResources, withFreshKubeResour
 import KubeKeyValues, { type KeyValue } from './KubeKeyValues.vue'
 import KubeConfigEntries from './KubeConfigEntries.vue'
 import KubeContainerFields from './KubeContainerFields.vue'
+import KubernetesResourceQuantityInput from './KubernetesResourceQuantityInput.vue'
 import KubeNamespaceResourceFields from './KubeNamespaceResourceFields.vue'
 import ASelect from './KubeEditorSelect.vue'
-import {containerForm,buildContainer,volumeForm,buildVolumes,workloadSettings,buildWorkloadSettings,type ContainerForm,type VolumeForm} from '@/utils/kubernetesWorkloadForm'
+import {containerForm,buildContainer,deploymentResourcePatch,volumeForm,buildVolumes,workloadSettings,buildWorkloadSettings,type ContainerForm,type VolumeForm} from '@/utils/kubernetesWorkloadForm'
 import { inspectConfigFile } from '@/utils/kubernetesConfig'
 import { ingressForm, ingressFormPatch, networkPolicyForm, networkPolicyFormPatch } from '@/utils/kubernetesNetworkForm'
 import { namespaceResourcePatch, readNamespaceResourceDraft, type NamespaceResourceDraft } from '@/utils/kubernetesNamespaceResources'
 
-const props = defineProps<{open:boolean; cluster:string; type:KubeType; namespace:string; object?:KubeObject; returnToDetails?:boolean; clusterName?:string; namespaceOptions?:string[]}>()
+const props = defineProps<{open:boolean; cluster:string; type:KubeType; namespace:string; object?:KubeObject; returnToDetails?:boolean; clusterName?:string; namespaceOptions?:string[]; resourceTarget?:{container:string;writable:boolean}}>()
 const emit = defineEmits<{'update:open':[value:boolean]; saved:[]}>()
 const { t } = useI18n({ useScope: 'global' })
 const saving = ref(false), confirming=ref(false),error = ref('')
@@ -32,7 +33,7 @@ const templateTab=computed({get:()=>templateTabs.includes(editorTab.value)?edito
 watch(editorTab,value=>{if(templateTabs.includes(value))lastTemplateTab.value=value},{flush:'sync'})
 let validationTab='basic',discardDialog:ReturnType<typeof Modal.confirm>|undefined,saveDialog:ReturnType<typeof Modal.confirm>|undefined
 let editorRevision=0,submitRevision=0,submitController:AbortController|undefined,disposed=false
-const editorIdentity=()=>JSON.stringify([props.open,props.cluster,props.namespace,props.type.resource,props.object?.metadata.uid,props.object?.metadata.name,props.object?.metadata.namespace])
+const editorIdentity=()=>JSON.stringify([props.open,props.cluster,props.namespace,props.type.resource,props.object?.metadata.uid,props.object?.metadata.name,props.object?.metadata.namespace,props.resourceTarget?.container,props.resourceTarget?.writable])
 const draft=()=>JSON.stringify({form,restartPolicy:restartPolicy.value,workloadOptions,namespaceDraft:namespaceDraft.value})
 const dirty=computed(()=>Boolean(initialDraft.value)&&draft()!==initialDraft.value)
 const storageClasses = ref<KubeObject[]>([]), classesLoading = ref(false), classesError = ref('')
@@ -59,6 +60,22 @@ const namespaceChoices = computed(() => {
 const networkReadOnly = computed(() => props.type.kind === 'Ingress' ? ingressForm(props.object).readonly : props.type.kind === 'NetworkPolicy' ? networkPolicyForm(props.object).readonly : false)
 const networkRulePreview = computed(() => JSON.stringify(props.object?.spec??{},null,2))
 const selectedContainer=computed(()=>form[activeContainerGroup.value][activeContainerIndex.value])
+const resourceContainer=computed(()=>form.containers.find(item=>item.name===props.resourceTarget?.container))
+const resourceReadonly=computed(()=>Boolean(props.resourceTarget&&(!props.resourceTarget.writable||!resourceContainer.value)))
+const resourceRows = [
+  { key: 'cpu', fields: ['cpuRequest', 'cpuLimit'] },
+  { key: 'memory', fields: ['memoryRequest', 'memoryLimit'] },
+] as const
+function amountLabel(key:'cpu'|'memory',index:number) {
+  return `${key==='cpu'?'CPU':t('k8s.nodeMemory')} · ${t(index===0?'k8s.resourceRequests':'k8s.resourceLimits')}`
+}
+function resourceSummary(container: ContainerForm) {
+  return ['resourceRequests','resourceLimits'].map((label,index)=>{
+    const cpu = index===0 ? container.cpuRequest : container.cpuLimit
+    const memory = index===0 ? container.memoryRequest : container.memoryLimit
+    return `${t('k8s.'+label)} · CPU ${cpu || '—'} / ${t('k8s.nodeMemory')} ${memory || '—'}`
+  })
+}
 function selectContainer(group:'containers'|'initContainers',index:number){activeContainerGroup.value=group;activeContainerIndex.value=index}
 function addContainer(group:'containers'|'initContainers'){
   if(saving.value||confirming.value)return
@@ -121,6 +138,10 @@ function mapping(rows: KeyValue[]) {
 function buildObject(): KubeObject {
   validationTab='basic'
   const original = props.object ?? {}, kind = props.type.kind
+  if (props.resourceTarget) {
+    try { return deploymentResourcePatch(original, props.resourceTarget.container, resourceContainer.value) }
+    catch (err) { throw new Error(t(err instanceof Error ? err.message : 'k8s.invalidResources')) }
+  }
   if (kind === 'Namespace' ? !namespaceName(form.name) : !/^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/.test(form.name)) {
     throw new Error(t(kind === 'Namespace' ? 'k8s.invalidNamespace' : 'k8s.invalidName'))
   }
@@ -241,7 +262,7 @@ function buildObject(): KubeObject {
   return object
 }
 async function save() {
-  if(saving.value||confirming.value||editing.value&&!dirty.value)return
+  if(resourceReadonly.value||saving.value||confirming.value||editing.value&&!dirty.value)return
   error.value=''
   let object:KubeObject
   try { object=buildObject() } catch (err) { error.value=err instanceof Error ? err.message : t('k8s.invalidForm');editorTab.value=validationTab;void nextTick(()=>errorPanel.value?.focus());return }
@@ -256,7 +277,10 @@ async function save() {
       if(matches()&&saveDialog===dialog){submitRevision++;submitController?.abort();submitController=undefined;saving.value=false;confirming.value=false;saveDialog=undefined}
     }
     const target = [props.clusterName, props.type.kind, namespace || t('k8s.clusterScope')].filter(Boolean).join(' / ')
-    const dialog=Modal.confirm({title:t('k8s.confirmTitle',{action:t('k8s.save'),name:form.name}),content:h('div',[h('p',target),h('p',t(props.type.kind==='Node'?'k8s.editNodeHint':'k8s.confirmHint'))]),okText:t('k8s.save'),cancelText:t('k8s.cancel'),maskClosable:false,closable:false,keyboard:true,onCancel:closed,afterClose:closed,async onOk(){
+    const content=resourceContainer.value
+      ? h('div',[h('p',`${target} / ${resourceContainer.value.name}`),...resourceSummary(resourceContainer.value).map(line=>h('p',line)),h('p',t('k8s.appPodImpact'))])
+      : h('div',[h('p',target),h('p',t(props.type.kind==='Node'?'k8s.editNodeHint':'k8s.confirmHint'))])
+    const dialog=Modal.confirm({title:t('k8s.confirmTitle',{action:t('k8s.save'),name:form.name}),content,okText:t('k8s.save'),cancelText:t('k8s.cancel'),maskClosable:false,closable:false,keyboard:true,onCancel:closed,afterClose:closed,async onOk(){
       if(!active||saving.value||!matches())return
       dialog.update?.({cancelButtonProps:{disabled:true},keyboard:false})
       try{return await submit(url,namespace,method,object,context)}
@@ -303,7 +327,7 @@ async function submit(url:string,namespace:string,method:string,object:KubeObjec
 
 <template>
   <!-- 复用 Modal 的焦点管理与关闭恢复；非空动效名保留首次开窗的焦点生命周期。 -->
-  <a-modal :open="open" :title="`${t(editing?'k8s.edit':'k8s.create')}${t(`k8s.type_${type.resource}`)}`" :width="workload?'min(1120px,96vw)':'min(800px,94vw)'" wrap-class-name="kube-resource-editor-modal" :focus-trigger-after-close="true" transition-name="kube-resource-editor-slide" mask-transition-name="" :mask-closable="!saving&&!confirming" :closable="!saving&&!confirming" :keyboard="!saving&&!confirming" @cancel="closeEditor">
+  <a-modal :open="open" :title="resourceTarget?t('k8s.appPodResources'):`${t(editing?'k8s.edit':'k8s.create')}${t(`k8s.type_${type.resource}`)}`" :width="resourceTarget?'min(560px,96vw)':workload?'min(1120px,96vw)':'min(800px,94vw)'" wrap-class-name="kube-resource-editor-modal" :focus-trigger-after-close="true" transition-name="kube-resource-editor-slide" mask-transition-name="" :mask-closable="!saving&&!confirming" :closable="!saving&&!confirming" :keyboard="!saving&&!confirming" @cancel="closeEditor">
     <div class="editor-context"><a-tag>{{ type.kind }}</a-tag><span v-if="clusterName" class="editor-target-name">{{ clusterName }}</span><span class="editor-target-name">{{ type.namespaced?(form.namespace||'—'):t('k8s.clusterScope') }}</span><strong v-if="editing">{{ object?.metadata.name }}</strong></div>
     <div v-if="error" ref="errorPanel" tabindex="-1" role="alert" class="editor-error"><a-alert type="error" show-icon :message="error" class="editor-alert" /></div>
     <a-form layout="vertical" :disabled="saving||confirming" @finish="save">
@@ -323,7 +347,25 @@ async function submit(url:string,namespace:string,method:string,object:KubeObjec
         <a-form-item :label="t('k8s.labels')"><KubeKeyValues v-model="form.labels" :disabled="saving||confirming" :compact="namespaceManagement" /></a-form-item>
         <a-form-item v-if="namespaceManagement" :label="t('k8s.annotations')"><KubeKeyValues v-model="form.annotations" :disabled="saving||confirming" compact /></a-form-item>
       </template>
-      <a-tabs v-if="workload" v-model:active-key="editorSection" :animated="false" class="workload-editor-tabs">
+      <template v-if="resourceTarget">
+        <section v-if="resourceContainer" class="resource-fields">
+          <h4>{{ t('k8s.container') }} · {{ resourceContainer.name }}</h4>
+          <template v-if="resourceReadonly">
+            <p v-for="line in resourceSummary(resourceContainer)" :key="line">{{ line }}</p>
+          </template>
+          <template v-else>
+            <div v-for="row in resourceRows" :key="row.key" class="form-grid">
+              <a-form-item v-for="(field,index) in row.fields" :key="field" :label="amountLabel(row.key,index)">
+                <KubernetesResourceQuantityInput v-model:value="resourceContainer[field]" :resource="row.key"
+                  :label="amountLabel(row.key,index)" :disabled="!editorActive" />
+              </a-form-item>
+            </div>
+            <p class="editor-hint">{{ t('k8s.appPodImpact') }}</p>
+          </template>
+        </section>
+        <a-alert v-else type="warning" :message="t('k8s.resourceChanged')" />
+      </template>
+      <a-tabs v-else-if="workload" v-model:active-key="editorSection" :animated="false" class="workload-editor-tabs">
         <a-tab-pane key="basic" :tab="t('k8s.basic')" force-render>
         <div class="form-grid"><a-form-item :label="t('k8s.name')" required><a-input :aria-label="t('k8s.name')" v-model:value="form.name" :disabled="editing" :maxlength="253" /></a-form-item><a-form-item v-if="type.namespaced" :label="t('k8s.namespace')" required><a-input :aria-label="t('k8s.namespace')" v-model:value="form.namespace" :disabled="editing" :maxlength="63" /></a-form-item></div>
         <a-form-item :label="t('k8s.labels')"><KubeKeyValues v-model="form.labels" :disabled="saving||confirming" /></a-form-item>
@@ -443,7 +485,8 @@ async function submit(url:string,namespace:string,method:string,object:KubeObjec
       </template>
       <template v-if="networkReadOnly"><a-alert type="info" show-icon :message="t('networkEditor.readonly')" /><h4 class="network-rule-heading">{{ t('networkEditor.originalRules') }}</h4><pre class="network-rule-preview" tabindex="0" role="region" :aria-label="t('networkEditor.originalRules')">{{ networkRulePreview }}</pre></template>
     </a-form>
-    <template #footer><div class="editor-footer"><span :class="{changed:dirty}">{{ t(dirty?'k8s.unsavedChanges':'k8s.noChanges') }}</span><a-button :disabled="saving||confirming" @click="closeEditor">{{ t(returnToDetails?'k8s.backToDetails':'k8s.cancel') }}</a-button><a-button type="primary" :loading="saving" :disabled="confirming&&!saving||editing&&!dirty" @click="save">{{ t('k8s.save') }}</a-button></div></template>
+    <slot v-if="resourceTarget" name="pods" :disabled="!editorActive" />
+    <template #footer><div class="editor-footer"><span :class="{changed:dirty}">{{ t(resourceReadonly?'k8s.appPodReadonly':dirty?'k8s.unsavedChanges':'k8s.noChanges') }}</span><a-button :disabled="saving||confirming" @click="closeEditor">{{ t(resourceReadonly?'k8s.close':returnToDetails?'k8s.backToDetails':'k8s.cancel') }}</a-button><a-button v-if="!resourceReadonly" type="primary" :loading="saving" :disabled="confirming&&!saving||editing&&!dirty" @click="save">{{ t('k8s.save') }}</a-button></div></template>
   </a-modal>
 </template>
 <style scoped>

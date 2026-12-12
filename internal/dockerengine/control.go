@@ -18,14 +18,15 @@ var (
 )
 
 type RuntimeState struct {
-	RuntimeID  string                `json:"runtime_id,omitempty"`
-	Kind       string                `json:"kind"`
-	ResourceID string                `json:"resource_id,omitempty"`
-	Name       string                `json:"name"`
-	State      string                `json:"state"`
-	Running    bool                  `json:"running"`
-	Count      int                   `json:"count"`
-	Services   []ComposeServiceState `json:"services,omitempty"`
+	RuntimeID                     string                `json:"runtime_id,omitempty"`
+	Kind                          string                `json:"kind"`
+	ResourceID                    string                `json:"resource_id,omitempty"`
+	Name                          string                `json:"name"`
+	State                         string                `json:"state"`
+	Running                       bool                  `json:"running"`
+	Count                         int                   `json:"count"`
+	Services                      []ComposeServiceState `json:"services,omitempty"`
+	managedTarget, managedRelease string
 }
 
 // ContainerRuntimeState 按发布快照中的固定容器名读取状态，不接受浏览器传入任意 Docker 资源。
@@ -189,10 +190,14 @@ func inspectContainerRuntimeState(ctx context.Context, apiClient *client.Client,
 	if result.Container.State == nil {
 		return RuntimeState{}, ErrRuntimeStateUnavailable
 	}
-	return RuntimeState{
+	state := RuntimeState{
 		Kind: "docker", ResourceID: result.Container.ID, Name: strings.TrimPrefix(result.Container.Name, "/"),
 		State: string(result.Container.State.Status), Running: result.Container.State.Running, Count: 1,
-	}, nil
+	}
+	if c := result.Container.Config; c != nil && c.Labels["edo.managed"] == "true" {
+		state.managedTarget, state.managedRelease = c.Labels["edo.deployment.target.id"], c.Labels["edo.deployment.id"]
+	}
+	return state, nil
 }
 
 func inspectComposeRuntimeState(ctx context.Context, apiClient *client.Client, targetID, serviceName string) (RuntimeState, error) {
@@ -204,6 +209,7 @@ func inspectComposeRuntimeState(ctx context.Context, apiClient *client.Client, t
 		return RuntimeState{}, ErrRuntimeResourceMissing
 	}
 	details := []ComposeContainerState{}
+	var release string
 	running := true
 	state := "running"
 	for _, item := range items {
@@ -220,6 +226,19 @@ func inspectComposeRuntimeState(ctx context.Context, apiClient *client.Client, t
 			detail.Image = c.Config.Image
 			detail.ImageDisplay = compactContainerImageReference(c.Config.Image)
 		}
+		// 旧容器或同项目下的临时任务不能计入本次发布的资源用量。
+		var owner string
+		if c.Config != nil && c.ID == item.ID {
+			labels := c.Config.Labels
+			if labels["com.docker.compose.project"] == composeProjectName(targetID) && labels["com.docker.compose.service"] == serviceName && !strings.EqualFold(labels["com.docker.compose.oneoff"], "true") {
+				owner = labels[composeReleaseLabel]
+			}
+		}
+		if len(details) == 0 {
+			release = owner
+		} else if owner != release {
+			release = ""
+		}
 		details = append(details, detail)
 		if !result.Container.State.Running {
 			running = false
@@ -233,5 +252,5 @@ func inspectComposeRuntimeState(ctx context.Context, apiClient *client.Client, t
 		}
 	}
 	sortContainerStates(details)
-	return RuntimeState{Kind: "compose", Name: serviceName, State: state, Running: running, Count: len(items), Services: []ComposeServiceState{{Name: serviceName, State: state, Count: len(items), ReadyCount: ready, Containers: details}}}, nil
+	return RuntimeState{Kind: "compose", Name: serviceName, State: state, Running: running, Count: len(items), Services: []ComposeServiceState{{Name: serviceName, State: state, Count: len(items), ReadyCount: ready, Containers: details}}, managedTarget: targetID, managedRelease: release}, nil
 }

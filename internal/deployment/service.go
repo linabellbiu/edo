@@ -139,6 +139,7 @@ type Service struct {
 	lockKeyPrefix    string
 	logger           *slog.Logger
 	runtimeSnapshots *cache.SnapshotStore[*RuntimeState]
+	runtimeUsage     *cache.SnapshotStore[[]model.RuntimeUsageSample]
 }
 
 func NewService(
@@ -162,6 +163,7 @@ func NewService(
 		lockKeyPrefix:    strings.TrimSuffix(strings.TrimSpace(lockKeyPrefix), ":"),
 		logger:           logger,
 		runtimeSnapshots: cache.NewSnapshotStore[*RuntimeState](2048, 45*time.Second, 5*time.Minute),
+		runtimeUsage:     cache.NewSnapshotStore[[]model.RuntimeUsageSample](2048, time.Minute, 5*time.Minute),
 	}
 }
 

@@ -24,6 +24,45 @@ function probeObject(form:ProbeForm,key:string){
  for(const field of ['initialDelaySeconds','periodSeconds','timeoutSeconds','successThreshold','failureThreshold'] as const){const n=form[field];if(!Number.isInteger(n)||n<(field==='initialDelaySeconds'?0:1)||key!=='readinessProbe'&&field==='successThreshold'&&n!==1)fail('invalidProbe');object[field]=n}
  return object
 }
+function applyContainerResources(object: KubeObject, form: ContainerForm) {
+ const resources = copy(object.resources ?? {})
+ for (const [field,suffix] of [['requests','Request'],['limits','Limit']] as const) {
+  const values = copy(resources[field] ?? {})
+  for (const resource of ['cpu','memory'] as const) {
+   const value = String(form[`${resource}${suffix}`]).trim()
+   if (value) {
+    if (parseKubeQuantity(value) === undefined) fail('invalidResources')
+    values[resource] = value
+   } else delete values[resource]
+  }
+  if (Object.keys(values).length) resources[field] = values
+  else delete resources[field]
+ }
+ for (const resource of ['cpu','memory']) {
+  const request = parseKubeQuantity(resources.requests?.[resource]), limit = parseKubeQuantity(resources.limits?.[resource])
+  if (request !== undefined && limit !== undefined && request > limit) fail('requestExceedsLimit')
+ }
+ if (Object.keys(resources).length) object.resources = resources
+ else delete object.resources
+}
+
+// Merge Patch 会整体替换容器数组。保留其他容器及未编辑的字段，不重建整个 Pod 模板。
+export function deploymentResourcePatch(original: KubeObject, containerName: string, form?: ContainerForm): KubeObject {
+ const {name, namespace, uid, resourceVersion} = original.metadata ?? {}
+ const containers = original.spec?.template?.spec?.containers
+ if (original.kind !== 'Deployment' || !uid || !name || !namespace || !resourceVersion || !containerName ||
+   !form || form.name !== containerName || !Array.isArray(containers) ||
+   containers.filter(item => item.name === containerName).length !== 1) fail('resourceChanged')
+ const updated = containers.map(item => {
+  if (item.name !== containerName) return item
+  const container = {...item}
+  applyContainerResources(container, form)
+  return container
+ })
+ return {apiVersion: original.apiVersion, kind: original.kind, metadata: {name, namespace, uid, resourceVersion},
+   spec: {template: {spec: {containers: updated}}}}
+}
+
 export function buildContainer(form:ContainerForm,init=false):KubeObject {
  if(!/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(form.name)||form.name.length>63||!form.image.trim())fail('imageRequired')
  const old=form.raw??{},object={...copy(old),name:form.name,image:form.image.trim()}
@@ -37,14 +76,7 @@ export function buildContainer(form:ContainerForm,init=false):KubeObject {
  object.env.push(...[...values].filter(([name])=>!written.has(name)).map(([name,value])=>({name,value})))
  if(form.imagePullPolicy)object.imagePullPolicy=form.imagePullPolicy;else delete object.imagePullPolicy
  for(const field of ['command','args'] as const){if(old[field]!==undefined&&form[field]===old[field].join('\n'))object[field]=copy(old[field]);else if(form[field]!=='')object[field]=form[field].split('\n');else delete object[field]}
- const resources=copy(old.resources??{})
- for(const [field,suffix] of [['requests','Request'],['limits','Limit']]){
-  const values=copy(resources[field]??{})
-  for(const resource of ['cpu','memory']){const value=String((form as any)[resource+suffix]).trim();if(value){if(parseKubeQuantity(value)===undefined)fail('invalidResources');values[resource]=value}else delete values[resource]}
-  if(Object.keys(values).length)resources[field]=values;else delete resources[field]
- }
- for(const resource of ['cpu','memory']){const request=parseKubeQuantity(resources.requests?.[resource]),limit=parseKubeQuantity(resources.limits?.[resource]);if(request!==undefined&&limit!==undefined&&request>limit)fail('requestExceedsLimit')}
- if(Object.keys(resources).length)object.resources=resources;else delete object.resources
+ applyContainerResources(object, form)
  for(const key of ['startupProbe','readinessProbe','livenessProbe']){const probe=probeObject(form.probes[key]!,key);if(probe)object[key]=probe;else delete object[key]}
  object.volumeMounts=form.mounts.map(m=>{if(!m.name||!m.mountPath.startsWith('/'))fail('invalidMount');const value:KubeObject={...m.raw,name:m.name,mountPath:m.mountPath,readOnly:m.readOnly};if(m.subPath){value.subPath=m.subPath;delete value.subPathExpr;}else delete value.subPath;return value})
  if(!object.volumeMounts.length)delete object.volumeMounts

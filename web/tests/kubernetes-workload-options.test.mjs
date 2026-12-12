@@ -226,6 +226,62 @@ function workloadFixture(kind){
  return {apiVersion:kind==='Job'||kind==='CronJob'?'batch/v1':'apps/v1',kind,metadata:{name:'web',namespace:'team',uid:'uid-1',resourceVersion:'12'},spec,status:{readyReplicas:2}}
 }
 
+test('应用页只改选定容器资源，保留其他容器、额外资源、探针及未编辑字段，确认后先校验再写入', async t=>{
+ const object=workloadFixture('Deployment')
+ const containers=object.spec.template.spec.containers
+ containers.unshift({name:'sidecar',image:'proxy',resources:{limits:{cpu:'100m'}}})
+ containers[1].resources.limits['ephemeral-storage']='1Gi'
+ const before=clone(object),currentObject=clone(object)
+ currentObject.metadata.resourceVersion='13'
+ const h=editorHarness('Deployment',{object,currentObject});t.after(h.stop)
+ h.props.resourceTarget={container:'app',writable:true};await settle()
+ const form=h.state.resourceContainer.value
+ assert.equal(form.name,'app');assert.equal(form.cpuLimit,'1');assert.equal(h.state.dirty.value,false)
+ Object.assign(form,{cpuRequest:'300m',cpuLimit:'200m',memoryRequest:'32Mi',memoryLimit:'128Mi'})
+ await h.state.save()
+ assert.equal(h.state.error.value,'k8s.requestExceedsLimit');assert.equal(h.dialogs.length,0)
+ form.cpuRequest='50m'
+ await h.state.save()
+ assert.equal(h.dialogs.length,1);assert.deepEqual(h.order,[])
+ await h.dialogs[0].onOk()
+ assert.deepEqual(h.order,['read','validate','write:PATCH'])
+ assert.equal(h.requests[0].url,'/kubernetes/clusters/cluster-a/resources/deployments/web')
+ assert.deepEqual(h.requests[0].params,{namespace:'team'})
+ const expected=clone(before.spec.template.spec.containers)
+ expected[1].resources={requests:{cpu:'50m',memory:'32Mi'},limits:{cpu:'200m',memory:'128Mi','ephemeral-storage':'1Gi'}}
+ assert.deepEqual(h.requests[0].data,{
+  apiVersion:'apps/v1',kind:'Deployment',metadata:{name:'web',namespace:'team',uid:'uid-1',resourceVersion:'13'},
+  spec:{template:{spec:{containers:expected}}},
+ })
+ assert.deepEqual(h.validations[0].body,h.requests[0].data)
+ assert.deepEqual(object,before)
+ assert.deepEqual(h.events,[['update:open',false],['saved']])
+})
+
+test('应用页工作负载已被同名替换、容器丢失、只读或撤权时不提交资源',async t=>{
+ const object=workloadFixture('Deployment'),currentObject=clone(object)
+ currentObject.metadata.uid='new'
+ const h=editorHarness('Deployment',{object,currentObject});t.after(h.stop)
+ h.props.resourceTarget={container:'absent',writable:true};await settle()
+ assert.equal(h.state.resourceReadonly.value,true)
+ h.props.resourceTarget={container:'app',writable:false};await settle()
+ h.state.resourceContainer.value.cpuRequest='100m'
+ await h.state.save()
+ assert.equal(h.dialogs.length,0)
+ h.props.resourceTarget.writable=true;await settle()
+ h.state.resourceContainer.value.cpuRequest='50m'
+ await h.state.save()
+ h.props.resourceTarget.writable=false;await settle()
+ await h.dialogs[0].onOk()
+ assert.deepEqual(h.order,[])
+ h.props.resourceTarget.writable=true;await settle()
+ h.state.resourceContainer.value.cpuRequest='100m'
+ await h.state.save()
+ await assert.rejects(h.dialogs[1].onOk(),/k8s.resourceChanged/)
+ assert.deepEqual(h.order,['read'])
+ assert.deepEqual(h.events,[])
+})
+
 test('真实编辑器创建 Job 提交零值选项与 Pod 账号，不把任务配置写进 template',async t=>{
  const h=editorHarness('Job');t.after(h.stop)
  Object.assign(h.state.workloadOptions,{parallelism:0,completions:0,backoffLimit:0,ttlSecondsAfterFinished:0,activeDeadlineSeconds:0,serviceAccountName:'batch.runner',nodeSelector:[{key:'pool',value:'batch'}]})

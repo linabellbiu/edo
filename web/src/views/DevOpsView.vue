@@ -18,6 +18,9 @@ import DeliveryWorkflowDrawer from '@/components/DeliveryWorkflowDrawer.vue'
 import ApplicationTemplateMarket from '@/components/ApplicationTemplateMarket.vue'
 import DeploymentRollbackModal from '@/components/DeploymentRollbackModal.vue'
 import WorkloadScalePanel from '@/components/WorkloadScalePanel.vue'
+import ApplicationWorkloadResources from '@/components/ApplicationWorkloadResources.vue'
+import { applicationPodLogPath, readApplicationPods, workloadIdentity, type ApplicationWorkload } from '@/utils/applicationWorkload'
+import { kubeErrorMessage, kubeSnapshotPending } from '@/api/kubernetes'
 import type {DeliveryKind} from '@/api/delivery'
 import type {WorkflowResponse} from '@/types/pipeline'
 import BuildPlanWorkspace from '@/components/BuildPlanWorkspace.vue'
@@ -33,6 +36,7 @@ import PageToolbar from '@/components/PageToolbar.vue'
 import RefreshControl from '@/components/RefreshControl.vue'
 import { APPLICATION_STATUS_FILTERS, applicationRefreshInterval, readApplicationBrowsingPreferences, writeApplicationBrowsingPreferences, type ApplicationRefreshMode, type ApplicationStatusFilter } from '@/utils/applicationBrowsingPreferences'
 import ApplicationVersions from '@/components/ApplicationVersions.vue'
+import ApplicationInstanceUsage from '@/components/ApplicationInstanceUsage.vue'
 import ResourceLoadStatus from '@/components/ResourceLoadStatus.vue'
 import ApplicationProjectAssignmentModal from '@/components/ApplicationProjectAssignmentModal.vue'
 import type { ApplicationProjectAssignmentResult } from '@/types/applicationProjectAssignment'
@@ -101,7 +105,7 @@ interface Application extends ResourceRecord{id:string;name:string;project_id?:s
 interface Run extends ResourceRecord,PipelineRunProgressRecord{retry_allowed?:boolean;approval?:PipelineRunApproval;row_id?:number;id:string;application_id:string;workflow_id?:string;deployment_id?:string;release_plan_id?:string;release_plan_execution_id?:string;release_plan_execution_item_id?:string;retry_of_id?:string;artifact_id?:string;selected_artifact?:{id:string;name:string;kind:'oci_image'|'file_bundle';digest:string};selected_artifacts?:Array<{id:string;name:string;kind:'oci_image'|'file_bundle';digest:string}>;trigger:string;ref:string;commit_sha:string;commit_message?:string;status:string;stage:string;message?:string;created_at:string;updated_at?:string;application?:Application;environment?:string;current_node_id?:string;current_node_name?:string;created_by?:string;image?:string;execution_graph?:PipelineExecutionGraph}
 interface DeploymentTarget extends ResourceRecord{id:string;platform:string;environment_id:string;host_ids?:string[]|null;host_id:string;runtime_id:string;namespace?:string;workload_name?:string;container_name?:string}
 interface DeploymentPlan extends ResourceRecord{id:string;kind?:string;service_name?:string;deployment_target_id:string;deployment_target?:DeploymentTarget}
-interface DeploymentRecord extends ResourceRecord{id:string;row_id?:number;project_id?:string;shared_read_only?:boolean;pipeline_run_id?:string;application_id?:string;workflow_id?:string;workflow_name?:string;task_name?:string;host_name?:string;compose_project?:string;target_id:string;target_name:string;platform:string;environment_id:string;host_id:string;runtime_id:string;namespace:string;workload_name:string;container_name:string;deployment_plan_id?:string;deployment_plan_kind?:string;compose_service?:string;operation:string;image:string;image_display?:string;status:string;error_message?:string;runtime_deleted_at?:string;created_at:string;updated_at:string;finished_at?:string}
+interface DeploymentRecord extends ResourceRecord,ApplicationWorkload{id:string;row_id?:number;project_id?:string;pipeline_run_id?:string;application_id?:string;workflow_id?:string;workflow_name?:string;task_name?:string;host_name?:string;compose_project?:string;target_id:string;target_name:string;platform:string;environment_id:string;host_id:string;deployment_plan_id?:string;deployment_plan_kind?:string;compose_service?:string;operation:string;image:string;image_display?:string;status:string;error_message?:string;runtime_deleted_at?:string;created_at:string;updated_at:string;finished_at?:string}
 interface DockerContainerRecord extends ResourceRecord{id:string;names:string[];state:string;status:string}
 interface ShellControlConfiguration{deployment_id:string;restart_script:string;stop_script:string;timeout_seconds:number}
 type StatusTone='neutral'|'info'|'success'|'warning'|'danger'
@@ -1014,26 +1018,29 @@ function dockerContainerTone(record:DeploymentRecord){
  const state=dockerContainerState(record)
  return state==='running'?'is-ready':/missing|unavailable|unchecked|noPermission/.test(state)||state==='—'?'is-unknown':'is-idle'
 }
+let podLogRequest:AbortController|undefined
+onBeforeUnmount(()=>podLogRequest?.abort())
 async function openKubernetesDeploymentLogs(record:DeploymentRecord){
- if(record.shared_read_only)return
- if(!canReadKubernetesWorkload.value){message.warning('没有读取 Kubernetes 工作负载日志的权限');return}
- const runtime=deploymentRuntimeStates.value[record.id]
- const cluster=record.runtime_id, namespace=record.namespace||runtime?.namespace, workload=record.workload_name||runtime?.name
- if(!cluster||!namespace||!workload){message.warning('缺少集群、命名空间或工作负载信息，无法读取日志');return}
+ if(record.shared_read_only||!canReadKubernetesWorkload.value||!localDeploymentIDs.value.has(record.id))return
+ const project=planExecutionSelectedProject.value,scope=resourceScopeKey(),identity=workloadIdentity(record)
+ if(!identity||!project){message.warning(t('k8s.appPodUnavailable'));return}
+ podLogRequest?.abort()
+ const request=new AbortController()
+ podLogRequest=request
+ const current=()=>!request.signal.aborted&&scope===resourceScopeKey()&&canReadKubernetesWorkload.value
+   &&applicationDetailTab(applicationDrawerID.value)==='deployments'
+   &&applicationDrawerCard.value?.deploymentInstances.some(item=>workloadIdentity(item)===identity)
  kubernetesLogOpening.value=record.id
  try{
-  const {data}=await client.get<{pods:Array<{name:string;phase:string;containers:string[]}>}>('/kubernetes/clusters/'+encodeURIComponent(cluster)+'/pods',{params:{namespace}})
-  const pod=(data.pods||[]).find(item=>item.phase==='Running'&&item.name.startsWith(workload+'-'))
-  if(!pod){message.warning('当前没有运行中的 '+workload+' Pod，无法读取日志');return}
-  const container=pod.containers.includes(record.container_name||'')?record.container_name:pod.containers[0]
-  if(!container){message.warning('未找到可读取日志的容器');return}
+  const result=await readApplicationPods(record,request.signal,t('k8s.resourceChanged'))
+  if(!current())return
+  if(result.stale||result.state!=='ok'){message.warning(t(result.stale?'k8s.snapshotStale':result.state==='pending'?'k8s.snapshotPending':'k8s.unavailable'));return}
+  const pod=result.items.find(item=>item.current&&item.phase==='Running')
+  if(!pod){message.warning(t('k8s.appPodNotRunning'));return}
   composeStream.value=null
-  containerLogs.value={
-   open:true,
-   title:'容器日志：'+workload+' / '+container,
-   path:'/api/v1/kubernetes/clusters/'+encodeURIComponent(cluster)+'/namespaces/'+encodeURIComponent(namespace)+'/pods/'+encodeURIComponent(pod.name)+'/containers/'+encodeURIComponent(container)+'/logs/ws',
-  }
- }catch(error){message.error(apiErrorMessage(error))}finally{kubernetesLogOpening.value=''}
+  containerLogs.value={open:true,title:pod.name+' / '+record.container_name,path:applicationPodLogPath(record,pod,project)}
+ }catch(error){if(current())message.error(kubeSnapshotPending(error)?t('k8s.snapshotPending'):kubeErrorMessage(error))}
+ finally{if(podLogRequest===request){podLogRequest=undefined;kubernetesLogOpening.value=''}}
 }
 function deploymentReplicasLabel(record:DeploymentRecord){
  const runtime=deploymentRuntimeStates.value[record.id]
@@ -2811,10 +2818,14 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
         <div v-else class="apps-deployments">
         <p v-if="!canReadDeployments" class="apps-empty-inline">{{ t('applicationCard.deploymentPermissionDenied') }}</p>
         <div v-else-if="card.deploymentInstances.length" class="application-deployment-list">
-          <div class="application-deployment-columns" aria-hidden="true">
-            <span>实例 / 运行位置</span><span>类型</span><span>状态</span><span>部署时间</span>
+          <div class="application-instance-head application-instance-labels" aria-hidden="true">
+            <div class="application-deployment-columns">
+              <span>实例 / 运行位置</span><span>类型</span><span>状态</span><span>部署时间</span>
+            </div>
+            <span class="application-usage-label">{{ t('applicationCard.usageTitle') }}</span>
           </div>
           <div v-for="record in card.deploymentInstances" :key="record.id" class="application-deployment-item">
+            <div class="application-instance-head">
             <component :is="deploymentDetailsAvailable(record)?'button':'div'" :type="deploymentDetailsAvailable(record)?'button':undefined" :class="['application-deployment-summary',{'is-static':!deploymentDetailsAvailable(record)}]" :aria-expanded="deploymentDetailsAvailable(record)?deploymentDetailsOpen(record):undefined"
               :aria-controls="deploymentDetailsOpen(record)?`application-instance-${record.id}`:undefined" @click="deploymentDetailsAvailable(record)&&toggleDeploymentDetails(record)">
               <span class="application-deployment-identity">
@@ -2829,7 +2840,13 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
               <time :datetime="record.finished_at||record.updated_at||record.created_at">{{ formatApplicationTime(record.finished_at||record.updated_at||record.created_at) }}</time>
               <ChevronDown v-if="deploymentDetailsAvailable(record)" :class="{expanded:deploymentDetailsOpen(record)}" aria-hidden="true"/>
             </component>
-                        <div class="application-deployment-inline">
+              <ApplicationInstanceUsage
+                :usage="deploymentRuntimeStates[record.id]?.usage"
+                :snapshot="deploymentRuntimeSnapshots[record.id]"
+                :failed="!!deploymentRuntimeErrors[record.id]"
+              />
+            </div>
+            <div class="application-deployment-inline">
               <dl class="application-instance-meta">
                 <div v-if="record.deployment_plan_kind==='compose_stack'&&deploymentRuntimeStates[record.id]?.kind==='compose'&&deploymentRuntimeStates[record.id]?.name"><dt>Compose 项目</dt><dd>{{ deploymentRuntimeStates[record.id]?.name }}</dd></div>
                 <div v-if="deploymentKind(record)==='kubernetes'&&record.namespace"><dt>命名空间</dt><dd>{{ record.namespace }}</dd></div>
@@ -2841,6 +2858,10 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
               </dl>
               <span v-if="record.shared_read_only" class="application-instance-kind">{{ t('applicationCard.sharedReadOnly') }}</span>
               <div v-else class="application-deployment-actions resource-row-actions">
+                  <ApplicationWorkloadResources v-if="canReadKubernetesWorkload&&deploymentKind(record)==='kubernetes'"
+                    :key="resourceScopeKey()+workloadIdentity(record)" :record="record" :project="planExecutionSelectedProject"
+                    :cluster-name="clustersByID.get(record.runtime_id)" :writable="auth.canAny(['kubernetes.workload.update'])"
+                    :disabled="Boolean(deploymentRuntimeAction)" @saved="loadDeploymentRuntime(record,true)" />
                   <a-button v-if="canReadKubernetesWorkload&&deploymentKind(record)==='kubernetes'" size="small" :loading="kubernetesLogOpening===record.id" @click="openInstanceLogs(record)"><FileText/>日志</a-button>
                   <SessionAction v-if="deploymentKind(record)==='docker'&&canReadContainerLogs" kind="container-log" :path="deploymentStreamPath(record)" :title="`容器日志：${deploymentContainerName(record)}`" :disabled="dockerRuntimeLoading[record.runtime_id]||!dockerContainerForDeployment(record)" ><a-button v-if="deploymentKind(record)==='docker'&&canReadContainerLogs" size="small" :loading="dockerRuntimeLoading[record.runtime_id]" :disabled="!dockerContainerForDeployment(record)" @click="openDeploymentLogs(record)"><FileText/>{{ t('containerLogs.button') }}</a-button></SessionAction>
                   <SessionAction v-if="deploymentKind(record)==='docker'&&canOpenContainerTerminal&&canReadContainerLogs" kind="terminal" :path="deploymentStreamPath(record,true)" :title="`容器终端：${deploymentContainerName(record)}`" :disabled="dockerRuntimeLoading[record.runtime_id]||dockerContainerForDeployment(record)?.state!=='running'" ><a-button v-if="deploymentKind(record)==='docker'&&canOpenContainerTerminal&&canReadContainerLogs" size="small" :disabled="dockerRuntimeLoading[record.runtime_id]||dockerContainerForDeployment(record)?.state!=='running'" :title="dockerContainerForDeployment(record)?.state==='running'?'':t('applicationCard.terminalRunningOnly')" @click="openDeploymentTerminal(record)"><TerminalSquare/>{{ t('applicationCard.terminal') }}</a-button></SessionAction>

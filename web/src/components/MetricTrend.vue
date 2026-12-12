@@ -9,14 +9,30 @@ import type { MetricsHistory } from '@/types/systemMetrics'
 import { formatMetric, metricsChartData, type MetricDefinition } from '@/utils/systemMetrics'
 import { usePreferencesStore } from '@/stores/preferences'
 
-const props = withDefaults(defineProps<{ history: MetricsHistory | null; definitions: MetricDefinition[]; height?: number; showTime?: boolean }>(), { height: 52, showTime: false })
+interface TrendLine {
+  name: string
+  timestamps: number[]
+  values: (number | null)[]
+  format: (value: number) => string
+}
+const props = withDefaults(defineProps<{
+  history?: MetricsHistory | null
+  definitions?: MetricDefinition[]
+  line?: TrendLine
+  height?: number
+  showTime?: boolean
+}>(), { height: 52, showTime: false, definitions: () => [] })
 const { t, locale } = useI18n()
 const preferences = usePreferencesStore()
 use([LineChart, GridComponent, TooltipComponent, CanvasRenderer])
 const root = ref<HTMLElement>(), canvas = ref<HTMLElement>()
 const hover = ref<{ time: string; values: string[] } | null>(null)
 let plot: EChartsType | undefined, observer: ResizeObserver | undefined, disposed = false, cursorIndex = -1
-const chartData = computed(() => props.history ? metricsChartData(props.history, props.definitions) : [[], ...props.definitions.map(() => [])] as [number[], ...Array<Array<number | null>>])
+const series = computed(() => props.line ? [{ key: 'usage', name: props.line.name }] : props.definitions)
+const chartData = computed<[number[], ...Array<Array<number | null>>]>(() => {
+  if (props.line) return [props.line.timestamps, props.line.values]
+  return props.history ? metricsChartData(props.history, props.definitions) : [[], ...props.definitions.map(() => [])]
+})
 const hasData = computed(() => chartData.value.slice(1).some(values => values.some(value => value !== null)))
 const timeLabel = (value: string | number) => new Date(value).toLocaleString(locale.value, { hour12: false, timeZone: 'Asia/Shanghai', ...(props.history && Date.parse(props.history.to) - Date.parse(props.history.from) > 86400000 ? { month: '2-digit', day: '2-digit' } as const : {}), hour: '2-digit', minute: '2-digit', second: '2-digit' })
 const primary = () => root.value ? getComputedStyle(root.value).getPropertyValue('--edo-primary').trim() : '#526aff'
@@ -25,7 +41,11 @@ function showCursor(index: number) {
   const data = chartData.value
   if (!data[0][index]) { hover.value = null; return }
   cursorIndex = index
-  hover.value = { time: timeLabel(data[0][index]! * 1000), values: props.definitions.map((metric, i) => metric.name + '：' + formatMetric(data[i + 1]?.[index] ?? null, metric.unit, locale.value)) }
+  hover.value = { time: timeLabel(data[0][index]! * 1000), values: series.value.map((metric, i) => {
+    const value = data[i + 1]?.[index] ?? null
+    const formatted = props.line ? (value === null ? '—' : props.line.format(value)) : formatMetric(value, props.definitions[i]!.unit, locale.value)
+    return metric.name + '：' + formatted
+  }) }
 }
 
 function render() {
@@ -49,8 +69,8 @@ function render() {
   plot.setOption({ animation: false, grid: { left: 4, right: 4, top: 7, bottom: 7 },
     tooltip: { trigger: 'axis', showContent: false, axisPointer: { type: 'line', snap: true, lineStyle: { color: '#94a3b8', width: 1, type: 'dashed' } } },
     xAxis: { type: 'time', show: false, min: props.history ? Date.parse(props.history.from) : undefined, max: props.history ? Date.parse(props.history.to) : undefined, boundaryGap: false },
-    yAxis: { type: 'value', show: false, min: 0, max: (extent: { max: number }) => Math.max(1, (extent.max || 0) * 1.15) },
-    series: props.definitions.map((metric, i) => ({ id: metric.key, name: metric.name, type: 'line', smooth: false, connectNulls: false, showSymbol: data[0].length === 1, symbol: 'circle', symbolSize: 5,
+    yAxis: { type: 'value', show: false, min: 0, max: (extent: { max: number }) => Math.max(props.line ? 0.01 : 1, (extent.max || 0) * 1.15) },
+    series: series.value.map((metric, i) => ({ id: metric.key, name: metric.name, type: 'line', smooth: false, connectNulls: false, showSymbol: data[0].length === 1, symbol: 'circle', symbolSize: 5,
       lineStyle: { color: i ? '#94a3b8' : color, width: 1.7 }, itemStyle: { color: i ? '#94a3b8' : color }, areaStyle: i ? undefined : { color, opacity: 0.08 }, emphasis: { disabled: true },
       data: data[0].map((timestamp, index) => [timestamp * 1000, data[i + 1]?.[index] ?? null]),
     })),
@@ -81,7 +101,7 @@ onBeforeUnmount(() => { disposed = true; observer?.disconnect(); plot?.dispose()
 </script>
 
 <template>
-  <div ref="root" class="metric-trend" tabindex="0" role="img" :aria-label="t('systemMonitor.history.chartLabel', { name: definitions.map(item => item.name).join('、') })" @keydown="keyboard" @focus="focusLatest" @blur="hover = null">
+  <div ref="root" class="metric-trend" tabindex="0" role="img" :aria-label="t('systemMonitor.history.chartLabel', { name: series.map(item => item.name).join('、') })" @keydown="keyboard" @focus="focusLatest" @blur="hover = null">
     <div ref="canvas" class="metric-trend-canvas" :style="{ height: height + 'px' }" />
     <span v-if="!hasData" class="metric-trend-empty">{{ t('systemMonitor.history.empty') }}</span>
     <div v-if="hover" class="metric-trend-tooltip" role="status"><time>{{ hover.time }}</time><span v-for="value in hover.values" :key="value">{{ value }}</span></div>

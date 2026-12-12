@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"edo/internal/cache"
+	"edo/internal/model"
 
 	appsv1 "k8s.io/api/apps/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -32,16 +33,19 @@ const stoppedReplicasAnnotation = "edo.io/stopped-replicas"
 const restartedAtAnnotation = "edo.io/restarted-at"
 
 type RuntimeState struct {
-	Kind                string `json:"kind"`
-	Name                string `json:"name"`
-	Namespace           string `json:"namespace"`
-	State               string `json:"state"`
-	Running             bool   `json:"running"`
-	Replicas            int32  `json:"replicas"`
-	ReadyReplicas       int32  `json:"ready_replicas"`
-	AvailableReplicas   int32  `json:"available_replicas"`
-	UnavailableReplicas int32  `json:"unavailable_replicas"`
-	ObservationScope    string `json:"-"`
+	Kind                string                   `json:"kind"`
+	Name                string                   `json:"name"`
+	Namespace           string                   `json:"namespace"`
+	State               string                   `json:"state"`
+	Running             bool                     `json:"running"`
+	Replicas            int32                    `json:"replicas"`
+	ReadyReplicas       int32                    `json:"ready_replicas"`
+	AvailableReplicas   int32                    `json:"available_replicas"`
+	UnavailableReplicas int32                    `json:"unavailable_replicas"`
+	ObservationScope    string                   `json:"-"`
+	UsageReadable       bool                     `json:"-"`
+	UsagePending        bool                     `json:"-"`
+	UsageSample         model.RuntimeUsageSample `json:"-"`
 }
 
 func (s *Service) DeploymentRuntimeState(ctx context.Context, clusterID, namespace, name string) (RuntimeState, error) {
@@ -112,6 +116,9 @@ func (s *Service) CachedDeploymentState(ctx context.Context, clusterID, namespac
 	state.ObservationScope = fmt.Sprintf("%x", q.connectionVersion)
 	if stale {
 		status.State = cache.SnapshotStale
+	}
+	if expectedUID != "" && state.Replicas > 0 {
+		s.deploymentUsage(ctx, q, &deployment, &state)
 	}
 	return &state, status, nil
 }

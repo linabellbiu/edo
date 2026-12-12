@@ -55,6 +55,8 @@ type RuntimeState struct {
 	StopConfigured      bool                               `json:"stop_configured,omitempty"`
 	Output              string                             `json:"output,omitempty"`
 	Services            []dockerengine.ComposeServiceState `json:"services,omitempty"`
+	Usage               *RuntimeUsage                      `json:"usage,omitempty"`
+	usageContainers     []string
 }
 
 type InstanceControlConfigurationInput struct {
@@ -420,19 +422,19 @@ func (s *Service) readRuntimeState(ctx context.Context, record *model.Deployment
 			return nil, err
 		}
 		result, err := s.docker.ComposeProjectRuntimeState(readContext, endpoint, scope)
-		return dockerRuntimeState(record.ID, result), err
+		return dockerSnapshotState(record, result), err
 	case record.Platform == model.DeploymentDocker && record.DeploymentPlanKind == model.DeploymentPlanCompose:
 		if s.docker == nil {
 			return nil, ErrRuntimeControlUnsupported
 		}
 		result, err := s.docker.ComposeRuntimeState(ctx, record.RuntimeID, record.TargetID, record.ComposeService)
-		return dockerRuntimeState(record.ID, result), err
+		return dockerSnapshotState(record, result), err
 	case record.Platform == model.DeploymentDocker:
 		if s.docker == nil {
 			return nil, ErrRuntimeControlUnsupported
 		}
 		result, err := s.docker.ContainerRuntimeState(ctx, record.RuntimeID, record.WorkloadName)
-		return dockerRuntimeState(record.ID, result), err
+		return dockerSnapshotState(record, result), err
 	case record.Platform == model.DeploymentKubernetes:
 		if s.kube == nil {
 			return nil, ErrRuntimeControlUnsupported

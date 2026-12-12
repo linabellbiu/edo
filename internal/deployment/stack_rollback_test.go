@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 
 	"edo/internal/dockerengine"
 	"edo/internal/model"
@@ -54,12 +55,13 @@ func TestComposeStackRollbackRejectsUnverifiableSnapshots(t *testing.T) {
 	}
 }
 
-// 假主机只在临时目录中运行受控回退脚本。PATH 中的 docker 不连接任何实际服务。
+// 只在本次临时目录中执行受控回退脚本。默认使用测试命令，集成用例显式使用本机 Docker。
 type stackHostRunner struct {
-	t         *testing.T
-	directory string
-	calls     int
-	code      int
+	t           *testing.T
+	directory   string
+	localDocker bool
+	calls       int
+	code        int
 }
 
 func (r *stackHostRunner) RunHostDeploymentScript(ctx context.Context, in sshdeploy.Input) (sshdeploy.Result, error) {
@@ -69,7 +71,9 @@ func (r *stackHostRunner) RunHostDeploymentScript(ctx context.Context, in sshdep
 	}
 	cmd := exec.CommandContext(ctx, "sh", "-c", in.Script)
 	cmd.Dir = r.directory
-	cmd.Env = []string{"PATH=" + r.directory + "/bin:/bin:/usr/bin", "COMPOSE_REMOVE_ORPHANS=1"}
+	if !r.localDocker {
+		cmd.Env = []string{"PATH=" + r.directory + "/bin:/bin:/usr/bin", "COMPOSE_REMOVE_ORPHANS=1"}
+	}
 	out, err := cmd.CombinedOutput()
 	if cmd.ProcessState == nil {
 		r.t.Fatal(err)
@@ -90,16 +94,7 @@ func TestComposeStackRollbackVerifiesAndRestoresOnlyChangedServices(t *testing.T
 	ctx := deploymentExecutionTestContext()
 	runner := &stackHostRunner{t: t, directory: directory}
 	s.ssh = runner
-	write := func(path, body string) {
-		t.Helper()
-		file := filepath.Join(directory, path)
-		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, []byte(body), 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
+	write := stackTestWriter(t, directory)
 	current := "registry.example.test/edo/api@sha256:" + strings.Repeat("a", 64)
 	prior := "registry.example.test/edo/api@sha256:" + strings.Repeat("b", 64)
 	cache := "registry.example.test/edo/cache@sha256:" + strings.Repeat("c", 64)
@@ -144,42 +139,8 @@ func TestComposeStackRollbackVerifiesAndRestoresOnlyChangedServices(t *testing.T
 	if err := db.Model(&model.DockerEndpoint{}).Where("uuid = ?", endpoint).Update("host", server.URL).Error; err != nil {
 		t.Fatal(err)
 	}
-	repo := model.GitRepository{ID: uuid.NewString(), Name: "项目回退仓库", CloneURL: "https://example.test/orders.git", IsActive: true}
-	app := model.Application{ID: uuid.NewString(), Name: "orders", RepositoryID: repo.ID, IsActive: true}
-	target := model.DeploymentTarget{ID: uuid.NewString(), Platform: model.DeploymentSSH, HostID: dockerTestHostID, EnvironmentID: dockerTestEnvironmentID, WorkingDirectory: directory, IsActive: true}
-	plan := model.DeploymentPlan{ID: uuid.NewString(), Kind: model.DeploymentPlanComposeStack, DeploymentTargetID: target.ID, IsActive: true, ComposeYAML: content(current)}
-	for _, resource := range []any{&repo, &app, &target, &plan} {
-		if err := db.Create(resource).Error; err != nil {
-			t.Fatal(err)
-		}
-	}
 	const state = ".edo/compose/orders/"
-	release := func(image string) model.DeploymentRecord {
-		t.Helper()
-		record := stackTestSnapshot(content(image))
-		record.ApplicationID, record.PipelineRunID, record.WorkflowNodeID = app.ID, uuid.NewString(), "deploy"
-		record.DeploymentPlanID, record.TargetID, record.Platform, record.DeploymentPlanKind = plan.ID, target.ID, target.Platform, plan.Kind
-		record.HostID, record.EnvironmentID, record.WorkingDirectory = target.HostID, target.EnvironmentID, target.WorkingDirectory
-		record.Status, record.Operation = model.DeploymentSucceeded, model.DeploymentRelease
-		if err := db.Create(&record).Error; err != nil {
-			t.Fatal(err)
-		}
-		node := model.WorkflowNode{ID: "deploy", Type: model.WorkflowNodeDeploy, Config: model.WorkflowNodeConfig{DeploymentPlanID: record.DeploymentPlanID, Compose: &model.ComposeDeploymentSettings{ProjectName: "orders", Services: []string{"api", "cache"}}}}
-		snapshot := map[string]any{"schema_version": model.WorkflowSchemaVersion, "stages": []model.WorkflowStage{{ID: "release", Tasks: []model.WorkflowNode{node}}},
-			"deployment_plans":   map[string]any{"deploy": map[string]any{"id": plan.ID, "kind": plan.Kind, "compose_yaml": content(image)}},
-			"deployment_targets": map[string]any{"deploy": map[string]any{"id": target.ID, "project_id": record.ProjectID, "department_id": record.DepartmentID, "host_id": target.HostID, "environment_id": target.EnvironmentID, "working_directory": directory, "platform": target.Platform}}}
-		encoded, err := json.Marshal(snapshot)
-		if err != nil {
-			t.Fatal(err)
-		}
-		run := model.PipelineRun{ID: record.PipelineRunID, ApplicationID: app.ID, WorkflowSnapshot: string(encoded)}
-		if err := db.Create(&run).Error; err != nil {
-			t.Fatal(err)
-		}
-		write(state+record.ID+"/compose.yml", content(image)+"\n")
-		write(state+"current.yml", content(image)+"\n")
-		return record
-	}
+	release := stackRollbackHistory(t, db, directory, "orders", current, content)
 	before := release(prior)
 	if p, err := s.RollbackPreview(ctx, before.ID); err != nil || p.CanRollback || p.Reason != errStackHistory.Error() {
 		t.Fatalf("首发无快照仍能回退 %+v %v", p, err)
@@ -302,5 +263,59 @@ esac
 	var saved model.DeploymentRecord
 	if err := db.First(&saved, "uuid = ?", attempt.ID).Error; err != nil || saved.Status != model.DeploymentSucceeded || saved.RollbackSourceID != source.ID {
 		t.Fatal("回退结果异常", err, saved.Status)
+	}
+}
+
+func stackRollbackHistory(t *testing.T, db *gorm.DB, directory, project, current string, content func(string) string) func(string) model.DeploymentRecord {
+	t.Helper()
+	repo := model.GitRepository{ID: uuid.NewString(), Name: "项目回退仓库", CloneURL: "https://example.test/orders.git", IsActive: true}
+	app := model.Application{ID: uuid.NewString(), Name: "orders", RepositoryID: repo.ID, IsActive: true}
+	target := model.DeploymentTarget{ID: uuid.NewString(), Platform: model.DeploymentSSH, HostID: dockerTestHostID, EnvironmentID: dockerTestEnvironmentID, WorkingDirectory: directory, IsActive: true}
+	plan := model.DeploymentPlan{ID: uuid.NewString(), Kind: model.DeploymentPlanComposeStack, DeploymentTargetID: target.ID, IsActive: true, ComposeYAML: content(current)}
+	for _, resource := range []any{&repo, &app, &target, &plan} {
+		if err := db.Create(resource).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := stackTestWriter(t, directory)
+	state := ".edo/compose/" + project + "/"
+	return func(image string) model.DeploymentRecord {
+		t.Helper()
+		record := stackTestSnapshot(content(image))
+		record.ApplicationID, record.PipelineRunID, record.WorkflowNodeID = app.ID, uuid.NewString(), "deploy"
+		record.DeploymentPlanID, record.TargetID, record.Platform, record.DeploymentPlanKind = plan.ID, target.ID, target.Platform, plan.Kind
+		record.HostID, record.EnvironmentID, record.WorkingDirectory = target.HostID, target.EnvironmentID, target.WorkingDirectory
+		record.Status, record.Operation = model.DeploymentSucceeded, model.DeploymentRelease
+		if err := db.Create(&record).Error; err != nil {
+			t.Fatal(err)
+		}
+		node := model.WorkflowNode{ID: "deploy", Type: model.WorkflowNodeDeploy, Config: model.WorkflowNodeConfig{DeploymentPlanID: record.DeploymentPlanID, Compose: &model.ComposeDeploymentSettings{ProjectName: project, Services: []string{"api", "cache"}}}}
+		snapshot := map[string]any{"schema_version": model.WorkflowSchemaVersion, "stages": []model.WorkflowStage{{ID: "release", Tasks: []model.WorkflowNode{node}}},
+			"deployment_plans":   map[string]any{"deploy": map[string]any{"id": plan.ID, "kind": plan.Kind, "compose_yaml": content(image)}},
+			"deployment_targets": map[string]any{"deploy": map[string]any{"id": target.ID, "project_id": record.ProjectID, "department_id": record.DepartmentID, "host_id": target.HostID, "environment_id": target.EnvironmentID, "working_directory": directory, "platform": target.Platform}}}
+		encoded, err := json.Marshal(snapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := model.PipelineRun{ID: record.PipelineRunID, ApplicationID: app.ID, WorkflowSnapshot: string(encoded)}
+		if err := db.Create(&run).Error; err != nil {
+			t.Fatal(err)
+		}
+		write(state+record.ID+"/compose.yml", content(image)+"\n")
+		write(state+"current.yml", content(image)+"\n")
+		return record
+	}
+}
+
+func stackTestWriter(t *testing.T, directory string) func(string, string) {
+	return func(path, body string) {
+		t.Helper()
+		file := filepath.Join(directory, path)
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { ConfigProvider, theme } from 'ant-design-vue'
+import ApplicationInstanceUsage from '/src/components/ApplicationInstanceUsage.vue'
 
 const dark = ref(new URLSearchParams(location.search).get('theme') === 'dark')
 document.documentElement.dataset.theme = dark.value ? 'dark' : 'light'
@@ -9,6 +10,13 @@ const antTheme = computed(() => ({
   algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm,
 }))
 
+const usage = {
+  state: 'ok', interval_seconds: 30,
+  samples: [8, 13, 4, 14, 10, 9, 20, 14, 25, 10, 28, 16].map((cpu, i) => ({
+    at: new Date(Date.UTC(2026, 11, 12, 8, 0, 30 * i)).toISOString(),
+    cpu_millicores: cpu, memory_bytes: (12 + i + cpu / 4) * 1024 ** 2,
+  })),
+}
 const instances = [
   { name: 'edo-demo-web', location: '测试集群 · demo', kind: 'Kubernetes', status: '运行中', tone: 'success', time: '2026/11/17 22:52:19', namespace: 'demo', workload: 'edo-demo-web', replicas: '1 / 1 就绪', replicaTone: 'is-ready', image: 'uhub.service.ucloud.cn/zrt-application/edo-demo-web:v0.0.8' },
   { name: 'docker-compose 部署', location: '本机 Docker', kind: 'Docker Compose', status: '部署成功', tone: 'success', time: '2026/11/17 22:52:34', project: 'edo-demo', image: 'registry.local/edo-demo:latest' },
@@ -21,13 +29,19 @@ const instances = [
     <div class="apps-workspace apps-instance-section preview">
       <h2 class="preview-title">部署实例行内排版</h2>
       <div class="application-deployment-list">
-        <div class="application-deployment-columns" aria-hidden="true"><span>实例 / 运行位置</span><span>类型</span><span>状态</span><span>部署时间</span></div>
+        <div class="application-instance-head application-instance-labels" aria-hidden="true">
+          <div class="application-deployment-columns"><span>实例 / 运行位置</span><span>类型</span><span>状态</span><span>部署时间</span></div>
+          <span class="application-usage-label">资源用量</span>
+        </div>
         <div v-for="item in instances" :key="item.name" class="application-deployment-item">
+          <div class="application-instance-head">
           <div class="application-deployment-summary is-static">
             <span class="application-deployment-identity"><span class="application-instance-icon"><span>/</span></span><span class="application-instance-name"><strong>{{ item.name }}</strong><span>{{ item.location }}</span></span></span>
             <span class="application-instance-kind">{{ item.kind }}</span>
             <span class="apps-status" :class="'tone-' + item.tone"><i aria-hidden="true"/>{{ item.status }}</span>
             <time>{{ item.time }}</time>
+          </div>
+          <ApplicationInstanceUsage :usage="item.status === '已停止' ? undefined : usage" />
           </div>
           <div class="application-deployment-inline">
             <dl class="application-instance-meta">

@@ -100,7 +100,24 @@
   .apps-workflow-table :deep(.ant-table-cell) { padding-inline:8px; }
   .apps-workflow-table :deep(.apps-workflow-name) { max-width:100%; }
 }
-.application-deployment-list { --deployment-columns: minmax(0, 1fr) minmax(115px, .28fr) minmax(106px, .23fr) 150px 16px; }
+.application-deployment-list { --deployment-columns: minmax(0, 1fr) minmax(102px, .28fr) minmax(84px, .23fr) 145px 16px; }
+.application-instance-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(274px, 31%, 440px);
+  align-items: center;
+}
+.application-instance-labels {
+  background: var(--edo-surface-soft);
+  color: var(--edo-muted);
+  border-bottom: 1px solid var(--edo-border);
+  font-size: 12px;
+  font-weight: 500;
+}
+.application-instance-labels .application-deployment-columns { border: 0; }
+@container application-instances (max-width: 900px) {
+  .application-instance-head { display: block; }
+  .application-usage-label { display: none; }
+}
 .application-deployment-columns, .application-deployment-summary {
   display: grid;
   grid-template-columns: var(--deployment-columns);
@@ -177,7 +194,7 @@
 .deployment-details-enter-from, .deployment-details-leave-to { opacity: 0; }
 .apps-instance-section .application-failed-deployments { margin: 0; padding: 12px 14px; border-top: 1px solid var(--edo-border); }
 @container application-instances (max-width: 640px) {
-  .application-deployment-columns { display: none; }
+  .application-deployment-columns, .application-instance-labels { display: none; }
   .application-deployment-inline { padding: 0 10px 9px; }
   .application-instance-meta { flex: 1 1 100%; }
   .application-deployment-summary { grid-template-columns: minmax(0, 1fr) auto 16px; gap: 4px 8px; padding: 9px 10px; }

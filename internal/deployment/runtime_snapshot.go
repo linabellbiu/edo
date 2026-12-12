@@ -30,13 +30,13 @@ func (s *Service) CachedRuntimeState(ctx context.Context, id string) (*RuntimeSt
 			if shared.Platform == model.DeploymentKubernetes && (s.kube == nil || shared.KubernetesUID == "") {
 				return nil, cache.SnapshotStatus{State: cache.SnapshotUnavailable}, nil
 			}
-			state, status, err := s.cachedRuntimeState(ctx, shared)
+			state, status, err := s.cachedRuntimeState(ctx, shared, true)
 			if err != nil || state == nil {
 				return nil, status, err
 			}
 			// 不向分配项目传递实例操作配置、命令输出或同一主机上的其他服务。
 			return &RuntimeState{
-				DeploymentID: id, Kind: state.Kind, State: state.State, Running: state.Running, Count: state.Count,
+				DeploymentID: id, Kind: state.Kind, State: state.State, Running: state.Running, Count: state.Count, Usage: state.Usage,
 				Replicas: state.Replicas, ReadyReplicas: state.ReadyReplicas,
 				AvailableReplicas: state.AvailableReplicas, UnavailableReplicas: state.UnavailableReplicas,
 			}, status, nil
@@ -45,17 +45,21 @@ func (s *Service) CachedRuntimeState(ctx context.Context, id string) (*RuntimeSt
 	if err != nil {
 		return nil, cache.SnapshotStatus{}, err
 	}
-	return s.cachedRuntimeState(ctx, record)
+	return s.cachedRuntimeState(ctx, record, false)
 }
 
-func (s *Service) cachedRuntimeState(ctx context.Context, record *model.DeploymentRecord) (*RuntimeState, cache.SnapshotStatus, error) {
+func (s *Service) cachedRuntimeState(ctx context.Context, record *model.DeploymentRecord, shared bool) (*RuntimeState, cache.SnapshotStatus, error) {
 	id := record.ID
 	if record.Platform == model.DeploymentKubernetes && s.kube != nil {
 		state, stamp, err := s.kube.CachedDeploymentState(ctx, record.RuntimeID, record.Namespace, record.WorkloadName, record.KubernetesUID)
 		if err != nil || state == nil {
 			return nil, stamp, err
 		}
-		return kubernetesRuntimeState(id, *state), stamp, nil
+		view := kubernetesRuntimeState(id, *state)
+		if state.UsageReadable && (shared || s.canReadRuntimeUsage(ctx, record)) {
+			view.Usage = s.cachedUsage(kubernetesUsageKey(record, state), stamp.State)
+		}
+		return view, stamp, nil
 	}
 	key, err := s.runtimeSnapshotKey(ctx, record)
 	if err != nil {
@@ -63,6 +67,11 @@ func (s *Service) cachedRuntimeState(ctx context.Context, record *model.Deployme
 		return nil, cache.SnapshotStatus{State: cache.SnapshotUnavailable}, nil
 	}
 	state, status := s.runtimeSnapshots.Get(key, time.Now())
+	if state != nil && len(state.usageContainers) > 0 && (shared || s.canReadRuntimeUsage(ctx, record)) {
+		view := *state
+		view.Usage = s.cachedUsage(dockerUsageKey(key, state), status.State)
+		return &view, status, nil
+	}
 	return state, status, nil
 }
 
@@ -131,6 +140,7 @@ func (s *Service) RunRuntimeSnapshotSync(ctx context.Context) error {
 		if ctx.Err() == nil {
 			s.runtimeSnapshots.Put(key, state, now)
 			s.saveObservation(request, &record, key, state, now)
+			s.collectDockerUsage(request, &record, key, state)
 		}
 	})
 }
@@ -165,6 +175,9 @@ func (s *Service) saveKubernetesObservation(ctx context.Context, record *model.D
 	}
 	if state != nil && status.CollectedAt != nil {
 		s.saveObservation(ctx, record, state.ObservationScope, kubernetesRuntimeState(record.ID, *state), *status.CollectedAt)
+		if state.Replicas > 0 && !state.UsagePending {
+			s.saveUsage(kubernetesUsageKey(record, state), state.UsageSample, time.Now().UTC())
+		}
 	}
 }
 

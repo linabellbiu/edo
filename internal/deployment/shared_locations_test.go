@@ -92,8 +92,11 @@ func TestSharedApplicationLocationsOnlyCurrentAuthorizedRuntime(t *testing.T) {
 	}
 	key, err := s.runtimeSnapshotKey(ctx, &docker)
 	must(err)
-	s.runtimeSnapshots.Put(key, &RuntimeState{Kind: "docker", Running: true, State: "running", Output: "hidden", StopConfigured: true}, time.Now().UTC())
-	if state, status, err := s.CachedRuntimeState(ctx, docker.ID); err != nil || state == nil || status.State != cache.SnapshotOK || !state.Running || state.Output != "" || state.StopConfigured || state.DeploymentID != docker.ID {
+	cached := &RuntimeState{Kind: "docker", Running: true, State: "running", Output: "hidden", StopConfigured: true, ResourceID: "private", usageContainers: []string{"private"}}
+	s.runtimeSnapshots.Put(key, cached, time.Now().UTC())
+	s.saveUsage(dockerUsageKey(key, cached), model.RuntimeUsageSample{At: time.Now(), CPUMillicores: 15}, time.Now())
+	if state, status, err := s.CachedRuntimeState(ctx, docker.ID); err != nil || state == nil || status.State != cache.SnapshotOK || !state.Running || state.Output != "" || state.StopConfigured || state.DeploymentID != docker.ID ||
+		state.ResourceID != "" || state.Usage == nil || len(state.Usage.Samples) != 1 || state.Usage.Samples[0].CPUMillicores != 15 {
 		t.Fatalf("仅共享运行摘要: %+v %+v %v", state, status, err)
 	}
 	must(db.Model(&model.Host{}).Where("uuid = ?", dockerTestHostID).Update("department_id", "other").Error)
