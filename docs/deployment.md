@@ -4,13 +4,15 @@ EDO 的 Web 与 Go API 分别构建和运行，API 一个进程同时处理 HTTP
 
 ## Docker Compose
 
-准备 Git、Docker、Compose v2.24.0 或更新版本及 Buildx，确认当前账户可运行 Docker。
+准备 Git、Docker、Compose v2.24.0 或更新版本及 Buildx，确认当前账户可运行 Docker。本机使用 Python 3.8 或更高版本即可自动选择子网，无需安装额外的包。
 
 ```bash
 git clone --branch main https://github.com/linabellbiu/edo.git
 cd edo
-docker compose up -d --build
+./edo-compose up -d --build
 ```
+
+宿主机能连接目标，但容器里的 SSH 和集群请求同时超时时，先用启动时的项目名、环境文件和 Compose 文件执行 `./edo-compose check`。检查会列出冲突网络和主机路由。已有环境沿用原网络，不会自动中断运行中的服务。启动入口适用于 macOS 和 Linux 上的本机 Docker，直接使用 `docker compose up -d --build` 时由引擎自行分配地址。详见[网络检查与适用范围](../README.md#避免-docker-网络与局域网冲突)。
 
 AMD64 和 ARM64（含 Apple Silicon）共用上面的命令。全新安装无需配置 `.env`，Docker 会按当前引擎的架构选择镜像。首次启动分别构建 Web 与 API，初始化 PostgreSQL 18、Redis、NATS JetStream 和隔离构建器。迁移成功且 API 健康后，打开 `http://localhost:8080` 或服务器的相同端口。
 
@@ -93,7 +95,7 @@ API、数据库、Redis、NATS 和构建器不直接暴露宿主机端口。生�
 ```bash
 git pull --ff-only origin main
 git rev-parse --short HEAD
-docker compose up -d --build
+./edo-compose up -d --build
 docker compose ps -a
 curl --fail http://localhost:8080/api/v1/health/ready
 ```

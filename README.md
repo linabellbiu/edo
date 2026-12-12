@@ -10,14 +10,14 @@ EDO（EasyDevOps）是一个简单、轻量的自动发布工具，面向没有�
 
 ## 快速开始
 
-支持 Linux 和 macOS。准备好 Git、Docker、Compose v2.24.0 或更新版本及 Buildx 插件，确认当前用户可以运行 Docker。macOS 可使用 Docker Desktop。
+支持 Linux 和 macOS。准备好 Git、Docker、Compose v2.24.0 或更新版本及 Buildx 插件，确认当前用户可以运行 Docker。自动检查网络的启动入口还需 Python 3.8 或更高版本。macOS 可使用 Docker Desktop。
 
 AMD64 和 ARM64（含 Apple Silicon）使用相同的启动命令，无需创建 `.env`。
 
 ```bash
 git clone --branch main https://github.com/linabellbiu/edo.git
 cd edo
-docker compose up -d --build
+./edo-compose up -d --build
 ```
 
 默认配置可以直接使用。首次启动会在本机分别构建 Web 与 API 镜像，生成并保存随机加密密钥和数据库密码，初始化数据库。需要调整默认值时再填写配置。[运行配置](docs/runtime-configuration.md)
@@ -39,6 +39,14 @@ docker compose logs --tail 100 bootstrap migrate api web
 ```
 
 端口、镜像源、外部数据库和 HTTPS 配置见[部署说明](docs/deployment.md)。
+
+### 避免 Docker 网络与局域网冲突
+
+在 macOS 或 Linux 上使用本机 Docker 时，`./edo-compose` 会在启动前检查 IPv4 路由、VPN 具体路由及 Docker 已用子网，为新建的应用网络和构建器网络各选择一个空闲子网。只需 Python 3.8 或更高版本的标准库。用 `./edo-compose check` 可只检查，不启动服务。新建并行环境请使用独立项目名（`-p`）、端口和存储。自定义 Compose 文件通过 `-f` 指定。
+
+已有网络会沿用原子网。检查发现本项目网络与主机路由冲突时停止启动，其他项目冲突会提示网络名称和受影响的网段。切换局域网或 VPN 后可重新检查。工具不改 Docker 全局配置，也不迁移已有网络。
+
+直接使用 `docker compose up -d --build` 仍可启动，由 Docker 自行分配网络。其他项目、直接运行的 Compose 命令和启动后新增的路由不受此入口保护。
 
 ## 第一次发布
 
