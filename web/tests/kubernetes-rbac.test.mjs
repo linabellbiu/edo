@@ -50,6 +50,41 @@ test('默认读取不启用或同步集群权限，角色权限和范围独立�
   }finally{ctx.stop()}
 })
 
+test('集群授权按目录名称分组，切换范围只保留角色在该范围可用的权限', async () => {
+  const ctx = harness()
+  try {
+    await ctx.ready()
+    const names = ['业务负载', '业务负载', '节点', '', '敏感内容']
+    ctx.state.state.value.catalog.forEach((permission, index) => { permission.resource_name = names[index] })
+    const groups = () => ctx.state.permissionGroups.value.map(group => [group.name, group.items.map(item => item.code)])
+    assert.deepEqual(groups(), [
+      ['业务负载', ['kubernetes.workload.read', 'kubernetes.workload.update']],
+      ['', ['kubernetes.config.read']],
+    ])
+    ctx.state.form.permissions.push('kubernetes.config.read')
+    ctx.state.form.cluster_scope = true
+    await settle()
+    assert.deepEqual(groups(), [['节点', ['kubernetes.node.read']], ['', ['kubernetes.config.read']]])
+    assert.deepEqual(ctx.state.form.permissions, ['kubernetes.config.read'])
+    assert.equal(ctx.calls.some(item => item.method !== 'get'), false)
+  } finally { ctx.stop() }
+})
+
+test('预览版本不同步时提示刷新，不能确认保存过期的授权', async () => {
+  const ctx = harness({ api: { previewKubernetesRbacGrant: async (_, input) => ({ ...proposal(input), revision: 4 }) } })
+  try {
+    await ctx.ready()
+    await ctx.state.checkGrant()
+    assert.match(ctx.state.error.value, /授权版本已变化/)
+    assert.equal(ctx.state.preview.value, undefined)
+    assert.equal(ctx.state.canSave.value, false)
+    await ctx.state.save()
+    assert.equal(ctx.calls.some(item => item.method === 'save'), false)
+    await ctx.state.load()
+    assert.equal(ctx.state.stale.value, false)
+  } finally { ctx.stop() }
+})
+
 test('保存必须经过当前版本预览，修改配置后丢弃旧预览',async()=>{
   const ctx=harness();try{
     await ctx.ready();await ctx.state.save()

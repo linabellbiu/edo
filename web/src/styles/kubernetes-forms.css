@@ -1,0 +1,74 @@
+/* 资源编辑器、集群授权和筛选栏共用控件色，弹窗挂载到 body 后仍只作用于 Kubernetes。 */
+:is(.kube-edit-form, .cluster-rbac, .kube-workspace .list-filter-field) {
+  --kube-input-bg: color-mix(in srgb, var(--edo-primary-soft) 42%, var(--edo-surface));
+  --kube-input-edge: color-mix(in srgb, var(--edo-primary) 22%, var(--edo-border));
+  --kube-input-label: color-mix(in srgb, var(--edo-tabs-selected-color) 24%, var(--edo-text));
+  --kube-input-muted: color-mix(in srgb, var(--edo-muted) 76%, var(--edo-text));
+  --kube-group-bg: color-mix(in srgb, var(--edo-primary-soft) 76%, var(--edo-surface-soft));
+}
+:is(.kube-edit-form, .cluster-rbac) .ant-form-item { min-width: 0; margin-bottom: 12px; }
+:is(.kube-edit-form, .cluster-rbac) .ant-form-item-label { padding: 0 0 4px; }
+:is(.kube-edit-form, .cluster-rbac) .ant-form-item-label > label {
+  height: auto;
+  min-height: 20px;
+  white-space: normal;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.5;
+  color: var(--kube-input-label);
+}
+:is(.kube-edit-form, .cluster-rbac) :is(.ant-form-item-control, .ant-form-item-control-input, .ant-form-item-control-input-content) { min-width: 0; }
+:is(.kube-edit-form, .cluster-rbac) .ant-form-item-control-input { min-height: 30px; }
+:is(.kube-edit-form, .cluster-rbac, .kube-workspace .list-filter-field)
+:is(.ant-input, .ant-input-number, .ant-input-affix-wrapper, .ant-select:not(.ant-select-customize-input) .ant-select-selector, .kube-select select) {
+  border-radius: 6px;
+  border-color: var(--kube-input-edge);
+  color: var(--edo-text);
+  background: var(--kube-input-bg);
+  font-size: 13px;
+}
+:is(.kube-edit-form, .cluster-rbac, .kube-workspace .list-filter-field) .ant-input-affix-wrapper .ant-input { background: transparent; border: 0; box-shadow: none; }
+:is(.kube-edit-form, .cluster-rbac) :is(.ant-input-number-input, .ant-select-selection-item) { font-size: 13px; }
+:is(.kube-edit-form, .cluster-rbac, .kube-workspace .list-filter-field)
+:is(.ant-input, .ant-input-number, .ant-input-affix-wrapper, .ant-select:not(.ant-select-customize-input) .ant-select-selector, .kube-select select):hover { border-color: var(--edo-primary); }
+:is(.kube-edit-form, .cluster-rbac, .kube-workspace .list-filter-field)
+:is(.ant-input:focus, .ant-input-number-focused, .ant-input-affix-wrapper-focused, .ant-select-focused:not(.ant-select-customize-input) .ant-select-selector, .kube-select select:focus-visible) {
+  border-color: var(--edo-primary);
+  background: var(--edo-surface);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--edo-primary) 18%, transparent);
+}
+:is(.kube-edit-form, .cluster-rbac, .kube-workspace .list-filter-field) .ant-input-affix-wrapper input.ant-input:focus { background: transparent; box-shadow: none; }
+:is(.kube-edit-form, .cluster-rbac, .kube-workspace .list-filter-field)
+:is(.ant-input:disabled, .ant-input-number-disabled, .ant-input-affix-wrapper-disabled, .ant-select-disabled:not(.ant-select-customize-input) .ant-select-selector, .kube-select select:disabled) {
+  color: var(--kube-input-muted);
+  background: var(--edo-bg);
+  border-color: var(--edo-border);
+  box-shadow: none;
+}
+:is(.kube-edit-form, .cluster-rbac) :is(.ant-input-number-disabled .ant-input-number-input, .ant-select-disabled .ant-select-selection-item) { color: var(--kube-input-muted); }
+:is(.kube-edit-form, .cluster-rbac) :is(input, textarea)::placeholder { color: var(--edo-muted); }
+:is(.kube-edit-form, .cluster-rbac) .ant-select-selection-placeholder { color: var(--edo-muted); }
+:is(.kube-edit-form, .cluster-rbac) .ant-form-item-has-error :is(.ant-input, .ant-input-number, .ant-input-affix-wrapper, .ant-select:not(.ant-select-customize-input) .ant-select-selector) {
+  border-color: var(--edo-button-danger-text);
+}
+.kube-edit-form :where(.ant-input, .ant-input-affix-wrapper, .ant-input-number, .ant-select) { max-width: 100%; }
+.kube-edit-form :where(.ant-input-number) { width: min(100%, 132px); }
+.kube-edit-form .ant-input-number-input { font-variant-numeric: tabular-nums; }
+.kube-edit-form .ant-tabs-tabpane { min-width: 0; }
+.kube-edit-form .ant-tabs-tabpane:focus-visible { outline-offset: -2px; }
+.kube-edit-form .ant-alert { font-size: 12px; }
+.kube-edit-form :where(.ant-btn) { display: inline-flex; align-items: center; justify-content: center; gap: 5px; box-shadow: none; }
+.kube-edit-form .ant-btn:focus-visible { outline: 2px solid var(--edo-primary); outline-offset: 2px; }
+.kube-edit-form .ant-collapse-header:focus-visible { outline: 2px solid var(--edo-primary); outline-offset: -2px; }
+@media (pointer: coarse) {
+  :is(.kube-edit-form, .cluster-rbac) :is(.ant-input, .ant-input-number-input, .ant-select-single .ant-select-selector) {
+    min-height: 44px;
+    font-size: 16px;
+  }
+  :is(.kube-edit-form, .cluster-rbac) .ant-select-single .ant-select-selector { align-items: center; }
+  .kube-edit-form .container-options .ant-collapse-item .ant-collapse-header,
+  .kube-edit-form .container-navigation .container-add,
+  .kube-resource-editor-modal .editor-footer .ant-btn,
+  .cluster-rbac .permission-grid .ant-checkbox-wrapper,
+  .cluster-rbac .rbac-actions .ant-btn { min-height: 44px; }
+}

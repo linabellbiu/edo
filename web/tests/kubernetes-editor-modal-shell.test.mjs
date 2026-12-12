@@ -44,6 +44,20 @@ function editor(){
  return {state,props,events,dialogs,calls,get shell(){return shell},get binding(){return {...shell.instance.vnode.props,...shell.instance.props}},stop(){if(!stopped){stopped=true;app.unmount()}}}
 }
 
+test('容器导航优先显示镜像名和版本，仓库地址与完整摘要保留在原表单', t => {
+ const h = editor()
+ t.after(h.stop)
+ const label = h.state.containerImageLabel
+ assert.equal(label('registry.example.com:5000/project/api:2.3'), 'api:2.3')
+ assert.equal(label('project/api@sha256:' + 'b'.repeat(64)), 'api@' + 'b'.repeat(12))
+ assert.equal(label('alpine'), 'alpine')
+ assert.equal(label(''), '—')
+ assert.match(source, /:title="\[container.name, container.image\]/)
+ assert.match(source, /containerImageLabel\(container.image\)/)
+ assert.equal(h.state.dirty.value, false)
+ assert.deepEqual(h.calls, [])
+})
+
 test('Kubernetes 编辑器委托现有 Modal 焦点机制，保留右侧外壳与单向关闭',async t=>{
  const h=editor();t.after(h.stop)
  assert.equal(h.shell.kind,'modal')
@@ -70,7 +84,7 @@ test('同一右侧外壳保留工作负载宽度且身份回填不变',async t=>
  h.props.type=api.kubeTypes.find(item=>item.resource==='deployments')
  h.props.object={apiVersion:'apps/v1',kind:'Deployment',metadata:{name:'web',namespace:'team',uid:'web-uid',resourceVersion:'14'},spec:{replicas:1,template:{spec:{containers:[{name:'app',image:'web:1'}]}}}}
  await settle()
- assert.equal(h.shell.kind,'modal');assert.equal(h.binding.width,'min(1120px,96vw)');assert.equal(h.state.form.name,'web');assert.equal(h.state.dirty.value,false)
+ assert.equal(h.shell.kind,'modal');assert.equal(h.binding.width,'min(960px,96vw)');assert.equal(h.state.form.name,'web');assert.equal(h.state.dirty.value,false)
 })
 
 test('保存或确认中禁止所有外壳关闭路径，不额外关闭或发请求',async t=>{

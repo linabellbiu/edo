@@ -6,8 +6,8 @@
   --kube-primary-value-weight: 600;
   --kube-surface: #ffffff;
   --kube-surface-soft: #f7f9fc;
-  --kube-heading: #eef2f6;
-  --kube-stripe: #fafbfd;
+  --kube-heading: #edf2fc;
+  --kube-stripe: #f8faff;
   --kube-text: #263446;
   --kube-muted: #59697e;
   --kube-border: #d9e1eb;
@@ -38,10 +38,10 @@
 :root[data-theme='dark'] {
   --kube-radius-card: 12px;
   --kube-radius-control: 8px;
-  --kube-surface: #1b2532;
-  --kube-surface-soft: #202d3c;
-  --kube-heading: #253242;
-  --kube-stripe: #202b39;
+  --kube-surface: #191e2a;
+  --kube-surface-soft: #1e2432;
+  --kube-heading: #222d44;
+  --kube-stripe: #1d2330;
   --kube-text: #edf3fa;
   --kube-muted: #b4c0ce;
   --kube-border: #3a495c;
@@ -120,6 +120,20 @@
 .kube-detail-drawer .resource-detail-toolbar { border-color: var(--kube-border); background: var(--kube-surface); }
 .kube-detail-drawer .resource-detail-content { scroll-padding-block: 56px 20px; background: var(--kube-surface-soft); }
 .kube-detail-drawer .resource-detail-content .resource-detail-section { border-color: var(--kube-border); background: var(--kube-surface); }
+.kube-detail-drawer:not(.kube-workload-drawer) .resource-detail-section > h4 {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+  margin: 0 0 10px;
+  border-radius: 6px;
+  background: var(--edo-primary-soft);
+  color: var(--edo-tabs-selected-color);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 600;
+}
 .kube-detail-drawer .resource-detail-content .detail-tabs .ant-tabs-nav { background: var(--kube-surface-soft); }
 .kube-detail-drawer .resource-detail-content .annotation-row { border-color: var(--kube-border); }
 .kube-detail-drawer .resource-detail-content .annotation-row code { color: var(--kube-muted); }

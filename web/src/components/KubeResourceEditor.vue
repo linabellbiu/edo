@@ -3,6 +3,7 @@ import { computed, h, reactive, ref, watch, nextTick, onMounted, onBeforeUnmount
 import { Modal, message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import client from '@/api/client'
+import '@/styles/kubernetes-forms.css'
 import { podSpec, resourceURL, kubeTypes, listKubeResources, withFreshKubeResource, kubeErrorMessage, type KubeObject, type KubeType } from '@/api/kubernetes'
 import KubeKeyValues, { type KeyValue } from './KubeKeyValues.vue'
 import KubeConfigEntries from './KubeConfigEntries.vue'
@@ -77,6 +78,10 @@ function resourceSummary(container: ContainerForm) {
   })
 }
 function selectContainer(group:'containers'|'initContainers',index:number){activeContainerGroup.value=group;activeContainerIndex.value=index}
+function containerImageLabel(image: string) {
+  const name = image.trim().split('/').pop()
+  return name?.replace(/@sha256:([a-f0-9]{12})[a-f0-9]+$/i, '@$1') || '—'
+}
 function addContainer(group:'containers'|'initContainers'){
   if(saving.value||confirming.value)return
   form[group].push(containerForm({name:'',image:''}));selectContainer(group,form[group].length-1)
@@ -330,12 +335,18 @@ async function submit(url:string,namespace:string,method:string,object:KubeObjec
 
 <template>
   <!-- 复用 Modal 的焦点管理与关闭恢复；非空动效名保留首次开窗的焦点生命周期。 -->
-  <a-modal :open="open" :title="resourceTarget?t('k8s.appPodResources'):`${t(editing?'k8s.edit':'k8s.create')}${t(`k8s.type_${type.resource}`)}`" :width="resourceTarget?'min(560px,96vw)':workload?'min(1120px,96vw)':'min(800px,94vw)'" wrap-class-name="kube-resource-editor-modal" :focus-trigger-after-close="true" transition-name="kube-resource-editor-slide" mask-transition-name="" :mask-closable="!saving&&!confirming" :closable="!saving&&!confirming" :keyboard="!saving&&!confirming" @cancel="closeEditor">
-    <div class="editor-context"><a-tag>{{ type.kind }}</a-tag><span v-if="clusterName" class="editor-target-name">{{ clusterName }}</span><span class="editor-target-name">{{ type.namespaced?(form.namespace||'—'):t('k8s.clusterScope') }}</span><strong v-if="editing">{{ object?.metadata.name }}</strong></div>
+  <a-modal :open="open" :title="resourceTarget?t('k8s.appPodResources'):`${t(editing?'k8s.edit':'k8s.create')}${t(`k8s.type_${type.resource}`)}`" :width="resourceTarget?'min(560px,96vw)':workload?'min(960px,96vw)':'min(800px,94vw)'" wrap-class-name="kube-resource-editor-modal" :focus-trigger-after-close="true" transition-name="kube-resource-editor-slide" mask-transition-name="" :mask-closable="!saving&&!confirming" :closable="!saving&&!confirming" :keyboard="!saving&&!confirming" @cancel="closeEditor">
+    <div class="editor-context">
+      <span class="editor-kind">{{ type.kind }}</span>
+      <span v-if="clusterName" class="editor-target-name">{{ clusterName }}</span>
+      <span class="editor-target-name">{{ type.namespaced ? (form.namespace || '—') : t('k8s.clusterScope') }}</span>
+      <strong v-if="editing">{{ object?.metadata.name }}</strong>
+    </div>
     <div v-if="error" ref="errorPanel" tabindex="-1" role="alert" class="editor-error"><a-alert type="error" show-icon :message="error" class="editor-alert" /></div>
-    <a-form layout="vertical" :disabled="saving||confirming" @finish="save">
+    <a-form layout="vertical" class="kube-edit-form" :disabled="saving||confirming" @finish="save">
       <template v-if="!configuration&&!workload&&type.kind!=='Service'">
-        <div class="form-grid">
+        <h3 v-if="['PersistentVolumeClaim','Ingress','NetworkPolicy'].includes(type.kind)" class="editor-band">{{ t('k8s.basic') }}</h3>
+        <div class="form-grid identity-fields">
           <a-form-item :label="t('k8s.name')" required><a-input :aria-label="t('k8s.name')" v-model:value="form.name" :disabled="editing" :maxlength="type.kind==='Namespace'?63:253" /></a-form-item>
           <a-form-item v-if="type.namespaced" :label="t('k8s.namespace')" :html-for="namespaceSelectId" required>
             <a-select v-if="namespaceManagement && !editing" :id="namespaceSelectId" :active="editorActive" :aria-label="t('k8s.namespace')" :value="form.namespace || undefined"
@@ -370,26 +381,41 @@ async function submit(url:string,namespace:string,method:string,object:KubeObjec
       </template>
       <a-tabs v-else-if="workload" v-model:active-key="editorSection" :animated="false" class="workload-editor-tabs">
         <a-tab-pane key="basic" :tab="t('k8s.basic')" force-render>
-        <div class="form-grid"><a-form-item :label="t('k8s.name')" required><a-input :aria-label="t('k8s.name')" v-model:value="form.name" :disabled="editing" :maxlength="253" /></a-form-item><a-form-item v-if="type.namespaced" :label="t('k8s.namespace')" required><a-input :aria-label="t('k8s.namespace')" v-model:value="form.namespace" :disabled="editing" :maxlength="63" /></a-form-item></div>
-        <a-form-item :label="t('k8s.labels')"><KubeKeyValues v-model="form.labels" :disabled="saving||confirming" /></a-form-item>
-
-        <div class="form-grid"><a-form-item v-if="['Deployment','StatefulSet'].includes(type.kind)" :label="t('k8s.replicas')" required><a-input-number :aria-label="t('k8s.replicas')" v-model:value="form.replicas" :min="0" :max="1000" :precision="0" /></a-form-item><a-form-item v-if="type.kind==='StatefulSet'" :label="t('k8s.serviceName')" required><a-input :aria-label="t('k8s.serviceName')" v-model:value="form.serviceName" :disabled="editing" /></a-form-item></div>
+          <div class="form-grid identity-fields">
+            <a-form-item :label="t('k8s.name')" required><a-input :aria-label="t('k8s.name')" v-model:value="form.name" :disabled="editing" :maxlength="253" /></a-form-item>
+            <a-form-item v-if="type.namespaced" :label="t('k8s.namespace')" required><a-input :aria-label="t('k8s.namespace')" v-model:value="form.namespace" :disabled="editing" :maxlength="63" /></a-form-item>
+            <a-form-item class="replica-field" v-if="['Deployment','StatefulSet'].includes(type.kind)" :label="t('k8s.replicas')" required><a-input-number :aria-label="t('k8s.replicas')" v-model:value="form.replicas" :min="0" :max="1000" :precision="0" /></a-form-item>
+          </div>
+          <a-form-item class="medium-field" v-if="type.kind==='StatefulSet'" :label="t('k8s.serviceName')" required><a-input :aria-label="t('k8s.serviceName')" v-model:value="form.serviceName" :disabled="editing" /></a-form-item>
+          <a-form-item :label="t('k8s.labels')"><KubeKeyValues v-model="form.labels" :disabled="saving||confirming" /></a-form-item>
         <template v-if="type.kind==='CronJob'">
           <div class="form-grid"><a-form-item :label="t('k8s.schedule')" required><a-input :aria-label="t('k8s.schedule')" v-model:value="form.schedule" /></a-form-item><a-form-item :label="t('k8s.suspend')"><a-switch :aria-label="t('k8s.suspend')" v-model:checked="form.suspend" /></a-form-item></div>
           <div class="form-grid"><a-form-item :label="t('k8s.cronTimeZone')"><a-input :aria-label="t('k8s.cronTimeZone')" v-model:value="workloadOptions.timeZone" placeholder="Asia/Shanghai" /><small class="editor-hint">{{ t('k8s.cronTimeZoneHint') }}</small></a-form-item><a-form-item :label="t('k8s.cronConcurrencyPolicy')"><a-select :active="editorActive" :aria-label="t('k8s.cronConcurrencyPolicy')" v-model:value="workloadOptions.concurrencyPolicy" :options="[{value:'',label:t('k8s.defaultValue')},...['Allow','Forbid','Replace'].map(value=>({value,label:t(`k8s.concurrency${value}`)}))]" /></a-form-item></div>
-          <div class="form-grid"><a-form-item :label="t('k8s.cronSuccessfulHistory')"><a-input-number :aria-label="t('k8s.cronSuccessfulHistory')" v-model:value="workloadOptions.successfulJobsHistoryLimit" :min="0" :precision="0" :placeholder="t('k8s.optionalClusterDefault')" /></a-form-item><a-form-item :label="t('k8s.cronFailedHistory')"><a-input-number :aria-label="t('k8s.cronFailedHistory')" v-model:value="workloadOptions.failedJobsHistoryLimit" :min="0" :precision="0" :placeholder="t('k8s.optionalClusterDefault')" /></a-form-item><a-form-item :label="t('k8s.cronStartingDeadlineSeconds')"><a-input-number :aria-label="t('k8s.cronStartingDeadlineSeconds')" v-model:value="workloadOptions.startingDeadlineSeconds" :min="0" :precision="0" :placeholder="t('k8s.optionalClusterDefault')" /></a-form-item></div>
+          <div class="form-grid numeric-fields"><a-form-item :label="t('k8s.cronSuccessfulHistory')"><a-input-number :aria-label="t('k8s.cronSuccessfulHistory')" v-model:value="workloadOptions.successfulJobsHistoryLimit" :min="0" :precision="0" :placeholder="t('k8s.optionalClusterDefault')" /></a-form-item><a-form-item :label="t('k8s.cronFailedHistory')"><a-input-number :aria-label="t('k8s.cronFailedHistory')" v-model:value="workloadOptions.failedJobsHistoryLimit" :min="0" :precision="0" :placeholder="t('k8s.optionalClusterDefault')" /></a-form-item><a-form-item :label="t('k8s.cronStartingDeadlineSeconds')"><a-input-number :aria-label="t('k8s.cronStartingDeadlineSeconds')" v-model:value="workloadOptions.startingDeadlineSeconds" :min="0" :precision="0" :placeholder="t('k8s.optionalClusterDefault')" /></a-form-item></div>
         </template>
         </a-tab-pane>
         <a-tab-pane v-if="type.kind==='Deployment'" key="strategy" :tab="t('k8s.deploymentStrategy')" force-render>
 
-          <a-form-item :label="t('k8s.deploymentStrategy')"><a-select :active="editorActive" :aria-label="t('k8s.deploymentStrategy')" v-model:value="form.strategy" :options="['RollingUpdate','Recreate'].map(value=>({value,label:t(`k8s.strategy_${value}`)}))" /></a-form-item><div v-if="form.strategy==='RollingUpdate'" class="form-grid"><a-form-item :label="t('k8s.maxSurge')"><a-input :aria-label="t('k8s.maxSurge')" v-model:value="form.maxSurge" placeholder="25%" /></a-form-item><a-form-item :label="t('k8s.maxUnavailable')"><a-input :aria-label="t('k8s.maxUnavailable')" v-model:value="form.maxUnavailable" placeholder="25%" /></a-form-item></div><div class="form-grid"><a-form-item v-for="field in ['minReadySeconds','revisionHistoryLimit','progressDeadlineSeconds'] as const" :key="field" :label="t(`k8s.${field}`)"><a-input-number :aria-label="t(`k8s.${field}`)" v-model:value="form[field]" :min="0" :precision="0" /></a-form-item></div>
+          <div class="strategy-fields">
+            <a-form-item :label="t('k8s.deploymentStrategy')"><a-select :active="editorActive" :aria-label="t('k8s.deploymentStrategy')" v-model:value="form.strategy" :options="['RollingUpdate','Recreate'].map(value=>({value,label:t(`k8s.strategy_${value}`)}))" /></a-form-item>
+            <template v-if="form.strategy==='RollingUpdate'">
+              <a-form-item :label="t('k8s.maxSurge')"><a-input :aria-label="t('k8s.maxSurge')" v-model:value="form.maxSurge" placeholder="25%" /></a-form-item>
+              <a-form-item :label="t('k8s.maxUnavailable')"><a-input :aria-label="t('k8s.maxUnavailable')" v-model:value="form.maxUnavailable" placeholder="25%" /></a-form-item>
+            </template>
+          </div>
+          <h3 class="editor-band">{{ t('k8s.rolloutLimits') }}</h3>
+          <div class="strategy-fields">
+            <a-form-item v-for="field in ['minReadySeconds','revisionHistoryLimit','progressDeadlineSeconds'] as const" :key="field" :label="t(`k8s.${field}`)"><a-input-number :aria-label="t(`k8s.${field}`)" v-model:value="form[field]" :min="0" :precision="0" /></a-form-item>
+          </div>
         </a-tab-pane>
         <a-tab-pane v-if="['StatefulSet','DaemonSet'].includes(type.kind)" key="strategy" :tab="t('k8s.workloadUpdateStrategy')" force-render>
-          <a-form-item :label="t('k8s.workloadUpdateStrategy')"><a-select :active="editorActive" :aria-label="t('k8s.workloadUpdateStrategy')" v-model:value="workloadOptions.updateStrategy" :options="['RollingUpdate','OnDelete'].map(value=>({value,label:t(`k8s.strategy_${value}`)}))" /></a-form-item>
-          <template v-if="workloadOptions.updateStrategy==='RollingUpdate'"><a-form-item v-if="type.kind==='StatefulSet'" :label="t('k8s.statefulPartition')"><a-input-number :aria-label="t('k8s.statefulPartition')" v-model:value="workloadOptions.partition" :min="0" :precision="0" :placeholder="t('k8s.optionalClusterDefault')" /><small class="editor-hint">{{ t('k8s.statefulPartitionHint') }}</small></a-form-item><div v-else class="form-grid"><a-form-item :label="t('k8s.maxSurge')"><a-input :aria-label="t('k8s.maxSurge')" v-model:value="workloadOptions.daemonMaxSurge" placeholder="0" /></a-form-item><a-form-item :label="t('k8s.maxUnavailable')"><a-input :aria-label="t('k8s.maxUnavailable')" v-model:value="workloadOptions.daemonMaxUnavailable" placeholder="1" /></a-form-item></div></template>
+          <div class="strategy-fields">
+            <a-form-item :label="t('k8s.workloadUpdateStrategy')"><a-select :active="editorActive" :aria-label="t('k8s.workloadUpdateStrategy')" v-model:value="workloadOptions.updateStrategy" :options="['RollingUpdate','OnDelete'].map(value=>({value,label:t(`k8s.strategy_${value}`)}))" /></a-form-item>
+            <template v-if="workloadOptions.updateStrategy==='RollingUpdate'"><a-form-item v-if="type.kind==='StatefulSet'" :label="t('k8s.statefulPartition')"><a-input-number :aria-label="t('k8s.statefulPartition')" v-model:value="workloadOptions.partition" :min="0" :precision="0" :placeholder="t('k8s.optionalClusterDefault')" /><small class="editor-hint">{{ t('k8s.statefulPartitionHint') }}</small></a-form-item><template v-else><a-form-item :label="t('k8s.maxSurge')"><a-input :aria-label="t('k8s.maxSurge')" v-model:value="workloadOptions.daemonMaxSurge" placeholder="0" /></a-form-item><a-form-item :label="t('k8s.maxUnavailable')"><a-input :aria-label="t('k8s.maxUnavailable')" v-model:value="workloadOptions.daemonMaxUnavailable" placeholder="1" /></a-form-item></template></template>
+          </div>
         </a-tab-pane>
         <a-tab-pane v-if="['Job','CronJob'].includes(type.kind)" key="job" :tab="t('k8s.jobSettings')" force-render>
-          <div class="form-grid"><a-form-item :label="t('k8s.jobParallelism')"><a-input-number :aria-label="t('k8s.jobParallelism')" v-model:value="workloadOptions.parallelism" :min="0" :precision="0" :placeholder="t('k8s.optionalClusterDefault')" /></a-form-item><a-form-item :label="t('k8s.jobCompletions')"><a-input-number :aria-label="t('k8s.jobCompletions')" v-model:value="workloadOptions.completions" :min="0" :precision="0" :placeholder="t('k8s.optionalClusterDefault')" /></a-form-item><a-form-item :label="t('k8s.jobBackoffLimit')"><a-input-number :aria-label="t('k8s.jobBackoffLimit')" v-model:value="workloadOptions.backoffLimit" :min="0" :precision="0" :placeholder="t('k8s.optionalClusterDefault')" /></a-form-item><a-form-item :label="t('k8s.jobTTLSeconds')"><a-input-number :aria-label="t('k8s.jobTTLSeconds')" v-model:value="workloadOptions.ttlSecondsAfterFinished" :min="0" :precision="0" :placeholder="t('k8s.optionalClusterDefault')" /></a-form-item><a-form-item :label="t('k8s.jobActiveDeadlineSeconds')"><a-input-number :aria-label="t('k8s.jobActiveDeadlineSeconds')" v-model:value="workloadOptions.activeDeadlineSeconds" :min="0" :precision="0" :placeholder="t('k8s.optionalClusterDefault')" /></a-form-item></div>
+          <div class="form-grid numeric-fields"><a-form-item :label="t('k8s.jobParallelism')"><a-input-number :aria-label="t('k8s.jobParallelism')" v-model:value="workloadOptions.parallelism" :min="0" :precision="0" :placeholder="t('k8s.optionalClusterDefault')" /></a-form-item><a-form-item :label="t('k8s.jobCompletions')"><a-input-number :aria-label="t('k8s.jobCompletions')" v-model:value="workloadOptions.completions" :min="0" :precision="0" :placeholder="t('k8s.optionalClusterDefault')" /></a-form-item><a-form-item :label="t('k8s.jobBackoffLimit')"><a-input-number :aria-label="t('k8s.jobBackoffLimit')" v-model:value="workloadOptions.backoffLimit" :min="0" :precision="0" :placeholder="t('k8s.optionalClusterDefault')" /></a-form-item><a-form-item :label="t('k8s.jobTTLSeconds')"><a-input-number :aria-label="t('k8s.jobTTLSeconds')" v-model:value="workloadOptions.ttlSecondsAfterFinished" :min="0" :precision="0" :placeholder="t('k8s.optionalClusterDefault')" /></a-form-item><a-form-item :label="t('k8s.jobActiveDeadlineSeconds')"><a-input-number :aria-label="t('k8s.jobActiveDeadlineSeconds')" v-model:value="workloadOptions.activeDeadlineSeconds" :min="0" :precision="0" :placeholder="t('k8s.optionalClusterDefault')" /></a-form-item></div>
         </a-tab-pane>
         <a-tab-pane key="template" :tab="t('k8s.workloadPodTemplate')" force-render>
           <a-tabs v-model:active-key="templateTab" :animated="false" class="pod-template-tabs">
@@ -397,11 +423,14 @@ async function submit(url:string,namespace:string,method:string,object:KubeObjec
             <div class="container-workspace">
               <nav class="container-navigation" :aria-label="t('k8s.containers')">
                 <section v-for="group in ['containers','initContainers'] as const" :key="group">
-                  <div class="container-navigation-heading"><strong>{{ t(`k8s.${group}`) }}</strong><span class="container-count">{{ form[group].length }}</span></div>
-                  <a-button v-for="(container,index) in form[group]" :key="index" html-type="button" class="container-navigation-item" :class="{active:activeContainerGroup===group&&activeContainerIndex===index}" :aria-pressed="activeContainerGroup===group&&activeContainerIndex===index" @click="selectContainer(group,index)">
-                    <span>{{ container.name || `${t('k8s.container')} ${index+1}` }}</span><small>{{ container.image || '—' }}</small>
+                  <div class="container-navigation-heading">
+                    <strong>{{ t(`k8s.${group}`) }} <span class="container-count">{{ form[group].length }}</span></strong>
+                    <a-button type="text" class="container-add" size="small" html-type="button" :disabled="saving||confirming" :aria-label="`${t('k8s.addEntry')} · ${t(`k8s.${group}`)}`" @click="addContainer(group)">+ {{ t('k8s.addEntry') }}</a-button>
+                  </div>
+                  <a-button v-for="(container,index) in form[group]" :key="index" html-type="button" class="container-navigation-item" :title="[container.name, container.image].filter(Boolean).join(' · ')" :class="{active:activeContainerGroup===group&&activeContainerIndex===index}" :aria-pressed="activeContainerGroup===group&&activeContainerIndex===index" @click="selectContainer(group,index)">
+                    <span>{{ container.name || `${t('k8s.container')} ${index+1}` }}</span>
+                    <small>{{ containerImageLabel(container.image) }}</small>
                   </a-button>
-                  <a-button block type="dashed" size="small" html-type="button" :disabled="saving||confirming" :aria-label="`${t('k8s.addEntry')} · ${t(`k8s.${group}`)}`" @click="addContainer(group)">+ {{ t(`k8s.${group}`) }}</a-button>
                 </section>
               </nav>
               <section v-if="selectedContainer" class="container-editor-panel">
@@ -411,16 +440,16 @@ async function submit(url:string,namespace:string,method:string,object:KubeObjec
             </div>
           </a-tab-pane>
           <a-tab-pane key="pod" :tab="`${t('k8s.volumes')} (${form.volumes.length})`" force-render>
-          <h4>{{ t('k8s.volumes') }}</h4><section v-for="(volume,index) in form.volumes" :key="index" class="container-form"><div class="form-grid"><a-form-item :label="t('k8s.volumeName')"><a-input :aria-label="t('k8s.volumeName')" v-model:value="volume.name" /></a-form-item><a-form-item :label="t('k8s.volumeType')"><a-select :active="editorActive" :aria-label="t('k8s.volumeType')" v-model:value="volume.kind" :disabled="volume.kind==='preserve'" :options="['emptyDir','configMap','secret','persistentVolumeClaim',...(volume.kind==='preserve'?['preserve']:[])].map(value=>({value,label:value==='preserve'?t('k8s.preservedVolume'):t(`k8s.volume_${value}`)}))" /></a-form-item></div><a-form-item v-if="!['emptyDir','preserve'].includes(volume.kind)" :label="t('k8s.referenceName')"><a-input :aria-label="t('k8s.referenceName')" v-model:value="volume.source" /></a-form-item><div v-if="volume.kind==='emptyDir'" class="form-grid"><a-form-item :label="t('k8s.volumeMedium')"><a-select :active="editorActive" :aria-label="t('k8s.volumeMedium')" v-model:value="volume.medium" :options="[{value:'',label:t('k8s.defaultValue')},{value:'Memory',label:'Memory'}]" /></a-form-item><a-form-item :label="t('k8s.sizeLimit')"><a-input :aria-label="t('k8s.sizeLimit')" v-model:value="volume.sizeLimit" placeholder="1Gi" /></a-form-item></div><a-button danger size="small" @click="form.volumes.splice(index,1)">{{ t('k8s.remove') }}</a-button></section>
+          <section v-for="(volume,index) in form.volumes" :key="index" class="container-form"><div class="form-grid"><a-form-item :label="t('k8s.volumeName')"><a-input :aria-label="t('k8s.volumeName')" v-model:value="volume.name" /></a-form-item><a-form-item :label="t('k8s.volumeType')"><a-select :active="editorActive" :aria-label="t('k8s.volumeType')" v-model:value="volume.kind" :disabled="volume.kind==='preserve'" :options="['emptyDir','configMap','secret','persistentVolumeClaim',...(volume.kind==='preserve'?['preserve']:[])].map(value=>({value,label:value==='preserve'?t('k8s.preservedVolume'):t(`k8s.volume_${value}`)}))" /></a-form-item></div><a-form-item class="medium-field" v-if="!['emptyDir','preserve'].includes(volume.kind)" :label="t('k8s.referenceName')"><a-input :aria-label="t('k8s.referenceName')" v-model:value="volume.source" /></a-form-item><div v-if="volume.kind==='emptyDir'" class="form-grid"><a-form-item :label="t('k8s.volumeMedium')"><a-select :active="editorActive" :aria-label="t('k8s.volumeMedium')" v-model:value="volume.medium" :options="[{value:'',label:t('k8s.defaultValue')},{value:'Memory',label:'Memory'}]" /></a-form-item><a-form-item class="short-field" :label="t('k8s.sizeLimit')"><a-input :aria-label="t('k8s.sizeLimit')" v-model:value="volume.sizeLimit" placeholder="1Gi" /></a-form-item></div><a-button danger size="small" @click="form.volumes.splice(index,1)">{{ t('k8s.remove') }}</a-button></section>
           <a-button size="small" @click="form.volumes.push(volumeForm({name:'',emptyDir:{}}))">+ {{ t('k8s.volumes') }}</a-button>
           </a-tab-pane>
         <a-tab-pane key="scheduling" :tab="t('k8s.schedulingSettings')" force-render>
-          <a-form-item :label="t('k8s.serviceAccountName')"><a-input :aria-label="t('k8s.serviceAccountName')" v-model:value="workloadOptions.serviceAccountName" /><small class="editor-hint">{{ t('k8s.serviceAccountHint') }}</small></a-form-item>
+          <a-form-item class="medium-field" :label="t('k8s.serviceAccountName')"><a-input :aria-label="t('k8s.serviceAccountName')" v-model:value="workloadOptions.serviceAccountName" /><small class="editor-hint">{{ t('k8s.serviceAccountHint') }}</small></a-form-item>
           <a-form-item :label="t('k8s.nodeSelector')"><KubeKeyValues v-model="nodeSelector" :disabled="saving||confirming" /></a-form-item>
         </a-tab-pane>
           <a-tab-pane key="options" :tab="t('k8s.workloadPodOptions')" force-render>
-        <template v-if="type.kind==='Pod'"><a-alert type="info" show-icon :message="t('k8s.standalonePod')" class="editor-alert" /><a-form-item :label="t('k8s.restartPolicy')"><a-select :active="editorActive" :aria-label="t('k8s.restartPolicy')" v-model:value="restartPolicy" :options="['Always','OnFailure','Never'].map(value=>({value}))" /></a-form-item></template>
-          <a-form-item :label="t('k8s.imagePullSecrets')"><a-input :aria-label="t('k8s.imagePullSecrets')" v-model:value="form.imagePullSecrets" /></a-form-item>
+        <template v-if="type.kind==='Pod'"><a-alert type="info" show-icon :message="t('k8s.standalonePod')" class="editor-alert" /><a-form-item class="short-field" :label="t('k8s.restartPolicy')"><a-select :active="editorActive" :aria-label="t('k8s.restartPolicy')" v-model:value="restartPolicy" :options="['Always','OnFailure','Never'].map(value=>({value}))" /></a-form-item></template>
+          <a-form-item class="medium-field" :label="t('k8s.imagePullSecrets')"><a-input :aria-label="t('k8s.imagePullSecrets')" v-model:value="form.imagePullSecrets" /></a-form-item>
           </a-tab-pane>
           </a-tabs>
         </a-tab-pane>
@@ -432,8 +461,8 @@ async function submit(url:string,namespace:string,method:string,object:KubeObjec
       <template v-if="configuration">
         <a-tabs v-model:active-key="configTab" :animated="false" class="config-editor-tabs">
           <a-tab-pane key="basic" :tab="t('k8s.basic')" force-render>
-            <div class="form-grid"><a-form-item :label="t('k8s.name')" required><a-input :aria-label="t('k8s.name')" v-model:value="form.name" :disabled="editing" :maxlength="253" /></a-form-item><a-form-item :label="t('k8s.namespace')" required><a-input :aria-label="t('k8s.namespace')" v-model:value="form.namespace" :disabled="editing" :maxlength="63" /></a-form-item></div>
-            <a-form-item v-if="type.kind==='Secret'" :label="t('k8s.secretType')"><a-input :aria-label="t('k8s.secretType')" v-model:value="form.secretType" :disabled="editing" /></a-form-item>
+            <div class="form-grid identity-fields"><a-form-item :label="t('k8s.name')" required><a-input :aria-label="t('k8s.name')" v-model:value="form.name" :disabled="editing" :maxlength="253" /></a-form-item><a-form-item :label="t('k8s.namespace')" required><a-input :aria-label="t('k8s.namespace')" v-model:value="form.namespace" :disabled="editing" :maxlength="63" /></a-form-item></div>
+            <a-form-item class="medium-field" v-if="type.kind==='Secret'" :label="t('k8s.secretType')"><a-input :aria-label="t('k8s.secretType')" v-model:value="form.secretType" :disabled="editing" /></a-form-item>
             <a-form-item :label="t('k8s.labels')"><KubeKeyValues v-model="form.labels" :disabled="saving||confirming" /></a-form-item>
             <a-form-item v-if="type.kind==='ConfigMap'" :label="t('k8s.annotations')"><KubeKeyValues v-model="form.annotations" :disabled="saving||confirming" /></a-form-item>
           </a-tab-pane>
@@ -445,9 +474,10 @@ async function submit(url:string,namespace:string,method:string,object:KubeObjec
         </a-tabs>
       </template>
       <template v-if="type.kind==='PersistentVolumeClaim'">
-        <div class="form-grid"><a-form-item :label="t('k8s.capacity')" required><a-input :aria-label="t('k8s.capacity')" v-model:value="form.storage" placeholder="1Gi" /></a-form-item><a-form-item :label="t('k8s.storageClass')"><a-input :aria-label="t('k8s.storageClass')" v-if="editing" :value="form.storageClass || '—'" disabled /><a-select :active="editorActive" :aria-label="t('k8s.storageClass')" v-else v-model:value="form.storageClass" :loading="classesLoading" :options="classOptions" show-search option-filter-prop="label" /></a-form-item></div>
+        <h3 class="editor-band">{{ t('k8s.storageSettings') }}</h3>
+        <div class="form-grid storage-fields"><a-form-item :label="t('k8s.capacity')" required><a-input :aria-label="t('k8s.capacity')" v-model:value="form.storage" placeholder="1Gi" /></a-form-item><a-form-item :label="t('k8s.storageClass')"><a-input :aria-label="t('k8s.storageClass')" v-if="editing" :value="form.storageClass || '—'" disabled /><a-select :active="editorActive" :aria-label="t('k8s.storageClass')" v-else v-model:value="form.storageClass" :loading="classesLoading" :options="classOptions" show-search option-filter-prop="label" /></a-form-item></div>
         <a-alert v-if="classesError" class="editor-alert" type="warning" :message="classesError"><template #action><a-button size="small" :loading="classesLoading" @click="loadStorageClasses">{{ t('k8s.storageClassRetry') }}</a-button></template></a-alert>
-        <div class="form-grid"><a-form-item :label="t('k8s.accessMode')" required><a-select :active="editorActive" :aria-label="t('k8s.accessMode')" v-model:value="form.accessModes" mode="multiple" :disabled="editing" :options="['ReadWriteOnce','ReadOnlyMany','ReadWriteMany','ReadWriteOncePod'].map(value=>({value}))" /></a-form-item><a-form-item :label="t('k8s.volumeMode')"><a-select :active="editorActive" :aria-label="t('k8s.volumeMode')" v-model:value="form.volumeMode" :disabled="editing" :options="['Filesystem','Block'].map(value=>({value}))" /></a-form-item></div>
+        <div class="form-grid access-fields"><a-form-item :label="t('k8s.accessMode')" required><a-select :active="editorActive" :aria-label="t('k8s.accessMode')" v-model:value="form.accessModes" mode="multiple" :disabled="editing" :options="['ReadWriteOnce','ReadOnlyMany','ReadWriteMany','ReadWriteOncePod'].map(value=>({value}))" /></a-form-item><a-form-item :label="t('k8s.volumeMode')"><a-select :active="editorActive" :aria-label="t('k8s.volumeMode')" v-model:value="form.volumeMode" :disabled="editing" :options="['Filesystem','Block'].map(value=>({value}))" /></a-form-item></div>
         <a-alert v-if="editing" type="warning" :message="t('k8s.expandHint')" />
       </template>
       <template v-if="type.kind==='Service'">
@@ -475,11 +505,14 @@ async function submit(url:string,namespace:string,method:string,object:KubeObjec
         </section>
       </template>
       <template v-if="type.kind==='Ingress'">
-        <div v-if="!networkReadOnly" class="form-grid"><a-form-item :label="t('k8s.hostname')"><a-input :aria-label="t('k8s.hostname')" v-model:value="form.hostname" /></a-form-item><a-form-item label="IngressClass"><a-input aria-label="IngressClass" v-model:value="form.ingressClass" /></a-form-item><a-form-item :label="t('k8s.path')" required><a-input :aria-label="t('k8s.path')" v-model:value="form.path" /></a-form-item><a-form-item :label="t('k8s.backend')" required><a-input :aria-label="t('k8s.backend')" v-model:value="form.backend" /></a-form-item><a-form-item :label="t('networkEditor.port')" required><a-input :aria-label="t('networkEditor.port')" v-model:value="form.ingressPort" /></a-form-item></div>
+        <h3 v-if="!networkReadOnly" class="editor-band">{{ t('k8s.routeSettings') }}</h3>
+        <div v-if="!networkReadOnly" class="form-grid route-fields"><a-form-item :label="t('k8s.hostname')"><a-input :aria-label="t('k8s.hostname')" v-model:value="form.hostname" /></a-form-item><a-form-item label="IngressClass"><a-input aria-label="IngressClass" v-model:value="form.ingressClass" /></a-form-item></div>
+        <div v-if="!networkReadOnly" class="form-grid backend-fields"><a-form-item :label="t('k8s.path')" required><a-input :aria-label="t('k8s.path')" v-model:value="form.path" /></a-form-item><a-form-item :label="t('k8s.backend')" required><a-input :aria-label="t('k8s.backend')" v-model:value="form.backend" /></a-form-item><a-form-item class="short-field" :label="t('networkEditor.port')" required><a-input :aria-label="t('networkEditor.port')" v-model:value="form.ingressPort" /></a-form-item></div>
         <a-alert v-if="editing&&!networkReadOnly" type="info" :message="t('k8s.firstRuleHint')" />
       </template>
       <template v-if="type.kind==='NetworkPolicy'">
         <template v-if="!networkReadOnly">
+          <h3 class="editor-band">{{ t('k8s.ingressSettings') }}</h3>
         <a-form-item :label="t('k8s.selector')"><KubeKeyValues v-model="form.selector" :disabled="saving" /></a-form-item>
         <a-form-item :label="t('k8s.denyIngress')"><a-switch :aria-label="t('k8s.denyIngress')" v-model:checked="form.denyAll" /></a-form-item>
         <template v-if="!form.denyAll"><a-form-item :label="t('k8s.allowPods')"><KubeKeyValues v-model="form.peer" :disabled="saving" /></a-form-item><a-form-item :label="t('k8s.allowedPort')" required><a-input-number :aria-label="t('k8s.allowedPort')" v-model:value="form.policyPort" :min="1" :max="65535" :precision="0" /></a-form-item></template>
@@ -499,8 +532,8 @@ async function submit(url:string,namespace:string,method:string,object:KubeObjec
 :global(.kube-resource-editor-modal .ant-modal-header){flex:none;margin:0;padding:16px 24px;border-bottom:1px solid var(--edo-border);border-radius:0}
 :global(.kube-resource-editor-modal .ant-modal-title){padding-inline-start:32px}
 :global(.kube-resource-editor-modal .ant-modal-close){top:12px;inset-inline-start:16px;inset-inline-end:auto}
-:global(.kube-resource-editor-modal .ant-modal-body){flex:1;min-height:0;padding:24px;overflow:auto;overscroll-behavior:contain}
-:global(.kube-resource-editor-modal .ant-modal-footer){flex:none;margin:0;padding:10px 16px;border-top:1px solid var(--edo-border)}
+:global(.kube-resource-editor-modal .ant-modal-body){flex:1;min-height:0;padding:24px;overflow:auto;overscroll-behavior:contain;scroll-padding-block:56px 12px}
+:global(.kube-resource-editor-modal .ant-modal-footer){flex:none;margin:0;padding:10px 16px max(10px,env(safe-area-inset-bottom));border-top:1px solid var(--edo-border)}
 :global(.kube-resource-editor-modal .kube-resource-editor-slide-enter),:global(.kube-resource-editor-modal .kube-resource-editor-slide-leave){transition:transform 160ms ease-out}
 :global(.kube-resource-editor-modal .kube-resource-editor-slide-enter-start),:global(.kube-resource-editor-modal .kube-resource-editor-slide-leave-active){transform:translateX(100%)}
 :global(.kube-resource-editor-modal .kube-resource-editor-slide-enter-active){transform:translateX(0)}
@@ -509,31 +542,147 @@ async function submit(url:string,namespace:string,method:string,object:KubeObjec
 </style>
 <style scoped>
 .namespace-typed-option { margin-inline-start: 8px; color: var(--edo-muted); font-size: 12px; }
-.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px}.editor-alert{margin-bottom:16px}.container-form{padding:16px;margin-bottom:14px;border:1px solid var(--edo-border);border-radius:6px;background:var(--edo-bg)}.section-heading{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}.container-form :deep(.ant-form-item:last-child){margin-bottom:0}.taint-row{display:grid;grid-template-columns:1fr 1fr 160px 32px;gap:8px;margin-bottom:8px}.editor-footer{display:flex;justify-content:flex-end;gap:8px}@media(max-width:640px){.form-grid{grid-template-columns:1fr}.taint-row{grid-template-columns:1fr 1fr}.taint-row :deep(.ant-select){min-width:130px}}
-.container-count{padding:1px 7px;border-radius:10px;font-size:11px;background:var(--edo-surface-soft);color:var(--edo-muted)}
-.network-rule-heading{margin:16px 0 8px;font-size:13px}.network-rule-preview{max-height:320px;overflow:auto;padding:12px;border:1px solid var(--edo-border);border-radius:5px;background:var(--edo-surface-soft);color:var(--edo-text);font-size:12px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}.network-rule-preview:focus-visible{outline:2px solid var(--edo-primary);outline-offset:2px}
-</style>
-<style scoped>
-.workload-advanced{margin-top:20px}.editor-context{display:flex;align-items:center;gap:10px;padding:11px 14px;background:var(--edo-bg);border:1px solid var(--edo-border);border-radius:5px;margin-bottom:20px;font-size:12px;color:var(--edo-muted)}.editor-context strong{margin-left:auto;color:var(--edo-text);font-size:13px;overflow-wrap:anywhere}.editor-footer{align-items:center}.editor-footer>span{margin-right:auto;color:var(--edo-muted);font-size:12px}.container-form{background:var(--edo-surface)}:deep(.ant-form-item){margin-bottom:18px}:deep(.ant-form-item-label>label){font-size:13px}.form-grid :deep(.ant-input-number){width:100%}
-.config-editor-tabs :deep(.ant-tabs-nav){margin-top:-8px}.config-editor-tabs :deep(.ant-tabs-tab){padding:10px 0}.config-editor-tabs :deep(.ant-tabs-tabpane){min-height:330px}
-.container-count{padding:1px 7px;border-radius:10px;font-size:11px;background:var(--edo-surface-soft);color:var(--edo-muted)}
-</style>
+.editor-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 10px;
+  margin: -6px 0 14px;
+  color: var(--edo-muted);
+  font-size: 12px;
+}
+.editor-kind, .container-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  min-height: 21px;
+  border-radius: 6px;
+  color: var(--edo-tabs-selected-color);
+  background: var(--edo-primary-soft);
+  font-weight: 600;
+}
+.editor-target-name, .editor-context strong { min-width: 0; overflow-wrap: anywhere; }
+.editor-target-name + .editor-target-name::before, .editor-context strong::before {
+  margin-right: 10px;
+  content: '/';
+  color: var(--edo-muted);
+  font-weight: 400;
+}
+.editor-context strong { color: var(--edo-text); }
+.editor-alert { margin-bottom: 12px; }
+.editor-error:focus { outline: none; }
+.editor-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.editor-footer > span { margin-right: auto; font-size: 12px; color: var(--edo-muted); }
+.editor-footer .changed { color: var(--edo-button-soft-amber-text); }
+.editor-hint, .service-port-hint { display: block; margin: 4px 0 0; color: var(--edo-muted); font-size: 12px; line-height: 1.6; }
+.network-rule-preview { max-height: 320px; overflow: auto; padding: 12px; border-radius: 6px; background: var(--edo-surface-soft); color: var(--edo-text); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.network-rule-preview:focus-visible { outline: 2px solid var(--edo-primary); outline-offset: 2px; }
 
-<style scoped>
-.workload-editor-tabs > :deep(.ant-tabs-nav){position:sticky;top:-24px;z-index:2;background:var(--edo-surface);margin-bottom:20px}.workload-editor-tabs :deep(.ant-tabs-tab){font-size:13px;padding:12px 0}.workload-editor-tabs :deep(.ant-tabs-tabpane){min-height:320px}.editor-footer .changed{color:var(--kube-warning)}.editor-error:focus{outline:none}.editor-context{margin-bottom:12px;flex-wrap:wrap}.editor-target-name{min-width:0;overflow-wrap:anywhere}.workload-editor-tabs h4{font-size:13px;margin:20px 0 12px}.editor-hint{display:block;margin-top:6px;color:var(--edo-muted);font-size:12px;line-height:1.6}
-.pod-template-tabs > :deep(.ant-tabs-nav){margin-top:-12px;margin-bottom:18px}.pod-template-tabs > :deep(.ant-tabs-nav) .ant-tabs-tab{padding:9px 0}.container-workspace{display:grid;grid-template-columns:220px minmax(0,1fr);gap:22px;align-items:start}.container-navigation{display:grid;gap:24px;padding-right:18px;border-right:1px solid var(--edo-border);min-width:0}.container-navigation-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;color:var(--edo-muted);font-size:12px}.container-navigation-item{display:flex;flex-direction:column;align-items:flex-start;width:100%;height:auto;padding:9px 10px;margin-bottom:8px;white-space:normal;text-align:left;border-color:var(--edo-border);background:var(--edo-surface)}.container-navigation-item span,.container-navigation-item small{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.container-navigation-item small{margin-top:3px;font-size:11px;color:var(--edo-muted)}.container-navigation-item.active{color:var(--edo-primary);border-color:var(--edo-primary);background:var(--edo-primary-soft)}.container-navigation-item:focus-visible{outline:2px solid var(--edo-primary);outline-offset:2px}.container-editor-panel{min-width:0}.container-editor-panel>.section-heading{padding-bottom:13px;border-bottom:1px solid var(--edo-border)}
-@media(max-width:760px){.container-workspace{grid-template-columns:1fr;gap:18px}.container-navigation{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;padding-right:0;padding-bottom:16px;border-right:0;border-bottom:1px solid var(--edo-border)}.editor-footer{flex-wrap:wrap}.editor-footer>span{flex-basis:100%;margin-right:0}.workload-editor-tabs > :deep(.ant-tabs-nav){top:-16px}}
-.container-count{padding:1px 7px;border-radius:10px;font-size:11px;background:var(--edo-surface-soft);color:var(--edo-muted)}
+.config-editor-tabs > :deep(.ant-tabs-nav),
+.workload-editor-tabs > :deep(.ant-tabs-nav) {
+  position: sticky;
+  top: -24px;
+  z-index: 3;
+  margin: 0 0 16px;
+  background: var(--edo-surface);
+}
+:is(.workload-editor-tabs,.config-editor-tabs) :deep(.ant-tabs-tab) { font-size: 13px; padding: 8px 0; }
+:is(.workload-editor-tabs,.config-editor-tabs) :deep(.ant-tabs-tab + .ant-tabs-tab) { margin-inline-start: 24px; }
+:is(.workload-editor-tabs,.config-editor-tabs) :deep(.ant-tabs-tab-active .ant-tabs-tab-btn) { color: var(--edo-tabs-selected-color); font-weight: 600; }
+.pod-template-tabs > :deep(.ant-tabs-nav) { margin-bottom: 14px; }
+.pod-template-tabs > :deep(.ant-tabs-nav)::before { border: 0; }
+.pod-template-tabs > :deep(.ant-tabs-nav .ant-tabs-nav-list) { gap: var(--edo-tabs-item-gap); padding: 3px; border-radius: var(--edo-tabs-radius); background: var(--edo-surface-soft); }
+.pod-template-tabs > :deep(.ant-tabs-nav .ant-tabs-tab) { padding: 4px 12px; border-radius: var(--edo-tabs-item-radius); font-size: 12px; margin: 0; }
+.pod-template-tabs > :deep(.ant-tabs-nav .ant-tabs-tab:hover) { background: var(--edo-tabs-hover-bg); color: var(--edo-text); }
+.pod-template-tabs > :deep(.ant-tabs-nav .ant-tabs-tab-active) { background: var(--edo-tabs-selected-bg); }
+.pod-template-tabs > :deep(.ant-tabs-nav .ant-tabs-ink-bar) { display: none; }
+.pod-template-tabs > :deep(.ant-tabs-nav .ant-tabs-tab:focus-within) { outline: 2px solid var(--edo-tabs-focus-ring); }
 
-.service-editor-section{min-width:0;margin-bottom:18px;padding:0 16px 16px;border:1px solid var(--edo-border);border-radius:6px;background:var(--edo-surface)}
-.service-editor-section>header{margin:0 -16px 16px;padding:10px 16px;border-bottom:1px solid var(--edo-border);border-radius:6px 6px 0 0;background:var(--edo-bg)}
-.service-editor-section h3{margin:0;font-size:13px;font-weight:600;color:var(--edo-text)}
-.service-identity-fields{grid-template-columns:minmax(0,320px) minmax(0,240px)}
-.service-label-fields{max-width:660px}.service-type-field{width:220px;max-width:100%}
-.service-port-fields{display:flex;align-items:flex-start;flex-wrap:wrap;gap:12px 16px}
-.service-port-number{width:112px;max-width:100%}.service-port-number :deep(.ant-input-number){width:100%}.service-target-port{width:190px;max-width:100%}.service-protocol-field{width:80px}
-.service-protocol-value{display:inline-flex;align-items:center;height:32px;padding:0 9px;border:1px solid var(--edo-border);border-radius:4px;background:var(--edo-bg);font-size:12px}
-.service-editor-section :deep(.ant-form-item:last-child){margin-bottom:0}.service-port-fields :deep(.ant-form-item){margin-bottom:0}
-.service-port-hint{margin:12px 0 0;font-size:12px;color:var(--edo-muted);line-height:1.6}
-@media(max-width:640px){.service-identity-fields{grid-template-columns:minmax(0,1fr)}.service-editor-section{padding-inline:12px}.service-editor-section>header{margin-inline:-12px;padding-inline:12px}}
+.form-grid, .strategy-fields { display: grid; align-items: start; grid-template-columns: repeat(2, minmax(0, 286px)); gap: 0 16px; }
+.identity-fields { grid-template-columns: minmax(0, 302px) minmax(0, 232px) minmax(0, 112px); }
+.replica-field :deep(.ant-input-number) { width: 104px; }
+.short-field { max-width: 166px; }
+.medium-field { max-width: 368px; }
+.numeric-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 168px), 192px)); }
+.numeric-fields :deep(.ant-input-number) { width: min(100%, 156px); }
+.strategy-fields { grid-template-columns: repeat(3, minmax(0, 204px)); gap: 0 18px; }
+.strategy-fields + .editor-band { max-width: 648px; }
+.strategy-fields :deep(.ant-input), .strategy-fields :deep(.ant-input-number) { width: min(100%, 130px); }
+.strategy-fields :deep(.ant-select) { max-width: 188px; }
+.strategy-fields :deep(.ant-form-item-label) { text-align: start; }
+.storage-fields { grid-template-columns: minmax(0, 136px) minmax(0, 278px); }
+.access-fields, .route-fields { grid-template-columns: minmax(0, 320px) minmax(0, 210px); }
+.backend-fields { grid-template-columns: minmax(0, 244px) minmax(0, 232px) minmax(0, 120px); }
+.resource-fields .form-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.taint-row { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) 160px 32px; gap: 8px; margin-bottom: 8px; }
+.container-form { max-width: 654px; padding: 12px; margin-bottom: 10px; background: var(--edo-surface-soft); border-radius: 8px; }
+.container-workspace { display: grid; grid-template-columns: minmax(160px, 21%) minmax(0, 1fr); align-items: start; gap: 16px; }
+.container-navigation { display: grid; grid-template-columns: minmax(0,1fr); gap: 14px; min-width: 0; }
+.container-navigation section, .container-editor-panel { min-width: 0; }
+.container-navigation-heading, .section-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; }
+.container-navigation-heading { min-height: 28px; font-size: 12px; color: var(--kube-input-label); }
+.container-count { padding: 0 5px; min-height: 17px; font-size: 11px; }
+.container-navigation .container-add { padding-inline: 3px; color: var(--edo-tabs-selected-color); font-size: 12px; }
+.container-navigation .container-navigation-item {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  height: auto;
+  min-width: 0;
+  gap: 2px;
+  padding: 8px 10px;
+  margin-top: 6px;
+  border: 0;
+  border-radius: 7px;
+  text-align: start;
+  color: var(--edo-text);
+  background: var(--edo-surface-soft);
+}
+.container-navigation-item :is(span, small) { display: block; width: 100%; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.container-navigation-item span { font-weight: 600; font-size: 13px; }
+.container-navigation-item small { font-size: 12px; color: var(--kube-input-muted); }
+.container-navigation .container-navigation-item:hover:not(:disabled) { background: var(--edo-primary-soft); }
+.container-navigation .container-navigation-item.active { color: var(--edo-tabs-selected-color); background: var(--edo-tabs-selected-bg); box-shadow: inset 3px 0 var(--edo-primary); }
+.container-navigation .container-navigation-item:focus-visible { outline-offset: -2px; }
+.container-editor-panel > .section-heading, .editor-band, .network-rule-heading, .service-editor-section > header, .resource-fields h4 {
+  margin: 0 0 12px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--kube-group-bg);
+  color: var(--edo-tabs-selected-color);
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.container-editor-panel > .section-heading { min-height: 34px; margin-top: 0; padding-block: 5px; }
+.container-editor-panel > .section-heading > div { min-width: 0; }
+.service-editor-section { min-width: 0; margin-bottom: 16px; }
+.service-editor-section h3 { margin: 0; font: inherit; color: inherit; }
+.service-identity-fields { grid-template-columns: minmax(0, 300px) minmax(0, 228px); }
+.service-label-fields { max-width: 660px; }
+.service-type-field { width: 208px; max-width: 100%; }
+.service-port-fields { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 10px 16px; }
+.service-port-number { width: 112px; max-width: 100%; }
+.service-target-port { width: 174px; max-width: 100%; }
+.service-protocol-field { width: 80px; }
+.service-protocol-value { display: inline-flex; align-items: center; height: 30px; padding: 0 10px; border-radius: 6px; background: var(--edo-bg); color: var(--kube-input-muted); font-size: 12px; }
+.service-port-fields :deep(.ant-form-item) { margin-bottom: 0; }
+@media (max-width: 760px) {
+  .config-editor-tabs > :deep(.ant-tabs-nav), .workload-editor-tabs > :deep(.ant-tabs-nav) { top: -16px; }
+  .container-workspace { grid-template-columns: minmax(0,1fr); gap: 12px; }
+  .container-navigation { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+  .editor-footer { flex-wrap: wrap; }
+  .identity-fields, .strategy-fields, .backend-fields, .taint-row { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0 10px; }
+  .taint-row { gap: 8px; }
+}
+@media (max-width: 510px) {
+  .editor-footer > span { text-align: start; }
+  .form-grid:not(.numeric-fields,.backend-fields) { grid-template-columns: minmax(0,1fr); }
+  .numeric-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 126px), 1fr)); }
+  .strategy-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 138px), 1fr)); gap: 0 10px; }
+  .container-navigation-heading { align-content: start; }
+  .storage-fields :deep(.ant-input) { max-width: 136px; }
+}
 </style>

@@ -219,3 +219,69 @@ test('多服务 Compose 仅确认已核实的项目快照，无服务变更或�
     await submitting
   } finally { h.stop() }
 })
+
+test('两次发布为同一镜像时仅展示一份，保留不可回退原因和真正更早的版本', async () => {
+  const h = harness()
+  try {
+    const image = 'registry.example.org/group/api@sha256:' + 'a'.repeat(64)
+    const checked = preview({
+      current_image: image, target_image: image, can_rollback: false, reason: '上一镜像与当前镜像相同，无需回退',
+      history: [{ id: 'old', image: 'api:1', created_at: '2026-10-01' }, { id: 'same', image, created_at: '2026-10-15' }],
+    })
+    h.gets[0].resolve({ data: { rollback: checked } })
+    await flush()
+    const versions = h.state.comparisons.value[0].versions
+    assert.equal(versions.length, 1)
+    assert.equal(versions[0].label, 'api')
+    assert.equal(versions[0].digest, 'a'.repeat(12))
+    assert.equal(versions[0].image, image)
+    assert.deepEqual(h.state.earlierHistory.value.map(row => row.id), ['old'])
+    assert.deepEqual(checked.history.map(row => row.id), ['old', 'same'], '排序不能改写预检响应')
+    assert.equal(h.state.canSubmit.value, false)
+    await h.state.submit()
+    assert.equal(h.posts.length, 0)
+    assert.match(source, /preview\.reason \|\| t\('rollback.unavailable'\)/)
+    assert.doesNotMatch(source, /@click="pickRollback\(entry\)"/, '只读历史不堆叠无效按钮')
+  } finally { h.stop() }
+})
+
+test('镜像只采纳同一发布记录的可读名称，预检快照仍提交完整摘要', async () => {
+  const h = harness()
+  try {
+    const checked = preview({ history: [{ id: 'previous', image: 'registry/api@sha256:good', created_at: '2026-10-20' }] })
+    h.props.records = [
+      { id: checked.source_deployment_id, image: checked.current_image, image_display: 'registry/api:2.0' },
+      { id: 'previous', image: 'registry/api@sha256:wrong', image_display: 'registry/api:wrong' },
+      { id: 'another', image: checked.target_image, image_display: 'registry/api:unrelated' },
+    ]
+    h.gets[0].resolve({ data: { rollback: checked } })
+    await flush()
+    assert.deepEqual(h.state.comparisons.value[0].versions.map(v => v.label), ['api:2.0', 'api'])
+    h.state.pickRollback(h.state.previous.value)
+    h.props.canExecute = false
+    await h.state.submit()
+    assert.equal(h.posts.length, 0)
+    h.props.canExecute = true
+    const submitted = h.state.submit()
+    assert.deepEqual(h.posts[0].body, rollback.rollbackConfirmation(checked))
+    h.posts[0].resolve({ data: { deployment: { id: 'accepted', status: 'queued', image: checked.target_image } } })
+    await submitted
+  } finally { h.stop() }
+})
+
+test('同名跨仓库、同标签不同 ID 及摘要前缀相同时，预览必须能区分回退两端', () => {
+  const prefix = 'sha256:' + '0'.repeat(12)
+  const pairs = [
+    [{ image: 'host-a:5000/p/web:1' }, { image: 'host-b:5000/p/web:1' }],
+    [{ image: 'web:latest', id: prefix + 'a' }, { image: 'web:latest', id: prefix + 'b' }],
+    [{ image: 'web@' + prefix + 'a' }, { image: 'web@' + prefix + 'b' }],
+    [{ image: 'web:latest', id: 'sha256:abc' }, { image: 'web:latest', id: 'sha256:def' }],
+  ]
+  for (const [current, target] of pairs) {
+    const summary = rollback.rollbackImagePair(current, target, true)
+    assert.equal(summary.length, 2)
+    assert.notDeepEqual([summary[0].label,summary[0].digest], [summary[1].label,summary[1].digest])
+    assert.deepEqual(summary.map(item=>item.image), [current.image,target.image])
+  }
+  assert.equal(rollback.rollbackImagePair({image:'web:2'},{image:''},true).length, 1)
+})

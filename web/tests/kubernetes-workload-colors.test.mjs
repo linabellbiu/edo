@@ -69,7 +69,7 @@ test('填充选中、标题、普通内容与状态标签的正文对比度充�
  }
 })
 
-test('副本集和 Pod 的两种绿色选中与浅靛蓝悬停、健康状态保持独立',()=>{
+test('副本集与 Pod 使用两种蓝色选中，和普通、悬停、健康状态保持独立',()=>{
  const luminance=hex=>channels(hex).reduce((sum,value,index)=>sum+value*[.2126,.7152,.0722][index],0)
  for(const theme of ['light','dark']){
   const colors=palette(theme)
@@ -80,7 +80,8 @@ test('副本集和 Pod 的两种绿色选中与浅靛蓝悬停、健康状态保
   const selectedSurfaces=['revision-selected','pod-selected']
   for(const name of selectedSurfaces){
    const [red,green,blue]=channels(colors[`--workload-${name}`])
-   assert.ok(green>red&&green>blue,`${theme}/${name} 选中使用绿色`)
+   assert.ok(blue>green&&green>red,`${theme}/${name} 选中使用蓝色`)
+   assert.ok(theme==='light'?luminance(colors[`--workload-${name}`])>.7:luminance(colors[`--workload-${name}`])<.12)
   }
   for(const name of ['idle','hover']){
    const [red,green,blue]=channels(colors[`--workload-${name}`])

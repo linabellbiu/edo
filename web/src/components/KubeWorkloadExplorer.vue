@@ -299,14 +299,14 @@ onBeforeUnmount(() => { disposed = true; revision++; request?.abort(); eventRequ
 <template>
   <section ref="root" class="workload-explorer" :class="{ 'has-context-column': deployment || directPod }" aria-label="工作负载运行状态" @focusin="revealFocused">
     <aside v-if="deployment" class="explorer-column revision-column" tabindex="0" aria-label="历史版本">
-      <header><h4>历史版本</h4><span class="history-limit">最大历史版本数 {{ object.spec?.revisionHistoryLimit ?? '—' }}</span><span class="column-header-action"><a-button size="small" type="text" :disabled="disabled || !readable" :aria-busy="historyLoading" :class="{ 'is-busy': historyLoading }" aria-label="刷新历史版本" @click="loadHistory"><RefreshCw :size="13" /></a-button></span></header>
+      <header><h4>历史版本</h4><span class="history-limit" title="最大历史版本数">保留上限 {{ object.spec?.revisionHistoryLimit ?? '—' }}</span><span class="column-header-action"><a-button size="small" type="text" :disabled="disabled || !readable" :aria-busy="historyLoading" :class="{ 'is-busy': historyLoading }" aria-label="刷新历史版本" @click="loadHistory"><RefreshCw :size="13" /></a-button></span></header>
       <a-alert v-if="historyError" class="column-alert" type="error" show-icon :message="historyError"><template #action><a-button size="small" :disabled="disabled" @click="loadHistory">重试</a-button></template></a-alert>
       <a-alert v-else-if="historyState==='partial' || historyState==='pods_unavailable'" class="column-alert" type="warning" show-icon :message="historyState==='partial'?'历史版本数据尚未完整加载':'暂时无法读取历史版本关联的 Pod，请核对关联 Pod 列表'" />
       <p v-if="historySnapshot.stale" class="column-note" role="status">{{ t('k8s.snapshotStale') }}<template v-if="historySnapshot.collectedAt"> · {{ formatDateTime(historySnapshot.collectedAt) }}</template></p>
       <a-spin :spinning="historyLoading && historyState!=='pending'">
         <div v-if="revisions.length" class="revision-list" role="list" aria-label="ReplicaSet 历史版本">
           <div v-for="item in revisions" :key="item.uid" class="revision-entry" role="listitem" :class="{ selected: item.uid === revisionUID, current: item.current }">
-            <span class="revision-created" :title="formatDateTime(item.created)">已创建：{{ formatRelativeTime(item.created) }}</span>
+            <span class="revision-created" :title="formatDateTime(item.created)">{{ formatRelativeTime(item.created) }}</span>
             <a-tooltip :trigger="['hover','focus','click']">
               <template v-if="item.images?.length" #title>
                 <div class="revision-image-tooltip"><strong>{{ t('k8s.image') }}</strong><code v-for="image in item.images" :key="image">{{ image }}</code></div>
@@ -390,7 +390,7 @@ onBeforeUnmount(() => { disposed = true; revision++; request?.abort(); eventRequ
 }
 .workload-explorer.has-context-column { grid-template-columns: minmax(190px, .9fr) minmax(210px, .9fr) minmax(0, 2.2fr); }
 .explorer-column { min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; scroll-padding-top: 48px; background: var(--workload-column); }
-.explorer-column>header { display: flex; position: sticky; top: 0; z-index: 1; box-sizing: border-box; align-items: center; justify-content: space-between; gap: 6px; min-height: 36px; padding: 5px 10px; border-bottom: 1px solid var(--workload-border); background: var(--workload-heading); color: var(--workload-title); }
+.explorer-column>header { display: flex; position: sticky; top: 0; z-index: 1; box-sizing: border-box; align-items: center; justify-content: space-between; gap: 6px; min-height: 36px; padding: 5px 10px; border-bottom: 1px solid var(--workload-border); border-radius: 7px 7px 0 0; background: var(--workload-heading); color: var(--workload-title); }
 .explorer-column h4 { margin: 0; font-size: 14px; font-weight: 650; line-height: 22px; }
 .pod-controller { display: grid; justify-items: start; gap: 4px; margin: 8px; padding: 10px 12px; border-radius: 8px; background: var(--workload-idle); overflow-wrap: anywhere; }
 .pod-controller > span { color: var(--workload-muted); font-size: 12px; }
@@ -398,11 +398,13 @@ onBeforeUnmount(() => { disposed = true; revision++; request?.abort(); eventRequ
 .pod-controller > button { min-height: 24px; padding: 0; border: 0; background: transparent; color: var(--workload-link); cursor: pointer; }
 .pod-controller > button:hover:not(:disabled) { text-decoration: underline; }
 .revision-events { margin-top: 6px; }
-.revision-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin: 4px 0 6px; padding: 2px 5px; border-radius: 6px; background: var(--workload-bar); }
+.revision-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin: 4px 0; padding: 0; }
+.revision-actions :deep(.ant-btn:not(.ant-btn-dangerous)) { color: var(--workload-link); background: var(--workload-idle); }
+.revision-actions :deep(.ant-btn-dangerous:not(:disabled)) { color: var(--workload-error-text); background: var(--workload-error-bg); }
 .revision-actions .ant-btn { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; height: auto; min-height: 26px; white-space: normal; }
 .revision-image-tooltip { display: grid; gap: 4px; overflow-wrap: anywhere; }
 .heading-count { margin-left: 4px; color: var(--workload-muted); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
-.history-limit { margin-left: auto; padding: 1px 7px; border: 1px solid var(--workload-border); border-radius: 8px; background: var(--workload-column); color: var(--workload-muted); font-size: 12px; line-height: 18px; white-space: nowrap; }
+.history-limit { margin-left: auto; padding: 1px 4px; color: var(--workload-muted); font-size: 12px; line-height: 18px; white-space: nowrap; }
 .column-header-action { display: flex; flex: 0 0 auto; align-self: stretch; align-items: center; justify-content: center; min-height: 24px; }
 .explorer-column>header :deep(.ant-btn) { display: inline-flex; flex: 0 0 auto; align-items: center; align-self: center; justify-content: center; column-gap: 0; width: 24px; height: 24px; margin: 0; padding: 0; border: 0; border-radius: 6px; background: transparent; box-shadow: none; color: var(--workload-muted); line-height: 1; overflow: hidden; }
 .explorer-column>header :deep(.ant-btn:not(:disabled):hover) { color: var(--workload-link); background: transparent; }
@@ -410,10 +412,9 @@ onBeforeUnmount(() => { disposed = true; revision++; request?.abort(); eventRequ
 .revision-list::before { position: absolute; top: 23px; bottom: 30px; left: 9px; width: 1px; background: var(--workload-border); content: ''; }
 .revision-entry { position: relative; margin: 0 0 12px; }
 .revision-entry::before { position: absolute; top: 9px; left: -16px; width: 7px; height: 7px; border: 1px solid var(--workload-column); border-radius: 50%; background: var(--workload-muted); content: ''; }
-.revision-entry.selected::before { background: var(--workload-revision-selected); }
-.revision-entry.current::before { background: var(--workload-ready-text); }
+.revision-entry.selected::before { background: var(--workload-link); outline: 3px solid var(--workload-revision-selected); }
 .revision-created { display: block; padding: 3px 0 6px; color: var(--workload-muted); font-size: 12px; line-height: 18px; }
-.revision-item,.pod-item { position: relative; display: flex; flex-direction: column; gap: 8px; width: 100%; min-width: 0; padding: 12px; border: 0; border-radius: 10px; background: var(--workload-idle); color: var(--workload-text); font: inherit; text-align: left; cursor: pointer; }
+.revision-item,.pod-item { position: relative; display: flex; flex-direction: column; gap: 5px; width: 100%; min-width: 0; padding: 9px 10px; border: 0; border-radius: 8px; background: var(--workload-idle); color: var(--workload-text); font: inherit; text-align: left; cursor: pointer; }
 .revision-item.selected { background: var(--workload-revision-selected); color: var(--workload-on-selected); }
 .pod-item.selected { background: var(--workload-pod-selected); color: var(--workload-on-selected); }
 .revision-item.selected::after { position: absolute; top: 50%; right: -6px; width: 0; height: 0; border-top: 6px solid transparent; border-bottom: 6px solid transparent; border-left: 6px solid var(--workload-revision-selected); transform: translateY(-50%); content: ''; }
@@ -425,7 +426,7 @@ button:disabled { opacity: .6; cursor: not-allowed; }
 .revision-heading strong,.pod-heading strong { flex: 1; min-width: 0; color: var(--workload-title); font-size: 13px; font-weight: 600; white-space: normal; overflow-wrap: anywhere; font-family: var(--edo-font-mono, ui-monospace, monospace); }
 .revision-heading>span { flex: none; color: var(--workload-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .replica-counts { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; color: var(--workload-muted); font-size: 12px; line-height: 20px; }
-.replica-counts>span { display: flex; align-items: baseline; gap: 6px; min-width: 0; white-space: nowrap; }
+.replica-counts>span { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 5px; min-width: 0; white-space: nowrap; }
 .replica-counts b { color: var(--workload-text); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .replica-meter { display: block; height: 4px; overflow: hidden; border-radius: 2px; background: var(--workload-border); }
 .replica-meter>i { display: block; height: 100%; border-radius: 2px; background: var(--workload-ready-text); transition: width 160ms ease; }
@@ -433,19 +434,19 @@ button:disabled { opacity: .6; cursor: not-allowed; }
 .replica-meter.tone-down>i { background: var(--workload-error-text); }
 .replica-meter.tone-idle { background: color-mix(in srgb, var(--workload-border) 55%, transparent); }
 .replica-meter.tone-idle>i { display: none; }
-.revision-item.selected .replica-meter { background: rgb(255 255 255 / 28%); }
-.revision-item.selected .replica-meter>i { background: var(--workload-on-selected); }
+.revision-item.selected .replica-meter { background: color-mix(in srgb, var(--workload-on-selected) 14%, transparent); }
 .revision-images { display: flex; align-items: center; gap: 5px; min-width: 0; color: var(--workload-muted); font-size: 12px; line-height: 18px; }
 .revision-images>span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .revision-images>svg { flex: none; }
 .revision-item.selected .revision-images,.revision-item.selected .revision-images>svg { color: var(--workload-on-selected); }
 .pod-restarts { flex: none; padding: 0 5px; border-radius: 6px; background: var(--workload-warning-bg); color: var(--workload-warning-text); font-size: 12px; line-height: 18px; }
-.pod-item.selected .pod-restarts { background: rgb(255 255 255 / 12%); color: var(--workload-on-selected); }
 .pod-empty-note { margin: 10px; padding: 10px; border-radius: 8px; background: var(--workload-column); color: var(--workload-muted); font-size: 12px; line-height: 1.6; }
 .revision-heading .revision-current { padding: 0 5px; border-radius: 6px; background: var(--workload-column); color: var(--workload-link); font-size: 12px; line-height: 18px; }
-.selected-revision { margin: 0 0 8px; padding: 7px 10px; color: var(--workload-muted); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.selected-revision { margin: 0; padding: 8px 10px; color: var(--workload-muted); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
 .selected-revision>strong { color: var(--workload-link); font-weight: 500; }
-.pod-list { display: grid; gap: 8px; padding: 0 8px 12px; }
+.pod-list { display: grid; gap: 8px; padding: 6px 6px 12px; }
+.pod-heading { flex-wrap: wrap; }
+.pod-heading strong { flex-basis: 108px; }
 .pod-heading>svg { flex: none; color: var(--workload-muted); }
 .pod-heading :deep(.ant-tag) { margin: 0; padding: 0 5px; font-size: 12px; line-height: 18px; }
 .pod-placement { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; min-width: 0; color: var(--workload-muted); font-size: 12px; line-height: 18px; }
@@ -456,7 +457,7 @@ button:disabled { opacity: .6; cursor: not-allowed; }
 .pod-created { margin-left: auto; color: var(--workload-muted); font-size: 12px; white-space: nowrap; }
 .pod-reason { color: var(--workload-muted); font-size: 12px; overflow-wrap: anywhere; }
 .revision-item.selected .revision-heading>span:not(.revision-current),.revision-item.selected .replica-counts,.revision-item.selected .replica-counts b,.pod-item.selected .pod-heading>svg,.pod-item.selected .pod-placement,.pod-item.selected .pod-placement svg,.pod-item.selected .pod-placement code,.pod-item.selected .pod-created,.pod-item.selected .pod-reason { color: var(--workload-on-selected); }
-.pod-column { background: var(--workload-heading); border-radius: 12px; }
+.pod-column { background: var(--workload-stripe); border-radius: 8px; }
 .pod-detail-column { padding-right: 2px; background: var(--workload-column); }
 .column-alert { margin: 8px; }
 .column-note { padding: 0 9px; color: var(--workload-muted); font-size: 12px; line-height: 1.6; }

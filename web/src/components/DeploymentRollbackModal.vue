@@ -1,28 +1,30 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { AlertTriangle, Box, RotateCcw } from 'lucide-vue-next'
+import { AlertTriangle, ArrowRight, Box, ChevronRight, Info, RotateCcw } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import { isAxiosError } from 'axios'
 import client from '@/api/client'
 import { apiErrorMessage } from '@/api/resources'
 import { vCopyFullText } from '@/directives/copyFullText'
 import { deploymentRollbackEn, deploymentRollbackZh } from '@/locales/deploymentRollback'
-import { rollbackConfirmation, rollbackInProgress, type RollbackPreview, type RollbackRecord } from '@/types/deploymentRollback'
+import { formatDateTime } from '@/utils/time'
+import { rollbackConfirmation, rollbackImagePair, rollbackInProgress, type RollbackPreview, type RollbackRecord } from '@/types/deploymentRollback'
 
 type RollbackHistoryRecord = RollbackRecord & {
-  created_at?: string; namespace?: string; workload_name?: string; container_name?: string; runtime_id?: string
+  image_display?: string; created_at?: string; namespace?: string; workload_name?: string; container_name?: string; runtime_id?: string
   target_id?: string; application_id?: string; kubernetes_uid?: string; platform?: string
 }
 const props = defineProps<{ open: boolean; sourceID: string; records: RollbackHistoryRecord[]; canExecute: boolean }>()
 const emit = defineEmits<{ 'update:open': [value: boolean]; accepted: [record: RollbackRecord]; completed: [record: RollbackRecord] }>()
-const { t } = useI18n({ messages: { 'zh-CN': { rollback: deploymentRollbackZh }, 'en-US': { rollback: deploymentRollbackEn } } })
+const { t, locale } = useI18n({ messages: { 'zh-CN': { rollback: deploymentRollbackZh }, 'en-US': { rollback: deploymentRollbackEn } } })
 const preview = ref<RollbackPreview | null>(null), loading = ref(false), submitting = ref(false), error = ref('')
 const task = ref<RollbackRecord | null>(null)
 let requestID = 0
 const running = computed(() => rollbackInProgress(task.value))
 const canRollback = computed(() => props.canExecute && Boolean(preview.value?.can_rollback) && !loading.value && !submitting.value && !task.value)
 // 预检目标未出现在已加载的历史中，仍可从预检结果确认同一个目标。
-const needsHistorySelection = computed(() => history.value.some(entry => entry.rollbackable))
+const previous = computed(() => history.value.find(entry => entry.rollbackable))
+const needsHistorySelection = computed(() => Boolean(previous.value))
 const isStack = computed(() => preview.value?.platform === 'ssh')
 const canSubmit = computed(() => canRollback.value && (!isStack.value || Boolean(preview.value?.stack_fingerprint && preview.value.stack_changes?.length)) && (
   stage.value === 'confirm' ? Boolean(selectedEntry.value?.rollbackable) : !needsHistorySelection.value
@@ -47,9 +49,13 @@ const history = computed<HistoryEntry[]>(() => {
     return (!record.kubernetes_uid || !source.kubernetes_uid || record.kubernetes_uid === source.kubernetes_uid) &&
       record.namespace === source.namespace && record.workload_name === source.workload_name && record.container_name === source.container_name
   })
-  return matches
+  return [...matches]
     .sort((a, b) => historyTime(b.created_at) - historyTime(a.created_at))
-    .filter(record => (seen.has(record.image) ? false : seen.add(record.image)))
+    .filter(record => {
+      if (!record.image || seen.has(record.image)) return false
+      seen.add(record.image)
+      return true
+    })
     .map(record => ({
       id: record.id,
       image: record.image,
@@ -57,9 +63,44 @@ const history = computed<HistoryEntry[]>(() => {
       rollbackable: Boolean(source.can_rollback) && record.image === source.target_image,
     }))
 })
-const selectedEntry = computed(() => history.value.find(entry => entry.image === selectedImage.value))
+const selectedEntry = computed(() => previous.value?.image === selectedImage.value ? previous.value : undefined)
+const earlierHistory = computed(() => history.value.filter(entry =>
+  entry.image !== preview.value?.current_image && entry.image !== preview.value?.target_image,
+))
+const comparisons = computed(() => {
+  const source = preview.value
+  if (!source) return []
+  if (isStack.value) return (source.stack_changes || []).map(item => ({
+    service: item.service, replicas: item.replicas,
+    versions: rollbackImagePair({ image: item.current }, { image: item.target }, false),
+  }))
+  if (!source.current_image && !source.target_image && !source.current_image_id && !source.target_image_id) return []
+  const record = sourceRecord.value
+  const target = history.value.find(entry => entry.image === source.target_image)
+  const targetRecord = target && props.records.find(item => item.id === target.id && item.image === target.image)
+  // Docker 的同一标签可能对应不同镜像，只有能核实的历史才显示发布时间。
+  const sharedTag = source.current_image === source.target_image && source.current_image_id !== source.target_image_id
+  const versions = rollbackImagePair({
+    image: source.current_image, id: source.current_image_id,
+    display: record?.image === source.current_image ? record.image_display : undefined, createdAt: record?.created_at,
+  }, {
+    image: source.target_image, id: source.target_image_id,
+    display: sharedTag ? undefined : targetRecord?.image_display, createdAt: sharedTag ? undefined : target?.createdAt,
+  }, !source.can_rollback)
+  return [{ service: '', replicas: 0, versions }]
+})
+const context = computed(() => {
+  const p = preview.value
+  if (!p) return []
+  if (isStack.value) return [['runtime', p.runtime_name], ['stackProject', p.stack_project]]
+  if (isDocker.value) return [
+    ['runtime', p.runtime_name || p.runtime_id],
+    p.compose_service ? ['composeService', p.compose_service] : ['dockerContainer', p.workload_name || p.container_name],
+  ]
+  return [['cluster', p.cluster_name || p.runtime_id], ['namespace', p.namespace], ['workload', p.workload_name], ['container', p.container_name]]
+})
 function pickRollback(entry: HistoryEntry) {
-  if (!entry.rollbackable || !canRollback.value) return
+  if (!entry.rollbackable || entry.image !== previous.value?.image || !canRollback.value) return
   selectedImage.value = entry.image
   stage.value = 'confirm'
 }
@@ -115,114 +156,137 @@ watch(() => props.records, records => {
 </script>
 
 <template>
-  <a-modal :open="open" :title="t(isStack?'rollback.stackTitle':'rollback.title')" centered :width="760" :mask-closable="!submitting" :closable="!submitting" :keyboard="!submitting" @cancel="emit('update:open', false)">
+  <a-modal :open="open" :title="t(isStack ? 'rollback.stackTitle' : 'rollback.title')" centered :width="600"
+    :mask-closable="!submitting" :closable="!submitting" :keyboard="!submitting" @cancel="emit('update:open', false)">
     <a-spin :spinning="loading">
       <div class="rollback-content">
-        <div v-if="error" class="rollback-notice is-error" role="alert">{{ error }}</div>
-        <div v-if="!canExecute" class="rollback-notice is-muted">{{ t('rollback.permission') }}</div>
+        <div v-if="error" class="rollback-notice is-error" role="alert"><AlertTriangle :size="16" aria-hidden="true" />{{ error }}</div>
+        <div v-if="!canExecute && !task" class="rollback-notice" role="status">{{ t('rollback.permission') }}</div>
         <template v-if="preview">
-          <div v-if="!preview.can_rollback&&!task" class="rollback-notice is-warning" role="status"><AlertTriangle :size="15"/><span>{{ t('rollback.unavailable') }}：{{ preview.reason }}</span></div>
-          <p v-else-if="!task" class="rollback-impact">{{ t(isStack?'rollback.stackImpact':preview.compose_service?'rollback.composeImpact':isDocker?'rollback.dockerImpact':'rollback.impact') }}</p>
-          <dl class="rollback-facts">
-            <template v-if="isStack">
-              <div><dt>{{ t('rollback.runtime') }}</dt><dd>{{ preview.runtime_name || '—' }}</dd></div>
-              <div v-if="preview.stack_project"><dt>{{ t('rollback.stackProject') }}</dt><dd>{{ preview.stack_project }}</dd></div>
-              <div v-if="preview.stack_previous_id" class="rollback-image"><dt>{{ t('rollback.stackPrevious') }}</dt><dd>{{ preview.stack_previous_id }}</dd></div>
-            </template>
-            <template v-else-if="isDocker">
-              <div><dt>{{ t('rollback.runtime') }}</dt><dd>{{ preview.runtime_name || preview.runtime_id || '—' }}</dd></div>
-              <div v-if="preview.compose_service"><dt>{{ t('rollback.composeService') }}</dt><dd>{{ preview.compose_service }}</dd></div>
-              <div v-else><dt>{{ t('rollback.dockerContainer') }}</dt><dd>{{ preview.workload_name || preview.container_name || '—' }}</dd></div>
-            </template>
-            <template v-else>
-              <div><dt>{{ t('rollback.cluster') }}</dt><dd>{{ preview.cluster_name || preview.runtime_id || '—' }}</dd></div>
-              <div><dt>{{ t('rollback.namespace') }}</dt><dd>{{ preview.namespace || '—' }}</dd></div>
-              <div><dt>{{ t('rollback.workload') }}</dt><dd>Deployment / {{ preview.workload_name || '—' }}</dd></div>
-              <div><dt>{{ t('rollback.container') }}</dt><dd>{{ preview.container_name || '—' }}</dd></div>
-            </template>
-            <div v-if="!isStack" class="rollback-image"><dt>{{ t('rollback.current') }}</dt><dd>{{ preview.current_image || '—' }}<small v-if="isDocker&&preview.current_image_id">{{ t('rollback.imageID') }}：{{ preview.current_image_id }}</small></dd></div>
-            <div v-if="!isStack" class="rollback-image"><dt>{{ t('rollback.target') }}</dt><dd>{{ preview.target_image || '—' }}<small v-if="isDocker&&preview.target_image_id">{{ t('rollback.imageID') }}：{{ preview.target_image_id }}</small></dd></div>
-            <div class="rollback-image"><dt>{{ t('rollback.source') }}</dt><dd>{{ preview.source_deployment_id }}</dd></div>
-          </dl>
-          <div v-if="isStack&&!task&&preview.stack_changes?.length" class="rollback-stack">
-            <div v-for="item in preview.stack_changes" :key="item.service">
-              <strong>{{ item.service }} · {{ t('rollback.replicas',{count:item.replicas}) }}</strong>
-              <span>{{ t('rollback.current') }}</span><code>{{ item.current }}</code>
-              <span>{{ t('rollback.target') }}</span><code>{{ item.target }}</code>
-            </div>
+          <div v-if="task" class="rollback-notice" :class="'is-' + statusType" role="status">
+            <AlertTriangle v-if="statusType === 'error'" :size="16" aria-hidden="true" />
+            <span>{{ t('rollback.' + task.status) }}</span>
           </div>
-          <section v-if="!task&&!isStack" class="rollback-timeline" :aria-label="t('rollback.history')">
-            <header><h3>{{ t('rollback.history') }}</h3></header>
-            <ol v-if="history.length" class="rollback-history">
-              <li v-for="entry in history" :key="entry.id" :class="{ picked: entry.image === selectedImage, eligible: entry.rollbackable }">
-                <time v-if="entry.createdAt" :datetime="entry.createdAt">{{ entry.createdAt.replace('T', ' ').slice(0, 19) }}</time>
-                <div class="rollback-history-card">
-                  <div class="rollback-history-main">
-                    <a-tooltip :trigger="['hover','focus','click']">
-                      <template #title><code class="rollback-full-image">{{ entry.image }}</code></template>
-                      <button type="button" class="rollback-version" :aria-label="entry.image" v-copy-full-text><Box :size="14" aria-hidden="true" /><code>{{ entry.image }}</code></button>
-                    </a-tooltip>
-                    <span v-if="entry.rollbackable" class="rollback-eligible">{{ t('rollback.target') }}</span>
-                  </div>
-                  <a-button size="small" :disabled="!entry.rollbackable || !canRollback" :title="entry.rollbackable ? '' : t('rollback.onlyPrevious')" @click="pickRollback(entry)"><RotateCcw :size="13" aria-hidden="true" />{{ t('rollback.rollbackAction') }}</a-button>
+          <div v-else-if="!preview.can_rollback" class="rollback-notice" role="status">
+            <Info :size="16" aria-hidden="true" /><span>{{ preview.reason || t('rollback.unavailable') }}</span>
+          </div>
+          <p v-if="task?.error_message" class="is-error">{{ task.error_message }}</p>
+          <dl class="rollback-context">
+            <div v-for="[key, value] in context" :key="key">
+              <dt>{{ t('rollback.' + key) }}</dt><dd v-copy-full-text>{{ value || '—' }}</dd>
+            </div>
+          </dl>
+          <section v-for="item in comparisons" :key="item.service" class="rollback-service">
+            <strong v-if="item.service">{{ item.service }} · {{ t('rollback.replicas', { count: item.replicas }) }}</strong>
+            <div class="rollback-compare">
+              <template v-for="version in item.versions" :key="version.side">
+                <ArrowRight v-if="version.side === 'target'" :size="16" class="rollback-arrow" aria-hidden="true" />
+                <div class="rollback-version" :class="{ 'is-target': version.side === 'target' && preview.can_rollback }">
+                  <span><Box :size="14" aria-hidden="true" />{{ t('rollback.' + version.side) }}</span>
+                  <code>{{ version.label }}</code>
+                  <small v-if="version.digest">{{ t('rollback.digest') }} <code>{{ version.digest }}</code></small>
+                  <time v-if="version.createdAt" :datetime="version.createdAt">{{ formatDateTime(version.createdAt, locale) }}</time>
                 </div>
+              </template>
+            </div>
+          </section>
+          <div v-if="!task && preview.can_rollback && canExecute" class="rollback-impact" :class="{ confirming: stage === 'confirm' }" role="status">
+            <strong v-if="stage === 'confirm'">{{ t('rollback.confirmStep') }}</strong>
+            <p>{{ t(isStack ? 'rollback.stackImpact' : preview.compose_service ? 'rollback.composeImpact' : isDocker ? 'rollback.dockerImpact' : 'rollback.impact') }}</p>
+          </div>
+          <details :key="preview.source_deployment_id" class="rollback-details">
+            <summary><ChevronRight :size="14" aria-hidden="true" />{{ t('rollback.details') }}</summary>
+            <dl>
+              <template v-for="item in comparisons" :key="item.service">
+                <template v-for="version in item.versions" :key="version.side">
+                  <dt>{{ item.service }} {{ t('rollback.' + version.side) }}</dt>
+                  <dd>
+                    <code v-copy-full-text>{{ version.image || '—' }}</code>
+                    <small v-if="version.id && version.id !== version.image">{{ t('rollback.imageID') }} <code v-copy-full-text>{{ version.id }}</code></small>
+                  </dd>
+                </template>
+              </template>
+              <dt>{{ t('rollback.source') }}</dt><dd v-copy-full-text>{{ preview.source_deployment_id }}</dd>
+              <template v-if="preview.stack_previous_id"><dt>{{ t('rollback.stackPrevious') }}</dt><dd v-copy-full-text>{{ preview.stack_previous_id }}</dd></template>
+              <template v-if="task"><dt>{{ t('rollback.task') }}</dt><dd v-copy-full-text>{{ task.id }}</dd></template>
+            </dl>
+          </details>
+          <details v-if="!task && earlierHistory.length" class="rollback-details">
+            <summary><ChevronRight :size="14" aria-hidden="true" />{{ t('rollback.history') }} ({{ earlierHistory.length }})</summary>
+            <p>{{ t('rollback.onlyPrevious') }}</p>
+            <ol class="rollback-history">
+              <li v-for="entry in earlierHistory" :key="entry.id">
+                <time v-if="entry.createdAt" :datetime="entry.createdAt">{{ formatDateTime(entry.createdAt, locale) }}</time>
+                <code v-copy-full-text>{{ entry.image }}</code>
               </li>
             </ol>
-            <p v-else class="rollback-history-empty">{{ t('rollback.historyEmpty') }}</p>
-          </section>
-          <div v-if="stage === 'confirm' && selectedEntry" class="rollback-confirm">
-            <strong>{{ t('rollback.confirmStep') }}</strong>
-            <p>{{ t(isStack?'rollback.stackImpact':preview.compose_service?'rollback.composeImpact':isDocker?'rollback.dockerImpact':'rollback.impact') }}</p>
-            <code>{{ preview.current_image }} → {{ selectedEntry.image }}</code>
-          </div>
-        </template>
-        <template v-if="task">
-          <div class="rollback-notice" :class="statusType === 'success' ? 'is-success' : statusType === 'error' ? 'is-error' : 'is-muted'" role="status">
-            <AlertTriangle v-if="statusType === 'error'" :size="15"/><span>{{ t(`rollback.${task.status}`) }}</span>
-          </div>
-          <p v-if="task.error_message" class="rollback-impact is-error">{{ task.error_message }}</p>
-          <p class="rollback-task">{{ t('rollback.task') }}：{{ task.id }}</p>
+          </details>
         </template>
       </div>
     </a-spin>
     <template #footer>
-      <a-button :disabled="submitting" @click="emit('update:open', false)">{{ t(task ? 'rollback.close' : 'rollback.cancel') }}</a-button>
-      <template v-if="!task">
-        <a-button v-if="stage === 'history'" :loading="loading" :disabled="submitting" @click="loadPreview()">{{ t('rollback.retry') }}</a-button>
-        <a-button v-else :disabled="submitting" @click="backToHistory">{{ t('rollback.back') }}</a-button>
-        <a-button v-if="stage === 'confirm' || !needsHistorySelection" type="primary" danger :loading="submitting" :disabled="!canSubmit" @click="submit">{{ t('rollback.confirm') }}</a-button>
+      <a-button v-if="stage === 'confirm' && !task && canExecute" :disabled="submitting" @click="backToHistory">{{ t('rollback.back') }}</a-button>
+      <a-button v-else :disabled="submitting" @click="emit('update:open', false)">{{ t(task || !preview?.can_rollback || !canExecute ? 'rollback.close' : 'rollback.cancel') }}</a-button>
+      <template v-if="!task && canExecute">
+        <a-button v-if="error && !preview" :loading="loading" :disabled="submitting" @click="loadPreview()">{{ t('rollback.retry') }}</a-button>
+        <a-button v-else-if="previous && stage === 'history'" class="edo-button-soft" data-tone="warning" :disabled="!canRollback" @click="pickRollback(previous)">
+          <RotateCcw :size="14" aria-hidden="true" />{{ t('rollback.rollbackAction') }}
+        </a-button>
+        <a-button v-else-if="canSubmit || submitting" type="primary" danger :loading="submitting" :disabled="!canSubmit" @click="submit">{{ t('rollback.confirm') }}</a-button>
       </template>
     </template>
   </a-modal>
 </template>
 
 <style scoped>
-.rollback-stack { max-height:36vh; overflow:auto; }
-.rollback-stack > div { display:grid; gap:6px 10px; grid-template-columns:auto minmax(0,1fr); padding:10px; border-block-start:1px solid var(--edo-border); font-size:12px; }
-.rollback-stack strong { grid-column:1/-1; }
-.rollback-stack span { color:var(--edo-muted); }
-.rollback-stack code { overflow-wrap:anywhere; }
-
-.rollback-content{display:grid;gap:12px;min-height:80px}.rollback-notice{display:flex;align-items:flex-start;gap:8px;font-size:13px;line-height:1.6}.rollback-notice svg{flex:none;margin-top:3px}.rollback-notice.is-warning{color:var(--apps-warning,#a76809)}.rollback-notice.is-error{color:var(--edo-danger,#d74354)}.rollback-notice.is-success{color:var(--apps-success,#16845b)}.rollback-notice.is-muted{color:var(--edo-muted)}.rollback-impact{margin:0;color:var(--edo-muted);font-size:12px;line-height:1.6}.rollback-impact.is-error{color:var(--edo-danger,#d74354)}.rollback-facts{display:grid;grid-template-columns:1fr 1fr;gap:0 24px;margin:0}.rollback-facts>div{display:flex;min-width:0;align-items:baseline;gap:10px;padding:7px 0;border-bottom:1px solid var(--edo-border)}.rollback-facts dt{flex:none;margin:0;color:var(--edo-muted);font-size:12px}.rollback-facts dd{min-width:0;margin:0;color:var(--edo-text);font-size:13px;overflow-wrap:anywhere}.rollback-facts .rollback-image{grid-column:1/-1;flex-wrap:wrap}.rollback-facts .rollback-image dd{flex:1;min-width:0}.rollback-facts .rollback-image small{flex-basis:100%}.rollback-image small{display:block;margin-top:4px;color:var(--edo-muted);font-size:12px;overflow-wrap:anywhere}.rollback-task{margin:0;color:var(--edo-muted);font-size:12px;overflow-wrap:anywhere}
-.rollback-timeline { min-width: 0; }
-.rollback-timeline header { padding: 7px 10px; border-radius: 5px; background: var(--edo-surface-soft); }
-.rollback-timeline h3 { margin: 0; font-size: 13px; font-weight: 600; }
-.rollback-history { position: relative; display: grid; gap: 10px; max-height: 280px; margin: 0; padding: 10px 4px 6px 22px; overflow: auto; list-style: none; }
-.rollback-history li { position: relative; display: grid; gap: 5px; min-width: 0; }
-.rollback-history li:not(:last-child)::after { position: absolute; inset: 9px auto -19px -14px; width: 1px; background: var(--edo-border); content: ''; }
-.rollback-history li::before { position: absolute; z-index: 1; top: 6px; left: -17px; width: 7px; height: 7px; border-radius: 50%; background: var(--edo-muted); content: ''; }
-.rollback-history li.eligible::before { background: var(--apps-success, #16845b); }
-.rollback-history time { color: var(--edo-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-.rollback-history-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 8px 10px; border-radius: 7px; background: var(--edo-surface-soft); }
-.rollback-history li.eligible .rollback-history-card { background: color-mix(in srgb, var(--apps-success, #16845b) 9%, var(--edo-surface)); }
-.rollback-history li.picked .rollback-history-card { background: var(--edo-primary-soft); }
-.rollback-history-main { display: flex; flex: 1 1 210px; min-width: 0; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
-.rollback-version { display: flex; align-items: center; gap: 6px; max-width: 100%; margin: 0; padding: 2px 0; border: 0; color: var(--edo-text); background: transparent; text-align: start; cursor: pointer; }
-.rollback-version:focus-visible { outline: 2px solid var(--edo-primary); outline-offset: 2px; }
-.rollback-version svg { flex: none; }
-.rollback-version code { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.rollback-eligible { color: var(--apps-success, #16845b); font-size: 12px; white-space: nowrap; }
-.rollback-full-image { overflow-wrap: anywhere; }
-.rollback-history-empty { margin: 8px 0 0; padding: 8px 10px; color: var(--edo-muted); font-size: 12px; }
-.rollback-confirm{display:grid;gap:6px;padding:10px 12px;border:1px solid color-mix(in srgb,var(--edo-danger,#d74354) 35%,var(--edo-border));border-radius:6px;background:color-mix(in srgb,var(--edo-danger,#d74354) 6%,var(--edo-surface))}.rollback-confirm p{margin:0;font-size:12px;line-height:1.6}.rollback-confirm code{font-size:12px;overflow-wrap:anywhere}@media(max-width:540px){.rollback-facts{grid-template-columns:1fr}}
+.rollback-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-height: 76px;
+  max-height: min(64dvh, calc(100dvh - 154px));
+  overflow: auto;
+  padding: 4px 2px;
+  color: var(--edo-text);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.rollback-content :is(dl, dt, dd, p, ol) { margin: 0; }
+.rollback-content code { color: inherit; font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
+.rollback-notice { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; font-weight: 500; }
+.rollback-notice svg { flex: none; margin-top: 3px; color: var(--edo-tabs-selected-color); }
+.is-error, .is-error svg { color: var(--edo-button-danger-text); }
+.is-success { color: var(--edo-button-soft-green-text); }
+.rollback-context { display: flex; flex-wrap: wrap; gap: 5px 16px; }
+.rollback-context > div { display: flex; gap: 6px; align-items: baseline; min-width: 0; }
+.rollback-context dd { font-weight: 500; }
+.rollback-content dt, .rollback-content time, .rollback-details p { flex: none; font-size: 12px; color: var(--edo-muted); }
+.rollback-service { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
+.rollback-compare { display: flex; align-items: stretch; gap: 8px; }
+.rollback-arrow { align-self: center; flex: none; color: var(--edo-muted); }
+.rollback-version { flex: 1; min-width: 0; display: grid; gap: 4px; align-content: start; padding: 10px 12px; border-radius: 8px; background: var(--edo-surface-soft); }
+.rollback-version span { display: flex; gap: 6px; align-items: center; font-size: 12px; }
+.rollback-version code { font-size: 14px; font-weight: 600; }
+.rollback-version.is-target { background: var(--edo-primary-soft); color: var(--edo-tabs-selected-color); }
+.rollback-version small code { font-size: inherit; }
+.rollback-version small, .rollback-version time { font-size: 12px; color: color-mix(in srgb, var(--edo-muted) 75%, var(--edo-text)); font-variant-numeric: tabular-nums; }
+.rollback-impact.confirming { padding: 8px 12px; border-radius: 6px; background: var(--edo-button-soft-amber-bg); color: var(--edo-button-soft-amber-text); }
+.rollback-details { min-width: 0; font-size: 12px; }
+.rollback-details summary { display: flex; align-items: center; gap: 4px; min-height: 26px; width: fit-content; list-style: none; color: var(--edo-tabs-selected-color); cursor: pointer; }
+.rollback-details summary::-webkit-details-marker { display: none; }
+.rollback-details summary:focus-visible { outline: 2px solid var(--edo-primary); border-radius: 4px; }
+.rollback-details[open] summary svg { transform: rotate(90deg); }
+.rollback-details dl { display: grid; grid-template-columns: fit-content(32%) minmax(0, 1fr); gap: 6px 12px; padding-block: 6px; }
+.rollback-details small { display: block; font-size: inherit; }
+.rollback-history { padding: 0; list-style: none; }
+.rollback-history li { display: grid; gap: 2px; padding-block: 6px; border-bottom: 1px solid var(--edo-border); }
+@media (pointer: coarse) {
+  .rollback-details summary { min-height: 44px; }
+}
+@media (max-width: 540px) {
+  .rollback-compare { flex-direction: column; gap: 4px; }
+  .rollback-arrow { transform: rotate(90deg); }
+  .rollback-version { flex: auto; }
+  .rollback-details dl { grid-template-columns: minmax(0, 1fr); }
+}
 </style>

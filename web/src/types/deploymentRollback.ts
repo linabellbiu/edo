@@ -45,3 +45,31 @@ export function rollbackConfirmation(preview: RollbackPreview) {
 export function rollbackInProgress(record?: RollbackRecord | null) {
   return Boolean(record && ['queued', 'running', 'awaiting_approval'].includes(record.status))
 }
+
+type RollbackImage = { image: string; id?: string; display?: string; createdAt?: string }
+
+// 短名称只供预览。提交始终使用服务端核验过的完整引用。
+function rollbackImageLabel({ image, id, display }: RollbackImage) {
+  const [path = '', digest] = image.split('@')
+  const name = (display || path).split('@')[0]?.split('/').pop() || ''
+  const label = /^sha256:/i.test(name) ? '' : name
+  const hash = digest || id || (label ? '' : path)
+  const short = hash.replace(/^sha256:/i, '').slice(0, 12)
+  return { label: label || short || '—', digest: label ? short : '' }
+}
+
+export function rollbackImagePair(current: RollbackImage, target: RollbackImage, blocked: boolean) {
+  const identical = current.image === target.image && (current.id || '') === (target.id || '')
+  const versions = [current, target].map((item, index) => ({
+    ...item, side: index ? 'target' : 'current', ...rollbackImageLabel(item),
+  }))
+  // 同名不同仓库、同标签不同 ID 或短摘要相同的情况，必须在确认前显出差异。
+  const [from, to] = versions
+  if (!identical && from && to && from.label === to.label && from.digest === to.digest) {
+    for (const version of versions) {
+      version.label = version.image || '—'
+      version.digest = version.id && version.id !== version.image ? version.id : ''
+    }
+  }
+  return blocked && (identical || !target.image && !target.id) ? versions.slice(0, 1) : versions
+}

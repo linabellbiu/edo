@@ -167,14 +167,6 @@ onBeforeUnmount(() => { disposed = true; revision++; controller?.abort(); downlo
 
 <template>
   <div class="workload-pod-runtime" :aria-busy="eventsLoading">
-    <template v-if="!hideEvents">
-      <a-alert v-if="eventsError" type="warning" show-icon message="Pod 事件读取失败"><template #action><a-button size="small" :disabled="disabled || !readable" :loading="eventsLoading" @click="retryEvents">重试</a-button></template></a-alert>
-      <details class="runtime-events" :open="eventsExpanded" aria-label="所选 Pod 事件"><summary @click.prevent="toggleEvents">Pod 事件 <span>{{ eventsLoading ? '读取中' : eventsError ? '读取失败' : `${events.length} 条` }}</span><span v-if="warningCount" class="event-warning-count">{{ warningCount }} 条警告</span></summary>
-        <KubeWorkloadEvents :events="events" :error="Boolean(eventsError)" :error-text="eventsError" :loading="eventsLoading" compact empty-text="该 Pod 暂无事件"><template #actions><a-button size="small" :disabled="disabled || !readable" :loading="eventsLoading" @click="retryEvents">刷新</a-button></template></KubeWorkloadEvents>
-      </details>
-    </template>
-    <KubeResourceDiagnostics v-if="readable" :key="context" :cluster="cluster" :object="pod" :type="podType" :auto-refresh="autoRefresh && !disabled" :refresh-token="refreshToken" :can-follow="canFollow" embedded compact trend disclosure @follow="follow" />
-
     <section class="runtime-pod-card">
       <header class="runtime-pod-title">
         <Box :size="15" /><span>容器组：</span><span class="pod-title-main"><strong :title="pod.metadata.name">{{ pod.metadata.name }}</strong><span class="pod-age" :title="formatDateTime(pod.metadata.creationTimestamp)">{{ formatRelativeTime(pod.metadata.creationTimestamp) }}</span></span>
@@ -190,13 +182,17 @@ onBeforeUnmount(() => { disposed = true; revision++; controller?.abort(); downlo
         <div><dt>状态</dt><dd><a-tag :color="state.tone">{{ state.text }}</a-tag></dd></div>
         <div><dt>重启策略</dt><dd>{{ pod.spec?.restartPolicy || '—' }}</dd></div>
       </dl>
-      <div class="runtime-conditions" aria-label="Pod 健康状态">
-        <div v-for="condition in pod.status?.conditions ?? []" :key="condition.type" :class="['runtime-condition',`condition-${workloadConditionTone(condition)}`]" :title="[condition.reason,condition.message].filter(Boolean).join(' · ')">
-          <CheckCircle2 :size="13" v-if="workloadConditionTone(condition)==='success'" /><span v-else class="condition-dot" />
-          <strong>{{ conditionLabel(condition.type) }}</strong><span>{{ condition.status === 'True' ? '' : condition.status || 'Unknown' }}</span><time>{{ formatDateTime(condition.lastTransitionTime) }}</time>
-        </div>
-        <p v-if="!pod.status?.conditions?.length" class="runtime-empty">暂无健康状态</p>
+    <template v-if="!hideEvents">
+      <a-alert v-if="eventsError" type="warning" show-icon message="Pod 事件读取失败"><template #action><a-button size="small" :disabled="disabled || !readable" :loading="eventsLoading" @click="retryEvents">重试</a-button></template></a-alert>
+      <div v-else class="runtime-events-group">
+       <details class="runtime-events" :open="eventsExpanded" aria-label="所选 Pod 事件"><summary @click.prevent="toggleEvents">Pod 事件 <span>{{ eventsLoading ? '读取中' : eventsError ? '读取失败' : `${events.length} 条` }}</span><span v-if="warningCount" class="event-warning-count">{{ warningCount }} 条警告</span></summary>
+        <KubeWorkloadEvents :events="events" :loading="eventsLoading" embedded compact empty-text="该 Pod 暂无事件" />
+       </details>
+       <a-button size="small" type="link" :disabled="disabled || !readable" :loading="eventsLoading" aria-label="刷新 Pod 事件" @click="retryEvents">刷新</a-button>
       </div>
+    </template>
+    <KubeResourceDiagnostics v-if="readable" :key="context" :cluster="cluster" :object="pod" :type="podType" :auto-refresh="autoRefresh && !disabled" :refresh-token="refreshToken" :can-follow="canFollow" embedded compact trend disclosure @follow="follow" />
+
       <a-alert v-if="missingContainer" type="warning" show-icon message="所选容器已不存在，请重新选择容器；不会自动切换日志或终端目标。" />
       <div class="runtime-containers" aria-label="容器运行状态">
         <p v-if="!containers.length" class="runtime-empty" role="status">暂无容器</p>
@@ -204,12 +200,8 @@ onBeforeUnmount(() => { disposed = true; revision++; controller?.abort(); downlo
           <button type="button" class="container-heading" :disabled="disabled || !readable" :aria-expanded="item.name===container" @click="chooseContainer(item.name)">
             <ChevronRight class="container-chevron" :size="14" aria-hidden="true" /><Box :size="18" aria-hidden="true" /><a-tag>{{ item.containerKind==='app'?'容器':item.containerKind==='init'?'Init 容器':'临时容器' }}</a-tag><strong>{{ item.name }}</strong><a-tag :color="containerState(item).tone">{{ containerState(item).text }}</a-tag>
           </button>
-          <p v-if="item.name===container" class="container-image" :title="item.image"><span>镜像拉取策略：{{ item.imagePullPolicy || '—' }}</span><span>镜像：<code>{{ item.image || '—' }}</code></span></p>
           <template v-if="item.name===container">
-            <div class="container-current-state"><span>当前状态</span><a-tag :color="item.runtime?.started===true?'success':item.runtime?.started===false?'warning':'default'">Started {{ item.runtime?.started===true?'是':item.runtime?.started===false?'否':'—' }}</a-tag><a-tag :color="item.runtime?.ready===true?'success':item.runtime?.ready===false?'warning':'default'">Ready {{ item.runtime?.ready===true?'是':item.runtime?.ready===false?'否':'—' }}</a-tag><a-tag :color="containerState(item).tone">{{ containerState(item).text }}</a-tag><span>重启 {{ item.runtime?.restartCount ?? '—' }} 次</span><time v-if="containerState(item).at">{{ formatDateTime(containerState(item).at) }}</time></div>
-            <p v-if="containerState(item).message" class="runtime-message">{{ containerState(item).message }}</p>
-            <p v-if="containerState(item).exit!==undefined" class="runtime-message">退出码 {{ containerState(item).exit }}</p>
-            <div v-if="item.runtime?.lastState?.terminated" class="previous-state"><span>上次退出</span><strong>{{ item.runtime.lastState.terminated.reason || '—' }}</strong><span>exit {{ item.runtime.lastState.terminated.exitCode ?? '—' }}</span><time>{{ formatDateTime(item.runtime.lastState.terminated.finishedAt) }}</time></div>
+            <div class="container-current-state"><a-tag :color="item.runtime?.started===true?'success':item.runtime?.started===false?'warning':'default'">Started {{ item.runtime?.started===true?'是':item.runtime?.started===false?'否':'—' }}</a-tag><a-tag :color="item.runtime?.ready===true?'success':item.runtime?.ready===false?'warning':'default'">Ready {{ item.runtime?.ready===true?'是':item.runtime?.ready===false?'否':'—' }}</a-tag><span>重启 {{ item.runtime?.restartCount ?? '—' }} 次</span><time v-if="containerState(item).at">{{ formatDateTime(containerState(item).at) }}</time></div>
             <div class="runtime-actions" :aria-label="`${item.name} 容器操作`">
               <div class="container-action-bar">
                 <SessionAction kind="container-log" :path="streamPath()" :title="`${pod.metadata.name} / ${container}`" :disabled="!allowedContainer(container)"><a-button :disabled="!allowedContainer(container)" @click="openLogs(container)"><FileText :size="14" aria-hidden="true" />追踪日志</a-button></SessionAction>
@@ -220,8 +212,19 @@ onBeforeUnmount(() => { disposed = true; revision++; controller?.abort(); downlo
               </div>
             </div>
             <p v-if="container && !missingContainer && can('terminal.open') && !allowedTerminal(container)" class="runtime-action-hint">{{ containers.find(item=>item.name===container)?.containerKind==='init' ? 'Init 容器只支持查看日志，不支持终端。' : '所选容器未运行或当前不可操作，终端暂不可用。' }}</p>
+            <p class="container-image" :title="item.image"><span>镜像拉取策略：{{ item.imagePullPolicy || '—' }}</span><span>镜像：<code>{{ item.image || '—' }}</code></span></p>
+            <p v-if="containerState(item).message" class="runtime-message">{{ containerState(item).message }}</p>
+            <p v-if="containerState(item).exit!==undefined" class="runtime-message">退出码 {{ containerState(item).exit }}</p>
+            <div v-if="item.runtime?.lastState?.terminated" class="previous-state"><span>上次退出</span><strong>{{ item.runtime.lastState.terminated.reason || '—' }}</strong><span>exit {{ item.runtime.lastState.terminated.exitCode ?? '—' }}</span><time>{{ formatDateTime(item.runtime.lastState.terminated.finishedAt) }}</time></div>
           </template>
         </article>
+      </div>
+      <div class="runtime-conditions" aria-label="Pod 健康状态">
+        <div v-for="condition in pod.status?.conditions ?? []" :key="condition.type" :class="['runtime-condition',`condition-${workloadConditionTone(condition)}`]" :title="[condition.reason,condition.message].filter(Boolean).join(' · ')">
+          <CheckCircle2 :size="13" v-if="workloadConditionTone(condition)==='success'" /><span v-else class="condition-dot" />
+          <strong>{{ conditionLabel(condition.type) }}</strong><span>{{ condition.status === 'True' ? '' : condition.status || 'Unknown' }}</span><time>{{ formatDateTime(condition.lastTransitionTime) }}</time>
+        </div>
+        <p v-if="!pod.status?.conditions?.length" class="runtime-empty">暂无健康状态</p>
       </div>
     </section>
     <KubePodDebugContainer v-if="debugTarget" :cluster="cluster" :pod="debugTarget.pod" :target="debugTarget.container"
@@ -232,9 +235,11 @@ onBeforeUnmount(() => { disposed = true; revision++; controller?.abort(); downlo
 <style scoped>
 .workload-pod-runtime { min-width: 0; color: var(--workload-text); }
 .runtime-action-hint { margin: 8px 12px 12px; color: var(--workload-muted); font-size: 12px; }
-.runtime-actions { padding: 10px 12px 12px; }
+.runtime-actions { padding: 8px 10px 0; }
 .runtime-actions .container-action-bar { margin-top: 0; flex-wrap: wrap; }
-.runtime-events>summary { display: flex; align-items: baseline; gap: 8px; padding: 8px 10px; color: var(--workload-title); background: var(--workload-heading); font-size: 13px; cursor: pointer; }
+.runtime-events-group { position: relative; }
+.runtime-events-group > .ant-btn { position: absolute; right: 6px; top: 5px; color: var(--workload-link); font-size: 12px; }
+.runtime-events>summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 7px 68px 7px 10px; min-height: 34px; border-radius: 6px; color: var(--workload-title); background: var(--workload-heading); font-size: 13px; cursor: pointer; }
 .runtime-events>summary::before { content: ''; align-self: center; width: 6px; height: 6px; border-right: 1px solid currentColor; border-bottom: 1px solid currentColor; transform: rotate(-45deg); }
 .runtime-events[open]>summary::before { transform: rotate(45deg); }
 .runtime-events>summary>span { color: var(--workload-muted); font-size: 12px; }
@@ -242,7 +247,7 @@ onBeforeUnmount(() => { disposed = true; revision++; controller?.abort(); downlo
 .runtime-events>summary:focus-visible { outline: 2px solid var(--workload-focus); outline-offset: 2px; }
 .runtime-events { padding-bottom: 10px; }
 .runtime-pod-card { overflow: hidden; border: 0; border-radius: 12px; background: var(--workload-column); }
-.runtime-pod-title { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; min-width: 0; padding: 10px 12px; background: var(--workload-bar); color: var(--workload-on-bar); font-size: 13px; }
+.runtime-pod-title { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; min-width: 0; padding: 6px 10px; background: var(--workload-bar); color: var(--workload-on-bar); font-size: 13px; }
 .runtime-pod-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
 .runtime-pod-actions :deep(.ant-btn) { height: 26px; padding-inline: 7px; font-size: 12px; }
 .pod-age { flex: none; color: var(--workload-on-bar); font-size: 12px; opacity: .85; text-decoration: underline dashed; text-underline-offset: 4px; white-space: nowrap; }
@@ -251,15 +256,15 @@ onBeforeUnmount(() => { disposed = true; revision++; controller?.abort(); downlo
 .pod-detail-link { display: flex; align-items: center; gap: 6px; min-height: 26px; padding: 2px 7px; border: 0; border-radius: 8px; background: var(--workload-column); color: var(--workload-link); font: inherit; white-space: nowrap; cursor: pointer; }
 .pod-detail-link:hover:not(:disabled) { background: var(--workload-hover); }
 .pod-detail-link:focus-visible { outline-color: var(--workload-on-bar); }
-.runtime-pod-facts { display: grid; grid-template-columns: minmax(0,1.25fr) minmax(0,1fr) minmax(0,.8fr) minmax(0,.7fr); gap: 12px; margin: 0; padding: 16px 12px; }
+.runtime-pod-facts { display: grid; grid-template-columns: minmax(0,1.25fr) minmax(0,1fr) minmax(0,.8fr) minmax(0,.7fr); gap: 12px; margin: 0; padding: 10px; }
 .runtime-pod-facts>div { min-width: 0; }
 .runtime-pod-facts dt { margin-bottom: 4px; color: var(--workload-muted); font-size: 12px; }
 .runtime-pod-facts dd { margin: 0; color: var(--workload-title); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 .runtime-pod-facts :deep(.ant-tag) { margin: 0; }
 .runtime-link { padding: 0; border: 0; background: none; color: var(--workload-link); font: inherit; text-align: left; cursor: pointer; }
 .runtime-link:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 3px; }
-.runtime-conditions { display: grid; grid-template-columns: minmax(0,1fr); gap: 4px; padding: 0 12px 16px; }
-.runtime-condition { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 7px; min-width: 0; padding: 7px 10px; border-radius: 8px; background: var(--workload-heading); color: var(--workload-text); font-size: 12px; }
+.runtime-conditions { display: grid; grid-template-columns: minmax(0,1fr); gap: 4px; padding: 0 8px 10px; }
+.runtime-condition { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 7px; min-width: 0; padding: 4px 10px; border-radius: 8px; background: var(--workload-heading); color: var(--workload-text); font-size: 12px; }
 .runtime-condition:nth-child(even) { background: var(--workload-column); }
 .runtime-condition strong { min-width: 0; font-weight: 500; }
 .runtime-condition time { margin-left: auto; color: var(--workload-muted); font-variant-numeric: tabular-nums; }
@@ -269,7 +274,7 @@ onBeforeUnmount(() => { disposed = true; revision++; controller?.abort(); downlo
 .condition-warning>.condition-dot { background: var(--workload-warning-text); }
 .condition-error>.condition-dot { background: var(--workload-error-text); }
 .runtime-empty { color: var(--workload-muted); font-size: 12px; }
-.runtime-containers { display: grid; gap: 10px; padding: 0 12px 12px; }
+.runtime-containers { display: grid; gap: 10px; padding: 0 8px 10px; }
 .runtime-container { min-width: 0; overflow: hidden; padding: 0; border: 0; border-radius: 10px; background: var(--workload-stripe); }
 .runtime-container.selected { background: var(--workload-column); box-shadow: none; }
 .container-heading { display: flex; align-items: center; gap: 7px; width: 100%; min-height: 42px; padding: 9px 10px; border: 0; background: none; color: var(--workload-title); font: inherit; text-align: left; cursor: pointer; }

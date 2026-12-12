@@ -8,13 +8,13 @@
   --workload-header: #f8f9fb;
   --workload-on-header: #687182;
   --workload-page: #f5f6f8;
-  --workload-revision-selected: #356641;
-  --workload-pod-selected: #176e64;
-  --workload-on-selected: #fff;
+  --workload-revision-selected: #dce5ff;
+  --workload-pod-selected: #d9edff;
+  --workload-on-selected: #253e83;
   --workload-selected-border: #a9b6f2;
-  --workload-idle: #eef2ff;
+  --workload-idle: #f2f5fc;
   --workload-idle-border: #dfe4f8;
-  --workload-hover: #e0e7ff;
+  --workload-hover: #e7edff;
   --workload-on-hover: #1f2329;
   --workload-hover-border: #c3cdf4;
   --workload-column: #fff;
@@ -58,13 +58,13 @@
   --workload-header: #1e2027;
   --workload-on-header: #959dab;
   --workload-page: #0f1014;
-  --workload-revision-selected: #2d6040;
-  --workload-pod-selected: #1b6960;
-  --workload-on-selected: #fff;
+  --workload-revision-selected: #2d3a69;
+  --workload-pod-selected: #1e405d;
+  --workload-on-selected: #e2ecff;
   --workload-selected-border: #6d7fd8;
-  --workload-idle: #20294d;
+  --workload-idle: #202638;
   --workload-idle-border: #333b5c;
-  --workload-hover: #2a3560;
+  --workload-hover: #293350;
   --workload-on-hover: #eef0f5;
   --workload-hover-border: #4b5580;
   --workload-column: #17181d;
@@ -171,15 +171,15 @@
 .kube-workload-drawer .detail-tabs > .ant-tabs-content-holder > .ant-tabs-content { height: 100%; }
 .kube-workload-drawer .detail-tabs .ant-tabs-tabpane { height: 100%; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .kube-workload-drawer .detail-tabs .ant-tabs-tabpane.workload-overview-pane { display: flex; flex-direction: column; gap: 10px; overflow: hidden; padding: 8px 10px 10px; background: var(--workload-page); }
-.kube-workload-drawer .workload-overview-pane .workload-summary { flex: 0 0 clamp(112px, 16dvh, 146px); grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 12px; min-height: 0; margin: 0; }
-.kube-workload-drawer .workload-summary > .workload-identity { min-height: 0; height: 100%; overflow: auto; overscroll-behavior: contain; padding: 10px 12px; }
+.kube-workload-drawer .workload-overview-pane .workload-summary { flex: none; max-height: clamp(132px, 25dvh, 232px); grid-template-rows: minmax(0, auto); grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 12px; min-height: 0; margin: 0; }
+.kube-workload-drawer .workload-summary > .workload-identity { min-height: 0; align-self: stretch; overflow: auto; overscroll-behavior: contain; padding: 8px 12px; }
 .kube-workload-drawer .workload-summary .identity-facts { padding-bottom: 6px; gap: 4px 16px; }
 .kube-workload-drawer .workload-summary .metadata-controls { min-height: 0; margin-top: 0; }
 .kube-workload-drawer .workload-summary .workload-strategy { margin-top: 0; padding-top: 0; }
-.kube-workload-drawer .workload-summary > .workload-events { display: flex; flex-direction: column; min-height: 0; height: 100%; }
-.kube-workload-drawer .workload-summary > .workload-events > .ant-spin-nested-loading { flex: 1; min-height: 0; overflow: hidden; }
+.kube-workload-drawer .workload-summary > .workload-events { display: flex; flex-direction: column; min-height: 0; align-self: stretch; }
+.kube-workload-drawer .workload-summary > .workload-events > .ant-spin-nested-loading { flex: 1 1 auto; min-height: 0; overflow: hidden; }
 .kube-workload-drawer .workload-summary > .workload-events > .ant-spin-nested-loading > .ant-spin-container { height: 100%; }
-.kube-workload-drawer .workload-summary .event-table-scroll { height: 100%; max-height: none; }
+.kube-workload-drawer .workload-summary .event-table-scroll { height: 100%; max-height: 156px; }
 .kube-workload-drawer .workload-overview-pane > .workload-explorer { flex: 1; height: auto; min-height: 0; padding: 10px; gap: 12px; }
 .kube-workload-drawer.resource-detail-drawer .detail-tabs .workload-explorer .explorer-column { min-height: 0; max-height: none; overflow-y: auto; }
 .kube-workload-drawer :is(.explorer-column, .workload-identity, .event-table-scroll, .ant-tabs-tabpane) { scrollbar-width: thin; scrollbar-color: var(--workload-border) transparent; }
@@ -199,9 +199,20 @@
   .kube-workload-drawer .resource-detail-compact-actions .resource-row-actions .ant-btn { min-height: 32px; padding-inline: 6px; font-size: 12px; }
   .kube-workload-drawer .resource-detail-compact-actions .resource-row-actions .ant-btn svg { inline-size: 12px; block-size: 12px; }
   .kube-workload-drawer.resource-detail-drawer .resource-detail-content { padding: 6px 8px 8px; }
-  .kube-workload-drawer .workload-overview-pane .workload-summary { flex-basis: clamp(116px, 17dvh, 145px); grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 8px; }
+  .kube-workload-drawer .workload-overview-pane .workload-summary { max-height: none; grid-template-columns: minmax(0, 1fr); gap: 0; }
   .kube-workload-drawer .workload-summary > .workload-identity { padding: 8px; }
+  .kube-workload-drawer .workload-summary > .workload-events { display: none; }
   .kube-workload-drawer .workload-overview-pane > .workload-explorer { gap: 8px; padding: 8px; }
-  .kube-workload-drawer.resource-detail-drawer .workload-explorer.has-context-column { grid-template-rows: minmax(124px, .55fr) minmax(0, 1fr); }
-  .kube-workload-drawer .workload-explorer:not(.has-context-column) { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(90px, .38fr) minmax(0, 1fr); }
+  .kube-workload-drawer .workload-explorer:not(.has-context-column) { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, max-content) auto; }
+}
+/* 小屏按页面向下阅读，避免把运行详情压成只能显示一行的滚动区。 */
+@media (max-width: 680px), (max-height: 560px) {
+  .kube-workload-drawer .detail-tabs .ant-tabs-tabpane.workload-overview-pane { overflow-y: auto; }
+  .kube-workload-drawer .workload-overview-pane > .workload-explorer { flex: none; overflow: visible; }
+  .kube-workload-drawer.resource-detail-drawer .detail-tabs .workload-explorer .explorer-column { overscroll-behavior: auto; }
+  .kube-workload-drawer.resource-detail-drawer .detail-tabs .workload-explorer .pod-detail-column { overflow: visible; }
+  .kube-workload-drawer.resource-detail-drawer .detail-tabs .workload-explorer :is(.revision-column, .pod-column) { max-height: 258px; }
+}
+@media (max-width: 680px), (max-width: 1100px) and (max-height: 560px) {
+  .kube-workload-drawer.resource-detail-drawer .workload-explorer.has-context-column { grid-template-rows: auto auto; }
 }

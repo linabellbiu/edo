@@ -234,7 +234,7 @@ onBeforeUnmount(() => { mounted = false })
       <ClusterHostDrawer v-model:open="associationOpen" :cluster="associationCluster" :clusters="clusters" :hosts="hosts" @saved="emit('refresh')" />
       <KubernetesClusterDrawer v-model:open="createOpen" :can-test="auth.canAny(['cluster.execute'])" @created="clusterCreated" />
       <KubernetesClusterDrawer v-model:open="editOpen" :cluster="editingCluster" :can-test="auth.canAny(['cluster.execute'])" @saved="clusterSaved" />
-      <ClusterRbacDrawer v-model:open="rbacOpen" :cluster="rbacCluster" />
+      <ClusterRbacDrawer v-model:open="rbacOpen" :cluster="rbacCluster" :cluster-name="clusters.find(item=>item.id===rbacCluster)?.name" />
       <K3dManualUninstallModal v-model:open="manualUninstallOpen" :cluster="manualUninstallCluster" />
     </div>
   </ClusterConnectionScope>
