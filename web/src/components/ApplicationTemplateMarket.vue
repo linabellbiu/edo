@@ -18,7 +18,7 @@ const props=defineProps<{
   templatesPending?:boolean
   canConfigure:boolean
 }>()
-const emit=defineEmits<{close:[]; created:[WorkflowResponse]; configure:[string]; retry:[]}>()
+const emit=defineEmits<{close:[]; created:[WorkflowResponse]; configure:[applicationId:string,workflowName:string]; retry:[]}>()
 const auth=useAuthStore()
 const scope=()=>JSON.stringify([auth.user?.id,auth.user?.project_id,auth.user?.department_id,auth.user?.is_superuser,[...(auth.user?.permissions||[])].sort(),localStorage.getItem('edo.project')])
 const initial=scope(), project=auth.user?.project_id
@@ -90,6 +90,10 @@ watch(()=>[selectedApp.value?.id,selectedApp.value?.repository_id].join('/'),()=
 },{immediate:true})
 void loadPresets()
 
+function configure(){
+ if(!current()||!props.canConfigure||!selectedApp.value||saving.value)return
+ emit('configure',selectedApp.value.id,name.value.trim())
+}
 async function create(){
  const entry=choice.value,application=selectedApp.value
  if(!entry||!application||!current()||saving.value)return
@@ -142,7 +146,7 @@ async function create(){
   </a-form>
   <template #footer>
    <div class="edo-drawer-actions">
-    <a-button v-if="canConfigure" :disabled="!selectedApp||saving" @click="emit('configure',app)">按方案配置</a-button>
+    <a-button v-if="canConfigure" :disabled="!selectedApp||saving" @click="configure">按方案配置</a-button>
     <a-button :disabled="saving" @click="emit('close')">取消</a-button>
     <a-button type="primary" :disabled="!selectedApp||!choice||!canCreate" :loading="saving" @click="create">创建发布草稿</a-button>
    </div>

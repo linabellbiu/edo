@@ -1748,6 +1748,7 @@ func (s *Service) newStageResolvedWorkflowRunWithDatabase(
 	if err := s.checkApplicationExecutionGrant(variableContext, database, application.ID, authorityID, "pipeline_run.execute", grant); err != nil {
 		return nil, err
 	}
+	variableContext = projectdatabase.WithDeploymentInfrastructure(variableContext)
 	if err := s.expandDeploymentHostsForRun(variableContext, database, &resolved, taskFailures); err != nil {
 		return nil, err
 	}
@@ -1933,7 +1934,7 @@ func (s *Service) newStageResolvedWorkflowRunWithDatabase(
 					}
 					if plan.Kind == model.DeploymentPlanComposeStack && target.WorkingDirectory == "" {
 						resource = "Compose 部署目录"
-						directory, directoryErr := s.deployments.ResolveComposeWorkingDirectory(ctx, target, application.Name)
+						directory, directoryErr := s.deployments.ResolveComposeWorkingDirectory(variableContext, target, application.Name)
 						if directoryErr != nil {
 							return directoryErr
 						}

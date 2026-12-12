@@ -66,7 +66,7 @@ type Section='applications'|'repositories'|'build-plans'|'image-registries'|'rel
 const props=defineProps<{section:Section}>(),route=useRoute(),router=useRouter(),auth=useAuthStore()
 const {t,locale}=useI18n()
 const {t:rollbackT}=useI18n({messages:{'zh-CN':{rollback:deploymentRollbackZh},'en-US':{rollback:deploymentRollbackEn}}})
-const deliveryOpen=ref(false), deliveryApplicationID=ref('')
+const deliveryOpen=ref(false), deliveryApplicationID=ref(''), deliveryWorkflowName=ref('')
 const canConfigureDelivery=computed(()=>['application.read','application.update','workflow.read','workflow.create','deployment_plan.create','deployment_plan.read','build_plan.read','cluster.read','deployment.read'].every(permission=>auth.canAny([permission])))
 const templateMarket=ref<'quick'|'templates'>()
 const canUseMarket=computed(()=>['application.read','workflow.read','workflow.create'].every(permission=>auth.canAny([permission])))
@@ -74,7 +74,12 @@ function showMarket(mode:'quick'|'templates',applicationID=''){
  if(!canUseMarket.value)return
  deliveryApplicationID.value=applicationID;templateMarket.value=mode
 }
-function configureDelivery(applicationID=''){templateMarket.value=undefined;deliveryApplicationID.value=applicationID;deliveryOpen.value=true}
+function configureDelivery(applicationID='',workflowName=''){
+ templateMarket.value=undefined
+ deliveryApplicationID.value=applicationID
+ deliveryWorkflowName.value=workflowName
+ deliveryOpen.value=true
+}
 async function deliveryCreated(result:WorkflowResponse){templateMarket.value=undefined;await refresh();await router.push({path:'/pipeline-plans/editor',query:{application:result.workflow.application_id,workflow:result.workflow.id}})}
 function consumeDeliveryRequest(){
  if(props.section!=='applications')return
@@ -3136,7 +3141,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 </a-form><template #footer><div class="drawer-actions"><a-button :disabled="saving||testing" @click="closeForm">{{ creatingApplicationRepository?t('applicationForm.backToApplication'):'取消' }}</a-button><a-button v-if="formSection==='repositories'&&auth.canAny(['repository.execute'])" :loading="testing" :disabled="saving" @click="testRepository">测试连接</a-button><a-button v-if="props.section==='image-registries'&&auth.canAny([`${sectionPermission}.execute`])" :loading="testing" @click="testRegistry">测试登录</a-button><a-button v-if="canSaveCurrent" type="primary" :loading="saving" :disabled="testing||(props.section==='image-registries'&&!registryTested)" @click="save">保存</a-button></div></template></a-drawer>
 <GitCredentialDrawer v-model:open="credentialCreation.open" :provider="credentialCreation.provider" :auth-type="credentialCreation.authType" :project-id="applicationOwnerEditing&&creatingApplicationRepository?applicationOwnerProjectID:undefined" lock-context @saved="repositoryCredentialSaved"/>
 <ApplicationTemplateMarket v-if="templateMarket&&canUseMarket&&section==='applications'" :mode="templateMarket" :application-id="deliveryApplicationID" :applications="applications" :templates="workflowTemplates" :templates-pending="resourcePending['workflow-templates']" :templates-error="resourceErrors['workflow-templates']" :can-configure="canConfigureDelivery" @retry="retryResourceReads(['workflow-templates'])" @close="templateMarket=undefined" @configure="configureDelivery" @created="deliveryCreated"/>
-<DeliveryWorkflowDrawer v-model:open="deliveryOpen" :application-id="deliveryApplicationID" :initial-kind="typeof route.query.delivery_kind==='string'?route.query.delivery_kind as DeliveryKind:undefined" :initial-cluster="typeof route.query.cluster==='string'?route.query.cluster:undefined" :initial-namespace="typeof route.query.namespace==='string'?route.query.namespace:undefined" :initial-workload="typeof route.query.workload==='string'?route.query.workload:undefined" :initial-container="typeof route.query.container==='string'?route.query.container:undefined" @created="deliveryCreated"/>
+<DeliveryWorkflowDrawer v-model:open="deliveryOpen" :application-id="deliveryApplicationID" :application-name="applications.find(item=>item.id===deliveryApplicationID)?.name" :initial-name="deliveryWorkflowName" :initial-kind="typeof route.query.delivery_kind==='string'?route.query.delivery_kind as DeliveryKind:undefined" :initial-cluster="typeof route.query.cluster==='string'?route.query.cluster:undefined" :initial-namespace="typeof route.query.namespace==='string'?route.query.namespace:undefined" :initial-workload="typeof route.query.workload==='string'?route.query.workload:undefined" :initial-container="typeof route.query.container==='string'?route.query.container:undefined" @created="deliveryCreated"/>
 <DeploymentRollbackModal v-model:open="rollbackDialog.open" :sourceID="rollbackDialog.sourceID" :records="deployments" :canExecute="canReadDeployments&&canControlDeployments" @accepted="acceptRollbackRecord" @completed="completeRollbackRecord"/>
 <a-modal v-model:open="manualPicker.open" :title="t('manualRun.title')" :confirm-loading="saving" :ok-button-props="{disabled:!manualPicker.applicationID||!manualPicker.workflowID}" :ok-text="t('manualRun.chooseVersion')" @ok="continueManualPicker" @cancel="resetManualFlow">
  <a-form layout="vertical">

@@ -25,6 +25,22 @@ type UsePolicy struct {
 	Clusters     map[string]model.ProjectInfrastructureClusterGrant
 }
 
+// CanUseForeignTarget 仅用于已有跨归属保护的部署依赖。不能从任务快照或请求中的管理员标记推断权限。
+func CanUseForeignTarget(db *gorm.DB, ctx context.Context, projectID string) bool {
+	scope, ok := database.DepartmentScopeFromContext(ctx)
+	if !ok || scope.UserID == "" || scope.DepartmentID == "" || projectID == "" || scope.ProjectID != projectID {
+		return false
+	}
+	var user model.User
+	result := db.WithContext(neutralContext(ctx, scope.UserID)).Select("uuid").
+		Where("uuid = ? AND is_active = ? AND is_superuser = ?", scope.UserID, true, true).Limit(1).Find(&user)
+	if result.Error != nil {
+		slog.ErrorContext(ctx, "核验跨部门部署权限失败", "operation", "deployment_target_owner", "project_id", projectID, "actor_id", scope.UserID, "err", result.Error)
+		return false
+	}
+	return result.RowsAffected == 1
+}
+
 // LoadUsePolicy 每次从数据库读取，不复用页面或运行快照中的旧授权。
 // 继承模式由调用处原有部门、身份及操作权限校验决定，保持旧项目运行语义。
 func LoadUsePolicy(db *gorm.DB, ctx context.Context, projectID, actorID string, loggers ...*slog.Logger) (policy UsePolicy, err error) {

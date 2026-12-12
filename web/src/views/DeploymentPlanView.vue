@@ -331,7 +331,13 @@ const environmentHosts = computed(() => hosts.value
   .filter(host => host.is_active && environmentIDsOf(host).includes(form.environment_id)))
 const availableKindOptions = computed(() => kindOptions.map(option=>option.value==='compose_stack'&&form.kind==='compose'?{...option,value:'compose' as PlanKind}:option).filter(option=>(!props.inline||!props.inlineKinds||props.inlineKinds.includes(option.value))&&(form.reusable||environmentSupportsKind(option.value))))
 const availableHosts = computed(()=>hosts.value.filter(host=>host.is_active&&hostSupportsKind(host,form.kind)))
-const executionHosts = computed(() => environmentHosts.value.filter(host => hostSupportsKind(host, form.kind)))
+const executionHosts = computed(() => {
+  // 单主机方案已有明确目标。主机未分组或移组时，不能按当前组推断另一台主机。
+  if (legacySelectionID.value && form.host_ids === undefined) {
+    return availableHosts.value.filter(host => host.id === legacySelectionID.value)
+  }
+  return environmentHosts.value.filter(host => hostSupportsKind(host, form.kind))
+})
 const kubernetesRuntimeOptions = computed(() => {
   const options = [...clusterByID.value.values()].map(runtime => ({ value: runtime.id, label: runtime.name, disabled: false }))
   if (form.runtime_id && !clusterByID.value.has(form.runtime_id)) {
@@ -348,6 +354,7 @@ const executionTargetError = computed(() => {
     return form.runtime_id && !clusterByID.value.has(form.runtime_id) ? targetT('deploymentTarget.clusterUnavailable') : ''
   }
   const candidates = form.host_ids!==undefined ? availableHosts.value : executionHosts.value
+  if (!candidates.length && legacySelectionID.value) return '原执行主机不可用，请重新选择执行主机'
   if (!candidates.length) return '当前主机组没有可用于所选部署方式的执行主机，请先调整主机组配置。'
   if (form.host_ids !== undefined) return form.host_ids.length && form.host_ids.every(id=>candidates.some(host=>host.id===id)) ? '' : '请选择可用的执行主机'
   if (candidates.length > 1) return '当前主机组有多台可用于所选部署方式的主机，无法唯一确定执行位置，请先调整主机组配置。'

@@ -17,6 +17,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"edo/internal/diagnosticerror"
+	"edo/internal/infrastructure"
 	"edo/internal/model"
 )
 
@@ -43,7 +44,7 @@ func (s *Service) NodeArchitectures(ctx context.Context, clusterID, projectID st
 		}
 		return nil, ErrNodeArchitecturesUnavailable
 	}
-	if projectID == "" || cluster.ProjectID != projectID || !cluster.IsActive {
+	if projectID == "" || !cluster.IsActive || cluster.ProjectID != projectID && !infrastructure.CanUseForeignTarget(s.db, ctx, projectID) {
 		logger.WarnContext(ctx, "部署集群不在当前项目范围内或已停用", "operation", "kubernetes_node_architectures_scope", "cluster_id", clusterID, "project_id", projectID, "err", ErrClusterNotFound)
 		return nil, ErrClusterNotFound
 	}

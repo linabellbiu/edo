@@ -10,6 +10,7 @@ import (
 
 	"edo/internal/cache"
 	"edo/internal/database"
+	"edo/internal/infrastructure"
 	"edo/internal/kube"
 	"edo/internal/model"
 	"gorm.io/gorm"
@@ -81,6 +82,7 @@ func (s *Service) RunRuntimeSnapshotSync(ctx context.Context) error {
 			}
 			return
 		}
+		request = s.runtimeCollectionContext(request, &record)
 		if record.Platform == model.DeploymentKubernetes {
 			s.saveKubernetesObservation(request, &record)
 			return
@@ -103,6 +105,23 @@ func (s *Service) RunRuntimeSnapshotSync(ctx context.Context) error {
 			s.saveObservation(request, &record, key, state, now)
 		}
 	})
+}
+
+// 仅后台采集可沿用该发布的授权人。页面读取始终独立使用当前访问者，不能借用发布人的权限。
+func (s *Service) runtimeCollectionContext(ctx context.Context, record *model.DeploymentRecord) context.Context {
+	scope, ok := database.DepartmentScopeFromContext(ctx)
+	if !ok || scope.UserID != "" || scope.ProjectID != record.ProjectID || scope.DepartmentID != record.DepartmentID {
+		return ctx
+	}
+	scope.UserID = record.RequestedBy
+	if scope.UserID == "system" {
+		actor, err := s.executionAuthority(ctx, record)
+		if err != nil {
+			return ctx
+		}
+		scope.UserID = actor
+	}
+	return database.WithDeploymentInfrastructure(database.WithDepartmentScope(ctx, scope))
 }
 
 // 只从已有集群后台缓存留存状态，并以发布时的 UID 识别工作负载。
@@ -172,17 +191,20 @@ func (s *Service) LocationObservation(ctx context.Context, id string) (LocationO
 }
 
 func (s *Service) runtimeSnapshotKey(ctx context.Context, record *model.DeploymentRecord) (string, error) {
+	ctx = database.WithDeploymentInfrastructure(ctx)
 	fields := []string{record.ProjectID, record.DepartmentID, record.ID, record.UpdatedAt.UTC().Format(time.RFC3339Nano)}
+	projectID, departmentID := record.ProjectID, record.DepartmentID
 	endpointID := record.RuntimeID
 	if record.HostID != "" {
 		var host model.Host
 		if err := s.db.WithContext(ctx).Select("uuid", "project_id", "department_id", "is_active", "updated_at").First(&host, "uuid = ?", record.HostID).Error; err != nil {
 			return "", err
 		}
-		if !host.IsActive || host.ProjectID != record.ProjectID || host.DepartmentID != record.DepartmentID {
+		if !host.IsActive || (host.ProjectID != projectID || host.DepartmentID != departmentID) && !infrastructure.CanUseForeignTarget(s.db, ctx, projectID) {
 			return "", ErrRuntimeStateUnavailable
 		}
-		fields = append(fields, host.ID, host.UpdatedAt.UTC().Format(time.RFC3339Nano))
+		projectID, departmentID = host.ProjectID, host.DepartmentID
+		fields = append(fields, host.ID, projectID, departmentID, host.UpdatedAt.UTC().Format(time.RFC3339Nano))
 		if record.DeploymentPlanKind == model.DeploymentPlanComposeStack || isCustomScriptRuntime(record) && endpointID != "" {
 			var capability model.HostCapability
 			if err := s.db.WithContext(ctx).First(&capability, "host_id = ? AND kind = ?", record.HostID, model.HostCapabilityDocker).Error; err != nil {
@@ -204,7 +226,7 @@ func (s *Service) runtimeSnapshotKey(ctx context.Context, record *model.Deployme
 		if err != nil {
 			return "", err
 		}
-		if endpoint.ProjectID != record.ProjectID || endpoint.DepartmentID != record.DepartmentID || !endpoint.IsActive {
+		if endpoint.ProjectID != projectID || endpoint.DepartmentID != departmentID || !endpoint.IsActive || record.HostID != "" && endpoint.HostID != record.HostID {
 			return "", ErrRuntimeStateUnavailable
 		}
 		fields = append(fields, endpoint.ID, endpoint.UpdatedAt.UTC().Format(time.RFC3339Nano))

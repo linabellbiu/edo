@@ -10,9 +10,70 @@ import (
 
 	"gorm.io/gorm"
 
+	"edo/internal/database"
 	"edo/internal/environment"
 	"edo/internal/model"
 )
+
+func TestDeploymentCrossDepartmentWorkflowUsesCurrentAuthority(t *testing.T) {
+	f := newInactiveEnvironmentGuardFixture(t)
+	ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{
+		ProjectID: f.application.ProjectID, DepartmentID: f.application.DepartmentID, UserID: "admin",
+	})
+	remote := deploymentPlanTargetInput(t, f.service, model.DeploymentTarget{Platform: model.DeploymentDocker, RuntimeID: "remote-docker"})
+	cluster := model.KubernetesCluster{ID: "remote-cluster", Name: "测试集群", ProjectID: "remote-project", DepartmentID: "remote-department", IsActive: true}
+	if err := f.db.Create(&cluster).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, resource := range []any{&model.Host{ID: remote.HostID}, &model.DockerEndpoint{ID: remote.RuntimeID}} {
+		if err := f.db.Model(resource).Where(resource).Updates(map[string]any{"project_id": cluster.ProjectID, "department_id": cluster.DepartmentID}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := *f.plan.DeploymentTarget
+	target.HostID, target.RuntimeID, target.EnvironmentID = remote.HostID, remote.RuntimeID, ""
+	if err := f.db.Model(&target).Where("uuid = ?", target.ID).Updates(map[string]any{"host_id": target.HostID, "runtime_id": target.RuntimeID, "environment_id": ""}).Error; err != nil {
+		t.Fatal(err)
+	}
+	check := func(want bool) {
+		t.Helper()
+		kubeTarget := target
+		kubeTarget.Platform, kubeTarget.RuntimeID, kubeTarget.HostID = model.DeploymentKubernetes, cluster.ID, ""
+		for _, item := range []model.DeploymentTarget{target, kubeTarget} {
+			if ok, err := f.service.deploymentEnvironmentAvailable(ctx, f.db, item, "test_cross_department"); err != nil || ok != want {
+				t.Fatalf("跨部门 %s 权限检查不符合预期: available=%v want=%v err=%v", item.Platform, ok, want, err)
+			}
+		}
+	}
+	check(true)
+	input := inactiveEnvironmentWorkflowInput(f.draft, true)
+	if result, err := f.service.ValidateApplicationWorkflow(ctx, f.application.ID, f.draft.ID, input); err != nil || !result.Valid {
+		t.Fatalf("有效管理员检查未通过: result=%+v err=%v", result, err)
+	}
+	result, err := f.service.SaveApplicationWorkflow(ctx, f.application.ID, f.draft.ID, "admin", input)
+	if err != nil || !result.Valid {
+		t.Fatalf("有效管理员保存并启用流水线失败: %v", err)
+	}
+	run, err := f.service.newResolvedWorkflowRun(ctx, f.application, result.Workflow, result.Workflow.Source,
+		"manual", "refs/heads/main", strings.Repeat("c", 40), "admin", "", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := parseWorkflowSnapshot(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frozen := snapshot.DeploymentTargets["deploy"]
+	if frozen.HostID != target.HostID || frozen.RuntimeID != target.RuntimeID || run.DepartmentID != f.application.DepartmentID || run.ProjectID != f.application.ProjectID {
+		t.Fatalf("冻结时改换了主机或应用归属: host=%q runtime=%q", frozen.HostID, frozen.RuntimeID)
+	}
+	for _, changes := range []map[string]any{{"is_superuser": false}, {"is_superuser": true, "is_active": false}} {
+		if err := f.db.Model(&model.User{}).Where("uuid = ?", "admin").Updates(changes).Error; err != nil {
+			t.Fatal(err)
+		}
+		check(false)
+	}
+}
 
 func TestInactiveHostRejectsExistingDeploymentPlanActivation(t *testing.T) {
 	f := newInactiveEnvironmentGuardFixture(t)

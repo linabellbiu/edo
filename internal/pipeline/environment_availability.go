@@ -26,12 +26,20 @@ func (s *Service) deploymentEnvironmentAvailable(
 	if err := infrastructure.RequireTarget(queryDB, ctx, target, scope.UserID, s.logger); err != nil {
 		return false, err
 	}
-	if target.DepartmentID == "" {
+	if target.DepartmentID == "" || scope.ProjectID != "" && target.ProjectID != scope.ProjectID || scope.DepartmentID != "" && scope.DepartmentID != target.DepartmentID {
 		return false, nil
 	}
+	// 后台无操作者的检查仍限目标部门。带授权人的检查由数据库同时核验其当前超管身份。
+	active := func(query *gorm.DB) *gorm.DB {
+		if scope.UserID == "" || scope.ProjectID == "" || scope.DepartmentID == "" {
+			query = query.Where("department_id = ?", target.DepartmentID)
+		}
+		return query.Where("is_active = ?", true)
+	}
+	query := queryDB.WithContext(database.WithDeploymentInfrastructure(ctx))
 	if target.Platform == model.DeploymentKubernetes {
 		var cluster model.KubernetesCluster
-		err := queryDB.WithContext(ctx).First(&cluster, "uuid = ? AND department_id = ? AND is_active = ?", target.RuntimeID, target.DepartmentID, true).Error
+		err := active(query.Where("uuid = ?", target.RuntimeID)).First(&cluster).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return false, nil
 		}
@@ -58,7 +66,7 @@ func (s *Service) deploymentEnvironmentAvailable(
 		selected[id] = true
 	}
 	var hosts []model.Host
-	if err := queryDB.WithContext(ctx).Where("uuid IN ? AND department_id = ? AND is_active = ?", hostIDs, target.DepartmentID, true).Find(&hosts).Error; err != nil {
+	if err := active(query.Where("uuid IN ?", hostIDs)).Find(&hosts).Error; err != nil {
 		if s.logger != nil {
 			s.logger.ErrorContext(ctx, "校验执行主机失败", "operation", operation, "deployment_target_id", target.ID, "host_ids", hostIDs, "project_id", target.ProjectID, "department_id", target.DepartmentID, "err", err)
 		}

@@ -355,6 +355,12 @@ func TestKubernetesDeploymentTargetDirectClusterWithoutEnvironment(t *testing.T)
 	}
 	adminCtx := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: "admin", ProjectID: f.source.ProjectID, DepartmentID: "other-department", AllDepartments: true})
 	input.Name = "管理员直接选择集群"
+	if _, err := f.service.CreateTarget(adminCtx, "admin", input); !errors.Is(err, ErrInvalidTarget) {
+		t.Fatalf("缺少有效管理员身份时仍可跨部门选择集群: %v", err)
+	}
+	if err := f.db.Create(&model.User{ID: "admin", Username: "cluster-admin", IsSuperuser: true, IsActive: true}).Error; err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.service.CreateTarget(adminCtx, "admin", input); err != nil {
 		t.Fatalf("管理员跨部门选择当前项目集群被阻断: %v", err)
 	}

@@ -225,16 +225,36 @@ async function detail(id:string){
  finally{if(request===revision)detailController=undefined}
 }
 function closeDetail(){closeAuthorization();closeInfrastructureAuthorization();detailController?.abort();detailController=undefined;revision++;open.value=false;selected.value=null}
+let projectFormRevision=0,savedDetailID=''
+watch([formOpen,editingID],()=>{if(formOpen.value)projectFormRevision++},{flush:'sync'})
+function refreshSavedDetail(){
+ if(!savedDetailID||!authorizationAvailable())return
+ const id=savedDetailID
+ savedDetailID=''
+ if(open.value&&selected.value?.project.id===id)void detail(id)
+}
 function edit(item?:Project){if(item&&!canManageProject(item))return;editingID.value=item?.id||'';Object.assign(form,{name:item?.name||'',description:item?.description||'',department_id:item?.department_id||auth.user?.department_id||'',is_active:item?.is_active??true});formOpen.value=true}
 async function save(){
- if(!authorizationAvailable()||!form.name.trim()||saving.value||editingID.value&&rows.value.some(item=>item.id===editingID.value&&!canManageProject(item)))return
- const current=beginMutation();saving.value=true
+ if(!formOpen.value||!authorizationAvailable()||!form.name.trim()||saving.value||editingID.value&&rows.value.some(item=>item.id===editingID.value&&!canManageProject(item)))return
+ const actorCurrent=beginMutation(),scope=identity(),id=editingID.value,editor=projectFormRevision
+ const current=()=>actorCurrent()&&editor===projectFormRevision&&id===editingID.value
+ saving.value=true
  try{
-  if(editingID.value)await client.put(`/projects/${editingID.value}`,form);else await client.post('/projects',form)
+  if(id)await client.put(`/projects/${id}`,{...form});else await client.post('/projects',{...form})
+ }catch(error){
   if(!current())return
-  formOpen.value=false;message.success(t('workspace.saved'));window.dispatchEvent(new Event('edo:projects-changed'))
-  await load();if(current()&&open.value&&selected.value)await detail(selected.value.project.id)
- }catch(error){mutationError(error,current)}finally{saving.value=false}
+  if(!isMutationAcknowledged(error)){
+   if(formOpen.value)message.error(apiErrorMessage(error))
+   return
+  }
+  // 项目成员变更可能先于成功响应触发授权复核。只接受已保存的事实，不使用旧响应正文。
+  if(scope!==identity()){message.info(t('workspace.saved'));return}
+ }finally{saving.value=false}
+ if(!current()||!formOpen.value)return
+ formOpen.value=false;message.success(t('workspace.saved'));window.dispatchEvent(new Event('edo:projects-changed'))
+ if(id&&open.value&&selected.value?.project.id===id)savedDetailID=id
+ refreshSavedDetail()
+ await load()
 }
 function memberOptionLabel(item:{username:string;nickname:string;department_name?:string}){
  const name=item.nickname&&item.nickname!==item.username?`${item.nickname}（${item.username}）`:item.username
@@ -288,9 +308,9 @@ function useProject(item:Project){
 }
 watch([()=>auth.authorizationState,identity],([state,scope],[previous,oldScope])=>{
  if(state==='checking'||state==='unavailable'||scope!==oldScope){loadController?.abort();loadController=undefined;loadRevision++;loading.value=false;detailController?.abort();detailController=undefined;revision++}
- if(scope!==oldScope){closeDetail();formOpen.value=false;assignmentOpen.value=false;resourcesOpen.value=false;resourcesProject.value=undefined;rows.value=[];departments.value=[]}
+ if(scope!==oldScope){savedDetailID='';closeDetail();formOpen.value=false;assignmentOpen.value=false;resourcesOpen.value=false;resourcesProject.value=undefined;rows.value=[];departments.value=[]}
  else if(state==='checking'||state==='unavailable')pauseAuthorization()
- if(authorizationAvailable()&&(previous==='checking'||previous==='unavailable'||scope!==oldScope))void load()
+ if(authorizationAvailable()&&(previous==='checking'||previous==='unavailable'||scope!==oldScope)){refreshSavedDetail();void load()}
  if(state==='ready'&&authorizationOpen.value&&(!authorizationSnapshot.value||authorizationReloadPending))void loadAuthorization()
 }, {flush:'sync'})
 onBeforeUnmount(()=>{disposed=true;closeDetail();loadController?.abort();loadRevision++})

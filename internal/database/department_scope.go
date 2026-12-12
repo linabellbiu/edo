@@ -39,6 +39,18 @@ func DepartmentScopeFromContext(ctx context.Context) (DepartmentScope, bool) {
 	return scope, ok
 }
 
+type deploymentInfrastructureKey struct{}
+
+// WithDeploymentInfrastructure 只让部署依赖读取按当前授权人的数据库身份判断跨部门权限。
+// 项目和部门始终取应用真实归属，不影响业务表、写操作或后续切换的身份。
+func WithDeploymentInfrastructure(ctx context.Context) context.Context {
+	scope, ok := DepartmentScopeFromContext(ctx)
+	if !ok || scope.UserID == "" || scope.ProjectID == "" || scope.DepartmentID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, deploymentInfrastructureKey{}, scope)
+}
+
 func registerDepartmentScope(db *gorm.DB) error {
 	filter := func(tx *gorm.DB) {
 		if tx.Statement == nil || tx.Statement.Schema == nil {
@@ -102,7 +114,24 @@ func registerDepartmentScope(db *gorm.DB) error {
 	if err := db.Callback().Create().Before("gorm:create").Register("edo:department_assign", assign); err != nil {
 		return fmt.Errorf("注册部门创建范围失败: %w", err)
 	}
-	if err := db.Callback().Query().Before("gorm:query").Register("edo:department_query", filter); err != nil {
+	query := func(tx *gorm.DB) {
+		if tx.Statement != nil && tx.Statement.Schema != nil {
+			switch tx.Statement.Table {
+			case "hosts", "docker_endpoints", "kubernetes_clusters":
+				ctx := tx.Statement.Context
+				bound, enabled := ctx.Value(deploymentInfrastructureKey{}).(DepartmentScope)
+				if scope, ok := DepartmentScopeFromContext(ctx); enabled && ok && bound == scope {
+					tx.Statement.AddClause(clause.Where{Exprs: []clause.Expression{clause.Or(
+						clause.Eq{Column: clause.Column{Table: clause.CurrentTable, Name: "department_id"}, Value: scope.DepartmentID},
+						clause.Expr{SQL: "EXISTS (SELECT 1 FROM users WHERE uuid = ? AND is_active = ? AND is_superuser = ?)", Vars: []any{scope.UserID, true, true}},
+					)}})
+					return
+				}
+			}
+		}
+		filter(tx)
+	}
+	if err := db.Callback().Query().Before("gorm:query").Register("edo:department_query", query); err != nil {
 		return fmt.Errorf("注册部门查询范围失败: %w", err)
 	}
 	if err := db.Callback().Update().Before("gorm:update").Register("edo:department_update", filter); err != nil {

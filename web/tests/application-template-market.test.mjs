@@ -51,3 +51,16 @@ test('切换应用废弃迟到识别结果，撤权关闭市场',async t=>{
  await h.state.create()
  assert.equal(h.requests.filter(req=>req.path.endsWith('/workflows')).length,0)
 })
+
+test('按方案配置带入同一应用已输入的流水线名称，撤权后不打开配置',async t=>{
+ const h=market(t,()=>({data:{markers:[]}}))
+ h.props.canConfigure=true
+ await settle()
+ h.state.name.value='  验收发布  '
+ h.state.configure()
+ assert.deepEqual(h.events.at(-1),{name:'configure',args:['one','验收发布']})
+ h.auth.user.permissions=[]
+ await settle()
+ h.state.configure()
+ assert.equal(h.events.filter(e=>e.name==='configure').length,1)
+})

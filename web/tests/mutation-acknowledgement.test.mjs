@@ -13,6 +13,8 @@ function transport(){
  module.default.defaults.adapter=config=>{
   calls.push({method:config.method,path:config.url})
   if(config.method!=='get')return new Promise((resolve,reject)=>{pending={config,resolve,reject}})
+  if(config.url==='/projects?scope=manage')return Promise.resolve({status:200,headers:{},config,data:{projects:[{id:'project-a',name:'复核后项目'}]}})
+  if(config.url==='/projects/project-a')return Promise.resolve({status:200,headers:{},config,data:{project:{id:'project-a',name:'复核后项目'},members:[],users:[],permissions:[],roles:[],catalog:[]}})
   assert.ok(['/roles','/permissions','/projects','/projects?scope=assignable','/users?limit=200&offset=0','/users','/departments','/organization'].includes(config.url),'只允许固定的内存读取')
   return Promise.resolve({status:200,statusText:'OK',headers:{},config,data:{roles:[],permissions:[],projects:[],users:[],departments:[],organization:{name:'',description:''}}})
  }
@@ -123,6 +125,61 @@ test('真实 ProjectsView 保存遇到 changed→PUT200，不得显示普通失�
  assert.equal(h.notifications.filter(item=>item.kind==='error').length,0)
  assert.equal(h.calls.filter(item=>item.method==='put').length,1)
  assert.equal(h.state.selected.value,null)
+})
+for(const create of [true,false])test(`项目${create?'创建':'编辑'}在授权复核期间确认成功，关闭原表单并仅按新权限读取`,async t=>{
+ const window=new EventTarget(),events=[]
+ window.addEventListener('edo:projects-changed',event=>events.push(event.type))
+ const h=view(t,'../src/views/ProjectsView.vue',{window})
+ const project={id:'project-a',name:'旧项目',description:'',department_id:'department-a',is_active:true}
+ if(!create){h.state.open.value=true;h.state.selected.value={project,members:[],users:[],permissions:[],roles:[],catalog:[]}}
+ h.state.edit(create?undefined:project)
+ h.state.form.name='编辑草稿'
+ const saving=h.state.save();await tick();h.stale();h.respond(create?201:200);await saving
+ assert.equal(h.state.formOpen.value,false)
+ assert.equal(h.state.saving.value,false)
+ assert.deepEqual(h.notifications,[{kind:'success',value:'workspace.saved'}])
+ assert.deepEqual(events,['edo:projects-changed'])
+ assert.deepEqual(h.state.rows.value,[])
+ assert.equal(h.state.selected.value?.project.name,create?undefined:'旧项目')
+ assert.deepEqual(h.calls,[{method:create?'post':'put',path:create?'/projects':'/projects/project-a'}])
+ await h.state.save()
+ h.module.setAuthorizationFreshness(true);h.identity.authorizationState='ready';await tick()
+ assert.deepEqual(h.state.rows.value,[{id:'project-a',name:'复核后项目'}])
+ assert.equal(h.state.selected.value?.project.name,create?undefined:'复核后项目')
+ assert.equal(h.calls.filter(item=>item.path==='/projects?scope=manage').length,1)
+ assert.equal(h.calls.filter(item=>item.method!=='get').length,1)
+ assert.deepEqual(h.notifications,[{kind:'success',value:'workspace.saved'}])
+})
+for(const ack of [true,false])for(const next of ['closed','create','edit'])test(`项目旧${ack?'受理':'成功'}回执不干扰已关闭或重新打开的表单 ${next}`,async t=>{
+ const window=new EventTarget(),events=[]
+ window.addEventListener('edo:projects-changed',event=>events.push(event.type))
+ const h=view(t,'../src/views/ProjectsView.vue',{window})
+ h.state.edit();h.state.form.name='第一份草稿'
+ const saving=h.state.save();await tick()
+ if(ack)h.stale()
+ h.state.formOpen.value=false
+ if(next!=='closed'){
+  h.state.edit(next==='create'?undefined:{id:'project-b',name:'项目 B',department_id:'department-a',is_active:true})
+  h.state.form.name='第二份草稿'
+ }
+ h.respond(201);await saving
+ assert.equal(h.state.formOpen.value,next!=='closed')
+ if(next!=='closed')assert.equal(h.state.form.name,'第二份草稿')
+ assert.deepEqual(events,[])
+ assert.deepEqual(h.notifications,[])
+ assert.deepEqual(h.calls,[{method:'post',path:'/projects'}])
+})
+for(const failure of ['forbidden','network'])test(`项目创建 ${failure} 未获成功回执时保留输入，不提示成功或重放`,async t=>{
+ const h=view(t,'../src/views/ProjectsView.vue')
+ h.state.edit();h.state.form.name='保留项目草稿'
+ const saving=h.state.save();await tick()
+ const response=failure==='forbidden'?{status:403,data:{message:'无权限'},config:h.pending.config}:undefined
+ h.pending.reject(new axios.AxiosError('合成失败','ERR_BAD_REQUEST',h.pending.config,undefined,response))
+ await saving
+ assert.equal(h.state.formOpen.value,true)
+ assert.equal(h.state.form.name,'保留项目草稿')
+ assert.deepEqual(h.notifications.map(item=>item.kind),['error'])
+ assert.deepEqual(h.calls,[{method:'post',path:'/projects'}])
 })
 test('确认删除已经204受理，changed不能让原确认回调冒充提交失败或重放',async t=>{
  const h=view(t,'../src/views/AccessView.vue')

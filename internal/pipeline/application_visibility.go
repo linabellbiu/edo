@@ -28,7 +28,7 @@ func (a ApplicationResourceAccess) DataContext(ctx context.Context) context.Cont
 	scope, _ := database.DepartmentScopeFromContext(ctx)
 	owner := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: scope.UserID, ProjectID: a.OwnerProjectID, DepartmentID: a.OwnerDepartmentID})
 	if a.Superuser {
-		return context.WithValue(owner, applicationSuperuserKey{}, a)
+		return context.WithValue(database.WithDeploymentInfrastructure(owner), applicationSuperuserKey{}, a)
 	}
 	return access.WithApplicationExecutionAccess(owner, access.ApplicationExecutionAccess{ProjectID: a.AccessProjectID, AssignmentID: a.AssignmentID, ApplicationID: a.ApplicationID})
 }

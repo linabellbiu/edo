@@ -55,6 +55,9 @@ type DeliveryWorkflowInput struct {
 	// 空值使用当前默认；builtin 显式使用内置定义。
 	WorkflowTemplateID     string
 	DeploymentPlanID       string
+	DeploymentRegistryID   string
+	DeploymentImage        string
+	DeploymentTag          string
 	Target                 deployment.TargetInput
 	ExpectedDefaultVersion uint64
 }
@@ -329,7 +332,28 @@ func (s *Service) CreateDeliveryWorkflow(ctx context.Context, applicationID, act
 		if input.Kind == model.DeploymentPlanCompose {
 			input.Target.WorkloadName = definition.Deployment.ServiceName
 		}
+		execution := cloneDeploymentExecutionConfig(definition.Deployment.ExecutionConfig)
+		selection, err := s.deliveryRegistrySelection(ctx, tx, actorID, input)
+		if err != nil {
+			return err
+		}
+		if selection.DeploymentRegistryID != "" && input.Kind != model.DeploymentPlanKubernetes {
+			if execution == nil {
+				execution = &model.DeploymentExecutionConfig{}
+			}
+			// 指定镜像的方案沿用主仓库，其他输入行仍保留各自的仓库。
+			for _, item := range execution.DeploymentInputs {
+				if item.Kind == "registry" {
+					if model.SavedDeploymentRegistryID(execution.NodeConfig()) != selection.DeploymentRegistryID {
+						return ErrDeploymentInputs
+					}
+					break
+				}
+			}
+			execution.DeploymentRegistryID = selection.DeploymentRegistryID
+		}
 		references := applicationProjectTargetReferences(input.Target)
+		references["image_registry"] = []string{selection.DeploymentRegistryID}
 		references["build_plan"] = []string{input.BuildPlanID}
 		references["workflow_template"] = []string{templateID}
 		references["deployment_plan"] = []string{planID}
@@ -340,7 +364,7 @@ func (s *Service) CreateDeliveryWorkflow(ctx context.Context, applicationID, act
 			Name: input.Target.Name, Kind: input.Kind, Description: "应用独立部署配置，创建时使用所选默认方案的规则",
 			DeploymentTarget: &input.Target, Script: definition.Deployment.Script,
 			ComposeYAML: definition.Deployment.ComposeYAML, ServiceName: definition.Deployment.ServiceName,
-			DockerConfig: definition.Deployment.DockerConfig, TimeoutSeconds: definition.Deployment.TimeoutSeconds, ExecutionConfig: cloneDeploymentExecutionConfig(definition.Deployment.ExecutionConfig),
+			DockerConfig: definition.Deployment.DockerConfig, TimeoutSeconds: definition.Deployment.TimeoutSeconds, ExecutionConfig: execution,
 		})
 		if err != nil {
 			return err
@@ -354,6 +378,16 @@ func (s *Service) CreateDeliveryWorkflow(ctx context.Context, applicationID, act
 				}
 				if node.Type == model.WorkflowNodeDeploy {
 					node.Config.DeploymentPlanID = plan.ID
+					if input.Kind == model.DeploymentPlanKubernetes && selection.DeploymentRegistryID != "" {
+						// 镜像只属于当前部署阶段，不写进方案库或更改构建方案。
+						if node.Config.DeploymentOverride == nil {
+							node.Config.DeploymentOverride = &model.WorkflowDeploymentOverride{}
+						}
+						override := node.Config.DeploymentOverride
+						override.DeploymentRegistryID = &selection.DeploymentRegistryID
+						override.DeploymentInputVersion = &selection.DeploymentInputVersion
+						override.DeploymentInputs = &selection.DeploymentInputs
+					}
 				}
 			}
 		}
@@ -383,4 +417,30 @@ func (s *Service) CreateDeliveryWorkflow(ctx context.Context, applicationID, act
 		return nil, err
 	}
 	return s.GetApplicationWorkflow(ctx, applicationID, createdID)
+}
+
+// 仅校验用户在发布表单确认的仓库，未提交镜像配置的草稿仍由后续阶段配置补齐。
+func (s *Service) deliveryRegistrySelection(ctx context.Context, tx *gorm.DB, actorID string, input DeliveryWorkflowInput) (model.WorkflowNodeConfig, error) {
+	var node model.WorkflowNode
+	if input.DeploymentRegistryID == "" && input.DeploymentImage == "" && input.DeploymentTag == "" {
+		return node.Config, nil
+	}
+	if input.DeploymentRegistryID == "" || len(input.DeploymentRegistryID) > 36 || input.Kind == model.DeploymentPlanScript {
+		return node.Config, ErrDeploymentInputs
+	}
+	node.Type, node.Config.DeploymentRegistryID = model.WorkflowNodeDeploy, input.DeploymentRegistryID
+	if input.Kind == model.DeploymentPlanKubernetes {
+		node.Config.DeploymentInputVersion = 1
+		node.Config.DeploymentInputs = []model.DeploymentInput{{Kind: "registry", RegistryID: input.DeploymentRegistryID, Image: input.DeploymentImage, Tag: input.DeploymentTag}}
+		if err := sanitizeDeploymentInputs(&node, true); err != nil {
+			return node.Config, err
+		}
+	} else if input.DeploymentImage != "" || input.DeploymentTag != "" {
+		return node.Config, ErrDeploymentInputs
+	}
+	if err := s.requireDeliveryPermissionWithDatabase(ctx, tx, actorID, "image_registry.read"); err != nil {
+		return node.Config, err
+	}
+	err := s.freezeSavedDeploymentRegistry(ctx, tx, &node, input.Kind, actorID)
+	return node.Config, err
 }

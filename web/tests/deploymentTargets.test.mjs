@@ -427,3 +427,44 @@ test('编辑部署方案保留原命名空间供核对，按当前授权限制�
  assert.equal(saved.body.deployment_target.namespace,'team')
  assert.equal(saved.body.deployment_target.environment_id,'')
 })
+
+test('快速发布保存的单台 Docker 主机没有主机组时，重开、检查与保存仍指向该主机', async t => {
+  const {state, requests, errors} = dockerHostHarness(t)
+  const host = state.projectHosts.value[0]
+  host.environment_ids = []
+  state.projectHosts.value.push({...host, id:'other-host', capabilities:[{kind:'docker',status:'ready',runtime_id:'other-docker'}]})
+  state.projectDocker.value.push({id:'other-docker',host_id:'other-host',is_active:true})
+  const saved = composePlan()
+  saved.kind = 'docker'
+  saved.deployment_target.environment_id = ''
+  saved.execution_config = {deployment_registry_id:'saved-registry'}
+  state.edit(saved)
+  assert.equal(state.executionTargetError.value, '')
+  assert.equal(state.form.host_id, host.id)
+  assert.equal(state.form.runtime_id, 'docker-runtime')
+  await state.testConnection()
+  await state.save()
+  assert.deepEqual(errors, [])
+  const result = requests.find(x=>x.method==='PUT').body.deployment_target
+  assert.equal(result.environment_id, '')
+  assert.equal(result.host_id, host.id)
+  assert.equal(result.runtime_id, 'docker-runtime')
+  assert.equal(result.host_ids, undefined)
+})
+
+test('已保存的单台主机移组后不能改选组里另一台，失效后禁止保存', async t => {
+  const {state, requests} = dockerHostHarness(t)
+  const host = state.projectHosts.value[0]
+  host.environment_ids = ['new-group']
+  state.projectHosts.value.push({...host, id:'remaining',environment_ids:['env'],capabilities:[{kind:'docker',status:'ready',runtime_id:'dock2'}]})
+  state.projectDocker.value.push({id:'dock2',host_id:'remaining',is_active:true})
+  state.edit(composePlan())
+  assert.equal(state.form.host_id, host.id)
+  assert.equal(state.form.runtime_id,'docker-runtime')
+  host.is_active = false
+  state.reconcileExecutionTarget()
+  assert.match(state.executionTargetError.value, /原执行主机不可用/)
+  await state.testConnection()
+  await state.save()
+  assert.deepEqual(requests, [])
+})

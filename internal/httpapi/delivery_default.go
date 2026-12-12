@@ -42,6 +42,9 @@ func (h pipelineHandler) createDeliveryWorkflow(c *gin.Context) {
 		Kind                   model.DeploymentPlanKind `json:"kind" binding:"required,oneof=docker compose kubernetes script"`
 		Name                   string                   `json:"name" binding:"max=128"`
 		BuildPlanID            string                   `json:"build_plan_id" binding:"required,max=36"`
+		DeploymentRegistryID   string                   `json:"deployment_registry_id" binding:"max=36"`
+		DeploymentImage        string                   `json:"deployment_image" binding:"max=255"`
+		DeploymentTag          string                   `json:"deployment_tag" binding:"max=128"`
 		WorkflowTemplateID     string                   `json:"workflow_template_id" binding:"max=36"`
 		DeploymentPlanID       string                   `json:"deployment_plan_id" binding:"max=36"`
 		ExpectedDefaultVersion uint64                   `json:"expected_default_version"`
@@ -53,7 +56,12 @@ func (h pipelineHandler) createDeliveryWorkflow(c *gin.Context) {
 		return
 	}
 	actor, _ := currentUser(c)
-	result, err := h.service.CreateDeliveryWorkflow(pipelineRequestContext(c), c.Param("id"), actor.ID, pipeline.DeliveryWorkflowInput{Kind: input.Kind, Name: input.Name, BuildPlanID: input.BuildPlanID, WorkflowTemplateID: input.WorkflowTemplateID, DeploymentPlanID: input.DeploymentPlanID, Target: toDeploymentTargetInput(input.Target), ExpectedDefaultVersion: input.ExpectedDefaultVersion})
+	result, err := h.service.CreateDeliveryWorkflow(pipelineRequestContext(c), c.Param("id"), actor.ID, pipeline.DeliveryWorkflowInput{
+		Kind: input.Kind, Name: input.Name, BuildPlanID: input.BuildPlanID,
+		WorkflowTemplateID: input.WorkflowTemplateID, DeploymentPlanID: input.DeploymentPlanID,
+		DeploymentRegistryID: input.DeploymentRegistryID, DeploymentImage: input.DeploymentImage, DeploymentTag: input.DeploymentTag,
+		Target: toDeploymentTargetInput(input.Target), ExpectedDefaultVersion: input.ExpectedDefaultVersion,
+	})
 	if err != nil {
 		h.deliveryError(c, "delivery_workflow_create", err)
 		return

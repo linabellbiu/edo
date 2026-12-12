@@ -12,7 +12,7 @@ function harness(post){
  const requests=[],events=[],notifications=[],unmounts=[]
  const storage={project:'project-a'}
  const auth=vue.reactive({user:{id:'operator',project_id:'project-a',permissions:['workflow.create','deployment_plan.create']},canAny(codes){return codes.some(code=>this.user.permissions.includes(code))}})
- const client={get:async(path,options)=>({data:{deployment_plans:[],workflow_templates:[],build_plans:[],applications:[],clusters:[],hosts:[],environments:[],endpoints:[]}}),post:async(path,body,options)=>{requests.push({path,body:JSON.parse(JSON.stringify(body)),options});return post?post():{data:{workflow:{id:'created'}}}}}
+ const client={get:async(path,options)=>({data:{deployment_plans:[],workflow_templates:[],build_plans:[{id:'image-build',kind:'dockerfile',is_active:true,image_registry_id:'registry-a'}],image_registries:[{id:'registry-a',project_id:'project-a',name:'发布仓库',is_active:true}],applications:[],clusters:[],hosts:[],environments:[],endpoints:[]}}),post:async(path,body,options)=>{requests.push({path,body:JSON.parse(JSON.stringify(body)),options});return post?post():{data:{workflow:{id:'created'}}}}}
  const props=vue.reactive({open:true,applicationId:'application-a'})
  const component=loadFrontend('../src/components/DeliveryWorkflowDrawer.vue',{
   vue:{...vue,onMounted(){},onBeforeUnmount:fn=>unmounts.push(fn)},'vue-i18n':{useI18n:()=>({t:key=>key})},
@@ -86,9 +86,11 @@ test('缺少流水线与部署方案创建权限不能通过向导创建草稿',
 
 test('仅有集群授权可以创建草稿，切换不会携带 SSH 主机组，拒绝越界命名空间和失效目标', async t => {
  const h=harness(); t.after(h.stop)
- Object.assign(h.props,{initialKind:'kubernetes',initialCluster:'cluster',initialNamespace:'old',initialWorkload:'app',initialContainer:'app'})
- await h.state.load()
+ h.auth.user.permissions.push('image_registry.read','image_registry.execute')
+ Object.assign(h.props,{applicationName:'app',initialKind:'kubernetes',initialCluster:'cluster',initialNamespace:'old',initialWorkload:'app',initialContainer:'app'})
+ await h.state.load();await settle()
  const s=h.state
+ s.deploymentRegistry.value='registry-a'
  assert.equal(s.form.environment,'')
  s.clusters.value=[{id:'cluster',name:'独立集群',is_active:true,all_namespaces:false,namespaces:['team-a','team-b']}]
  Object.assign(s.form,{build:'image-build',environment:'old-group',host:'old-host'})
@@ -107,7 +109,9 @@ test('仅有集群授权可以创建草稿，切换不会携带 SSH 主机组，
 })
 
 test('未分组的已授权主机可直接选择，明确选择主机组后按组过滤',async t=>{
- const h=harness();t.after(h.stop);await h.state.load()
+ const h=harness();t.after(h.stop)
+ h.auth.user.permissions.push('image_registry.read','image_registry.execute')
+ await h.state.load();await settle()
  const s=h.state
  s.hosts.value=[{id:'host',name:'可用主机',is_active:true,environment_ids:[],capabilities:[{kind:'docker',status:'ready',runtime_id:'docker'}]}]
  assert.deepEqual(s.hostOptions.value,[{value:'host',label:'可用主机'}])
@@ -118,4 +122,17 @@ test('未分组的已授权主机可直接选择，明确选择主机组后按�
  await s.create()
  assert.equal(h.requests[0].body.target.environment_id,'')
  assert.equal(h.requests[0].body.target.runtime_id,'docker')
+})
+
+test('按方案配置保留输入名称，新建后重新打开不会复用上一次名称',async t=>{
+ const h=harness();t.after(h.stop)
+ h.props.initialName='验收发布'
+ await h.state.load()
+ assert.equal(h.state.form.name,'验收发布')
+ h.state.form.kind='kubernetes'
+ h.state.selectKind()
+ assert.equal(h.state.form.name,'验收发布')
+ h.props.initialName=undefined
+ await h.state.load()
+ assert.equal(h.state.form.name,'')
 })

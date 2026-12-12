@@ -99,6 +99,46 @@ func TestDepartmentScopeFiltersAndAssignsResources(t *testing.T) {
 	}
 }
 
+func TestDeploymentInfrastructureReadsAreBoundToActorAndScope(t *testing.T) {
+	db, err := Open(context.Background(), config.Database{Driver: "sqlite", DSN: ":memory:", MaxOpenConns: 1, MaxIdleConns: 1}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer Close(db)
+	if err := Migrate(context.Background(), db); err != nil {
+		t.Fatal(err)
+	}
+	admin := model.User{ID: "current-admin", Username: "current-admin", IsActive: true, IsSuperuser: true}
+	host := model.Host{ID: "foreign-host", Name: "远端主机", DepartmentID: "foreign", ProjectID: "other-project", IsActive: true}
+	repository := model.GitRepository{ID: "foreign-repo", Name: "foreign-repo", DepartmentID: "foreign", ProjectID: "app-project"}
+	app := model.Application{ID: "foreign-app", Name: "foreign-app", DepartmentID: "foreign", ProjectID: repository.ProjectID, RepositoryID: repository.ID}
+	for _, entity := range []any{&admin, &host, &repository, &app} {
+		if err := db.Create(entity).Error; err != nil {
+			t.Fatalf("初始化 %T 失败: %v", entity, err)
+		}
+	}
+	scope := DepartmentScope{ProjectID: app.ProjectID, DepartmentID: DefaultDepartmentID, UserID: admin.ID}
+	base := WithDepartmentScope(context.Background(), scope)
+	read := WithDeploymentInfrastructure(base)
+	if err := db.WithContext(read).First(&model.Host{}, "uuid = ?", host.ID).Error; err != nil {
+		t.Fatalf("管理员无法读取部署主机: %v", err)
+	}
+	if err := db.WithContext(read).First(&model.Application{}, "uuid = ?", app.ID).Error; !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("部署读取放宽了业务数据范围: %v", err)
+	}
+	result := db.WithContext(read).Model(&model.Host{}).Where("uuid = ?", host.ID).Update("name", "变更主机")
+	if result.Error != nil || result.RowsAffected != 0 {
+		t.Fatalf("部署读取放宽了写权限: rows=%d err=%v", result.RowsAffected, result.Error)
+	}
+	otherProject, otherActor := scope, scope
+	otherProject.ProjectID, otherActor.UserID = "other-project", "other-actor"
+	for _, ctx := range []context.Context{base, WithDepartmentScope(read, otherProject), WithDepartmentScope(read, otherActor)} {
+		if err := db.WithContext(ctx).First(&model.Host{}, "uuid = ?", host.ID).Error; !errors.Is(err, gorm.ErrRecordNotFound) {
+			t.Fatalf("原始请求或已切换的项目和操作者复用了跨部门权限: %v", err)
+		}
+	}
+}
+
 func TestDepartmentScopeFailsClosedWithoutDepartment(t *testing.T) {
 	db, err := Open(context.Background(), config.Database{Driver: "sqlite", DSN: ":memory:", MaxOpenConns: 1, MaxIdleConns: 1}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {

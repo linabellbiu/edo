@@ -16,6 +16,7 @@ import (
 	"edo/internal/artifact"
 	"edo/internal/cicd"
 	"edo/internal/composeconfig"
+	"edo/internal/database"
 	"edo/internal/deployment"
 	"edo/internal/dockerengine"
 	"edo/internal/model"
@@ -100,6 +101,12 @@ func (s *Service) executeDeployTask(ctx context.Context, payload DeployTaskPaylo
 	failureState := failureStateForRun(prepared.run)
 	if err := s.requirePipelineExecutionPermission(ctx, prepared.run, prepared.snapshot); err != nil {
 		return s.failDeploymentExecution(ctx, failureState, "流水线执行授权已失效，请检查当前项目角色权限", err)
+	}
+	// 队列只携带应用归属。镜像传输等部署准备也需要使用本次任务核验过的授权人。
+	scope, _ := database.DepartmentScopeFromContext(ctx)
+	if scope.UserID == "" || scope.UserID == prepared.snapshot.AuthorityID {
+		scope.UserID = prepared.snapshot.AuthorityID
+		ctx = database.WithDeploymentInfrastructure(database.WithDepartmentScope(ctx, scope))
 	}
 	if err := s.validateReleasePolicy(ctx, prepared.run, prepared.node, prepared.snapshot, prepared.target.EnvironmentID); err != nil {
 		return s.failDeploymentExecution(ctx, failureState, "发布未满足环境保护规则", err)

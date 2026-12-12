@@ -999,7 +999,7 @@ func (s *Service) run(ctx context.Context, deploymentID, expectedImageID string,
 	}
 	scope, _ := database.DepartmentScopeFromContext(ctx)
 	scope.UserID = actorID
-	ctx = database.WithDepartmentScope(ctx, scope)
+	ctx = database.WithDeploymentInfrastructure(database.WithDepartmentScope(ctx, scope))
 	ctx, err = deploymentRequesterContext(ctx, record)
 	if err != nil {
 		return err
@@ -1701,6 +1701,7 @@ func (s *Service) ReconcileEnvironmentTargets(ctx context.Context, tx *gorm.DB, 
 }
 
 func (s *Service) normalizeTarget(ctx context.Context, input TargetInput) (TargetInput, error) {
+	ctx = database.WithDeploymentInfrastructure(ctx)
 	input.Name = strings.TrimSpace(input.Name)
 	input.Description = strings.TrimSpace(input.Description)
 	input.EnvironmentID = strings.TrimSpace(input.EnvironmentID)
@@ -1799,7 +1800,7 @@ func (s *Service) resolveEnvironmentTarget(
 		cluster, err := s.kube.Find(ctx, runtimeID)
 		scope, scoped := database.DepartmentScopeFromContext(ctx)
 		if err != nil || !cluster.IsActive ||
-			(scoped && !scope.AllDepartments && cluster.DepartmentID != scope.DepartmentID) {
+			(scoped && !scope.AllDepartments && cluster.DepartmentID != scope.DepartmentID && !infrastructure.CanUseForeignTarget(s.db, ctx, scope.ProjectID)) {
 			if err == nil {
 				err = ErrInvalidTarget
 			}

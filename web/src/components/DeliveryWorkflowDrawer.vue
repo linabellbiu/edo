@@ -7,26 +7,81 @@ import {apiErrorMessage} from '@/api/resources'
 import {deliveryKinds,getDeliveryDefaults,oneDeliveryTask,type DeliveryKind,type DeliveryDefault,type DeliveryPlan,type DeliveryTemplate} from '@/api/delivery'
 import {deploymentInfrastructureOptions,deploymentNamespaceOptions,namespaceOutsideGrant} from '@/api/projectInfrastructureAuthorization'
 import {environmentIDsOf,type InfrastructureHost,type InfrastructureEnvironment,type InfrastructureCluster} from '@/api/infrastructure'
-import type {WorkflowResponse} from '@/types/pipeline'
+import type {PipelineBuildPlan,WorkflowResponse} from '@/types/pipeline'
+import {kubernetesResourceName,kubernetesDeploymentTargetNameError} from '@/utils/kubernetesDeployment'
 import ComposeDeliveryFields from '@/components/ComposeDeliveryFields.vue'
 import KubernetesClusterSelect from '@/components/KubernetesClusterSelect.vue'
 import {newComposeDeliveryForm} from '@/utils/composeDelivery'
 import {useAuthStore} from '@/stores/auth'
-const props=defineProps<{open:boolean;applicationId?:string;initialKind?:DeliveryKind;initialCluster?:string;initialNamespace?:string;initialWorkload?:string;initialContainer?:string}>()
+const props=defineProps<{open:boolean;initialName?:string;applicationId?:string;applicationName?:string;initialKind?:DeliveryKind;initialCluster?:string;initialNamespace?:string;initialWorkload?:string;initialContainer?:string}>()
 const emit=defineEmits<{'update:open':[boolean];created:[WorkflowResponse]}>()
 const {t}=useI18n()
 const auth=useAuthStore()
 const composeForm=ref(newComposeDeliveryForm()),composeFields=ref<{validate:()=>boolean}>()
 const existingCompose=computed(()=>form.kind==='compose_existing')
 const canCreateCompose=computed(()=>Boolean(auth.canAny?.(['workflow.create'])&&auth.canAny?.(['deployment_plan.create'])))
-const defaults=ref<DeliveryDefault[]>([]),plans=ref<DeliveryPlan[]>([]),templates=ref<DeliveryTemplate[]>([]),builds=ref<Array<{id:string;name:string;kind:string;is_active:boolean;image_registry_id?:string;artifact_path?:string}>>([]),applications=ref<Array<{id:string;name:string}>>([])
+const defaults=ref<DeliveryDefault[]>([]),plans=ref<DeliveryPlan[]>([]),templates=ref<DeliveryTemplate[]>([]),builds=ref<PipelineBuildPlan[]>([]),applications=ref<Array<{id:string;name:string}>>([])
 const environments=ref<InfrastructureEnvironment[]>([]),hosts=ref<InfrastructureHost[]>([]),clusters=ref<InfrastructureCluster[]>([])
 const loading=ref(false),saving=ref(false),ready=ref(false)
 const form=reactive({application:'',kind:'docker' as DeliveryKind|'compose_existing',name:'',workflow:'',plan:'',build:'',environment:'',host:'',cluster:'',namespace:'default',workload:'',container:'',directory:''})
+type Registry={id:string;project_id:string;name:string;is_active:boolean}
+const registries=ref<Registry[]>([]),registryLoading=ref(false),registryError=ref('')
+const registryChoice=ref<string>(),imageChoice=ref<string>(),tagChoice=ref<string>()
 const currentDefault=computed(()=>defaults.value.find(item=>item.kind===form.kind))
 const workflowOptions=computed(()=>[{value:'',label:t('delivery.builtin')},...templates.value.filter(item=>item.is_active&&oneDeliveryTask(item)).map(item=>({value:item.id,label:item.name}))])
 const planOptions=computed(()=>[{value:'',label:t('delivery.builtin')},...plans.value.filter(item=>item.is_active&&item.kind===form.kind).map(item=>({value:item.id,label:item.name}))])
 const buildOptions=computed(()=>builds.value.filter(item=>item.is_active&&(form.kind==='script'?item.kind==='script'&&Boolean(item.artifact_path):item.kind==='dockerfile'&&(form.kind!=='kubernetes'||Boolean(item.image_registry_id)))).map(item=>({value:item.id,label:item.name})))
+const applicationName=computed(()=>props.applicationId?props.applicationName||'':applications.value.find(item=>item.id===form.application)?.name||'')
+const imageDelivery=computed(()=>!existingCompose.value&&form.kind!=='script')
+const selectedBuild=computed(()=>builds.value.find(item=>item.id===form.build&&item.is_active))
+const selectedPlan=computed(()=>form.plan?plans.value.find(item=>item.id===form.plan&&item.kind===form.kind&&item.is_active):currentDefault.value?.builtin?.deployment)
+const templateOverride=computed(()=>templates.value.find(item=>item.id===form.workflow&&item.is_active)?.stages.flatMap(stage=>stage.tasks).find(task=>task.type==='deploy')?.config.deployment_override)
+const planImage=computed(()=>selectedPlan.value?.execution_config?.deployment_inputs?.find(item=>item.kind==='registry'))
+const kubeImage=computed(()=>templateOverride.value?.deployment_inputs?.find(item=>item.kind==='registry')||planImage.value)
+const templateDeployment=computed(()=>!form.plan||Boolean(selectedPlan.value?.execution_config?.kubernetes))
+const namespaceError=computed(()=>form.kind==='kubernetes'?kubernetesDeploymentTargetNameError('namespace',form.namespace):'')
+const workloadError=computed(()=>form.kind==='kubernetes'?kubernetesDeploymentTargetNameError('workload_name',form.workload,templateDeployment.value):'')
+const canUseRegistry=computed(()=>auth.canAny(['image_registry.read'])&&auth.canAny(['image_registry.execute']))
+const registryOptions=computed(()=>canUseRegistry.value?registries.value.map(item=>({value:item.id,label:item.name})):[])
+const buildRegistry=computed(()=>registryOptions.value.find(item=>item.value===selectedBuild.value?.image_registry_id))
+const buildHint=computed(()=>{
+ if(!imageDelivery.value)return t('delivery.scriptBuild')
+ if(!selectedBuild.value)return form.kind==='kubernetes'?t('delivery.kubeBuild'):undefined
+ const source=buildRegistry.value?.label||(!selectedBuild.value.image_registry_id?t('delivery.localBuild'):undefined)
+ return [source,selectedBuild.value.platform].filter(Boolean).join(' · ')
+})
+// Docker 的构建仓库只预填当前草稿。Kubernetes 仓库由阶段或方案明确指定。
+const deploymentRegistry=computed({
+ get(){
+  const plan=selectedPlan.value?.execution_config
+  if(form.kind!=='kubernetes'&&planImage.value){
+   const fixed=plan?.deployment_registry_id||planImage.value.registry_id
+   return registryOptions.value.find(item=>item.value===fixed)?.value
+  }
+  const saved=form.kind==='kubernetes'?templateOverride.value?.deployment_registry_id||kubeImage.value?.registry_id:undefined
+  const id=registryChoice.value??(saved||plan?.deployment_registry_id||(form.kind==='kubernetes'?undefined:buildRegistry.value?.value))
+  return registryOptions.value.find(item=>item.value===id)?.value
+ },
+ set(id:string){registryChoice.value=id},
+})
+const deploymentImage=computed({
+ get:()=>imageChoice.value??(kubeImage.value?.registry_id===deploymentRegistry.value&&kubeImage.value?.image||applicationName.value),
+ set:(value:string)=>{imageChoice.value=value},
+})
+const deploymentTag=computed({
+ get:()=>tagChoice.value??(kubeImage.value?.registry_id===deploymentRegistry.value&&kubeImage.value?.tag||'${EDO_IMAGE_TAG}'),
+ set:(value:string)=>{tagChoice.value=value},
+})
+const registryIssue=computed(()=>{
+ if(!imageDelivery.value)return ''
+ if(!canUseRegistry.value)return t('delivery.registryDenied')
+ if(registryError.value)return registryError.value
+ if(registryLoading.value||!ready.value)return ''
+ if(!registryOptions.value.length)return t('delivery.registryEmpty')
+ if(selectedBuild.value?.image_registry_id&&!buildRegistry.value)return t('delivery.buildUnavailable')
+ if(form.kind!=='kubernetes'&&planImage.value&&!deploymentRegistry.value)return t('delivery.planUnavailable')
+ return ''
+})
 const environmentHosts=computed(()=>hosts.value.filter(host=>host.is_active&&(!form.environment||environmentIDsOf(host).includes(form.environment))))
 function supported(host:InfrastructureHost){if(existingCompose.value)return host.mode==='ssh'&&host.capabilities.some(cap=>cap.kind==='ssh'&&cap.status==='ready')&&host.capabilities.some(cap=>cap.kind==='docker'&&cap.status==='ready');return host.capabilities.some(cap=>cap.status==='ready'&&(form.kind==='kubernetes'?cap.kind==='kubernetes':form.kind==='script'?['ssh','local_exec'].includes(cap.kind):cap.kind==='docker'))}
 const hostOptions=computed(()=>environmentHosts.value.filter(supported).map(host=>({value:host.id,label:host.name})))
@@ -35,13 +90,29 @@ const clusterOptions=computed(()=>clusters.value.filter(cluster=>cluster.is_acti
 const selectedCluster=computed(()=>clusters.value.find(cluster=>cluster.is_active&&cluster.id===form.cluster))
 const namespaceOptions=computed(()=>deploymentNamespaceOptions(selectedCluster.value))
 const namespaceDenied=computed(()=>namespaceOutsideGrant(namespaceOptions.value,form.namespace))
-function selectKind(){form.environment='';form.workflow=currentDefault.value?.workflow_template_id||'';form.plan=currentDefault.value?.deployment_plan_id||'';form.build='';form.host='';form.cluster=''}
+function selectKind(){registryChoice.value=undefined;imageChoice.value=undefined;tagChoice.value=undefined;form.environment='';form.workflow=currentDefault.value?.workflow_template_id||'';form.plan=currentDefault.value?.deployment_plan_id||'';form.build='';form.host='';form.cluster=''}
 let epoch=0,disposed=false,controller:AbortController|undefined
 const loadedIdentity=ref(''),loadedProject=ref('')
 function identity(){return JSON.stringify([auth.user?.id,auth.user?.project_id,auth.user?.department_id,auth.user?.is_superuser,[...(auth.user?.permissions||[])].sort(),typeof localStorage==='undefined'?'':localStorage.getItem('edo.project')])}
-function reset(){epoch++;controller?.abort();ready.value=false;loading.value=false;saving.value=false;loadedIdentity.value='';loadedProject.value='';defaults.value=[];plans.value=[];templates.value=[];builds.value=[];applications.value=[];environments.value=[];hosts.value=[];clusters.value=[];composeForm.value=newComposeDeliveryForm()}
+function reset(){epoch++;controller?.abort();ready.value=false;loading.value=false;saving.value=false;loadedIdentity.value='';loadedProject.value='';registries.value=[];registryLoading.value=false;registryError.value='';defaults.value=[];plans.value=[];templates.value=[];builds.value=[];applications.value=[];environments.value=[];hosts.value=[];clusters.value=[];composeForm.value=newComposeDeliveryForm()}
 function current(){return !disposed&&props.open&&loadedIdentity.value===identity()&&!!loadedProject.value}
 function projectChanged(){if(loadedIdentity.value&&loadedIdentity.value!==identity()){reset();emit('update:open',false)}}
+async function loadRegistries(){
+ if(!current()||!imageDelivery.value||!canUseRegistry.value||registryLoading.value||!controller)return
+ const project=loadedProject.value,signal=controller.signal
+ registryLoading.value=true;registryError.value=''
+ try{
+  const {data}=await client.get<{image_registries:Registry[]}>('/image-registries',{headers:{'X-EDO-Project-ID':project},signal})
+  if(!signal.aborted&&current())registries.value=data.image_registries.filter(item=>item.is_active&&item.project_id===project)
+ }catch(error){if(!signal.aborted&&current())registryError.value=apiErrorMessage(error)}
+ finally{if(!signal.aborted)registryLoading.value=false}
+}
+watch([ready,imageDelivery],()=>{if(ready.value&&imageDelivery.value&&!registries.value.length)void loadRegistries()})
+watch(applicationName,(name,previous)=>{
+ if(!name)return
+ if(!props.initialWorkload&&form.workload===kubernetesResourceName(previous))form.workload=kubernetesResourceName(name)
+ if(!props.initialContainer&&form.container===kubernetesResourceName(previous))form.container=kubernetesResourceName(name)
+})
 async function load(){
  const project=auth.user?.project_id
  if(!project||typeof localStorage==='undefined'||localStorage.getItem('edo.project')!==project)return
@@ -52,7 +123,8 @@ async function load(){
   const [d,p,w,b,a,infra]=await Promise.all([getDeliveryDefaults(options),client.get<{deployment_plans:DeliveryPlan[]}>('/deployment-plans',options),client.get<{workflow_templates:DeliveryTemplate[]}>('/workflow-templates',options),client.get<{build_plans:typeof builds.value}>('/build-plans',options),props.applicationId?Promise.resolve({data:{applications:[]}}):client.get<{applications:typeof applications.value}>('/applications',options),deploymentInfrastructureOptions(options.signal)])
   if(disposed||request!==epoch||scope!==identity()||!props.open)return
   defaults.value=d;plans.value=p.data.deployment_plans;templates.value=w.data.workflow_templates;builds.value=b.data.build_plans;applications.value=a.data.applications;environments.value=infra.environments;hosts.value=infra.hosts;clusters.value=infra.clusters
-  Object.assign(form,{application:props.applicationId||'',kind:props.initialKind&&deliveryKinds.includes(props.initialKind)?props.initialKind:'docker',name:'',environment:'',namespace:props.initialNamespace||'default',workload:props.initialWorkload||'',container:props.initialContainer||'',directory:''})
+  const resourceName=props.applicationName?kubernetesResourceName(props.applicationName):''
+  Object.assign(form,{application:props.applicationId||'',kind:props.initialKind&&deliveryKinds.includes(props.initialKind)?props.initialKind:'docker',name:props.initialName||'',environment:'',namespace:props.initialNamespace||'default',workload:props.initialWorkload||resourceName,container:props.initialContainer||resourceName,directory:''})
   selectKind();form.cluster=props.initialCluster||''
   loadedIdentity.value=scope;loadedProject.value=project;ready.value=true
  }catch(error){if(request===epoch&&scope===identity())message.error(apiErrorMessage(error))}finally{if(request===epoch)loading.value=false}
@@ -71,6 +143,9 @@ async function create(){
  if(saving.value||!current())return
  const kube=form.kind==='kubernetes'
  if(!ready.value||!form.application||(!existingCompose.value&&!form.build)||(kube?!selectedCluster.value||!form.namespace.trim()||!form.workload.trim()||!form.container.trim():!form.host)){message.error(t('delivery.required'));return}
+ if(imageDelivery.value&&(registryIssue.value||!deploymentRegistry.value)){message.error(registryIssue.value||t('delivery.selectRegistry'));return}
+ if(kube&&(!deploymentImage.value.trim()||!deploymentTag.value.trim())){message.error(t('delivery.imageRequired'));return}
+ if(kube&&(namespaceError.value||workloadError.value)){message.error(namespaceError.value||workloadError.value);return}
  if(kube&&namespaceDenied.value){message.error(t('delivery.namespaceDenied'));return}
  if(existingCompose.value){
   if(!canCreateCompose.value)return
@@ -80,7 +155,10 @@ async function create(){
  }
  const host=hosts.value.find(item=>item.id===form.host)
  const runtime=form.kind==='kubernetes'?form.cluster:form.kind==='script'?'':host?.capabilities.find(cap=>cap.kind==='docker')?.runtime_id||''
- await submit(`/applications/${form.application}/delivery-workflows`,{kind:form.kind,name:form.name,build_plan_id:form.build,workflow_template_id:form.workflow||'builtin',deployment_plan_id:form.plan||'builtin',expected_default_version:currentDefault.value?.version||0,target:{name:'application_delivery',platform:form.kind==='kubernetes'?'kubernetes':form.kind==='script'?'ssh':'docker',environment_id:kube?'':form.environment||'',host_id:kube?'':form.host,runtime_id:runtime,namespace:kube?form.namespace.trim():'',workload_name:form.kind==='kubernetes'?form.workload:'',container_name:form.kind==='kubernetes'?form.container:'',working_directory:form.kind==='script'?form.directory:''}})
+ await submit(`/applications/${form.application}/delivery-workflows`,{kind:form.kind,name:form.name,build_plan_id:form.build,
+  ...(imageDelivery.value?{deployment_registry_id:deploymentRegistry.value}:{}),
+  ...(kube?{deployment_image:deploymentImage.value.trim(),deployment_tag:deploymentTag.value.trim()}:{}),
+  workflow_template_id:form.workflow||'builtin',deployment_plan_id:form.plan||'builtin',expected_default_version:currentDefault.value?.version||0,target:{name:'application_delivery',platform:form.kind==='kubernetes'?'kubernetes':form.kind==='script'?'ssh':'docker',environment_id:kube?'':form.environment||'',host_id:kube?'':form.host,runtime_id:runtime,namespace:kube?form.namespace.trim():'',workload_name:form.kind==='kubernetes'?form.workload:'',container_name:form.kind==='kubernetes'?form.container:'',working_directory:form.kind==='script'?form.directory:''}})
 }
 watch(()=>props.open,value=>{if(value)void load();else reset()})
 watch(identity,()=>{if(props.open){reset();emit('update:open',false)}},{flush:'sync'})
@@ -100,24 +178,32 @@ watch(()=>props.open,value=>{if(value)composeForm.value=newComposeDeliveryForm()
 <a-form-item :label="t('delivery.name')"><a-input :aria-label="t('delivery.name')" v-model:value="form.name" :maxlength="128"/></a-form-item>
 <a-form-item v-if="!existingCompose" :label="t('delivery.workflow')"><a-select :aria-label="t('delivery.workflow')" v-model:value="form.workflow" :options="workflowOptions"/></a-form-item>
 <a-form-item v-if="!existingCompose" :label="t('delivery.deployment')"><a-select :aria-label="t('delivery.deployment')" v-model:value="form.plan" :options="planOptions"/></a-form-item>
-<a-form-item v-if="!existingCompose" class="wide" :label="t('delivery.build')" :help="t('delivery.buildHint')" required><a-select :aria-label="t('delivery.build')" v-model:value="form.build" :options="buildOptions"/></a-form-item>
+<a-form-item v-if="!existingCompose" :class="{wide:!imageDelivery}" :label="t('delivery.build')" :help="buildHint" required><a-select :aria-label="t('delivery.build')" v-model:value="form.build" :options="buildOptions"/></a-form-item>
+<a-form-item v-if="imageDelivery" :label="t('delivery.registry')" required :validate-status="registryIssue?'error':undefined">
+ <a-select v-model:value="deploymentRegistry" :aria-label="t('delivery.registry')" :placeholder="t('delivery.selectRegistry')" :options="registryOptions" :loading="registryLoading" :disabled="!canUseRegistry||registryLoading||(form.kind!=='kubernetes'&&!!planImage)" show-search option-filter-prop="label"/>
+ <template v-if="registryIssue" #help>{{ registryIssue }} <a-button v-if="registryError" type="link" size="small" @click="loadRegistries">{{ t('delivery.retry') }}</a-button></template>
+</a-form-item>
+<template v-if="form.kind==='kubernetes'">
+ <a-form-item :label="t('delivery.image')" required><a-input v-model:value="deploymentImage" :aria-label="t('delivery.image')" :maxlength="255"/></a-form-item>
+ <a-form-item :label="t('delivery.tag')" required><a-input v-model:value="deploymentTag" :aria-label="t('delivery.tag')" :maxlength="128"/></a-form-item>
+</template>
 <ComposeDeliveryFields v-if="existingCompose" ref="composeFields" v-model="composeForm" :builds="builds" :disabled="saving||!ready"/>
 <h3 class="edo-drawer-section-heading">{{ t('drawerSection.target') }}</h3>
 <a-form-item v-if="form.kind!=='kubernetes'&&environments.some(item=>item.is_active)" :label="t('delivery.hostGroup')"><a-select allow-clear :aria-label="t('delivery.hostGroup')" v-model:value="form.environment" :options="environments.filter(item=>item.is_active).map(item=>({value:item.id,label:item.name}))" @change="()=>{form.host='';form.cluster=''}"/></a-form-item>
 <a-form-item v-if="form.kind==='kubernetes'" :label="t('delivery.cluster')" required><KubernetesClusterSelect :aria-label="t('delivery.cluster')" v-model:value="form.cluster" :clusters="clusters" :options="clusterOptions"/></a-form-item>
 <a-form-item v-else :label="t('delivery.host')" required><a-select :aria-label="t('delivery.host')" v-model:value="form.host" :options="hostOptions"/></a-form-item>
 <template v-if="form.kind==='kubernetes'">
-<a-form-item :label="t('delivery.namespace')" required :validate-status="namespaceDenied?'error':undefined" :help="namespaceDenied?t('delivery.namespaceDenied'):undefined">
+<a-form-item :label="t('delivery.namespace')" required :validate-status="namespaceDenied||namespaceError?'error':undefined" :help="namespaceDenied?t('delivery.namespaceDenied'):namespaceError||undefined">
 <a-select v-if="namespaceOptions" show-search :aria-label="t('delivery.namespace')" v-model:value="form.namespace" :options="namespaceOptions"/>
-<a-input v-else :aria-label="t('delivery.namespace')" v-model:value="form.namespace"/></a-form-item><a-form-item :label="t('delivery.workload')" required><a-input :aria-label="t('delivery.workload')" v-model:value="form.workload"/></a-form-item><a-form-item class="wide" :label="t('delivery.container')" required><a-input :aria-label="t('delivery.container')" v-model:value="form.container"/></a-form-item>
+<a-input v-else :aria-label="t('delivery.namespace')" v-model:value="form.namespace"/></a-form-item><a-form-item :label="t('delivery.workload')" required :validate-status="workloadError?'error':undefined" :help="workloadError||undefined"><a-input :aria-label="t('delivery.workload')" v-model:value="form.workload"/></a-form-item><a-form-item v-if="!templateDeployment||initialContainer" class="wide" :label="t('delivery.container')" required><a-input :aria-label="t('delivery.container')" v-model:value="form.container"/></a-form-item>
 </template>
 <a-form-item v-if="form.kind==='script'&&!existingCompose" class="wide" :label="t('delivery.directory')"><a-input :aria-label="t('delivery.directory')" v-model:value="form.directory" placeholder="目标主机上的绝对路径"/></a-form-item>
 </div>
-<a-alert v-if="form.kind==='kubernetes'" type="info" :message="t('delivery.targetHint')" class="hint"/>
+<p v-if="form.kind==='kubernetes'" class="hint">{{ t(templateDeployment?'delivery.templateTarget':'delivery.targetHint') }}</p>
 <a-alert v-if="form.kind==='script'" type="info" :message="t('delivery.scriptHint')" class="hint"/>
 
 </a-form></a-spin>
-  <template #footer><div class="edo-drawer-actions"><a-button :disabled="saving" @click="emit('update:open',false)">取消</a-button><a-button type="primary" :disabled="!ready" :loading="saving" @click="create">{{ t('delivery.create') }}</a-button></div></template>
+  <template #footer><div class="edo-drawer-actions"><a-button :disabled="saving" @click="emit('update:open',false)">取消</a-button><a-button type="primary" :disabled="!ready||(imageDelivery&&(registryLoading||!!registryIssue))" :loading="saving" @click="create">{{ t('delivery.create') }}</a-button></div></template>
 </a-drawer>
 </template>
 <style scoped>.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px}.grid>*{min-width:0}.wide{grid-column:1/-1}.hint{margin-bottom:20px}@media(max-width:600px){.grid{grid-template-columns:minmax(0,1fr)}}</style>

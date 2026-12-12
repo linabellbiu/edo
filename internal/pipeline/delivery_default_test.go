@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"edo/internal/cicd"
 	"edo/internal/database"
 	"edo/internal/model"
 )
@@ -207,6 +208,125 @@ func TestDeliveryWorkflowFourKindsCreateIndependentDrafts(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDeliveryWorkflowExplicitRegistryCreatesReadyDraft(t *testing.T) {
+	for _, kind := range []model.DeploymentPlanKind{model.DeploymentPlanDocker, model.DeploymentPlanCompose, model.DeploymentPlanKubernetes} {
+		t.Run(string(kind), func(t *testing.T) {
+			service, _, _, repositoryID := newPipelineTestService(t)
+			ctx := deliveryTestContext()
+			authorizeRegistryTestActors(t, service, "admin")
+			registry := createTestImageRegistry(t, service, "发布仓库")
+			build, err := service.CreateBuildPlan(ctx, "admin", BuildPlanInput{Name: "构建", Kind: model.BuildPlanDockerfile, DockerfilePath: "Dockerfile", ImageRegistryID: registry.ID, Platform: "linux/amd64"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			app, err := service.CreateApplication(ctx, "admin", ApplicationInput{Name: "delivery_first", RepositoryID: repositoryID, EmptyWorkflow: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := model.DeploymentTarget{Platform: model.DeploymentDocker, RuntimeID: "local", Name: "测试位置", RolloutTimeout: 600}
+			input := DeliveryWorkflowInput{Kind: kind, BuildPlanID: build.ID, DeploymentRegistryID: registry.ID}
+			if kind == model.DeploymentPlanKubernetes {
+				target.Platform, target.RuntimeID, target.Namespace = model.DeploymentKubernetes, "delivery-kube", "test"
+				target.WorkloadName, target.ContainerName = "api", "api"
+				input.DeploymentRegistryID = createTestImageRegistry(t, service, "部署仓库").ID
+				input.DeploymentImage, input.DeploymentTag = "manual/image", "${EDO_IMAGE_TAG}"
+			}
+			input.Target = *deploymentPlanTargetInput(t, service, target)
+			result, err := service.CreateDeliveryWorkflow(ctx, app.ID, "admin", input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !result.Valid || result.Workflow.IsActive {
+				t.Fatalf("明确选择仓库后应生成可启用的草稿: %+v", result.Issues)
+			}
+			deploy := workflowTasks(result.Workflow.Stages)[1]
+			plan, err := deliveryTestPlan(t, service, ctx, deploy.Config.DeploymentPlanID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kind == model.DeploymentPlanKubernetes {
+				override := deploy.Config.DeploymentOverride
+				if override == nil || override.DeploymentRegistryID == nil || *override.DeploymentRegistryID != input.DeploymentRegistryID || override.DeploymentInputs == nil || len(*override.DeploymentInputs) != 1 {
+					t.Fatal("缺少 Kubernetes 阶段独立镜像配置")
+				}
+				image := (*override.DeploymentInputs)[0]
+				if image.Image != input.DeploymentImage || image.Tag != input.DeploymentTag || image.RegistryID != input.DeploymentRegistryID || plan.ExecutionConfig.Kubernetes == nil || plan.ExecutionConfig.DeploymentRegistryID != "" || len(plan.ExecutionConfig.DeploymentInputs) != 0 {
+					t.Fatal("未保留阶段的镜像、Tag 或标准工作负载模板")
+				}
+			} else if plan.ExecutionConfig == nil || plan.ExecutionConfig.DeploymentRegistryID != input.DeploymentRegistryID {
+				t.Fatal("独立部署方案没有保存仓库")
+			}
+			saved, err := service.SaveApplicationWorkflow(ctx, app.ID, result.Workflow.ID, "admin", WorkflowInput{Name: result.Workflow.Name, Revision: result.Workflow.Revision, SchemaVersion: model.WorkflowSchemaVersion, Source: result.Workflow.Source, Stages: result.Workflow.Stages, Activate: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := service.newResolvedWorkflowRun(ctx, app, saved.Workflow, saved.Workflow.Source, "manual", "refs/heads/main", strings.Repeat("a", 40), "admin", "", time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot, err := parseWorkflowSnapshot(run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if snapshot.BuildPlans["build"].ImageRegistryID != registry.ID || snapshot.BuildPlans["build"].Platform != build.Platform || workflowTasks(snapshot.Stages)[1].Config.DeploymentRegistryID != input.DeploymentRegistryID {
+				t.Fatal("运行未保留独立的构建仓库、平台和部署仓库")
+			}
+		})
+	}
+}
+
+func TestDeliveryWorkflowRejectsUnavailableRegistryBeforeWriting(t *testing.T) {
+	service, db, _, repositoryID := newPipelineTestService(t)
+	ctx := deliveryTestContext()
+	authorizeRegistryTestActors(t, service, "admin")
+	registry := createTestImageRegistry(t, service, "项目仓库")
+	disabled := createTestImageRegistry(t, service, "停用仓库")
+	if err := db.Model(disabled).Update("is_active", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	foreign := createTestImageRegistry(t, service, "其他项目仓库")
+	if err := db.Model(foreign).Update("project_id", uuid.NewString()).Error; err != nil {
+		t.Fatal(err)
+	}
+	build, err := service.CreateBuildPlan(ctx, "admin", BuildPlanInput{Name: "构建", Kind: model.BuildPlanDockerfile, DockerfilePath: "Dockerfile", ImageRegistryID: registry.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := service.CreateApplication(ctx, "admin", ApplicationInput{Name: "delivery_guard", RepositoryID: repositoryID, EmptyWorkflow: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := deploymentPlanTargetInput(t, service, model.DeploymentTarget{Platform: model.DeploymentDocker, RuntimeID: "local", Name: "测试位置", RolloutTimeout: 600})
+	for _, test := range []struct {
+		name, actor, registry, image, tag string
+		kind                              model.DeploymentPlanKind
+		want                              error
+	}{
+		{"跨项目", "admin", foreign.ID, "", "", model.DeploymentPlanDocker, ErrDeploymentRegistryUnavailable},
+		{"停用", "admin", disabled.ID, "api", "v1", model.DeploymentPlanKubernetes, ErrDeploymentRegistryUnavailable},
+		{"无权使用", "not-authorized", registry.ID, "", "", model.DeploymentPlanDocker, cicd.ErrExecutionAuthorization},
+		{"缺少镜像", "admin", registry.ID, "", "v1", model.DeploymentPlanKubernetes, ErrDeploymentInputs},
+		{"缺少版本", "admin", registry.ID, "api", "", model.DeploymentPlanKubernetes, ErrDeploymentInputs},
+		{"镜像格式", "admin", registry.ID, "api:v1", "v1", model.DeploymentPlanKubernetes, ErrDeploymentInputs},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := service.CreateDeliveryWorkflow(ctx, app.ID, test.actor, DeliveryWorkflowInput{
+				Kind: test.kind, BuildPlanID: build.ID, Target: *target,
+				DeploymentRegistryID: test.registry, DeploymentImage: test.image, DeploymentTag: test.tag,
+			})
+			if !errors.Is(err, test.want) {
+				t.Fatalf("期望 %v，实际 %v", test.want, err)
+			}
+		})
+	}
+	for _, resource := range []any{&model.DeploymentPlan{}, &model.DeploymentTarget{}, &model.ReleaseWorkflow{}} {
+		var count int64
+		if err := db.WithContext(ctx).Model(resource).Count(&count).Error; err != nil || count != 0 {
+			t.Fatalf("无效选择不应创建部署资源: %T %d %v", resource, count, err)
+		}
 	}
 }
 
