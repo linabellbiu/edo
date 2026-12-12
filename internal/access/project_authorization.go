@@ -82,7 +82,7 @@ func readProjectAuthorizationSnapshot(tx *gorm.DB, project *model.Project, actor
 	if err := query().Where("project_id = ?", project.ID).Find(&result.State).Error; err != nil {
 		return nil, err
 	}
-	// 派生成员集合不加 FOR UPDATE；保存方已锁住默认项目，所有成员写入遵守同一锁顺序。
+	// 派生成员集合不加 FOR UPDATE；保存方已取得成员变更锁，所有成员写入遵守同一锁顺序。
 	if err := database.EffectiveProjectMembers(tx).Where("project_id = ?", project.ID).Order("user_id ASC").Limit(maxProjectAuthorizationMembers + 1).Scan(&result.Members).Error; err != nil {
 		return nil, err
 	}
@@ -403,11 +403,11 @@ func (s *Service) SetProjectAuthorization(ctx context.Context, actor *model.User
 				}
 			}
 		}
-		// 此接口不修改成员名单、平台角色或平台例外，因此不会减少最后一名成员管理员。
-		if err := tx.Where("project_id = ?", projectID).Delete(&model.ProjectMemberRole{}).Error; err != nil {
+		// 仅替换本次快照中的成员。切换默认项目后暂时不具备兜底资格的原成员仍保留独立授权。
+		if err := tx.Where("project_id = ? AND user_id IN ?", projectID, affected).Delete(&model.ProjectMemberRole{}).Error; err != nil {
 			return err
 		}
-		if err := tx.Where("project_id = ?", projectID).Delete(&model.ProjectMemberPermission{}).Error; err != nil {
+		if err := tx.Where("project_id = ? AND user_id IN ?", projectID, affected).Delete(&model.ProjectMemberPermission{}).Error; err != nil {
 			return err
 		}
 		now := time.Now().UTC()

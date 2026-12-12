@@ -10,6 +10,7 @@ func workspacePermissions() []Permission {
 		permission("project.create", "组织与项目", "project", "项目空间", "create", "创建", "创建本部门项目空间", false),
 		permission("project.update", "组织与项目", "project", "项目空间", "update", "修改", "修改或停用项目空间", false),
 		permission("project.delete", "组织与项目", "project", "项目空间", "delete", "删除", "删除没有业务资源的非默认项目空间", true),
+		permission(PermissionProjectDefaultSet, "组织与项目", "project", "项目空间", "set_default", "设为全局默认", "查看全局项目列表并设置未加入普通项目的用户使用的默认项目", true),
 		permission("project.member.update", "组织与项目", "project", "项目成员", "members", "管理", "添加或移除项目空间成员，不能授予超过自身的权限", true),
 		permission(PermissionProjectResourceRead, "组织与项目", "project", "项目资源", "read", "查看", "查看项目空间下的业务资源及关联状态，不读取凭据内容", false),
 		permission(PermissionProjectResourceAssign, "组织与项目", "project", "项目资源关联", "assign", "管理", "移除或恢复项目空间的资源关联，保留资源及运行配置", true),

@@ -393,7 +393,10 @@ func (s *Service) PreviewUninstall(ctx context.Context, actorID string, input Un
 	}
 	projectID := source.ProjectID
 	if projectID == "" {
-		projectID = k3sEffectiveProjectID(scope, departmentID)
+		projectID, err = s.effectiveProjectID(ctx, scope)
+		if err != nil {
+			return nil, err
+		}
 	}
 	record := model.K3sInstallation{ID: plan.ID, ProjectID: projectID, DepartmentID: departmentID, CreatedBy: actorID, Action: "uninstall", Name: source.Name, ClusterID: source.ClusterID, Status: "planned", InputCiphertext: ciphertext, Preview: datatypes.JSON(preview), Hosts: datatypes.JSON(hosts), ExpiresAt: plan.ExpiresAt, CreatedAt: now, UpdatedAt: now}
 	if err = s.db.WithContext(ctx).Create(&record).Error; err != nil {

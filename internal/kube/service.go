@@ -172,7 +172,10 @@ func (s *Service) Create(ctx context.Context, actorID string, input Input) (*mod
 		DefaultNamespace: namespace, KubeconfigCiphertext: encrypted,
 		IsActive: true, CreatedBy: actorID, CreatedAt: now, UpdatedAt: now,
 	}
-	cluster.DepartmentID, cluster.ProjectID = clusterScope(ctx)
+	cluster.DepartmentID, cluster.ProjectID, err = s.clusterScope(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var verified []model.Host
 	if input.HostIDs != nil {
 		verified, err = s.validateHostSelection(ctx, cluster, *input.HostIDs, nil)
@@ -237,7 +240,10 @@ func (s *Service) Test(ctx context.Context, input Input) (*ConnectionTest, error
 		return nil, fmt.Errorf("%w: 解析 Kubernetes API 版本失败: %w", ErrClusterUnreachable, err)
 	}
 	if input.HostIDs != nil && len(*input.HostIDs) > 0 {
-		departmentID, projectID := clusterScope(ctx)
+		departmentID, projectID, err := s.clusterScope(ctx)
+		if err != nil {
+			return nil, err
+		}
 		candidate := &model.KubernetesCluster{Mode: input.Mode, APIServer: restConfig.Host, DepartmentID: departmentID, ProjectID: projectID, IsActive: true}
 		if _, err := s.validateHostSelection(ctx, candidate, *input.HostIDs, restConfig); err != nil {
 			return nil, err

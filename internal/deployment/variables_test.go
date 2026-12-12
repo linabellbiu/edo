@@ -139,8 +139,13 @@ func TestRollbackVariableAuthorizationUsesCurrentProjectMembershipAndRole(t *tes
 				t.Fatal(err)
 			}
 			for _, actor := range []*model.User{&authority, &requester} {
-				if stale, err := permissions.HasPermission(ctx, actor, "delivery_variable.execute"); err != nil || !stale {
+				if stale, err := permissions.HasCasbinPermission(ctx, actor, "delivery_variable.execute"); err != nil || !stale {
 					t.Fatalf("夹具没有保留过期缓存授权: %v", err)
+				}
+				if candidate == "撤销回滚发起人成员" && actor.ID == requester.ID {
+					if allowed, err := permissions.HasPermission(ctx, actor, "delivery_variable.execute"); err != nil || allowed {
+						t.Fatalf("回滚发起人的旧成员资格仍然生效 %v", err)
+					}
 				}
 			}
 			if values, err := service.resolveRecordVariables(ctx, &record); err == nil || values != nil || strings.Contains(err.Error(), value) {

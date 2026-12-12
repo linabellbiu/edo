@@ -12,7 +12,10 @@ import { loadFrontend } from './acceptanceHarness.mjs'
 const { projectAuthorizationZh } = loadFrontend('../src/locales/projectAuthorization.ts')
 const { workspaceZh } = loadFrontend('../src/locales/workspace.ts')
 const { projectInfrastructureAuthorizationZh } = loadFrontend('../src/locales/projectInfrastructureAuthorization.ts')
-const translate = key => key.startsWith('projectInfrastructureAuthorization.') ? projectInfrastructureAuthorizationZh[key.slice('projectInfrastructureAuthorization.'.length)] || key : key.startsWith('projectAuthorization.') ? projectAuthorizationZh[key.slice(21)] || key : workspaceZh[key.replace('workspace.', '')] || key
+const translate = (key, params = {}) => {
+  const text = key.startsWith('projectInfrastructureAuthorization.') ? projectInfrastructureAuthorizationZh[key.slice('projectInfrastructureAuthorization.'.length)] : key.startsWith('projectAuthorization.') ? projectAuthorizationZh[key.slice(21)] : workspaceZh[key.replace('workspace.', '')]
+  return (text || key).replace(/\{(\w+)\}/g, (part, name) => params[name] ?? part)
+}
 const snapshot = (mode = 'inherited', revision = 'revision-a') => ({
   mode, revision,
   members: [{ user_id: 'member-a', role_ids: ['reader'], allow: [], deny: ['application.delete'] }],
@@ -30,14 +33,15 @@ const descriptor = parse(readFileSync(new URL('../src/views/ProjectsView.vue', i
 const script = compileScript(descriptor, { id: 'project-authorization' })
 const template = compileTemplate({ source: descriptor.template.content, filename: 'ProjectsView.vue', id: 'project-authorization', compilerOptions: { bindingMetadata: script.bindings } })
 
-async function harness(t, { mode = 'inherited', get, getDetail, put, permission = true, permissions } = {}) {
+async function harness(t, { mode = 'inherited', get, getDetail, getProjects, put, permission = true, permissions, platform = [], superuser = false } = {}) {
   const requests = [], confirmations = [], messages = [], events = [], unmounts = [], buttons = [], selects = [], forms = [], infrastructure = []
-  const auth = vue.reactive({ user: { id: 'operator', project_id: 'project/a', permissions: ['project.member.update'] }, authorizationState: 'ready', canAny: () => false })
+  const auth = vue.reactive({ user: { id: 'operator', project_id: 'project/a', is_superuser: superuser, permissions: ['project.member.update', ...platform] }, authorizationState: 'ready', canAny: codes => auth.user.is_superuser || codes.some(code => auth.user.permissions.includes(code)) })
   const value = snapshot(mode)
   const client = {
     async get(path, options) {
       requests.push({ method: 'get', path, options })
-      if (path === '/projects?scope=manage') return { data: { projects: [projectDetail().project] } }
+      if (path === '/projects?scope=manage') return { data: { projects: getProjects?.() ?? [projectDetail().project] } }
+      if (path === '/departments') return { data: { departments: [] } }
       if (!path.endsWith('/authorization')) return getDetail ? getDetail(path, options) : { data: { ...projectDetail(decodeURIComponent(path.split('/').at(-1))), ...(permissions ? { permissions } : {}) } }
       return get ? get(path, options) : { data: structuredClone(value) }
     },
@@ -55,7 +59,9 @@ async function harness(t, { mode = 'inherited', get, getDetail, put, permission 
     '@/api/resources': loadFrontend('../src/api/resources.ts', { axios: { __esModule: true, default: axios } }),
     '@/stores/auth': { useAuthStore: () => auth },
     '@/components/PageToolbar.vue': { __esModule: true, default: wrapper },
-    '@/components/ResourceTable.vue': { __esModule: true, default: blank },
+    '@/components/ResourceTable.vue': { __esModule: true, default: { props: ['rows'], setup(props, { slots }) {
+      return () => vue.h('section', props.rows.map(row => vue.h('div', [slots['cell-name']?.({ row }), slots.actions?.({ row })])))
+    } } },
     '@/components/ResourceDetailDrawer.vue': { __esModule: true, default: wrapper },
     '@/components/PermissionPreview.vue': { __esModule: true, default: blank },
     '@/components/ApplicationProjectAssignmentModal.vue': { __esModule: true, default: blank },
@@ -493,4 +499,107 @@ test('权限诊断只查已保存的操作权限，切换选择或撤权后丢�
   h.auth.authorizationState = 'checking'
   await settle()
   assert.equal(h.state.diagnosticResult.value, undefined)
+})
+
+const defaultProjects = (current = 'old') => [
+  { id: 'old', name: '测试', department_name: '原部门', is_default: current === 'old', is_active: true, can_enter: true, can_inspect: true, can_view_resources: true },
+  { id: 'next/project', name: '默认', department_name: '研发部', is_default: current === 'next/project', is_active: true, can_enter: false, can_inspect: false },
+  { id: 'disabled', name: '归档', is_default: false, is_active: false, can_enter: false, can_inspect: false },
+]
+const defaultSetup = async (t, options = {}) => {
+  const h = await harness(t, { platform: ['project.default.set'], getProjects: () => defaultProjects(), ...options })
+  h.state.closeDetail()
+  await h.state.load()
+  return h
+}
+const defaultWrites = h => h.requests.filter(item => item.method === 'put')
+
+test('设为全局默认需要独立平台权限，管理目录不赋予进入、详情或资源权限', async t => {
+  const denied = await defaultSetup(t, { platform: ['project.update', 'project.read'] })
+  denied.state.selected.value = { ...projectDetail(), permissions: ['project.default.set'] }
+  assert.doesNotMatch(await denied.render(), /设为全局默认/)
+  denied.state.confirmDefault(denied.state.rows.value[1])
+  assert.equal(denied.confirmations.length, 0)
+  for (const options of [{ platform: ['project.default.set', 'project.resource.read'] }, { superuser: true, platform: [] }]) {
+    const h = await defaultSetup(t, options)
+    await h.render()
+    for (const label of ['设为全局默认', '进入项目', '详情', 'projectResources.entry']) {
+      assert.equal(h.buttons.filter(button => button.label === label).length, 1, label)
+    }
+    const [old, next, disabled] = h.state.rows.value
+    h.state.confirmDefault(old); h.state.confirmDefault(disabled)
+    assert.equal(h.confirmations.length, 0)
+    await h.state.detail(next.id); h.state.showResources(next)
+    assert.equal(h.requests.some(item => item.path.includes('next')), false)
+    assert.equal(h.state.resourcesOpen.value, false)
+    h.state.rows.value = [next]
+    assert.doesNotMatch(await h.render(), /设为全局默认/)
+  }
+})
+
+test('全局默认确认带项目名称、部门和影响，取消不写入，确认时仅发送一次原默认项目 ID', async t => {
+  const pending = deferred()
+  let current = 'old'
+  const h = await defaultSetup(t, { getProjects: () => defaultProjects(current), put: () => pending.promise })
+  h.state.query.value = '默认'
+  await h.click('设为全局默认')
+  const canceled = h.confirmations[0]
+  assert.match(canceled.title, /默认（研发部）/)
+  assert.match(canceled.content, /未加入普通项目.*测试.*普通项目.*资源.*成员记录/)
+  canceled.onCancel(); await canceled.onOk()
+  assert.equal(defaultWrites(h).length, 0)
+  await h.click('设为全局默认')
+  const confirmation = h.confirmations[1]
+  const write = confirmation.onOk()
+  await confirmation.onOk()
+  assert.equal(defaultWrites(h).length, 1)
+  assert.equal(defaultWrites(h)[0].path, '/projects/next%2Fproject/default')
+  assert.deepEqual(defaultWrites(h)[0].body, { expected_default_id: 'old' })
+  assert.equal(confirmation.updates.at(-1).cancelButtonProps.disabled, true)
+  assert.equal(h.state.globalDefault.value.id, 'old')
+  current = 'next/project'
+  pending.resolve({ data: { project: defaultProjects(current)[1] } }); await write
+  assert.equal(h.state.globalDefault.value.id, current)
+  assert.deepEqual(h.events.map(event => event.type), ['edo:projects-changed'])
+  assert.equal(h.messages.at(-1).kind, 'success')
+  assert.doesNotMatch(await h.render(), /设为全局默认/)
+})
+
+test('全局默认确认在身份、权限、目标或旧默认变化后不能再提交', async t => {
+  for (const change of [
+    h => { h.auth.user.id = 'other' },
+    h => { h.auth.user.project_id = 'other' },
+    h => { h.auth.user.permissions = [] },
+    h => { h.auth.authorizationState = 'checking'; h.auth.authorizationState = 'ready' },
+    h => { h.state.rows.value[1].is_active = false },
+    h => { h.state.rows.value[0].id = 'other' },
+    h => h.unmount(),
+  ]) {
+    const h = await defaultSetup(t)
+    await h.click('设为全局默认')
+    change(h); await settle()
+    await h.confirmations[0].onOk()
+    assert.equal(defaultWrites(h).length, 0)
+  }
+})
+
+test('并发切换默认项目发生冲突后重新读取，迟到响应不回写其他身份', async t => {
+  for (const error of [failure(409), failure(503), new axios.AxiosError('已受理', 'EDO_MUTATION_ACKNOWLEDGED')]) {
+    let current = 'old'
+    const conflict = await defaultSetup(t, { getProjects: () => defaultProjects(current), put: async () => { throw error } })
+    await conflict.click('设为全局默认')
+    current = 'next/project'
+    await conflict.confirmations[0].onOk()
+    assert.equal(conflict.state.globalDefault.value.id, current)
+    assert.equal(conflict.messages.at(-1).kind, error.code === 'EDO_MUTATION_ACKNOWLEDGED' ? 'info' : 'error')
+    assert.deepEqual(conflict.events.map(event => event.type), ['edo:projects-changed'])
+    assert.equal(defaultWrites(conflict).length, 1)
+  }
+  const pending = deferred()
+  const late = await defaultSetup(t, { put: () => pending.promise })
+  await late.click('设为全局默认')
+  const write = late.confirmations[0].onOk()
+  late.auth.user.id = 'other'; pending.resolve({ data: {} }); await write
+  assert.equal(late.confirmations[0].destroyed, true)
+  assert.deepEqual(late.events, []); assert.deepEqual(late.messages, [])
 })

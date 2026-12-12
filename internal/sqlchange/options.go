@@ -8,7 +8,8 @@ import (
 )
 
 func (s *Service) Options(ctx context.Context, actorID string) (*OptionsResult, error) {
-	if err := s.authorize(ctx, actorID, "sql_change.read"); err != nil {
+	project, err := s.authorizedProject(ctx, actorID, "sql_change.read")
+	if err != nil {
 		return nil, err
 	}
 	scope, _ := scopeFrom(ctx)
@@ -70,7 +71,7 @@ func (s *Service) Options(ctx context.Context, actorID string) (*OptionsResult, 
 	if len(ids) > 0 {
 		identityCtx := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: actorID, AllDepartments: true})
 		query := s.db.WithContext(identityCtx).Where("uuid IN ? AND is_active = ?", ids, true)
-		if scope.ProjectID == database.GlobalDefaultProjectID() {
+		if project.IsDefault {
 			query = query.Where("department_id = ?", scope.DepartmentID)
 		}
 		if err := query.Order("username ASC").Find(&users).Error; err != nil {
@@ -79,7 +80,7 @@ func (s *Service) Options(ctx context.Context, actorID string) (*OptionsResult, 
 	}
 	for _, user := range users {
 		permissionCtx := ctx
-		if scope.ProjectID == database.GlobalDefaultProjectID() {
+		if project.IsDefault {
 			permissionCtx = database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: user.ID, ProjectID: scope.ProjectID, DepartmentID: user.DepartmentID})
 		}
 		allowed, err := s.permissions.HasPermission(permissionCtx, &user, "sql_change.review")

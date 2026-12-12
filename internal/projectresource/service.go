@@ -109,14 +109,25 @@ func (s *Service) fail(ctx context.Context, operation, projectID, kind, id strin
 	}
 	return ErrUnavailable
 }
-func (s *Service) authorize(ctx context.Context, tx *gorm.DB, projectID string, actor *model.User, permission string) (context.Context, *access.FreshProjectAuthorization, error) {
+
+type resourceAuthorization struct {
+	actor     model.User
+	canChange bool
+}
+
+func (s *Service) authorize(ctx context.Context, tx *gorm.DB, projectID string, actor *model.User, permission string, lockProject bool) (context.Context, *resourceAuthorization, error) {
 	scope, _ := database.DepartmentScopeFromContext(ctx)
 	if actor == nil || actor.ID == "" || scope.UserID != actor.ID || s.access == nil || !validID(projectID) {
 		return nil, nil, ErrForbidden
 	}
 	neutral := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: actor.ID, AllDepartments: true})
 	var project model.Project
-	if err := tx.WithContext(neutral).First(&project, "uuid = ?", projectID).Error; err != nil {
+	query := tx.WithContext(neutral)
+	if lockProject {
+		// 写事务必须用加锁后的项目判断默认状态，不能沿用切换前的授权。
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	if err := query.First(&project, "uuid = ?", projectID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil, ErrNotFound
 		}
@@ -137,7 +148,8 @@ func (s *Service) authorize(ctx context.Context, tx *gorm.DB, projectID string, 
 	if current.User.AuthVersion != actor.AuthVersion || current.User.IsSuperuser != actor.IsSuperuser || current.User.DepartmentID != actor.DepartmentID || !current.Permissions[permission] {
 		return nil, nil, ErrForbidden
 	}
-	if !current.User.IsSuperuser && project.IsDefault && permission != PermissionRead {
+	canChange := current.Permissions[PermissionAssign] && (!project.IsDefault || current.User.IsSuperuser)
+	if permission == PermissionAssign && !canChange {
 		return nil, nil, ErrForbidden
 	}
 	if !current.User.IsSuperuser && (project.IsDefault || project.DepartmentID != current.User.DepartmentID) {
@@ -156,11 +168,16 @@ func (s *Service) authorize(ctx context.Context, tx *gorm.DB, projectID string, 
 	if !allowed {
 		return nil, nil, ErrForbidden
 	}
-	return scoped, current, nil
+	return scoped, &resourceAuthorization{actor: current.User, canChange: canChange}, nil
 }
 
 func catalogSQL(ctx context.Context, projectID string, includeRemoved bool) (string, []any) {
 	scope, _ := database.DepartmentScopeFromContext(ctx)
+	// 原默认项目转为普通项目后，资源仍归原部门。已复核的超管须能在项目资源中查看原有记录。
+	ownerDepartment := " AND (owner_project.department_id = r.department_id OR owner_project.is_default = TRUE)"
+	if scope.AllDepartments {
+		ownerDepartment = ""
+	}
 	queries := make([]string, 0, len(definitions))
 	args := []any{}
 	for _, d := range definitions {
@@ -170,7 +187,7 @@ func catalogSQL(ctx context.Context, projectID string, includeRemoved bool) (str
 		} else {
 			selectSQL += "'' AS assignment_id, 0 AS assignment_revision "
 		}
-		selectSQL += "FROM " + d.table + " r JOIN projects owner_project ON owner_project.uuid = r.project_id AND (owner_project.department_id = r.department_id OR owner_project.is_default = TRUE) AND owner_project.is_active = TRUE LEFT JOIN project_resource_exclusions x ON x.project_id = ? AND x.resource_kind = '" + d.kind + "' AND x.resource_id = r.uuid "
+		selectSQL += "FROM " + d.table + " r JOIN projects owner_project ON owner_project.uuid = r.project_id" + ownerDepartment + " AND owner_project.is_active = TRUE LEFT JOIN project_resource_exclusions x ON x.project_id = ? AND x.resource_kind = '" + d.kind + "' AND x.resource_id = r.uuid "
 		args = append(args, true, projectID, projectID)
 		if d.kind == "application" {
 			selectSQL += "LEFT JOIN application_project_assignments a ON a.application_id = r.uuid AND a.target_project_id = ? "
@@ -182,9 +199,15 @@ func catalogSQL(ctx context.Context, projectID string, includeRemoved bool) (str
 			args = append(args, projectID)
 		}
 		// Raw UNION 不经过 GORM 部门过滤；全局兜底不能泄露其他部门资源。
-		if projectID == database.GlobalDefaultProjectID() && !scope.AllDepartments {
-			selectSQL += "AND r.department_id = ? "
-			args = append(args, scope.DepartmentID)
+		if !scope.AllDepartments {
+			if d.kind == "application" {
+				// 跨部门分配仅对普通项目生效，目标项目可能在授权后切换为全局默认。
+				selectSQL += "AND (r.department_id = ? OR EXISTS (SELECT 1 FROM projects target WHERE target.uuid = ? AND target.department_id = ? AND target.is_default = FALSE AND target.is_active = TRUE)) "
+				args = append(args, scope.DepartmentID, projectID, scope.DepartmentID)
+			} else {
+				selectSQL += "AND r.department_id = ? "
+				args = append(args, scope.DepartmentID)
+			}
 		}
 		if d.soft {
 			selectSQL += "AND r.deleted_at IS NULL "
@@ -218,14 +241,14 @@ func (s *Service) List(ctx context.Context, projectID string, actor *model.User,
 	if !slices.Contains([]int{10, 20, 50, 100}, result.PageSize) {
 		result.PageSize = 10
 	}
-	scoped, current, err := s.authorize(ctx, s.db, projectID, actor, PermissionRead)
+	scoped, current, err := s.authorize(ctx, s.db, projectID, actor, PermissionRead, false)
 	if err != nil {
 		return result, err
 	}
 	result.Permissions = append(result.Permissions, PermissionRead)
-	canChange := current.Permissions[PermissionAssign]
+	canChange := current.canChange
 	if canChange {
-		canChange, err = s.access.HasPermission(scoped, &current.User, PermissionAssign)
+		canChange, err = s.access.HasCasbinPermission(scoped, &current.actor, PermissionAssign)
 		if err != nil {
 			return result, err
 		}
@@ -287,7 +310,7 @@ func (s *Service) SetAssociation(ctx context.Context, projectID, kind, id string
 	if input.Audit == nil {
 		return item, change, ErrForbidden
 	}
-	if _, _, err = s.authorize(ctx, s.db, projectID, actor, PermissionAssign); err != nil {
+	if _, _, err = s.authorize(ctx, s.db, projectID, actor, PermissionAssign, false); err != nil {
 		return item, change, err
 	}
 	neutral := database.WithDepartmentScope(ctx, database.DepartmentScope{AllDepartments: true})
@@ -304,16 +327,9 @@ func (s *Service) SetAssociation(ctx context.Context, projectID, kind, id string
 		if locked.Error != nil {
 			return locked.Error
 		}
-		scoped, current, e := s.authorize(ctx, tx, projectID, actor, PermissionAssign)
+		scoped, current, e := s.authorize(ctx, tx, projectID, actor, PermissionAssign, true)
 		if e != nil {
 			return e
-		}
-		var project model.Project
-		if e = tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&project, "uuid = ?", projectID).Error; e != nil {
-			return e
-		}
-		if !project.IsActive {
-			return ErrNotFound
 		}
 		union, args := catalogSQL(scoped, projectID, true)
 		args = append(args, kind, id)
@@ -357,7 +373,7 @@ func (s *Service) SetAssociation(ctx context.Context, projectID, kind, id string
 		} else {
 			desired := !input.Associated
 			if desired != (row.Association == "removed") {
-				exclusion := model.ProjectResourceExclusion{ID: uuid.NewString(), ProjectID: projectID, ResourceKind: kind, ResourceID: id, IsRemoved: desired, CreatedBy: current.User.ID, CreatedAt: time.Now().UTC()}
+				exclusion := model.ProjectResourceExclusion{ID: uuid.NewString(), ProjectID: projectID, ResourceKind: kind, ResourceID: id, IsRemoved: desired, CreatedBy: current.actor.ID, CreatedAt: time.Now().UTC()}
 				if row.ExclusionID == "" {
 					if e = tx.Create(&exclusion).Error; e != nil {
 						return e

@@ -43,6 +43,9 @@ func (s *Service) PrepareUnlinkedCreate(ctx context.Context, actorID string, inp
 		DefaultNamespace: namespace, KubeconfigCiphertext: encrypted,
 		IsActive: true, CreatedBy: actorID, CreatedAt: now, UpdatedAt: now,
 	}
-	cluster.DepartmentID, cluster.ProjectID = clusterScope(ctx)
+	cluster.DepartmentID, cluster.ProjectID, err = s.clusterScope(ctx)
+	if err != nil {
+		return nil, err
+	}
 	return cluster, nil
 }

@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -8,9 +9,29 @@ import (
 	"gorm.io/gorm"
 )
 
-// GlobalDefaultProjectID 沿用原默认部门初始项目的 UUID，不改变已有资源关联。
+// GlobalDefaultProjectID 仅用于历史迁移和初始数据。运行时默认项目可由管理员切换。
 func GlobalDefaultProjectID() string {
 	return DefaultProjectID(DefaultDepartmentID)
+}
+
+const DefaultProjectDescription = "未加入普通项目时使用的默认空间"
+
+// CurrentDefaultProjectID 在调用者的事务中读取唯一默认项目，不能使用初始 UUID 兜底。
+func CurrentDefaultProjectID(ctx context.Context, db *gorm.DB) (string, error) {
+	if db == nil {
+		return "", ErrProjectScope
+	}
+	scope, _ := DepartmentScopeFromContext(ctx)
+	ctx = WithDepartmentScope(ctx, DepartmentScope{UserID: scope.UserID, AllDepartments: true})
+	var ids []string
+	if err := db.Session(&gorm.Session{NewDB: true, Context: ctx}).Model(&model.Project{}).
+		Where("is_default = ?", true).Limit(2).Pluck("uuid", &ids).Error; err != nil {
+		return "", fmt.Errorf("读取全局默认项目失败: %w", err)
+	}
+	if len(ids) != 1 || ids[0] == "" {
+		return "", ErrProjectScope
+	}
+	return ids[0], nil
 }
 
 func migrateGlobalDefaultProject(tx *gorm.DB) error {
@@ -41,7 +62,7 @@ func migrateGlobalDefaultProject(tx *gorm.DB) error {
 			name = fmt.Sprintf("默认项目（%d）", suffix)
 		}
 		now := time.Now().UTC()
-		canonical = &model.Project{ID: id, DepartmentID: DefaultDepartmentID, Name: name, Description: "未加入普通项目时使用的默认空间", IsActive: true, IsDefault: true, CreatedAt: now, UpdatedAt: now}
+		canonical = &model.Project{ID: id, DepartmentID: DefaultDepartmentID, Name: name, Description: DefaultProjectDescription, IsActive: true, IsDefault: true, CreatedAt: now, UpdatedAt: now}
 		if err := tx.Create(canonical).Error; err != nil {
 			return err
 		}
@@ -55,7 +76,7 @@ func migrateGlobalDefaultProject(tx *gorm.DB) error {
 		updates["department_id"] = DefaultDepartmentID
 	}
 	if canonical.Description == "部门的初始项目空间" {
-		updates["description"] = "未加入普通项目时使用的默认空间"
+		updates["description"] = DefaultProjectDescription
 	}
 	if err := tx.Model(&model.Project{}).Where("uuid = ?", id).UpdateColumns(updates).Error; err != nil {
 		return err

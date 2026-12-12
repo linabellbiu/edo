@@ -202,7 +202,7 @@ func (s *Service) applicationReadContext(ctx context.Context, permission string)
 		logger.WarnContext(ctx, "读取分配应用的权限复核失败", "operation", "application_visibility", "project_id", scope.ProjectID, "user_id", scope.UserID, "err", err)
 		return nil, err
 	}
-	visible := applicationVisibility{scope.ProjectID, scope.DepartmentID, current.Permissions, current.User.IsSuperuser && scope.ProjectID == database.GlobalDefaultProjectID()}
+	visible := applicationVisibility{scope.ProjectID, scope.DepartmentID, current.Permissions, current.User.IsSuperuser && current.IsDefault}
 	ctx = context.WithValue(ctx, applicationVisibilityKey{}, visible)
 	return database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: scope.UserID, AllDepartments: true}), nil
 }

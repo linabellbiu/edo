@@ -392,6 +392,10 @@ test('项目删除确认绑定原项目，失败不关闭详情，使用项目�
   assert.equal(writes(h).length,0)
   await assert.rejects(h.confirmations[0].onOk(),/项目仍有关联资源/)
   assert.equal(h.state.open.value,true);assert.equal(writes(h)[0].path,'/projects/project-a')
+  h.auth.authorizationState='ready'
+  h.state.rows.value=[{id:'project-b',is_active:true,can_enter:true},{id:'manage-only',is_active:true,can_enter:false},{id:'disabled',is_active:false,can_enter:true}]
+  for(const id of ['manage-only','disabled','no-longer-visible'])h.state.useProject({id,can_enter:true})
+  assert.equal(stored.has('edo.project'),false);assert.deepEqual(h.locations,[])
   h.state.useProject({id:'project-b'})
   assert.equal(stored.get('edo.project'),'project-b');assert.deepEqual(h.locations,['/applications'])
 })

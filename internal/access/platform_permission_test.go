@@ -120,10 +120,11 @@ func TestPlatformPermissionDoesNotExpandCasbinOrChangeProjectAndSuperuserPaths(t
 	}
 	queries := 0
 	const callback = "test:platform_candidate_query_count"
-	if err := f.db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+	if err := f.db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
 		queries++
-		if tx.Statement.Table != "project_authorizations" {
-			t.Errorf("项目候选路径加入了非模式查询: %s", tx.Statement.Table)
+		sql := tx.Statement.SQL.String()
+		if tx.Statement.Table != "projects" || !strings.Contains(sql, "project_authorizations") || !strings.Contains(sql, "project_members") || !strings.Contains(sql, "is_default") {
+			t.Errorf("未在同一条查询核对项目模式、默认标记和原项目成员资格: %s", sql)
 		}
 	}); err != nil {
 		t.Fatal(err)

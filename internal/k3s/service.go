@@ -119,11 +119,16 @@ func (s *Service) WithTransport(transport Transport) *Service {
 	return s
 }
 
-func k3sEffectiveProjectID(scope database.DepartmentScope, _ string) string {
+func (s *Service) effectiveProjectID(ctx context.Context, scope database.DepartmentScope) (string, error) {
 	if scope.ProjectID != "" {
-		return scope.ProjectID
+		return scope.ProjectID, nil
 	}
-	return database.GlobalDefaultProjectID()
+	projectID, err := database.CurrentDefaultProjectID(ctx, s.db)
+	if err != nil {
+		slog.ErrorContext(ctx, "读取 K3s 任务默认项目失败", "operation", "k3s_default_project", "department_id", scope.DepartmentID, "user_id", scope.UserID, "err", err)
+		return "", errors.New("无法确定 K3s 任务所属项目，请稍后重试")
+	}
+	return projectID, nil
 }
 
 func k3sDepartmentAllowed(scope database.DepartmentScope, departmentID string) bool {
@@ -598,7 +603,10 @@ func (s *Service) Preview(ctx context.Context, actorID string, input Input) (*Pl
 	if departmentID == "" {
 		departmentID = database.DefaultDepartmentID
 	}
-	projectID := k3sEffectiveProjectID(scope, departmentID)
+	projectID, err := s.effectiveProjectID(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
 	record := model.K3sInstallation{ID: id, ProjectID: projectID, DepartmentID: departmentID, CreatedBy: actorID, Action: input.Action, Name: input.Name, ClusterID: input.ClusterID, Status: "planned", InputCiphertext: ciphertext, Preview: datatypes.JSON(preview), Hosts: datatypes.JSON(hostJSON), Logs: "", ExpiresAt: plan.ExpiresAt, CreatedAt: now, UpdatedAt: now}
 	if err := s.db.WithContext(ctx).Create(&record).Error; err != nil {
 		return nil, fmt.Errorf("保存安装计划失败: %w", err)

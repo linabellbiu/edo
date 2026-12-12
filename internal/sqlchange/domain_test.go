@@ -137,9 +137,9 @@ func fixture(t *testing.T) *domainFixture {
 			}
 		}
 		if err = db.Create(&model.UserRole{UserID: id, RoleID: role.ID}).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Create(&model.ProjectMember{ProjectID: project, UserID: id}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&model.ProjectMember{ProjectID: project, UserID: id}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -686,6 +686,37 @@ func TestSQLChangeNewReleaseDoesNotReusePreviousSuccessOrSkip(t *testing.T) {
 	first, err = f.s.Detail(f.ctx, first.Change.ID)
 	if err != nil || first.Change.Status != "skipped" {
 		t.Fatal("新发布修改了旧发布状态")
+	}
+}
+
+func TestSQLChangeOptionsFollowCurrentGlobalDefaultDepartment(t *testing.T) {
+	f := fixture(t)
+	db := f.s.db
+	scope, _ := database.DepartmentScopeFromContext(f.ctx)
+	department := model.Department{ID: uuid.NewString(), Name: "外部门工单审核", IsActive: true}
+	if err := db.Create(&department).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.User{}).Where("uuid IN ?", []string{f.owner, f.reviewer}).UpdateColumn("department_id", department.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.Project{}).Where("is_default = ?", true).UpdateColumn("is_default", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.Project{}).Where("uuid = ?", scope.ProjectID).UpdateColumn("is_default", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.Options(f.ctx, f.owner); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("旧项目部门范围仍可用：%v", err)
+	}
+	scope.DepartmentID = department.ID
+	ctx := database.WithDepartmentScope(f.ctx, scope)
+	options, err := f.s.Options(ctx, f.owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(options.Reviewers) != 1 || options.Reviewers[0].ID != f.reviewer || len(options.Applications)+len(options.Databases)+len(options.PipelineRuns) != 0 {
+		t.Fatalf("默认项目候选超出实际部门范围：%+v", options)
 	}
 }
 

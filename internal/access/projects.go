@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -45,36 +46,53 @@ func (s *Service) Projects(ctx context.Context, user *model.User) ([]model.Proje
 	return result, nil
 }
 
-// ManageableProjects 返回「项目空间」管理页可见的项目：
-// 超管看全部；普通管理员看本部门普通项目及有效成员项目，不能借默认项目元数据获得管理范围。
-func (s *Service) ManageableProjects(ctx context.Context, user *model.User) ([]model.Project, error) {
+type ManageableProject struct {
+	model.Project
+	DepartmentName   string `json:"department_name"`
+	HasAccess        bool   `json:"-" gorm:"->"`
+	CanEnter         bool   `json:"can_enter"`
+	CanInspect       bool   `json:"can_inspect"`
+	CanViewResources bool   `json:"can_view_resources"`
+}
+
+// ManageableProjects 设置全局默认需要完整候选目录，查看候选不增加详情或业务访问范围。
+func (s *Service) ManageableProjects(ctx context.Context, user *model.User) ([]ManageableProject, error) {
+	// 只核对平台权限，避免将当前业务项目的权限带入管理目录。
 	queryCtx := allDepartmentsContext(ctx, user.ID)
-	query := s.db.WithContext(queryCtx).Model(&model.Project{})
-	if !user.IsSuperuser {
-		canManageDepartmentProjects := false
-		for _, code := range []string{"project.read", "project.update", "project.delete", "project.member.update", PermissionProjectResourceRead, PermissionProjectResourceAssign} {
-			allowed, err := s.HasPermission(ctx, user, code)
-			if err != nil {
-				return nil, err
+	codes, err := s.CurrentUserPermissions(queryCtx, user)
+	if err != nil {
+		return nil, err
+	}
+	has := func(code string) bool { return user.IsSuperuser || slices.Contains(codes, code) }
+	inspectDepartment := has("project.read") || has("project.update") || has("project.delete") || has("project.member.update")
+	readResources := has(PermissionProjectResourceRead)
+	manageDepartment := inspectDepartment || readResources || has(PermissionProjectResourceAssign)
+	query := s.db.WithContext(queryCtx).Model(&model.Project{}).
+		Joins("LEFT JOIN departments d ON d.uuid = projects.department_id")
+	if user.IsSuperuser {
+		query = query.Select("projects.*, d.name AS department_name, TRUE AS has_access")
+	} else {
+		members := database.EffectiveProjectMembers(s.db.WithContext(queryCtx)).Select("project_id").Where("user_id = ?", user.ID)
+		query = query.Joins("LEFT JOIN (?) AS m ON m.project_id = projects.uuid", members).
+			Select("projects.*, d.name AS department_name, (m.project_id IS NOT NULL) AS has_access")
+		if !has(PermissionProjectDefaultSet) {
+			if manageDepartment && user.DepartmentID != "" {
+				query = query.Where("m.project_id IS NOT NULL OR (projects.is_default = FALSE AND projects.department_id = ?)", user.DepartmentID)
+			} else {
+				query = query.Where("m.project_id IS NOT NULL")
 			}
-			if allowed {
-				canManageDepartmentProjects = true
-				break
-			}
-		}
-		memberSubquery := database.EffectiveProjectMembers(s.db.WithContext(queryCtx)).Select("project_id").Where("user_id = ?", user.ID)
-		if canManageDepartmentProjects && user.DepartmentID != "" {
-			query = query.Where("(is_default = ? AND department_id = ?) OR uuid IN (?)", false, user.DepartmentID, memberSubquery)
-		} else {
-			query = query.Where("uuid IN (?)", memberSubquery)
 		}
 	}
-	var result []model.Project
-	if err := query.Order("is_default DESC, name ASC").Find(&result).Error; err != nil {
+	var result []ManageableProject
+	if err := query.Order("projects.is_default DESC, projects.name ASC, projects.uuid ASC").Find(&result).Error; err != nil {
 		return nil, fmt.Errorf("查询可管理项目空间失败: %w", err)
 	}
-	if err := s.fillProjectDepartmentNames(queryCtx, result); err != nil {
-		return nil, err
+	for i := range result {
+		row := &result[i]
+		ownDepartment := !row.IsDefault && user.DepartmentID != "" && row.DepartmentID == user.DepartmentID
+		row.CanEnter = row.HasAccess && row.IsActive
+		row.CanInspect = row.HasAccess || (ownDepartment && inspectDepartment)
+		row.CanViewResources = readResources && row.IsActive && (row.HasAccess || ownDepartment)
 	}
 	return result, nil
 }
@@ -108,20 +126,18 @@ func (s *Service) ResolveProject(ctx context.Context, user *model.User, id strin
 	}
 	queryCtx := allDepartmentsContext(ctx, user.ID)
 	var project model.Project
-	if err := s.db.WithContext(queryCtx).First(&project, "uuid = ?", id).Error; err != nil {
+	// 类型与访问范围在同一条语句中确认，不能拼接切换前的部门和切换后的兜底资格。
+	query := s.db.WithContext(queryCtx).Where("uuid = ?", id)
+	if !user.IsSuperuser {
+		members := database.EffectiveProjectMembers(s.db.WithContext(queryCtx)).
+			Select("project_id").Where("project_id = ? AND user_id = ?", id, user.ID)
+		query = query.Where("uuid IN (?)", members)
+	}
+	if err := query.First(&project).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrProjectNotFound
 		}
 		return nil, fmt.Errorf("读取项目归属失败: %w", err)
-	}
-	if !user.IsSuperuser {
-		var count int64
-		if err := database.EffectiveProjectMembers(s.db.WithContext(queryCtx)).Where("project_id = ? AND user_id = ?", id, user.ID).Count(&count).Error; err != nil {
-			return nil, fmt.Errorf("读取项目成员失败: %w", err)
-		}
-		if count == 0 {
-			return nil, ErrProjectNotFound
-		}
 	}
 	return &project, nil
 }
@@ -226,11 +242,15 @@ func (s *Service) UpdateProject(ctx context.Context, user *model.User, id, name,
 	if name == "" || utf8.RuneCountInString(name) > 96 || utf8.RuneCountInString(description) > 255 {
 		return ErrProjectInvalid
 	}
-	if err := s.db.WithContext(projectContext(ctx, user, project)).Model(&model.Project{}).Where("uuid = ?", id).Updates(map[string]any{"name": name, "description": description, "is_active": active, "updated_at": time.Now().UTC()}).Error; err != nil {
+	updated := s.db.WithContext(projectContext(ctx, user, project)).Model(&model.Project{}).Where("uuid = ? AND is_default = ?", id, project.IsDefault).Updates(map[string]any{"name": name, "description": description, "is_active": active, "updated_at": time.Now().UTC()})
+	if err := updated.Error; err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
 			return ErrProjectConflict
 		}
 		return fmt.Errorf("更新项目失败: %w", err)
+	}
+	if updated.RowsAffected == 0 {
+		return ErrProjectDefaultChanged
 	}
 	if project.IsActive != active {
 		members, err := s.projectMemberUserIDs(ctx, id)
@@ -294,7 +314,12 @@ func (s *Service) ProjectAccess(ctx context.Context, user *model.User, id string
 		return result, nil
 	}
 	queryCtx := allDepartmentsContext(ctx, user.ID)
-	if err := database.EffectiveProjectMembers(s.db.WithContext(queryCtx)).
+	members := database.EffectiveProjectMembers(s.db.WithContext(queryCtx))
+	if !user.IsSuperuser {
+		// 列出成员的同一条查询再确认项目仍是普通项目，避免切换后返回全局兜底成员。
+		members = members.Joins("JOIN projects managed ON managed.uuid = project_members.project_id AND managed.is_default = FALSE")
+	}
+	if err := members.
 		Select("project_members.*, users.username, users.nickname, departments.name AS department_name").
 		Joins("JOIN users ON users.uuid = project_members.user_id").
 		Joins("LEFT JOIN departments ON departments.uuid = users.department_id").
@@ -433,8 +458,12 @@ func (s *Service) DeleteProject(ctx context.Context, user *model.User, id string
 		return err
 	}
 	err = s.db.WithContext(projectContext(ctx, user, project)).Transaction(func(tx *gorm.DB) error {
-		if _, err := lockProjectMembers(tx, id); err != nil {
+		locked, err := lockProjectMembers(tx, id)
+		if err != nil {
 			return err
+		}
+		if locked.IsDefault {
+			return ErrProjectDefault
 		}
 		for _, table := range []string{"applications", "git_repositories", "build_plans", "image_registries", "deployment_plans", "release_plans", "release_workflow_templates", "hosts", "environments", "docker_endpoints", "kubernetes_clusters", "dns_provider_accounts", "notification_channels", "scheduled_tasks", "monitor_rules", "pipeline_runs", "artifacts", "jobs", "outbox_events", "release_workflows", "build_runs", "deployment_targets", "deployment_records", "release_plan_executions", "notifications"} {
 			var count int64

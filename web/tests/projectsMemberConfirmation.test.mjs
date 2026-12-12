@@ -16,7 +16,7 @@ const loadModule = (source, modules, globals = {}) => {
 const { workspaceZh } = loadModule(readFileSync(new URL('../src/locales/workspace.ts', import.meta.url), 'utf8'), {})
 const translate = key => workspaceZh[key.replace('workspace.', '')] || key
 const detail = (permissions = ['project.member.update', 'application.read']) => ({
-  project: { id: 'project-a', name: '交付项目 A', description: '', is_active: true }, permissions,
+  project: { id: 'project-a', name: '交付项目 A', description: '', is_active: true, can_view_resources: true }, permissions,
   members: [{ user_id: 'member-b', username: 'member_b', nickname: '现有成员' }],
   users: [{ id: 'member-a', username: 'member_a', nickname: '新增成员' }, { id: 'member-b', username: 'member_b', nickname: '现有成员' }],
   roles: [{ id: 'reader', display_name: '只读角色', permissions: ['application.read'] }, { id: 'manager', display_name: '项目管理角色', permissions: ['project.member.update'] }], catalog: [],

@@ -134,11 +134,25 @@ func (s *Service) HasPermission(ctx context.Context, user *model.User, permissio
 	}
 	if ProjectPermission(permission) {
 		scope, _ := database.DepartmentScopeFromContext(ctx)
-		independent, err := independentProjectAuthorization(s.db.WithContext(ctx), scope.ProjectID)
+		// 一次读取当前项目类型和显式成员。原默认项目转为普通项目后，即使
+		// Casbin 尚未完成重载，也不能继续使用旧的虚拟成员资格。
+		var state struct {
+			IsDefault     bool
+			Independent   bool
+			HasMembership bool
+		}
+		err := s.db.WithContext(ctx).Table("projects").
+			Select(`is_default,
+				EXISTS (SELECT 1 FROM project_authorizations a WHERE a.project_id = projects.uuid) AS independent,
+				EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = projects.uuid AND m.user_id = ?) AS has_membership`, user.ID).
+			Where("projects.uuid = ?", scope.ProjectID).Take(&state).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return user.IsSuperuser && scope.ProjectID == "", nil
+		}
 		if err != nil {
 			return false, s.projectAuthorizationError(ctx, user, scope.ProjectID, "project_permission_mode", err)
 		}
-		if independent || scope.ProjectID == database.GlobalDefaultProjectID() {
+		if state.Independent || state.IsDefault {
 			fresh, err := FreshProjectPermissions(s.db, ctx, user.ID, scope.ProjectID)
 			if errors.Is(err, ErrAccessDelegationDenied) {
 				return false, nil
@@ -151,7 +165,7 @@ func (s *Service) HasPermission(ctx context.Context, user *model.User, permissio
 			}
 			return fresh.Permissions[permission], nil
 		}
-		return allowed, nil
+		return user.IsSuperuser || state.HasMembership, nil
 	}
 	if user.IsSuperuser {
 		return allowed, nil

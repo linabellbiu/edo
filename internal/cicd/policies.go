@@ -176,8 +176,9 @@ func (s *Service) Reviewers(ctx context.Context) ([]ReviewerChoice, error) {
 		candidates := []ReviewerChoice{}
 		members := database.EffectiveProjectMembers(tx).Select("user_id").Where("project_id = ?", scope.ProjectID)
 		query := tx.Table("users AS u").Select("DISTINCT u.uuid AS id, u.username AS name").Where("u.uuid IN (?) AND u.is_active = ?", members, true)
-		if scope.ProjectID == database.GlobalDefaultProjectID() && !scope.AllDepartments {
-			query = query.Where("u.department_id = ?", scope.DepartmentID)
+		if !scope.AllDepartments {
+			// 只有普通项目允许保留跨部门的显式成员，兜底成员仅在本部门内可见。
+			query = query.Where("(u.department_id = ? OR EXISTS (SELECT 1 FROM projects p WHERE p.uuid = ? AND p.is_default = FALSE))", scope.DepartmentID, scope.ProjectID)
 		}
 		if e := query.Order("u.username ASC").Scan(&candidates).Error; e != nil {
 			return e

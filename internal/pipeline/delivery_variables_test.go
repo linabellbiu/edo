@@ -299,8 +299,13 @@ func TestDeliveryPermissionUsesCurrentProjectRoleAfterRevocation(t *testing.T) {
 				t.Fatal(err)
 			}
 			// 故意不重载 Casbin，模拟权限刚撤销、后台消息随后到达。
-			if stale, err := permissions.HasPermission(ctx, &actor, "delivery_variable.execute"); err != nil || !stale {
+			if stale, err := permissions.HasCasbinPermission(ctx, &actor, "delivery_variable.execute"); err != nil || !stale {
 				t.Fatalf("夹具没有保留过期缓存授权: %v", err)
+			}
+			if candidate == "移除项目成员" {
+				if allowed, err := permissions.HasPermission(ctx, &actor, "delivery_variable.execute"); err != nil || allowed {
+					t.Fatalf("实时成员复核未阻断旧策略 %v", err)
+				}
 			}
 			if err = service.CheckDeliveryPermission(ctx, actor.ID, "delivery_variable.execute"); !errors.Is(err, cicd.ErrExecutionAuthorization) {
 				t.Fatalf("后台执行沿用了过期项目角色: %v", err)

@@ -88,6 +88,34 @@ func TestEnvironmentPolicyReviewerExplicitMembershipSurvivesDepartmentTransfer(t
 	}
 }
 
+func TestEnvironmentPolicyReviewerFollowsCurrentGlobalDefault(t *testing.T) {
+	f := newPolicyReviewerFixture(t)
+	db := f.service.db
+	department := model.Department{ID: uuid.NewString(), Name: "其他审核部门", IsActive: true}
+	if err := db.Create(&department).Error; err != nil {
+		t.Fatal(err)
+	}
+	// 候选本人是超管也不能让普通查询者跨部门浏览兜底成员。
+	if err := db.Model(&f.reviewer).Updates(map[string]any{"department_id": department.ID, "is_superuser": true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	scope, _ := database.DepartmentScopeFromContext(f.ctx)
+	scope.AllDepartments = false
+	ctx := database.WithDepartmentScope(f.ctx, scope)
+	if choices, err := f.service.Reviewers(ctx); err != nil || len(choices) != 1 || choices[0].ID != f.reviewer.ID {
+		t.Fatalf("普通项目的显式审核成员应保留：%+v %v", choices, err)
+	}
+	if err := db.Model(&model.Project{}).Where("is_default = ?", true).UpdateColumn("is_default", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&f.project).UpdateColumn("is_default", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	if choices, err := f.service.Reviewers(ctx); err != nil || len(choices) != 0 {
+		t.Fatalf("切换默认后仍显示其他部门审核成员：%+v %v", choices, err)
+	}
+}
+
 func TestEnvironmentPolicyReviewerAllowsCurrentPersonalGrantAndSuperuserRecovery(t *testing.T) {
 	for _, name := range []string{"personal_allow", "member_superuser", "nonmember_superuser", "cross_department_superuser"} {
 		t.Run(name, func(t *testing.T) {

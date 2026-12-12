@@ -103,4 +103,17 @@ func TestSharedApplicationVisibilityPagesOwnedAndAssignedRunsTogether(t *testing
 	if manyAppQueries != fewAppQueries || manyRunQueries != fewRunQueries {
 		t.Fatalf("查询次数随分配应用数增长: applications=%d/%d runs=%d/%d", fewAppQueries, manyAppQueries, fewRunQueries, manyRunQueries)
 	}
+	// 即使沿用原项目 UUID，转为全局默认后也只能按本部门读取分配，超管仍有全局视图。
+	if err := db.Model(&model.Project{}).Where("uuid = ?", ownerProject).UpdateColumn("is_default", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&target).UpdateColumn("is_default", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	queryCounts(2)
+	if err := db.Model(&actor).UpdateColumn("is_superuser", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx = database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: actor.ID, DepartmentID: department.ID, ProjectID: target.ID, AllDepartments: true})
+	queryCounts(16)
 }

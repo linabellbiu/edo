@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"edo/internal/config"
+	"edo/internal/database"
 	"edo/internal/model"
 	"edo/internal/secret"
 	"edo/internal/testutil"
@@ -70,6 +71,28 @@ func TestKubeconfigIsEncrypted(t *testing.T) {
 	}
 	if cluster.KubeconfigCiphertext == "" || strings.Contains(cluster.KubeconfigCiphertext, "test-token") {
 		t.Fatal("kubeconfig 未加密存储")
+	}
+}
+
+func TestClusterScopeFollowsCurrentGlobalDefault(t *testing.T) {
+	service := newKubeTestService(t, time.Second)
+	project := model.Project{ID: "cluster-default", Name: "集群默认项目", DepartmentID: database.DefaultDepartmentID, IsActive: true, IsDefault: true}
+	if err := service.db.Model(&model.Project{}).Where("is_default = ?", true).UpdateColumn("is_default", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := service.db.Create(&project).Error; err != nil {
+		t.Fatal(err)
+	}
+	config := kubeconfigForServer(newKubeVersionServer(t))
+	input := Input{Name: "project-scope", Mode: model.KubernetesKubeconfig, DefaultNamespace: "default", Kubeconfig: &config}
+	cluster, err := service.Create(t.Context(), "admin", input)
+	if err != nil || cluster.ProjectID != project.ID {
+		t.Fatalf("集群未按当前默认项目接入：%v", err)
+	}
+	ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{ProjectID: database.GlobalDefaultProjectID(), DepartmentID: project.DepartmentID})
+	prepared, err := service.PrepareUnlinkedCreate(ctx, "admin", input)
+	if err != nil || prepared.ProjectID != database.GlobalDefaultProjectID() {
+		t.Fatalf("全局默认覆盖了已选项目：%v", err)
 	}
 }
 

@@ -1,13 +1,16 @@
 package httpapi
 
 import (
-	"edo/internal/access"
-	"edo/internal/database"
 	"errors"
-	"github.com/gin-gonic/gin"
 	"log/slog"
 	"net/http"
 	"strings"
+
+	"github.com/gin-gonic/gin"
+
+	"edo/internal/access"
+	"edo/internal/audit"
+	"edo/internal/database"
 )
 
 type projectHandler struct {
@@ -103,6 +106,12 @@ func (h projectHandler) fail(c *gin.Context, operation string, err error) {
 		writeError(c, 503, "project_authorization_unavailable", err.Error())
 	case errors.Is(err, access.ErrProjectNotFound):
 		writeError(c, 404, "project_not_found", access.ErrProjectNotFound.Error())
+	case errors.Is(err, access.ErrProjectDefaultChanged):
+		writeError(c, http.StatusConflict, "project_default_changed", access.ErrProjectDefaultChanged.Error())
+	case errors.Is(err, access.ErrProjectDefaultTarget):
+		writeError(c, http.StatusBadRequest, "invalid_project", access.ErrProjectDefaultTarget.Error())
+	case errors.Is(err, access.ErrProjectDefaultUnavailable):
+		writeError(c, http.StatusInternalServerError, "project_default_unavailable", access.ErrProjectDefaultUnavailable.Error())
 	case errors.Is(err, access.ErrAccessDelegationDenied), errors.Is(err, access.ErrSelfAccessUpdate):
 		writeError(c, 403, "permission_denied", err.Error())
 	case errors.Is(err, access.ErrProjectAuthorizationInvalid), errors.Is(err, access.ErrProjectInvalid), errors.Is(err, access.ErrProjectMember), errors.Is(err, access.ErrProjectDefaultMembership):
@@ -174,6 +183,31 @@ func (h projectHandler) create(c *gin.Context) {
 	setAuditResourceID(c, item.ID)
 	c.JSON(201, gin.H{"project": item})
 }
+
+func (h projectHandler) setGlobalDefault(c *gin.Context) {
+	var request struct {
+		ExpectedDefaultID string `json:"expected_default_id" binding:"required,uuid"`
+	}
+	id := projectAuditUUID(c.Param("id"))
+	if err := c.ShouldBindJSON(&request); err != nil || id == "" {
+		h.logger.WarnContext(c.Request.Context(), "设置全局默认项目参数无效", "operation", "project_default_set_bind", "project_id", id, "err", err)
+		writeError(c, http.StatusBadRequest, "invalid_project", "请核对目标项目和当前全局默认项目")
+		return
+	}
+	user, _ := currentUser(c)
+	setAuditMetadata(c, map[string]any{"expected_default_id": request.ExpectedDefaultID})
+	input := audit.RecordInput{RequestID: requestIDFrom(c), ClientIP: c.ClientIP(), UserAgent: truncateText(c.Request.UserAgent(), 512)}
+	item, err := h.service.SetGlobalDefaultProject(c.Request.Context(), user, id, request.ExpectedDefaultID, input)
+	if err == nil || errors.Is(err, access.ErrProjectAuthorizationSync) {
+		c.Set(auditCommittedKey, true)
+	}
+	if err != nil {
+		h.fail(c, "project_default_set", err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"project": item})
+}
+
 func (h projectHandler) update(c *gin.Context) {
 	var request projectRequest
 	if err := c.ShouldBindJSON(&request); err != nil {

@@ -116,8 +116,12 @@ func registerProjectScope(db *gorm.DB) error {
 			return
 		}
 		scope, _ := DepartmentScopeFromContext(tx.Statement.Context)
+		var fallbackID string
 		var assignOne func(reflect.Value)
 		assignOne = func(value reflect.Value) {
+			if tx.Error != nil {
+				return
+			}
 			for value.IsValid() && value.Kind() == reflect.Pointer {
 				value = value.Elem()
 			}
@@ -171,7 +175,15 @@ func registerProjectScope(db *gorm.DB) error {
 				}
 			}
 			if projectID == "" {
-				projectID = GlobalDefaultProjectID()
+				if fallbackID == "" {
+					id, err := CurrentDefaultProjectID(tx.Statement.Context, tx)
+					if err != nil {
+						tx.AddError(err)
+						return
+					}
+					fallbackID = id
+				}
+				projectID = fallbackID
 			}
 			tx.AddError(field.Set(tx.Statement.Context, value, projectID))
 		}

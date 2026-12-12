@@ -80,6 +80,13 @@ func TestMonitorThresholdAlertRecoveryAndEndpointProtection(t *testing.T) {
 
 func TestMonitorDueRuleOnlyEnqueuesOnce(t *testing.T) {
 	service, _, db, _ := newMonitorTestService(t, &sequenceHTTPClient{statusCodes: []int{200}})
+	project := model.Project{ID: "monitor-default", DepartmentID: database.DefaultDepartmentID, Name: "监控默认项目", IsActive: true, IsDefault: true}
+	if err := db.Model(&model.Project{}).Where("is_default = ?", true).UpdateColumn("is_default", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&project).Error; err != nil {
+		t.Fatal(err)
+	}
 	endpoint := "https://service.example.com/health"
 	rule, err := service.Create(context.Background(), "admin", Input{
 		Name: "enqueue-api", Endpoint: &endpoint, Method: http.MethodHead,
@@ -89,6 +96,13 @@ func TestMonitorDueRuleOnlyEnqueuesOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("创建待扫描监控规则失败: %v", err)
 	}
+	// 默认项目再次切换后，已创建的规则及派生任务须保留创建时的实际归属。
+	if err := db.Model(&project).UpdateColumn("is_default", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.Project{}).Where("uuid = ?", database.GlobalDefaultProjectID()).UpdateColumn("is_default", true).Error; err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		if err := service.EnqueueDue(context.Background(), time.Now().UTC().Add(time.Second)); err != nil {
 			t.Fatalf("扫描到期监控规则失败: %v", err)
@@ -97,6 +111,10 @@ func TestMonitorDueRuleOnlyEnqueuesOnce(t *testing.T) {
 	var count int64
 	if err := db.Model(&model.Job{}).Where("kind = ?", "monitor.check").Count(&count).Error; err != nil || count != 1 {
 		t.Fatalf("监控任务重复投递: count=%d err=%v rule=%s", count, err, rule.ID)
+	}
+	var job model.Job
+	if err := db.First(&job, "kind = ?", "monitor.check").Error; err != nil || job.ProjectID != project.ID {
+		t.Fatalf("监控任务项目归属错误：project=%s err=%v", job.ProjectID, err)
 	}
 }
 

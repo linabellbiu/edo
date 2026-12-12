@@ -150,7 +150,7 @@ func TestNativeSourceBindingRequiresFailedOwnedNativeInstallationAndIsReadOnly(t
 				}
 			}
 			if mode == "active-lock" {
-				if err := db.Create(&model.K3sInstallationHostLock{HostID: host.ID, InstallationID: record.ID}).Error; err != nil {
+				if err := db.Create(&model.K3sInstallationHostLock{HostID: host.ID, InstallationID: record.ID, ProjectID: record.ProjectID, DepartmentID: record.DepartmentID}).Error; err != nil {
 					t.Fatal(err)
 				}
 			}

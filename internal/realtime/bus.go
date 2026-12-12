@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -89,9 +90,23 @@ func (b *Bus) run() {
 				}
 			}
 			timer.Stop()
+			// 只有部门、没有具体资源的通知才需要兜底。每批最多读一次，不跨批缓存。
+			defaultProject := sync.OnceValue(func() string {
+				ctx, cancel := context.WithTimeout(b.ctx, 250*time.Millisecond)
+				defer cancel()
+				id, err := database.CurrentDefaultProjectID(ctx, b.db)
+				if err != nil {
+					b.logger.WarnContext(ctx, "读取实时通知默认项目失败", "operation", "realtime_default_project", "err", err)
+					return ""
+				}
+				return id
+			})
 			for item := range batch {
 				if b.ctx.Err() != nil {
 					return
+				}
+				if item.id == "" && item.scope.ProjectID == "" && item.scope.DepartmentID != "" && b.db != nil {
+					item.scope.ProjectID = defaultProject()
 				}
 				ctx := database.WithDepartmentScope(b.ctx, item.scope)
 				// 无请求范围的 Worker 使用资源自身已冻结的部门。
@@ -133,9 +148,6 @@ func (b *Bus) publishChanged(ctx context.Context, resource, id string) {
 	departmentID := scope.DepartmentID
 	projectID := scope.ProjectID
 	applicationID := ""
-	if projectID == "" && departmentID != "" {
-		projectID = database.GlobalDefaultProjectID()
-	}
 	if id != "" {
 		// 软删除后仍从原资源读取冻结的部门，不能按管理员当前部门推断。
 		var row struct{ DepartmentID, ProjectID, ApplicationID string }
@@ -164,9 +176,14 @@ func (b *Bus) publishChanged(ctx context.Context, resource, id string) {
 		b.publishProjectState(ctx, pipe, projectID, departmentID, resource)
 	}
 	// 共享通知仅失效此应用的访问项目，不把原项目其他应用或配置正文广播出去。
-	for _, targetProjectID := range b.applicationAccessProjects(ctx, applicationID, departmentID, projectID) {
-		if targetProjectID != projectID {
-			b.publishProjectState(ctx, pipe, targetProjectID, departmentID, resource)
+	for _, target := range b.applicationAccessProjects(ctx, applicationID, departmentID, projectID) {
+		if target.ID != projectID {
+			// 普通项目按项目部门访问共享应用；全局默认项目按应用原部门隔离。
+			targetDepartment := target.DepartmentID
+			if target.IsDefault {
+				targetDepartment = departmentID
+			}
+			b.publishProjectState(ctx, pipe, target.ID, targetDepartment, resource)
 		}
 	}
 	pipe.Publish(ctx, b.prefix+"department:"+departmentID, resource)
@@ -182,13 +199,11 @@ func (b *Bus) publishChanged(ctx context.Context, resource, id string) {
 func (b *Bus) publishProjectState(ctx context.Context, pipe redis.Pipeliner, projectID, departmentID, resource string) {
 	channel := b.prefix + "project:" + projectID
 	pipe.Publish(ctx, channel, resource)
-	if projectID == database.GlobalDefaultProjectID() {
-		// 全局默认的普通用户仍按资源原部门收通知，根频道仅供超管订阅。
-		pipe.Publish(ctx, channel+":department:"+departmentID, resource)
-	}
+	// 根频道始终只供超管订阅，避免切换默认项目时旧连接接收其他部门的通知。
+	pipe.Publish(ctx, channel+":department:"+departmentID, resource)
 }
 
-func (b *Bus) applicationAccessProjects(ctx context.Context, applicationID, departmentID, projectID string) []string {
+func (b *Bus) applicationAccessProjects(ctx context.Context, applicationID, departmentID, projectID string) []model.Project {
 	if applicationID == "" || projectID == "" || b.db == nil {
 		return nil
 	}
@@ -196,13 +211,13 @@ func (b *Bus) applicationAccessProjects(ctx context.Context, applicationID, depa
 	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 	defer cancel()
 	neutral := database.WithDepartmentScope(ctx, database.DepartmentScope{AllDepartments: true})
-	var targets []string
+	var targets []model.Project
 	err := b.db.WithContext(neutral).Table("application_project_assignments AS assignment").
 		Joins("JOIN applications AS app ON app.uuid = assignment.application_id").
 		Joins("JOIN projects AS target ON target.uuid = assignment.target_project_id").
 		Where("assignment.application_id = ? AND app.project_id = ? AND app.department_id = ?", applicationID, projectID, departmentID).
 		Where("app.deleted_at IS NULL AND target.is_active = ?", true).
-		Distinct().Pluck("target.uuid", &targets).Error
+		Distinct("target.uuid", "target.department_id", "target.is_default").Find(&targets).Error
 	if err != nil {
 		b.logger.WarnContext(ctx, "读取应用访问项目通知范围失败", "operation", "realtime_application_access", "application_id", applicationID, "owner_project_id", projectID, "err", err)
 		return nil
@@ -233,7 +248,7 @@ func (b *Bus) SubscribeProject(ctx context.Context) (*redis.PubSub, error) {
 		return nil, fmt.Errorf("项目范围未指定")
 	}
 	channel := "project:" + scope.ProjectID
-	if scope.ProjectID == database.GlobalDefaultProjectID() && !scope.AllDepartments {
+	if !scope.AllDepartments {
 		if scope.DepartmentID == "" {
 			return nil, fmt.Errorf("部门范围未指定")
 		}
