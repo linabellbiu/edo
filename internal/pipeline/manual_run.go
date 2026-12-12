@@ -10,6 +10,7 @@ import (
 	"gorm.io/gorm"
 
 	"edo/internal/access"
+	"edo/internal/credential"
 	"edo/internal/model"
 	"edo/internal/repository"
 )
@@ -88,9 +89,9 @@ func (s *Service) listWorkflowRefs(ctx context.Context, application *model.Appli
 		return ManualRunOptions{}, err
 	}
 	options.Artifacts = artifacts
-	refs, err := s.repositories.TestConnection(ctx, application.RepositoryID)
+	refs, err := s.repositories.TestConnection(credential.WithApplication(ctx, application), application.RepositoryID)
 	if err != nil {
-		if len(options.Artifacts) == 0 {
+		if errors.Is(err, credential.ErrApplicationCredentialScope) || len(options.Artifacts) == 0 {
 			return ManualRunOptions{}, err
 		}
 		if s.logger != nil {
@@ -180,7 +181,7 @@ func (s *Service) ExecuteRunSelection(ctx context.Context, runID, actorID, ref, 
 	if commitMessage == "" && ref != "" && commitSHA != "" {
 		links := applicationRepositoryLinks(application)
 		if len(links) > 0 {
-			commitMessage = s.resolveCommitMessage(ctx, links[0].RepositoryID, ref, commitSHA)
+			commitMessage = s.resolveCommitMessage(ctx, application, links[0].RepositoryID, ref, commitSHA)
 		}
 	}
 	if !pipelineExecutionConfiguredForWorkflow(application, workflow) {
@@ -258,7 +259,7 @@ func (s *Service) ExecuteRunSelection(ctx context.Context, runID, actorID, ref, 
 		if err := tx.Where("pipeline_run_id = ?", run.ID).Delete(&model.PipelineRunRepository{}).Error; err != nil {
 			return err
 		}
-		return createPipelineRunRepositories(tx, components)
+		return createPipelineRunRepositories(tx, application, components)
 	})
 	if err != nil {
 		return nil, err
@@ -768,7 +769,7 @@ func (s *Service) saveBlockedManualSelection(
 		if err := tx.Where("pipeline_run_id = ?", run.ID).Delete(&model.PipelineRunRepository{}).Error; err != nil {
 			return err
 		}
-		return createPipelineRunRepositories(tx, components)
+		return createPipelineRunRepositories(tx, application, components)
 	})
 	if err != nil {
 		return nil, err
@@ -795,7 +796,7 @@ func (s *Service) validateManualSelection(ctx context.Context, application *mode
 	if ref == "" || commitSHA == "" {
 		return "", "", ErrManualCommitRequired
 	}
-	refs, err := s.repositories.TestConnection(ctx, application.RepositoryID)
+	refs, err := s.repositories.TestConnection(credential.WithApplication(ctx, application), application.RepositoryID)
 	if err != nil {
 		return "", "", err
 	}

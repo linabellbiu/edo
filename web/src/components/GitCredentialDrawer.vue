@@ -6,7 +6,7 @@ import { useI18n } from 'vue-i18n'
 import client from '@/api/client'
 import { apiErrorMessage } from '@/api/resources'
 import { useAuthStore } from '@/stores/auth'
-import type { GitCredential } from '@/types/credential'
+import type { GitCredential, GitCredentialScope } from '@/types/credential'
 
 const props = withDefaults(defineProps<{
   open: boolean
@@ -24,9 +24,12 @@ const { t } = useI18n()
 const auth = useAuthStore()
 const submitting = ref(false)
 const formRef = ref<{ validate: () => Promise<void>; clearValidate: () => void }>()
-const form = reactive({ name: '', provider: 'github', auth_type: 'token' as GitCredential['auth_type'], username: '', secret: '' })
+const form = reactive({ scope: 'personal' as GitCredentialScope, name: '', provider: 'github', auth_type: 'token' as GitCredential['auth_type'], username: '', secret: '' })
 const providerNames: Record<string, string> = { github: 'GitHub', gitlab: 'GitLab', gitea: 'Gitea', gitee: 'Gitee', generic: 'Git' }
-const canSave = computed(() => auth.canAny([props.credential ? 'credential.update' : 'credential.create']) && (!props.projectID || auth.authorizationReady && auth.user?.is_superuser))
+const targetProject = computed(() => props.projectID || auth.user?.project_id)
+const canSave = computed(() => auth.canAny([props.credential ? 'credential.update' : 'credential.create'])
+  && (!props.projectID || auth.authorizationReady && auth.user?.is_superuser)
+  && (form.scope !== 'project' || Boolean(targetProject.value) && (!props.credential?.project_id || props.credential.project_id === targetProject.value)))
 let request: AbortController | undefined
 function identity() { return JSON.stringify([auth.user?.id, auth.user?.project_id, auth.user?.is_superuser, props.projectID, props.credential?.id]) }
 watch([identity, canSave], ([scope, allowed], [previousScope]) => { if (props.open && (scope !== previousScope || !allowed)) { request?.abort(); form.secret = ''; emit('update:open', false) } }, { flush: 'sync' })
@@ -38,6 +41,7 @@ watch(() => props.open, open => {
   if (!open) request?.abort()
   if (open) {
     Object.assign(form, {
+      scope: props.credential?.scope || 'personal',
       name: props.credential?.name || '', provider: props.credential?.provider || props.provider,
       auth_type: props.credential?.auth_type || props.authType, username: props.credential?.username || '',
     })
@@ -60,11 +64,11 @@ async function submit() {
   try {
     try { await formRef.value.validate() } catch { return }
     if (!current()) return
-    const payload = { ...form, name: form.name.trim(), username: form.username.trim(), secret: form.secret || null }
+    const payload = { name: form.name.trim(), provider: form.provider, auth_type: form.auth_type, username: form.username.trim(), secret: form.secret || null }
     const options = { signal: controller.signal, ...(props.projectID ? { headers: { 'X-EDO-Project-ID': props.projectID } } : {}) }
     const response = props.credential
       ? await client.put<{ credential: GitCredential }>(`/git-credentials/${props.credential.id}`, payload, options)
-      : await client.post<{ credential: GitCredential }>('/git-credentials', payload, options)
+      : await client.post<{ credential: GitCredential }>('/git-credentials', { ...payload, scope: form.scope }, options)
     if (!current()) return
     form.secret = ''
     message.success(t('gitCredential.saved'))
@@ -80,9 +84,16 @@ async function submit() {
 
 <template>
   <a-drawer :open="open" :title="t(credential ? 'gitCredential.edit' : 'gitCredential.create')" width="520" :closable="!submitting" :mask-closable="!submitting" :keyboard="!submitting" @close="close">
-    <a-alert type="info" show-icon :message="t('gitCredential.securityHint')" class="credential-alert" />
     <a-form ref="formRef" :model="form" layout="vertical" :disabled="submitting">
       <h3 class="edo-drawer-section-heading">{{ t('drawerSection.basic') }}</h3>
+      <a-form-item :label="t('gitCredential.scope')" name="scope">
+        <a-radio-group v-if="!credential" v-model:value="form.scope" button-style="solid" :aria-label="t('gitCredential.scope')">
+          <a-radio-button value="personal">{{ t('gitCredential.personal') }}</a-radio-button>
+          <a-radio-button value="project" :disabled="!targetProject">{{ t('gitCredential.project') }}</a-radio-button>
+        </a-radio-group>
+        <span v-else>{{ t(form.scope === 'project' ? 'gitCredential.project' : 'gitCredential.personal') }}</span>
+        <div class="credential-scope-hint">{{ t(form.scope === 'personal' ? 'gitCredential.personalHint' : projectID ? 'gitCredential.ownerProjectHint' : 'gitCredential.projectHint') }}</div>
+      </a-form-item>
       <a-form-item :label="t('gitCredential.name')" name="name" :rules="[{ required: true, whitespace: true, message: t('gitCredential.nameRequired') }]">
         <a-input v-model:value="form.name" :maxlength="128" :placeholder="t('gitCredential.namePlaceholder')" />
       </a-form-item>
@@ -110,5 +121,8 @@ async function submit() {
 </template>
 
 <style scoped>
-.credential-alert{margin-bottom:18px}.credential-form-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}.credential-actions{display:flex;justify-content:flex-end;gap:8px}
+.credential-scope-hint{margin-top:6px;color:var(--edo-muted);font-size:12px}
+.credential-form-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.credential-actions{display:flex;justify-content:flex-end;gap:8px}
+@media (max-width: 460px){.credential-form-row{grid-template-columns:minmax(0,1fr);gap:0}}
 </style>

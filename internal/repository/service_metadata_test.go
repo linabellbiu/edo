@@ -134,7 +134,7 @@ func TestServiceMetadataCacheStillChecksProjectActiveStateAndCredentials(t *test
 				}
 				return "已有缓存标题", nil
 			}}
-			ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{ProjectID: "project-a", DepartmentID: database.DefaultDepartmentID})
+			ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{UserID: "user-a", ProjectID: "project-a", DepartmentID: database.DefaultDepartmentID})
 			repository := createServiceMetadataRepository(t, service, ctx, "metadata-boundaries")
 			if message, err := service.CommitMessage(ctx, repository.ID, "refs/heads/main", strings.Repeat("a", 40)); err != nil || message != "已有缓存标题" {
 				t.Fatalf("预热缓存失败: message=%q err=%v", message, err)

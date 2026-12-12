@@ -80,6 +80,8 @@ func registerProjectScope(db *gorm.DB) error {
 	// 基础设施与系统监控表按部门隔离（超管全局可见），不按项目空间过滤；
 	// 持续交付业务表仍按项目空间严格隔离。
 	nonProjectScopedTables := map[string]bool{
+		// 令牌需要同时匹配个人和当前项目，由 credential 服务按所有者与项目取并集。
+		"git_credentials":             true,
 		"project_members":             true,
 		"hosts":                       true,
 		"environments":                true,
@@ -108,7 +110,8 @@ func registerProjectScope(db *gorm.DB) error {
 		tx.Statement.AddClause(clause.Where{Exprs: []clause.Expression{clause.Eq{Column: clause.Column{Table: clause.CurrentTable, Name: "project_id"}, Value: scope.ProjectID}}})
 	}
 	assign := func(tx *gorm.DB) {
-		if tx.Statement == nil || tx.Statement.Schema == nil || tx.Statement.Table == "project_members" {
+		// 个人令牌的空项目是持久化归属，不能自动补成当前项目或默认项目。
+		if tx.Statement == nil || tx.Statement.Schema == nil || tx.Statement.Table == "project_members" || tx.Statement.Table == "git_credentials" {
 			return
 		}
 		field := tx.Statement.Schema.LookUpField("ProjectID")

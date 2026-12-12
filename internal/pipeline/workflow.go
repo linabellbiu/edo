@@ -2712,7 +2712,7 @@ func (s *Service) retryRun(ctx context.Context, runID, actorID string, artifactI
 		if err := tx.Create(run).Error; err != nil {
 			return err
 		}
-		if err := createPipelineRunRepositories(tx, components); err != nil {
+		if err := createPipelineRunRepositories(tx, application, components); err != nil {
 			return err
 		}
 		if len(skipRecords) == 0 {

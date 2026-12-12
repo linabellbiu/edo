@@ -454,6 +454,26 @@ var migrations = []migration{
 	{version: "202612110089", up: MigrateInfrastructureAuthorization},
 	{version: "202612110090", up: migrateGlobalDefaultProject},
 	{version: "202612120091", up: migrateFixedGlobalDefaultProject},
+	{version: "202612120092", up: migrateGitCredentialScopes},
+}
+
+func migrateGitCredentialScopes(tx *gorm.DB) error {
+	// 旧记录只增加空项目字段，保持个人归属、原密文和全部仓库引用。
+	credential := &model.GitCredential{}
+	if err := addColumns(tx, credential, []string{"ProjectID"}); err != nil {
+		return fmt.Errorf("添加令牌所属项目失败: %w", err)
+	}
+	// 先建新索引再删除旧索引，允许 MySQL 中断后从任意一步继续。
+	if err := addIndexes(tx, credential, []string{"ux_git_credentials_scope_name"}); err != nil {
+		return fmt.Errorf("设置令牌范围名称约束失败: %w", err)
+	}
+	const previousIndex = "idx_git_credentials_user_name"
+	if tx.Migrator().HasIndex(credential, previousIndex) {
+		if err := tx.Migrator().DropIndex(credential, previousIndex); err != nil {
+			return fmt.Errorf("移除旧令牌名称约束失败: %w", err)
+		}
+	}
+	return nil
 }
 
 // 移除入站 Webhook 的专用授权，避免旧权限导致角色列表校验失败。

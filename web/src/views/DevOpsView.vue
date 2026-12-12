@@ -469,7 +469,9 @@ watch(applicationOwnerIdentity,()=>{void loadApplicationOwnerResources()},{flush
 onBeforeUnmount(()=>{applicationOwnerRevision++;applicationOwnerController?.abort()})
 const applicationRepositories=computed(()=>applicationOwnerEditing.value?applicationOwnerRepositories.value:repositories.value)
 const applicationWorkflowTemplates=computed(()=>applicationOwnerEditing.value?applicationOwnerWorkflows.value:workflowTemplates.value)
-const repositoryCredentials=computed(()=>applicationOwnerEditing.value&&creatingApplicationRepository.value?applicationOwnerCredentials.value:credentials.value)
+const repositoryProject=computed(()=>applicationOwnerEditing.value&&creatingApplicationRepository.value?applicationOwnerProjectID.value:planExecutionSelectedProject.value)
+function credentialInProject(item:Credential){return item.scope!=='project'||Boolean(repositoryProject.value&&item.project_id===repositoryProject.value)}
+const repositoryCredentials=computed(()=>(applicationOwnerEditing.value&&creatingApplicationRepository.value?applicationOwnerCredentials.value:credentials.value).filter(credentialInProject))
 const availableWorkflowTemplates=computed(()=>{
  const associatedIDs=new Set((editingApplication.value?.workflows||[]).map(item=>item.workflow_template_id).filter(Boolean))
  return applicationWorkflowTemplates.value.filter(item=>item.is_active&&!associatedIDs.has(item.id))
@@ -482,12 +484,16 @@ const repositoryOptions=computed(()=>{
  if(application?.repository_id&&!options.some(item=>item.value===application.repository_id))options.unshift({value:application.repository_id,label:application.repository?.name||application.repository_id,details:[],disabled:true})
  return options
 })
+function credentialOption(item:Credential){
+ const scope=t(item.scope==='project'?'gitCredential.project':'gitCredential.personal')
+ return {value:item.id,label:`${item.name} · ${scope}`,details:item.secret_hint?[`${t('gitCredential.hint')} ${item.secret_hint}`]:[]}
+}
 const cloneCredentialOptions=computed(()=>repositoryCredentials.value
  .filter(item=>item.auth_type===repoForm.auth_type&&(item.provider===repoForm.provider||item.provider==='generic'||repoForm.provider==='generic'))
- .map(item=>({value:item.id,label:item.name,details:item.secret_hint?[`凭据提示：${item.secret_hint}`]:[]})))
+ .map(credentialOption))
 const apiCredentialOptions=computed(()=>repositoryCredentials.value
  .filter(item=>item.auth_type==='token'&&item.provider===repoForm.provider)
- .map(item=>({value:item.id,label:item.name,details:item.secret_hint?[`凭据提示：${item.secret_hint}`]:[]})))
+ .map(credentialOption))
 const manualSourceOptions=computed(()=>manualSources.value.map(item=>({
  value:item.id,label:item.name,details:item.environment?[`环境：${item.environment}`]:[],
 })))
@@ -1547,6 +1553,7 @@ function createRepositoryCredential(target:'git'|'api'){
  Object.assign(credentialCreation,{open:true,target,provider:repoForm.provider,authType:target==='api'?'token':repoForm.auth_type})
 }
 function repositoryCredentialSaved(credential:Credential){
+ if(!credentialInProject(credential))return
  if(applicationOwnerEditing.value&&creatingApplicationRepository.value)applicationOwnerCredentials.value=[credential,...applicationOwnerCredentials.value.filter(item=>item.id!==credential.id)]
  else credentials.value=[credential,...credentials.value.filter(item=>item.id!==credential.id)]
  // 保存过程中若仓库上下文已关闭或改变，只更新列表，不改写其他仓库草稿。

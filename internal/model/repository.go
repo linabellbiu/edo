@@ -33,8 +33,8 @@ type GitRepository struct {
 	DefaultBranch        string      `gorm:"type:varchar(255);not null;default:''" json:"default_branch"`
 	AuthType             GitAuthType `gorm:"type:varchar(16);not null" json:"auth_type"`
 	Username             string      `gorm:"type:varchar(255);not null;default:''" json:"username,omitempty"`
-	CredentialID         *string     `gorm:"type:varchar(36);index" json:"credential_id,omitempty"`
-	APICredentialID      *string     `gorm:"type:varchar(36);index" json:"api_credential_id,omitempty"`
+	CredentialID         *string     `gorm:"type:varchar(36);index" json:"-"`
+	APICredentialID      *string     `gorm:"type:varchar(36);index" json:"-"`
 	CredentialCiphertext string      `gorm:"type:text;not null" json:"-"`
 	// 旧数据库的此列无默认值。创建仓库时继续写入空值，已有密文不再读取或更新。
 	LegacyWebhookSecretCiphertext string         `gorm:"column:webhook_secret_ciphertext;type:text;not null;->:false;<-:create" json:"-"`

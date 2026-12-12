@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"edo/internal/credential"
 	"edo/internal/database"
 	"edo/internal/kube"
 	"edo/internal/model"
@@ -72,7 +73,7 @@ func (s *Service) CheckIngressPreview(ctx context.Context, deploymentID string, 
 		return fail(kube.ErrProxyPreview)
 	}
 	var app model.Application
-	if err := db.Select("uuid, repository_id").Where("uuid = ? AND department_id = ? AND is_active = ?", record.ApplicationID, record.DepartmentID, true).Take(&app).Error; err != nil {
+	if err := db.Select("uuid, repository_id, project_id, created_by").Where("uuid = ? AND department_id = ? AND is_active = ?", record.ApplicationID, record.DepartmentID, true).Take(&app).Error; err != nil {
 		return fail(err)
 	}
 	var frozen model.PipelineRunRepository
@@ -82,7 +83,7 @@ func (s *Service) CheckIngressPreview(ctx context.Context, deploymentID string, 
 	if frozen.Ref != run.Ref || frozen.CommitSHA != run.CommitSHA {
 		return fail(kube.ErrProxyPreview)
 	}
-	refs, err := s.repositories.PollState(ctx, frozen.RepositoryID, true)
+	refs, err := s.repositories.PollState(credential.WithApplication(ctx, &app), frozen.RepositoryID, true)
 	if err != nil {
 		return fail(err)
 	}

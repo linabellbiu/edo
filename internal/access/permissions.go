@@ -162,11 +162,11 @@ var catalog = append([]Permission{
 	permission(PermissionRepositoryDelete, "持续交付", "repository", "代码仓库", "delete", "删除", "删除代码仓库连接", true),
 	permission(PermissionRepositoryExecute, "持续交付", "repository", "代码仓库", "execute", "同步与测试", "测试代码仓库连接或触发同步", true),
 
-	permission(PermissionCredentialRead, "持续交付", "credential", "我的令牌", "read", "查看", "查看「我的令牌」中本人保存的 Git 凭据", false),
-	permission(PermissionCredentialSecretRead, "持续交付", "credential", "我的令牌密钥原文", "read_secret", "查看", "查看本人保存的 Git 令牌或 SSH 私钥原文并记录审计", true),
-	permission(PermissionCredentialCreate, "持续交付", "credential", "我的令牌", "create", "创建", "创建本人 Git 令牌或 SSH 私钥凭据", false),
-	permission(PermissionCredentialUpdate, "持续交付", "credential", "我的令牌", "update", "修改", "修改本人 Git 令牌或 SSH 私钥凭据", false),
-	permission(PermissionCredentialDelete, "持续交付", "credential", "我的令牌", "delete", "删除", "删除本人 Git 令牌或 SSH 私钥凭据", true),
+	permission(PermissionCredentialRead, "持续交付", "credential", "令牌", "read", "查看", "查看个人令牌和当前项目的项目令牌", false),
+	permission(PermissionCredentialSecretRead, "持续交付", "credential", "令牌密钥原文", "read_secret", "查看", "查看本人或当前项目的 Git 令牌、SSH 私钥原文并记录审计", true),
+	permission(PermissionCredentialCreate, "持续交付", "credential", "令牌", "create", "创建", "创建个人令牌或当前项目的项目令牌", false),
+	permission(PermissionCredentialUpdate, "持续交付", "credential", "令牌", "update", "修改", "修改个人令牌或当前项目的项目令牌", false),
+	permission(PermissionCredentialDelete, "持续交付", "credential", "令牌", "delete", "删除", "删除个人令牌或当前项目的项目令牌", true),
 
 	permission(PermissionDeploymentRead, "持续交付", "deployment", "部署与发布记录", "read", "查看", "查看主机组、发布记录与部署运行状态", false),
 	permission(PermissionDeploymentCreate, "持续交付", "deployment", "部署与发布记录", "create", "创建", "创建主机组和部署配置", false),

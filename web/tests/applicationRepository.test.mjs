@@ -258,3 +258,26 @@ test('重新编辑应用时不带入另一应用的添加面板和待选流水�
  assert.equal(state.workflowPickerOpen.value,false);assert.equal(state.selectedWorkflowTemplateID.value,'')
  assert.equal(state.editingID.value,'another');assert.deepEqual(requests,[])
 })
+
+test('Git 和平台 API 选择器区分同名个人与项目令牌，隔离跨项目迟到结果', () => {
+  const { state } = formHarness({ section: 'repositories' })
+  Object.assign(state.repoForm, { provider: 'github', auth_type: 'token' })
+  const base = { name: 'same', provider: 'github', auth_type: 'token', secret_hint: '••••test' }
+  const other = { ...base, id: 'other', scope: 'project', project_id: 'project-b' }
+  state.credentials.value = [
+    { ...base, id: 'personal', scope: 'personal' },
+    { ...base, id: 'project', scope: 'project', project_id: 'project-a' },
+    { ...base, id: 'ssh', scope: 'project', project_id: 'project-a', auth_type: 'ssh_key' },
+    other,
+  ]
+  for (const options of [state.cloneCredentialOptions, state.apiCredentialOptions]) {
+    assert.deepEqual(options.value.map(item => item.value), ['personal', 'project'])
+    assert.match(options.value[0].label, /gitCredential.personal/)
+    assert.match(options.value[1].label, /gitCredential.project/)
+  }
+  state.createRepositoryCredential('git')
+  state.repositoryCredentialSaved(other)
+  assert.equal(state.repoForm.credential_id, '')
+  state.repoForm.auth_type = 'ssh_key'
+  assert.deepEqual(state.cloneCredentialOptions.value.map(item => item.value), ['ssh'])
+})

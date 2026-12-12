@@ -270,7 +270,7 @@ func TestRepositorySeparatesCloneAndPlatformAPICredentials(t *testing.T) {
 	if repo.APICredentialID == nil || *repo.APICredentialID != apiCredential.ID {
 		t.Fatalf("平台 API 令牌引用未保存: %+v", repo)
 	}
-	refs, err := service.PollState(context.Background(), repo.ID, true)
+	refs, err := service.PollState(database.WithDepartmentScope(context.Background(), database.DepartmentScope{UserID: "user-a", DepartmentID: repo.DepartmentID, ProjectID: repo.ProjectID}), repo.ID, true)
 	if err != nil || refs.PullRequestError != nil || len(refs.PullRequests) != 1 {
 		t.Fatalf("使用独立 API 令牌轮询失败: refs=%+v err=%v", refs, err)
 	}
@@ -338,7 +338,7 @@ func TestTokenCloneCredentialIsDefaultPlatformAPIToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.PollState(context.Background(), repo.ID, true); err != nil {
+	if _, err := service.PollState(database.WithDepartmentScope(context.Background(), database.DepartmentScope{UserID: "user-a", DepartmentID: repo.DepartmentID, ProjectID: repo.ProjectID}), repo.ID, true); err != nil {
 		t.Fatal(err)
 	}
 	if lister.cloneCredential != token || lister.apiCredential != token {

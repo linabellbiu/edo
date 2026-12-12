@@ -119,7 +119,7 @@ func TestPermissionCatalogAlignsWithNavigationFeatures(t *testing.T) {
 		PermissionUserRead:       {"组织与项目", "查看用户管理"},
 		PermissionUserPasswordReset: {"组织与项目", "修改用户密码"},
 		PermissionDepartmentRead: {"组织与项目", "查看组织与部门"},
-		PermissionCredentialRead: {"持续交付", "查看我的令牌"},
+		PermissionCredentialRead: {"持续交付", "查看令牌"},
 		"delivery_variable.read": {"持续交付", "查看配置和秘钥"},
 		"environment_policy.read": {"持续交付", "查看主机组保护"},
 		"pipeline_run.read":      {"持续交付", "查看流水线运行记录"},

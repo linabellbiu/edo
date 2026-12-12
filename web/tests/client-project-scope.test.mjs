@@ -249,3 +249,25 @@ test('拒绝事件区分只读路径，不传递查询参数', async () => {
   await assert.rejects(h.client.get('/applications/a/operation-resources?version=x'))
   assert.deepEqual(events, [{ project: 'project-a', readPath: '/applications/a/operation-resources' }])
 })
+
+test('令牌操作固定当前项目，应用和仓库的凭据范围拒绝保留后端提示且不触发授权重载', async () => {
+  const window = new EventTarget(), events = [], h = harness({ window })
+  window.addEventListener('edo:permissions-stale', event => events.push(event.detail))
+  await h.client.get('/git-credentials')
+  await h.client.post('/git-credentials', { scope: 'project' })
+  await h.client.get('/git-credentials/a/secret')
+  await h.client.put('/git-credentials/a', { name: 'updated' })
+  await h.client.delete('/git-credentials/a')
+  assert.equal(h.requests.length, 5)
+  for (const request of h.requests) assert.equal(request.headers.get('X-EDO-Project-ID'), 'project-a')
+  const data = { code: 'credential_scope_denied', message: '请选择可用于此应用的令牌' }
+  h.client.defaults.adapter = async config => {
+    throw new axios.AxiosError('denied', 'ERR_BAD_REQUEST', config, undefined, { status: 403, config, data })
+  }
+  for (const path of ['/applications', '/applications/app-id', '/repositories', '/repositories/repo-id/test']) {
+    await assert.rejects(h.client.post(path, {}), error => error.response?.data.message === data.message)
+  }
+  assert.deepEqual(events, [])
+  await assert.rejects(h.client.get('/users'))
+  assert.deepEqual(events, [{ project: 'project-a', readPath: '/users' }])
+})

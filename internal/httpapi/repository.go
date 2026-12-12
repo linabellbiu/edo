@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"edo/internal/credential"
 	"edo/internal/model"
 	"edo/internal/repository"
 	"edo/internal/secret"
@@ -61,9 +62,10 @@ func (h repositoryHandler) list(c *gin.Context) {
 		writeInternalError(c)
 		return
 	}
+	visible := h.service.VisibleCredentialIDs(c.Request.Context(), actor.ID, repositories)
 	result := make([]repositoryResponse, 0, len(repositories))
 	for i := range repositories {
-		result = append(result, h.toRepositoryResponse(c, actor.ID, &repositories[i]))
+		result = append(result, toRepositoryResponse(&repositories[i], visible))
 	}
 	c.JSON(http.StatusOK, gin.H{"repositories": result})
 }
@@ -82,7 +84,7 @@ func (h repositoryHandler) create(c *gin.Context) {
 		return
 	}
 	setAuditResourceID(c, repo.ID)
-	response := gin.H{"repository": h.toRepositoryResponse(c, actor.ID, repo)}
+	response := gin.H{"repository": toRepositoryResponse(repo, h.service.VisibleCredentialIDs(c.Request.Context(), actor.ID, []model.GitRepository{*repo}))}
 	c.JSON(http.StatusCreated, response)
 }
 
@@ -99,7 +101,7 @@ func (h repositoryHandler) update(c *gin.Context) {
 		h.writeServiceError(c, "repository_update", err)
 		return
 	}
-	response := gin.H{"repository": h.toRepositoryResponse(c, actor.ID, repo)}
+	response := gin.H{"repository": toRepositoryResponse(repo, h.service.VisibleCredentialIDs(c.Request.Context(), actor.ID, []model.GitRepository{*repo}))}
 	c.JSON(http.StatusOK, response)
 }
 
@@ -159,6 +161,8 @@ func (h repositoryHandler) writeTestError(c *gin.Context, operation string, err 
 		writeError(c, http.StatusBadRequest, "invalid_repository", repository.ErrInvalidRepository.Error())
 	case errors.Is(err, repository.ErrInsecureRepository):
 		writeError(c, http.StatusBadRequest, "insecure_repository", repository.ErrInsecureRepository.Error())
+	case errors.Is(err, credential.ErrApplicationCredentialScope):
+		writeError(c, http.StatusForbidden, "credential_scope_denied", credential.ErrApplicationCredentialScope.Error())
 	case errors.Is(err, repository.ErrInvalidCredential):
 		writeError(c, http.StatusBadRequest, "invalid_credential", repository.ErrInvalidCredential.Error())
 	case errors.Is(err, repository.ErrRepositoryNotFound):
@@ -181,6 +185,8 @@ func (h repositoryHandler) writeServiceError(c *gin.Context, operation string, e
 		writeError(c, http.StatusBadRequest, "invalid_repository", repository.ErrInvalidRepository.Error())
 	case errors.Is(err, repository.ErrInsecureRepository):
 		writeError(c, http.StatusBadRequest, "insecure_repository", repository.ErrInsecureRepository.Error())
+	case errors.Is(err, credential.ErrApplicationCredentialScope):
+		writeError(c, http.StatusForbidden, "credential_scope_denied", credential.ErrApplicationCredentialScope.Error())
 	case errors.Is(err, repository.ErrInvalidCredential):
 		writeError(c, http.StatusBadRequest, "invalid_credential", repository.ErrInvalidCredential.Error())
 	case errors.Is(err, repository.ErrRepositoryExists):
@@ -210,13 +216,19 @@ func toRepositoryInput(request repositoryRequest) repository.Input {
 	}
 }
 
-func (h repositoryHandler) toRepositoryResponse(c *gin.Context, actorID string, repo *model.GitRepository) repositoryResponse {
+func toRepositoryResponse(repo *model.GitRepository, visible map[string]bool) repositoryResponse {
+	reference := func(id *string) *string {
+		if id != nil && visible[*id] {
+			return id
+		}
+		return nil
+	}
 	return repositoryResponse{
 		ID: repo.ID, Name: repo.Name, Provider: repo.Provider, CloneURL: repo.CloneURL,
 		DefaultBranch: repo.DefaultBranch, AuthType: repo.AuthType, Username: repo.Username,
 		HasCredential:     repo.CredentialCiphertext != "" || repo.CredentialID != nil,
-		CredentialID:      h.service.CredentialIDForUser(c.Request.Context(), actorID, repo),
-		APICredentialID:   h.service.APICredentialIDForUser(c.Request.Context(), actorID, repo),
+		CredentialID:      reference(repo.CredentialID),
+		APICredentialID:   reference(repo.APICredentialID),
 		AllowInsecureHTTP: repo.AllowInsecureHTTP,
 		IsActive:          repo.IsActive,
 		CreatedBy:         repo.CreatedBy, CreatedAt: repo.CreatedAt.Format(time.RFC3339Nano), UpdatedAt: repo.UpdatedAt.Format(time.RFC3339Nano),

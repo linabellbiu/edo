@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"edo/internal/credential"
 	"edo/internal/database"
 	"edo/internal/model"
 	"edo/internal/repository"
@@ -95,13 +96,15 @@ func (s *Service) ReconcileRepositoryChecks(ctx context.Context) error {
 		} else if s.repositories == nil {
 			err = ErrPipelineExecutionUnavailable
 		} else {
-			err = s.repositories.WriteCheckStatus(scope, item.RepositoryID, item.CommitSHA, item.Context, item.State)
+			err = s.repositories.WriteCheckStatus(credential.WithApplicationID(scope, run.ApplicationID), item.RepositoryID, item.CommitSHA, item.Context, item.State)
 		}
 		attempts := item.Attempts + 1
 		if err != nil {
 			status, message = "pending", "检查结果回写失败，稍后重试"
 			var response *repository.CheckStatusError
-			if attempts >= 4 || errors.Is(err, repository.ErrInvalidRepository) || errors.Is(err, repository.ErrRepositoryNotFound) || errors.Is(err, repository.ErrCheckCredentials) || (errors.As(err, &response) && response.Permanent()) {
+			if errors.Is(err, credential.ErrApplicationCredentialScope) {
+				status, message = "failed", credential.ErrApplicationCredentialScope.Error()
+			} else if attempts >= 4 || errors.Is(err, repository.ErrInvalidRepository) || errors.Is(err, repository.ErrRepositoryNotFound) || errors.Is(err, repository.ErrCheckCredentials) || (errors.As(err, &response) && response.Permanent()) {
 				status, message = "failed", "检查结果回写失败，请检查仓库 API 令牌和权限"
 			}
 			s.logger.ErrorContext(ctx, "回写仓库检查结果失败", "operation", "repository_check_deliver", "run_id", run.ID, "attempt", attempts, "err", err)

@@ -25,8 +25,8 @@ func LockReferences(tx *gorm.DB, ids []string) error {
 	for _, id := range slices.Compact(ordered) {
 		if err := tx.Model(&model.GitCredential{}).Where("uuid = ?", id).
 			UpdateColumn("updated_at", gorm.Expr("updated_at")).Error; err != nil {
-			slog.ErrorContext(tx.Statement.Context, "锁定个人凭据引用失败", "operation", "git_credential_reference_lock", "credential_id", id, "err", err)
-			return fmt.Errorf("锁定个人凭据引用失败: %w", err)
+			slog.ErrorContext(tx.Statement.Context, "锁定Git 令牌引用失败", "operation", "git_credential_reference_lock", "credential_id", id, "err", err)
+			return fmt.Errorf("锁定Git 令牌引用失败: %w", err)
 		}
 	}
 	return nil
@@ -51,8 +51,8 @@ func ReferencesInUse(tx *gorm.DB, ids []string, departmentID string) (bool, erro
 		return false, nil
 	}
 	if err != nil {
-		slog.ErrorContext(tx.Statement.Context, "检查个人凭据引用失败", "operation", "git_credential_reference_read", "credential_count", len(ids), "department_id", departmentID, "err", err)
-		return false, fmt.Errorf("检查个人凭据引用失败: %w", err)
+		slog.ErrorContext(tx.Statement.Context, "检查Git 令牌引用失败", "operation", "git_credential_reference_read", "credential_count", len(ids), "department_id", departmentID, "err", err)
+		return false, fmt.Errorf("检查Git 令牌引用失败: %w", err)
 	}
 	return true, nil
 }

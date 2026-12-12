@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"edo/internal/credential"
 	"edo/internal/model"
 )
 
@@ -191,10 +192,11 @@ func (s *Service) CreateReleasePlanExecution(
 		sort.Slice(lockOrder, func(i, j int) bool {
 			return prepared.items[lockOrder[i]].item.ApplicationID < prepared.items[lockOrder[j]].item.ApplicationID
 		})
+		repositories := make(runRepositoryOwners, len(prepared.items))
 		for _, itemIndex := range lockOrder {
 			item := &prepared.items[itemIndex]
 			var application model.Application
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("uuid", "is_active", "repository_id", "department_id").
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("uuid", "is_active", "repository_id", "department_id", "project_id", "created_by").
 				First(&application, "uuid = ?", item.item.ApplicationID).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					return ErrInvalidReleasePlanExecution
@@ -205,10 +207,11 @@ func (s *Service) CreateReleasePlanExecution(
 			// 不应让一次已经完成远端 Ref 校验的人工执行被误判为配置冲突。这里只锁定
 			// 真正影响本次执行上下文的启用状态、仓库和部门；流水线配置由下方的
 			// revision 与 updated_at 单独保护。
-			if !application.IsActive || application.RepositoryID != item.applicationRepositoryID ||
+			if !application.IsActive || application.ProjectID != plan.ProjectID || application.RepositoryID != item.applicationRepositoryID ||
 				application.DepartmentID != item.applicationDepartmentID {
 				return ErrReleasePlanExecutionPlanChanged
 			}
+			repositories.add(&application, item.components)
 			var workflow model.ReleaseWorkflow
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("uuid", "revision", "is_active", "updated_at").
 				First(&workflow, "uuid = ? AND application_id = ?", item.run.WorkflowID, item.item.ApplicationID).Error; err != nil {
@@ -224,11 +227,7 @@ func (s *Service) CreateReleasePlanExecution(
 		}
 
 		// 同一批次按仓库 UUID 统一排序加锁，避免不同应用共享仓库时交叉等待。
-		repositoryGroups := make([][]model.PipelineRunRepository, 0, len(prepared.items))
-		for _, item := range prepared.items {
-			repositoryGroups = append(repositoryGroups, item.components)
-		}
-		if err := lockPipelineRunRepositories(tx, repositoryGroups...); err != nil {
+		if err := repositories.lock(tx); err != nil {
 			return err
 		}
 		if err := tx.Create(&prepared.execution).Error; err != nil {
@@ -426,6 +425,9 @@ func (s *Service) prepareReleasePlanExecution(
 			} else {
 				ref, commitSHA, err = s.validateManualSelection(ctx, application, selection.Ref, selection.CommitSHA)
 				if err != nil {
+					if errors.Is(err, credential.ErrApplicationCredentialScope) {
+						return nil, credential.ErrApplicationCredentialScope
+					}
 					if errors.Is(err, ErrManualCommitNotFound) || errors.Is(err, ErrManualCommitRequired) {
 						return nil, ErrReleasePlanExecutionVersionChanged
 					}
@@ -449,7 +451,7 @@ func (s *Service) prepareReleasePlanExecution(
 			run.Status = model.PipelineRunBlocked
 			run.Stage = string(source.Type)
 			if ref != "" && commitSHA != "" {
-				run.CommitMessage = s.resolveCommitMessage(ctx, application.RepositoryID, ref, commitSHA)
+				run.CommitMessage = s.resolveCommitMessage(ctx, application, application.RepositoryID, ref, commitSHA)
 			}
 			run.Message = "发布计划等待编排启动"
 			branchMismatch := selectedArtifact == nil && !releasePlanRefMatchesSourceBranch(*source, ref)
@@ -1104,5 +1106,6 @@ func isReleasePlanExecutionPublicError(err error) bool {
 	return errors.Is(err, ErrReleasePlanNotFound) || errors.Is(err, ErrReleasePlanDisabled) || errors.Is(err, ErrInvalidReleasePlanExecution) ||
 		errors.Is(err, ErrReleasePlanExecutionExists) || errors.Is(err, ErrReleasePlanExecutionPlanChanged) ||
 		errors.Is(err, ErrReleasePlanExecutionWorkflowChanged) || errors.Is(err, ErrReleasePlanExecutionVersionChanged) ||
-		errors.Is(err, ErrReleasePlanExecutionArtifactChanged) || errors.Is(err, ErrPipelineRepositoryUnavailable)
+		errors.Is(err, ErrReleasePlanExecutionArtifactChanged) || errors.Is(err, ErrPipelineRepositoryUnavailable) ||
+		errors.Is(err, credential.ErrApplicationCredentialScope)
 }

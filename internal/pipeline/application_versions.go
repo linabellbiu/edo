@@ -323,7 +323,7 @@ func (s *Service) PromoteVersion(ctx context.Context, appID, deploymentID, actor
 		if err := tx.Create(run).Error; err != nil {
 			return err
 		}
-		if err := createPipelineRunRepositories(tx, components); err != nil {
+		if err := createPipelineRunRepositories(tx, app, components); err != nil {
 			return err
 		}
 		created = true

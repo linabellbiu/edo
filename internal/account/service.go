@@ -191,7 +191,7 @@ func (s *Service) SetDepartment(ctx context.Context, userID, departmentID string
 func (s *Service) EnsureCredentialsUnreferenced(ctx context.Context, userID, departmentID string) error {
 	var credentialIDs []string
 	if err := s.db.WithContext(ctx).Model(&model.GitCredential{}).
-		Where("user_id = ?", userID).Pluck("uuid", &credentialIDs).Error; err != nil {
+		Where("user_id = ? AND project_id = ?", userID, "").Pluck("uuid", &credentialIDs).Error; err != nil {
 		slog.ErrorContext(ctx, "查询用户个人凭据失败", "operation", "user_credential_list", "user_id", userID, "err", err)
 		return fmt.Errorf("查询用户个人 Git 令牌失败: %w", err)
 	}

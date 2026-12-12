@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"edo/internal/credential"
 	"edo/internal/model"
 )
 
@@ -55,7 +56,7 @@ func (s *Service) DetectDeliveryProfile(ctx context.Context, applicationID, requ
 	if err != nil {
 		return nil, s.composeSourceError(ctx, "compose_file_detect_ref", applicationID, err)
 	}
-	lease, err := s.repositories.AcquireTaskCheckout(ctx, app.RepositoryID, ref, commit, "compose-detect:"+app.ID)
+	lease, err := s.repositories.AcquireTaskCheckout(credential.WithApplication(ctx, app), app.RepositoryID, ref, commit, "compose-detect:"+app.ID)
 	if err != nil {
 		return nil, s.composeSourceError(ctx, "compose_file_detect_checkout", applicationID, err)
 	}
@@ -92,7 +93,7 @@ func (s *Service) composeRepositoryVersion(ctx context.Context, app model.Applic
 		return "", "", errors.New("代码仓库服务不可用")
 	}
 	ref := composePreviewRef(app, requestedRef)
-	refs, err := s.repositories.TestConnection(ctx, app.RepositoryID)
+	refs, err := s.repositories.TestConnection(credential.WithApplication(ctx, &app), app.RepositoryID)
 	if err != nil {
 		return "", "", err
 	}

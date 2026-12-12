@@ -13,20 +13,26 @@ import (
 
 // LockReference 在保存仓库关联的同一事务内调用，与删除互斥。
 func LockReference(tx *gorm.DB, id string) error {
+	_, err := LockReferenceWithCredentials(tx, id)
+	return err
+}
+
+// LockReferenceWithCredentials 在同一次当前读中取得应用绑定所需的项目与凭据引用。
+func LockReferenceWithCredentials(tx *gorm.DB, id string) (*model.GitRepository, error) {
 	// 先写后读，兼容 SQLite 的写锁和 MySQL 的一致性读。
 	if err := tx.Model(&model.GitRepository{}).Where("uuid = ?", id).
 		UpdateColumn("updated_at", gorm.Expr("updated_at")).Error; err != nil {
-		return fmt.Errorf("锁定代码仓库引用失败: %w", err)
+		return nil, fmt.Errorf("锁定代码仓库引用失败: %w", err)
 	}
 	var repository model.GitRepository
-	err := tx.Select("uuid").Clauses(clause.Locking{Strength: "UPDATE"}).First(&repository, "uuid = ?", id).Error
+	err := tx.Select("uuid", "project_id", "credential_id", "api_credential_id", "is_active").Clauses(clause.Locking{Strength: "UPDATE"}).First(&repository, "uuid = ?", id).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return ErrRepositoryNotFound
+		return nil, ErrRepositoryNotFound
 	}
 	if err != nil {
-		return fmt.Errorf("核对代码仓库引用失败: %w", err)
+		return nil, fmt.Errorf("核对代码仓库引用失败: %w", err)
 	}
-	return nil
+	return &repository, nil
 }
 
 func (s *Service) Delete(ctx context.Context, id string) error {

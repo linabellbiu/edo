@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"edo/internal/credential"
 	"edo/internal/database"
 	"edo/internal/dockerengine"
 	"edo/internal/model"
@@ -108,6 +109,9 @@ func (s *Service) PreviewComposeServices(ctx context.Context, applicationID stri
 }
 func (s *Service) composeSourceError(ctx context.Context, operation, app string, err error) error {
 	s.logger.WarnContext(ctx, "读取 Compose 服务失败", "operation", operation, "application_id", app, "err", err)
+	if errors.Is(err, credential.ErrApplicationCredentialScope) {
+		return credential.ErrApplicationCredentialScope
+	}
 	return ErrComposeSource
 }
 func (s *Service) readComposeSource(ctx context.Context, app model.Application, environmentID, ref, commit string, source *model.WorkflowComposeSource) (string, error) {
@@ -119,7 +123,7 @@ func (s *Service) readComposeSource(ctx context.Context, app model.Application, 
 		if commit == "" || s.repositories == nil {
 			return "", ErrComposeSource
 		}
-		lease, err := s.repositories.AcquireTaskCheckout(ctx, app.RepositoryID, ref, commit, "compose:"+app.ID+":"+source.Path)
+		lease, err := s.repositories.AcquireTaskCheckout(credential.WithApplication(ctx, &app), app.RepositoryID, ref, commit, "compose:"+app.ID+":"+source.Path)
 		if err != nil {
 			return "", err
 		}

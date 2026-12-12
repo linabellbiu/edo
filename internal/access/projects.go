@@ -463,7 +463,7 @@ func (s *Service) DeleteProject(ctx context.Context, user *model.User, id string
 		if locked.IsDefault {
 			return ErrProjectDefault
 		}
-		for _, table := range []string{"applications", "git_repositories", "build_plans", "image_registries", "deployment_plans", "release_plans", "release_workflow_templates", "hosts", "environments", "docker_endpoints", "kubernetes_clusters", "dns_provider_accounts", "notification_channels", "scheduled_tasks", "monitor_rules", "pipeline_runs", "artifacts", "jobs", "outbox_events", "release_workflows", "build_runs", "deployment_targets", "deployment_records", "release_plan_executions", "notifications"} {
+		for _, table := range []string{"applications", "git_repositories", "git_credentials", "build_plans", "image_registries", "deployment_plans", "release_plans", "release_workflow_templates", "hosts", "environments", "docker_endpoints", "kubernetes_clusters", "dns_provider_accounts", "notification_channels", "scheduled_tasks", "monitor_rules", "pipeline_runs", "artifacts", "jobs", "outbox_events", "release_workflows", "build_runs", "deployment_targets", "deployment_records", "release_plan_executions", "notifications"} {
 			var count int64
 			if err := tx.Table(table).Where("project_id = ?", id).Count(&count).Error; err != nil {
 				return fmt.Errorf("检查项目资源失败: %w", err)

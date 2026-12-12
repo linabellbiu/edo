@@ -590,7 +590,8 @@ func (s *Service) DeleteUser(ctx context.Context, userID string) error {
 		if user.IsSuperuser {
 			return account.ErrSuperuserImmutable
 		}
-		if err := account.NewService(tx).EnsureCredentialsUnreferenced(ctx, user.ID, user.DepartmentID); err != nil {
+		// 用户可能已在其他部门的项目引用个人令牌，删除前核对所有项目。
+		if err := account.NewService(tx).EnsureCredentialsUnreferenced(ctx, user.ID, ""); err != nil {
 			return err
 		}
 		if err := tx.Where("user_id = ?", user.ID).Delete(&model.UserRole{}).Error; err != nil {
@@ -608,7 +609,7 @@ func (s *Service) DeleteUser(ctx context.Context, userID string) error {
 		if err := tx.Where("user_id = ?", user.ID).Delete(&model.ExternalIdentity{}).Error; err != nil {
 			return fmt.Errorf("删除用户外部身份失败: %w", err)
 		}
-		if err := tx.Where("user_id = ?", user.ID).Delete(&model.GitCredential{}).Error; err != nil {
+		if err := tx.Where("user_id = ? AND project_id = ?", user.ID, "").Delete(&model.GitCredential{}).Error; err != nil {
 			return fmt.Errorf("删除用户个人 Git 令牌失败: %w", err)
 		}
 		if err := tx.Delete(user).Error; err != nil {

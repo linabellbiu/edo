@@ -770,30 +770,48 @@ func (s *Service) TestInput(ctx context.Context, actorID string, input Input) (R
 	}, credentialValue)
 }
 
-func (s *Service) CredentialIDForUser(ctx context.Context, userID string, repository *model.GitRepository) *string {
-	return s.ownedCredentialID(ctx, userID, repository.CredentialID)
-}
-
-func (s *Service) APICredentialIDForUser(ctx context.Context, userID string, repository *model.GitRepository) *string {
-	return s.ownedCredentialID(ctx, userID, repository.APICredentialID)
-}
-
-func (s *Service) ownedCredentialID(ctx context.Context, userID string, credentialID *string) *string {
-	if credentialID == nil || *credentialID == "" || s.credentials == nil {
+// VisibleCredentialIDs 仅查询可见引用，不把其他用户的令牌编号写入仓库响应。
+func (s *Service) VisibleCredentialIDs(ctx context.Context, userID string, repos []model.GitRepository) map[string]bool {
+	unique := make(map[string]bool)
+	var ids []string
+	for i := range repos {
+		for _, ref := range []*string{repos[i].CredentialID, repos[i].APICredentialID} {
+			if ref != nil && *ref != "" && !unique[*ref] {
+				unique[*ref] = true
+				ids = append(ids, *ref)
+			}
+		}
+	}
+	if len(ids) == 0 || s.credentials == nil {
 		return nil
 	}
-	if _, err := s.credentials.FindOwned(ctx, userID, *credentialID); err != nil {
-		return nil
+	visible := make(map[string]bool)
+	for start := 0; start < len(ids); start += 500 {
+		var rows []string
+		batch := ids[start:min(start+500, len(ids))]
+		if err := credential.VisibleCredentials(s.db.WithContext(ctx), userID).Model(&model.GitCredential{}).
+			Where("uuid IN ?", batch).Pluck("uuid", &rows).Error; err != nil {
+			slog.ErrorContext(ctx, "读取仓库可见令牌引用失败", "operation", "repository_credential_list", "user_id", userID, "err", err)
+			return nil
+		}
+		for _, id := range rows {
+			visible[id] = true
+		}
 	}
-	id := *credentialID
-	return &id
+	return visible
 }
 
 func (s *Service) resolveCredential(ctx context.Context, repository *model.GitRepository) (string, error) {
 	if repository.CredentialID != nil && *repository.CredentialID != "" {
-		_, plaintext, err := s.credentials.Resolve(ctx, *repository.CredentialID)
+		if s.credentials == nil {
+			return "", ErrInvalidCredential
+		}
+		selected, plaintext, err := s.credentials.ResolveForRepository(ctx, repository, *repository.CredentialID)
 		if err != nil {
 			return "", fmt.Errorf("读取代码仓库引用令牌失败: %w", err)
+		}
+		if selected.AuthType != repository.AuthType || !credentialProviderCompatible(selected.Provider, repository.Provider) {
+			return "", ErrInvalidCredential
 		}
 		return plaintext, nil
 	}
@@ -817,7 +835,7 @@ func (s *Service) resolveAPICredential(ctx context.Context, repository *model.Gi
 	if s.credentials == nil {
 		return "", ErrInvalidCredential
 	}
-	selected, plaintext, err := s.credentials.Resolve(ctx, strings.TrimSpace(*repository.APICredentialID))
+	selected, plaintext, err := s.credentials.ResolveForRepository(ctx, repository, strings.TrimSpace(*repository.APICredentialID))
 	if err != nil {
 		return "", fmt.Errorf("读取代码仓库 API 令牌失败: %w", err)
 	}

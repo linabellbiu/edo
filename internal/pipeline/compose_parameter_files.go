@@ -11,6 +11,7 @@ import (
 	"github.com/compose-spec/compose-go/v2/dotenv"
 
 	"edo/internal/configfile"
+	"edo/internal/credential"
 	"edo/internal/model"
 	"edo/internal/sshdeploy"
 )
@@ -42,7 +43,7 @@ func (s *Service) prepareComposeParameterFiles(ctx context.Context, prepared *ex
 			if err := s.requirePipelineExecutionPermission(ctx, prepared.run, prepared.snapshot); err != nil {
 				return err
 			}
-			lease, err := s.repositories.AcquireTaskCheckout(ctx, prepared.component.RepositoryID, pipelineRunCheckoutRef(prepared.run), prepared.run.CommitSHA, prepared.run.ID+":"+prepared.node.ID+":compose-env")
+			lease, err := s.repositories.AcquireTaskCheckout(credential.WithApplication(ctx, &prepared.application), prepared.component.RepositoryID, pipelineRunCheckoutRef(prepared.run), prepared.run.CommitSHA, prepared.run.ID+":"+prepared.node.ID+":compose-env")
 			if err != nil {
 				return fail("compose_parameter_checkout", err)
 			}

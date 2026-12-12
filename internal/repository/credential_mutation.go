@@ -10,6 +10,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"edo/internal/credential"
 	"edo/internal/database"
 	"edo/internal/model"
 )
@@ -52,30 +53,60 @@ func validateLockedReferences(tx *gorm.DB, actorID string, existing *model.GitRe
 			slog.WarnContext(tx.Statement.Context, "代码仓库凭据复核失败", "operation", "repository_reference_validate", "actor_user_id", actorID, "credential_ids", normalizedReferenceIDs(*normalized), "err", err)
 		}
 	}()
+	scope, scoped := database.DepartmentScopeFromContext(tx.Statement.Context)
+	projectID := scope.ProjectID
+	if existing != nil {
+		projectID = existing.ProjectID
+	}
 	owners := make(map[string]bool, 2)
+	refs := make(map[string]*model.GitCredential, 2)
 	read := func(id string) (*model.GitCredential, error) {
+		if ref := refs[id]; ref != nil {
+			return ref, nil
+		}
 		var value model.GitCredential
-		if err := tx.Select("uuid", "user_id", "provider", "auth_type", "username").
+		if err := tx.Select("uuid", "user_id", "project_id", "provider", "auth_type", "username").
 			Clauses(clause.Locking{Strength: "UPDATE"}).First(&value, "uuid = ?", id).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil, ErrInvalidCredential
 			}
 			return nil, fmt.Errorf("复核代码仓库凭据失败: %w", err)
 		}
+		refs[id] = &value
+		if value.ProjectID != "" {
+			if value.ProjectID != projectID || value.ProjectID != scope.ProjectID {
+				return nil, ErrInvalidCredential
+			}
+			// 项目令牌独立于创建人的部门及在职状态。
+			return &value, nil
+		}
 		if !owners[value.UserID] {
 			var owner struct {
-				ID           string `gorm:"column:uuid"`
-				DepartmentID string
+				ID                string `gorm:"column:uuid"`
+				OwnerDepartmentID string
 			}
 			// 所有凭据写锁已取得；不反向锁用户，避免与删除/调部门的用户→凭据顺序冲突。
-			if err := tx.Table("users").Select("uuid", "department_id").Where("uuid = ?", value.UserID).Take(&owner).Error; err != nil {
+			if err := tx.Table("users").Select("uuid, department_id AS owner_department_id").Where("uuid = ?", value.UserID).Take(&owner).Error; err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					return nil, ErrInvalidCredential
 				}
 				return nil, fmt.Errorf("复核代码仓库凭据所有者失败: %w", err)
 			}
-			if scope, scoped := database.DepartmentScopeFromContext(tx.Statement.Context); scoped && !scope.AllDepartments && (scope.DepartmentID == "" || owner.DepartmentID != scope.DepartmentID) {
-				return nil, ErrInvalidCredential
+			if scoped && !scope.AllDepartments && (scope.DepartmentID == "" || owner.OwnerDepartmentID != scope.DepartmentID) {
+				// 普通项目可显式接纳跨部门成员。默认项目仍要求当前部门匹配。
+				if scope.DepartmentID == "" || projectID == "" || projectID == database.GlobalDefaultProjectID() {
+					return nil, ErrInvalidCredential
+				}
+				var member bool
+				if err := tx.Raw(`SELECT EXISTS (
+					SELECT 1 FROM project_members m JOIN projects p ON p.uuid = m.project_id
+					WHERE m.user_id = ? AND m.project_id = ? AND p.department_id = ? AND p.is_active = ? AND p.is_default = ?
+				)`, value.UserID, projectID, scope.DepartmentID, true, false).Scan(&member).Error; err != nil {
+					return nil, fmt.Errorf("复核跨部门项目成员失败: %w", err)
+				}
+				if !member {
+					return nil, ErrInvalidCredential
+				}
 			}
 			owners[value.UserID] = true
 		}
@@ -87,7 +118,7 @@ func validateLockedReferences(tx *gorm.DB, actorID string, existing *model.GitRe
 			return err
 		}
 		retained := existing != nil && requested.CredentialID == nil && requested.Credential == nil && referenceValue(existing.CredentialID) == value.ID
-		if !retained && value.UserID != actorID || value.AuthType != normalized.AuthType || !credentialProviderCompatible(value.Provider, normalized.Provider) {
+		if (!retained && value.ProjectID == "" && value.UserID != actorID) || value.AuthType != normalized.AuthType || !credentialProviderCompatible(value.Provider, normalized.Provider) {
 			return ErrInvalidCredential
 		}
 		if !retained && strings.TrimSpace(requested.Username) == "" {
@@ -99,8 +130,29 @@ func validateLockedReferences(tx *gorm.DB, actorID string, existing *model.GitRe
 		if err != nil {
 			return err
 		}
-		if value.UserID != actorID || value.AuthType != model.GitAuthToken || value.Provider != normalized.Provider {
+		if (value.ProjectID == "" && value.UserID != actorID) || value.AuthType != model.GitAuthToken || value.Provider != normalized.Provider {
 			return ErrInvalidCredential
+		}
+	}
+	if existing != nil {
+		// 应用先绑定仓库、后修改仓库令牌时，也要复核所有仍关联的应用。
+		for id, ref := range refs {
+			if ref.ProjectID != "" || id == referenceValue(existing.CredentialID) || id == referenceValue(existing.APICredentialID) {
+				continue
+			}
+			var incompatible bool
+			if err := tx.Raw(`SELECT EXISTS (
+				SELECT 1 FROM applications a WHERE a.deleted_at IS NULL
+				AND (a.project_id <> ? OR a.created_by <> ?)
+				AND (a.repository_id = ? OR EXISTS (
+					SELECT 1 FROM application_repositories ar WHERE ar.application_id = a.uuid AND ar.repository_id = ?
+				))
+			)`, projectID, ref.UserID, existing.ID, existing.ID).Scan(&incompatible).Error; err != nil {
+				return fmt.Errorf("核对代码仓库关联应用失败: %w", err)
+			}
+			if incompatible {
+				return credential.ErrApplicationCredentialScope
+			}
 		}
 	}
 	return nil

@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as vue from 'vue'
+import { componentHarness } from './acceptanceHarness.mjs'
 
 const filename = new URL('../src/components/GitCredentialDrawer.vue', import.meta.url)
 const { descriptor } = parse(readFileSync(filename, 'utf8'), { filename: filename.pathname })
@@ -50,6 +51,8 @@ test('创建凭据只向凭据接口提交明文，回填事件仅携带元数�
   state.form.secret = 'test-only-credential'
   await state.submit()
   assert.equal(requests[0].path, '/git-credentials')
+  assert.equal(requests[0].payload.scope, 'personal')
+  assert.equal('project_id' in requests[0].payload, false)
   assert.equal(requests[0].payload.secret, 'test-only-credential')
   assert.equal(state.form.secret, '')
   assert.deepEqual(events, [['saved', metadata], ['update:open', false]])
@@ -63,6 +66,7 @@ test('编辑凭据留空保持原值，取消时清除未保存明文', async t 
   assert.equal(requests[0].method, 'put')
   assert.equal(requests[0].path, '/git-credentials/existing')
   assert.equal(requests[0].payload.secret, null)
+  assert.equal('scope' in requests[0].payload, false)
   state.form.secret = 'test-only-unsaved'
   state.close()
   assert.equal(state.form.secret, '')
@@ -84,8 +88,11 @@ test('只有有效超管可为应用所属项目创建凭据，请求固定数�
   blocked.state.form.secret = 'test-only'; await blocked.state.submit()
   assert.equal(blocked.requests.length, 0)
   const h = harness(t, { projectID: 'owner-project' }, { superuser: true, permissions: [] })
+  h.state.form.scope = 'project'
   h.state.form.secret = 'test-only'; await h.state.submit()
   assert.equal(h.requests.length, 1)
+  assert.equal(h.requests[0].payload.scope, 'project')
+  assert.equal('project_id' in h.requests[0].payload, false)
   assert.equal(h.requests[0].options.headers['X-EDO-Project-ID'], 'owner-project')
   assert.equal(h.auth.user.project_id, 'access-project')
   assert.equal(h.events.some(item => item[0] === 'saved'), true)
@@ -107,4 +114,76 @@ test('超管降权、目标项目变化及关闭时取消凭据保存，迟到�
     assert.equal(h.state.form.secret, '')
     assert.equal(h.events.some(item => item[0] === 'saved'), false)
   }
+})
+
+test('项目令牌使用当前项目，关闭后重开默认选个人，编辑保持既有范围', async t => {
+  const h = harness(t)
+  h.state.form.scope = 'project'
+  h.state.form.secret = 'synthetic-credential'
+  await h.state.submit()
+  assert.equal(h.requests[0].payload.scope, 'project')
+  assert.equal('project_id' in h.requests[0].payload, false)
+  h.props.open = false
+  await vue.nextTick()
+  h.props.open = true
+  await vue.nextTick()
+  assert.equal(h.state.form.scope, 'personal')
+  const credential = { ...h.metadata, scope: 'project', project_id: 'access-project' }
+  const edit = harness(t, { credential })
+  assert.equal(edit.state.form.scope, 'project')
+  await edit.state.submit()
+  assert.equal(edit.requests[0].method, 'put')
+  assert.equal('scope' in edit.requests[0].payload, false)
+  const mismatched = harness(t, { credential: { ...credential, project_id: 'other-project' } })
+  await mismatched.state.submit()
+  assert.equal(mismatched.requests.length, 0)
+})
+
+test('没有项目上下文时不可创建项目令牌', async t => {
+  const h = harness(t)
+  h.auth.user.project_id = ''
+  h.state.form.scope = 'project'
+  await h.state.submit()
+  assert.equal(h.requests.length, 0)
+})
+
+test('令牌列表区分同名两种范围，切换项目后丢弃旧列表、明文和确认框', async t => {
+  const personal = { id: 'private-id', name: 'same', scope: 'personal' }
+  const shared = { id: 'shared-id', name: 'same', scope: 'project', project_id: 'project-a' }
+  const auth = vue.reactive({ user: { id: 'user', project_id: 'project-a' }, canAny: () => true })
+  let finishList, finishSecret, confirmation
+  const h = componentHarness('../src/views/CredentialView.vue', {
+    modules: {
+      '@/stores/auth': { useAuthStore: () => auth },
+      'ant-design-vue': { Modal: { confirm(opts) { confirmation = opts; return { destroy() {} } } } },
+    },
+    api: { get(path) {
+      if (path.endsWith('/secret')) return new Promise(resolve => { finishSecret = resolve })
+      if (auth.user.project_id === 'project-a') return new Promise(resolve => { finishList = resolve })
+      return { data: { credentials: [personal] } }
+    } },
+  })
+  t.after(h.stop)
+  const { state } = h
+  state.items.value = [personal, shared]
+  assert.deepEqual(state.filtered.value.map(item => item.id), [personal.id, shared.id])
+  state.scope.value = 'project'
+  assert.deepEqual(state.filtered.value.map(item => item.id), [shared.id])
+  state.scope.value = 'personal'
+  assert.deepEqual(state.filtered.value.map(item => item.id), [personal.id])
+  state.scope.value = 'all'
+  state.edit(shared)
+  state.remove(shared)
+  state.revealed[personal.id] = 'synthetic-test-secret'
+  const pending = [state.refresh(), state.reveal(shared)]
+  auth.user.project_id = 'project-b'
+  assert.equal(state.formOpen.value, false)
+  assert.deepEqual(Object.keys(state.revealed), [])
+  await confirmation.onOk()
+  assert.equal(h.requests.some(item => item.method === 'delete'), false)
+  finishSecret({ data: { secret: 'old-synthetic-secret' } })
+  finishList({ data: { credentials: [personal, shared] } })
+  await Promise.all(pending)
+  assert.deepEqual(Object.keys(state.revealed), [])
+  assert.deepEqual(state.filtered.value.map(item => item.id), [personal.id])
 })

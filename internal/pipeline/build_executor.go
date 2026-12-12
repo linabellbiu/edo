@@ -19,6 +19,7 @@ import (
 
 	"edo/internal/artifact"
 	"edo/internal/cicd"
+	"edo/internal/credential"
 	"edo/internal/dockerengine"
 	"edo/internal/envtext"
 	"edo/internal/model"
@@ -113,10 +114,14 @@ func (s *Service) executeBuildTask(ctx context.Context, payload BuildTaskPayload
 		return s.finishBuildTaskFailure(ctx, runningState, buildTaskCanRetry(prepared), "更新构建任务状态失败", err)
 	}
 	var checkout *repository.CheckoutLease
+	checkoutCtx := credential.WithApplication(ctx, &prepared.application)
 	if prepared.run.NodeExecution {
-		checkout, err = s.repositories.AcquireTaskCheckout(ctx, prepared.component.RepositoryID, pipelineRunCheckoutRef(prepared.run), prepared.run.CommitSHA, prepared.run.ID+":"+prepared.node.ID)
+		checkout, err = s.repositories.AcquireTaskCheckout(checkoutCtx, prepared.component.RepositoryID, pipelineRunCheckoutRef(prepared.run), prepared.run.CommitSHA, prepared.run.ID+":"+prepared.node.ID)
 	} else {
-		checkout, err = s.repositories.AcquireCheckout(ctx, prepared.component.RepositoryID, pipelineRunCheckoutRef(prepared.run), prepared.run.CommitSHA)
+		checkout, err = s.repositories.AcquireCheckout(checkoutCtx, prepared.component.RepositoryID, pipelineRunCheckoutRef(prepared.run), prepared.run.CommitSHA)
+	}
+	if errors.Is(err, credential.ErrApplicationCredentialScope) {
+		return s.finishBuildTaskFailure(ctx, runningState, false, credential.ErrApplicationCredentialScope.Error(), err)
 	}
 	if err != nil {
 		return s.finishBuildTaskFailure(ctx, runningState, buildTaskCanRetry(prepared),

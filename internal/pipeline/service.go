@@ -27,6 +27,7 @@ import (
 
 	"edo/internal/access"
 	"edo/internal/artifact"
+	"edo/internal/credential"
 	"edo/internal/database"
 	"edo/internal/deployment"
 	"edo/internal/dockerengine"
@@ -233,7 +234,7 @@ func setLegacyApplicationWorkflow(application *model.Application) {
 }
 
 func (s *Service) CreateApplication(ctx context.Context, actorID string, input ApplicationInput) (*model.Application, error) {
-	input, err := s.normalizeApplication(ctx, input)
+	input, err := s.normalizeApplication(ctx, input, "")
 	if err != nil {
 		return nil, err
 	}
@@ -253,8 +254,13 @@ func (s *Service) CreateApplication(ctx context.Context, actorID string, input A
 			return nil, err
 		}
 	}
+	scope, _ := database.DepartmentScopeFromContext(ctx)
+	projectID := scope.ProjectID
+	if projectID == "" {
+		projectID = database.GlobalDefaultProjectID()
+	}
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := lockApplicationRepository(tx.WithContext(database.WithoutProjectResourceVisibility(ctx)), input.RepositoryID); err != nil {
+		if err := lockApplicationRepository(tx.WithContext(database.WithoutProjectResourceVisibility(ctx)), input.RepositoryID, projectID, application.CreatedBy); err != nil {
 			return err
 		}
 		if err := lockApplicationProjectReferences(ctx, tx); err != nil {
@@ -301,7 +307,7 @@ func (s *Service) UpdateApplication(ctx context.Context, id string, input Applic
 	if err := s.ValidateApplicationProjectResourceInputs(ctx, id, map[string][]string{"repository": {strings.TrimSpace(input.RepositoryID)}, "workflow_template": {strings.TrimSpace(input.WorkflowTemplateID)}}); err != nil {
 		return nil, err
 	}
-	input, err = s.normalizeApplication(ctx, input)
+	input, err = s.normalizeApplication(ctx, input, existing.RepositoryID)
 	if err != nil {
 		return nil, err
 	}
@@ -331,7 +337,16 @@ func (s *Service) UpdateApplication(ctx context.Context, id string, input Applic
 			updates["sync_message"] = ""
 			updates["last_checked_at"] = nil
 		}
-		if err := lockApplicationRepository(tx, input.RepositoryID); err != nil {
+		creatorID := current.CreatedBy
+		repositoryTx := tx
+		if current.RepositoryID == input.RepositoryID {
+			// 只保留锁后仍一致的原绑定，项目、部门与令牌范围照常核对。
+			repositoryTx = tx.WithContext(database.WithoutProjectResourceVisibility(ctx))
+		} else if scope.UserID != current.CreatedBy {
+			// 代为换仓不能新绑定应用创建人的个人令牌。
+			creatorID = ""
+		}
+		if err := lockApplicationRepository(repositoryTx, input.RepositoryID, current.ProjectID, creatorID); err != nil {
 			return err
 		}
 		if err := lockApplicationProjectReferences(ctx, tx); err != nil {
@@ -374,15 +389,22 @@ func (s *Service) SetApplicationActive(ctx context.Context, id string, active bo
 	})
 }
 
-func lockApplicationRepository(tx *gorm.DB, id string) error {
-	err := repository.LockReference(tx, id)
-	if errors.Is(err, repository.ErrRepositoryNotFound) {
-		return ErrInvalidApplication
+func lockApplicationRepository(tx *gorm.DB, id, projectID, creatorID string) error {
+	repo, err := repository.LockReferenceWithCredentials(tx, id)
+	if err == nil && !repo.IsActive {
+		err = ErrInvalidApplication
 	}
-	return err
+	if err != nil {
+		slog.WarnContext(tx.Statement.Context, "应用关联的仓库不可用", "operation", "application_repository_lock", "repository_id", id, "err", err)
+		if errors.Is(err, repository.ErrRepositoryNotFound) {
+			return ErrInvalidApplication
+		}
+		return err
+	}
+	return credential.ValidateApplicationRepository(tx, repo, projectID, creatorID)
 }
 
-func (s *Service) normalizeApplication(ctx context.Context, input ApplicationInput) (ApplicationInput, error) {
+func (s *Service) normalizeApplication(ctx context.Context, input ApplicationInput, retainedRepositoryID string) (ApplicationInput, error) {
 	input.Name = strings.TrimSpace(input.Name)
 	input.Description = strings.TrimSpace(input.Description)
 	input.RepositoryID = strings.TrimSpace(input.RepositoryID)
@@ -393,8 +415,12 @@ func (s *Service) normalizeApplication(ctx context.Context, input ApplicationInp
 	if input.RepositoryID == "" {
 		return input, ErrInvalidApplication
 	}
-	var activeRepository model.GitRepository
-	if err := s.db.WithContext(ctx).First(&activeRepository, "uuid = ? AND is_active = ?", input.RepositoryID, true).Error; err != nil {
+	repositoryCtx := ctx
+	if retainedRepositoryID == input.RepositoryID {
+		repositoryCtx = database.WithoutProjectResourceVisibility(ctx)
+	}
+	if err := s.db.WithContext(repositoryCtx).Select("uuid").First(&model.GitRepository{}, "uuid = ? AND is_active = ?", input.RepositoryID, true).Error; err != nil {
+		slog.WarnContext(ctx, "应用仓库不可用", "operation", "application_repository_active", "repository_id", input.RepositoryID, "err", err)
 		return input, ErrInvalidApplication
 	}
 	if input.WorkflowTemplateID != "" {
@@ -408,10 +434,6 @@ func (s *Service) normalizeApplication(ctx context.Context, input ApplicationInp
 	}
 	if input.PollIntervalSeconds == 0 {
 		input.PollIntervalSeconds = 3
-	}
-	repo, err := s.repositories.Find(ctx, input.RepositoryID)
-	if err != nil || !repo.IsActive {
-		return input, ErrInvalidApplication
 	}
 	if !validPollIntervalSeconds(input.PollIntervalSeconds) {
 		return input, ErrInvalidApplication
@@ -1336,7 +1358,7 @@ func (s *Service) attachRunCommitAuthors(ctx context.Context, runs []model.Pipel
 		key := repositoryID + ":" + runs[i].CommitSHA
 		author, seen := cache[key]
 		if !seen {
-			author, _ = s.repositories.CachedCommitAuthor(ctx, repositoryID, runs[i].CommitSHA)
+			author, _ = s.repositories.CachedCommitAuthor(credential.WithApplicationID(ctx, runs[i].ApplicationID), repositoryID, runs[i].CommitSHA)
 			cache[key] = author
 		}
 		runs[i].CommitAuthor = author
@@ -1519,7 +1541,7 @@ func (s *Service) createPendingRun(ctx context.Context, application *model.Appli
 		if err := tx.Create(run).Error; err != nil {
 			return err
 		}
-		return createPipelineRunRepositories(tx, components)
+		return createPipelineRunRepositories(tx, application, components)
 	}); err != nil {
 		return nil, fmt.Errorf("创建流水线运行失败: %w", err)
 	}
@@ -1570,7 +1592,7 @@ func (s *Service) SyncApplication(ctx context.Context, applicationID, trigger st
 	}
 	for linkIndex := range links {
 		link := &links[linkIndex]
-		refs, err := s.repositories.PollState(ctx, link.RepositoryID, includePullRequests)
+		refs, err := s.repositories.PollState(credential.WithApplication(ctx, application), link.RepositoryID, includePullRequests)
 		if err != nil {
 			s.logger.Error("检查应用代码仓库失败", "operation", "pipeline_sync_repository",
 				"application_id", application.ID, "repository_id", link.RepositoryID,
@@ -1793,11 +1815,11 @@ func pollChangeMessage(event string) string {
 	}[event]
 }
 
-func (s *Service) resolveCommitMessage(ctx context.Context, repositoryID, ref, commitSHA string) string {
+func (s *Service) resolveCommitMessage(ctx context.Context, application *model.Application, repositoryID, ref, commitSHA string) string {
 	if repositoryID == "" || ref == "" || commitSHA == "" {
 		return ""
 	}
-	message, err := s.repositories.CommitMessage(ctx, repositoryID, ref, commitSHA)
+	message, err := s.repositories.CommitMessage(credential.WithApplication(ctx, application), repositoryID, ref, commitSHA)
 	if err != nil {
 		s.logger.Warn("读取流水线提交说明失败", "operation", "pipeline_commit_message", "repository_id", repositoryID, "ref", ref, "commit_sha", commitSHA, "err", err)
 		return ""
@@ -1820,7 +1842,7 @@ func (s *Service) createObservedRun(
 		return nil, err
 	}
 	setRepositoryEventMetadata(run, candidate.Event, candidate.Ref, candidate.Commit, candidate.SourceBranch, candidate.TargetBranch, candidate.Action)
-	run.CommitMessage = s.resolveCommitMessage(ctx, link.RepositoryID, pipelineCandidateCheckoutRef(candidate), candidate.Commit)
+	run.CommitMessage = s.resolveCommitMessage(ctx, application, link.RepositoryID, pipelineCandidateCheckoutRef(candidate), candidate.Commit)
 	component := pipelineRunRepositoryForLink(run.ID, link, candidate.Ref, candidate.Commit, now)
 	created := false
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -1847,7 +1869,7 @@ func (s *Service) createObservedRun(
 			return nil
 		}
 		created = true
-		return createPipelineRunRepositories(tx, []model.PipelineRunRepository{component})
+		return createPipelineRunRepositories(tx, application, []model.PipelineRunRepository{component})
 	}); err != nil {
 		return nil, fmt.Errorf("记录代码变更失败: %w", err)
 	}
@@ -1982,7 +2004,9 @@ func (s *Service) scanDueApplications(ctx context.Context) {
 
 func (s *Service) markSyncFailure(ctx context.Context, applicationID string, syncErr error) {
 	message := "代码仓库检查失败，请检查仓库地址或凭据"
-	if repository.IsTransientGitError(syncErr) {
+	if errors.Is(syncErr, credential.ErrApplicationCredentialScope) {
+		message = credential.ErrApplicationCredentialScope.Error()
+	} else if repository.IsTransientGitError(syncErr) {
 		message = "代码仓库暂时不可用，将在下次检查时重试"
 	}
 	s.markSyncFailureMessage(ctx, applicationID, message)

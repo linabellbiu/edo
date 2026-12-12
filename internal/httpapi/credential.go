@@ -19,6 +19,7 @@ type credentialHandler struct {
 }
 
 type credentialRequest struct {
+	Scope    string            `json:"scope" binding:"omitempty,oneof=personal project"`
 	Name     string            `json:"name" binding:"required,max=128"`
 	Provider model.GitProvider `json:"provider" binding:"required,max=16"`
 	AuthType model.GitAuthType `json:"auth_type" binding:"required,max=16"`
@@ -27,6 +28,8 @@ type credentialRequest struct {
 }
 
 type credentialResponse struct {
+	Scope      string            `json:"scope"`
+	ProjectID  string            `json:"project_id,omitempty"`
 	ID         string            `json:"id"`
 	Name       string            `json:"name"`
 	Provider   model.GitProvider `json:"provider"`
@@ -41,7 +44,7 @@ func (h credentialHandler) list(c *gin.Context) {
 	actor, _ := currentUser(c)
 	items, err := h.service.List(c.Request.Context(), actor.ID)
 	if err != nil {
-		h.logger.Error("查询个人 Git 令牌失败", "operation", "credential_list", "request_id", requestIDFrom(c), "user_id", actor.ID, "err", err)
+		h.logger.Error("查询 Git 令牌失败", "operation", "credential_list", "request_id", requestIDFrom(c), "user_id", actor.ID, "err", err)
 		writeInternalError(c)
 		return
 	}
@@ -49,13 +52,14 @@ func (h credentialHandler) list(c *gin.Context) {
 	for i := range items {
 		result = append(result, toCredentialResponse(&items[i]))
 	}
+	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{"credentials": result})
 }
 
 func (h credentialHandler) create(c *gin.Context) {
 	var request credentialRequest
 	if err := c.ShouldBindJSON(&request); err != nil || request.Secret == nil {
-		h.logger.Warn("创建个人 Git 令牌参数无效", "operation", "credential_create_bind", "request_id", requestIDFrom(c), "err", err)
+		h.logger.Warn("创建 Git 令牌参数无效", "operation", "credential_create_bind", "request_id", requestIDFrom(c), "err", err)
 		writeError(c, http.StatusBadRequest, "invalid_credential", credential.ErrInvalidCredential.Error())
 		return
 	}
@@ -72,7 +76,7 @@ func (h credentialHandler) create(c *gin.Context) {
 func (h credentialHandler) update(c *gin.Context) {
 	var request credentialRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
-		h.logger.Warn("更新个人 Git 令牌参数无效", "operation", "credential_update_bind", "request_id", requestIDFrom(c), "credential_id", c.Param("id"), "err", err)
+		h.logger.Warn("更新 Git 令牌参数无效", "operation", "credential_update_bind", "request_id", requestIDFrom(c), "credential_id", c.Param("id"), "err", err)
 		writeError(c, http.StatusBadRequest, "invalid_credential", credential.ErrInvalidCredential.Error())
 		return
 	}
@@ -106,7 +110,7 @@ func (h credentialHandler) reveal(c *gin.Context) {
 }
 
 func (h credentialHandler) writeServiceError(c *gin.Context, operation string, err error) {
-	h.logger.Warn("个人 Git 令牌操作失败", "operation", operation, "request_id", requestIDFrom(c), "credential_id", c.Param("id"), "err", err)
+	h.logger.Warn("Git 令牌操作失败", "operation", operation, "request_id", requestIDFrom(c), "credential_id", c.Param("id"), "err", err)
 	switch {
 	case errors.Is(err, credential.ErrInvalidCredential):
 		writeError(c, http.StatusBadRequest, "invalid_credential", credential.ErrInvalidCredential.Error())
@@ -125,14 +129,14 @@ func (h credentialHandler) writeServiceError(c *gin.Context, operation string, e
 
 func toCredentialInput(request credentialRequest) credential.Input {
 	return credential.Input{
-		Name: request.Name, Provider: request.Provider, AuthType: request.AuthType,
+		Scope: request.Scope, Name: request.Name, Provider: request.Provider, AuthType: request.AuthType,
 		Username: request.Username, Secret: request.Secret,
 	}
 }
 
 func toCredentialResponse(item *model.GitCredential) credentialResponse {
 	return credentialResponse{
-		ID: item.ID, Name: item.Name, Provider: item.Provider, AuthType: item.AuthType,
+		ID: item.ID, Scope: item.Scope(), ProjectID: item.ProjectID, Name: item.Name, Provider: item.Provider, AuthType: item.AuthType,
 		Username: item.Username, SecretHint: item.SecretHint,
 		CreatedAt: item.CreatedAt.Format(time.RFC3339Nano), UpdatedAt: item.UpdatedAt.Format(time.RFC3339Nano),
 	}
