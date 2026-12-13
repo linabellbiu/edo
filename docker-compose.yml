@@ -29,9 +29,9 @@ x-edo-environment: &edo-environment
   EDO_SECRETS_KEY: ${EDO_SECRETS_KEY:-}
   EDO_SECRETS_KEY_FILE: /app/data/bootstrap/secrets-key
 
-# 迁移与 API 使用同一个后端镜像，EDO_VERSION 同时指定前后端版本。
+# 迁移与 API 使用同一个后端镜像。
 x-edo-runtime: &edo-runtime
-  image: ${EDO_IMAGE:-uswccr.ccs.tencentyun.com/easydevops/edo:api-${EDO_VERSION:-latest}}
+  image: uswccr.ccs.tencentyun.com/easydevops/edo:api-latest
   environment: *edo-environment
   # 兼容旧部署显式提供的应用覆盖值。可选文件只由 Go 后端和迁移读取。
   env_file:
@@ -176,7 +176,7 @@ services:
   # NGINX 使用原 HTTP 端口提供页面，并转发 API、WebSocket 与流式输出。
   # API 不映射宿主机端口；Web 不持有业务数据或 Docker 客户端证书。
   web:
-    image: ${EDO_WEB_IMAGE:-uswccr.ccs.tencentyun.com/easydevops/edo:web-${EDO_VERSION:-latest}}
+    image: uswccr.ccs.tencentyun.com/easydevops/edo:web-latest
     init: true
     user: "101:101"
     read_only: true

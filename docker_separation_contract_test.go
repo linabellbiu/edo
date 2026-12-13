@@ -66,11 +66,11 @@ func TestProductionComposeSeparatesWebAndAPI(t *testing.T) {
 	if api.Image == "" || api.Image != migrate.Image || !slices.Equal(api.Command, []string{"server"}) || !slices.Equal(migrate.Command, []string{"migrate"}) {
 		t.Fatal("迁移与单进程 API 必须使用同一后端镜像，不能另建 Worker")
 	}
-	const apiImage = "${EDO_IMAGE:-uswccr.ccs.tencentyun.com/easydevops/edo:api-${EDO_VERSION:-latest}}"
-	const webImage = "${EDO_WEB_IMAGE:-uswccr.ccs.tencentyun.com/easydevops/edo:web-${EDO_VERSION:-latest}}"
+	const apiImage = "uswccr.ccs.tencentyun.com/easydevops/edo:api-latest"
+	const webImage = "uswccr.ccs.tencentyun.com/easydevops/edo:web-latest"
 	for name, want := range map[string]string{"api": apiImage, "migrate": apiImage, "web": webImage} {
 		if got := services[name].Image; got != want {
-			t.Errorf("%s 必须使用按 EDO_VERSION 选择的腾讯云发布镜像，实际为 %q，期望 %q", name, got, want)
+			t.Errorf("%s 必须直接使用腾讯云发布镜像，实际为 %q，期望 %q", name, got, want)
 		}
 	}
 	for name, service := range services {

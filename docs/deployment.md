@@ -8,13 +8,13 @@ EDO 的 Web 与 Go API 分别构建和运行，API 一个进程同时处理 HTTP
 
 ### 使用发布包安装
 
-从 [GitHub Releases](https://github.com/linabellbiu/edo/releases) 下载 `edo-compose-<Git 标签>.tar.gz`，解压到新目录，进入包含 `docker-compose.yml` 的目录。包内的 `.env.release` 已指定该版本的 API 和 Web 镜像。
+从 [GitHub Releases](https://github.com/linabellbiu/edo/releases) 下载 `edo-compose-<Git 标签>.tar.gz`，解压到新目录，进入包含 `docker-compose.yml` 的目录。包内的 `docker-compose.yml` 已锁定该版本的 API 和 Web 镜像。
 
 ```bash
-docker compose --env-file .env.release up -d
+docker compose up -d
 ```
 
-建议使用带网络检查的 `./edo-compose --env-file .env.release up -d`。后续命令也要保留 `--env-file .env.release`。如另有自定义 `.env`，可将 `.env.release` 中的 `EDO_VERSION` 填入原 `.env`，之后省略 `--env-file .env.release`。不要覆盖已有配置。
+建议使用带网络检查的 `./edo-compose up -d`。不要覆盖已有配置。
 
 ### 使用 Git 仓库安装
 
@@ -66,7 +66,7 @@ PostgreSQL 使用默认名为 `edo_edo-postgres-data` 的 Docker 持久卷（自
 | API、迁移 | `api-latest` | `api-v0.1.0-beta.7` |
 | Web | `web-latest` | `web-v0.1.0-beta.7` |
 
-在 `.env` 设置 `EDO_VERSION=v0.1.0-beta.7` 即可同时锁定两个镜像。请使用实际已发布的 Git 标签。若另行设置了 `EDO_IMAGE` 或 `EDO_WEB_IMAGE`，对应服务优先使用该完整镜像地址。
+`docker-compose.yml` 默认直接使用 `api-latest` 和 `web-latest`。如需锁定历史版本，可下载对应标签的发布包，或直接修改 `docker-compose.yml` 中的镜像标签。
 
 流水线的「镜像构建 → 高级配置」只决定应用镜像的架构，默认 `linux/amd64`，也可选择 `linux/arm64`。Dockerfile 需要运行其他架构的程序时，构建环境须具备相应的跨架构执行能力。EDO 不会修改宿主机仿真配置。
 
@@ -139,7 +139,7 @@ Redis 使用 AOF 按秒同步。正常停止与重建可以恢复已写入的数
 
 升级应保留原项目名、存储挂载、密钥和连接配置。原来使用命名卷的安装继续保留 `COMPOSE_FILE`，旧覆盖文件名仍指向同一份卷配置。切换挂载不会自动迁移数据。旧的 EDO 运行平台变量已停用，原有自定义镜像地址仍然生效。
 
-默认启动只拉取本地缺少的镜像。更新前确认没有正在执行的发布任务，并保留原安装目录及 `-p`、`-f`、`--env-file` 等参数。固定版本的安装先把 `EDO_VERSION` 改为新标签。通过 Git 更新部署文件时使用 `git pull --ff-only origin main`。使用发布包时先解压到单独目录，核对后更新部署文件，保留现有配置和数据。
+默认启动只拉取本地缺少的镜像。更新前确认没有正在执行的发布任务，并保留原安装目录及 `-p`、`-f` 等参数。通过 Git 更新部署文件时使用 `git pull --ff-only origin main`。使用发布包时先解压到单独目录，核对后更新部署文件，保留现有配置和数据。
 
 ```bash
 docker compose pull api web && docker compose up -d

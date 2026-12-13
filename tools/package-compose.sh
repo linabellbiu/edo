@@ -16,5 +16,7 @@ mkdir -p "$target/deploy" "$target/tools" "$output"
 cp docker-compose.yml docker-compose.volumes.yml edo-compose .env.example LICENSE "$target/"
 cp deploy/compose-init.sh deploy/compose-runtime.env "$target/deploy/"
 cp tools/edo_compose.py tools/compose_networks.py "$target/tools/"
-printf 'EDO_VERSION=%s\n' "$version" > "$target/.env.release"
+awk -v version="$version" '
+  { gsub(/:api-latest$/, ":api-" version); gsub(/:web-latest$/, ":web-" version); print }
+' docker-compose.yml > "$target/docker-compose.yml"
 tar -czf "$output/$name.tar.gz" -C "$temp" "$name"
