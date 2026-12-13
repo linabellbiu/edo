@@ -18,7 +18,7 @@ cd edo
 docker compose up -d
 ```
 
-首次启动会从腾讯云公有仓库 `ccr.ccs.tencentyun.com/easydevops/edo` 拉取 `api-latest` 和 `web-latest`，自动生成加密密钥和数据库密码并初始化数据库。无需登录镜像仓库、编译源码或创建 `.env`。
+首次启动会从腾讯云公有仓库 `uswccr.ccs.tencentyun.com/easydevops/edo` 拉取 `api-latest` 和 `web-latest`，自动生成加密密钥和数据库密码并初始化数据库。无需登录镜像仓库、编译源码或创建 `.env`。
 
 建议在有局域网或 VPN 路由的主机上使用 `./edo-compose up -d` 启动，先[检查网络冲突](#避免-docker-网络与局域网冲突)。也可以从 [GitHub Releases](https://github.com/linabellbiu/edo/releases) 下载对应版本的 [Compose 部署包](docs/deployment.md#使用发布包安装)，无需克隆源码。
 

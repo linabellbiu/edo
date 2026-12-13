@@ -22,7 +22,7 @@ concurrency:
 
 env:
   VERSION: ${{ github.event.inputs.tag || github.ref_name }}
-  IMAGE: ccr.ccs.tencentyun.com/easydevops/edo
+  IMAGE: uswccr.ccs.tencentyun.com/easydevops/edo
 
 jobs:
   images:
@@ -48,7 +48,7 @@ jobs:
       - name: 登录腾讯云容器镜像服务
         uses: docker/login-action@v3
         with:
-          registry: ccr.ccs.tencentyun.com
+          registry: uswccr.ccs.tencentyun.com
           username: ${{ secrets.TCR_USERNAME }}
           password: ${{ secrets.TCR_PASSWORD }}
 

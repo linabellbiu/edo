@@ -221,7 +221,7 @@ jobs:
           test ! -e .env
           test ! -e .env.runtime
           ./edo-compose --env-file .env.release config --format json |
-            jq -e --arg image ccr.ccs.tencentyun.com/easydevops/edo --arg version "$version" '
+            jq -e --arg image uswccr.ccs.tencentyun.com/easydevops/edo --arg version "$version" '
               .services as $s |
               all($s[]; has("build") | not) and
               $s.api.image == ($image + ":api-" + $version) and

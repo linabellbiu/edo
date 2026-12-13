@@ -59,7 +59,7 @@ PostgreSQL 使用默认名为 `edo_edo-postgres-data` 的 Docker 持久卷（自
 
 ### 镜像与构建平台
 
-默认仓库为 `ccr.ccs.tencentyun.com/easydevops/edo`。API 和数据库迁移共用后端镜像，Web 使用独立镜像。默认配置不指定 `platform`，由 Docker 选择当前主机架构。若启动环境中设置了 `DOCKER_DEFAULT_PLATFORM`，请确认它没有强制使用其他架构。
+默认仓库为 `uswccr.ccs.tencentyun.com/easydevops/edo`。API 和数据库迁移共用后端镜像，Web 使用独立镜像。默认配置不指定 `platform`，由 Docker 选择当前主机架构。若启动环境中设置了 `DOCKER_DEFAULT_PLATFORM`，请确认它没有强制使用其他架构。
 
 | 用途 | 默认标签 | 固定版本示例 |
 | --- | --- | --- |

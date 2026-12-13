@@ -24,7 +24,7 @@
 | `EDO_HTTP_BIND`、`EDO_HTTP_PORT` | `0.0.0.0`、`8080`。仅本机访问使用 `127.0.0.1` |
 | `EDO_WEB_PORT`、`EDO_REDIS_PORT`、`EDO_NATS_PORT`、`EDO_NATS_MONITOR_PORT` | 开发 Compose 的映射端口，默认 `5173`、`6379`、`4222`、`8222` |
 | `EDO_VERSION` | 默认为 `latest`。可填已发布的 Git 标签，如 `v0.1.0-beta.7`，同时指定 API 和 Web 版本 |
-| `EDO_IMAGE`、`EDO_WEB_IMAGE` | API 与迁移共用前者，Web 使用后者。默认仓库为 `ccr.ccs.tencentyun.com/easydevops/edo`，标签分别为 `api-${EDO_VERSION}`、`web-${EDO_VERSION}`。单独指定完整镜像地址优先于 `EDO_VERSION` |
+| `EDO_IMAGE`、`EDO_WEB_IMAGE` | API 与迁移共用前者，Web 使用后者。默认仓库为 `uswccr.ccs.tencentyun.com/easydevops/edo`，标签分别为 `api-${EDO_VERSION}`、`web-${EDO_VERSION}`。单独指定完整镜像地址优先于 `EDO_VERSION` |
 | `EDO_BOOTSTRAP_IMAGE`、`EDO_POSTGRES_IMAGE`、`EDO_REDIS_IMAGE`、`EDO_NATS_IMAGE`、`EDO_DOCKER_BUILDER_IMAGE` | 部署依赖镜像。内置数据库是 PostgreSQL 18.6。镜像源与版本见部署说明 |
 | `EDO_DOCKER_CLI_IMAGE`、`EDO_GO_BUILD_IMAGE`、`EDO_API_BASE_IMAGE`、`EDO_NODE_BUILD_IMAGE`、`EDO_WEB_BASE_IMAGE` | 本地源码构建 API 和 Web 时使用的基础镜像 |
 | `EDO_GO_PROXY`、`EDO_DEBIAN_MIRROR`、`EDO_NPM_REGISTRY` | 构建时使用的公开依赖下载源 |
