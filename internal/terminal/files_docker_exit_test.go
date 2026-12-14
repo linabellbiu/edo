@@ -233,6 +233,38 @@ func TestDockerFilesOperationCancellationKeepsCause(t *testing.T) {
 	}
 }
 
+// 父请求到期后，取消通知可能尚未传到上传操作。固定这个窗口，避免依赖调度时序。
+type pendingFileDeadline struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c pendingFileDeadline) Deadline() (time.Time, bool) { return c.deadline, true }
+
+func TestDockerFilesDeadlineBeforeCancelPropagation(t *testing.T) {
+	release := make(chan struct{})
+	f := newDockerFileExitFixture(t, dockerFileExitOptions{code: 68, waitForExit: release, allowDisconnect: true})
+	ctx := pendingFileDeadline{t.Context(), time.Now().Add(500 * time.Millisecond)}
+	done := make(chan error, 1)
+	go func() { done <- f.put(ctx) }()
+	select {
+	case <-f.inputRead:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("未进入上传流")
+	}
+	<-time.After(time.Until(ctx.deadline))
+	close(release)
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) || f.inspectCalls.Load() != 0 {
+			t.Fatalf("截止时间已过仍处理远端结果：err=%v，inspect=%d", err, f.inspectCalls.Load())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("到期后上传未结束")
+	}
+}
+
 func TestDockerFilesUnconfirmedExitCannotBecomeSuccess(t *testing.T) {
 	for _, test := range []struct {
 		name    string

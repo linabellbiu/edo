@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"edo/internal/terminalfiles"
 
@@ -86,12 +87,12 @@ func (s *Service) OpenDockerFiles(ctx context.Context, endpointID, containerID s
 			pending.closePendingInput()
 		}
 		inputErr := <-inputDone
-		if op.Err() != nil {
-			return op.Err()
+		if err := dockerFileOperationErr(op); err != nil {
+			return err
 		}
 		result, err := api.ExecInspect(op, created.ID, client.ExecInspectOptions{})
-		if op.Err() != nil {
-			return op.Err()
+		if opErr := dockerFileOperationErr(op); opErr != nil {
+			return opErr
 		}
 		if err != nil {
 			return fmt.Errorf("读取 Docker 文件操作结果失败: %w", err)
@@ -111,4 +112,15 @@ func (s *Service) OpenDockerFiles(ctx context.Context, endpointID, containerID s
 		return nil, err
 	}
 	return f, nil
+}
+
+// 父请求的 Done 关闭后，子操作的 Err 可能还没更新。查询和采信退出码前都要核对截止时间。
+func dockerFileOperationErr(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
