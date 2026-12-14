@@ -1,0 +1,278 @@
+package buildagent
+
+import (
+	"context"
+	"io"
+	"math"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"edo/internal/dockerengine"
+)
+
+type Metrics struct {
+	CPU      float64 `json:"cpu"`
+	Memory   float64 `json:"memory"`
+	Platform string  `json:"platform"`
+	Running  int     `json:"running"`
+	Ready    bool    `json:"ready"`
+}
+type heartbeatReply struct {
+	Timing
+	Cancel []string `json:"cancel,omitempty"`
+}
+type heartbeat struct {
+	Metrics
+	Tasks []string `json:"tasks"`
+}
+
+type machine struct {
+	Metrics
+	last      time.Time
+	lastPoll  time.Time
+	order     uint64
+	active    int
+	untracked int
+	polling   bool
+}
+
+func (m *machine) online(now time.Time, t Timing) bool {
+	return !m.last.IsZero() && now.Sub(m.last) < time.Duration(t.Offline)*time.Second
+}
+func (h *Hub) signal() { close(h.changed); h.changed = make(chan struct{}) }
+
+func (h *Hub) beat(id string, b heartbeat) (heartbeatReply, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	m := h.runtime[id]
+	if m == nil || b.CPU < 0 || b.CPU > 100 || b.Memory < 0 || b.Memory > 100 || b.Running < 0 || b.Running > 32 || len(b.Tasks) > 32 ||
+		(b.Platform != "linux/amd64" && b.Platform != "linux/arm64") {
+		return heartbeatReply{}, ErrInvalid
+	}
+	m.last = h.now()
+	m.Metrics = b.Metrics
+	// 取消指令生效前，控制面已结束但机器仍在执行的任务也占用并发。
+	m.untracked = max(0, b.Running-len(b.Tasks))
+	reply := heartbeatReply{Timing: h.cfg.Timing}
+	for _, key := range b.Tasks {
+		if j := h.jobs[key]; j == nil || j.owner != id || j.ctx.Err() != nil {
+			m.untracked++
+			reply.Cancel = append(reply.Cancel, key)
+		}
+	}
+	if len(h.queue) > 0 {
+		h.signal()
+	}
+	return reply, nil
+}
+
+// 最忙的资源决定负载。相同压力下先比较容量占用，再轮转。预占也计入并发。
+func (h *Hub) best(project, platform string, now time.Time) string {
+	var best string
+	var load, occupancy float64
+	var order uint64
+	for _, n := range h.cfg.Nodes {
+		if !n.Enabled || n.Project != project {
+			continue
+		}
+		m := h.runtime[n.ID]
+		if !m.online(now, h.cfg.Timing) || !m.Ready || (!m.polling && now.Sub(m.lastPoll) >= time.Duration(h.cfg.Offline)*time.Second) {
+			continue
+		}
+		if platform != "" && platform != m.Platform {
+			continue
+		}
+		busy := m.active + m.untracked
+		if busy >= n.Capacity || m.Memory >= 100 {
+			continue
+		}
+		ratio := float64(busy) / float64(n.Capacity)
+		pressure := math.Max(ratio, max(m.CPU, m.Memory)/100)
+		if best == "" || pressure < load || pressure == load && (ratio < occupancy || ratio == occupancy && m.order < order) {
+			best, load, occupancy, order = n.ID, pressure, ratio, m.order
+		}
+	}
+	return best
+}
+
+type offer struct {
+	ID string `json:"id,omitempty"`
+	Timing
+}
+
+// 在同一个临界区选机并占用位置。只有尚未领取执行内容的请求可以重新排队。
+func (h *Hub) poll(ctx context.Context, id string) (offer, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	m := h.runtime[id]
+	if m == nil || m.polling {
+		return offer{}, ErrUnavailable
+	}
+	start := h.now()
+	m.polling = true
+	defer func() { m.polling = false; m.lastPoll = h.now() }()
+	for {
+		if err := ctx.Err(); err != nil {
+			return offer{}, err
+		}
+		if h.runtime[id] != m {
+			return offer{}, ErrUnavailable
+		}
+		now := h.now()
+		m.lastPoll = now
+		next := offer{Timing: h.cfg.Timing}
+		for _, j := range h.jobs {
+			if j.owner != "" && !j.started && now.Sub(j.assigned) >= time.Duration(h.cfg.Offline)*time.Second {
+				h.runtime[j.owner].active--
+				j.owner = ""
+				h.queue = append(h.queue, j)
+			}
+		}
+		for i, j := range h.queue {
+			if j.ctx.Err() != nil || h.best(j.project, j.platform, now) != id {
+				continue
+			}
+			h.queue = slices.Delete(h.queue, i, i+1)
+			j.owner, j.assigned = id, now
+			h.sequence++
+			m.order = h.sequence
+			m.active++
+			next.ID = j.id
+			h.signal()
+			return next, nil
+		}
+		remaining := time.Duration(h.cfg.Wait)*time.Second - now.Sub(start)
+		if remaining <= 0 {
+			return next, nil
+		}
+		wake := h.changed
+		h.mu.Unlock()
+		timer := time.NewTimer(remaining)
+		select {
+		case <-ctx.Done():
+		case <-wake:
+		case <-timer.C:
+		}
+		timer.Stop()
+		h.mu.Lock()
+	}
+}
+
+type Definition struct {
+	Image      string
+	Dockerfile string
+	Registry   dockerengine.RegistryAuth
+	Options    dockerengine.BuildOptions
+	Script     *dockerengine.ScriptContainerInput
+	Timeout    time.Duration
+}
+
+type Work struct {
+	Definition
+	Directory       string
+	OutputDirectory string
+	CacheDirectory  string
+	Out, Err        io.Writer
+	Start           func(string) error
+}
+
+type Result struct {
+	Image  dockerengine.BuiltImage
+	Script dockerengine.ScriptContainerResult
+	Failed bool
+}
+type task struct {
+	Work
+	ctx                          context.Context
+	project, platform, id, owner string
+	assigned                     time.Time
+	started                      bool
+	done                         chan Result
+	ioMu                         sync.Mutex
+	closed                       bool
+	logSequence                  int64
+}
+
+func (h *Hub) Execute(ctx context.Context, project string, w Work) (Result, error) {
+	if w.Timeout <= 0 || w.Start == nil || w.Directory == "" && w.Script == nil {
+		return Result{}, ErrInvalid
+	}
+	ctx, cancel := context.WithTimeout(ctx, w.Timeout)
+	defer cancel()
+	j := &task{ctx: ctx, project: project, id: uuid.NewString(), Work: w, done: make(chan Result, 1), platform: w.Options.Platform}
+	if script := w.Script; script != nil {
+		input := *script
+		j.platform = input.Platform
+		j.Directory, j.OutputDirectory, j.CacheDirectory = input.SourceDirectory, input.OutputDirectory, input.CacheOutputDirectory
+		j.Out, j.Err = input.Stdout, input.Stderr
+		input.Stdout, input.Stderr = nil, nil
+		input.SourceDirectory, input.OutputDirectory, input.CacheOutputDirectory = "", "", ""
+		j.Script = &input
+	}
+	if j.Directory == "" || strings.Contains(j.platform, ",") {
+		return Result{}, ErrInvalid
+	}
+	h.saveMu.Lock()
+	h.mu.Lock()
+	enabled := h.required || h.cfg.Projects[project]
+	if enabled {
+		h.jobs[j.id] = j
+		h.queue = append(h.queue, j)
+		h.signal()
+	}
+	h.mu.Unlock()
+	h.saveMu.Unlock()
+	if !enabled {
+		return Result{}, ErrUnavailable
+	}
+	defer func() {
+		h.mu.Lock()
+		delete(h.jobs, j.id)
+		if j.owner != "" {
+			h.runtime[j.owner].active--
+		} else if i := slices.Index(h.queue, j); i >= 0 {
+			h.queue = slices.Delete(h.queue, i, i+1)
+		}
+		h.signal()
+		h.mu.Unlock()
+		// 等读写请求结束，再允许上游关闭日志、清理工作区。
+		j.ioMu.Lock()
+		j.closed = true
+		j.ioMu.Unlock()
+	}()
+	select {
+	case <-ctx.Done():
+		return Result{}, ctx.Err()
+	case r := <-j.done:
+		if r.Failed {
+			return r, ErrFailed
+		}
+		return r, nil
+	}
+}
+
+func (h *Hub) assigned(id, key string, begin bool) (*task, string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	j := h.jobs[key]
+	if j == nil || j.owner != id || j.ctx.Err() != nil || j.started == begin {
+		return nil, "", ErrUnavailable
+	}
+	for _, n := range h.cfg.Nodes {
+		if n.ID != id || n.Project != j.project {
+			continue
+		}
+		if begin {
+			if !n.Enabled || !h.runtime[id].Ready || h.now().Sub(j.assigned) >= time.Duration(h.cfg.Offline)*time.Second || !h.runtime[id].online(h.now(), h.cfg.Timing) {
+				return nil, "", ErrUnavailable
+			}
+			j.started = true
+		}
+		return j, n.Name, nil
+	}
+	return nil, "", ErrUnavailable
+}

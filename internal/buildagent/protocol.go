@@ -1,0 +1,294 @@
+package buildagent
+
+import (
+	"compress/gzip"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"edo/internal/dockerengine"
+)
+
+const taskHeader = "X-EDO-Task"
+const maxMetadata = 16 << 20
+
+// 元数据与归档分帧，源码和制品在传输过程中无需全部载入内存。
+func writeFrame(w io.Writer, v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if len(data) > maxMetadata {
+		return ErrInvalid
+	}
+	if err = binary.Write(w, binary.BigEndian, uint32(len(data))); err != nil {
+		return err
+	}
+	_, err = w.Write(data)
+	return err
+}
+func readFrame(r io.Reader, v any) error {
+	var size uint32
+	if err := binary.Read(r, binary.BigEndian, &size); err != nil {
+		return err
+	}
+	if size == 0 || size > maxMetadata {
+		return ErrInvalid
+	}
+	data := make([]byte, size)
+	if _, err := io.ReadFull(r, data); err != nil {
+		return err
+	}
+	if json.Unmarshal(data, v) != nil {
+		return ErrInvalid
+	}
+	return nil
+}
+func readArchive(r io.Reader, dir string, source bool) (string, error) {
+	zip, err := gzip.NewReader(r)
+	if err != nil {
+		return "", err
+	}
+	defer zip.Close()
+	root, err := dockerengine.ExtractAgentArchive(io.LimitReader(zip, 1200<<20), dir, source)
+	if err != nil {
+		return "", err
+	}
+	// 读到 gzip 校验和，连接中断不能被当成 tar 正常结束。
+	if n, err := io.Copy(io.Discard, io.LimitReader(zip, 1)); err != nil || n != 0 {
+		return "", io.ErrUnexpectedEOF
+	}
+	return root, nil
+}
+
+type logChunk struct {
+	Sequence int64
+	Stderr   bool
+	Content  []byte
+}
+
+func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	id := h.authenticate(token)
+	action := path.Base(r.URL.Path)
+	if !ok || id == "" || r.Method != http.MethodPost {
+		h.logger.Warn("构建机身份验证失败", "operation", "agent_auth")
+		http.Error(w, "构建机身份无效", http.StatusUnauthorized)
+		return
+	}
+	err := h.handle(w, r, action, id)
+	if err == nil || r.Context().Err() != nil {
+		return
+	}
+	h.logger.WarnContext(r.Context(), "处理构建机请求失败", "operation", "agent_"+action, "agent_id", id, "err", err)
+	if w.Header().Get("Content-Type") == "application/octet-stream" {
+		return
+	}
+	status := http.StatusBadRequest
+	if errors.Is(err, ErrUnavailable) {
+		status = http.StatusConflict
+	}
+	http.Error(w, "构建机请求未完成", status)
+}
+
+func (h *Hub) handle(w http.ResponseWriter, r *http.Request, action, id string) error {
+	ctl := http.NewResponseController(w)
+	ctx := r.Context()
+	respond := func(value any) error {
+		w.Header().Set("Content-Type", "application/json")
+		return json.NewEncoder(w).Encode(value)
+	}
+	switch action {
+	case "heartbeat":
+		var b heartbeat
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&b) != nil {
+			return ErrInvalid
+		}
+		reply, err := h.beat(id, b)
+		if err != nil {
+			return err
+		}
+		return respond(reply)
+	case "poll":
+		_ = ctl.SetWriteDeadline(time.Now().Add(70 * time.Second))
+		next, err := h.poll(ctx, id)
+		if err != nil {
+			return err
+		}
+		return respond(next)
+	case "start", "log", "result":
+	default:
+		return ErrInvalid
+	}
+	j, name, err := h.assigned(id, r.Header.Get(taskHeader), action == "start")
+	if err != nil {
+		return err
+	}
+	deadline, _ := j.ctx.Deadline()
+	_ = ctl.SetWriteDeadline(deadline)
+	if action == "result" {
+		_ = ctl.SetReadDeadline(deadline)
+	}
+	j.ioMu.Lock()
+	defer j.ioMu.Unlock()
+	if j.closed || j.ctx.Err() != nil {
+		return ErrUnavailable
+	}
+	// 取消时中断慢连接，避免工作区一直等到构建超时才释放。
+	if action == "start" || action == "result" {
+		stopped := make(chan struct{})
+		stop := context.AfterFunc(j.ctx, func() {
+			_ = ctl.SetReadDeadline(time.Now())
+			_ = ctl.SetWriteDeadline(time.Now())
+			close(stopped)
+		})
+		defer func() {
+			if !stop() {
+				<-stopped
+			}
+		}()
+	}
+	finish := func(res Result) {
+		j.closed = true
+		j.done <- res
+	}
+	switch action {
+	case "start":
+		if err := j.Start(name); err != nil {
+			finish(Result{Failed: true})
+			return err
+		}
+		data := j.Definition
+		data.Timeout = time.Until(deadline)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		if err = writeFrame(w, data); err == nil {
+			zip, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
+			err = dockerengine.WriteAgentSource(j.ctx, zip, j.Directory)
+			if err == nil {
+				err = zip.Close()
+			}
+		}
+		if err != nil {
+			finish(Result{Failed: true})
+		}
+		return err
+	case "log":
+		var chunk logChunk
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10)).Decode(&chunk) != nil || chunk.Sequence < 1 || chunk.Sequence > j.logSequence+1 {
+			return ErrInvalid
+		}
+		if chunk.Sequence > j.logSequence {
+			dest := j.Out
+			if chunk.Stderr && j.Err != nil {
+				dest = j.Err
+			}
+			if dest != nil {
+				if _, err := dest.Write(chunk.Content); err != nil {
+					return err
+				}
+			}
+			j.logSequence = chunk.Sequence
+		}
+	case "result":
+		result, err := j.readResult(http.MaxBytesReader(w, r.Body, 1250<<20))
+		if err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return nil
+			}
+			finish(Result{Failed: true})
+			return err
+		}
+		finish(result)
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (j *task) readResult(body io.Reader) (Result, error) {
+	var r Result
+	if err := readFrame(body, &r); err != nil {
+		return Result{}, err
+	}
+	r.Script.ArtifactPath = ""
+	r.Script.CachePaths = nil
+	if r.Failed {
+		return r, nil
+	}
+	if j.Script == nil {
+		if !dockerengine.MatchesAgentImage(j.Image, r.Image) {
+			return Result{}, ErrInvalid
+		}
+		return r, nil
+	}
+	if r.Script.ExitCode != 0 {
+		return Result{}, ErrInvalid
+	}
+	if j.OutputDirectory == "" && j.CacheDirectory == "" {
+		return r, nil
+	}
+	parent := j.OutputDirectory
+	if parent == "" {
+		parent = j.CacheDirectory
+	}
+	dir, err := os.MkdirTemp(parent, "transfer-")
+	if err != nil {
+		return Result{}, err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.RemoveAll(dir)
+		}
+	}()
+	root, err := readArchive(body, dir, false)
+	if err != nil {
+		return Result{}, err
+	}
+	if j.OutputDirectory != "" {
+		if len(j.Script.NamedOutputs) > 0 {
+			r.Script.ArtifactPath = filepath.Join(root, "artifact", "groups")
+			if info, e := os.Stat(r.Script.ArtifactPath); e != nil || !info.IsDir() {
+				return Result{}, ErrInvalid
+			}
+		} else {
+			r.Script.ArtifactPath, err = singleEntry(filepath.Join(root, "artifact"))
+		}
+		if err != nil {
+			return Result{}, err
+		}
+	}
+	r.Script.CachePaths = map[string]string{}
+	for i, key := range j.Script.CachePaths {
+		cache, err := singleEntry(filepath.Join(root, "cache", fmt.Sprintf("cache-%d", i)))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return Result{}, err
+		}
+		r.Script.CachePaths[key] = cache
+	}
+	ok = true
+	return r, nil
+}
+func singleEntry(dir string) (string, error) {
+	items, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	if len(items) != 1 {
+		return "", ErrInvalid
+	}
+	return filepath.Join(dir, items[0].Name()), nil
+}

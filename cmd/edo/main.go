@@ -32,6 +32,7 @@ import (
 	"edo/internal/audit"
 	"edo/internal/auth"
 	"edo/internal/bootstrap"
+	"edo/internal/buildagent"
 	"edo/internal/cache"
 	"edo/internal/config"
 	"edo/internal/configuration"
@@ -86,6 +87,11 @@ func run() error {
 	if len(os.Args) > 1 {
 		command = os.Args[1]
 	}
+	if command == "agent" {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		return buildagent.Run(ctx, slog.Default())
+	}
 	if command == "version" {
 		fmt.Printf("EDO %s\n", version)
 		return nil
@@ -119,7 +125,7 @@ func run() error {
 	case "legacy-import":
 		return runLegacyImport(ctx, cfg, logger, os.Args[2:])
 	default:
-		return fmt.Errorf("未知启动命令 %q，可用命令: server、migrate、admin、legacy-import、version", command)
+		return fmt.Errorf("未知启动命令 %q，可用命令: server、agent、migrate、admin、legacy-import、version", command)
 	}
 }
 
@@ -573,11 +579,13 @@ func runServer(ctx context.Context, cfg config.Config, logger *slog.Logger, runt
 	dockerService := dockerengine.NewService(resources.Database, secretManager, cfg.Runtime)
 	// 构建缓存和悬空镜像只增不减会占满构建器磁盘，后台按容量与时间回收；
 	// 使用宿主 Docker 时不清理，那里还有用户自己的镜像和缓存。
-	dockerService.StartBuilderMaintenance(serviceCtx, logger, dockerengine.BuilderStorageConfig{
-		Interval: cfg.Runtime.BuilderGCInterval,
-		Keep:     cfg.Runtime.BuilderGCKeep,
-		MaxBytes: cfg.Runtime.BuilderGCMaxBytes,
-	})
+	if !cfg.Runtime.AgentOnly {
+		dockerService.StartBuilderMaintenance(serviceCtx, logger, dockerengine.BuilderStorageConfig{
+			Interval: cfg.Runtime.BuilderGCInterval,
+			Keep:     cfg.Runtime.BuilderGCKeep,
+			MaxBytes: cfg.Runtime.BuilderGCMaxBytes,
+		})
+	}
 	kubernetesService := kube.NewService(resources.Database, secretManager, cfg.Runtime)
 	kubernetesService.ConfigureInventoryMonitoring()
 	kubernetesService.ConfigureNodeMonitoring(resources.Redis.Client(), resources.Redis.Key("kubernetes", "node-metrics"), logger)
@@ -600,6 +608,12 @@ func runServer(ctx context.Context, cfg config.Config, logger *slog.Logger, runt
 	deploymentService.ConfigureUsageHistory(resources.Redis.Client(), resources.Redis.Key("deployment", "usage"))
 	deploymentService.ConfigureReleaseVariables(secretManager, accessService)
 	environmentService := environmentmanager.NewService(resources.Database, deploymentService)
+	agents, err := buildagent.New(serviceCtx, configurationService, logger, cfg.Runtime.AgentOnly)
+	if err != nil {
+		logger.Error("读取构建机配置失败", "operation", "agent_bootstrap", "err", err)
+		return errors.New("构建机配置加载失败")
+	}
+	pipelineService.ConfigureBuildAgents(agents)
 	pipelineService.ConfigureExecution(dockerService, deploymentService, logger)
 	pipelineService.ConfigureDeliveryAccess(accessService)
 	pipelineService.ConfigureDeliveryLocks(redislock.New(resources.Redis.Client()), resources.Redis.Key("lock", "database-migration"))
@@ -665,6 +679,7 @@ func runServer(ctx context.Context, cfg config.Config, logger *slog.Logger, runt
 		Audits:                 auditService,
 		Identities:             identityService,
 		Repositories:           repositoryService,
+		BuildAgents:            agents,
 		Pipelines:              pipelineService,
 		ProjectTransfers:       projecttransfer.New(resources.Database, logger),
 		ProjectResources:       projectresource.New(resources.Database, accessService, logger),

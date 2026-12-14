@@ -29,6 +29,7 @@ interface WorkflowRuntimeVersion {
   recommended: boolean
   legacy?: boolean
   installed: boolean
+  on_agent?: boolean
   preparation_status?: 'preparing' | 'failed'
   preparation_message?: string
 }
@@ -78,7 +79,7 @@ const activeCategoryName = computed(() => categories.value.find(item => item.key
 const requiresRuntime = computed(() => ['go', 'nodejs', 'python'].includes(activeCategory.value))
 const runtimeIsPreparing = computed(() => preparingRuntime.value || selectedRuntime.value?.preparation_status === 'preparing')
 const busy = computed(() => creating.value)
-const canConfirm = computed(() => canUse('workflow.create') && !loading.value && selectedPreset.value?.category === activeCategory.value && (!requiresRuntime.value || Boolean(selectedRuntime.value?.installed)))
+const canConfirm = computed(() => canUse('workflow.create') && !loading.value && selectedPreset.value?.category === activeCategory.value && (!requiresRuntime.value || Boolean(selectedRuntime.value?.installed || selectedRuntime.value?.on_agent)))
 
 interface PresetRequestScope {
   identity: string
@@ -171,6 +172,7 @@ function stepIcon(type: string) {
 }
 
 function runtimeStatusLabel(item: WorkflowRuntimeVersion) {
+  if (item.on_agent) return '由构建机准备'
   if (item.installed) return t('pipelinePreset.runtime.ready')
   if (item.preparation_status === 'preparing') return t('pipelinePreset.runtime.preparing')
   return t('pipelinePreset.runtime.missing')
@@ -433,8 +435,9 @@ onBeforeUnmount(() => {
                   </span>
                 </a-select-option>
               </a-select>
+              <span v-if="selectedRuntime?.on_agent" class="runtime-ready">执行时由构建机准备镜像</span>
               <a-button
-                v-if="selectedRuntime && !selectedRuntime.installed && canExecute"
+                v-else-if="selectedRuntime && !selectedRuntime.installed && canExecute"
                 :loading="runtimeIsPreparing"
                 :disabled="loadingRuntimes"
                 @click="prepareSelectedRuntime"

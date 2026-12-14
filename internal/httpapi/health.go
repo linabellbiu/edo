@@ -57,7 +57,9 @@ func (h healthHandler) ready(c *gin.Context) {
 		checks["nats"] = "failed"
 		h.logFailure(c, "nats", err)
 	}
-	if h.builder != nil {
+	if h.builder == nil {
+		delete(checks, "builder")
+	} else {
 		if err := h.builder.PingBuilder(checkCtx); err != nil {
 			degraded = true
 			checks["builder"] = "unavailable"

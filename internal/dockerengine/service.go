@@ -558,6 +558,9 @@ func IsLocalEndpointID(id string) bool {
 }
 
 func (s *Service) localEndpoint(ctx context.Context) (model.DockerEndpoint, error) {
+	if s.config.AgentOnly {
+		return model.DockerEndpoint{}, ErrEndpointNotFound
+	}
 	// 内置标识只定位当前运行时，不能代替当前项目真实拥有的主机授权。
 	var host model.Host
 	err := s.db.WithContext(ctx).Where("uuid = ? AND mode = ? AND is_builtin = ? AND is_active = ?",
@@ -611,6 +614,9 @@ func (s *Service) builderExecutionClient() (*client.Client, error) {
 }
 
 func (s *Service) builderClient(requestTimeout time.Duration) (*client.Client, error) {
+	if s.config.AgentOnly {
+		return nil, ErrEndpointNotFound
+	}
 	host := strings.TrimSpace(s.config.DockerBuilderHost)
 	certPath := strings.TrimSpace(s.config.DockerBuilderTLSCertPath)
 	options := []client.Opt{

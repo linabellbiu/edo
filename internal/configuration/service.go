@@ -157,7 +157,7 @@ func NewService(db *gorm.DB, secrets *secret.Manager) *Service {
 }
 
 func (s *Service) List(ctx context.Context, namespace string, environment model.EnvironmentType) ([]View, error) {
-	query := s.db.WithContext(ctx).Order("namespace ASC").Order("environment ASC").Order(clause.OrderByColumn{Column: clause.Column{Name: "key"}})
+	query := s.db.WithContext(ctx).Where("namespace <> ?", agentNamespace).Order("namespace ASC").Order("environment ASC").Order(clause.OrderByColumn{Column: clause.Column{Name: "key"}})
 	if namespace != "" {
 		query = query.Where("namespace = ?", strings.TrimSpace(namespace))
 	}
@@ -219,7 +219,7 @@ func (s *Service) Update(ctx context.Context, id, actorID string, input UpdateIn
 	var updated model.Configuration
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var current model.Configuration
-		if err := tx.First(&current, "uuid = ?", id).Error; err != nil {
+		if err := tx.First(&current, "uuid = ? AND namespace <> ?", id, agentNamespace).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrConfigurationNotFound
 			}
@@ -270,7 +270,7 @@ func (s *Service) SetActive(ctx context.Context, id, actorID string, active bool
 	}
 	var updated model.Configuration
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.First(&updated, "uuid = ?", id).Error; err != nil {
+		if err := tx.First(&updated, "uuid = ? AND namespace <> ?", id, agentNamespace).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrConfigurationNotFound
 			}
@@ -306,7 +306,7 @@ func (s *Service) Revisions(ctx context.Context, id string, limit int) ([]Revisi
 		limit = 50
 	}
 	var count int64
-	if err := s.db.WithContext(ctx).Model(&model.Configuration{}).Where("uuid = ?", id).Count(&count).Error; err != nil {
+	if err := s.db.WithContext(ctx).Model(&model.Configuration{}).Where("uuid = ? AND namespace <> ?", id, agentNamespace).Count(&count).Error; err != nil {
 		return nil, fmt.Errorf("查询配置失败: %w", err)
 	}
 	if count == 0 {
@@ -681,11 +681,15 @@ func (s *Service) updateSystemJSONSettings(
 	actorID, key, value string,
 	expectedVersion int,
 ) (model.Configuration, error) {
+	return s.updateJSONSettings(ctx, actorID, systemNamespace, key, value, expectedVersion)
+}
+
+func (s *Service) updateJSONSettings(ctx context.Context, actorID, namespace, key, value string, expectedVersion int) (model.Configuration, error) {
 	var updated model.Configuration
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var current model.Configuration
 		err := tx.Where(
-			map[string]any{"namespace": systemNamespace, "environment": model.EnvironmentGlobal, "key": key},
+			map[string]any{"namespace": namespace, "environment": model.EnvironmentGlobal, "key": key},
 		).First(&current).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			if expectedVersion != 0 {
@@ -693,7 +697,7 @@ func (s *Service) updateSystemJSONSettings(
 			}
 			now := time.Now().UTC()
 			current = model.Configuration{
-				ID: uuid.NewString(), Namespace: systemNamespace, Environment: model.EnvironmentGlobal,
+				ID: uuid.NewString(), Namespace: namespace, Environment: model.EnvironmentGlobal,
 				Key: key, Value: value, Version: 1, IsActive: true,
 				CreatedBy: actorID, UpdatedBy: actorID, CreatedAt: now, UpdatedAt: now,
 			}

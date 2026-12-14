@@ -16,6 +16,7 @@ import (
 	"edo/internal/assistant"
 	"edo/internal/audit"
 	"edo/internal/auth"
+	"edo/internal/buildagent"
 	"edo/internal/config"
 	"edo/internal/configuration"
 	"edo/internal/credential"
@@ -46,6 +47,7 @@ import (
 )
 
 type Dependencies struct {
+	BuildAgents            *buildagent.Hub
 	Environment            string
 	Database               *sql.DB
 	Redis                  Pinger
@@ -113,6 +115,9 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	router.Use(requestID(), securityHeaders(), recovery(deps.Logger), accessLog(deps.Logger, deps.RuntimeLogs), requireWebSocketOrigin(deps.Logger))
 
 	health := healthHandler{database: deps.Database, redis: deps.Redis, nats: deps.NATS, builder: deps.Docker, logger: deps.Logger}
+	if deps.BuildAgents.Required() {
+		health.builder = nil
+	}
 	api := router.Group("/api/v1")
 	api.GET("/health/live", health.live)
 	api.GET("/health/ready", health.ready)
@@ -138,6 +143,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	protected.Use(requireAuth(deps.Accounts, deps.Sessions, deps.Logger, deps.AuthConfig.CookieName))
 	protected.Use(auditRejectedProjectScope(deps.Audits, deps.Logger))
 	protected.Use(projectScope(deps.Access, deps.Logger))
+	registerBuildAgentRoutes(api, protected, deps)
 	registerSQLChangeRoutes(protected, deps)
 	projectAPI := projectHandler{service: deps.Access, logger: deps.Logger}
 	protected.GET("/projects", projectAPI.list)

@@ -1008,3 +1008,8 @@ func buildExecutionEnvironment(options BuildOptions) map[string]string {
 	}
 	return values
 }
+
+// MatchesAgentImage 核对回传的不可变镜像是否属于本次指定的仓库。
+func MatchesAgentImage(image string, result BuiltImage) bool {
+	return result.SizeBytes >= 0 && matchingRepoDigest(image, []string{result.ImageRef}) != ""
+}

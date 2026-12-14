@@ -104,6 +104,8 @@ Kubernetes 工作区按集群和命名空间浏览节点、工作负载、配置
 
 Web 和 Go API 分别运行，Web 提供页面并转发 API 与 WebSocket。Go API 只运行一个进程，同时处理接口和后台任务。
 
+云端只运行控制面、内网构建机主动领取任务的部署方式见[独立构建机](docs/build-agents.md)。可按项目启用，默认长轮询 5 秒、心跳 5 秒、离线判定 10 秒。
+
 默认 Compose 一起管理 Web、API、PostgreSQL 18、Redis、NATS JetStream 和 Docker 构建器，只有 Web 的 `8080` 端口对外开放。构建器需要特权模式，在独立容器中运行 Docker，通过 mTLS 与 API 通信，不挂载宿主机 Docker Socket。
 
 日常查看状态和日志：

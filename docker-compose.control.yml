@@ -1,0 +1,16 @@
+# 与 docker-compose.yml 合并使用。控制面保留调度及流水线状态，不启动特权构建器。
+services:
+  docker-builder:
+    profiles: ["embedded-builder"]
+  api:
+    environment:
+      EDO_AGENT_ONLY: "true"
+      EDO_DOCKER_BUILDER_HOST: ""
+      EDO_DOCKER_BUILDER_TLS_CERT_PATH: ""
+      EDO_DOCKER_BUILDER_POOLS: ""
+    depends_on:
+      docker-builder:
+        required: false
+    volumes: !override
+      - ./data:/app/data
+      - ${EDO_DEPLOY_HOST_DIRECTORY:-${HOME}/edo/deply}:/app/data/edo/deply

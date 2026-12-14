@@ -10,6 +10,7 @@ import { apiErrorMessage } from "@/api/resources";
 import PageToolbar from "@/components/PageToolbar.vue";
 import IdentityProvidersView from "@/views/IdentityProvidersView.vue";
 import AssistantSettings from "@/components/AssistantSettings.vue";
+import BuildAgentSettings from "@/components/BuildAgentSettings.vue";
 import InterfaceSettings from "@/components/InterfaceSettings.vue";
 import { useAuthStore } from "@/stores/auth";
 import type { BuiltinVariableCatalog, BuiltinVariableDefinition } from "@/types/builtinVariables";
@@ -117,6 +118,7 @@ const sections = computed(() => [
     ? [
         { key: "logs", label: "日志设置" },
         { key: "storage", label: t("runtimeSettings.storage") },
+        { key: "build-agents", label: "构建设置" },
       ]
     : []),
   ...(canIdentity.value ? [{ key: "identity", label: "登录方式" }] : []),
@@ -478,6 +480,7 @@ onMounted(() => {
         </div>
       </a-spin>
     </article>
+    <BuildAgentSettings v-if="active === 'build-agents' && canConfig" :key="directoryContext" :editable="canUpdate" />
     <template v-if="active === 'storage'">
       <article v-if="runtimeDirectories" class="setting-card vben-card">
         <header>

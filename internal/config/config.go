@@ -130,6 +130,7 @@ type Git struct {
 }
 
 type Runtime struct {
+	AgentOnly                bool          `env:"EDO_AGENT_ONLY"`
 	ConnectTimeout           time.Duration `env:"EDO_RUNTIME_CONNECT_TIMEOUT"`
 	RequestTimeout           time.Duration `env:"EDO_RUNTIME_REQUEST_TIMEOUT"`
 	TerminalMaxDuration      time.Duration `env:"EDO_RUNTIME_TERMINAL_MAX_DURATION"`
@@ -263,14 +264,7 @@ func Load() (Config, error) {
 			Directory:      defaultGitDirectory,
 			CacheDirectory: defaultGitCacheDirectory,
 		},
-		Runtime: Runtime{
-			ConnectTimeout:      10 * time.Second,
-			RequestTimeout:      30 * time.Second,
-			TerminalMaxDuration: 2 * time.Hour,
-			BuilderGCInterval:   24 * time.Hour,
-			BuilderGCKeep:       7 * 24 * time.Hour,
-			BuilderGCMaxBytes:   5 * 1024 * 1024 * 1024,
-		},
+		Runtime:   defaultRuntime(),
 		Scheduler: Scheduler{PollInterval: defaultSchedulerPoll},
 		Artifacts: Artifacts{
 			BuildDirectory: defaultBuildDirectory,
@@ -495,4 +489,25 @@ func validDockerBuilderHost(value string) bool {
 	default:
 		return false
 	}
+}
+
+func defaultRuntime() Runtime {
+	return Runtime{
+		ConnectTimeout:      10 * time.Second,
+		RequestTimeout:      30 * time.Second,
+		TerminalMaxDuration: 2 * time.Hour,
+		BuilderGCInterval:   24 * time.Hour,
+		BuilderGCKeep:       7 * 24 * time.Hour,
+		BuilderGCMaxBytes:   5 * 1024 * 1024 * 1024,
+	}
+}
+
+// AgentRuntime 独立构建进程无需访问数据库、队列和控制面的密钥。
+func AgentRuntime() (Runtime, error) {
+	cfg := defaultRuntime()
+	if err := env.Parse(&cfg); err != nil || !validDockerBuilderRuntime(cfg.DockerBuilderHost, cfg.DockerBuilderTLSCertPath) || cfg.ConnectTimeout <= 0 || cfg.RequestTimeout <= 0 || cfg.BuilderGCInterval < 0 || cfg.BuilderGCKeep < 0 || cfg.BuilderGCMaxBytes < 0 {
+		return Runtime{}, fmt.Errorf("构建机运行配置无效")
+	}
+	cfg.DockerBuilderPools = ""
+	return cfg, nil
 }

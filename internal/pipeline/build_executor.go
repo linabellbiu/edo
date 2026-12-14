@@ -18,6 +18,7 @@ import (
 	"gorm.io/gorm"
 
 	"edo/internal/artifact"
+	"edo/internal/buildagent"
 	"edo/internal/cicd"
 	"edo/internal/credential"
 	"edo/internal/dockerengine"
@@ -29,6 +30,7 @@ import (
 var errProjectBuild = errors.New("项目构建器执行失败，请检查构建日志")
 
 type buildExecutionContext struct {
+	agent                bool
 	run                  model.PipelineRun
 	node                 model.WorkflowNode
 	snapshot             workflowSnapshot
@@ -108,6 +110,19 @@ func (s *Service) executeBuildTask(ctx context.Context, payload BuildTaskPayload
 				return s.finishBuildTaskFailure(ctx, runningState, false, "记录任务结果失败", err)
 			}
 			return nil
+		}
+	}
+	// 已下发的任务可能仍在内网运行，重投消息只能恢复已有制品。
+	if prepared.run.Stage == "agent_running" {
+		return s.finishBuildTaskFailure(ctx, runningState, false, "构建机任务已下发，结果尚未确认，请核对构建机后手动重试", buildagent.ErrUnavailable)
+	}
+	prepared.agent = s.agents.Enabled(prepared.run.ProjectID) && prepared.node.Config.Migration == nil
+	if prepared.agent && prepared.node.Type == model.WorkflowNodeBuild {
+		switch {
+		case prepared.plan.Kind == model.BuildPlanDockerfile && prepared.plan.ImageRegistryID == "":
+			return s.finishBuildTaskFailure(ctx, runningState, false, "请先为独立构建机的镜像构建选择镜像仓库", buildagent.ErrInvalid)
+		case strings.Contains(prepared.plan.Platform, ","):
+			return s.finishBuildTaskFailure(ctx, runningState, false, "独立构建机每次支持一个目标架构，请拆分多架构任务", buildagent.ErrInvalid)
 		}
 	}
 	if err := s.updateExecutionPhase(ctx, &prepared.run, "checkout", "正在准备已固定 Commit 的隔离工作区"); err != nil {
@@ -271,7 +286,7 @@ func (s *Service) resumeCompletedBuildTask(ctx context.Context, payload BuildTas
 }
 
 func buildTaskCanRetry(prepared *buildExecutionContext) bool {
-	return prepared != nil && prepared.node.Type == model.WorkflowNodeBuild && prepared.plan.Kind == model.BuildPlanDockerfile
+	return prepared != nil && !prepared.agent && prepared.node.Type == model.WorkflowNodeBuild && prepared.plan.Kind == model.BuildPlanDockerfile
 }
 
 func (s *Service) finishBuildTaskFailure(
@@ -520,7 +535,7 @@ func (s *Service) executePipelineBuild(ctx context.Context, prepared *buildExecu
 		}
 		metadata.ProducerKind = model.BuildRunProducerDockerfile
 		var builder *dockerengine.BuilderLease
-		if prepared.plan.ImageRegistryID != "" && s.docker.HasProjectBuilders(prepared.run.ProjectID) {
+		if !prepared.agent && prepared.plan.ImageRegistryID != "" && s.docker.HasProjectBuilders(prepared.run.ProjectID) {
 			if err = s.updateExecutionPhase(ctx, &prepared.run, "build", "正在等待项目构建器"); err != nil {
 				return nil, err
 			}
@@ -641,7 +656,18 @@ func (s *Service) executePipelineBuild(ctx context.Context, prepared *buildExecu
 		if builder != nil {
 			build = builder.BuildAndPushArtifactWithOptions
 		}
-		builtImage, err := build(ctx, contextDirectory, dockerfile, image, auth, options, timeout, output)
+		var builtImage dockerengine.BuiltImage
+		if prepared.agent {
+			var res buildagent.Result
+			res, err = s.executeOnAgent(ctx, prepared, buildagent.Work{
+				Directory: contextDirectory, Out: output, Definition: buildagent.Definition{
+					Image: image, Dockerfile: dockerfile, Registry: auth, Options: options, Timeout: timeout,
+				},
+			})
+			builtImage = res.Image
+		} else {
+			builtImage, err = build(ctx, contextDirectory, dockerfile, image, auth, options, timeout, output)
+		}
 		if builder != nil {
 			builder.Release(err)
 			if err != nil {
@@ -776,7 +802,11 @@ func (s *Service) executePipelineShell(
 		reportPaths = append(reportPaths, config.Paths...)
 	}
 	cacheKey, cacheRoot, cacheOutput := "", "", ""
-	if workspaceBuild {
+	if workspaceBuild && prepared.agent {
+		// 自定义构建仍从项目根目录执行。工具链与 Agent 进程隔离，脚本不能读取登记令牌。
+		runtimeImage = s.agents.WorkspaceImage(prepared.run.ProjectID)
+		s.appendRunLog(ctx, prepared.run.ID, stage, "info", "构建机工作区工具链 "+runtimeImage)
+	} else if workspaceBuild {
 		runtimeImage = workspaceBuildCacheIdentity()
 	}
 	if config := prepared.node.Config.Cache; config != nil {
@@ -825,7 +855,12 @@ func (s *Service) executePipelineShell(
 	}
 	systemEnvironment["EDO_UPSTREAM_ARTIFACTS_JSON"] = upstream
 	run := runWorkspaceBuild
-	if !workspaceBuild {
+	if prepared.agent {
+		run = func(taskCtx context.Context, input dockerengine.ScriptContainerInput) (dockerengine.ScriptContainerResult, error) {
+			r, err := s.executeOnAgent(taskCtx, prepared, buildagent.Work{Definition: buildagent.Definition{Script: &input, Timeout: input.Timeout}})
+			return r.Script, err
+		}
+	} else if !workspaceBuild {
 		run = s.scriptRunner.RunScriptContainer
 	} else {
 		s.appendRunLog(ctx, prepared.run.ID, stage, "info", "在本次任务的独立工作区执行，使用 EDO 所在环境已有工具链")
@@ -888,6 +923,29 @@ func (s *Service) executePipelineShell(
 		s.appendRunLog(ctx, prepared.run.ID, stage, "info", "脚本运行镜像已固定为 "+result.ImageID)
 	}
 	return result, nil
+}
+
+func (s *Service) executeOnAgent(ctx context.Context, p *buildExecutionContext, w buildagent.Work) (buildagent.Result, error) {
+	if err := s.updateExecutionPhase(ctx, &p.run, "agent_waiting", "正在等待项目内可用的构建机"); err != nil {
+		return buildagent.Result{}, err
+	}
+	w.Start = func(name string) error {
+		if err := s.requirePipelineExecutionPermission(ctx, p.run, p.snapshot); err != nil {
+			return err
+		}
+		return s.updateExecutionPhase(ctx, &p.run, "agent_running", "已分配构建机 "+name)
+	}
+	r, err := s.agents.Execute(ctx, p.run.ProjectID, w)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			s.appendRunLog(ctx, p.run.ID, "build", "error", "构建机等待或执行超时，请检查在线状态、目标架构和可用并发")
+		}
+		return r, errors.Join(errProjectBuild, err)
+	}
+	if err = s.requirePipelineExecutionPermission(ctx, p.run, p.snapshot); err != nil {
+		return buildagent.Result{}, err
+	}
+	return r, nil
 }
 
 func sensitiveVariableValues(values map[string]string) []string {

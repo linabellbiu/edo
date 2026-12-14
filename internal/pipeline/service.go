@@ -28,6 +28,7 @@ import (
 	"edo/internal/access"
 	"edo/internal/applifetime"
 	"edo/internal/artifact"
+	"edo/internal/buildagent"
 	"edo/internal/credential"
 	"edo/internal/database"
 	"edo/internal/deployment"
@@ -143,6 +144,7 @@ type Service struct {
 	repositories           *repository.Service
 	secrets                *secret.Manager
 	docker                 *dockerengine.Service
+	agents                 *buildagent.Hub
 	scriptRunner           scriptContainerRunner
 	artifacts              *artifact.Service
 	deployments            *deployment.Service
@@ -162,6 +164,8 @@ func NewService(db *gorm.DB, repositories *repository.Service, secrets *secret.M
 }
 
 func (s *Service) ConfigureRealtime(bus *realtime.Bus) { s.realtime = bus }
+
+func (s *Service) ConfigureBuildAgents(hub *buildagent.Hub) { s.agents = hub }
 
 func (s *Service) ConfigureExecution(docker *dockerengine.Service, deployments *deployment.Service, logger *slog.Logger) {
 	s.docker, s.scriptRunner, s.workflowRuntimes, s.deployments = docker, docker, docker, deployments

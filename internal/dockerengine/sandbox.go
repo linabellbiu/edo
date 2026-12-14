@@ -396,6 +396,9 @@ func validScriptPlatform(value string) bool {
 	return value == "" || value == "linux/amd64" || value == "linux/arm64"
 }
 
+// ValidRuntimeImage 与普通脚本共用固定镜像标签或摘要校验。
+func ValidRuntimeImage(value string) bool { return validPinnedRuntimeImage(value) }
+
 func validPinnedRuntimeImage(value string) bool {
 	if value == "" || len(value) > 512 {
 		return false
@@ -630,10 +633,31 @@ func createScriptSourceArchiveWithLimits(
 			_ = os.Remove(name)
 		}
 	}()
-	writer := tar.NewWriter(archive)
+	err = writeSourceArchive(ctx, archive, sourceDirectory, maximumBytes, maximumFiles)
+	if err != nil {
+		return nil, fmt.Errorf("打包脚本源码失败: %w", err)
+	}
+	if _, err := archive.Seek(0, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("读取脚本源码归档失败: %w", err)
+	}
+	removeArchive = false
+	return archive, nil
+}
+
+// WriteAgentSource 直接向连接写入源码，避免控制面再保存一份完整归档。
+func WriteAgentSource(ctx context.Context, target io.Writer, root string) error {
+	dir, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return err
+	}
+	return writeSourceArchive(ctx, target, dir, maximumBuildContextSize, maximumScriptSourceFiles)
+}
+
+func writeSourceArchive(ctx context.Context, target io.Writer, sourceDirectory string, maximumBytes int64, maximumFiles int) error {
+	writer := tar.NewWriter(target)
 	var totalSize int64
 	entryCount := 0
-	err = filepath.WalkDir(sourceDirectory, func(filePath string, entry os.DirEntry, walkErr error) error {
+	err := filepath.WalkDir(sourceDirectory, func(filePath string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -648,7 +672,7 @@ func createScriptSourceArchiveWithLimits(
 			return writeScriptSourceHeader(writer, filePath, "src", sourceDirectory, &totalSize, maximumBytes)
 		}
 		relative = filepath.ToSlash(relative)
-		if relative == ".git" || strings.HasPrefix(relative, ".git/") {
+		if entry.Name() == ".git" {
 			if entry.IsDir() {
 				return filepath.SkipDir
 			}
@@ -663,14 +687,7 @@ func createScriptSourceArchiveWithLimits(
 	if closeErr := writer.Close(); err == nil {
 		err = closeErr
 	}
-	if err != nil {
-		return nil, fmt.Errorf("打包脚本源码失败: %w", err)
-	}
-	if _, err := archive.Seek(0, io.SeekStart); err != nil {
-		return nil, fmt.Errorf("读取脚本源码归档失败: %w", err)
-	}
-	removeArchive = false
-	return archive, nil
+	return err
 }
 
 func writeScriptSourceHeader(
@@ -827,6 +844,19 @@ func copyScriptArtifact(
 }
 
 func extractScriptArtifact(source io.Reader, outputDirectory, sourceName string, maximumBytes int64) (string, error) {
+	return extractArchive(source, outputDirectory, sourceName, maximumBytes, false)
+}
+
+// ExtractAgentArchive 只允许源码带内部相对链接。回传制品沿用容器产物的严格检查。
+func ExtractAgentArchive(source io.Reader, outputDirectory string, isSource bool) (string, error) {
+	if isSource {
+		return extractArchive(source, outputDirectory, "src", maximumBuildContextSize, true)
+	}
+	return extractScriptArtifact(source, outputDirectory, "result", maximumBuildContextSize)
+}
+
+func extractArchive(source io.Reader, outputDirectory, sourceName string, maximumBytes int64, allowLinks bool) (string, error) {
+	var links []*tar.Header
 	if !emptyDirectory(outputDirectory) || maximumBytes < 1 {
 		return "", ErrScriptArtifact
 	}
@@ -863,6 +893,11 @@ func extractScriptArtifact(source io.Reader, outputDirectory, sourceName string,
 			return "", ErrScriptArtifact
 		}
 		switch header.Typeflag {
+		case tar.TypeSymlink:
+			if !allowLinks || path.IsAbs(header.Linkname) || strings.ContainsAny(header.Linkname, "\\\x00") || !strings.HasPrefix(path.Join(path.Dir(cleaned), header.Linkname), "src/") {
+				return "", ErrScriptArtifact
+			}
+			links = append(links, header)
 		case tar.TypeDir:
 			if err := os.MkdirAll(destination, safeArtifactMode(header.Mode, true)); err != nil {
 				return "", fmt.Errorf("创建脚本构建产物目录失败: %w", err)
@@ -906,6 +941,29 @@ func extractScriptArtifact(source io.Reader, outputDirectory, sourceName string,
 	result := filepath.Join(outputDirectory, filepath.FromSlash(name))
 	if _, err := os.Lstat(result); err != nil {
 		return "", ErrScriptArtifact
+	}
+	// 所有普通文件落盘后再建链接，防止后续条目穿过链接写入工作区之外。
+	if len(links) > 0 {
+		root, err := os.OpenRoot(result)
+		if err != nil {
+			return "", err
+		}
+		defer root.Close()
+		for _, header := range links {
+			name, ok := strings.CutPrefix(path.Clean(header.Name), "src/")
+			if !ok {
+				return "", ErrScriptArtifact
+			}
+			if err := root.Symlink(header.Linkname, name); err != nil {
+				return "", err
+			}
+		}
+		for _, header := range links {
+			name := strings.TrimPrefix(path.Clean(header.Name), "src/")
+			if _, err := root.Stat(name); err != nil {
+				return "", ErrScriptArtifact
+			}
+		}
 	}
 	return result, nil
 }

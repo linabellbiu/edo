@@ -14,3 +14,6 @@ AGENTS.md
 .DS_Store
 dump.rdb
 nohup.out
+
+# 独立构建机的一次性登记令牌
+edo-agent-token*

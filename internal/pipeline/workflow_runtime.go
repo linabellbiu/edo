@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"edo/internal/database"
 	"edo/internal/dockerengine"
 )
 
@@ -16,6 +17,7 @@ var (
 )
 
 type WorkflowRuntimeVersion struct {
+	OnAgent            bool   `json:"on_agent,omitempty"`
 	Language           string `json:"language"`
 	Version            string `json:"version"`
 	Image              string `json:"image"`
@@ -72,6 +74,11 @@ func (s *Service) ConfigureWorkflowRuntimeManager(manager WorkflowRuntimeManager
 	s.workflowRuntimes = manager
 }
 
+func (s *Service) runtimeOnAgent(ctx context.Context) bool {
+	scope, _ := database.DepartmentScopeFromContext(ctx)
+	return s.agents.Enabled(scope.ProjectID)
+}
+
 func (s *Service) ListWorkflowRuntimeVersions(ctx context.Context, language string) ([]WorkflowRuntimeVersion, error) {
 	language = strings.ToLower(strings.TrimSpace(language))
 	versions, ok := workflowRuntimeVersions[language]
@@ -83,6 +90,12 @@ func (s *Service) ListWorkflowRuntimeVersions(ctx context.Context, language stri
 	}
 	result := make([]WorkflowRuntimeVersion, len(versions))
 	copy(result, versions)
+	if s.runtimeOnAgent(ctx) {
+		for i := range result {
+			result[i].OnAgent = true
+		}
+		return result, nil
+	}
 	for i := range result {
 		status, err := s.workflowRuntimes.InspectScriptRuntimeImage(ctx, result[i].Image)
 		if err != nil {
@@ -111,6 +124,10 @@ func (s *Service) StartPrepareWorkflowRuntimeVersion(ctx context.Context, langua
 	}
 	if s.workflowRuntimes == nil {
 		return nil, ErrWorkflowRuntimeUnavailable
+	}
+	if s.runtimeOnAgent(ctx) {
+		runtime.OnAgent = true
+		return &runtime, nil
 	}
 	status, err := s.workflowRuntimes.InspectScriptRuntimeImage(ctx, runtime.Image)
 	if err != nil {
@@ -188,6 +205,10 @@ func (s *Service) PrepareWorkflowRuntimeVersion(ctx context.Context, language, v
 	if s.workflowRuntimes == nil {
 		return nil, ErrWorkflowRuntimeUnavailable
 	}
+	if s.runtimeOnAgent(ctx) {
+		runtime.OnAgent = true
+		return &runtime, nil
+	}
 	status, err := s.workflowRuntimes.PrepareScriptRuntimeImage(ctx, runtime.Image)
 	if err != nil {
 		if s.logger != nil {
@@ -206,6 +227,10 @@ func (s *Service) requirePreparedWorkflowRuntime(ctx context.Context, language, 
 	runtime, ok := findWorkflowRuntimeVersion(language, version)
 	if !ok {
 		return WorkflowRuntimeVersion{}, ErrInvalidWorkflowRuntime
+	}
+	if s.runtimeOnAgent(ctx) {
+		runtime.OnAgent = true
+		return runtime, nil
 	}
 	if s.workflowRuntimes == nil {
 		return WorkflowRuntimeVersion{}, ErrWorkflowRuntimeUnavailable

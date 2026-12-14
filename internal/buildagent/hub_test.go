@@ -1,0 +1,325 @@
+package buildagent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"edo/internal/config"
+	"edo/internal/configuration"
+	"edo/internal/database"
+	"edo/internal/dockerengine"
+	"edo/internal/testutil"
+)
+
+const project = "00000000-0000-4000-8000-000000000111"
+
+func newTestHub(t *testing.T) *Hub {
+	t.Helper()
+	db, err := testutil.OpenDatabase(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close(db) })
+	if err = database.Migrate(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	h, err := New(t.Context(), configuration.NewService(db, nil), slog.Default(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+func modify(t *testing.T, h *Hub, action, id string, u Update) string {
+	t.Helper()
+	v := h.View(project).Version
+	u.Version = &v
+	if u.Enabled == nil {
+		u.Enabled = new(true)
+	}
+	if u.Timing == (Timing{}) {
+		u.Timing = DefaultTiming()
+	}
+	token, err := h.Mutate(t.Context(), project, uuid.NewString(), action, id, u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+func TestAgentSettingsIsolation(t *testing.T) {
+	h := newTestHub(t)
+	if h.View(project).Timing != (Timing{5, 5, 10}) || h.Enabled(project) {
+		t.Fatal("初始值异常")
+	}
+	token := modify(t, h, "add", "", Update{Name: "arm", Capacity: 2})
+	id := h.authenticate(token)
+	if id == "" || h.authenticate(token+"x") != "" || len(h.View("other").Nodes) != 0 {
+		t.Fatal("身份或项目隔离失败")
+	}
+	if _, err := h.Mutate(t.Context(), "other", uuid.NewString(), "remove", id, Update{Version: new(1)}); !errors.Is(err, ErrMissing) {
+		t.Fatal(err)
+	}
+	if _, err := h.Mutate(t.Context(), project, uuid.NewString(), "settings", "", Update{Version: new(1), Timing: Timing{5, 5, 5}, Enabled: new(true)}); !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+	if _, err := h.Mutate(t.Context(), project, uuid.NewString(), "settings", "", Update{Version: new(0), Timing: DefaultTiming(), Enabled: new(true)}); !errors.Is(err, configuration.ErrVersionConflict) {
+		t.Fatal(err)
+	}
+	modify(t, h, "settings", "", Update{Timing: Timing{30, 3, 9}})
+	raw, _, err := h.service.BuildAgentConfig(t.Context())
+	if err != nil || strings.Contains(raw, token) {
+		t.Fatal("不应保存明文令牌", err)
+	}
+	body, _ := json.Marshal(h.View(project))
+	if bytes.Contains(body, []byte("hash")) || bytes.Contains(body, []byte(token)) {
+		t.Fatal("状态信息泄露凭据")
+	}
+	if rows, err := h.service.List(t.Context(), "", ""); err != nil || len(rows) != 0 {
+		t.Fatal("内部设置可见", err)
+	}
+	again, err := New(t.Context(), h.service, slog.Default(), false)
+	if err != nil || again.authenticate(token) != id || !again.Enabled(project) || again.Enabled("other") || again.View(project).Timing != (Timing{30, 3, 9}) {
+		t.Fatal("重启后未恢复设置", err)
+	}
+	modify(t, again, "edit", id, Update{Name: "arm", Capacity: 1, Enabled: new(false)})
+	modify(t, again, "remove", id, Update{})
+	if again.authenticate(token) != "" {
+		t.Fatal("删除后令牌未撤销")
+	}
+}
+
+func TestLoadPlacementHeartbeatAndClaim(t *testing.T) {
+	h := newTestHub(t)
+	modify(t, h, "settings", "", Update{})
+	high := h.authenticate(modify(t, h, "add", "", Update{Name: "high", Capacity: 2}))
+	low := h.authenticate(modify(t, h, "add", "", Update{Name: "low", Capacity: 1}))
+	clock := time.Now()
+	h.now = func() time.Time { return clock }
+	for id, cpu := range map[string]float64{high: 82, low: 12} {
+		if _, err := h.beat(id, heartbeat{Metrics: Metrics{CPU: cpu, Memory: 20, Ready: true, Platform: "linux/amd64"}}); err != nil {
+			t.Fatal(err)
+		}
+		h.runtime[id].lastPoll = clock
+	}
+	if h.best(project, "", clock) != low || h.best(project, "linux/arm64", clock) != "" || h.best("other", "", clock) != "" {
+		t.Fatal("未按资源和负载选机")
+	}
+	j := &task{ctx: t.Context(), project: project, id: "one"}
+	h.jobs[j.id] = j
+	h.queue = []*task{j}
+	offer, err := h.poll(t.Context(), low)
+	if err != nil || offer.ID != j.id || h.best(project, "", clock) != high {
+		t.Fatal("预留容量异常", err)
+	}
+	if _, _, err := h.assigned(high, j.id, true); !errors.Is(err, ErrUnavailable) {
+		t.Fatal(err)
+	}
+	if _, _, err := h.assigned(low, j.id, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.assigned(low, j.id, true); !errors.Is(err, ErrUnavailable) {
+		t.Fatal("重复开始")
+	}
+	clock = clock.Add(10*time.Second - time.Nanosecond)
+	if !h.View(project).Nodes[1].Online {
+		t.Fatal("提前离线")
+	}
+	clock = clock.Add(time.Nanosecond)
+	if h.View(project).Nodes[1].Online || h.best(project, "", clock) != "" {
+		t.Fatal("离线时间异常")
+	}
+	if _, err := h.beat(high, heartbeat{Metrics: h.runtime[high].Metrics}); err != nil {
+		t.Fatal(err)
+	}
+	late := &task{ctx: t.Context(), project: project, id: "late", owner: high, assigned: clock.Add(-11 * time.Second)}
+	h.jobs[late.id] = late
+	h.runtime[high].active++
+	second, err := h.poll(t.Context(), high)
+	if err != nil || second.ID != late.id || j.owner != low || h.runtime[low].active != 1 {
+		t.Fatal("只允许收回尚未领取的任务", err)
+	}
+	if _, _, err = h.assigned(low, j.id, false); err != nil {
+		t.Fatal("断线后应允许原构建机回传", err)
+	}
+}
+
+func TestLongPollHotSettingsAndCancellation(t *testing.T) {
+	h := newTestHub(t)
+	id := h.authenticate(modify(t, h, "add", "", Update{Name: "first", Capacity: 2}))
+	modify(t, h, "settings", "", Update{Timing: Timing{30, 5, 10}})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	start := time.Now()
+	done := make(chan offer, 1)
+	go func() { o, _ := h.poll(ctx, id); done <- o }()
+	for ctx.Err() == nil {
+		h.mu.Lock()
+		waiting := h.runtime[id].polling
+		h.mu.Unlock()
+		if waiting {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	modify(t, h, "settings", "", Update{Timing: Timing{1, 2, 6}})
+	reply := <-done
+	if reply.Wait != 1 || reply.ID != "" || reply.Heartbeat != 2 || time.Since(start) < 950*time.Millisecond || ctx.Err() != nil {
+		t.Fatalf("长轮询热更新异常 %+v", reply)
+	}
+	b, err := h.beat(id, heartbeat{Metrics: Metrics{Ready: true, Platform: "linux/arm64"}, Tasks: []string{"old"}})
+	if err != nil || len(b.Cancel) != 1 || b.Cancel[0] != "old" {
+		t.Fatal("取消任务未通知", err)
+	}
+}
+
+func TestAgentLogSequenceAndResultValidation(t *testing.T) {
+	h := newTestHub(t)
+	token := modify(t, h, "add", "", Update{Name: "builder", Capacity: 1})
+	id := h.authenticate(token)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	j := &task{ctx: ctx, owner: id, id: "job", started: true, project: project, Work: Work{Out: &out, Definition: Definition{Image: "registry.example.org/team/app:v1"}}, done: make(chan Result, 1)}
+	h.jobs[j.id] = j
+	server := httptest.NewTLSServer(h)
+	defer server.Close()
+	a := &agent{client: server.Client(), base: server.URL + "/", token: token}
+	for range 2 {
+		if err := a.exchange(ctx, "log", "job", logChunk{Sequence: 1, Content: []byte("once")}, nil, time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.upload(ctx, "job", Result{Image: dockerengine.BuiltImage{ImageRef: "other.example.org/team/app@sha256:" + strings.Repeat("a", 64)}}, ""); !errors.Is(err, ErrUnavailable) {
+		t.Fatal("不应接受不同仓库的镜像", err)
+	}
+	if !(<-j.done).Failed || out.String() != "once" {
+		t.Fatal("日志或任务完成状态异常")
+	}
+}
+
+// 显式指定测试引擎时才创建一次性容器。断开首次日志与结果响应，确认只重传数据。
+func TestAgentDockerRoundTrip(t *testing.T) {
+	host := os.Getenv("EDO_TEST_AGENT_DOCKER_HOST")
+	if host == "" {
+		t.Skip("请指定隔离的本机测试引擎")
+	}
+	h := newTestHub(t)
+	token := modify(t, h, "add", "", Update{Name: "docker", Capacity: 2})
+	modify(t, h, "settings", "", Update{})
+	var starts, logs, results atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch filepath.Base(r.URL.Path) {
+		case "start":
+			starts.Add(1)
+		case "log":
+			if logs.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+		case "result":
+			if results.Add(1) == 1 {
+				io.Copy(io.Discard, r.Body)
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+		}
+		h.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	engine := dockerengine.NewService(nil, nil, config.Runtime{DockerBuilderHost: host, ConnectTimeout: 3 * time.Second, RequestTimeout: 5 * time.Second})
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	a := &agent{base: srv.URL + "/", client: srv.Client(), token: token, logger: slog.Default(), engine: engine, tasks: map[string]context.CancelFunc{}}
+	done := make(chan struct{})
+	go func() { a.loop(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "input"), []byte("from-control"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("internal"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	input := &dockerengine.ScriptContainerInput{Image: "alpine:3.22", WorkingDirectory: ".", SourceDirectory: dir, Timeout: time.Minute, Stdout: &stdout, Stderr: &stderr,
+		OutputDirectory: t.TempDir(), ArtifactPath: "output", CachePaths: []string{"deps"}, CacheOutputDirectory: t.TempDir(), ReportPaths: []string{"report"},
+		Script: "set -eu\ntest ! -e .git\nmkdir deps\ncp input deps/item\ncat input > output\necho ok > report\necho real-stdout\necho real-stderr >&2"}
+	r, err := h.Execute(ctx, project, Work{Definition: Definition{Script: input, Timeout: time.Minute}, Start: func(name string) error {
+		if name != "docker" {
+			return ErrInvalid
+		}
+		return nil
+	}})
+	if err != nil {
+		t.Fatalf("构建失败 %v stdout=%s stderr=%s", err, stdout.String(), stderr.String())
+	}
+	if starts.Load() != 1 || results.Load() != 2 || logs.Load() < 2 || !strings.Contains(stdout.String(), "real-stdout") || !strings.Contains(stderr.String(), "real-stderr") || string(r.Script.Reports["report"]) != "ok\n" {
+		t.Fatalf("回传失败 starts=%d results=%d logs=%d %s %s", starts.Load(), results.Load(), logs.Load(), stdout.String(), stderr.String())
+	}
+	for _, file := range []string{r.Script.ArtifactPath, filepath.Join(r.Script.CachePaths["deps"], "item")} {
+		if data, err := os.ReadFile(file); err != nil || string(data) != "from-control" {
+			t.Fatalf("制品或依赖缓存不正确 %v", err)
+		}
+	}
+}
+
+func TestWaitingAgentsReceiveDifferentJobsByLoad(t *testing.T) {
+	h := newTestHub(t)
+	modify(t, h, "settings", "", Update{})
+	first := h.authenticate(modify(t, h, "add", "", Update{Name: "first", Capacity: 2}))
+	second := h.authenticate(modify(t, h, "add", "", Update{Name: "second", Capacity: 2}))
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	type claim struct{ machine, job string }
+	replies := make(chan claim, 2)
+	for _, id := range []string{first, second} {
+		cpu := 45.0
+		if id == second {
+			cpu = 12
+		}
+		if _, err := h.beat(id, heartbeat{Metrics: Metrics{Ready: true, Platform: "linux/arm64", CPU: cpu, Memory: 30}}); err != nil {
+			t.Fatal(err)
+		}
+		go func() { next, _ := h.poll(ctx, id); replies <- claim{id, next.ID} }()
+		for {
+			h.mu.Lock()
+			ready := h.runtime[id].polling
+			h.mu.Unlock()
+			if ready {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatal(ctx.Err())
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	h.mu.Lock()
+	for _, key := range []string{"a", "b"} {
+		j := &task{ctx: ctx, id: key, project: project}
+		h.jobs[key] = j
+		h.queue = append(h.queue, j)
+	}
+	h.signal()
+	h.mu.Unlock()
+	got := map[string]string{}
+	for range 2 {
+		r := <-replies
+		got[r.job] = r.machine
+	}
+	if got["a"] != second || got["b"] != first || h.View(project).Queued != 0 {
+		t.Fatalf("请求先后顺序影响了分配 %v", got)
+	}
+}

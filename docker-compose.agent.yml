@@ -1,0 +1,51 @@
+# 每台内网构建机单独部署。无需开放入站端口，也不挂载宿主 Docker 套接字。
+name: edo-agent
+services:
+  agent:
+    image: uswccr.ccs.tencentyun.com/easydevops/edo:api-latest
+    command: ["agent"]
+    environment:
+      EDO_AGENT_URL: ${EDO_AGENT_URL:?请填写控制面的 HTTPS 地址}
+      EDO_DOCKER_BUILDER_HOST: tcp://docker-builder:2376
+      EDO_DOCKER_BUILDER_TLS_CERT_PATH: /certs/client
+      TMPDIR: /app/data
+    init: true
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    secrets:
+      - edo-agent
+    volumes:
+      - edo-builder-client-certs:/certs/client:ro
+      - edo-agent-work:/app/data
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    networks: [edo, edo-builder]
+    depends_on:
+      docker-builder:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+  docker-builder:
+    extends:
+      file: docker-compose.yml
+      service: docker-builder
+
+networks:
+  edo:
+  edo-builder:
+
+volumes:
+  edo-agent-work:
+  edo-builder-data:
+  edo-builder-client-certs:
+  edo-builder-ca-certs:
+
+secrets:
+  edo-agent:
+    file: ./edo-agent-token
