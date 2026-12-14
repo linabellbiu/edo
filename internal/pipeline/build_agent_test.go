@@ -3,25 +3,96 @@ package pipeline
 import (
 	"context"
 	"log/slog"
+	"net/http/cgi"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
+
+	git "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
 
 	"edo/internal/buildagent"
 	"edo/internal/configuration"
 	"edo/internal/model"
 )
 
+// 使用临时 Git 智能 HTTP 服务，固定旧提交后再推进主分支。
+func agentGitServer(t *testing.T) (*httptest.Server, string) {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "app")
+	repo, err := git.PlainInitWithOptions(dir, &git.PlainInitOptions{InitOptions: git.InitOptions{DefaultBranch: plumbing.NewBranchReferenceName("main")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := repo.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit := func(value string) string {
+		if err := os.WriteFile(filepath.Join(dir, "source"), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tree.Add("source"); err != nil {
+			t.Fatal(err)
+		}
+		sha, err := tree.Commit("source", &git.CommitOptions{Author: &object.Signature{Name: "测试", Email: "test@example.invalid", When: time.Now()}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sha.String()
+	}
+	pinned := commit("generated-by-agent")
+	commit("advanced-head")
+	path, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(&cgi.Handler{Path: path, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1"}})
+	t.Cleanup(srv.Close)
+	return srv, pinned
+}
+
 func TestAgentPipelineWorkspaceBuild(t *testing.T) {
 	host := os.Getenv("EDO_TEST_AGENT_DOCKER_HOST")
 	if host == "" {
 		t.Skip("请指定隔离的本机测试引擎")
 	}
-	node := model.WorkflowNode{ID: "remote-script", Name: "构建机脚本", Type: model.WorkflowNodeBuild, Config: model.WorkflowNodeConfig{BuildPlanID: "plan"}}
-	snapshot := workflowSnapshot{SchemaVersion: model.WorkflowSchemaVersion, Source: model.WorkflowNode{ID: "source", Type: model.WorkflowNodeTrigger}, Stages: []model.WorkflowStage{{ID: "build", Tasks: []model.WorkflowNode{node}}}, BuildPlans: map[string]workflowBuildPlanSnapshot{node.ID: buildPlanSnapshot(model.BuildPlan{ID: "plan", Kind: model.BuildPlanScript, TimeoutSeconds: 45, Script: "test -f /etc/alpine-release\ntest ! -e /run/secrets/edo-agent\nmkdir output\ncat source > output/result", ArtifactPath: "output"})}}
-	service, db, artifacts, run := newBuildExecutorTestRun(t, node, snapshot, map[string]string{"source": "generated-by-agent"})
+	node := model.WorkflowNode{ID: "remote-script", Name: "构建机脚本", Type: model.WorkflowNodeBuild, Config: model.WorkflowNodeConfig{BuildPlanID: "plan", Cache: &model.WorkflowCacheConfig{Key: "dependencies", Paths: []string{".cache"}, LockFiles: []string{"source"}}}}
+	snapshot := workflowSnapshot{SchemaVersion: model.WorkflowSchemaVersion, Source: model.WorkflowNode{ID: "source", Type: model.WorkflowNodeTrigger}, Stages: []model.WorkflowStage{{ID: "build", Tasks: []model.WorkflowNode{node}}}, BuildPlans: map[string]workflowBuildPlanSnapshot{node.ID: buildPlanSnapshot(model.BuildPlan{ID: "plan", Kind: model.BuildPlanScript, TimeoutSeconds: 45, Script: `set -eu
+test -f /etc/alpine-release
+test ! -e /run/secrets/edo-agent
+test ! -e /run/secrets/edo-agent-git
+test ! -e .git
+mkdir output
+cat source > output/result
+if [ -f .cache/item ]; then
+    cat .cache/item >> output/result
+else
+    mkdir .cache
+    printf '%s' '-cached' > .cache/item
+fi`, ArtifactPath: "output"})}}
+	service, db, artifacts, run := newBuildExecutorTestRun(t, node, snapshot, map[string]string{"source": "control-checkout-must-not-run"})
+	remote, sha := agentGitServer(t)
+	var component model.PipelineRunRepository
+	if err := db.Where("pipeline_run_id = ?", run.ID).First(&component).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.GitRepository{}).Where("uuid = ?", component.RepositoryID).Updates(map[string]any{"clone_url": remote.URL + "/app", "allow_insecure_http": true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&component).Update("commit_sha", sha).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&run).Update("commit_sha", sha).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EDO_AGENT_CACHE_DIRECTORY", t.TempDir())
+	t.Setenv("EDO_AGENT_GIT_DIRECTORY", "")
 	hub, err := buildagent.New(t.Context(), configuration.NewService(db, nil), slog.Default(), true)
 	if err != nil {
 		t.Fatal(err)
@@ -43,33 +114,55 @@ func TestAgentPipelineWorkspaceBuild(t *testing.T) {
 	t.Setenv("EDO_DOCKER_BUILDER_HOST", host)
 	t.Setenv("EDO_DOCKER_BUILDER_TLS_CERT_PATH", "")
 	t.Setenv("EDO_DOCKER_BUILDER_GC_INTERVAL", "0s")
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	done := make(chan error, 1)
-	go func() { done <- buildagent.Run(ctx, slog.Default()) }()
-	defer func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
+	execute := func(expected string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		done := make(chan error, 1)
+		go func() { done <- buildagent.Run(ctx, slog.Default()) }()
+		defer func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		}()
+		if err := service.ExecuteBuildTask(pipelineExecutionTestContext(ctx, run), BuildTaskPayload{PipelineRunID: run.ID, WorkflowNodeID: node.ID}, run.ExecutionJobID); err != nil {
+			t.Fatal(err)
 		}
-	}()
-	if err := service.ExecuteBuildTask(pipelineExecutionTestContext(ctx, run), BuildTaskPayload{PipelineRunID: run.ID, WorkflowNodeID: node.ID}, run.ExecutionJobID); err != nil {
+		var updated model.PipelineRun
+		if err := db.Where("uuid = ?", run.ID).First(&updated).Error; err != nil {
+			t.Fatal(err)
+		}
+		if updated.Status != model.PipelineRunSucceeded || updated.ArtifactID == "" {
+			t.Fatal("任务结果未落库", updated.Status, updated.Message)
+		}
+		_, output, err := artifacts.OpenDownload(ctx, updated.ArtifactID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer output.Close()
+		if data := readTarGzipFile(t, output, "result"); data != expected {
+			t.Fatal("接收的制品内容有误", data)
+		}
+		if _, err := os.Stat(filepath.Join(artifacts.BuildRoot(), "dependency-cache")); !os.IsNotExist(err) {
+			t.Fatal("控制面不应创建依赖缓存")
+		}
+	}
+	execute("generated-by-agent")
+	// 停掉 Git 服务、重启构建机进程，二次运行只能使用本机的对象和依赖缓存。
+	remote.Close()
+	run.ID += "-cached"
+	run.ExecutionJobID += "-cached"
+	run.RowID = 0
+	component.RowID = 0
+	component.ID += "-cached"
+	component.PipelineRunID = run.ID
+	if err := db.Create(&run).Error; err != nil {
 		t.Fatal(err)
 	}
-	var updated model.PipelineRun
-	if err := db.Where("uuid = ?", run.ID).First(&updated).Error; err != nil {
+	if err := db.Create(&component).Error; err != nil {
 		t.Fatal(err)
 	}
-	if updated.Status != model.PipelineRunSucceeded || updated.ArtifactID == "" {
-		t.Fatal("任务结果未落库", updated.Status, updated.Message)
-	}
-	_, output, err := artifacts.OpenDownload(ctx, updated.ArtifactID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer output.Close()
-	if data := readTarGzipFile(t, output, "result"); data != "generated-by-agent" {
-		t.Fatal("接收的制品内容有误", data)
-	}
+	execute("generated-by-agent-cached")
 }
 
 func TestAgentPipelineDoesNotDispatchStartedJobAgain(t *testing.T) {

@@ -23,14 +23,19 @@ import (
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/mem"
 
+	"edo/internal/cicd"
 	"edo/internal/config"
 	"edo/internal/dockerengine"
+	"edo/internal/repository"
 )
 
 type agent struct {
 	base, token string
+	platform    string
 	client      *http.Client
 	engine      *dockerengine.Service
+	git         *repository.AgentGit
+	cacheRoot   string
 	logger      *slog.Logger
 	mu          sync.Mutex
 	tasks       map[string]context.CancelFunc
@@ -62,6 +67,10 @@ func Run(ctx context.Context, logger *slog.Logger) error {
 	engine.StartBuilderMaintenance(ctx, logger, dockerengine.BuilderStorageConfig{Interval: cfg.BuilderGCInterval, Keep: cfg.BuilderGCKeep, MaxBytes: cfg.BuilderGCMaxBytes})
 	a := &agent{base: base + "/api/v1/build-agent/", token: strings.TrimSpace(string(data)), engine: engine, logger: logger,
 		client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, tasks: map[string]context.CancelFunc{}}
+	if err := a.configureWorkspace(); err != nil {
+		logger.ErrorContext(ctx, "准备构建机工作区失败", "operation", "agent_workspace", "err", err)
+		return errors.New("构建机工作区不可用，请检查缓存目录和 Git 配置")
+	}
 	a.loop(ctx)
 	return nil
 }
@@ -200,7 +209,7 @@ func (a *agent) heartbeats(ctx context.Context) {
 	interval := time.Duration(DefaultTiming().Heartbeat) * time.Second
 	for ctx.Err() == nil {
 		start := time.Now()
-		b := heartbeat{Metrics: Metrics{Platform: "linux/" + runtime.GOARCH}}
+		b := heartbeat{LocalCheckout: a.git != nil, Metrics: Metrics{Platform: "linux/" + runtime.GOARCH}}
 		probe, stop := context.WithTimeout(ctx, min(interval/2, 2*time.Second))
 		arch, err := a.engine.BuilderArchitecture(probe)
 		if err == nil {
@@ -223,6 +232,9 @@ func (a *agent) heartbeats(ctx context.Context) {
 		}
 		stop()
 		a.mu.Lock()
+		if b.Ready {
+			a.platform = b.Platform
+		}
 		for key := range a.tasks {
 			b.Tasks = append(b.Tasks, key)
 		}
@@ -274,10 +286,17 @@ func (a *agent) execute(parent context.Context, key string) error {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	start := time.Now()
 	transfer, stop := context.WithTimeout(parent, 10*time.Minute)
 	defer stop()
-	body, err := a.post(transfer, "start", key, nil)
+	var request io.Reader
+	if a.git != nil {
+		data, err := json.Marshal(a.git.Bindings())
+		if err != nil {
+			return err
+		}
+		request = bytes.NewReader(data)
+	}
+	body, err := a.post(transfer, "start", key, request)
 	if err != nil {
 		return err
 	}
@@ -287,9 +306,14 @@ func (a *agent) execute(parent context.Context, key string) error {
 		body.Close()
 		return err
 	}
-	ctx, cancel := context.WithDeadline(parent, start.Add(d.Timeout))
+	// 控制面在准备完检出信息后才计算剩余时间，不能重复扣除代检出耗时。
+	ctx, cancel := context.WithTimeout(parent, d.Timeout)
 	defer cancel()
-	source, err := readArchive(body, dir, true)
+	direct := d.Source != nil && d.Source.CloneURL != ""
+	source := filepath.Join(dir, "src")
+	if !direct {
+		source, err = readArchive(body, dir, true)
+	}
 	body.Close()
 	stop()
 	result := Result{}
@@ -299,37 +323,17 @@ func (a *agent) execute(parent context.Context, key string) error {
 		logs := &logBuffer{}
 		finished := make(chan error, 1)
 		go func() { finished <- logs.flush(ctx, a, key) }()
-		if d.Script != nil {
-			in := *d.Script
-			in.SourceDirectory = source
-			in.Stdout, in.Stderr = logWriter{logs, false}, logWriter{logs, true}
-			if in.ArtifactPath != "" || len(in.NamedOutputs) > 0 {
-				in.OutputDirectory = filepath.Join(bundle, "result", "artifact")
-			}
-			if len(in.CachePaths) > 0 {
-				in.CacheOutputDirectory = filepath.Join(bundle, "result", "cache")
-			}
-			for _, target := range []string{in.OutputDirectory, in.CacheOutputDirectory} {
-				if target == "" {
-					continue
-				}
-				// 所有回传目录均在本次任务下重新创建。
-				if !strings.HasPrefix(target, bundle+string(filepath.Separator)) {
-					err = ErrInvalid
-					break
-				}
-				archive = true
-				if err = os.MkdirAll(target, 0700); err != nil {
-					break
-				}
-			}
+		if direct {
+			err = a.checkout(ctx, key, *d.Source, source, logWriter{logs, false})
+		}
+		if err == nil && d.Script != nil {
+			result.Script, archive, err = a.runScript(ctx, key, d, dir, source, bundle, logs)
+		} else if err == nil {
+			var dockerfile string
+			source, dockerfile, err = cicd.BuildPaths(source, d.ContextPath, d.Dockerfile)
 			if err == nil {
-				result.Script, err = a.engine.RunScriptContainer(ctx, in)
+				result.Image, err = a.engine.BuildAndPushArtifactWithOptions(ctx, source, dockerfile, d.Image, d.Registry, d.Options, d.Timeout, logWriter{logs, false})
 			}
-			result.Script.ArtifactPath = ""
-			result.Script.CachePaths = nil
-		} else {
-			result.Image, err = a.engine.BuildAndPushArtifactWithOptions(ctx, source, d.Dockerfile, d.Image, d.Registry, d.Options, d.Timeout, logWriter{logs, false})
 		}
 		if err != nil {
 			// 引擎错误可能含任务环境，仅通过控制面原有的脱敏日志通道传递。

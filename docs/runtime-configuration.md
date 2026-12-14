@@ -66,6 +66,8 @@ EDO_RUNTIME_TERMINAL_MAX_DURATION=1h
 | `EDO_GIT_TIMEOUT`、`EDO_GIT_KNOWN_HOSTS_FILE` | `30s`、空。使用 SSH 时提供受信任的 known_hosts 文件 |
 | `EDO_RUNTIME_CONNECT_TIMEOUT`、`EDO_RUNTIME_REQUEST_TIMEOUT`、`EDO_RUNTIME_TERMINAL_MAX_DURATION` | `10s`、`30s`、`2h` |
 | `EDO_AGENT_ONLY` | 默认 `false`。轻量控制面覆盖文件设为 `true`，构建统一使用独立构建机，修改需重启 API |
+| `EDO_AGENT_CACHE_DIRECTORY` | 构建机的 Git 对象和依赖缓存根目录，默认使用系统用户缓存目录下的 `edo-agent`，官方容器为 `/app/data/.cache/edo-agent`。修改需重启 Agent |
+| `EDO_AGENT_GIT_DIRECTORY` | 构建机本地只读 Git 配置目录，默认 `/run/secrets/edo-agent-git`，目录不存在时可不配置。Compose 使用部署目录中的 `edo-agent-git/`，详见[私有仓库配置](build-agents.md#私有仓库)。修改需重启 Agent |
 | `EDO_AGENT_URL`、`EDO_AGENT_TOKEN_FILE` | 仅独立进程 `edo agent` 使用。控制面 HTTPS 根地址必填，令牌文件默认 `/run/secrets/edo-agent`。修改需重启构建机进程。长轮询、心跳、离线判定及项目工具链在[构建设置](build-agents.md)热更新 |
 | `EDO_DOCKER_BUILDER_POOLS` | 可选，按项目 UUID 分配专用 Docker 构建器。默认空，配置示例见下方 |
 | `EDO_DOCKER_BUILDER_HOST`、`EDO_DOCKER_BUILDER_TLS_CERT_PATH` | 宿主机默认由 Docker 环境决定。Compose 使用隔离构建器及只读 mTLS 客户端证书 |

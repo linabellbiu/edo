@@ -22,6 +22,7 @@ import (
 	"edo/internal/configuration"
 	"edo/internal/database"
 	"edo/internal/dockerengine"
+	"edo/internal/repository"
 	"edo/internal/testutil"
 )
 
@@ -114,14 +115,14 @@ func TestLoadPlacementHeartbeatAndClaim(t *testing.T) {
 		}
 		h.runtime[id].lastPoll = clock
 	}
-	if h.best(project, "", clock) != low || h.best(project, "linux/arm64", clock) != "" || h.best("other", "", clock) != "" {
+	if h.best(project, "", clock, false) != low || h.best(project, "linux/arm64", clock, false) != "" || h.best("other", "", clock, false) != "" {
 		t.Fatal("未按资源和负载选机")
 	}
 	j := &task{ctx: t.Context(), project: project, id: "one"}
 	h.jobs[j.id] = j
 	h.queue = []*task{j}
 	offer, err := h.poll(t.Context(), low)
-	if err != nil || offer.ID != j.id || h.best(project, "", clock) != high {
+	if err != nil || offer.ID != j.id || h.best(project, "", clock, false) != high {
 		t.Fatal("预留容量异常", err)
 	}
 	if _, _, err := h.assigned(high, j.id, true); !errors.Is(err, ErrUnavailable) {
@@ -138,7 +139,7 @@ func TestLoadPlacementHeartbeatAndClaim(t *testing.T) {
 		t.Fatal("提前离线")
 	}
 	clock = clock.Add(time.Nanosecond)
-	if h.View(project).Nodes[1].Online || h.best(project, "", clock) != "" {
+	if h.View(project).Nodes[1].Online || h.best(project, "", clock, false) != "" {
 		t.Fatal("离线时间异常")
 	}
 	if _, err := h.beat(high, heartbeat{Metrics: h.runtime[high].Metrics}); err != nil {
@@ -182,6 +183,58 @@ func TestLongPollHotSettingsAndCancellation(t *testing.T) {
 	b, err := h.beat(id, heartbeat{Metrics: Metrics{Ready: true, Platform: "linux/arm64"}, Tasks: []string{"old"}})
 	if err != nil || len(b.Cancel) != 1 || b.Cancel[0] != "old" {
 		t.Fatal("取消任务未通知", err)
+	}
+}
+
+func TestAgentDirectCheckoutOnlySendsMetadata(t *testing.T) {
+	h := newTestHub(t)
+	token := modify(t, h, "add", "", Update{Name: "local", Capacity: 1})
+	id := h.authenticate(token)
+	beat := heartbeat{Metrics: Metrics{Platform: "linux/amd64", Ready: true}}
+	if _, err := h.beat(id, beat); err != nil {
+		t.Fatal(err)
+	}
+	h.runtime[id].lastPoll = h.now()
+	if h.best(project, "", h.now(), true) != "" {
+		t.Fatal("旧版构建机不能领取直连任务")
+	}
+	beat.LocalCheckout = true
+	if _, err := h.beat(id, beat); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var started, prepared atomic.Bool
+	j := &task{ctx: ctx, id: "git", project: project, done: make(chan Result, 1), Work: Work{
+		Start: func(name string) error { started.Store(name == "local"); return nil },
+		Checkout: func(ctx context.Context, bindings []string) (*repository.AgentSource, *repository.CheckoutLease, error) {
+			if !started.Load() || len(bindings) != 1 || bindings[0] != "binding" {
+				return nil, nil, ErrInvalid
+			}
+			prepared.Store(true)
+			return &repository.AgentSource{ProjectID: project, RepositoryID: "repo", CloneURL: "https://git.example.org/team/app", CommitSHA: strings.Repeat("a", 40)}, nil, nil
+		},
+	}}
+	h.jobs[j.id] = j
+	h.queue = []*task{j}
+	next, err := h.poll(ctx, id)
+	if err != nil || next.ID != j.id || prepared.Load() {
+		t.Fatal("任务应在通过开始校验后再准备检出", err)
+	}
+	server := httptest.NewTLSServer(h)
+	defer server.Close()
+	client := agent{client: server.Client(), base: server.URL + "/", token: token}
+	body, err := client.post(ctx, "start", j.id, strings.NewReader(`["binding"]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer body.Close()
+	var d Definition
+	if err := readFrame(body, &d); err != nil || d.Source == nil || d.Source.RepositoryID != "repo" || !prepared.Load() {
+		t.Fatal("未收到检出元数据", err)
+	}
+	if n, err := io.Copy(io.Discard, body); err != nil || n != 0 {
+		t.Fatal("直连任务仍在传输源码归档", n, err)
 	}
 }
 

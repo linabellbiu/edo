@@ -65,8 +65,12 @@ type Service struct {
 	checkoutDirectory string
 	cacheDirectory    string
 	maintenance       sync.RWMutex
-	checkoutLocksMu   sync.Mutex
-	checkoutLocks     map[string]*checkoutLock
+	checkoutLockSet
+}
+
+type checkoutLockSet struct {
+	checkoutLocksMu sync.Mutex
+	checkoutLocks   map[string]*checkoutLock
 }
 
 type checkoutLock struct {
@@ -125,7 +129,6 @@ func WithCacheDirectory(directory string) Option {
 func NewService(db *gorm.DB, secrets *secret.Manager, credentials *credential.Service, git refLister, options ...Option) *Service {
 	service := &Service{
 		db: db, secrets: secrets, credentials: credentials, git: git,
-		checkoutLocks: make(map[string]*checkoutLock),
 	}
 	for _, option := range options {
 		option(service)
@@ -432,13 +435,17 @@ func (s *Service) acquireCheckout(ctx context.Context, id, ref, commitSHA, execu
 	if !repository.IsActive {
 		return nil, ErrRepositoryNotFound
 	}
-	client, ok := s.git.(checkoutClient)
-	if !ok {
-		return nil, errors.New("当前 Git 客户端不支持检出代码")
-	}
 	credential, err := s.resolveCredential(ctx, repository)
 	if err != nil {
 		return nil, err
+	}
+	return s.checkoutResolved(ctx, repository, credential, ref, commitSHA, executionKey)
+}
+
+func (s *Service) checkoutResolved(ctx context.Context, repository *model.GitRepository, credential, ref, commitSHA, executionKey string) (*CheckoutLease, error) {
+	client, ok := s.git.(checkoutClient)
+	if !ok {
+		return nil, errors.New("当前 Git 客户端不支持检出代码")
 	}
 	s.maintenance.RLock()
 	maintenanceHeld := true
@@ -457,6 +464,7 @@ func (s *Service) acquireCheckout(ctx context.Context, id, ref, commitSHA, execu
 		version += "-task-" + hex.EncodeToString(key[:12])
 	}
 	directories := s.Directories()
+	var err error
 	root := directories.WorkspaceDirectory
 	removeRoot := false
 	if root == "" || root == "." {
@@ -530,16 +538,19 @@ func (s *Service) acquireCheckout(ctx context.Context, id, ref, commitSHA, execu
 	}, nil
 }
 
-func (s *Service) acquireCheckoutLock(ctx context.Context, key string) (func(), error) {
+func (s *checkoutLockSet) acquireCheckoutLock(ctx context.Context, key string) (func(), error) {
 	return s.checkoutLock(ctx, key, true)
 }
 
 // checkoutLock 复用同一路径的锁；辅助展示读取只尝试获取，繁忙时不等待执行任务。
-func (s *Service) checkoutLock(ctx context.Context, key string, wait bool) (func(), error) {
+func (s *checkoutLockSet) checkoutLock(ctx context.Context, key string, wait bool) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	s.checkoutLocksMu.Lock()
+	if s.checkoutLocks == nil {
+		s.checkoutLocks = make(map[string]*checkoutLock)
+	}
 	lock := s.checkoutLocks[key]
 	if lock == nil {
 		lock = &checkoutLock{semaphore: make(chan struct{}, 1)}
@@ -566,7 +577,7 @@ func (s *Service) checkoutLock(ctx context.Context, key string, wait bool) (func
 	}
 }
 
-func (s *Service) checkoutLockRelease(key string, lock *checkoutLock) func() {
+func (s *checkoutLockSet) checkoutLockRelease(key string, lock *checkoutLock) func() {
 	var once sync.Once
 	return func() {
 		once.Do(func() {
@@ -576,7 +587,7 @@ func (s *Service) checkoutLockRelease(key string, lock *checkoutLock) func() {
 	}
 }
 
-func (s *Service) releaseCheckoutLockReference(key string, lock *checkoutLock) {
+func (s *checkoutLockSet) releaseCheckoutLockReference(key string, lock *checkoutLock) {
 	s.checkoutLocksMu.Lock()
 	defer s.checkoutLocksMu.Unlock()
 	lock.references--

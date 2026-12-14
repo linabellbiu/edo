@@ -13,8 +13,8 @@ temp=$(mktemp -d)
 trap 'rm -rf "$temp"' EXIT
 target="$temp/$name"
 mkdir -p "$target/deploy" "$target/tools" "$output"
-cp docker-compose.yml docker-compose.control.yml docker-compose.volumes.yml edo-compose .env.example LICENSE "$target/"
-cp deploy/compose-init.sh deploy/compose-runtime.env "$target/deploy/"
+cp docker-compose.yml docker-compose.control.yml docker-compose.volumes.yml edo-compose edo.sh .env.example LICENSE "$target/"
+cp deploy/compose.agent-git.yml deploy/compose-init.sh deploy/compose-runtime.env "$target/deploy/"
 cp tools/edo_compose.py tools/compose_networks.py "$target/tools/"
 awk -v version="$version" '
   { gsub(/:api-latest$/, ":api-" version); gsub(/:web-latest$/, ":web-" version); print }

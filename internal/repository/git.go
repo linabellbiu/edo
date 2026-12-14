@@ -64,6 +64,8 @@ type PullRequestRef struct {
 
 type GitClient struct {
 	config config.Git
+	// 构建机每次创建全新工作区，只复用已验证的 Git 对象。
+	ephemeral bool
 }
 
 func NewGitClient(cfg config.Git) *GitClient { return &GitClient{config: cfg} }
@@ -232,12 +234,17 @@ func (c *GitClient) checkoutCachedAt(
 	if hash.IsZero() {
 		return false, errors.New("Git Commit 格式无效")
 	}
-	if cachedWorkspaceMatches(cacheDirectory, destination, hash) {
+	if !c.ephemeral && cachedWorkspaceMatches(cacheDirectory, destination, hash) {
 		return true, nil
 	}
 	cachedRepository, remote, err := openCheckoutCache(cacheDirectory, repository.CloneURL)
 	if err != nil {
 		return false, err
+	}
+
+	if c.ephemeral && checkoutCommitAvailable(cachedRepository, hash) {
+		_, err := c.materialize(cachedRepository, hash, cacheDirectory, destination)
+		return err == nil, err
 	}
 
 	// 优先直接请求固定 SHA，避免分支、Tag 或 PR Ref 推进后把构建静默切换到最新提交。
@@ -246,7 +253,7 @@ func (c *GitClient) checkoutCachedAt(
 		Auth: auth, RefSpecs: []gitconfig.RefSpec{exactRefspec}, Depth: 1, Tags: git.NoTags,
 	})
 	if exactErr == nil || errors.Is(exactErr, git.NoErrAlreadyUpToDate) {
-		return materializeCachedCommit(cachedRepository, hash, cacheDirectory, destination)
+		return c.materialize(cachedRepository, hash, cacheDirectory, destination)
 	}
 
 	// 部分服务端不允许按 SHA 请求对象。此时仅沿原始 Ref 有界补充历史，
@@ -260,7 +267,7 @@ func (c *GitClient) checkoutCachedAt(
 			return false, fmt.Errorf("按 Git 引用补充固定 Commit 历史失败: %w", err)
 		}
 		if checkoutCommitAvailable(cachedRepository, hash) {
-			return materializeCachedCommit(cachedRepository, hash, cacheDirectory, destination)
+			return c.materialize(cachedRepository, hash, cacheDirectory, destination)
 		}
 	}
 	return false, errors.New("指定的 Git Commit 不在该引用允许拉取的历史范围内")
@@ -291,6 +298,13 @@ func openCheckoutCache(directory, cloneURL string) (*git.Repository, *git.Remote
 	return repository, remote, nil
 }
 
+func (c *GitClient) materialize(repo *git.Repository, hash plumbing.Hash, cacheDirectory, destination string) (bool, error) {
+	if c.ephemeral {
+		cacheDirectory = ""
+	}
+	return materializeCachedCommit(repo, hash, cacheDirectory, destination)
+}
+
 func materializeCachedCommit(
 	repository *git.Repository,
 	hash plumbing.Hash,
@@ -302,7 +316,7 @@ func materializeCachedCommit(
 	}
 	markerDirectory := filepath.Join(cacheDirectory, "edo-workspaces")
 	marker := workspaceCommitMarker(cacheDirectory, destination)
-	if cachedWorkspaceMatches(cacheDirectory, destination, hash) {
+	if cacheDirectory != "" && cachedWorkspaceMatches(cacheDirectory, destination, hash) {
 		return true, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
@@ -332,6 +346,9 @@ func materializeCachedCommit(
 		return false, fmt.Errorf("启用 Git 版本工作区失败: %w", err)
 	}
 	removeTemporary = false
+	if cacheDirectory == "" {
+		return false, nil
+	}
 	if err := os.MkdirAll(markerDirectory, 0o700); err != nil {
 		return false, fmt.Errorf("创建 Git 工作区标记目录失败: %w", err)
 	}

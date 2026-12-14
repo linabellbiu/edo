@@ -122,6 +122,8 @@ type Secrets struct {
 	Key string `env:"EDO_SECRETS_KEY"`
 }
 
+const DefaultGitTimeout = 30 * time.Second
+
 type Git struct {
 	Timeout        time.Duration `env:"EDO_GIT_TIMEOUT"`
 	KnownHostsFile string        `env:"EDO_GIT_KNOWN_HOSTS_FILE"`
@@ -260,7 +262,7 @@ func Load() (Config, error) {
 		},
 		Secrets: Secrets{},
 		Git: Git{
-			Timeout:        30 * time.Second,
+			Timeout:        DefaultGitTimeout,
 			Directory:      defaultGitDirectory,
 			CacheDirectory: defaultGitCacheDirectory,
 		},

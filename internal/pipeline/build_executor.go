@@ -125,35 +125,38 @@ func (s *Service) executeBuildTask(ctx context.Context, payload BuildTaskPayload
 			return s.finishBuildTaskFailure(ctx, runningState, false, "独立构建机每次支持一个目标架构，请拆分多架构任务", buildagent.ErrInvalid)
 		}
 	}
-	if err := s.updateExecutionPhase(ctx, &prepared.run, "checkout", "正在准备已固定 Commit 的隔离工作区"); err != nil {
-		return s.finishBuildTaskFailure(ctx, runningState, buildTaskCanRetry(prepared), "更新构建任务状态失败", err)
-	}
-	var checkout *repository.CheckoutLease
-	checkoutCtx := credential.WithApplication(ctx, &prepared.application)
-	if prepared.run.NodeExecution {
-		checkout, err = s.repositories.AcquireTaskCheckout(checkoutCtx, prepared.component.RepositoryID, pipelineRunCheckoutRef(prepared.run), prepared.run.CommitSHA, prepared.run.ID+":"+prepared.node.ID)
-	} else {
-		checkout, err = s.repositories.AcquireCheckout(checkoutCtx, prepared.component.RepositoryID, pipelineRunCheckoutRef(prepared.run), prepared.run.CommitSHA)
-	}
-	if errors.Is(err, credential.ErrApplicationCredentialScope) {
-		return s.finishBuildTaskFailure(ctx, runningState, false, credential.ErrApplicationCredentialScope.Error(), err)
-	}
-	if err != nil {
-		return s.finishBuildTaskFailure(ctx, runningState, buildTaskCanRetry(prepared),
-			"获取代码失败，请检查仓库连接和所选 Commit", err)
-	}
-	defer checkout.Release()
-	// 检出和工作区准备可能长时间等待，开始新的执行动作前重新核验冻结授权。
-	if err := s.requirePipelineExecutionPermission(ctx, prepared.run, prepared.snapshot); err != nil {
-		return s.finishBuildTaskFailure(ctx, runningState, false, "流水线执行授权已失效，请检查当前项目角色权限", err)
-	}
-	workspace := checkout.Directory
-	if !checkout.RepositoryCached {
-		s.appendRunLog(ctx, prepared.run.ID, "checkout", "info", "首次 Clone 仓库并准备独立版本工作区 "+checkout.Version)
-	} else if checkout.Cached {
-		s.appendRunLog(ctx, prepared.run.ID, "checkout", "info", "已命中并复用本地版本工作区 "+checkout.Version)
-	} else {
-		s.appendRunLog(ctx, prepared.run.ID, "checkout", "info", "已 Pull 更新并准备独立版本工作区 "+checkout.Version)
+	var workspace string
+	if !prepared.agent {
+		if err := s.updateExecutionPhase(ctx, &prepared.run, "checkout", "正在准备已固定 Commit 的隔离工作区"); err != nil {
+			return s.finishBuildTaskFailure(ctx, runningState, buildTaskCanRetry(prepared), "更新构建任务状态失败", err)
+		}
+		var checkout *repository.CheckoutLease
+		checkoutCtx := credential.WithApplication(ctx, &prepared.application)
+		if prepared.run.NodeExecution {
+			checkout, err = s.repositories.AcquireTaskCheckout(checkoutCtx, prepared.component.RepositoryID, pipelineRunCheckoutRef(prepared.run), prepared.run.CommitSHA, prepared.run.ID+":"+prepared.node.ID)
+		} else {
+			checkout, err = s.repositories.AcquireCheckout(checkoutCtx, prepared.component.RepositoryID, pipelineRunCheckoutRef(prepared.run), prepared.run.CommitSHA)
+		}
+		if errors.Is(err, credential.ErrApplicationCredentialScope) {
+			return s.finishBuildTaskFailure(ctx, runningState, false, credential.ErrApplicationCredentialScope.Error(), err)
+		}
+		if err != nil {
+			return s.finishBuildTaskFailure(ctx, runningState, buildTaskCanRetry(prepared),
+				"获取代码失败，请检查仓库连接和所选 Commit", err)
+		}
+		defer checkout.Release()
+		// 检出和工作区准备可能长时间等待，开始新的执行动作前重新核验冻结授权。
+		if err := s.requirePipelineExecutionPermission(ctx, prepared.run, prepared.snapshot); err != nil {
+			return s.finishBuildTaskFailure(ctx, runningState, false, "流水线执行授权已失效，请检查当前项目角色权限", err)
+		}
+		workspace = checkout.Directory
+		if !checkout.RepositoryCached {
+			s.appendRunLog(ctx, prepared.run.ID, "checkout", "info", "首次 Clone 仓库并准备独立版本工作区 "+checkout.Version)
+		} else if checkout.Cached {
+			s.appendRunLog(ctx, prepared.run.ID, "checkout", "info", "已命中并复用本地版本工作区 "+checkout.Version)
+		} else {
+			s.appendRunLog(ctx, prepared.run.ID, "checkout", "info", "已 Pull 更新并准备独立版本工作区 "+checkout.Version)
+		}
 	}
 	var produced *model.Artifact
 	switch prepared.node.Type {
@@ -526,12 +529,15 @@ func (s *Service) executePipelineBuild(ctx context.Context, prepared *buildExecu
 			Name: artifactName(prepared.application.Name, prepared.run.CommitSHA, artifactPath, outputInfo.IsDir()),
 		})
 	case model.BuildPlanDockerfile:
-		if s.docker == nil {
-			return nil, ErrPipelineExecutionUnavailable
-		}
-		contextDirectory, dockerfile, err := secureBuildPaths(workspace, prepared.plan.ContextPath, prepared.plan.DockerfilePath)
-		if err != nil {
-			return nil, err
+		contextDirectory, dockerfile := prepared.plan.ContextPath, prepared.plan.DockerfilePath
+		if !prepared.agent {
+			if s.docker == nil {
+				return nil, ErrPipelineExecutionUnavailable
+			}
+			contextDirectory, dockerfile, err = cicd.BuildPaths(workspace, contextDirectory, dockerfile)
+			if err != nil {
+				return nil, ErrInvalidBuildPlan
+			}
 		}
 		metadata.ProducerKind = model.BuildRunProducerDockerfile
 		var builder *dockerengine.BuilderLease
@@ -652,20 +658,21 @@ func (s *Service) executePipelineBuild(ctx context.Context, prepared *buildExecu
 		if err := s.requirePipelineExecutionPermission(ctx, prepared.run, prepared.snapshot); err != nil {
 			return nil, err
 		}
-		build := s.docker.BuildAndPushArtifactWithOptions
-		if builder != nil {
-			build = builder.BuildAndPushArtifactWithOptions
-		}
 		var builtImage dockerengine.BuiltImage
 		if prepared.agent {
 			var res buildagent.Result
 			res, err = s.executeOnAgent(ctx, prepared, buildagent.Work{
-				Directory: contextDirectory, Out: output, Definition: buildagent.Definition{
-					Image: image, Dockerfile: dockerfile, Registry: auth, Options: options, Timeout: timeout,
+				Out: output, Definition: buildagent.Definition{
+					ContextPath: contextDirectory,
+					Image:       image, Dockerfile: dockerfile, Registry: auth, Options: options, Timeout: timeout,
 				},
 			})
 			builtImage = res.Image
 		} else {
+			build := s.docker.BuildAndPushArtifactWithOptions
+			if builder != nil {
+				build = builder.BuildAndPushArtifactWithOptions
+			}
 			builtImage, err = build(ctx, contextDirectory, dockerfile, image, auth, options, timeout, output)
 		}
 		if builder != nil {
@@ -724,30 +731,6 @@ func effectiveDockerBuildArgs(config model.WorkflowNodeConfig, configured map[st
 	return result
 }
 
-func secureBuildPaths(workspace, contextPath, dockerfilePath string) (string, string, error) {
-	contextDirectory, err := secureWorkspacePath(workspace, contextPath)
-	if err != nil {
-		return "", "", ErrInvalidBuildPlan
-	}
-	dockerfileAbsolute, err := secureWorkspacePath(workspace, dockerfilePath)
-	if err != nil {
-		return "", "", ErrInvalidBuildPlan
-	}
-	info, err := os.Stat(contextDirectory)
-	if err != nil || !info.IsDir() {
-		return "", "", ErrInvalidBuildPlan
-	}
-	info, err = os.Stat(dockerfileAbsolute)
-	if err != nil || !info.Mode().IsRegular() {
-		return "", "", ErrInvalidBuildPlan
-	}
-	dockerfileRelative, err := filepath.Rel(contextDirectory, dockerfileAbsolute)
-	if err != nil || dockerfileRelative == ".." || strings.HasPrefix(dockerfileRelative, ".."+string(filepath.Separator)) {
-		return "", "", ErrInvalidBuildPlan
-	}
-	return contextDirectory, dockerfileRelative, nil
-}
-
 func (s *Service) executePipelineShell(
 	ctx context.Context,
 	prepared *buildExecutionContext,
@@ -757,20 +740,22 @@ func (s *Service) executePipelineShell(
 	stage, outputName, artifactPath, outputDirectory string,
 ) (dockerengine.ScriptContainerResult, error) {
 	workspaceBuild := prepared.node.Type == model.WorkflowNodeBuild && prepared.plan.Workspace
-	if s.scriptRunner == nil && !workspaceBuild {
+	if s.scriptRunner == nil && !workspaceBuild && !prepared.agent {
 		return dockerengine.ScriptContainerResult{}, ErrPipelineExecutionUnavailable
 	}
 	if strings.TrimSpace(script) == "" || timeoutSeconds < 30 || timeoutSeconds > 7200 ||
 		!validScriptEnvironmentVariables(environment) {
 		return dockerengine.ScriptContainerResult{}, ErrPipelineExecutionConfig
 	}
-	directory, err := secureWorkspacePath(workspace, workingDirectory)
-	if err != nil {
-		return dockerengine.ScriptContainerResult{}, err
-	}
-	info, err := os.Stat(directory)
-	if err != nil || !info.IsDir() {
-		return dockerengine.ScriptContainerResult{}, ErrPipelineExecutionConfig
+	if !prepared.agent {
+		directory, err := secureWorkspacePath(workspace, workingDirectory)
+		if err != nil {
+			return dockerengine.ScriptContainerResult{}, err
+		}
+		info, err := os.Stat(directory)
+		if err != nil || !info.IsDir() {
+			return dockerengine.ScriptContainerResult{}, ErrPipelineExecutionConfig
+		}
 	}
 	if err := s.updateExecutionPhase(ctx, &prepared.run, stage, "正在执行“"+prepared.node.Name+"”"); err != nil {
 		return dockerengine.ScriptContainerResult{}, err
@@ -809,7 +794,10 @@ func (s *Service) executePipelineShell(
 	} else if workspaceBuild {
 		runtimeImage = workspaceBuildCacheIdentity()
 	}
-	if config := prepared.node.Config.Cache; config != nil {
+	if err := cicd.ValidateCache(prepared.node.Config.Cache); err != nil {
+		return dockerengine.ScriptContainerResult{}, err
+	}
+	if config := prepared.node.Config.Cache; config != nil && !prepared.agent {
 		if s.artifacts == nil {
 			return dockerengine.ScriptContainerResult{}, ErrPipelineExecutionUnavailable
 		}
@@ -857,7 +845,7 @@ func (s *Service) executePipelineShell(
 	run := runWorkspaceBuild
 	if prepared.agent {
 		run = func(taskCtx context.Context, input dockerengine.ScriptContainerInput) (dockerengine.ScriptContainerResult, error) {
-			r, err := s.executeOnAgent(taskCtx, prepared, buildagent.Work{Definition: buildagent.Definition{Script: &input, Timeout: input.Timeout}})
+			r, err := s.executeOnAgent(taskCtx, prepared, buildagent.Work{Definition: buildagent.Definition{Script: &input, Timeout: input.Timeout, Cache: prepared.node.Config.Cache}})
 			return r.Script, err
 		}
 	} else if !workspaceBuild {
@@ -935,6 +923,25 @@ func (s *Service) executeOnAgent(ctx context.Context, p *buildExecutionContext, 
 		}
 		return s.updateExecutionPhase(ctx, &p.run, "agent_running", "已分配构建机 "+name)
 	}
+	w.Checkout = func(taskCtx context.Context, bindings []string) (*repository.AgentSource, *repository.CheckoutLease, error) {
+		source, lease, err := s.repositories.PrepareAgentCheckout(credential.WithApplication(taskCtx, &p.application),
+			p.run.ProjectID, p.component.RepositoryID, pipelineRunCheckoutRef(p.run), p.run.CommitSHA, p.run.ID+":"+p.node.ID, bindings)
+		if err != nil {
+			s.logger.ErrorContext(taskCtx, "准备构建机源码失败", "operation", "pipeline_agent_checkout", "run_id", p.run.ID, "repository_id", p.component.RepositoryID, "err", err)
+			s.appendRunLog(taskCtx, p.run.ID, "checkout", "error", "获取代码失败，请检查仓库连接、应用凭据授权和所选 Commit")
+			return nil, nil, err
+		}
+		if lease != nil {
+			if err := s.requirePipelineExecutionPermission(taskCtx, p.run, p.snapshot); err != nil {
+				lease.Release()
+				return nil, nil, err
+			}
+			s.appendRunLog(taskCtx, p.run.ID, "checkout", "info", "仓库未配置构建机直连，已由控制面检出固定提交并传输源码")
+		} else {
+			s.appendRunLog(taskCtx, p.run.ID, "checkout", "info", "由构建机检出固定提交 "+p.run.ShortCommitSHA())
+		}
+		return source, lease, nil
+	}
 	r, err := s.agents.Execute(ctx, p.run.ProjectID, w)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -982,28 +989,11 @@ func pipelineCommandEnvironment(prepared *buildExecutionContext) map[string]stri
 }
 
 func secureWorkspacePath(workspace, relative string) (string, error) {
-	relative = strings.TrimSpace(relative)
-	if relative == "" {
-		relative = "."
-	}
-	cleaned := filepath.Clean(relative)
-	if filepath.IsAbs(cleaned) || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+	path, err := cicd.WorkspacePath(workspace, relative)
+	if errors.Is(err, cicd.ErrInvalidWorkspace) {
 		return "", ErrPipelineExecutionConfig
 	}
-	root, err := filepath.EvalSymlinks(workspace)
-	if err != nil {
-		return "", err
-	}
-	candidate := filepath.Join(root, cleaned)
-	resolved, err := filepath.EvalSymlinks(candidate)
-	if err != nil {
-		return "", err
-	}
-	relativeToRoot, err := filepath.Rel(root, resolved)
-	if err != nil || relativeToRoot == ".." || strings.HasPrefix(relativeToRoot, ".."+string(filepath.Separator)) {
-		return "", ErrPipelineExecutionConfig
-	}
-	return resolved, nil
+	return path, err
 }
 
 func (s *Service) completeBuildExecution(ctx context.Context, prepared *buildExecutionContext, produced *model.Artifact) error {

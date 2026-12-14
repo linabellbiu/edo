@@ -104,7 +104,7 @@ Kubernetes 工作区按集群和命名空间浏览节点、工作负载、配置
 
 Web 和 Go API 分别运行，Web 提供页面并转发 API 与 WebSocket。Go API 只运行一个进程，同时处理接口和后台任务。
 
-云端只运行控制面、内网构建机主动领取任务的部署方式见[独立构建机](docs/build-agents.md)。可按项目启用，默认长轮询 5 秒、心跳 5 秒、离线判定 10 秒。
+云端轻量控制面使用 `./edo.sh control start`。在「系统设置 → 构建设置」登记内网构建机，准备令牌文件和控制面地址后，在构建机执行 `./edo.sh agent start`。将 `start` 换成 `restart`、`stop`、`build`、`status` 或 `logs` 即可管理对应服务。支持构建机直接检出固定提交并复用本地依赖缓存。默认长轮询 5 秒、心跳 5 秒、离线判定 10 秒。详见[独立构建机与私有仓库接入](docs/build-agents.md)。
 
 默认 Compose 一起管理 Web、API、PostgreSQL 18、Redis、NATS JetStream 和 Docker 构建器，只有 Web 的 `8080` 端口对外开放。构建器需要特权模式，在独立容器中运行 Docker，通过 mTLS 与 API 通信，不挂载宿主机 Docker Socket。
 

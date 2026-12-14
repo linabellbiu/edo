@@ -15,7 +15,9 @@ import (
 	"strings"
 	"time"
 
+	"edo/internal/cicd"
 	"edo/internal/dockerengine"
+	"edo/internal/repository"
 )
 
 const taskHeader = "X-EDO-Task"
@@ -169,11 +171,34 @@ func (h *Hub) handle(w http.ResponseWriter, r *http.Request, action, id string) 
 			return err
 		}
 		data := j.Definition
+		directory := j.Directory
+		if j.Checkout != nil {
+			var bindings []string
+			if json.NewDecoder(http.MaxBytesReader(w, r.Body, 80<<10)).Decode(&bindings) != nil || len(bindings) > 1024 {
+				finish(Result{Failed: true})
+				return ErrInvalid
+			}
+			var lease *repository.CheckoutLease
+			data.Source, lease, err = j.Checkout(j.ctx, bindings)
+			if lease != nil {
+				defer lease.Release()
+				directory = lease.Directory
+				if data.Script == nil && err == nil {
+					// 控制面代检出时只传输实际构建上下文，不能扩大已授权的源码范围。
+					directory, data.Dockerfile, err = cicd.BuildPaths(directory, data.ContextPath, data.Dockerfile)
+					data.ContextPath = "."
+				}
+			}
+			if err != nil || data.Source == nil || data.Source.ProjectID != j.project || (data.Source.CloneURL == "") != (directory != "") || j.ctx.Err() != nil {
+				finish(Result{Failed: true})
+				return errors.Join(ErrInvalid, err)
+			}
+		}
 		data.Timeout = time.Until(deadline)
 		w.Header().Set("Content-Type", "application/octet-stream")
-		if err = writeFrame(w, data); err == nil {
+		if err = writeFrame(w, data); err == nil && directory != "" {
 			zip, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
-			err = dockerengine.WriteAgentSource(j.ctx, zip, j.Directory)
+			err = dockerengine.WriteAgentSource(j.ctx, zip, directory)
 			if err == nil {
 				err = zip.Close()
 			}
@@ -267,6 +292,10 @@ func (j *task) readResult(body io.Reader) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
+	}
+	if j.CacheDirectory == "" {
+		ok = true
+		return r, nil
 	}
 	r.Script.CachePaths = map[string]string{}
 	for i, key := range j.Script.CachePaths {

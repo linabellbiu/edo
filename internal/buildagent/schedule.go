@@ -12,6 +12,8 @@ import (
 	"github.com/google/uuid"
 
 	"edo/internal/dockerengine"
+	"edo/internal/model"
+	"edo/internal/repository"
 )
 
 type Metrics struct {
@@ -27,7 +29,8 @@ type heartbeatReply struct {
 }
 type heartbeat struct {
 	Metrics
-	Tasks []string `json:"tasks"`
+	LocalCheckout bool     `json:"local_checkout"`
+	Tasks         []string `json:"tasks"`
 }
 
 // 已领取的任务在构建机确认退出前保留并发名额。
@@ -39,12 +42,13 @@ type stoppingTask struct {
 type machine struct {
 	stopping map[string]*stoppingTask
 	Metrics
-	last      time.Time
-	lastPoll  time.Time
-	order     uint64
-	active    int
-	untracked int
-	polling   bool
+	last          time.Time
+	lastPoll      time.Time
+	order         uint64
+	active        int
+	untracked     int
+	polling       bool
+	localCheckout bool
 }
 
 func (m *machine) busy() int { return m.active + m.untracked + len(m.stopping) }
@@ -78,6 +82,7 @@ func (h *Hub) beat(id string, b heartbeat) (heartbeatReply, error) {
 	}
 	m.last = h.now()
 	m.Metrics = b.Metrics
+	m.localCheckout = b.LocalCheckout
 	// 取消指令生效前，控制面已结束但机器仍在执行的任务也占用并发。
 	m.untracked = max(0, b.Running-len(b.Tasks))
 	reply := heartbeatReply{Timing: h.cfg.Timing}
@@ -107,7 +112,7 @@ func (h *Hub) beat(id string, b heartbeat) (heartbeatReply, error) {
 }
 
 // 最忙的资源决定负载。相同压力下先比较容量占用，再轮转。预占也计入并发。
-func (h *Hub) best(project, platform string, now time.Time) string {
+func (h *Hub) best(project, platform string, now time.Time, localCheckout bool) string {
 	var best string
 	var load, occupancy float64
 	var order uint64
@@ -119,7 +124,7 @@ func (h *Hub) best(project, platform string, now time.Time) string {
 		if !m.online(now, h.cfg.Timing) || !m.Ready || (!m.polling && now.Sub(m.lastPoll) >= time.Duration(h.cfg.Offline)*time.Second) {
 			continue
 		}
-		if platform != "" && platform != m.Platform {
+		if platform != "" && platform != m.Platform || localCheckout && !m.localCheckout {
 			continue
 		}
 		busy := m.busy()
@@ -170,7 +175,7 @@ func (h *Hub) poll(ctx context.Context, id string) (offer, error) {
 			}
 		}
 		for i, j := range h.queue {
-			if j.ctx.Err() != nil || h.best(j.project, j.platform, now) != id {
+			if j.ctx.Err() != nil || h.best(j.project, j.platform, now, j.Checkout != nil) != id {
 				continue
 			}
 			h.queue = slices.Delete(h.queue, i, i+1)
@@ -206,12 +211,15 @@ func (h *Hub) poll(ctx context.Context, id string) (offer, error) {
 }
 
 type Definition struct {
-	Image      string
-	Dockerfile string
-	Registry   dockerengine.RegistryAuth
-	Options    dockerengine.BuildOptions
-	Script     *dockerengine.ScriptContainerInput
-	Timeout    time.Duration
+	Source      *repository.AgentSource    `json:",omitempty"`
+	Cache       *model.WorkflowCacheConfig `json:",omitempty"`
+	ContextPath string                     `json:",omitempty"`
+	Image       string
+	Dockerfile  string
+	Registry    dockerengine.RegistryAuth
+	Options     dockerengine.BuildOptions
+	Script      *dockerengine.ScriptContainerInput
+	Timeout     time.Duration
 }
 
 type Work struct {
@@ -221,6 +229,7 @@ type Work struct {
 	CacheDirectory  string
 	Out, Err        io.Writer
 	Start           func(string) error
+	Checkout        func(context.Context, []string) (*repository.AgentSource, *repository.CheckoutLease, error)
 }
 
 type Result struct {
@@ -241,7 +250,7 @@ type task struct {
 }
 
 func (h *Hub) Execute(ctx context.Context, project string, w Work) (Result, error) {
-	if w.Timeout <= 0 || w.Start == nil || w.Directory == "" && w.Script == nil {
+	if w.Timeout <= 0 || w.Start == nil || w.Source != nil {
 		return Result{}, ErrInvalid
 	}
 	ctx, cancel := context.WithTimeout(ctx, w.Timeout)
@@ -256,7 +265,8 @@ func (h *Hub) Execute(ctx context.Context, project string, w Work) (Result, erro
 		input.SourceDirectory, input.OutputDirectory, input.CacheOutputDirectory = "", "", ""
 		j.Script = &input
 	}
-	if j.Directory == "" || strings.Contains(j.platform, ",") {
+	if (j.Directory == "") != (j.Checkout != nil) || strings.Contains(j.platform, ",") ||
+		j.Checkout != nil && j.CacheDirectory != "" || j.Cache != nil && (j.Checkout == nil || j.Script == nil) {
 		return Result{}, ErrInvalid
 	}
 	h.saveMu.Lock()
@@ -334,7 +344,7 @@ func (h *Hub) assigned(id, key string, begin bool) (*task, string, error) {
 				return nil, "", ErrUnavailable
 			}
 			m := h.runtime[id]
-			if m.busy() > m.limit(n.Node) {
+			if m.busy() > m.limit(n.Node) || j.Checkout != nil && !m.localCheckout {
 				// 分配与下载之间可能发生降载或缩容，未开始的任务退回队列。
 				m.active--
 				j.owner = ""

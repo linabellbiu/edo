@@ -29,6 +29,9 @@ func TestDockerBuildContextExcludesPrivateEnvironment(t *testing.T) {
 	}{
 		{path: ".env", ignored: true},
 		{path: ".env.local", ignored: true},
+		{path: ".env.agent", ignored: true},
+		{path: "edo-agent-git/read-only", ignored: true},
+		{path: "edo-agent-token", ignored: true},
 		{path: ".env.production", ignored: true},
 		{path: ".env.production.local", ignored: true},
 		{path: ".env.backup", ignored: true},

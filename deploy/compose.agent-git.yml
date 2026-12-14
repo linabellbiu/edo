@@ -1,0 +1,10 @@
+# 仅在构建机有本地仓库只读凭据时使用，任务容器不挂载这个目录。
+services:
+  agent:
+    volumes:
+      - type: bind
+        source: ./edo-agent-git
+        target: /run/secrets/edo-agent-git
+        read_only: true
+        bind:
+          create_host_path: false

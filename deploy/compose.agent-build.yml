@@ -1,0 +1,8 @@
+# 与 docker-compose.agent.yml 合并，仅复用 API 的镜像构建参数。
+services:
+  agent:
+    extends:
+      file: deploy/compose.build.yml
+      service: api
+    build:
+      context: .

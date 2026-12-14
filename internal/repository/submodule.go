@@ -112,7 +112,7 @@ func (c *GitClient) checkoutSubmodules(ctx context.Context, parent model.GitRepo
 				return fmt.Errorf("获取 Git 子模块固定版本失败: %w", err)
 			}
 		}
-		if _, err := materializeCachedCommit(childRepo, locked, childCache, target); err != nil {
+		if _, err := c.materialize(childRepo, locked, childCache, target); err != nil {
 			return err
 		}
 		if err := c.checkoutSubmodules(ctx, child, childCredential, locked, target, childCache, depth+1, count); err != nil {

@@ -15,3 +15,5 @@ web/node_modules
 *.log
 
 **/edo-agent-token*
+
+**/edo-agent-git
