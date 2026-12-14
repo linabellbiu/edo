@@ -12,6 +12,7 @@
 
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
+  <a href="#脚本启动">脚本启动</a> ·
   <a href="#功能对比">功能对比</a> ·
   <a href="#第一次发布">第一次发布</a> ·
   <a href="#功能与界面">功能与界面</a> ·
@@ -26,7 +27,11 @@
 
 ## 快速开始
 
-准备 Git、Docker 和 Docker Compose **v2.24.0** 或更高版本。在 Linux 或 macOS 上运行以下命令，Docker 会自动选用 AMD64 或 ARM64 镜像，Apple Silicon 同样适用。
+在 Linux 或 macOS 上准备 Docker 和 Docker Compose **v2.24.0** 或更高版本。Docker 会自动选用 AMD64 或 ARM64 镜像，Apple Silicon 同样适用。以下两种启动方式任选一种。
+
+### Docker Compose 启动
+
+安装 Git 后，执行以下命令直接使用已发布的镜像。若要[用脚本启动](#脚本启动)，只执行前两行。
 
 ```bash
 git clone --branch main https://github.com/linabellbiu/edo.git
@@ -34,13 +39,26 @@ cd edo
 docker compose up -d
 ```
 
-打开 **[http://localhost:8080](http://localhost:8080)**，服务器部署时将 `localhost` 换成服务器地址。全新安装的初始账号为 `admin`，密码为 `123456`。登录后请立即修改密码。已有账号不会被覆盖。
-
 默认从腾讯云公有仓库 `uswccr.ccs.tencentyun.com/easydevops/edo` 拉取 `api-latest` 和 `web-latest`。首次启动自动生成密钥和数据库密码、初始化数据库，无需登录镜像仓库、创建 `.env` 或编译源码。
 
 - **固定版本**　从 [GitHub Releases](https://github.com/linabellbiu/edo/releases) 下载 [Compose 部署包](docs/deployment.md#使用发布包安装)，解压后直接运行 `docker compose up -d`，无需 Git。
 - **局域网或 VPN**　建议将最后一条命令换成 `./edo-compose up -d`，先[检查子网冲突](#避免-docker-网络与局域网冲突)。
-- **云端控制面**　如果只在内网构建，请按[独立构建机](#独立构建机)的步骤启动。
+
+### 脚本启动
+
+安装 Python 3.8 或更高版本，在 EDO 目录运行 [`edo.sh`](edo.sh)。单机模式会检查网络，启动控制面和内置构建器，等待服务就绪。
+
+```sh
+./edo.sh start
+```
+
+在 **Git 源码目录**运行时，脚本用 Docker Buildx 构建 API 和 Web。在 **Compose 发布包**中运行时，脚本使用包内指定版本的镜像。旧包若未提供单机命令，可用 `./edo-compose up -d`。
+
+分开部署时，云端执行 `./edo.sh control start`，内网构建机[配置地址和令牌](#独立构建机)后执行 `./edo.sh agent start`。查看[重启、停止、构建和日志命令](#运行与维护)。
+
+### 首次登录
+
+打开 **[http://localhost:8080](http://localhost:8080)**，服务器部署时将 `localhost` 换成服务器地址。全新安装的初始账号为 `admin`，密码为 `123456`。登录后请立即修改密码。已有账号不会被覆盖。
 
 ## 功能对比
 
@@ -48,7 +66,7 @@ docker compose up -d
 
 | 能力 | **EDO** | [Jenkins](https://www.jenkins.io/doc/book/pipeline/) | **Drone + Ansible + Portainer** |
 | :--- | :---: | :---: | :---: |
-| 安装方式 | Compose | [Docker](https://www.jenkins.io/doc/book/installing/docker/) | 分别部署 |
+| 安装方式 | Compose / [edo.sh](#脚本启动) | [Docker](https://www.jenkins.io/doc/book/installing/docker/) | 分别部署 |
 | 流水线编排 | ✅ 可视化 | Pipeline 脚本 | YAML |
 | 流水线定义 | 平台保存 | `Jenkinsfile` | `.drone.yml` |
 | 构建执行 | 内置或独立构建机 | [Agent](https://www.jenkins.io/doc/book/using/using-agents/) | [Runner](https://docs.drone.io/runner/overview/) |
@@ -125,7 +143,7 @@ docker compose up -d
 
 ## 独立构建机
 
-默认安装自带构建器。要让云端只运行控制面，在两台机器上分别解压包含 `edo.sh` 的**同版本** [Compose 发布包](https://github.com/linabellbiu/edo/releases)。两端均需 Docker、Compose v2.24.4 或更高版本和 Python 3。也可以在同版本源码目录运行以下脚本，脚本会先在本机编译镜像。
+默认安装自带构建器。要让云端只运行控制面，在两台机器上分别解压包含 `edo.sh` 的**同版本** [Compose 发布包](https://github.com/linabellbiu/edo/releases)。两端均需 Docker、Compose v2.24.4+ 和 Python 3.8+。也可以在同版本源码目录运行以下脚本，脚本会先在本机编译镜像。
 
 | 顺序 | 位置 | 操作 |
 | :---: | --- | --- |
@@ -139,6 +157,20 @@ docker compose up -d
 配置直接检出后，构建机从 Git 拉取指定提交并复用本地依赖缓存。控制面仍需检查仓库变更、连接部署目标并保存最终文件制品。构建机无需开放入站端口，领取新任务时需要连通控制面。详见[私有仓库接入与构建机管理](docs/build-agents.md)。
 
 ## 运行与维护
+
+用 `edo.sh` 启动后，按部署方式选择同一列的命令，执行 `./edo.sh --help` 可查看用法。通过 `docker compose up -d` 直接运行公有镜像的环境，请继续用 Docker Compose 管理，避免切换到本地构建的镜像。
+
+| 操作 | 单机（含构建器） | 云端控制面 | 独立构建机 |
+| --- | --- | --- | --- |
+| 启动 | `./edo.sh start` | `./edo.sh control start` | `./edo.sh agent start` |
+| 重启应用 | `./edo.sh restart` | `./edo.sh control restart` | `./edo.sh agent restart` |
+| 停止 | `./edo.sh stop` | `./edo.sh control stop` | `./edo.sh agent stop` |
+| 构建或拉取镜像 | `./edo.sh build` | `./edo.sh control build` | `./edo.sh agent build` |
+| 查看状态 | `./edo.sh status` | `./edo.sh control status` | `./edo.sh agent status` |
+| 跟踪日志 | `./edo.sh logs` | `./edo.sh control logs` | `./edo.sh agent logs` |
+| 检查配置和网络 | `./edo.sh check` | `./edo.sh control check` | `./edo.sh agent check` |
+
+`build` 在源码目录构建镜像，在发布包目录拉取镜像。`restart` 使用已有镜像并重读配置，`stop` 保留数据卷和缓存。重启或停止前，请等待正在执行的任务结束。
 
 默认 Compose 启动 Web、Go API、PostgreSQL 18、Redis、NATS JetStream 和独立 Docker 构建器。仅 Web 对外开放 `8080` 端口，转发 API 和 WebSocket。内置构建器以特权模式运行，使用 mTLS 与 API 通信，宿主机 Docker Socket 不挂入容器。
 

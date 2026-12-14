@@ -26,6 +26,15 @@ cd edo
 docker compose up -d
 ```
 
+### 使用 edo.sh 单机启动
+
+在部署目录执行 `./edo.sh start` 即可启动包含内置构建器的单机环境。脚本需要 Python 3.8 或更高版本，会通过 `./edo-compose` 检查网络并等待服务就绪。单机启动沿用同目录的 `docker-compose.override.yml`（如有）。
+
+- **发布包**使用包内固定版本的镜像。若旧版本的 `./edo.sh --help` 未列出单机命令，可执行 `./edo-compose up -d`。
+- **源码目录**需要 Docker Buildx，启动时自动构建 API 和 Web。希望直接拉取公有镜像时，使用上面的 `docker compose up -d`。
+
+日常使用 `./edo.sh status` 查看状态，`./edo.sh logs` 跟踪日志，`./edo.sh restart` 重读配置并重启 API 和 Web，`./edo.sh stop` 停止整套服务并保留数据。选择[独立构建机](build-agents.md)时按角色启动，避免在同一项目中混用单机和轻量控制面命令。
+
 ### 网络检查与启动验证
 
 macOS 和 Linux 本机 Docker 用户推荐使用 `./edo-compose up -d` 启动。该入口需要 Python 3.8 或更高版本，会在创建网络前自动选择空闲子网。直接使用 `docker compose up -d` 时由 Docker 自行分配地址。

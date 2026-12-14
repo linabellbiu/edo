@@ -5,9 +5,11 @@ cd "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 
 usage() {
   cat <<'EOF'
-用法  ./edo.sh control|agent start|restart|stop|build|status|logs|check
-  control  轻量控制面，不启动本地构建器
-  agent    独立构建机，启动前准备 .env 和 edo-agent-token
+用法  ./edo.sh [control|agent] start|restart|stop|build|status|logs|check
+  ./edo.sh start          单机启动，包含内置构建器
+  ./edo.sh control start  启动轻量控制面，不启动本地构建器
+  ./edo.sh agent start    启动独立构建机，需准备 .env 和 edo-agent-token
+
   start    启动并应用配置，源码目录会先构建镜像
   restart  重启应用并重读配置，沿用已有镜像
   stop     停止当前角色，保留数据和缓存
@@ -20,15 +22,13 @@ EOF
 
 case ${1:-} in
   help|-h|--help|'') usage; exit 0 ;;
+  control|agent) role=$1; shift ;;
+  *) role=standalone ;;
 esac
-if [ "$#" -ne 2 ]; then usage >&2; exit 2; fi
-role=$1
-action=$2
-case "$role" in
-  control) apps="api web" ;;
-  agent) apps="agent" ;;
-  *) usage >&2; exit 2 ;;
-esac
+if [ "$#" -ne 1 ]; then usage >&2; exit 2; fi
+action=$1
+apps="api web"
+if [ "$role" = agent ]; then apps="agent"; fi
 case "$action" in
   start|restart|check)
     if [ "$role" = agent ] && [ ! -s ./edo-agent-token ]; then
@@ -45,9 +45,13 @@ source_build=false
 if [ -f Dockerfile ] && [ -f deploy/compose.build.yml ]; then source_build=true; fi
 
 compose() {
-  if [ "$role" = control ]; then
+  if [ "$role" != agent ]; then
+    if [ "$role" = standalone ] && [ -f docker-compose.override.yml ]; then
+      set -- -f docker-compose.override.yml "$@"
+    fi
     if "$source_build"; then set -- -f deploy/compose.build.yml "$@"; fi
-    set -- -f docker-compose.yml -f docker-compose.control.yml "$@"
+    if [ "$role" = control ]; then set -- -f docker-compose.control.yml "$@"; fi
+    set -- -f docker-compose.yml "$@"
   else
     if [ -d ./edo-agent-git ]; then set -- -f deploy/compose.agent-git.yml "$@"; fi
     if "$source_build"; then set -- -f deploy/compose.agent-build.yml "$@"; fi
