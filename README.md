@@ -46,22 +46,22 @@ docker compose up -d
 
 ✅ 表示内置能力，使用时可能需要接入已有服务。**—** 表示所引用的项目文档未明确说明。
 
-| 能力 | **EDO** | [LuBan](https://github.com/dnsjia/luban) | [PipeWright](https://github.com/huangchengsir/pipewright) | [Jenkins](https://www.jenkins.io/doc/book/pipeline/) | [Drone](https://docs.drone.io/pipeline/configuration/) 组合 |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| 安装方式 | Compose | Compose&nbsp;+&nbsp;SQL | 单个二进制 | [Docker](https://www.jenkins.io/doc/book/installing/docker/) | 分别部署 |
-| 流水线编排 | ✅ 可视化 | Tekton | ✅ DAG 画布 | Pipeline 脚本 | YAML |
-| 流水线定义 | 平台保存 | — | `.pipewright.yml` | `Jenkinsfile` | `.drone.yml` |
-| 构建执行 | 内置或独立构建机 | Tekton | 隔离容器 | [Agent](https://www.jenkins.io/doc/book/using/using-agents/) | [Runner](https://docs.drone.io/runner/overview/) |
-| 发布确认 | ✅ 人工放行 | ✅ 发布审批 | ✅ 审批 | [input 步骤](https://www.jenkins.io/doc/pipeline/steps/pipeline-input-step/) | [手动晋级](https://docs.drone.io/promote/) |
-| SSH 部署 | ✅ 内置 | — | ✅ 内置 | [SSH 插件](https://plugins.jenkins.io/ssh-steps/) | Ansible |
-| 容器运维 | ✅ 日志与终端 | ✅ 容器监控 | ✅ 日志与终端 | — | Portainer |
-| Kubernetes | ✅ 多集群发布 | ✅ 多集群发布 | YAML / Helm | [kubectl 插件](https://plugins.jenkins.io/kubernetes-cli/) | [Portainer](https://docs.portainer.io/user/kubernetes) |
-| 发布回退 | ✅ Compose | ✅ 发布回退 | ✅ 失败回滚 | — | — |
-| 自动 HTTPS | ✅&nbsp;Nginx&nbsp;/&nbsp;APISIX | — | ✅ 托管 Caddy | — | — |
-| PR 预览 | 手动创建 | — | ✅ 自动创建 | — | — |
-| AI 排障 | 实验功能 | ✅ 集群诊断 | 可选 | — | — |
+| 能力 | **EDO** | [Jenkins](https://www.jenkins.io/doc/book/pipeline/) | **Drone + Ansible + Portainer** |
+| :--- | :---: | :---: | :---: |
+| 安装方式 | Compose | [Docker](https://www.jenkins.io/doc/book/installing/docker/) | 分别部署 |
+| 流水线编排 | ✅ 可视化 | Pipeline 脚本 | YAML |
+| 流水线定义 | 平台保存 | `Jenkinsfile` | `.drone.yml` |
+| 构建执行 | 内置或独立构建机 | [Agent](https://www.jenkins.io/doc/book/using/using-agents/) | [Runner](https://docs.drone.io/runner/overview/) |
+| 发布确认 | ✅ 人工放行 | [input 步骤](https://www.jenkins.io/doc/pipeline/steps/pipeline-input-step/) | [手动晋级](https://docs.drone.io/promote/) |
+| SSH 部署 | ✅ 内置 | [SSH 插件](https://plugins.jenkins.io/ssh-steps/) | Ansible |
+| 容器运维 | ✅ 日志与终端 | — | Portainer |
+| Kubernetes | ✅ 多集群发布 | [kubectl 插件](https://plugins.jenkins.io/kubernetes-cli/) | [Portainer](https://docs.portainer.io/user/kubernetes) |
+| 发布回退 | ✅ Compose | — | — |
+| 自动 HTTPS | ✅&nbsp;Nginx&nbsp;/&nbsp;APISIX | — | — |
+| PR 预览 | 手动创建 | — | — |
+| AI 排障 | 实验功能 | — | — |
 
-「Drone 组合」中，Drone 执行流水线，[Ansible](https://docs.ansible.com/ansible/latest/getting_started/introduction.html) 通过 SSH 部署到主机，[Portainer](https://docs.portainer.io/user/docker/containers) 管理容器。表中仅列出各方案的常见用法。
+[Drone](https://docs.drone.io/pipeline/configuration/) 执行流水线，[Ansible](https://docs.ansible.com/ansible/latest/getting_started/introduction.html) 通过 SSH 部署到主机，[Portainer](https://docs.portainer.io/user/docker/containers) 管理容器。表中仅列出各方案的常见用法。
 
 ## 第一次发布
 
