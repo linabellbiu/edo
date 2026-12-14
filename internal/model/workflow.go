@@ -59,6 +59,7 @@ type WorkflowNodeConfig struct {
 	ConfigurationFiles     []DeploymentConfigFile        `json:"configuration_files,omitempty"`
 	ConfigurationDirectory string                        `json:"configuration_directory,omitempty"` // 仅用于读取旧运行快照。
 	DeploymentParameters   string                        `json:"deployment_parameters,omitempty"`
+	BlockConcurrentRuns    bool                          `json:"block_concurrent_runs,omitempty"`
 	StatusWriteback        bool                          `json:"status_writeback,omitempty"`
 	Branch                 string                        `json:"branch,omitempty"`
 	Events                 []string                      `json:"events,omitempty"`

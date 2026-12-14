@@ -236,7 +236,7 @@ export const messages = {
       node: { trigger: '代码触发', build: '构建制品', shell: 'Shell 脚本', manual: '人工放行', approval: '发布审核', deploy: '部署', register_domain: '注册域名' },
       state: {
         succeeded: '执行完成', failed: '执行失败', skipped: '条件不匹配，后续已跳过', canceled: '已取消', blocked: '等待计划调度', awaitingApproval: '等待审核', awaitingManual: '等待放行',
-        nodeSucceeded: '当前任务已完成', queued: '等待执行', running: '正在执行', detected: '已发现代码更新', ready: '准备执行', pending: '等待开始',
+        nodeSucceeded: '当前任务已完成', workflowWaiting: '等待前次运行', queued: '等待执行', running: '正在执行', detected: '已发现代码更新', ready: '准备执行', pending: '等待开始',
       },
     },
     releasePlan: {
@@ -516,7 +516,7 @@ export const messages = {
       node: { trigger: 'Code trigger', build: 'Build artifact', shell: 'Shell script', manual: 'Manual gate', approval: 'Approval', deploy: 'Deploy', register_domain: 'Register domain' },
       state: {
         succeeded: 'Completed', failed: 'Failed', skipped: 'Condition not matched; downstream tasks skipped', canceled: 'Canceled', blocked: 'Waiting for plan scheduling', awaitingApproval: 'Awaiting approval', awaitingManual: 'Awaiting release',
-        nodeSucceeded: 'Current task completed', queued: 'Queued', running: 'Running', detected: 'Code update detected', ready: 'Ready', pending: 'Not started',
+        nodeSucceeded: 'Current task completed', workflowWaiting: 'Waiting for the previous run', queued: 'Queued', running: 'Running', detected: 'Code update detected', ready: 'Ready', pending: 'Not started',
       },
     },
     releasePlan: {

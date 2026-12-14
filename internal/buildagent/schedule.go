@@ -30,7 +30,14 @@ type heartbeat struct {
 	Tasks []string `json:"tasks"`
 }
 
+// 已领取的任务在构建机确认退出前保留并发名额。
+type stoppingTask struct {
+	seen bool
+	done chan struct{}
+}
+
 type machine struct {
+	stopping map[string]*stoppingTask
 	Metrics
 	last      time.Time
 	lastPoll  time.Time
@@ -38,6 +45,22 @@ type machine struct {
 	active    int
 	untracked int
 	polling   bool
+}
+
+func (m *machine) busy() int { return m.active + m.untracked + len(m.stopping) }
+
+// 距上限不足 20 个百分点时按剩余空间收紧并发。仅影响后续领取，不抢占已开始的任务。
+func (m *machine) limit(n Node) int {
+	const band = 20
+	ceiling := n.LoadLimit
+	if ceiling == 0 {
+		ceiling = defaultLoadLimit
+	}
+	headroom := float64(ceiling) - max(m.CPU, m.Memory)
+	if headroom <= 0 {
+		return 0
+	}
+	return min(n.Capacity, int(math.Ceil(float64(n.Capacity)*headroom/float64(min(band, ceiling)))))
 }
 
 func (m *machine) online(now time.Time, t Timing) bool {
@@ -49,7 +72,7 @@ func (h *Hub) beat(id string, b heartbeat) (heartbeatReply, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	m := h.runtime[id]
-	if m == nil || b.CPU < 0 || b.CPU > 100 || b.Memory < 0 || b.Memory > 100 || b.Running < 0 || b.Running > 32 || len(b.Tasks) > 32 ||
+	if m == nil || b.CPU < 0 || b.CPU > 100 || b.Memory < 0 || b.Memory > 100 || b.Running < 0 || b.Running > maxCapacity || len(b.Tasks) > maxCapacity ||
 		(b.Platform != "linux/amd64" && b.Platform != "linux/arm64") {
 		return heartbeatReply{}, ErrInvalid
 	}
@@ -58,11 +81,24 @@ func (h *Hub) beat(id string, b heartbeat) (heartbeatReply, error) {
 	// 取消指令生效前，控制面已结束但机器仍在执行的任务也占用并发。
 	m.untracked = max(0, b.Running-len(b.Tasks))
 	reply := heartbeatReply{Timing: h.cfg.Timing}
-	for _, key := range b.Tasks {
-		if j := h.jobs[key]; j == nil || j.owner != id || j.ctx.Err() != nil {
-			m.untracked++
-			reply.Cancel = append(reply.Cancel, key)
+	for key, stop := range m.stopping {
+		// 第一个心跳可能在领取前已经发出。看到一次取消周期后，再以任务消失为退出确认。
+		if stop.seen && !slices.Contains(b.Tasks, key) {
+			delete(m.stopping, key)
+			close(stop.done)
+		} else {
+			stop.seen = true
 		}
+	}
+	for _, key := range b.Tasks {
+		j := h.jobs[key]
+		if j != nil && j.owner == id && j.ctx.Err() == nil {
+			continue
+		}
+		if (j == nil || j.owner != id) && m.stopping[key] == nil {
+			m.untracked++
+		}
+		reply.Cancel = append(reply.Cancel, key)
 	}
 	if len(h.queue) > 0 {
 		h.signal()
@@ -86,8 +122,8 @@ func (h *Hub) best(project, platform string, now time.Time) string {
 		if platform != "" && platform != m.Platform {
 			continue
 		}
-		busy := m.active + m.untracked
-		if busy >= n.Capacity || m.Memory >= 100 {
+		busy := m.busy()
+		if busy >= m.limit(n.Node) {
 			continue
 		}
 		ratio := float64(busy) / float64(n.Capacity)
@@ -100,7 +136,8 @@ func (h *Hub) best(project, platform string, now time.Time) string {
 }
 
 type offer struct {
-	ID string `json:"id,omitempty"`
+	Capacity int    `json:"capacity,omitempty"`
+	ID       string `json:"id,omitempty"`
 	Timing
 }
 
@@ -142,6 +179,12 @@ func (h *Hub) poll(ctx context.Context, id string) (offer, error) {
 			m.order = h.sequence
 			m.active++
 			next.ID = j.id
+			for _, n := range h.cfg.Nodes {
+				if n.ID == id {
+					next.Capacity = n.Capacity
+					break
+				}
+			}
 			h.signal()
 			return next, nil
 		}
@@ -229,11 +272,22 @@ func (h *Hub) Execute(ctx context.Context, project string, w Work) (Result, erro
 	if !enabled {
 		return Result{}, ErrUnavailable
 	}
+	finished := false
 	defer func() {
+		var stop *stoppingTask
 		h.mu.Lock()
+		wait := time.Duration(h.cfg.Offline) * time.Second
 		delete(h.jobs, j.id)
 		if j.owner != "" {
-			h.runtime[j.owner].active--
+			m := h.runtime[j.owner]
+			m.active--
+			if j.started && !finished {
+				if m.stopping == nil {
+					m.stopping = make(map[string]*stoppingTask)
+				}
+				stop = &stoppingTask{done: make(chan struct{})}
+				m.stopping[j.id] = stop
+			}
 		} else if i := slices.Index(h.queue, j); i >= 0 {
 			h.queue = slices.Delete(h.queue, i, i+1)
 		}
@@ -243,11 +297,20 @@ func (h *Hub) Execute(ctx context.Context, project string, w Work) (Result, erro
 		j.ioMu.Lock()
 		j.closed = true
 		j.ioMu.Unlock()
+		if stop != nil {
+			// 断线时有界等待，名额仍保留至该构建机重新上报。
+			select {
+			case <-stop.done:
+			case <-time.After(wait):
+				h.logger.Warn("等待构建机确认停止超时，继续保留并发名额", "operation", "build_agent_stop", "agent_id", j.owner, "task_id", j.id)
+			}
+		}
 	}()
 	select {
 	case <-ctx.Done():
 		return Result{}, ctx.Err()
 	case r := <-j.done:
+		finished = true
 		if r.Failed {
 			return r, ErrFailed
 		}
@@ -268,6 +331,15 @@ func (h *Hub) assigned(id, key string, begin bool) (*task, string, error) {
 		}
 		if begin {
 			if !n.Enabled || !h.runtime[id].Ready || h.now().Sub(j.assigned) >= time.Duration(h.cfg.Offline)*time.Second || !h.runtime[id].online(h.now(), h.cfg.Timing) {
+				return nil, "", ErrUnavailable
+			}
+			m := h.runtime[id]
+			if m.busy() > m.limit(n.Node) {
+				// 分配与下载之间可能发生降载或缩容，未开始的任务退回队列。
+				m.active--
+				j.owner = ""
+				h.queue = append(h.queue, j)
+				h.signal()
 				return nil, "", ErrUnavailable
 			}
 			j.started = true

@@ -776,6 +776,10 @@ func runServer(ctx context.Context, cfg config.Config, logger *slog.Logger, runt
 		pipelineService.RunWatcher(serviceCtx, cfg.Scheduler.PollInterval)
 		return nil
 	})
+	startBackground("server_workflow_queue", func() error {
+		pipelineService.RunWorkflowQueue(serviceCtx)
+		return nil
+	})
 	startBackground("server_release_plan_reconciler", func() error {
 		pipelineService.RunReleasePlanExecutionReconciler(serviceCtx, time.Second)
 		return nil

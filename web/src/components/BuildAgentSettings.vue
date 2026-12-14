@@ -12,6 +12,8 @@ interface Machine {
   name: string;
   enabled: boolean;
   capacity: number;
+  effective_capacity: number;
+  load_limit: number;
   active: number;
   online: boolean;
   ready: boolean;
@@ -36,7 +38,9 @@ const props = defineProps<{ editable: boolean }>();
 const endpoint = "/settings/build-agents";
 const state = ref<Settings>();
 const form = reactive({ enabled: false, workspace_image: "", wait_seconds: 5, heartbeat_seconds: 5, offline_seconds: 10 });
-const node = reactive({ id: "", name: "", capacity: 1, enabled: true });
+const node = reactive({ id: "", name: "", capacity: 1, load_limit: 90, enabled: true });
+const invalidNode = computed(() => !node.name.trim() || !Number.isInteger(node.capacity) || node.capacity < 1 || node.capacity > 32
+  || !Number.isInteger(node.load_limit) || node.load_limit < 1 || node.load_limit > 100);
 const editing = ref(false), saving = ref(false), loading = ref(false);
 const token = ref(""), error = ref(""), conflict = ref(false);
 const invalid = computed(() => ![form.wait_seconds, form.heartbeat_seconds, form.offline_seconds].every(n => Number.isInteger(n) && n > 0)
@@ -74,8 +78,8 @@ async function load(manual = true) {
   }
 }
 function edit(item?: Machine) {
-  Object.assign(node, item ? { id: item.id, name: item.name, enabled: item.enabled, capacity: item.capacity }
-    : { id: "", name: "", capacity: 1, enabled: true });
+  Object.assign(node, item ? { id: item.id, name: item.name, enabled: item.enabled, capacity: item.capacity, load_limit: item.load_limit }
+    : { id: "", name: "", capacity: 1, load_limit: 90, enabled: true });
   editing.value = true;
 }
 async function save(method: "post" | "put" | "delete", id: string, values: object) {
@@ -102,7 +106,9 @@ function status(item: Machine) {
   if (!item.enabled) return "已暂停";
   if (!item.last_seen) return "等待连接";
   if (!item.online) return "离线";
-  return item.ready ? "在线" : "构建引擎不可用";
+  if (!item.ready) return "构建引擎或负载采集未就绪";
+  if (!item.effective_capacity) return "负载达到上限，暂停接收新任务";
+  return item.effective_capacity < item.capacity ? "在线，已按负载降低并发" : "在线";
 }
 function download() {
   const url = URL.createObjectURL(new Blob([token.value], { type: "text/plain" }));
@@ -165,7 +171,17 @@ onBeforeUnmount(() => {
         </template>
       </a-table-column>
       <a-table-column title="平台" key="platform"><template #default="{ record }">{{ record.platform || "—" }}</template></a-table-column>
-      <a-table-column title="任务 / 并发" key="active"><template #default="{ record }">{{ record.active }} / {{ record.capacity }}</template></a-table-column>
+      <a-table-column title="占用 / 最大并发" key="active">
+        <template #default="{ record }">
+          <a-tooltip :title="`当前并发上限 ${record.effective_capacity}，CPU 或内存达到 ${record.load_limit}% 时暂停接单`" :trigger="['hover','focus','click']">
+            <span tabindex="0">{{ record.active }} / {{ record.capacity }}
+              <span v-if="record.online && record.enabled && record.ready && record.effective_capacity < record.capacity" class="agent-note">
+                {{ record.effective_capacity ? `当前限 ${record.effective_capacity}` : "负载过高" }}
+              </span>
+            </span>
+          </a-tooltip>
+        </template>
+      </a-table-column>
       <a-table-column title="CPU" key="cpu"><template #default="{ record }">{{ record.online ? record.cpu.toFixed(1) + "%" : "—" }}</template></a-table-column>
       <a-table-column title="内存" key="memory"><template #default="{ record }">{{ record.online ? record.memory.toFixed(1) + "%" : "—" }}</template></a-table-column>
       <a-table-column title="最后心跳" key="last"><template #default="{ record }">{{ record.last_seen ? new Date(record.last_seen).toLocaleString() : "等待连接" }}</template></a-table-column>
@@ -182,14 +198,16 @@ onBeforeUnmount(() => {
     </a-table>
     <a-modal v-model:open="editing" :title="node.id ? '编辑构建机' : '添加构建机'" :width="400" :confirm-loading="saving"
       :mask-closable="false" :closable="!saving" :keyboard="!saving" :cancel-button-props="{ disabled: saving }"
-      :ok-button-props="{ disabled: !node.name.trim() || !node.capacity || conflict }" ok-text="保存" cancel-text="取消"
+      :ok-button-props="{ disabled: invalidNode || conflict }" ok-text="保存" cancel-text="取消"
       @ok="save(node.id ? 'put' : 'post', node.id, node)">
       <a-form layout="vertical">
         <a-form-item label="名称"><a-input v-model:value="node.name" :maxlength="64" /></a-form-item>
         <div class="agent-controls">
           <a-form-item label="最大并发"><a-input-number v-model:value="node.capacity" :min="1" :max="32" :precision="0" /></a-form-item>
+          <a-form-item label="负载上限"><a-input-number v-model:value="node.load_limit" :min="1" :max="100" :precision="0" /> %</a-form-item>
           <a-form-item label="接收新任务"><a-switch v-model:checked="node.enabled" /></a-form-item>
         </div>
+        <p class="agent-note">CPU 或内存使用率接近上限时逐步减少并发，达到上限后暂停接收新任务。</p>
         <p v-if="conflict" role="alert">设置已变更，请关闭并刷新后重试</p>
         <p v-else class="agent-note">仅接入可信主机。构建机可读取当前项目分配给它的源码、构建变量和推送凭据。</p>
       </a-form>

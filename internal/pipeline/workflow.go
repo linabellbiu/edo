@@ -2810,6 +2810,11 @@ func (s *Service) advanceRunIfCurrent(
 		!run.UpdatedAt.Equal(expected.UpdatedAt) {
 		return &run, false, nil
 	}
+	if run.Stage == workflowWaiting {
+		if err := s.checkRunApplicationContinuation(ctx, s.db, run, actorID); err != nil {
+			return nil, false, err
+		}
+	}
 	if err := s.ensureReleasePlanRunAdvanceAllowed(ctx, &run); err != nil {
 		return nil, false, err
 	}

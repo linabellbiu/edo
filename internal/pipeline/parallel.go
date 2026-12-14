@@ -53,12 +53,28 @@ func executionBatches(stages []model.WorkflowStage) [][]model.WorkflowNode {
 func (s *Service) advanceParallelRun(ctx context.Context, run *model.PipelineRun, snapshot *workflowSnapshot, actorID, targetNodeID string) (*model.PipelineRun, error) {
 	var failures []model.PipelineNodeRun
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		serial := snapshot.Source.Config.BlockConcurrentRuns && workflowEntry(run)
+		if serial {
+			// 同一流水线的首批任务和排队状态在同一把行锁下提交。
+			var workflow model.ReleaseWorkflow
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("uuid").
+				Where("uuid = ? AND application_id = ? AND project_id = ?", run.WorkflowID, run.ApplicationID, run.ProjectID).
+				Take(&workflow).Error; err != nil {
+				return err
+			}
+		}
 		var current model.PipelineRun
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "uuid = ?", run.ID).Error; err != nil {
 			return err
 		}
 		if current.Stage == stoppingStage || nodeFinished(current.Status) {
 			return ErrInvalidWorkflowTransition
+		}
+		if serial && workflowEntry(&current) {
+			waiting, err := s.queueBehindWorkflow(tx, &current, run)
+			if err != nil || waiting {
+				return err
+			}
 		}
 		var records []model.PipelineNodeRun
 		if err := tx.Where("pipeline_run_id = ?", run.ID).Order("id ASC").Find(&records).Error; err != nil {

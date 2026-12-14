@@ -2607,7 +2607,7 @@ function artifactSelectOption(artifact:ManualArtifact){
 function retryArtifactOptionsFor(group:RetryArtifactGroup){return group.artifacts.map(artifactSelectOption)}
 function formatRunTime(value:string){return formatDateTime(value,locale.value==='en-US'?'en-US':'zh-CN')}
 function formatRunRelativeTime(value:string){return formatRelativeTime(value,relativeTimeNow.value,locale.value==='en-US'?'en-US':'zh-CN')}
-function runStatusLabel(status:string,stage?:string){if(stage==='stopping')return t('pipelineStop.stopping');return ({detected:'已发现',ready:'准备就绪',blocked:'已阻塞',awaiting_approval:'等待审核',running:'执行中',succeeded:'已成功',failed:'已失败',skipped:'已跳过',canceled:t('pipelineStop.stopped')} as Record<string,string>)[status]||status}
+function runStatusLabel(status:string,stage?:string){if(stage==='stopping')return t('pipelineStop.stopping');if(stage==='workflow_waiting')return t('pipelineRunGraph.state.workflowWaiting');return ({detected:'已发现',ready:'准备就绪',blocked:'已阻塞',awaiting_approval:'等待审核',running:'执行中',succeeded:'已成功',failed:'已失败',skipped:'已跳过',canceled:t('pipelineStop.stopped')} as Record<string,string>)[status]||status}
 function runStatusColor(status:string){return status==='succeeded'?'success':status==='failed'||status==='blocked'?'error':status==='running'?'processing':status==='awaiting_approval'?'warning':'default'}
 function refreshVisibleState(){
  relativeTimeNow.value=Date.now()

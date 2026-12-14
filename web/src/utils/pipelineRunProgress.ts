@@ -25,6 +25,7 @@ export function pipelineRunProgress(run: PipelineRunProgressRecord) {
   else if (run.stage === 'stopping') { label = '停止中'; state = 'waiting' }
   else if (run.status === 'awaiting_approval') { label = '等待审核'; state = 'waiting' }
   else if (run.status === 'blocked' || run.stage === 'manual') { label = '等待放行'; state = 'waiting' }
+  else if (run.status === 'running' && run.stage === 'workflow_waiting') { label = '等待前次运行'; state = 'waiting' }
   else if (run.status === 'running' && run.stage === 'queued') { label = '排队中'; state = 'waiting' }
   else if (run.status === 'running') { label = '运行中'; state = 'running'; breathing = true }
 

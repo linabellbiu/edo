@@ -34,6 +34,8 @@ type agent struct {
 	logger      *slog.Logger
 	mu          sync.Mutex
 	tasks       map[string]context.CancelFunc
+	released    chan struct{}
+	reportNow   chan struct{}
 }
 
 // Run 不启动 HTTP 监听。只接受 HTTPS，回环地址允许用于同机联调。
@@ -117,7 +119,51 @@ func delay(ctx context.Context, d time.Duration) bool {
 	}
 }
 
+// 拉取与执行分离。控制面预占名额，构建机仍按实际退出数量把关。
+func (a *agent) acquire(ctx context.Context, next offer, cancel context.CancelFunc) bool {
+	if next.Capacity < 1 || next.Capacity > maxCapacity {
+		return false
+	}
+	for ctx.Err() == nil {
+		a.mu.Lock()
+		if _, exists := a.tasks[next.ID]; exists {
+			a.mu.Unlock()
+			return false
+		}
+		if len(a.tasks) < next.Capacity {
+			a.tasks[next.ID] = cancel
+			a.mu.Unlock()
+			return true
+		}
+		a.mu.Unlock()
+		select {
+		case <-a.released:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return false
+}
+
+func (a *agent) release(key string, canceled bool) {
+	a.mu.Lock()
+	delete(a.tasks, key)
+	a.mu.Unlock()
+	select {
+	case a.released <- struct{}{}:
+	default:
+	}
+	if canceled {
+		select {
+		case a.reportNow <- struct{}{}:
+		default:
+		}
+	}
+}
+
 func (a *agent) loop(ctx context.Context) {
+	a.released = make(chan struct{}, 1)
+	a.reportNow = make(chan struct{}, 1)
 	var group sync.WaitGroup
 	group.Go(func() { a.heartbeats(ctx) })
 	defer group.Wait()
@@ -136,21 +182,13 @@ func (a *agent) loop(ctx context.Context) {
 		}
 		key := next.ID
 		taskCtx, cancel := context.WithCancel(ctx)
-		a.mu.Lock()
-		if _, exists := a.tasks[key]; exists {
-			a.mu.Unlock()
+		if !a.acquire(taskCtx, next, cancel) {
 			cancel()
 			continue
 		}
-		a.tasks[key] = cancel
-		a.mu.Unlock()
 		group.Go(func() {
-			defer func() {
-				cancel()
-				a.mu.Lock()
-				delete(a.tasks, key)
-				a.mu.Unlock()
-			}()
+			defer cancel()
+			defer func() { a.release(key, taskCtx.Err() != nil) }()
 			if err := a.execute(taskCtx, key); err != nil && taskCtx.Err() == nil {
 				a.logger.Error("构建机任务未完成", "operation", "agent_execute", "task_id", key, "err", err)
 			}
@@ -173,9 +211,15 @@ func (a *agent) heartbeats(ctx context.Context) {
 		}
 		if usage, err := cpu.PercentWithContext(probe, 0, false); err == nil && len(usage) > 0 {
 			b.CPU = usage[0]
+		} else {
+			b.Ready = false
+			a.logger.Warn("采集处理器负载失败，暂停领取任务", "operation", "agent_cpu", "err", err)
 		}
 		if usage, err := mem.VirtualMemoryWithContext(probe); err == nil {
 			b.Memory = usage.UsedPercent
+		} else {
+			b.Ready = false
+			a.logger.Warn("采集内存负载失败，暂停领取任务", "operation", "agent_memory", "err", err)
 		}
 		stop()
 		a.mu.Lock()
@@ -203,7 +247,12 @@ func (a *agent) heartbeats(ctx context.Context) {
 		if reply.Timing.valid() {
 			interval = time.Duration(reply.Heartbeat) * time.Second
 		}
-		delay(ctx, interval-time.Since(start))
+		select {
+		case <-ctx.Done():
+			return
+		case <-a.reportNow:
+		case <-time.After(interval - time.Since(start)):
+		}
 	}
 }
 

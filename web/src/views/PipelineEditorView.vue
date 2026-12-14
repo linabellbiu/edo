@@ -2128,6 +2128,16 @@ onBeforeRouteLeave(async () => {
                 <a-checkbox :checked="selectedNode.config.events?.includes('tag')" :disabled="!canUpdate" @change="toggleEvent('tag', $event.target.checked)">Tag</a-checkbox>
                 <a-checkbox :checked="selectedNode.config.events?.includes('manual')" :disabled="!canUpdate" @change="toggleEvent('manual', $event.target.checked)">手动发布</a-checkbox>
               </a-form-item>
+              <a-form-item label="重复触发">
+                <a-radio-group :value="!!selectedNode.config.block_concurrent_runs" :disabled="!canEdit"
+                  @change="updateSelectedNode({}, { block_concurrent_runs: $event.target.value })">
+                  <a-radio-button :value="false">非阻塞</a-radio-button>
+                  <a-radio-button :value="true">阻塞</a-radio-button>
+                </a-radio-group>
+                <small class="field-hint workflow-trigger-hint">{{ selectedNode.config.block_concurrent_runs
+                  ? '前一次运行结束后按顺序执行，阶段内仍可并行。'
+                  : '同一流水线可同时运行多次。' }}</small>
+              </a-form-item>
               <a-form-item><a-checkbox :checked="selectedNode.config.status_writeback" :disabled="!canEdit" @change="updateSelectedNode({},{status_writeback:$event.target.checked})">回写 Commit / PR 检查结果</a-checkbox><small class="field-hint">需要仓库的平台 API 令牌；SSH 私钥只用于获取代码。</small></a-form-item>
               <a-form-item v-if="triggerUsesBranch(selectedNode.config.events)" label="监听分支">
                 <a-input :value="selectedNode.config.branch" :disabled="!canUpdate" placeholder="main 或 release/*" @update:value="updateSelectedNode({}, { branch: String($event) })" />
@@ -2382,6 +2392,7 @@ onBeforeRouteLeave(async () => {
 </template>
 
 <style scoped>
+.workflow-trigger-hint { display: block; margin-top: 6px; line-height: 1.5; color: var(--edo-muted); }
 .operation-resources-status{display:flex;align-items:center;gap:8px;min-height:28px;font-size:12px;color:var(--edo-muted);overflow-wrap:anywhere}.operation-resources-status>[role="alert"]{color:var(--edo-button-danger-text)}
 .linked-deployment-label{display:inline-flex;align-items:center;gap:8px}.linked-deployment-label>a{color:var(--edo-primary);text-decoration:none}.linked-deployment-label>a:hover{text-decoration:underline}.linked-deployment-label>a:focus-visible{outline:2px solid var(--edo-primary);outline-offset:3px}
 

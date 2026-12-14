@@ -35,6 +35,7 @@ test('失败定位实际失败阶段，成功保留最后阶段，两者都停�
 
 test('排队、审核、放行、停止和跳过各有真实文案，不冒充正在运行或成功', () => {
   for (const [status, stage, label, state] of [
+    ['running', 'workflow_waiting', '等待前次运行', 'waiting'],
     ['running', 'queued', '排队中', 'waiting'], ['awaiting_approval', 'approval', '等待审核', 'waiting'],
     ['blocked', 'manual', '等待放行', 'waiting'], ['running', 'stopping', '停止中', 'waiting'],
     ['canceled', 'stopped', '已停止', 'canceled'], ['skipped', 'skipped', '已跳过', 'skipped'], ['ready', 'build', '等待执行', 'pending'],

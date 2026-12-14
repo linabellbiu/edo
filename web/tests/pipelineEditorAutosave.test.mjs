@@ -88,6 +88,22 @@ function harness(t, { active = false, publicMode = false, routeGuards = false, c
   return { state, requests, messages, dialogs, timers, succeed, advance, flush, auth, storage, navigations, route, routeUpdates, routeLeaves }
 }
 
+test('重复触发策略保存在代码源配置，应用流水线和模板都能切回非阻塞', async t => {
+  for (const publicMode of [false, true]) {
+    const h = harness(t, { publicMode })
+    for (const [index, blocking] of [true, false].entries()) {
+      h.state.selectNode('source')
+      h.state.updateSelectedNode({}, { block_concurrent_runs: blocking })
+      await h.advance(2100)
+      assert.equal(h.requests[index].payload.source.config.block_concurrent_runs, blocking)
+      assert.deepEqual(h.requests[index].payload.source.config.events, ['manual'])
+      h.succeed(index)
+      await h.flush()
+      assert.equal(h.state.workflow.value.source.config.block_concurrent_runs, blocking)
+    }
+  }
+})
+
 function addDraft(state) {
   const draft = { ...JSON.parse(JSON.stringify(state.workflow.value)), id: 'other-draft', name: '其他草稿', is_active: false }
   state.templates.value.push(draft)

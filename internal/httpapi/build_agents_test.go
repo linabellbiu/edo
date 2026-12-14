@@ -38,7 +38,7 @@ func TestBuildAgentProjectSettingsAndMachineAuth(t *testing.T) {
 	if res := performJSONRequest(t, router, http.MethodPost, endpoint, nil, cookie); res.Code != 403 {
 		t.Fatal("普通成员不可接入构建机", res.Code)
 	}
-	created := performJSONRequest(t, router, http.MethodPost, endpoint, map[string]any{"expected_version": 0, "enabled": true, "capacity": 2, "name": "internal"}, admin)
+	created := performJSONRequest(t, router, http.MethodPost, endpoint, map[string]any{"expected_version": 0, "enabled": true, "capacity": 2, "load_limit": 62, "name": "internal"}, admin)
 	var result struct {
 		Token    string
 		Settings buildagent.View
@@ -58,7 +58,7 @@ func TestBuildAgentProjectSettingsAndMachineAuth(t *testing.T) {
 	}
 	read := performJSONRequest(t, router, http.MethodGet, endpoint, nil, admin)
 	var status buildagent.View
-	if read.Code != 200 || json.Unmarshal(read.Body.Bytes(), &status) != nil || len(status.Nodes) != 1 || !status.Nodes[0].Online || status.Nodes[0].CPU != 45 || strings.Contains(read.Body.String(), result.Token) {
+	if read.Code != 200 || json.Unmarshal(read.Body.Bytes(), &status) != nil || len(status.Nodes) != 1 || !status.Nodes[0].Online || status.Nodes[0].CPU != 45 || status.Nodes[0].LoadLimit != 62 || status.Nodes[0].EffectiveCapacity != 1 || strings.Contains(read.Body.String(), result.Token) {
 		t.Fatal("构建机状态异常", read.Code)
 	}
 	update := performJSONRequest(t, router, http.MethodPut, endpoint, map[string]any{"expected_version": 1, "enabled": true, "wait_seconds": 30, "heartbeat_seconds": 4, "offline_seconds": 12, "workspace_image": "alpine:3.22"}, admin)

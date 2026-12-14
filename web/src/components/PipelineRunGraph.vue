@@ -41,6 +41,7 @@ const currentState = computed(() => {
   if (props.status === 'awaiting_approval') return { key: 'waiting', label: t('pipelineRunGraph.state.awaitingApproval'), icon: Clock3 }
   if (props.stage === 'manual') return { key: 'waiting', label: t('pipelineRunGraph.state.awaitingManual'), icon: Clock3 }
   if (props.status === 'ready' && props.stage === 'deploy_succeeded') return { key: 'succeeded', label: t('pipelineRunGraph.state.nodeSucceeded'), icon: Check }
+  if (props.status === 'running' && props.stage === 'workflow_waiting') return { key: 'waiting', label: t('pipelineRunGraph.state.workflowWaiting'), icon: Clock3 }
   if (props.status === 'running' && props.stage === 'queued') return { key: 'waiting', label: t('pipelineRunGraph.state.queued'), icon: Clock3 }
   if (props.status === 'running') return { key: 'running', label: t('pipelineRunGraph.state.running'), icon: CircleDot }
   if (props.status === 'detected') return { key: 'pending', label: t('pipelineRunGraph.state.detected'), icon: CircleDot }

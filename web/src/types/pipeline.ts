@@ -89,7 +89,8 @@ export interface WorkflowNodeConfig {
 	inline_deployment_plan?: WorkflowDeploymentPlan
   configuration_files?: Array<{id:string;path:string}>
   deployment_parameters?: string
- status_writeback?:boolean
+  block_concurrent_runs?: boolean
+  status_writeback?: boolean
   branch?: string
   events?: string[]
   tag_pattern?: string

@@ -37,11 +37,17 @@ func (t Timing) valid() bool {
 	return t.Wait >= 1 && t.Wait <= 60 && t.Heartbeat >= 1 && t.Heartbeat <= 60 && t.Offline > t.Heartbeat && t.Offline <= 600
 }
 
+const (
+	defaultLoadLimit = 90
+	maxCapacity      = 32
+)
+
 type Node struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Capacity int    `json:"capacity"`
-	Enabled  bool   `json:"enabled"`
+	LoadLimit int    `json:"load_limit"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Capacity  int    `json:"capacity"`
+	Enabled   bool   `json:"enabled"`
 }
 
 type registration struct {
@@ -56,6 +62,7 @@ type settings struct {
 	Nodes    []registration  `json:"nodes"`
 }
 type Status struct {
+	EffectiveCapacity int `json:"effective_capacity"`
 	Node
 	Metrics
 	LastSeen *time.Time `json:"last_seen,omitempty"`
@@ -72,6 +79,7 @@ type View struct {
 	Queued  int      `json:"queued"`
 }
 type Update struct {
+	LoadLimit      *int   `json:"load_limit"`
 	WorkspaceImage string `json:"workspace_image"`
 	Timing
 	Version  *int   `json:"expected_version"`
@@ -81,7 +89,7 @@ type Update struct {
 }
 
 var (
-	ErrInvalid     = errors.New("请检查构建机名称、并发数和时间设置，离线判定时间须大于心跳间隔")
+	ErrInvalid     = errors.New("请检查构建机名称、并发数、负载上限和时间设置，离线判定时间须大于心跳间隔")
 	ErrBusy        = errors.New("当前仍有任务，请等待结束后再移除构建机或切换执行方式")
 	ErrImage       = errors.New("请为自定义构建填写带固定版本或摘要的工具链镜像")
 	ErrPause       = errors.New("请先暂停构建机，再移除")
@@ -121,7 +129,11 @@ func New(ctx context.Context, service *configuration.Service, logger *slog.Logge
 		}
 		h.version = v
 	}
-	for _, n := range h.cfg.Nodes {
+	for i := range h.cfg.Nodes {
+		n := &h.cfg.Nodes[i]
+		if n.LoadLimit == 0 {
+			n.LoadLimit = defaultLoadLimit
+		}
 		h.runtime[n.ID] = &machine{}
 	}
 	return h, nil
@@ -158,7 +170,10 @@ func (h *Hub) View(project string) View {
 			continue
 		}
 		m := h.runtime[n.ID]
-		s := Status{Node: n.Node, Metrics: m.Metrics, Online: m.online(h.now(), h.cfg.Timing), Active: m.active + m.untracked}
+		s := Status{Node: n.Node, Metrics: m.Metrics, Online: m.online(h.now(), h.cfg.Timing), Active: m.busy()}
+		if s.Online && n.Enabled && m.Ready {
+			s.EffectiveCapacity = m.limit(n.Node)
+		}
 		if !m.last.IsZero() {
 			last := m.last
 			s.LastSeen = &last
@@ -190,6 +205,12 @@ func (h *Hub) Mutate(ctx context.Context, project, actor, op, id string, u Updat
 	busy := false
 	for _, j := range h.jobs {
 		if j.project == project && (op == "settings" || j.owner == id) {
+			busy = true
+			break
+		}
+	}
+	for _, n := range cfg.Nodes {
+		if n.Project == project && (op == "settings" || id == n.ID) && h.runtime[n.ID].busy() > 0 {
 			busy = true
 			break
 		}
@@ -227,7 +248,7 @@ func (h *Hub) Mutate(ctx context.Context, project, actor, op, id string, u Updat
 		}
 	case "add", "edit":
 		name := strings.TrimSpace(u.Name)
-		if name == "" || utf8.RuneCountInString(name) > 64 || strings.IndexFunc(name, unicode.IsControl) >= 0 || u.Capacity < 1 || u.Capacity > 32 || u.Enabled == nil {
+		if name == "" || utf8.RuneCountInString(name) > 64 || strings.IndexFunc(name, unicode.IsControl) >= 0 || u.Capacity < 1 || u.Capacity > maxCapacity || u.Enabled == nil || (u.LoadLimit != nil && (*u.LoadLimit < 1 || *u.LoadLimit > 100)) {
 			return "", ErrInvalid
 		}
 		for _, n := range cfg.Nodes {
@@ -247,7 +268,13 @@ func (h *Hub) Mutate(ctx context.Context, project, actor, op, id string, u Updat
 		} else if index < 0 {
 			return "", ErrMissing
 		}
-		cfg.Nodes[index].Node = Node{ID: id, Name: name, Capacity: u.Capacity, Enabled: *u.Enabled}
+		limit := cfg.Nodes[index].LoadLimit
+		if u.LoadLimit != nil {
+			limit = *u.LoadLimit
+		} else if limit == 0 {
+			limit = defaultLoadLimit
+		}
+		cfg.Nodes[index].Node = Node{ID: id, Name: name, Capacity: u.Capacity, LoadLimit: limit, Enabled: *u.Enabled}
 	case "remove":
 		if index < 0 {
 			return "", ErrMissing
