@@ -23,32 +23,17 @@
 <!-- readme-skill:begin quick-start -->
 ## 快速开始
 
-环境要求：Linux 或 macOS，Docker 与 Docker Compose **v2.24.0+**（自动匹配 AMD64 / ARM64）。
-
-### Docker Compose 启动
-
-```bash
-git clone --branch main https://github.com/linabellbiu/edo.git
-cd edo
-docker compose up -d
-```
-
-默认从 `uswccr.ccs.tencentyun.com/easydevops/edo` 拉取 `api-latest` 与 `web-latest`。首次启动自动生成加密密钥、数据库密码并初始化数据库，无需登录镜像仓库或手动创建 `.env`。
-
-- **固定版本**：从 [GitHub Releases](https://github.com/linabellbiu/edo/releases) 下载 [Compose 发布包](docs/deployment.md#使用发布包安装)，解压后直接执行 `docker compose up -d`。
-- **局域网 / VPN 环境**：建议改用 `./edo-compose up -d`，启动前自动[检查子网冲突](#避免-docker-网络与局域网冲突)。
-
 ### 脚本启动
 
-[`edo.sh`](edo.sh) 封装了 Docker Compose 的常用命令。进入部署目录即可启动控制面和内置构建器。
+在 Linux 或 macOS 上准备 Git、Docker、Docker Compose **v2.24.0+** 和 Buildx。AMD64 与 ARM64 使用同一套命令。
 
 ```sh
+git clone --branch main https://github.com/linabellbiu/edo.git
+cd edo
 ./edo.sh start
 ```
 
-- **Compose 发布包**使用固定版本镜像，已附带网络检查工具，只需 Docker 和 Compose。
-- **Git 源码目录**使用 Docker Buildx 构建 API 和 Web。首次启动会自动准备网络检查工具，无需在宿主机安装 Go。
-- **分开部署**时，分别执行 `./edo.sh control start` 与 `./edo.sh agent start`。
+[`edo.sh`](edo.sh) 自动检查网络、构建 API 和 Web，启动控制面和内置构建器。首次启动会生成密钥和数据库密码并初始化数据库，无需手动创建 `.env`。需要分开部署时，见[独立构建机](#独立构建机)。
 
 ### 首次访问与验证
 
@@ -142,7 +127,7 @@ flowchart LR
 
 | 能力 | **EDO** | [Jenkins](https://www.jenkins.io/doc/book/pipeline/) | **Drone + Ansible + Portainer** |
 | :--- | :---: | :---: | :---: |
-| 安装方式 | Compose / [edo.sh](#脚本启动) | [Docker](https://www.jenkins.io/doc/book/installing/docker/) | 分别部署 |
+| 安装方式 | [`./edo.sh start`](#脚本启动) | [Docker](https://www.jenkins.io/doc/book/installing/docker/) | 分别部署 |
 | 流水线编排 | 内置可视化 | Pipeline 脚本 | YAML |
 | 流水线定义 | 平台保存 | `Jenkinsfile` | `.drone.yml` |
 | 构建执行 | 内置或独立构建机 | [Agent](https://www.jenkins.io/doc/book/using/using-agents/) | [Runner](https://docs.drone.io/runner/overview/) |
@@ -174,44 +159,9 @@ flowchart LR
 <!-- readme-skill:begin operations -->
 ## 运行与维护
 
-通过 `edo.sh` 启动的环境按角色使用对应命令（`./edo.sh --help` 查看完整说明）；直接使用 `docker compose` 启动公有镜像的环境继续使用 Docker Compose 管理。
+单机部署执行 `./edo.sh status` 查看状态，执行 `./edo.sh logs` 跟踪日志。`bootstrap` 和 `migrate` 是一次性任务，显示 `Exited (0)` 属正常。
 
-| 操作 | 单机（含构建器） | 控制面 | 独立构建机 |
-| --- | --- | --- | --- |
-| 启动 | `./edo.sh start` | `./edo.sh control start` | `./edo.sh agent start` |
-| 重启 | `./edo.sh restart` | `./edo.sh control restart` | `./edo.sh agent restart` |
-| 停止 | `./edo.sh stop` | `./edo.sh control stop` | `./edo.sh agent stop` |
-| 构建 / 拉取 | `./edo.sh build` | `./edo.sh control build` | `./edo.sh agent build` |
-| 状态 / 日志 / 检查 | `status` / `logs` / `check` | `control status` / `logs` / `check` | `agent status` / `logs` / `check` |
-
-默认 Compose 仅通过 Web 暴露 `8080` 端口；内置构建器使用 mTLS 与 API 通信，不挂载宿主机 Docker Socket。
-
-<details>
-<summary>检查启动状态、更新与备份</summary>
-
-状态与日志检查：
-
-```bash
-docker compose ps -a
-curl --fail http://localhost:8080/healthz
-curl --fail http://localhost:8080/api/v1/health/ready
-docker compose logs --tail 100 bootstrap migrate api web
-```
-
-`bootstrap` 与 `migrate` 退出码为 `0` 属正常。更新默认 `latest` 镜像前请确认无运行中任务：
-
-```bash
-docker compose pull api web
-docker compose up -d
-```
-
-备份需同时保留 PostgreSQL、`data/`（含 `data/bootstrap/` 密钥）、宿主机部署目录与 `.env`；**切勿使用 `down -v` 或清空 `data/` 重启**。详见 [更新发布](docs/deployment.md#更新发布) 与 [备份与恢复](docs/deployment.md#备份与恢复)。
-
-</details>
-
-### 避免 Docker 网络与局域网冲突
-
-执行 `./edo-compose check` 可单独检查宿主机路由、VPN 和 Docker 已用子网。`./edo.sh start` 和 `./edo-compose up -d` 会为新建网络选择空闲子网。已有网络发生冲突时会提示并停止启动，保留原网络和 Docker 全局配置。
+[脚本命令速查](docs/deployment.md#脚本命令速查) · [更新发布](docs/deployment.md#更新发布) · [备份与恢复](docs/deployment.md#备份与恢复)
 <!-- readme-skill:end operations -->
 
 <!-- readme-skill:begin development -->

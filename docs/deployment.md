@@ -1,49 +1,54 @@
 # EDO 部署说明
 
-EDO 的 Web 与 Go API 独立构建和运行，API 单进程处理 HTTP、WebSocket 和后台任务。正式部署推荐 Docker Compose，本地开发默认 SQLite，见 [README](../README.md#本地开发)。
+推荐使用 [`edo.sh`](../edo.sh) 管理部署。脚本调用 Docker Compose，默认启动控制面和内置构建器。分开部署请参考[独立构建机](build-agents.md)，本地开发请参考 [README](../README.md#本地开发)。
 
 ## Docker Compose
 
-要求：Docker 与 Docker Compose **v2.24.0+**（自动匹配 AMD64 / ARM64）。默认使用腾讯云公有镜像 `uswccr.ccs.tencentyun.com/easydevops/edo`，无需登录镜像仓库。
-
-### 使用发布包安装
-
-从 [GitHub Releases](https://github.com/linabellbiu/edo/releases) 下载 `edo-compose-<tag>.tar.gz`，解压后在目录内执行（内含锁定版本的 `docker-compose.yml`）：
-
-```bash
-./edo-compose up -d   # 推荐，启动前自动检查子网冲突；也可直接 docker compose up -d
-```
+Linux 和 macOS 均支持 AMD64、ARM64。单机部署需要 Docker 和 Docker Compose **v2.24.0+**，分开部署需要 Compose **v2.24.4+**。
 
 ### 使用 Git 仓库安装
 
-```bash
+源码安装还需要 Git 和 Docker Buildx。
+
+```sh
 git clone --branch main https://github.com/linabellbiu/edo.git
 cd edo
-docker compose up -d
+./edo.sh start
 ```
 
-### 使用 edo.sh 单机启动
+脚本先检查网络，再构建 API 和 Web 镜像，等待服务就绪后退出。首次运行会自动准备网络检查工具，优先使用本机 Go 工具链，也可通过 Buildx 构建，无需手动安装 Go。
 
-在部署目录执行 `./edo.sh start`。脚本调用 Docker Compose 启动控制面和内置构建器，启动前自动检查网络，服务就绪后退出。
+### 使用发布包安装
 
-- **发布包目录**使用固定版本镜像。包内附带 Linux 和 macOS 的 AMD64、ARM64 网络检查工具，自动选择与宿主机匹配的版本。
-- **源码目录**使用 Docker Buildx 在本机构建 API 和 Web。网络检查工具优先用本机已有的 Go 工具链编译，未安装或版本不满足时通过 Docker Buildx 构建。结果保存在 `bin/`，源码变化后自动重新构建。
-- 常用子命令有 `status`、`logs`、`restart`、`stop`、`check`。分离部署请按[独立构建机](build-agents.md)使用 `control` 或 `agent` 角色。
+从 [GitHub Releases](https://github.com/linabellbiu/edo/releases) 下载 `edo-compose-<tag>.tar.gz`，解压后进入部署目录。执行 `./edo.sh --help` 确认支持单机启动后，运行 `./edo.sh start`。脚本使用包内的网络检查工具和指定版本的镜像。旧包若没有单机命令，请按对应标签的说明安装。
 
-可用 `./edo-compose check` 只检查网络。检查工具在宿主机上读取路由和本机 Docker 网络，使用 Go 标准库 `net/netip` 判断重叠。只为新建网络选择空闲子网。已有网络冲突时会报告冲突双方，保留原网络和数据卷。直接用 `docker compose up -d` 时由 Docker 自行分配子网。
+### 脚本命令速查
+
+在部署目录中执行命令，后续操作沿用启动时的角色。独立构建机需先[配置控制面地址和令牌](build-agents.md#接入一台内网构建机)。
+
+| 操作 | 单机（含构建器） | 控制面 | 独立构建机 |
+| --- | --- | --- | --- |
+| 启动 | `./edo.sh start` | `./edo.sh control start` | `./edo.sh agent start` |
+| 重启 | `./edo.sh restart` | `./edo.sh control restart` | `./edo.sh agent restart` |
+| 停止 | `./edo.sh stop` | `./edo.sh control stop` | `./edo.sh agent stop` |
+| 构建或拉取镜像 | `./edo.sh build` | `./edo.sh control build` | `./edo.sh agent build` |
+| 查看状态 | `./edo.sh status` | `./edo.sh control status` | `./edo.sh agent status` |
+| 跟踪日志 | `./edo.sh logs` | `./edo.sh control logs` | `./edo.sh agent logs` |
+| 检查配置和网络 | `./edo.sh check` | `./edo.sh control check` | `./edo.sh agent check` |
+
+`check` 检查 Compose 配置、宿主机路由和 Docker 网络。启动时，脚本为新网络选择空闲子网。已有网络发生冲突时，脚本会指出冲突双方并停止启动，保留原网络和数据卷。
 
 ### 启动验证与初始账号
 
-首次启动自动初始化 PostgreSQL 18、Redis、NATS JetStream 和隔离构建器。验证命令：
+单机首次启动会初始化 PostgreSQL 18、Redis、NATS JetStream 和隔离构建器。可用以下命令确认服务就绪。
 
 ```bash
-docker compose ps -a
-docker compose logs --tail 100 bootstrap migrate api web
+./edo.sh status
 curl --fail http://localhost:8080/healthz
 curl --fail http://localhost:8080/api/v1/health/ready
 ```
 
-`bootstrap` 与 `migrate` 退出码为 `0` 属正常，其余服务应保持健康。访问 `http://localhost:8080`，空库默认账号 `admin` / `123456`（登录后请立即修改，已有账号不会被覆盖）。
+`bootstrap` 与 `migrate` 退出码为 `0` 属正常，其余服务应保持健康。初始化失败时可用 `docker compose logs --tail 100 bootstrap migrate` 排查。访问 `http://localhost:8080`，空库默认账号 `admin` / `123456`（登录后请立即修改，已有账号不会被覆盖）。
 
 ### 初始化与安全边界
 
@@ -52,6 +57,8 @@ curl --fail http://localhost:8080/api/v1/health/ready
 - **隔离性**：Web 不访问业务卷或密钥；API 仅通过只读 mTLS 客户端证书访问隔离构建器，不挂载宿主机 Docker Socket。
 
 ### 镜像与构建平台
+
+预构建镜像来自腾讯云公有仓库 `uswccr.ccs.tencentyun.com/easydevops/edo`，无需登录。下表列出 `docker-compose.yml` 的默认标签和发布包的版本示例。
 
 | 用途 | 默认标签 | 固定版本示例 |
 | --- | --- | --- |
@@ -62,11 +69,7 @@ curl --fail http://localhost:8080/api/v1/health/ready
 
 ### 本地源码构建
 
-需安装 Docker Buildx，在仓库根目录执行（默认构建 `edo:local` 与 `edo-web:local`）：
-
-```bash
-docker compose -f docker-compose-build.yaml up -d --build
-```
+在仓库根目录执行 `./edo.sh build` 可单独构建 `edo:local` 和 `edo-web:local`，不会启动服务。执行 `./edo.sh start` 已包含构建步骤。
 
 可通过 `EDO_GO_PROXY`、`EDO_NPM_REGISTRY`、`EDO_DEBIAN_MIRROR` 覆盖构建依赖源。
 
@@ -76,7 +79,7 @@ docker compose -f docker-compose-build.yaml up -d --build
 
 ### 访问与配置覆盖
 
-仅需在 `.env` 填写需覆盖项，修改后执行 `docker compose up -d`。应用运行配置在系统设置页面保存，后端进程参数见 [运行配置](runtime-configuration.md)。
+`.env` 只需填写要覆盖的配置。修改后，单机执行 `./edo.sh restart`，分开部署时使用[对应角色的重启命令](#脚本命令速查)。应用运行配置在系统设置页面保存，后端进程参数见[运行配置](runtime-configuration.md)。
 
 | 变量 | 默认值 | 用途 |
 | --- | --- | --- |
@@ -94,15 +97,17 @@ docker compose -f docker-compose-build.yaml up -d --build
 
 ## 更新发布
 
-更新前确认无运行中任务，保留原项目名、`-f` 参数、挂载与密钥。
+更新前确认没有运行中的任务，保留原项目名、配置、挂载与密钥。使用 `main` 分支源码单机部署时，在仓库根目录执行以下命令。
 
-```bash
-docker compose pull api web && docker compose up -d
-docker compose ps -a
+```sh
+git pull --ff-only origin main
+./edo.sh start
+./edo.sh status
 curl --fail http://localhost:8080/api/v1/health/ready
 ```
 
-- 使用网络检查入口时替换为 `./edo-compose`。源码部署按[本地源码构建](#本地源码构建)重建。
+- 使用发布包时，在原部署目录更新包内文件，保留 `.env` 和 `data/`，再按[原角色](#脚本命令速查)执行 `start`。分开部署时，控制面和构建机使用同一版本。
+- 已用原生 Compose 拉取公有镜像的环境，更新时沿用原来的 Compose 文件、`-f` 参数和镜像来源。仓库根目录的 `./edo.sh start` 会切换为本地构建。
 - PostgreSQL 跨大版本升级需先 `pg_dump -Fc` 导出，再用 `pg_restore` 导入新库。
 - systemd 独立部署可参考 [EDO 保护发布](../tools/release-activate/README.md)。
 
