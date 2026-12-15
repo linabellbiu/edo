@@ -3,9 +3,11 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"flag"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,8 @@ import (
 	"edo/internal/artifact"
 	"edo/internal/cicd"
 	"edo/internal/model"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestComposeDeliveryCreatesTwoStageDraftAndSharedImageBuild(t *testing.T) {
@@ -354,7 +358,7 @@ exit 99
 	}
 }
 
-// 日志/回滚用例不制造锁竞争；缺少命令的开发机用标准库执行真实内核锁。
+// 日志和回滚用例不制造锁竞争。缺少命令的开发机用测试进程获取同一内核锁。
 // 完整等待、退出码和中断协议由 composeconfig 的真实 Linux flock 专项验证。
 func installUncontendedComposeTestFlock(t *testing.T, bin string) {
 	t.Helper()
@@ -364,13 +368,65 @@ func installUncontendedComposeTestFlock(t *testing.T, bin string) {
 		}
 		return
 	}
-	python, err := exec.LookPath("python3")
+	binary, err := os.Executable()
 	if err != nil {
-		t.Fatal("此测试需要 flock，或具有 fcntl 标准库的 Python 3", err)
+		t.Fatal(err)
 	}
-	fixture := "#!" + python + "\nimport errno,fcntl,sys\ntry:\n fcntl.flock(int(sys.argv[-1]),fcntl.LOCK_EX|fcntl.LOCK_NB)\nexcept OSError as err:\n sys.exit(75 if err.errno in (errno.EACCES,errno.EAGAIN) else 74)\n"
+	fixture := "#!/bin/sh\nexec " + composeShellLiteral(binary) + " -test.run '^TestComposeFlockHelper$' -- flock \"$@\" >/dev/null\n"
 	if err := os.WriteFile(filepath.Join(bin, "flock"), []byte(fixture), 0700); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestComposeFlockHelper(t *testing.T) {
+	args := flag.Args()
+	if len(args) == 0 || args[0] != "flock" {
+		return
+	}
+	fd, err := strconv.Atoi(args[len(args)-1])
+	if err != nil {
+		os.Exit(74)
+	}
+	err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
+	if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EACCES) {
+		os.Exit(75)
+	}
+	if err != nil {
+		os.Exit(74)
+	}
+}
+
+func TestComposeFlockFallbackLocksInheritedFile(t *testing.T) {
+	// 即使 CI 安装了 flock，也要覆盖无此命令时使用的 Go 实现。
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	installUncontendedComposeTestFlock(t, bin)
+	path := filepath.Join(bin, "lock")
+	open := func() *os.File {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+		return f
+	}
+	lock := func(f *os.File) error {
+		cmd := exec.CommandContext(t.Context(), filepath.Join(bin, "flock"), "--exclusive", "--nonblock", "--conflict-exit-code", "75", "3")
+		cmd.ExtraFiles = []*os.File{f}
+		return cmd.Run()
+	}
+	first, second := open(), open()
+	if err := lock(first); err != nil {
+		t.Fatal(err)
+	}
+	if exit, ok := errors.AsType[*exec.ExitError](lock(second)); !ok || exit.ExitCode() != 75 {
+		t.Fatal("其他文件描述符未收到锁冲突退出码")
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := lock(second); err != nil {
+		t.Fatal("原文件关闭后应能重新获取锁", err)
 	}
 }
 

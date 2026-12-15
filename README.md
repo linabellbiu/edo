@@ -40,14 +40,15 @@ docker compose up -d
 
 ### 脚本启动
 
-需 Python 3.8+，在部署目录执行 [`edo.sh`](edo.sh)：
+[`edo.sh`](edo.sh) 封装了 Docker Compose 的常用命令。进入部署目录即可启动控制面和内置构建器。
 
 ```sh
 ./edo.sh start
 ```
 
-- 在 Git 源码目录运行使用 Docker Buildx 本地构建镜像；在 Compose 发布包目录运行使用包内锁定版本镜像。
-- 控制面与构建机分离部署时，分别执行 `./edo.sh control start` 与 `./edo.sh agent start`。
+- **Compose 发布包**使用固定版本镜像，已附带网络检查工具，只需 Docker 和 Compose。
+- **Git 源码目录**使用 Docker Buildx 构建 API 和 Web。首次启动会自动准备网络检查工具，无需在宿主机安装 Go。
+- **分开部署**时，分别执行 `./edo.sh control start` 与 `./edo.sh agent start`。
 
 ### 首次访问与验证
 
@@ -158,7 +159,7 @@ flowchart LR
 <!-- readme-skill:begin build-agents -->
 ## 独立构建机
 
-控制面与构建机分离部署时，两端需使用同版本 Compose 发布包或源码，并满足 Docker、Compose **v2.24.4+**、Python **3.8+**。
+控制面与构建机分离部署时，两端使用同版本的 Compose 发布包或源码，并安装 Docker 和 Compose **v2.24.4+**。
 
 | 顺序 | 位置 | 操作 |
 | :---: | --- | --- |
@@ -210,7 +211,7 @@ docker compose up -d
 
 ### 避免 Docker 网络与局域网冲突
 
-需 Python 3.8+。执行 `./edo-compose check` 检测宿主机路由、VPN 与 Docker 已用子网；使用 `./edo-compose up -d` 启动时会为新建网络自动选择空闲子网，不修改已有网络和 Docker 全局配置。
+执行 `./edo-compose check` 可单独检查宿主机路由、VPN 和 Docker 已用子网。`./edo.sh start` 和 `./edo-compose up -d` 会为新建网络选择空闲子网。已有网络发生冲突时会提示并停止启动，保留原网络和 Docker 全局配置。
 <!-- readme-skill:end operations -->
 
 <!-- readme-skill:begin development -->

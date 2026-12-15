@@ -192,6 +192,10 @@ jobs:
           path: artifacts
           merge-multiple: true
 
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
       - name: 打包固定版本的 Compose 部署文件
         run: |
           bash tools/package-compose.sh "$VERSION" artifacts

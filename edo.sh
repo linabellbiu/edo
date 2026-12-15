@@ -45,6 +45,7 @@ source_build=false
 if [ -f Dockerfile ] && [ -f deploy/compose.build.yml ]; then source_build=true; fi
 
 compose() {
+  operation=$1
   if [ "$role" != agent ]; then
     if [ "$role" = standalone ] && [ -f docker-compose.override.yml ]; then
       set -- -f docker-compose.override.yml "$@"
@@ -58,7 +59,10 @@ compose() {
     set -- -p "${COMPOSE_PROJECT_NAME:-edo-agent}" -f docker-compose.agent.yml "$@"
     if [ -f .env.agent ]; then set -- --env-file .env.agent "$@"; fi
   fi
-  ./edo-compose "$@"
+  case "$operation" in
+    check|up) ./edo-compose "$@" ;;
+    *) docker compose "$@" ;;
+  esac
 }
 
 build() {
@@ -69,8 +73,8 @@ build() {
 case "$action" in
   build) build ;;
   start)
-    compose check
-    if "$source_build"; then build; fi
+    # up 自带网络检查。源码构建耗时较长，提前检查一次，避免冲突时白跑。
+    if "$source_build"; then compose check; build; fi
     compose up -d --no-build --wait ;;
   restart)
     compose check

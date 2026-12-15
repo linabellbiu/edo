@@ -12,10 +12,16 @@ name="edo-compose-$version"
 temp=$(mktemp -d)
 trap 'rm -rf "$temp"' EXIT
 target="$temp/$name"
-mkdir -p "$target/deploy" "$target/tools" "$output"
+mkdir -p "$target/deploy" "$target/bin" "$output"
 cp docker-compose.yml docker-compose.control.yml docker-compose.volumes.yml edo-compose edo.sh .env.example LICENSE "$target/"
 cp deploy/compose.agent-git.yml deploy/compose-init.sh deploy/compose-runtime.env "$target/deploy/"
-cp tools/edo_compose.py tools/compose_networks.py "$target/tools/"
+# 网络检查必须在宿主机读取路由，部署端无需安装编译器。
+for os in linux darwin; do
+  for arch in amd64 arm64; do
+    CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -buildvcs=false -ldflags="-s -w" \
+      -o "$target/bin/edo-compose-$os-$arch" ./cmd/edo-compose
+  done
+done
 awk -v version="$version" '
   { gsub(/:api-latest$/, ":api-" version); gsub(/:web-latest$/, ":web-" version); print }
 ' docker-compose.yml > "$target/docker-compose.yml"

@@ -24,11 +24,13 @@ docker compose up -d
 
 ### 使用 edo.sh 单机启动
 
-需 Python 3.8+，在部署目录执行 `./edo.sh start`（启动控制面 + 内置构建器，自动调用 `./edo-compose` 检查网络并等待就绪）：
+在部署目录执行 `./edo.sh start`。脚本调用 Docker Compose 启动控制面和内置构建器，启动前自动检查网络，服务就绪后退出。
 
-- **发布包目录**：直接使用包内固定版本镜像。
-- **源码目录**：需 Docker Buildx，启动时本地构建 API 和 Web。
-- 常用子命令：`status`、`logs`、`restart`、`stop`、`check`。分离部署请按 [独立构建机](build-agents.md) 使用 `control` / `agent` 角色。
+- **发布包目录**使用固定版本镜像。包内附带 Linux 和 macOS 的 AMD64、ARM64 网络检查工具，自动选择与宿主机匹配的版本。
+- **源码目录**使用 Docker Buildx 在本机构建 API 和 Web。网络检查工具优先用本机已有的 Go 工具链编译，未安装或版本不满足时通过 Docker Buildx 构建。结果保存在 `bin/`，源码变化后自动重新构建。
+- 常用子命令有 `status`、`logs`、`restart`、`stop`、`check`。分离部署请按[独立构建机](build-agents.md)使用 `control` 或 `agent` 角色。
+
+可用 `./edo-compose check` 只检查网络。检查工具在宿主机上读取路由和本机 Docker 网络，使用 Go 标准库 `net/netip` 判断重叠。只为新建网络选择空闲子网。已有网络冲突时会报告冲突双方，保留原网络和数据卷。直接用 `docker compose up -d` 时由 Docker 自行分配子网。
 
 ### 启动验证与初始账号
 
