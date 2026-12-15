@@ -221,7 +221,7 @@ mage start --dev
 | 域名与证书 | [自动注册](docs/application-domains.md) · [应用期限](docs/application-lifetime.md) · [证书同步](docs/domain-gateways.md) · [域名代理](docs/ingress-proxy.md) |
 | 基础设施 | [Kubernetes](docs/kubernetes.md) · [K3s 安装](docs/k3s-provisioning.md) · [终端工作区](docs/terminal-workspace.md) |
 | 团队与辅助 | [访问控制](docs/access-control.md) · [对话助手（实验功能）](docs/assistant.md) |
-| 参与开发 | [本地开发](docs/development.md) · [贡献指南](CONTRIBUTING.md) · [安全问题反馈](SECURITY.md) · [变更记录](CHANGELOG.md) |
+| 参与开发 | [本地开发](docs/development.md) · [安全问题反馈](SECURITY.md) |
 
 ## 许可
 
