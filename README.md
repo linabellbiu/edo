@@ -46,7 +46,9 @@ cd edo
 <!-- readme-skill:begin architecture -->
 ## 架构与运行流
 
-EDO 采用前后端分离设计：NGINX 提供 Web 静态资源并反向代理 HTTP API 与 WebSocket；单一 Go 进程同时承载 API、任务调度与后台工作协程；构建任务可由内置隔离 DinD 构建器或内网独立构建机执行。
+NGINX 提供 Web 静态资源并反向代理 HTTP API 与 WebSocket。Go 后端在同一进程中处理 API 请求、调度流水线并执行后台任务。
+
+两种部署方式默认都使用 Docker-in-Docker（DinD）构建。单机部署时，控制面直接调用内置 DinD。分开部署时，每台独立构建机都运行 Agent 和自己的 DinD。Agent 通过 HTTPS 长轮询向控制面领取任务，再通过 mTLS 调用本机 DinD。
 
 ```mermaid
 flowchart LR
@@ -54,7 +56,8 @@ flowchart LR
     API -->|业务数据| PG[("PostgreSQL 18<br/>SQLite / MySQL")]
     API -->|会话 · 锁 · 监控| Redis[("Redis 7")]
     API -->|任务队列| NATS["NATS JetStream"]
-    API -->|mTLS :2376 / HTTPS| Builder["内置 DinD 构建器<br/>或独立构建机"]
+    API -->|mTLS :2376| Builder["内置 DinD 构建器"]
+    Agent["独立构建机<br/>Agent + DinD"] -->|HTTPS 长轮询| API
     API -->|SSH · Docker · K8s · DNS| Targets["目标主机 · 集群 · 网关"]
 
     classDef client fill:#3B82F6,stroke:#2563EB,color:#fff,stroke-width:2px
@@ -64,7 +67,7 @@ flowchart LR
     classDef gateway fill:#F59E0B,stroke:#D97706,color:#fff,stroke-width:2px
 
     class Browser client
-    class API,Builder service
+    class API,Builder,Agent service
     class PG,Redis data
     class NATS queue
     class Targets gateway
@@ -130,7 +133,7 @@ flowchart LR
 | 安装方式 | [`./edo.sh start`](#脚本启动) | [Docker](https://www.jenkins.io/doc/book/installing/docker/) | 分别部署 |
 | 流水线编排 | 内置可视化 | Pipeline 脚本 | YAML |
 | 流水线定义 | 平台保存 | `Jenkinsfile` | `.drone.yml` |
-| 构建执行 | 内置或独立构建机 | [Agent](https://www.jenkins.io/doc/book/using/using-agents/) | [Runner](https://docs.drone.io/runner/overview/) |
+| 构建执行 | 内置 DinD 或 Agent + DinD | [Agent](https://www.jenkins.io/doc/book/using/using-agents/) | [Runner](https://docs.drone.io/runner/overview/) |
 | 发布确认 | 内置人工放行 | [input 步骤](https://www.jenkins.io/doc/pipeline/steps/pipeline-input-step/) | [手动晋级](https://docs.drone.io/promote/) |
 | SSH 部署 | 内置 | [SSH 插件](https://plugins.jenkins.io/ssh-steps/) | Ansible |
 | 容器运维 | 内置日志与终端 | — | Portainer |
@@ -148,9 +151,9 @@ flowchart LR
 
 | 顺序 | 位置 | 操作 |
 | :---: | --- | --- |
-| 1 | 控制面 | 执行 `./edo.sh control start`，配置构建机可访问的 HTTPS 地址。 |
+| 1 | 控制面 | 执行 `./edo.sh control start` 启动控制面（不启动内置 DinD），配置构建机可访问的 HTTPS 地址。 |
 | 2 | EDO 页面 | 进入「系统设置 → 构建设置 → 添加构建机」，配置并发与负载上限并下载一次性 `edo-agent-token`。 |
-| 3 | 构建机 | 按[接入说明](docs/build-agents.md#接入一台内网构建机)设置令牌权限，在 `.env` 配置 `EDO_AGENT_URL` 后执行 `./edo.sh agent start`。 |
+| 3 | 构建机 | 按[接入说明](docs/build-agents.md#接入一台内网构建机)设置令牌权限，在 `.env` 配置 `EDO_AGENT_URL` 后执行 `./edo.sh agent start`，启动 Agent 和本机 DinD。 |
 | 4 | EDO 页面 | 确认构建机在线，按项目启用独立构建机。 |
 
 控制面按 CPU、内存与并发压力动态调度任务；构建机无需开放入站端口，支持直接检出源码与复用本地依赖缓存。详见 [独立构建机](docs/build-agents.md)。
