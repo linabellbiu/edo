@@ -3,10 +3,9 @@ name: EDO Website
 on:
   push:
     branches: [main]
+    # 仅站点文件变动时自动发布。流水线和检查脚本仍可在 PR 或手动校验中验证。
     paths:
       - 'website/**'
-      - 'tools/check-website.mjs'
-      - '.github/workflows/website.yml'
   pull_request:
     paths:
       - 'website/**'
@@ -39,6 +38,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # 官网只依赖静态站点、校验脚本和用于核对标志的控制台品牌资源。
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /website/
+            /tools/check-website.mjs
+            /web/public/branding/
       - uses: actions/setup-node@v7
         with:
           node-version: 24
