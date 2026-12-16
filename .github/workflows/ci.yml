@@ -2,7 +2,16 @@ name: EDO CI
 
 on:
   push:
+    # 仅修改静态官网及官网专属发布配置时，交由 EDO Website 独立校验和发布，不触发全量 CI。
+    paths-ignore:
+      - 'website/**'
+      - 'tools/check-website.mjs'
+      - '.github/workflows/website.yml'
   pull_request:
+    paths-ignore:
+      - 'website/**'
+      - 'tools/check-website.mjs'
+      - '.github/workflows/website.yml'
 
 permissions:
   contents: read

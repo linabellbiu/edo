@@ -5,6 +5,13 @@ on:
     branches: [main]
     paths:
       - 'website/**'
+      - 'tools/check-website.mjs'
+      - '.github/workflows/website.yml'
+  pull_request:
+    paths:
+      - 'website/**'
+      - 'tools/check-website.mjs'
+      - '.github/workflows/website.yml'
   workflow_dispatch:
     inputs:
       check_only:
@@ -15,15 +22,15 @@ on:
 permissions:
   contents: read
 
-# 正式站串行发布。手动校验不占用发布队列。
+# 正式站串行发布。PR 校验和手动仅校验不占用正式站发布队列。
 concurrency:
-  group: website-${{ inputs.check_only && 'check' || 'production' }}
-  cancel-in-progress: false
+  group: website-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (inputs.check_only && 'check' || 'production') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   website:
     name: 官网校验与发布
-    if: github.ref == 'refs/heads/main' && !github.event.repository.fork
+    if: ${{ !github.event.repository.fork && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -41,12 +48,8 @@ jobs:
           node --check website/main.js
           node tools/check-website.mjs "$SITE_URL"
 
-      - name: 安装 Cloudflare Wrangler
-        if: ${{ !inputs.check_only }}
-        run: npm install --prefix "$RUNNER_TEMP/pages" --no-audit --no-fund --no-package-lock wrangler@4.173.1
-
-      - name: 发布至 Cloudflare Pages
-        if: ${{ !inputs.check_only }}
+      - name: 校验 Cloudflare 发布凭据
+        if: ${{ github.event_name != 'pull_request' && !inputs.check_only }}
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -55,11 +58,22 @@ jobs:
             echo "::error::请先在仓库 Actions Secrets 中配置 CLOUDFLARE_ACCOUNT_ID 和 CLOUDFLARE_API_TOKEN。"
             exit 1
           fi
+
+      - name: 安装 Cloudflare Wrangler
+        if: ${{ github.event_name != 'pull_request' && !inputs.check_only }}
+        run: npm install --prefix "$RUNNER_TEMP/pages" --no-audit --no-fund --no-package-lock wrangler@4.173.1
+
+      - name: 发布至 Cloudflare Pages
+        if: ${{ github.event_name != 'pull_request' && !inputs.check_only }}
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
           "$RUNNER_TEMP/pages/node_modules/.bin/wrangler" pages deploy website \
             --project-name=edo --branch=main --commit-hash="$GITHUB_SHA"
 
       - name: 核对正式站首页和前端资源
-        if: ${{ !inputs.check_only }}
+        if: ${{ github.event_name != 'pull_request' && !inputs.check_only }}
         run: |
           for file in index.html styles.css main.js; do
             path="$file"
