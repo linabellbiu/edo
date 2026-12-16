@@ -17,13 +17,13 @@
 
 ## Compose 配置
 
-仅需在部署目录 `.env` 填写要覆盖的项，修改后执行 `docker compose up -d`。
+在部署目录 `.env` 填写要覆盖的项，修改后执行对应角色的 [`restart` 命令](deployment.md#脚本命令速查)。修改构建参数后，用 `build start` 重新构建并启动。
 
 | 变量 | 默认值 / 用途 |
 | --- | --- |
 | `EDO_HTTP_BIND`、`EDO_HTTP_PORT` | `0.0.0.0`、`8080` |
 | `EDO_WEB_PORT`、`EDO_REDIS_PORT`、`EDO_NATS_PORT`、`EDO_NATS_MONITOR_PORT` | 开发 Compose 映射端口（`5173`、`6379`、`4222`、`8222`） |
-| `EDO_VERSION`、`EDO_IMAGE`、`EDO_WEB_IMAGE` | 仅用于 `docker-compose-build.yaml` 本地构建（`dev`、`edo:local`、`edo-web:local`） |
+| `EDO_VERSION`、`EDO_IMAGE`、`EDO_WEB_IMAGE` | 本地源码构建使用的版本和镜像名（`dev`、`edo:local`、`edo-web:local`），适用于 `build`、`build start` 和 `docker-compose-build.yaml` |
 | `EDO_BOOTSTRAP_IMAGE`、`EDO_POSTGRES_IMAGE`、`EDO_REDIS_IMAGE`、`EDO_NATS_IMAGE`、`EDO_DOCKER_BUILDER_IMAGE` | 部署依赖镜像覆盖 |
 | `EDO_DOCKER_CLI_IMAGE`、`EDO_GO_BUILD_IMAGE`、`EDO_API_BASE_IMAGE`、`EDO_NODE_BUILD_IMAGE`、`EDO_WEB_BASE_IMAGE` | 本地源码构建基础镜像覆盖 |
 | `EDO_GO_PROXY`、`EDO_DEBIAN_MIRROR`、`EDO_NPM_REGISTRY` | 构建依赖下载源 |

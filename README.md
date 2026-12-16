@@ -33,7 +33,9 @@ cd edo
 ./edo.sh start
 ```
 
-[`edo.sh`](edo.sh) 自动检查网络、构建 API 和 Web，启动控制面和内置构建器。首次启动会生成密钥和数据库密码并初始化数据库，无需手动创建 `.env`。需要分开部署时，见[独立构建机](#独立构建机)。
+[`edo.sh`](edo.sh) 自动检查网络，使用已发布的 Docker 镜像启动控制面和内置构建器。本地缺少镜像时自动拉取。首次启动会生成密钥和数据库密码并初始化数据库，无需手动创建 `.env`。
+
+要运行当前源码，将最后一行换成 `./edo.sh build start`。需要分开部署时，见[独立构建机](#独立构建机)。
 
 ### 首次访问与验证
 
@@ -147,7 +149,7 @@ flowchart LR
 <!-- readme-skill:begin build-agents -->
 ## 独立构建机
 
-控制面与构建机分离部署时，两端使用同版本的 Compose 发布包或源码，并安装 Docker 和 Compose **v2.24.4+**。
+控制面与构建机分离部署时，两端使用同版本的 Compose 发布包或源码，并安装 Docker 和 Compose **v2.24.4+**。下表默认使用已发布的镜像。从源码构建并启动时，两端分别执行 `./edo.sh control build start` 和 `./edo.sh agent build start`。
 
 | 顺序 | 位置 | 操作 |
 | :---: | --- | --- |

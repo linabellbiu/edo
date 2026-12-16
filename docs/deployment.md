@@ -8,7 +8,7 @@ Linux 和 macOS 均支持 AMD64、ARM64。单机部署需要 Docker 和 Docker C
 
 ### 使用 Git 仓库安装
 
-源码安装还需要 Git 和 Docker Buildx。
+准备 Git 和 Docker Buildx。默认使用已发布的 EDO 镜像。
 
 ```sh
 git clone --branch main https://github.com/linabellbiu/edo.git
@@ -16,7 +16,7 @@ cd edo
 ./edo.sh start
 ```
 
-脚本先检查网络，再构建 API 和 Web 镜像，等待服务就绪后退出。首次运行会自动准备网络检查工具，优先使用本机 Go 工具链，也可通过 Buildx 构建，无需手动安装 Go。
+脚本检查网络后启动服务，等待服务就绪后退出。本地缺少镜像时由 Compose 自动拉取。首次运行会自动准备网络检查工具，优先使用本机 Go 工具链，也可通过 Buildx 构建这个小工具，无需手动安装 Go。要运行当前仓库的源码，将最后一行换成 `./edo.sh build start`。
 
 ### 使用发布包安装
 
@@ -28,13 +28,16 @@ cd edo
 
 | 操作 | 单机（含构建器） | 控制面 | 独立构建机 |
 | --- | --- | --- | --- |
-| 启动 | `./edo.sh start` | `./edo.sh control start` | `./edo.sh agent start` |
+| 使用成品镜像启动 | `./edo.sh start` | `./edo.sh control start` | `./edo.sh agent start` |
+| 源码构建并启动 | `./edo.sh build start` | `./edo.sh control build start` | `./edo.sh agent build start` |
 | 重启 | `./edo.sh restart` | `./edo.sh control restart` | `./edo.sh agent restart` |
 | 停止 | `./edo.sh stop` | `./edo.sh control stop` | `./edo.sh agent stop` |
-| 构建或拉取镜像 | `./edo.sh build` | `./edo.sh control build` | `./edo.sh agent build` |
+| 仅准备镜像 | `./edo.sh build` | `./edo.sh control build` | `./edo.sh agent build` |
 | 查看状态 | `./edo.sh status` | `./edo.sh control status` | `./edo.sh agent status` |
 | 跟踪日志 | `./edo.sh logs` | `./edo.sh control logs` | `./edo.sh agent logs` |
 | 检查配置和网络 | `./edo.sh check` | `./edo.sh control check` | `./edo.sh agent check` |
+
+`restart` 从现有容器识别上次使用的镜像来源，重读配置，不重新构建。切换来源时明确执行 `start` 或 `build start`。单独执行 `build` 只准备镜像，源码目录执行构建，发布包拉取指定版本。
 
 `check` 检查 Compose 配置、宿主机路由和 Docker 网络。启动时，脚本为新网络选择空闲子网。已有网络发生冲突时，脚本会指出冲突双方并停止启动，保留原网络和数据卷。
 
@@ -69,7 +72,7 @@ curl --fail http://localhost:8080/api/v1/health/ready
 
 ### 本地源码构建
 
-在仓库根目录执行 `./edo.sh build` 可单独构建 `edo:local` 和 `edo-web:local`，不会启动服务。执行 `./edo.sh start` 已包含构建步骤。
+在完整的 Git 仓库中执行 `./edo.sh build start`，脚本先检查网络，再构建 `edo:local` 和 `edo-web:local` 并启动服务。迁移复用 API 镜像。独立构建机只构建 Agent 使用的后端镜像。发布包不含源码，无法执行 `build start`。
 
 可通过 `EDO_GO_PROXY`、`EDO_NPM_REGISTRY`、`EDO_DEBIAN_MIRROR` 覆盖构建依赖源。
 
@@ -97,17 +100,17 @@ curl --fail http://localhost:8080/api/v1/health/ready
 
 ## 更新发布
 
-更新前确认没有运行中的任务，保留原项目名、配置、挂载与密钥。使用 `main` 分支源码单机部署时，在仓库根目录执行以下命令。
+更新前确认没有运行中的任务，保留原项目名、配置、挂载与密钥。要构建并运行 `main` 分支最新源码，在仓库根目录执行以下命令。
 
 ```sh
 git pull --ff-only origin main
-./edo.sh start
+./edo.sh build start
 ./edo.sh status
 curl --fail http://localhost:8080/api/v1/health/ready
 ```
 
 - 使用发布包时，在原部署目录更新包内文件，保留 `.env` 和 `data/`，再按[原角色](#脚本命令速查)执行 `start`。分开部署时，控制面和构建机使用同一版本。
-- 已用原生 Compose 拉取公有镜像的环境，更新时沿用原来的 Compose 文件、`-f` 参数和镜像来源。仓库根目录的 `./edo.sh start` 会切换为本地构建。
+- 使用仓库默认成品镜像的单机部署，更新同一标签时先执行 `docker compose pull api web`，再执行 `./edo.sh start`。有自定义 Compose 文件的部署沿用原来的 `-f` 参数和镜像来源。
 - PostgreSQL 跨大版本升级需先 `pg_dump -Fc` 导出，再用 `pg_restore` 导入新库。
 - systemd 独立部署可参考 [EDO 保护发布](../tools/release-activate/README.md)。
 

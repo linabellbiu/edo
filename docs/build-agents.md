@@ -4,17 +4,18 @@
 
 ## 一键管理
 
-在各自部署目录执行 `./edo.sh <角色> <操作>`（单机模式直接 `./edo.sh start`）：
+在各自部署目录执行 `./edo.sh <角色> <操作>`。即使目录中有源码，`start` 也使用已发布的镜像。需要构建当前源码时，在角色名后使用 `build start`。
 
 | 操作 | 控制面 | 独立构建机 |
 | --- | --- | --- |
-| 启动 / 更新 | `./edo.sh control start` | `./edo.sh agent start` |
+| 使用成品镜像启动 | `./edo.sh control start` | `./edo.sh agent start` |
+| 源码构建并启动 | `./edo.sh control build start` | `./edo.sh agent build start` |
 | 重启并重读配置 | `./edo.sh control restart` | `./edo.sh agent restart` |
 | 停止（保留卷） | `./edo.sh control stop` | `./edo.sh agent stop` |
-| 构建 / 拉取镜像 | `./edo.sh control build` | `./edo.sh agent build` |
+| 仅准备镜像 | `./edo.sh control build` | `./edo.sh agent build` |
 | 状态 / 日志 / 检查 | `status` / `logs` / `check` | `status` / `logs` / `check` |
 
-控制面和构建机默认项目名分别为 `edo` 与 `edo-agent`；同机联调请使用独立目录或 `.env.agent`。停止或重启前先暂停接单并等待运行中任务结束。
+`build` 单独执行时，源码目录只构建，发布包只拉取。发布包不支持 `build start`。`restart` 沿用现有容器的镜像来源。控制面和构建机默认项目名分别为 `edo` 与 `edo-agent`。同机联调请使用独立目录或 `.env.agent`。停止或重启前先暂停接单并等待运行中任务结束。
 
 ## 启动控制面
 

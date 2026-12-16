@@ -25,8 +25,22 @@ func TestEDOScript(t *testing.T) {
 		t.Fatal(err)
 	}
 	write("edo.sh", string(src))
-	write("docker", "#!/bin/sh\nprintf 'docker %s\\n' \"$*\"\n")
-	write("edo-compose", "#!/bin/sh\nprintf 'guard %s\\n' \"$*\"\n")
+	// 独立记录命令，以便同时模拟 ps 与 inspect 的标准输出。
+	write("docker", `#!/bin/sh
+printf 'docker %s\n' "$*" >> calls
+case "$*" in
+  *" ps --all --quiet "*)
+    if [ -n "$FILES" ]; then echo current-id; fi ;;
+  "inspect "*)
+    if [ "$FILES" = unavailable ]; then exit 1; fi
+    echo "$FILES" ;;
+  *" build "*) if [ "$FAIL" = build ]; then exit 1; fi ;;
+esac
+`)
+	write("edo-compose", `#!/bin/sh
+printf 'guard %s\n' "$*" >> calls
+if [ "$FAIL" = guard ]; then exit 1; fi
+`)
 	for _, name := range []string{"dirname", "cat"} {
 		file, err := exec.LookPath(name)
 		if err != nil {
@@ -37,14 +51,21 @@ func TestEDOScript(t *testing.T) {
 		}
 	}
 	// 仅允许 Shell 基本命令和两个可观察的入口，不依赖开发机环境。
+	var files, fail string
 	run := func(args string, success bool) []string {
 		t.Helper()
+		write("calls", "")
 		cmd := exec.CommandContext(t.Context(), filepath.Join(root, "edo.sh"), strings.Fields(args)...)
-		cmd.Env = []string{"PATH=" + root}
+		cmd.Env = []string{"PATH=" + root, "FILES=" + files, "FAIL=" + fail}
 		raw, err := cmd.Output()
 		if (err == nil) != success {
 			t.Fatalf("%s：%v，输出 %s", args, err, raw)
 		}
+		calls, err := os.ReadFile(filepath.Join(root, "calls"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = append(raw, calls...)
 		if len(raw) == 0 {
 			return nil
 		}
@@ -56,15 +77,25 @@ func TestEDOScript(t *testing.T) {
 			t.Fatalf("%s：实际 %q，期望 %q", args, got, expected)
 		}
 	}
-	if !strings.Contains(strings.Join(run("--help", true), "\n"), "./edo.sh start") {
-		t.Fatal("缺少单机启动说明")
+	help := strings.Join(run("--help", true), "\n")
+	for _, role := range []string{"", "control ", "agent "} {
+		for _, action := range []string{"start", "build start"} {
+			if !strings.Contains(help, "./edo.sh "+role+action) {
+				t.Fatalf("缺少启动说明 %s%s", role, action)
+			}
+		}
 	}
-	for _, args := range []string{"down", "stop -v", "control", "agent", "control down", "other stop", "agent stop -v", "agent start"} {
+	for _, args := range []string{
+		"down", "stop -v", "control", "agent", "control down", "other stop", "agent stop -v", "agent start",
+		"build stop", "build restart", "start build", "build start -d", "control build logs", "agent build start --pull",
+	} {
 		check(args, false)
 	}
 	const base = "-f docker-compose.yml "
 	const control = base + "-f docker-compose.control.yml "
 	const source = "-f deploy/compose.build.yml "
+	const agent = "-p edo-agent -f docker-compose.agent.yml "
+	const agentSource = "-f deploy/compose.agent-build.yml "
 	const up = "up -d --no-build --wait"
 	const direct = "docker compose "
 	const guard = "guard "
@@ -75,39 +106,76 @@ func TestEDOScript(t *testing.T) {
 	check("check", true, guard+base+"check")
 	check("control build", true, direct+control+"pull api web")
 	check("control start", true, guard+control+up)
+	check("agent build", true, direct+agent+"pull agent")
+	write("edo-agent-token", "test.registration")
+	check("agent start", true, guard+agent+up)
+	// 发布包不能将明确的源码构建请求悄悄改成拉取或启动。
+	for _, role := range []string{"", "control ", "agent "} {
+		check(role+"build start", false)
+	}
+	write("edo-agent-token", "")
 	write("docker-compose.override.yml", "")
 	const override = "-f docker-compose.override.yml "
 	check("start", true, guard+base+override+up)
 	check("control check", true, guard+control+"check")
 	write("Dockerfile", "")
-	if err := os.Mkdir(filepath.Join(root, "deploy"), 0700); err != nil {
-		t.Fatal(err)
+	for _, dir := range []string{"deploy", "web"} {
+		if err := os.Mkdir(filepath.Join(root, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	write("deploy/compose.build.yml", "")
-	check("check", true, guard+base+source+override+"check")
+	check("build start", false)
+	write("web/Dockerfile", "")
+	write("deploy/compose.agent-build.yml", "")
+	check("check", true, guard+base+override+"check")
+	check("start", true, guard+base+override+up)
+	check("build start", true, guard+base+source+override+"check", direct+base+source+override+"build api web", guard+base+source+override+up)
 	if err := os.Remove(filepath.Join(root, "docker-compose.override.yml")); err != nil {
 		t.Fatal(err)
 	}
-	for role, flags := range map[string]string{"": base + source, "control ": control + source} {
-		check(role+"build", true, direct+flags+"build api web")
-		check(role+"start", true, guard+flags+"check", direct+flags+"build api web", guard+flags+up)
-		check(role+"restart", true, guard+flags+"check", direct+flags+"stop api web", guard+flags+up)
-		check(role+"stop", true, direct+flags+"stop")
-	}
-	const agent = "-p edo-agent -f docker-compose.agent.yml -f deploy/compose.agent-build.yml "
-	check("agent build", true, direct+agent+"build agent")
+	check("agent build", true, direct+agent+agentSource+"build agent")
 	check("agent stop", true, direct+agent+"stop")
 	check("agent start", false)
+	check("agent build start", false)
 	write("edo-agent-token", "test.registration")
 	write(".env.agent", "EDO_AGENT_URL=https://control.example.org")
 	if err := os.Mkdir(filepath.Join(root, "edo-agent-git"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	const withGit = "--env-file .env.agent " + agent + "-f deploy/compose.agent-git.yml "
-	check("agent start", true, guard+withGit+"check", direct+withGit+"build agent", guard+withGit+up)
-	check("agent restart", true, guard+withGit+"check", direct+withGit+"stop agent", guard+withGit+up)
-	write("edo-compose", "#!/bin/sh\nprintf 'guard %s\\n' \"$*\"\nexit 1\n")
-	check("restart", false, guard+base+source+"check")
-	check("start", false, guard+base+source+"check")
-	check("agent restart", false, guard+withGit+"check")
+	const withEnv = "--env-file .env.agent " + agent
+	const withGit = "-f deploy/compose.agent-git.yml "
+	const inspect = `docker inspect --format {{index .Config.Labels "com.docker.compose.project.config_files"}} current-id`
+	for _, tc := range []struct {
+		role, imageFlags, buildFlags, apps, overlay string
+	}{
+		{"", base, base + source, "api web", "compose.build.yml"},
+		{"control ", control, control + source, "api web", "compose.build.yml"},
+		{"agent ", withEnv + withGit, withEnv + agentSource + withGit, "agent", "compose.agent-build.yml"},
+	} {
+		img, src := tc.imageFlags, tc.buildFlags
+		build := direct + src + "build " + tc.apps
+		check(tc.role+"start", true, guard+img+up)
+		check(tc.role+"build", true, build)
+		check(tc.role+"build start", true, guard+src+"check", build, guard+src+up)
+		check(tc.role+"stop", true, direct+img+"stop")
+		ps := direct + img + "ps --all --quiet " + strings.Fields(tc.apps)[0]
+		stop := "stop " + tc.apps
+		files = ""
+		check(tc.role+"restart", true, ps, guard+img+"check", direct+img+stop, guard+img+up)
+		files = "/EDO test/docker-compose.yml"
+		check(tc.role+"restart", true, ps, inspect, guard+img+"check", direct+img+stop, guard+img+up)
+		files += ",/EDO test/deploy/" + tc.overlay + ",/tmp/networks.json"
+		check(tc.role+"restart", true, ps, inspect, guard+src+"check", direct+src+stop, guard+src+up)
+		// 未能定位镜像来源、配置检查或构建失败时，不停已有服务，也不回退到成品镜像。
+		fail = "guard"
+		check(tc.role+"restart", false, ps, inspect, guard+src+"check")
+		check(tc.role+"start", false, guard+img+up)
+		check(tc.role+"build start", false, guard+src+"check")
+		fail = "build"
+		check(tc.role+"build start", false, guard+src+"check", build)
+		fail = ""
+		files = "unavailable"
+		check(tc.role+"restart", false, ps, inspect)
+	}
 }
