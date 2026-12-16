@@ -17,6 +17,19 @@
 4. **前端**：Node 回归测试、类型检查与生产构建。
 5. **Docker**：真实构建、缓存与发布链路回归。
 
+## 官网发布
+
+推送到 `main` 的改动包含 `website/` 文件时，[EDO Website](https://github.com/linabellbiu/edo/actions/workflows/website.yml) 自动校验静态站点，发布到 Cloudflare Pages 项目 `edo`，再核对[正式站](https://edo-2ub.pages.dev/)的首页、样式和脚本。此流程独立于应用镜像发布。
+
+首次配置时，在仓库 Actions Secrets 中保存 `CLOUDFLARE_ACCOUNT_ID` 和 `CLOUDFLARE_API_TOKEN`。按 [Cloudflare 指南](https://developers.cloudflare.com/pages/how-to/use-direct-upload-with-continuous-integration/) 为目标账号创建具备 Cloudflare Pages 编辑权限的专用令牌。
+
+手动发布时选择 **Run workflow → main**。勾选「仅校验官网，不发布」可在没有发布凭据的情况下检查页面。也可以在仓库根目录用 Node.js 24 执行以下命令。
+
+```sh
+node --check website/main.js
+node tools/check-website.mjs
+```
+
 ## 本地常用验证命令
 
 基础回归（无需外部数据库）：
