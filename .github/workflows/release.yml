@@ -128,7 +128,7 @@ jobs:
           set -euo pipefail
           name="edo-${VERSION}-${{ matrix.os }}-${{ matrix.arch }}"
           CGO_ENABLED=0 GOOS=${{ matrix.os }} GOARCH=${{ matrix.arch }} \
-            go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o edo ./cmd/edo
+            go build -trimpath -tags=nomsgpack -buildvcs=false -ldflags="-s -w -X main.version=${VERSION}" -o edo ./cmd/edo
           tar -czf "${name}.tar.gz" edo
           sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256"
       - uses: actions/upload-artifact@v4

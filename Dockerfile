@@ -35,10 +35,12 @@ FROM go-source AS go-builder
 ARG EDO_VERSION=dev
 ARG TARGETOS
 ARG TARGETARCH
-RUN CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -trimpath -ldflags="-s -w -X main.version=${EDO_VERSION}" -o /out/edo ./cmd/edo
-RUN set -eu; for arch in amd64 arm64; do \
-    CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags="-s -w" \
-      -o "/out/terminal-tools/linux-$arch/edo-terminal-session" ./cmd/edo-terminal-session; \
+# 关闭未使用的 Gin msgpack 编解码并合并编译层，减小后端二进制与中间层体积。
+RUN set -eu; \
+    CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -trimpath -tags=nomsgpack -buildvcs=false -ldflags="-s -w -X main.version=${EDO_VERSION}" -o /out/edo ./cmd/edo; \
+    for arch in amd64 arm64; do \
+      CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -buildvcs=false -ldflags="-s -w" \
+        -o "/out/terminal-tools/linux-$arch/edo-terminal-session" ./cmd/edo-terminal-session; \
     done
 
 # API 镜像只编译 Go；生产与开发 Web 均由 web/Dockerfile 独立构建。
@@ -47,8 +49,9 @@ ARG EDO_ALPINE_MIRROR=https://dl-cdn.alpinelinux.org
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
+# 健康检查使用 Alpine 自带 wget，运行层仅安装 CA 证书与时区数据。
 RUN sed -i "s|https://dl-cdn.alpinelinux.org|${EDO_ALPINE_MIRROR}|g" /etc/apk/repositories \
-    && apk add --no-cache ca-certificates curl tzdata \
+    && apk add --no-cache ca-certificates tzdata \
     && addgroup -g 10001 -S edo \
     && adduser -u 10001 -S -G edo -H -h /app -s /sbin/nologin edo \
     && mkdir -p /app/data \
