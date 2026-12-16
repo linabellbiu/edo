@@ -9,7 +9,7 @@
   <meta name="author" content="EDO (Easy DevOps)" />
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
-  <meta name="theme-color" content="#080a0f" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#0c1120" media="(prefers-color-scheme: dark)" />
   <link rel="canonical" href="https://edo-2ub.pages.dev/" />
 
   <!-- Open Graph -->
@@ -32,7 +32,7 @@
   <meta name="twitter:image:alt" content="EDO (Easy DevOps) 应用列表与交付工作台界面" />
 
   <link rel="icon" type="image/svg+xml" href="./assets/edo-logo.svg" />
-  <link rel="preload" as="image" href="./assets/applications.jpg" />
+  <link rel="preload" as="image" href="./assets/pipeline.jpg" />
 
   <!-- JSON-LD 结构化数据 -->
   <script type="application/ld+json">
@@ -42,7 +42,12 @@
       {
         "@type": "SoftwareApplication",
         "name": "EDO (Easy DevOps)",
-        "alternateName": ["EDO", "Easy DevOps", "EasyDevOps", "EDO Easy DevOps"],
+        "alternateName": [
+          "EDO",
+          "Easy DevOps",
+          "EasyDevOps",
+          "EDO Easy DevOps"
+        ],
         "url": "https://edo-2ub.pages.dev/",
         "downloadUrl": "https://github.com/linabellbiu/edo/releases",
         "codeRepository": "https://github.com/linabellbiu/edo",
@@ -81,50 +86,50 @@
         "mainEntity": [
           {
             "@type": "Question",
-            "name": "EDO 支持哪些操作系统与芯片架构？",
+            "name": "启动 EDO 需要什么环境？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "支持 Linux 与 macOS，提供 AMD64 与 ARM64（含 Apple Silicon）一致的部署命令，仅需准备 Git、Docker、Docker Compose v2.24.0+ 和 Buildx，执行 ./edo.sh start 即可完成单机启动。"
+              "text": "支持 Linux 和 macOS，AMD64 和 ARM64 使用同一套命令。源码启动需要 Git、Docker 和 Buildx。单机使用 Compose v2.24.0 及以上版本，分开部署需要 v2.24.4 及以上版本。"
             }
           },
           {
             "@type": "Question",
-            "name": "内网环境无法让 Git 平台回调，如何使用 EDO 构建？",
+            "name": "代码仓库在内网，能自动构建吗？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "EDO 主动检查 Git 仓库变更，不依赖代码平台的公网 Webhook 回调。采用分离部署时，内网独立构建机运行 Agent 与本机 DinD，通过 HTTPS 长轮询主动向控制面领取任务，无需开放构建机入站端口。"
+              "text": "可以。EDO 主动检查仓库变更，按分支、标签或 Pull Request 触发流水线，无需公网 Webhook。独立构建机通过 HTTPS 主动领取任务，无需开放入站端口。"
             }
           },
           {
             "@type": "Question",
-            "name": "EDO 默认使用什么数据库，是否支持外部数据库？",
+            "name": "需要自己安装数据库吗？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "正式 Compose 部署默认内置 PostgreSQL 18，首次启动自动生成随机密钥与密码并初始化数据库；同时支持在首次初始化时配置外部 PostgreSQL、MySQL 8.4 或在本地开发模式使用 SQLite。"
+              "text": "默认随 EDO 启动 PostgreSQL 18。首次初始化可配置外部 PostgreSQL 或 MySQL 8.4，本地开发也可用 SQLite。"
             }
           },
           {
             "@type": "Question",
-            "name": "应用有效期到期后会删除业务实例或数据库数据吗？",
+            "name": "临时应用到期后，数据会被删除吗？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "不会。应用到期前会通过飞书、钉钉、企业微信或邮件发送提醒，支持续期或改为长期；到期后仅停用应用并回收托管的 DNS 记录与网关路由，已部署的运行实例、卷与数据库数据均保持保留。"
+              "text": "不会。EDO 会停用应用，回收托管的 DNS 记录和网关路由，保留运行实例、存储卷和数据库数据。到期前可续期或改为长期。"
             }
           },
           {
             "@type": "Question",
-            "name": "EDO 与 Jenkins 或 Drone 组合方案有什么区别？",
+            "name": "EDO 和 Jenkins、Drone 有什么区别？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "EDO 将可视化流水线、制品晋级与审批放行、SSH 与容器终端、多集群 Kubernetes 管理、自动域名证书以及 72 小时系统监控集成在同一套前后端分离工作台中，开箱即用，减少多套工具拼装与插件维护成本。"
+              "text": "EDO 将流水线、发布审批和运行环境放在同一工作台。你可以从发布记录找到对应的实例，直接查看日志、打开终端或回退 Compose 镜像。"
             }
           },
           {
             "@type": "Question",
-            "name": "EDO 采用什么开源协议？",
+            "name": "可以免费自托管吗？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "EDO 全部源码基于 AGPL-3.0 开源协议发布，可免费自托管部署，完整源码与发布包托管在 GitHub 仓库 linabellbiu/edo。"
+              "text": "可以。EDO 采用 AGPL-3.0 开源协议，源码和发行包均可在 GitHub 下载。"
             }
           }
         ]
@@ -144,683 +149,557 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=bloom-1">
+  <script defer src="./main.js?v=bloom-1"></script>
 </head>
-<body>
-  <a class="skip-link" href="#top">跳至正文内容</a>
-  <div class="scroll-progress" id="scrollProgress" aria-hidden="true"></div>
-
-  <!-- 极简玻璃导航 -->
-  <header class="site-header" id="siteHeader">
-    <div class="container header-inner">
-      <a class="brand" href="#top" aria-label="EDO (Easy DevOps) 首页">
-        <img src="./assets/edo-logo.svg" alt="EDO Easy DevOps Logo" width="26" height="26" />
-        <span>EDO</span>
-        <span class="brand-sub">Easy DevOps</span>
-      </a>
-
-      <nav class="nav-links" aria-label="主导航">
-        <a href="#capabilities">能力</a>
-        <a href="#workbench">界面</a>
-        <a href="#architecture">架构</a>
-        <a href="#comparison">对比</a>
-        <a href="#install">部署</a>
+<body id="top">
+  <a href="#content" class="skip">跳到正文</a>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol viewBox="0 0 24 24" id="i-arrow"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol viewBox="0 0 24 24" id="i-external"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol viewBox="0 0 24 24" id="i-next"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol viewBox="0 0 24 24" id="i-preview"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M9 10v10"/></symbol>
+    <symbol viewBox="0 0 24 24" id="i-moon"><path d="M21 13a9 9 0 1 1-10-10 7.1 7.1 0 0 0 10 10Z"/></symbol>
+    <symbol viewBox="0 0 24 24" id="i-sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></symbol>
+    <symbol viewBox="0 0 24 24" id="i-menu"><path d="M3 8h18M3 16h18"/></symbol>
+    <symbol viewBox="0 0 24 24" id="i-close"><path d="m5 5 14 14M19 5 5 19"/></symbol>
+    <symbol viewBox="0 0 24 24" id="i-expand"><path d="M15 4h5v5m0-5-6 6m-5 10H4v-5m0 5 6-6"/></symbol>
+    <symbol viewBox="0 0 24 24" id="i-zoom"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10h6m-3-3v6"/></symbol>
+    <symbol viewBox="0 0 24 24" id="i-zoomOut"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10h6"/></symbol>
+    <symbol viewBox="0 0 24 24" id="i-copy"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M4 16V5a2 2 0 0 1 2-2h10"/></symbol>
+    <symbol viewBox="0 0 24 24" id="i-pipeline"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M7.5 6h9M5 8.5V14a4 4 0 0 0 4 4h7.5"/></symbol>
+    <symbol viewBox="0 0 24 24" id="i-applications"><rect x="3" y="3" width="7" height="7" rx="1.4"/><rect x="14" y="3" width="7" height="7" rx="1.4"/><rect x="3" y="14" width="7" height="7" rx="1.4"/><rect x="14" y="14" width="7" height="7" rx="1.4"/></symbol>
+    <symbol viewBox="0 0 24 24" id="i-kubernetes"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10"/></symbol>
+    <symbol viewBox="0 0 24 24" id="i-monitoring"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
+    <symbol viewBox="0 0 24 24" id="i-login-methods"><path d="M12 2q5 3 8 3v6q0 7-8 11-8-4-8-11V5q3 0 8-3z"/><path d="m8.5 12 2.5 2.5 5-5"/></symbol>
+    <symbol viewBox="0 0 24 24" id="i-layers"><path d="m12 2 10 5-10 5L2 7l10-5ZM2 12l10 5 10-5M2 17l10 5 10-5"/></symbol>
+    <symbol viewBox="0 0 24 24" id="i-globe"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4.5" ry="10"/><path d="M2 12h20"/></symbol>
+    <symbol viewBox="0 0 24 24" id="i-console"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></symbol>
+    <symbol viewBox="0 0 24 24" id="i-github"><g fill="currentColor" stroke="none"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/></g></symbol>
+  </svg>
+  <header>
+    <div class="wrap bar">
+      <a class="brand" href="#top" aria-label="EDO 首页"><img src="./assets/edo-logo.svg" alt="" width="34" height="34">EDO</a>
+      <nav id="nav" aria-label="主导航">
+        <a href="#workbench">产品预览</a>
+        <a href="#capabilities">核心功能</a>
+        <a href="#install">快速部署</a>
+        <a href="#faq">常见问题</a>
         <a href="#docs">文档</a>
       </nav>
-
-      <div class="header-actions">
-        <button class="icon-btn" id="themeToggle" type="button" aria-label="切换明暗主题" title="切换明暗主题">
-          <svg id="themeIconSun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" hidden>
-            <circle cx="12" cy="12" r="4"></circle>
-            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
-          </svg>
-          <svg id="themeIconMoon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
-          </svg>
-        </button>
-
-        <a class="icon-btn" href="https://github.com/linabellbiu/edo" target="_blank" rel="noopener noreferrer" aria-label="GitHub 仓库" title="GitHub">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"></path>
-          </svg>
-        </a>
-
-        <a class="btn btn-primary btn-sm header-cta-desktop" href="#install">立即部署</a>
-
-        <button class="icon-btn menu-toggle" id="menuToggle" type="button" aria-label="展开导航菜单" aria-expanded="false">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-            <path d="M4 7h16M4 12h16M4 17h16"></path>
-          </svg>
-        </button>
+      <div class="actions">
+        <button type="button" class="round" id="theme" aria-label="切换明暗主题"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg><svg class="icon" aria-hidden="true"><use href="#i-sun"/></svg></button>
+        <a class="github" href="https://github.com/linabellbiu/edo" target="_blank" rel="noopener noreferrer"><svg class="icon" aria-hidden="true"><use href="#i-github"/></svg>GitHub<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>
+        <button type="button" id="menu" class="round" aria-label="主菜单" aria-expanded="false" aria-controls="nav"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
     </div>
-
-    <nav class="mobile-nav" id="mobileNav" aria-label="移动端导航">
-      <a href="#capabilities">能力</a>
-      <a href="#workbench">界面</a>
-      <a href="#architecture">架构</a>
-      <a href="#comparison">对比</a>
-      <a href="#install">部署</a>
-      <a href="#docs">文档</a>
-    </nav>
   </header>
-
-  <main id="top">
-    <!-- Hero - Apple 居中大字与悬浮主视觉 -->
-    <section class="hero">
-      <div class="container">
-        <div class="hero-eyebrow" data-reveal>
-          <span class="hero-dot"></span>
-          <span>EDO · Easy DevOps · 开源自托管 AGPL-3.0</span>
-        </div>
-
-        <h1 data-reveal style="--delay: 60ms">
-          构建、发布、运维，<br />
-          <span class="hero-accent">一处完成。</span>
-        </h1>
-
-        <p class="hero-lead" data-reveal style="--delay: 120ms">
-          开源自托管 CI/CD 与云原生运维平台。单机开箱即用，内网独立构建机无需入站端口。
-        </p>
-
-        <div class="hero-cta" data-reveal style="--delay: 180ms">
-          <a class="btn btn-primary" href="#install">快速部署</a>
-          <a class="btn btn-secondary" href="https://github.com/linabellbiu/edo" target="_blank" rel="noopener noreferrer">GitHub 源码</a>
-        </div>
-
-        <div class="hero-cmd-pill" data-reveal style="--delay: 220ms" aria-label="单机启动命令">
-          <code><span class="prompt">$</span>./edo.sh start</code>
-          <button class="copy-pill" type="button" data-copy="git clone --branch main https://github.com/linabellbiu/edo.git && cd edo && ./edo.sh start">复制安装命令</button>
-        </div>
-
-        <div class="hero-stage-wrap" data-reveal style="--delay: 280ms">
-          <div class="product-stage" id="heroStage" data-lightbox="./assets/applications.jpg" data-caption="EDO (Easy DevOps) 应用与交付工作台">
-            <img src="./assets/applications.jpg" alt="EDO Easy DevOps 应用列表与交付工作台界面" width="1728" height="876" fetchpriority="high" decoding="async" />
-            <span class="stage-zoom-hint">点击放大</span>
+  <main id="content">
+    <div class="intro">
+      <section class="wrap hero" aria-labelledby="headline">
+        <div class="intro-text">
+          <p class="eyebrow" lang="en">Easy DevOps</p>
+          <h1 id="headline">从代码提交，<br><span>到应用上线。</span></h1>
+          <p class="lead"><span>EDO 是开源自托管的 DevOps 平台。</span><span>接入 Git 仓库，</span><span>自动构建并部署到</span> Docker 或 Kubernetes。</p>
+          <div class="hero-actions">
+            <a class="primary" href="#install">快速部署<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+            <a class="secondary" href="#workbench"><svg class="icon" aria-hidden="true"><use href="#i-preview"/></svg>预览工作台</a>
           </div>
+        </div>
+        <svg class="machine" viewBox="0 0 760 540" xmlns="http://www.w3.org/2000/svg" role="group" aria-label="EDO 交付流程，选择图标查看对应工作台">
+          <defs>
+            <linearGradient id="crystal" x1="0" x2=".85" y1="0" y2=".75">
+              <stop stop-color="#95ecff"/><stop offset=".32" stop-color="#6abbff"/>
+              <stop offset=".65" stop-color="#486eff"/><stop offset="1" stop-color="#5539ed"/>
+            </linearGradient>
+            <linearGradient id="edge">
+              <stop stop-color="#3f75ef"/><stop offset=".035" stop-color="#6bafff"/>
+              <stop offset=".12" stop-color="#5495ff"/><stop offset=".43" stop-color="#3551fc"/>
+              <stop offset=".488" stop-color="#436bff"/><stop offset=".505" stop-color="#649bff"/>
+              <stop offset=".536" stop-color="#3239f8"/><stop offset=".83" stop-color="#3423cc"/>
+              <stop offset=".965" stop-color="#534cfa"/><stop offset="1" stop-color="#978bff"/>
+            </linearGradient>
+            <linearGradient id="ice" x1=".1" x2=".95" y1=".2" y2=".7">
+              <stop stop-color="#fff"/><stop offset=".35" stop-color="#d8f5ff"/>
+              <stop offset=".7" stop-color="#8fbcff"/><stop offset="1" stop-color="#b8a7ff"/>
+            </linearGradient>
+            <linearGradient id="rim">
+              <stop stop-color="#bddfff"/><stop offset=".05" stop-color="#f4fdff"/>
+              <stop offset=".27" stop-color="#b4ddff"/><stop offset=".48" stop-color="#89a8ff"/>
+              <stop offset=".504" stop-color="#eef7ff"/><stop offset=".53" stop-color="#a7bfff"/>
+              <stop offset=".83" stop-color="#a39bfc"/><stop offset=".965" stop-color="#c7ccff"/><stop offset="1" stop-color="#fff"/>
+            </linearGradient>
+            <linearGradient id="ceramic" x1=".24" x2=".67" y1=".08" y2=".95">
+              <stop stop-color="#fff"/><stop offset=".7" stop-color="#fafcff"/><stop offset="1" stop-color="#e7efff"/>
+            </linearGradient>
+            <linearGradient id="silver">
+              <stop stop-color="#bccff4"/><stop offset=".055" stop-color="#eef6ff"/>
+              <stop offset=".46" stop-color="#c6d9fc"/><stop offset=".5" stop-color="#e3ebff"/>
+              <stop offset=".56" stop-color="#b1c6f2"/><stop offset=".93" stop-color="#c7d7fb"/><stop offset="1" stop-color="#ebf1ff"/>
+            </linearGradient>
+            <linearGradient id="glint">
+              <stop stop-color="#fff" stop-opacity="0"/><stop offset=".44" stop-color="#fff" stop-opacity=".65"/>
+              <stop offset=".66" stop-color="#fff" stop-opacity=".05"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+            </linearGradient>
+            <filter id="diffuse" x="-55%" y="-100%" width="210%" height="300%"><feGaussianBlur stdDeviation="21"/></filter>
+            <filter id="contact" x="-30%" y="-60%" width="160%" height="220%"><feGaussianBlur stdDeviation="8"/></filter>
+            <path id="plate" d="M-155 -14 -25 -90 Q0 -104 25 -90 L155 -14 Q179 0 155 14 L25 90 Q0 104 -25 90 L-155 14 Q-179 0 -155 -14Z"/>
+            <path id="edge-face" d="M-167 0 Q-167 7 -155 14 L-25 90 Q0 104 25 90 L155 14 Q167 7 167 0 V22 Q167 29 155 36 L25 112 Q0 126 -25 112 L-155 36 Q-167 29 -167 22Z"/>
+            <path id="lip" d="M-166 3 Q-165 9 -155 14 L-25 90 Q0 104 25 90 L155 14 Q165 9 166 3"/>
+            <g id="tile">
+              <use href="#plate" transform="translate(0 48)" fill="#3f5fbe" opacity=".14" filter="url(#diffuse)"/>
+              <use href="#plate" transform="translate(0 32) scale(.89)" fill="#445feb" opacity=".18" filter="url(#contact)"/>
+              <use href="#edge-face" fill="url(#silver)"/>
+              <use href="#plate" fill="url(#ceramic)" stroke="white" stroke-width="3"/>
+            </g>
+            <path id="branch-in" d="m136 149 77 45q15 9 0 18l-32 19q-15 9 0 18l157 91"/>
+            <path id="build-out" d="m451 312 121-70q15-9 0-18l-27-16q-15-9 0-18l77-45"/>
+            <path id="cluster-out" d="m424 363 50 29q15 9 30 0l31-18q15-9 30 0l53 31"/>
+            <path id="host-out" d="m334 363-61 35q-15 9-30 0l-39-23q-15-9-30 0l-48 28"/>
+            <g id="routes">
+              <use href="#branch-in"/><use href="#build-out"/><use href="#cluster-out"/><use href="#host-out"/>
+            </g>
+            <pattern id="lattice" width="108" height="62.6" patternUnits="userSpaceOnUse" color="var(--wire)">
+              <path d="M0 0 108 62.6M0 62.6 108 0" stroke="currentColor" stroke-width=".8" fill="none"/>
+              <circle cx="54" cy="31.3" r="1.8" fill="currentColor"/>
+            </pattern>
+            <radialGradient id="fade"><stop offset=".42" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+            <mask id="falloff"><ellipse cx="380" cy="295" rx="490" ry="270" fill="url(#fade)"/></mask>
+            <g id="status"><circle r="8" fill="#eef8ff"/><circle r="4" fill="#5881ff"/></g>
+          </defs>
+          <g aria-hidden="true">
+            <rect x="-140" width="1040" height="560" fill="url(#lattice)" mask="url(#falloff)" class="lattice"/>
+            <g class="traces" fill="none" stroke-linecap="round" mask="url(#falloff)">
+              <path d="m-35 250 158-92m26-14 136-79m195-38 299 174M-6 329l115 67m25 14 150 87m212-19 320-186" stroke-dasharray="4 7"/>
+              <path d="m91 255 70 41q15 9 30 0l119-69m145 70 119-69q15-9 30 0l41 24q15 9 30 0l25-14M296 448l69-40q15-9 30 0l82 47"/>
+              <use href="#routes" stroke-width="3"/>
+            </g>
+            <g class="pulses" stroke="#4e75ff" stroke-width="3" stroke-linecap="round" fill="none">
+              <use href="#branch-in"/><use href="#build-out"/><use href="#cluster-out"/><use href="#host-out"/>
+            </g>
+            <use href="#status" x="91" y="255"/><use href="#status" x="700" y="238"/>
+            <use href="#status" x="296" y="448"/><use href="#status" x="477" y="455"/>
+            <g transform="translate(380 330)">
+              <use href="#plate" transform="translate(0 42)" fill="#2a45da" opacity=".29" filter="url(#diffuse)"/>
+              <use href="#plate" transform="translate(0 28) scale(.95)" fill="#253cbf" opacity=".22" filter="url(#contact)"/>
+              <use href="#edge-face" fill="url(#silver)"/>
+              <use href="#plate" fill="url(#ceramic)" stroke="white" stroke-width="1.6"/>
+              <use href="#plate" transform="scale(.93)" stroke="#a3c2ff" fill="none"/>
+              <path d="m-131 39 18 10m5 3 7 4" stroke="#4a76fa" stroke-width="4" stroke-linecap="round"/>
+              <path d="m109 52 20-12" stroke="white" stroke-width="3" stroke-linecap="round"/>
+            </g>
+            <g transform="translate(380 268)">
+              <g class="middle">
+                <use href="#plate" transform="translate(0 54) scale(.87)" fill="#4870f5" opacity=".58" filter="url(#contact)"/>
+                <use href="#edge-face" fill="url(#rim)" stroke="#cfe5ff" stroke-width=".75"/>
+                <use href="#plate" fill="url(#ice)" fill-opacity=".94" stroke="#fff" stroke-width="1.6"/>
+                <use href="#lip" transform="translate(0 19)" fill="none" stroke="white" opacity=".7"/>
+                <use href="#plate" transform="scale(.94)" fill="none" stroke="#f1f7ff" stroke-width="2"/>
+              </g>
+            </g>
+            <g transform="translate(380 201)">
+              <g class="crown">
+                <use href="#plate" transform="translate(0 58) scale(.89)" fill="#3949f0" opacity=".69" filter="url(#contact)"/>
+                <use href="#edge-face" fill="url(#edge)"/>
+                <use href="#plate" fill="url(#crystal)" stroke="#bedaff" stroke-width="1.8"/>
+                <use href="#plate" transform="scale(.96)" fill="none" stroke="white" opacity=".32"/>
+                <use href="#lip" fill="none" stroke="url(#glint)" stroke-width="2.5"/>
+                <use href="#lip" transform="translate(0 21)" fill="none" stroke="#72a1ff" opacity=".83"/>
+                <g transform="matrix(1 .57 -1 .57 0 0)">
+                  <g fill="none" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M-42-27h83l-50 61h50" stroke="#2554dc" opacity=".47"/>
+                    <path d="M-44-30h83l-50 61h50" stroke="white"/>
+                  </g>
+                  <circle cx="-44" cy="34" r="11" fill="#437cf5"/>
+                  <circle cx="-46" cy="31" r="11" fill="#a5f3fc"/>
+                </g>
+              </g>
+            </g>
+          </g>
+          <a href="#workbench" data-view="pipeline" aria-label="Git，查看流水线">
+            <g transform="translate(136 124)"><g class="node">
+              <use href="#tile" transform="scale(.49)"/>
+              <g transform="matrix(1 .57 -1 .57 0 0)">
+                <rect x="-28" y="-28" width="56" height="56" rx="5" fill="#f05033"/>
+                <path d="M-28-12h18L14 12M-10-12V13" fill="none" stroke="white" stroke-width="4"/>
+                <g fill="#fff"><circle cx="-10" cy="-12" r="5"/><circle cx="-10" cy="13" r="5"/><circle cx="14" cy="12" r="5"/></g>
+              </g>
+            </g></g>
+          </a>
+          <a href="#workbench" data-view="applications" aria-label="Docker，查看应用">
+            <g transform="translate(622 124)"><g class="node"><use href="#tile" transform="scale(.5)"/>
+              <use href="./assets/runtime.svg#docker" transform="matrix(1 .57 -1 .57 0 -2)" x="-37" y="-37" width="74" height="74" fill="#148bf1"/>
+            </g></g>
+          </a>
+          <a href="#workbench" data-view="monitoring" aria-label="主机，查看系统监控">
+            <g transform="translate(121 383)"><g class="node"><use href="#tile" transform="scale(.49)"/>
+              <use href="./assets/runtime.svg#terminal" transform="matrix(1 .57 -1 .57 0 0)" x="-35" y="-35" width="70" height="70" fill="#233970"/>
+            </g></g>
+          </a>
+          <a href="#workbench" data-view="kubernetes" aria-label="Kubernetes，查看集群">
+            <g transform="translate(621 385)"><g class="node"><use href="#tile" transform="scale(.55)"/>
+              <use href="./assets/runtime.svg#kubernetes" transform="matrix(1 .57 -1 .57 0 -2)" x="-32" y="-32" width="64" height="64" fill="#326ce5"/>
+            </g></g>
+          </a>
+        </svg>
+      </section>
+    </div>
+
+    <section class="wrap gallery" id="workbench" aria-label="EDO 工作台预览">
+      <div class="gallery-bar">
+        <div class="tabs" role="tablist" aria-label="工作台功能">
+          <button id="show-pipeline" role="tab" aria-controls="pipeline" aria-selected="true"><svg class="icon" aria-hidden="true"><use href="#i-pipeline"/></svg>流水线</button>
+          <button id="show-applications" role="tab" aria-controls="applications" aria-selected="false"><svg class="icon" aria-hidden="true"><use href="#i-applications"/></svg><span class="long">应用管理</span><span class="short">应用</span></button>
+          <button id="show-kubernetes" role="tab" aria-controls="kubernetes" aria-selected="false"><svg class="icon" aria-hidden="true"><use href="#i-kubernetes"/></svg><span class="long">Kubernetes</span><span class="short">K8s</span></button>
+          <button id="show-monitoring" role="tab" aria-controls="monitoring" aria-selected="false"><svg class="icon" aria-hidden="true"><use href="#i-monitoring"/></svg><span class="long">系统监控</span><span class="short">监控</span></button>
+          <button id="show-login-methods" role="tab" aria-controls="login-methods" aria-selected="false"><svg class="icon" aria-hidden="true"><use href="#i-login-methods"/></svg><span class="long">统一登录</span><span class="short">登录</span></button>
+        </div>
+        <div class="arrows">
+          <button class="round" data-step="-1" aria-label="上一张"><svg class="icon" aria-hidden="true"><use href="#i-next"/></svg></button>
+          <button class="round" data-step="1" aria-label="下一张"><svg class="icon" aria-hidden="true"><use href="#i-next"/></svg></button>
+        </div>
+      </div>
+      <div class="stage">
+        <div class="slides">
+          <figure id="pipeline" role="tabpanel" aria-labelledby="show-pipeline">
+            <a class="screen" href="./assets/pipeline.jpg" aria-label="放大查看流水线">
+              <img width="1728" height="876" src="./assets/pipeline.jpg" alt="流水线编辑器中的代码源、构建和部署阶段" fetchpriority="high">
+              <span><svg class="icon" aria-hidden="true"><use href="#i-expand"/></svg></span>
+            </a>
+            <figcaption>在画布上编排测试、构建和部署，阶段内的任务可以并行执行。<a href="https://github.com/linabellbiu/edo/blob/main/docs/unified-delivery.md">查看文档<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></figcaption>
+          </figure>
+          <figure id="applications" role="tabpanel" aria-labelledby="show-applications">
+            <a class="screen" href="./assets/applications.jpg" aria-label="放大查看应用管理">
+              <img width="1728" height="876" src="./assets/applications.jpg" alt="应用列表中的代码仓库、任务状态与关联资源" loading="lazy">
+              <span><svg class="icon" aria-hidden="true"><use href="#i-expand"/></svg></span>
+            </a>
+            <figcaption>从应用找到对应的提交、发布记录和运行实例。<a href="https://github.com/linabellbiu/edo/blob/main/docs/application-versions.md">查看文档<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></figcaption>
+          </figure>
+          <figure id="kubernetes" role="tabpanel" aria-labelledby="show-kubernetes">
+            <a class="screen" href="./assets/kubernetes.jpg" aria-label="放大查看Kubernetes">
+              <img width="1728" height="876" src="./assets/kubernetes.jpg" alt="多集群工作负载与 Pod 就绪状态" loading="lazy">
+              <span><svg class="icon" aria-hidden="true"><use href="#i-expand"/></svg></span>
+            </a>
+            <figcaption>跨集群查看工作负载，进入 Pod 看日志、查事件、开终端。<a href="https://github.com/linabellbiu/edo/blob/main/docs/kubernetes.md">查看文档<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></figcaption>
+          </figure>
+          <figure id="monitoring" role="tabpanel" aria-labelledby="show-monitoring">
+            <a class="screen" href="./assets/monitoring.jpg" aria-label="放大查看系统监控">
+              <img width="1728" height="1105" src="./assets/monitoring.jpg" alt="系统监控中的资源用量与队列趋势" loading="lazy">
+              <span><svg class="icon" aria-hidden="true"><use href="#i-expand"/></svg></span>
+            </a>
+            <figcaption>查看 CPU、内存和任务队列，回看最近 72 小时的采样记录。<a href="https://github.com/linabellbiu/edo/blob/main/docs/runtime-configuration.md">查看文档<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></figcaption>
+          </figure>
+          <figure id="login-methods" role="tabpanel" aria-labelledby="show-login-methods">
+            <a class="screen" href="./assets/login-methods.jpg" aria-label="放大查看统一登录">
+              <img width="1728" height="876" src="./assets/login-methods.jpg" alt="登录方式与第三方身份源设置" loading="lazy">
+              <span><svg class="icon" aria-hidden="true"><use href="#i-expand"/></svg></span>
+            </a>
+            <figcaption>接入团队已有的登录方式，按项目和角色分配权限。<a href="https://github.com/linabellbiu/edo/blob/main/docs/access-control.md">查看文档<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></figcaption>
+          </figure>
         </div>
       </div>
     </section>
+    <dialog id="viewer" aria-labelledby="viewer-name">
+      <div class="viewer-bar">
+        <strong id="viewer-name"></strong>
+        <button class="round" data-step="-1" aria-label="上一张"><svg class="icon" aria-hidden="true"><use href="#i-next"/></svg></button>
+        <button class="round" data-step="1" aria-label="下一张"><svg class="icon" aria-hidden="true"><use href="#i-next"/></svg></button>
+        <button class="round" id="zoom" aria-label="查看原图" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-zoom"/></svg><svg class="icon" aria-hidden="true"><use href="#i-zoomOut"/></svg></button>
+        <button class="round" id="close" aria-label="关闭预览" autofocus><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+      <div class="viewport" tabindex="0" aria-label="截图"></div>
+    </dialog>
 
-    <!-- Bento Grid 核心能力（无硬边框、极简文字） -->
-    <section class="section" id="capabilities">
-      <div class="container">
-        <div class="section-head section-head-center" data-reveal>
-          <div class="section-eyebrow">Capabilities</div>
-          <h2>少一点拼装，多一点专注</h2>
-          <p>覆盖从代码提交到生产排障的每一个核心环节。</p>
+    <section class="wrap features" id="capabilities" aria-label="更多交付与运维功能">
+      <a href="https://github.com/linabellbiu/edo/blob/main/docs/delivery-workbench.md">
+        <svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg>
+        <h2>一次构建，多次发布<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></h2>
+        <p>将测试通过的同一份制品发布到生产环境，保留审批记录和镜像摘要。</p>
+      </a>
+      <a href="https://github.com/linabellbiu/edo/blob/main/docs/domain-gateways.md">
+        <svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg>
+        <h2>域名与证书<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></h2>
+        <p>部署后自动注册域名。证书到期前自动续签，同步到网关或集群。</p>
+      </a>
+      <a href="https://github.com/linabellbiu/edo/blob/main/docs/kubernetes.md">
+        <svg class="icon" aria-hidden="true"><use href="#i-console"/></svg>
+        <h2>在线排查<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></h2>
+        <p>从浏览器直接进入主机、容器或 Pod，查看日志、管理文件。</p>
+      </a>
+    </section>
+
+    <section class="setup" id="install">
+      <div class="wrap">
+        <div class="setup-content">
+          <div class="setup-intro">
+            <h2>在自己的环境里<br><span>启动 EDO</span></h2>
+            <p>在本地电脑或内网服务器运行。可单机部署，也可以让独立构建机通过 HTTPS 主动领取任务。</p>
+            <a class="text-link" href="https://github.com/linabellbiu/edo/blob/main/docs/deployment.md">部署指南<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>
+          </div>
+          <div class="instructions">
+            <div class="tabs" role="tablist" aria-label="部署方式">
+              <button role="tab" id="start-standalone" aria-controls="standalone" aria-selected="true">单机部署</button>
+              <button role="tab" id="start-control" aria-controls="control" aria-selected="false">控制面</button>
+              <button role="tab" id="start-agent" aria-controls="agent" aria-selected="false">内网构建机</button>
+            </div>
+            <div id="standalone" class="mode" role="tabpanel" aria-labelledby="start-standalone">
+              <h3>单机部署</h3>
+              <p class="requirements">Linux / macOS · Git · Buildx · Docker · Compose v2.24.0+</p>
+              <div class="shell">
+                <button class="copy" aria-label="复制单机部署命令"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span aria-live="polite">复制</span></button>
+                <pre tabindex="0"><code><span>git clone --branch main https://github.com/linabellbiu/edo.git</span>
+<span>cd edo</span>
+<span>./edo.sh start</span></code></pre>
+              </div>
+              <p>首次启动自动初始化数据库和密钥。也可以下载<a href="https://github.com/linabellbiu/edo/releases">发行包</a>，解压后执行 <code>./edo.sh start</code>。</p>
+            </div>
+            <div id="control" class="mode" role="tabpanel" aria-labelledby="start-control">
+              <h3>控制面</h3>
+              <p class="requirements">Linux / macOS · Git · Buildx · Docker · Compose v2.24.4+</p>
+              <div class="shell">
+                <button class="copy" aria-label="复制控制面命令"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span aria-live="polite">复制</span></button>
+                <pre tabindex="0"><code><span>git clone --branch main https://github.com/linabellbiu/edo.git</span>
+<span>cd edo</span>
+<span>./edo.sh control start</span></code></pre>
+              </div>
+              <p>为控制面配置 HTTPS。在「系统设置 → 构建设置」添加构建机，下载一次性 <code>edo-agent-token</code>。</p>
+            </div>
+            <div id="agent" class="mode" role="tabpanel" aria-labelledby="start-agent">
+              <h3>内网构建机</h3>
+              <p class="requirements">Linux · Docker · Compose v2.24.4+</p>
+              <p>在 Linux 构建机准备同版本 EDO。将令牌放在项目根目录，并在 <code>.env</code> 中将 <code>EDO_AGENT_URL</code> 设为控制面的 HTTPS 地址。</p>
+              <div class="shell">
+                <button class="copy" aria-label="复制内网构建机命令"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span aria-live="polite">复制</span></button>
+                <pre tabindex="0"><code><span>sudo chown 10001:10001 edo-agent-token</span>
+<span>sudo chmod 400 edo-agent-token</span>
+<span>./edo.sh agent start</span></code></pre>
+              </div>
+              <a class="text-link" href="https://github.com/linabellbiu/edo/blob/main/docs/build-agents.md">构建机接入指南<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>
+            </div>
+          </div>
         </div>
+        <div class="setup-more">
+          <details id="first-login">
+            <summary>首次登录</summary>
+            <p>在部署主机打开 <code>http://localhost:8080</code>，使用初始账号 <code>admin</code> 和密码 <code>123456</code> 登录并立即修改密码。远程访问时将 localhost 换成主机地址。</p>
+            <p>Web 健康检查 <code>/healthz</code>，API 就绪检查 <code>/api/v1/health/ready</code>。</p>
+          </details>
+          <details id="architecture">
+            <summary>部署架构</summary>
+            <p>Web 通过 NGINX 转发请求。Go API 同时负责调度和后台任务，配套服务包括 PostgreSQL、Redis 和 NATS。单机内置 DinD，分开部署时由各构建机运行 Agent 和 DinD。</p>
+            <div class="diagram" tabindex="0" role="region" aria-label="架构图">
+              <svg role="img" aria-label="浏览器通过 Web 访问 Go API，控制面调度构建任务并连接主机、集群与网关" viewBox="0 0 1040 320" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  <marker id="ar-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                    <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#60A5FA"/>
+                  </marker>
+                  <marker id="ar-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                    <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#34D399"/>
+                  </marker>
+                  <marker id="ar-violet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                    <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#A78BFA"/>
+                  </marker>
+                  <marker id="ar-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                    <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#FBBF24"/>
+                  </marker>
+                </defs>
 
-        <div class="bento-grid">
-          <article class="bento-card bento-wide" data-reveal>
-            <div class="bento-icon" aria-hidden="true">
-              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M9 6h6M18 9v6M6 9v6a3 3 0 0 0 3 3h6"/>
+                <rect x="244" y="14" width="510" height="292" rx="20" fill="rgba(111,140,255,0.05)" stroke="rgba(255,255,255,0.1)" stroke-dasharray="5 5"/>
+                <text x="266" y="38" fill="#94A3B8" font-size="11.5" font-weight="600">控制面隔离网络</text>
+
+                <!-- Web -->
+                <rect x="20" y="110" width="174" height="88" rx="16" fill="rgba(59,130,246,0.16)" stroke="rgba(96,165,250,0.45)"/>
+                <text x="107" y="146" text-anchor="middle" fill="#FFFFFF" font-size="14.5" font-weight="700">Web 控制台</text>
+                <text x="107" y="168" text-anchor="middle" fill="#BFDBFE" font-size="11.5">Vue 3 · NGINX :8080</text>
+
+                <!-- Go API -->
+                <rect x="274" y="102" width="210" height="104" rx="16" fill="rgba(16,185,129,0.16)" stroke="rgba(52,211,153,0.5)"/>
+                <text x="379" y="142" text-anchor="middle" fill="#FFFFFF" font-size="14.5" font-weight="700">Go API 与调度</text>
+                <text x="379" y="164" text-anchor="middle" fill="#A7F3D0" font-size="11.5">edo server 单进程</text>
+                <text x="379" y="184" text-anchor="middle" fill="#6EE7B7" font-size="11">RBAC · 调度 · 主动查 Git</text>
+
+                <!-- Data Layer -->
+                <rect x="556" y="54" width="174" height="54" rx="13" fill="rgba(139,92,246,0.16)" stroke="rgba(167,139,250,0.42)"/>
+                <text x="643" y="78" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">PostgreSQL 18</text>
+                <text x="643" y="96" text-anchor="middle" fill="#DDD6FE" font-size="11">SQLite / MySQL</text>
+
+                <rect x="556" y="126" width="174" height="54" rx="13" fill="rgba(139,92,246,0.16)" stroke="rgba(167,139,250,0.42)"/>
+                <text x="643" y="150" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">Redis 7</text>
+                <text x="643" y="168" text-anchor="middle" fill="#DDD6FE" font-size="11">会话 · 锁 · 监控</text>
+
+                <rect x="556" y="198" width="174" height="54" rx="13" fill="rgba(6,182,212,0.18)" stroke="rgba(34,211,238,0.42)"/>
+                <text x="643" y="222" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">NATS JetStream</text>
+                <text x="643" y="240" text-anchor="middle" fill="#CFFAFE" font-size="11">任务队列 · 死信</text>
+
+                <!-- Builders -->
+                <rect x="274" y="238" width="210" height="52" rx="13" fill="rgba(16,185,129,0.15)" stroke="rgba(52,211,153,0.4)"/>
+                <text x="379" y="261" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">内置 DinD 构建器</text>
+                <text x="379" y="279" text-anchor="middle" fill="#A7F3D0" font-size="11">mTLS :2376</text>
+
+                <rect x="20" y="238" width="174" height="52" rx="13" fill="rgba(16,185,129,0.15)" stroke="rgba(52,211,153,0.4)"/>
+                <text x="107" y="261" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">内网独立构建机</text>
+                <text x="107" y="279" text-anchor="middle" fill="#A7F3D0" font-size="11">Agent + 本机 DinD</text>
+
+                <!-- Targets -->
+                <rect x="816" y="60" width="204" height="58" rx="13" fill="rgba(245,158,11,0.15)" stroke="rgba(251,191,36,0.42)"/>
+                <text x="918" y="85" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">SSH 主机 &amp; Docker</text>
+                <text x="918" y="104" text-anchor="middle" fill="#FDE68A" font-size="11">单容器 · Compose · 终端</text>
+
+                <rect x="816" y="138" width="204" height="58" rx="13" fill="rgba(245,158,11,0.15)" stroke="rgba(251,191,36,0.42)"/>
+                <text x="918" y="163" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">Kubernetes / K3s</text>
+                <text x="918" y="182" text-anchor="middle" fill="#FDE68A" font-size="11">多集群 · Watch · TLS</text>
+
+                <rect x="816" y="216" width="204" height="58" rx="13" fill="rgba(245,158,11,0.15)" stroke="rgba(251,191,36,0.42)"/>
+                <text x="918" y="241" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">DNS &amp; 网关</text>
+                <text x="918" y="260" text-anchor="middle" fill="#FDE68A" font-size="11">ACME · Nginx · APISIX</text>
+
+                <!-- Edges -->
+                <line x1="194" y1="154" x2="270" y2="154" stroke="#60A5FA" stroke-width="1.6" marker-end="url(#ar-blue)"/>
+                <text x="232" y="145" text-anchor="middle" fill="#93C5FD" font-size="10">HTTP/WS</text>
+
+                <path d="M 484 134 L 520 134 L 520 81 L 552 81" stroke="#A78BFA" stroke-width="1.5" marker-end="url(#ar-violet)"/>
+                <line x1="484" y1="153" x2="552" y2="153" stroke="#A78BFA" stroke-width="1.5" marker-end="url(#ar-violet)"/>
+                <path d="M 484 176 L 520 176 L 520 225 L 552 225" stroke="#22D3EE" stroke-width="1.5" marker-end="url(#ar-blue)"/>
+
+                <line x1="379" y1="206" x2="379" y2="234" stroke="#34D399" stroke-width="1.6" marker-end="url(#ar-green)"/>
+                <text x="412" y="224" text-anchor="middle" fill="#6EE7B7" font-size="10">mTLS</text>
+
+                <path class="flow-dash" d="M 194 264 L 228 264 L 228 186 L 270 186" stroke="#34D399" stroke-width="1.7" marker-end="url(#ar-green)"/>
+                <text x="224" y="222" text-anchor="middle" fill="#6EE7B7" font-size="10">HTTPS 拉取</text>
+
+                <path d="M 754 154 L 784 154 L 784 89 L 812 89" stroke="#FBBF24" stroke-width="1.5" marker-end="url(#ar-amber)"/>
+                <line x1="754" y1="167" x2="812" y2="167" stroke="#FBBF24" stroke-width="1.5" marker-end="url(#ar-amber)"/>
+                <path d="M 754 180 L 784 180 L 784 245 L 812 245" stroke="#FBBF24" stroke-width="1.5" marker-end="url(#ar-amber)"/>
               </svg>
             </div>
-            <h3>可视化流水线与制品晋级</h3>
-            <p>阶段串行、分支并行，支持跨流水线晋级同一已验证制品与受控 Compose 镜像回退。</p>
-            <div class="bento-chips">
-              <span>Docker / Compose / K8s</span>
-              <span>审批与人工放行</span>
-              <span>质量与安全扫描</span>
-              <span>Goose 数据库迁移</span>
-            </div>
-          </article>
-
-          <article class="bento-card bento-narrow" data-reveal style="--delay: 70ms">
-            <div class="bento-icon" aria-hidden="true">
-              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6.5h.01M6 17.5h.01"/>
-              </svg>
-            </div>
-            <h3>主机与多集群 K8s</h3>
-            <p>跨集群管理工作负载与终端，支持原生 K3s / k3d 建群。</p>
-            <div class="bento-chips">
-              <span>SSH / Pod 终端</span>
-              <span>文件管理</span>
-              <span>K3s / k3d</span>
-            </div>
-          </article>
-
-          <article class="bento-card bento-narrow" data-reveal>
-            <div class="bento-icon" aria-hidden="true">
-              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
-              </svg>
-            </div>
-            <h3>域名与 ACME 证书</h3>
-            <p>自动注册 Nginx / APISIX 路由、应用有效期回收与证书多目标同步。</p>
-            <div class="bento-chips">
-              <span>DNS-01 续期</span>
-              <span>应用有效期</span>
-              <span>PR 预览</span>
-            </div>
-          </article>
-
-          <article class="bento-card bento-wide" data-reveal style="--delay: 70ms">
-            <div class="bento-icon" aria-hidden="true">
-              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>
-              </svg>
-            </div>
-            <h3>组织权限、统一登录与 72 小时监控</h3>
-            <p>按公司、部门与项目划分精细 RBAC，内置系统与队列持久化监控，零额外组件。</p>
-            <div class="bento-chips">
-              <span>飞书 / 钉钉 / LDAP / OAuth</span>
-              <span>AES-256-GCM 密文隔离</span>
-              <span>72h 趋势监控</span>
-              <span>全链路审计</span>
-            </div>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <!-- 沉浸式工作台界面展台（滑动胶囊） -->
-    <section class="section section-tight" id="workbench">
-      <div class="container">
-        <div class="section-head section-head-center" data-reveal>
-          <div class="section-eyebrow">Workbench</div>
-          <h2>所见即所得的操作体验</h2>
-          <p>切换模块浏览真实运行界面，点击大图可全屏预览。</p>
-        </div>
-
-        <div class="segmented-wrap" data-reveal>
-          <div class="segmented" id="workbenchTabs" role="tablist" aria-label="界面模块切换">
-            <div class="segmented-indicator" aria-hidden="true"></div>
-            <button class="segmented-btn active" type="button" role="tab" aria-selected="true" data-tab="pipeline">可视化流水线</button>
-            <button class="segmented-btn" type="button" role="tab" aria-selected="false" data-tab="applications">应用发布</button>
-            <button class="segmented-btn" type="button" role="tab" aria-selected="false" data-tab="kubernetes">Kubernetes</button>
-            <button class="segmented-btn" type="button" role="tab" aria-selected="false" data-tab="monitoring">系统监控</button>
-            <button class="segmented-btn" type="button" role="tab" aria-selected="false" data-tab="auth">登录与安全</button>
-          </div>
-        </div>
-
-        <div class="showcase-panel active" data-panel="pipeline">
-          <div class="showcase-caption-row">
-            <div>
-              <h3>阶段串行，分支并行</h3>
-              <p>左侧固定代码源，右侧按阶段编排构建、扫描、审批与部署，运行自动冻结快照。</p>
-            </div>
-            <div class="showcase-tags">
-              <span>分支 / Tag / PR 触发</span>
-              <span>依赖缓存</span>
-              <span>状态回写</span>
-            </div>
-          </div>
-          <div class="product-stage" data-lightbox="./assets/pipeline.jpg" data-caption="可视化流水线：阶段顺序与并行任务分支">
-            <img src="./assets/pipeline.jpg" alt="EDO 可视化流水线界面，展示代码源、构建与部署阶段" width="1728" height="876" loading="lazy" decoding="async" />
-            <span class="stage-zoom-hint">点击放大</span>
-          </div>
-        </div>
-
-        <div class="showcase-panel" data-panel="applications">
-          <div class="showcase-caption-row">
-            <div>
-              <h3>应用交付与制品晋级</h3>
-              <p>集中追踪仓库同步、最近运行与部署实例，一键晋级已验证版本或受控回退。</p>
-            </div>
-            <div class="showcase-tags">
-              <span>模板市场</span>
-              <span>版本对比</span>
-              <span>Compose 回退</span>
-            </div>
-          </div>
-          <div class="product-stage" data-lightbox="./assets/applications.jpg" data-caption="应用列表：代码仓库、最近运行、任务状态与关联资源">
-            <img src="./assets/applications.jpg" alt="EDO 应用列表界面，展示仓库状态、最近运行和关联资源" width="1728" height="876" loading="lazy" decoding="async" />
-            <span class="stage-zoom-hint">点击放大</span>
-          </div>
-        </div>
-
-        <div class="showcase-panel" data-panel="kubernetes">
-          <div class="showcase-caption-row">
-            <div>
-              <h3>多集群统一视图</h3>
-              <p>按需勾选集群与命名空间，实时同步工作负载、节点拓扑、配置存储与 Pod 终端。</p>
-            </div>
-            <div class="showcase-tags">
-              <span>client-go Informer</span>
-              <span>原生 K3s / k3d</span>
-              <span>安全终端</span>
-            </div>
-          </div>
-          <div class="product-stage" data-lightbox="./assets/kubernetes.jpg" data-caption="Kubernetes 工作区：多集群命名空间树与工作负载管理">
-            <img src="./assets/kubernetes.jpg" alt="EDO Kubernetes 工作负载管理界面，展示集群命名空间树和 Deployment 列表" width="1728" height="876" loading="lazy" decoding="async" />
-            <span class="stage-zoom-hint">点击放大</span>
-          </div>
-        </div>
-
-        <div class="showcase-panel" data-panel="monitoring">
-          <div class="showcase-caption-row">
-            <div>
-              <h3>内置 72 小时系统监控</h3>
-              <p>每 5 秒采集节点、Go 运行时、Worker 并发与 JetStream 队列，重启不丢历史。</p>
-            </div>
-            <div class="showcase-tags">
-              <span>Redis AOF 持久化</span>
-              <span>零外部监控依赖</span>
-              <span>实例用量曲线</span>
-            </div>
-          </div>
-          <div class="product-stage" data-lightbox="./assets/monitoring.jpg" data-caption="内置系统监控：CPU、内存、Go Runtime、Worker 与 JetStream 指标">
-            <img src="./assets/monitoring.jpg" alt="EDO 内置系统监控界面，展示服务器 CPU、内存、Worker 和 JetStream 趋势图" width="1728" height="1105" loading="lazy" decoding="async" />
-            <span class="stage-zoom-hint">点击放大</span>
-          </div>
-        </div>
-
-        <div class="showcase-panel" data-panel="auth">
-          <div class="showcase-caption-row">
-            <div>
-              <h3>多身份源与即时撤权</h3>
-              <p>集中管理飞书、钉钉、LDAP、OAuth 与邮箱登录，权限变更通过长连接实时生效。</p>
-            </div>
-            <div class="showcase-tags">
-              <span>独立身份绑定</span>
-              <span>Casbin RBAC</span>
-              <span>日志脱敏</span>
-            </div>
-          </div>
-          <div class="product-stage" data-lightbox="./assets/login-methods.jpg" data-caption="登录方式管理：飞书、钉钉、LDAP、OAuth 与邮箱验证码">
-            <img src="./assets/login-methods.jpg" alt="EDO 登录方式设置界面，展示多种身份认证开关与配置项" width="1728" height="876" loading="lazy" decoding="async" />
-            <span class="stage-zoom-hint">点击放大</span>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 深色沉浸架构带（Grafana + Apple Pro 质感） -->
-    <section class="dark-stage" id="architecture">
-      <div class="container">
-        <div class="section-head section-head-center" data-reveal>
-          <div class="section-eyebrow">Architecture</div>
-          <h2>前后端分离，统一 DinD 隔离</h2>
-          <p>仅 Web 暴露单一端口；宿主机 Docker Socket 不挂入容器。</p>
-        </div>
-
-        <div class="arch-panel" data-reveal role="img" aria-label="EDO 架构图：Web 控制台经 HTTP/WebSocket 访问 Go API，后端连接 PostgreSQL、Redis、NATS，通过 mTLS 调用内置 DinD 或由独立构建机通过 HTTPS 长轮询主动领取任务，部署到目标主机、Kubernetes 集群与网关。">
-          <svg viewBox="0 0 1040 320" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <defs>
-              <marker id="ar-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#60A5FA"/>
-              </marker>
-              <marker id="ar-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#34D399"/>
-              </marker>
-              <marker id="ar-violet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#A78BFA"/>
-              </marker>
-              <marker id="ar-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#FBBF24"/>
-              </marker>
-            </defs>
-
-            <rect x="244" y="14" width="510" height="292" rx="20" fill="rgba(111,140,255,0.05)" stroke="rgba(255,255,255,0.1)" stroke-dasharray="5 5"/>
-            <text x="266" y="38" fill="#94A3B8" font-size="11.5" font-weight="600">控制面隔离网络</text>
-
-            <!-- Web -->
-            <rect x="20" y="110" width="174" height="88" rx="16" fill="rgba(59,130,246,0.16)" stroke="rgba(96,165,250,0.45)"/>
-            <text x="107" y="146" text-anchor="middle" fill="#FFFFFF" font-size="14.5" font-weight="700">Web 控制台</text>
-            <text x="107" y="168" text-anchor="middle" fill="#BFDBFE" font-size="11.5">Vue 3 · NGINX :8080</text>
-
-            <!-- Go API -->
-            <rect x="274" y="102" width="210" height="104" rx="16" fill="rgba(16,185,129,0.16)" stroke="rgba(52,211,153,0.5)"/>
-            <text x="379" y="142" text-anchor="middle" fill="#FFFFFF" font-size="14.5" font-weight="700">Go API 与调度</text>
-            <text x="379" y="164" text-anchor="middle" fill="#A7F3D0" font-size="11.5">edo server 单进程</text>
-            <text x="379" y="184" text-anchor="middle" fill="#6EE7B7" font-size="11">RBAC · 调度 · 主动查 Git</text>
-
-            <!-- Data Layer -->
-            <rect x="556" y="54" width="174" height="54" rx="13" fill="rgba(139,92,246,0.16)" stroke="rgba(167,139,250,0.42)"/>
-            <text x="643" y="78" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">PostgreSQL 18</text>
-            <text x="643" y="96" text-anchor="middle" fill="#DDD6FE" font-size="11">SQLite / MySQL</text>
-
-            <rect x="556" y="126" width="174" height="54" rx="13" fill="rgba(139,92,246,0.16)" stroke="rgba(167,139,250,0.42)"/>
-            <text x="643" y="150" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">Redis 7</text>
-            <text x="643" y="168" text-anchor="middle" fill="#DDD6FE" font-size="11">会话 · 锁 · 监控</text>
-
-            <rect x="556" y="198" width="174" height="54" rx="13" fill="rgba(6,182,212,0.18)" stroke="rgba(34,211,238,0.42)"/>
-            <text x="643" y="222" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">NATS JetStream</text>
-            <text x="643" y="240" text-anchor="middle" fill="#CFFAFE" font-size="11">任务队列 · 死信</text>
-
-            <!-- Builders -->
-            <rect x="274" y="238" width="210" height="52" rx="13" fill="rgba(16,185,129,0.15)" stroke="rgba(52,211,153,0.4)"/>
-            <text x="379" y="261" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">内置 DinD 构建器</text>
-            <text x="379" y="279" text-anchor="middle" fill="#A7F3D0" font-size="11">mTLS :2376</text>
-
-            <rect x="20" y="238" width="174" height="52" rx="13" fill="rgba(16,185,129,0.15)" stroke="rgba(52,211,153,0.4)"/>
-            <text x="107" y="261" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">内网独立构建机</text>
-            <text x="107" y="279" text-anchor="middle" fill="#A7F3D0" font-size="11">Agent + 本机 DinD</text>
-
-            <!-- Targets -->
-            <rect x="816" y="60" width="204" height="58" rx="13" fill="rgba(245,158,11,0.15)" stroke="rgba(251,191,36,0.42)"/>
-            <text x="918" y="85" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">SSH 主机 &amp; Docker</text>
-            <text x="918" y="104" text-anchor="middle" fill="#FDE68A" font-size="11">单容器 · Compose · 终端</text>
-
-            <rect x="816" y="138" width="204" height="58" rx="13" fill="rgba(245,158,11,0.15)" stroke="rgba(251,191,36,0.42)"/>
-            <text x="918" y="163" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">Kubernetes / K3s</text>
-            <text x="918" y="182" text-anchor="middle" fill="#FDE68A" font-size="11">多集群 · Watch · TLS</text>
-
-            <rect x="816" y="216" width="204" height="58" rx="13" fill="rgba(245,158,11,0.15)" stroke="rgba(251,191,36,0.42)"/>
-            <text x="918" y="241" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">DNS &amp; 网关</text>
-            <text x="918" y="260" text-anchor="middle" fill="#FDE68A" font-size="11">ACME · Nginx · APISIX</text>
-
-            <!-- Edges -->
-            <line x1="194" y1="154" x2="270" y2="154" stroke="#60A5FA" stroke-width="1.6" marker-end="url(#ar-blue)"/>
-            <text x="232" y="145" text-anchor="middle" fill="#93C5FD" font-size="10">HTTP/WS</text>
-
-            <path d="M 484 134 L 520 134 L 520 81 L 552 81" stroke="#A78BFA" stroke-width="1.5" marker-end="url(#ar-violet)"/>
-            <line x1="484" y1="153" x2="552" y2="153" stroke="#A78BFA" stroke-width="1.5" marker-end="url(#ar-violet)"/>
-            <path d="M 484 176 L 520 176 L 520 225 L 552 225" stroke="#22D3EE" stroke-width="1.5" marker-end="url(#ar-blue)"/>
-
-            <line x1="379" y1="206" x2="379" y2="234" stroke="#34D399" stroke-width="1.6" marker-end="url(#ar-green)"/>
-            <text x="412" y="224" text-anchor="middle" fill="#6EE7B7" font-size="10">mTLS</text>
-
-            <path class="flow-dash" d="M 194 264 L 228 264 L 228 186 L 270 186" stroke="#34D399" stroke-width="1.7" marker-end="url(#ar-green)"/>
-            <text x="224" y="222" text-anchor="middle" fill="#6EE7B7" font-size="10">HTTPS 拉取</text>
-
-            <path d="M 754 154 L 784 154 L 784 89 L 812 89" stroke="#FBBF24" stroke-width="1.5" marker-end="url(#ar-amber)"/>
-            <line x1="754" y1="167" x2="812" y2="167" stroke="#FBBF24" stroke-width="1.5" marker-end="url(#ar-amber)"/>
-            <path d="M 754 180 L 784 180 L 784 245 L 812 245" stroke="#FBBF24" stroke-width="1.5" marker-end="url(#ar-amber)"/>
-          </svg>
-        </div>
-
-        <div class="mode-grid">
-          <div class="mode-card" data-reveal>
-            <span class="mode-cmd">./edo.sh start</span>
-            <h3>单机一体化</h3>
-            <p>控制面与内置 DinD 同机运行，自动检测局域网子网并初始化密钥与数据库。</p>
-            <div class="mode-pills">
-              <span>内置 mTLS DinD</span>
-              <span>零手工 .env</span>
-              <span>AMD64 &amp; ARM64</span>
-            </div>
-          </div>
-
-          <div class="mode-card" data-reveal style="--delay: 80ms">
-            <span class="mode-cmd">./edo.sh control / agent</span>
-            <h3>控制面 + 内网独立构建机</h3>
-            <p>内网构建机运行 Agent 与本机 DinD，通过 HTTPS 长轮询主动领单，免开入站端口。</p>
-            <div class="mode-pills">
-              <span>主动长轮询</span>
-              <span>按负载动态降载</span>
-              <span>本地依赖缓存</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 极简能力对比 -->
-    <section class="section section-tight" id="comparison">
-      <div class="container">
-        <div class="section-head section-head-center" data-reveal>
-          <div class="section-eyebrow">Comparison</div>
-          <h2>开箱即用的能力边界</h2>
-          <p>与常见自托管交付组合的默认能力对比。</p>
-        </div>
-
-        <div class="matrix-card" data-reveal>
-          <table class="compare-table">
-            <thead>
-              <tr>
-                <th>能力</th>
-                <th class="col-edo">EDO (Easy DevOps)</th>
-                <th>Jenkins</th>
-                <th>Drone + Ansible + Portainer</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>启动方式</td>
-                <td class="col-edo"><span class="tag-built">./edo.sh start</span></td>
-                <td>Docker</td>
-                <td>分别部署</td>
-              </tr>
-              <tr>
-                <td>流水线编排</td>
-                <td class="col-edo"><span class="tag-built">内置可视化</span></td>
-                <td>Jenkinsfile 脚本</td>
-                <td>YAML</td>
-              </tr>
-              <tr>
-                <td>构建隔离</td>
-                <td class="col-edo">内置 DinD 或 Agent + DinD</td>
-                <td>Agent</td>
-                <td>Runner</td>
-              </tr>
-              <tr>
-                <td>审批与放行</td>
-                <td class="col-edo"><span class="tag-built">内置审批与人工放行</span></td>
-                <td>input 步骤</td>
-                <td>手动晋级</td>
-              </tr>
-              <tr>
-                <td>SSH 与容器终端</td>
-                <td class="col-edo"><span class="tag-built">内置部署、日志与终端</span></td>
-                <td>SSH 插件</td>
-                <td>Ansible + Portainer</td>
-              </tr>
-              <tr>
-                <td>Kubernetes</td>
-                <td class="col-edo"><span class="tag-built">多集群管理 + K3s / k3d</span></td>
-                <td>kubectl 插件</td>
-                <td>Portainer</td>
-              </tr>
-              <tr>
-                <td>发布回退</td>
-                <td class="col-edo"><span class="tag-built">Compose 镜像回退</span></td>
-                <td>—</td>
-                <td>—</td>
-              </tr>
-              <tr>
-                <td>自动域名与 HTTPS</td>
-                <td class="col-edo"><span class="tag-built">Nginx / APISIX + ACME</span></td>
-                <td>—</td>
-                <td>—</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <!-- 快速部署控制台 -->
-    <section class="section section-tight" id="install">
-      <div class="container">
-        <div class="section-head section-head-center" data-reveal>
-          <div class="section-eyebrow">Quick Start</div>
-          <h2>三条命令，立即可用</h2>
-          <p>Linux / macOS · Git · Docker &amp; Compose v2.24.0+ · Buildx</p>
-        </div>
-
-        <div class="install-grid" data-reveal>
-          <div class="terminal-card">
-            <div class="terminal-top">
-              <div class="terminal-tabs" id="installTabs" role="tablist" aria-label="部署模式">
-                <div class="terminal-indicator" aria-hidden="true"></div>
-                <button class="terminal-tab active" type="button" role="tab" aria-selected="true" data-install-tab="standalone">单机部署</button>
-                <button class="terminal-tab" type="button" role="tab" aria-selected="false" data-install-tab="control">云端控制面</button>
-                <button class="terminal-tab" type="button" role="tab" aria-selected="false" data-install-tab="agent">内网构建机</button>
-              </div>
-              <button class="copy-dark" id="copyInstallBtn" type="button">复制命令</button>
-            </div>
-
-            <div class="terminal-pane active" data-install-pane="standalone">
-<pre><span class="c-cmd">git clone</span> --branch main https://github.com/linabellbiu/edo.git
-<span class="c-cmd">cd</span> edo
-<span class="c-cmd">./edo.sh</span> start</pre>
-              <div class="terminal-foot">
-                发布包部署：从 <a href="https://github.com/linabellbiu/edo/releases" target="_blank" rel="noopener noreferrer">GitHub Releases</a> 下载解压后，同样执行 <code>./edo.sh start</code>。
-              </div>
-            </div>
-
-            <div class="terminal-pane" data-install-pane="control">
-<pre><span class="c-cmd">git clone</span> --branch main https://github.com/linabellbiu/edo.git
-<span class="c-cmd">cd</span> edo
-<span class="c-cmd">./edo.sh</span> control start</pre>
-              <div class="terminal-foot">
-                启动后在「系统设置 → 构建设置」生成一次性 <code>edo-agent-token</code>。
-              </div>
-            </div>
-
-            <div class="terminal-pane" data-install-pane="agent">
-<pre><span class="c-cmd">sudo chown</span> 10001:10001 edo-agent-token &amp;&amp; <span class="c-cmd">sudo chmod</span> 400 edo-agent-token
-<span class="c-cmd">echo</span> 'EDO_AGENT_URL=https://your-control-plane.example' &gt;&gt; .env
-<span class="c-cmd">./edo.sh</span> agent start</pre>
-              <div class="terminal-foot">
-                构建机无需开放入站端口，支持直接检出源码与复用本地依赖缓存。
-              </div>
-            </div>
-          </div>
-
-          <aside class="access-card">
-            <h3>首次访问</h3>
-            <dl class="kv-list">
-              <div class="kv-row"><dt>控制台地址</dt><dd>http://localhost:8080</dd></div>
-              <div class="kv-row"><dt>初始账号</dt><dd>admin / 123456</dd></div>
-              <div class="kv-row"><dt>Web 探针</dt><dd>/healthz</dd></div>
-              <div class="kv-row"><dt>API 就绪</dt><dd>/api/v1/health/ready</dd></div>
-            </dl>
-            <p class="access-note">首次登录后请立即修改密码；已有账号不会被覆盖。</p>
-          </aside>
-        </div>
-      </div>
-    </section>
-
-    <!-- 折叠 FAQ（页面清爽，同时保持与 JSON-LD 同步） -->
-    <section class="section section-tight" id="faq">
-      <div class="container">
-        <div class="section-head section-head-center" data-reveal>
-          <div class="section-eyebrow">FAQ</div>
-          <h2>常见问题</h2>
-        </div>
-
-        <div class="faq-list" data-reveal>
-          <details class="faq-item">
-            <summary>EDO 支持哪些操作系统与芯片架构？</summary>
-            <p>支持 Linux 与 macOS，提供 AMD64 与 ARM64（含 Apple Silicon）一致的部署命令，仅需准备 Git、Docker、Docker Compose v2.24.0+ 和 Buildx，执行 <code>./edo.sh start</code> 即可完成单机启动。</p>
-          </details>
-
-          <details class="faq-item">
-            <summary>内网环境无法让 Git 平台回调，如何使用 EDO 构建？</summary>
-            <p>EDO 主动检查 Git 仓库变更，不依赖代码平台的公网 Webhook 回调。采用分离部署时，内网独立构建机运行 Agent 与本机 DinD，通过 HTTPS 长轮询主动向控制面领取任务，无需开放构建机入站端口。</p>
-          </details>
-
-          <details class="faq-item">
-            <summary>EDO 默认使用什么数据库，是否支持外部数据库？</summary>
-            <p>正式 Compose 部署默认内置 PostgreSQL 18，首次启动自动生成随机密钥与密码并初始化数据库；同时支持在首次初始化时配置外部 PostgreSQL、MySQL 8.4 或在本地开发模式使用 SQLite。</p>
-          </details>
-
-          <details class="faq-item">
-            <summary>应用有效期到期后会删除业务实例或数据库数据吗？</summary>
-            <p>不会。应用到期前会通过飞书、钉钉、企业微信或邮件发送提醒，支持续期或改为长期；到期后仅停用应用并回收托管的 DNS 记录与网关路由，已部署的运行实例、卷与数据库数据均保持保留。</p>
-          </details>
-
-          <details class="faq-item">
-            <summary>EDO 与 Jenkins 或 Drone 组合方案有什么区别？</summary>
-            <p>EDO 将可视化流水线、制品晋级与审批放行、SSH 与容器终端、多集群 Kubernetes 管理、自动域名证书以及 72 小时系统监控集成在同一套前后端分离工作台中，开箱即用，减少多套工具拼装与插件维护成本。</p>
-          </details>
-
-          <details class="faq-item">
-            <summary>EDO 采用什么开源协议？</summary>
-            <p>EDO 全部源码基于 AGPL-3.0 开源协议发布，可免费自托管部署，完整源码与发布包托管在 GitHub 仓库 <code>linabellbiu/edo</code>。</p>
           </details>
         </div>
       </div>
     </section>
-
-    <!-- 精简文档导航 -->
-    <section class="section section-tight" id="docs">
-      <div class="container">
-        <div class="section-head section-head-center" data-reveal>
-          <div class="section-eyebrow">Documentation</div>
-          <h2>延伸文档</h2>
-        </div>
-
-        <div class="docs-grid" data-reveal>
-          <div class="doc-card">
-            <h3>部署与运维</h3>
-            <div class="doc-links">
-              <a href="https://github.com/linabellbiu/edo/blob/main/docs/deployment.md" target="_blank" rel="noopener noreferrer">部署、升级与备份 <span>&rarr;</span></a>
-              <a href="https://github.com/linabellbiu/edo/blob/main/docs/runtime-configuration.md" target="_blank" rel="noopener noreferrer">运行配置与环境变量 <span>&rarr;</span></a>
-              <a href="https://github.com/linabellbiu/edo/blob/main/docs/build-agents.md" target="_blank" rel="noopener noreferrer">独立构建机接入 <span>&rarr;</span></a>
-            </div>
+    <section class="wrap faq" id="faq">
+      <h2>常见问题</h2>
+      <div>
+        <details>
+          <summary>启动 EDO 需要什么环境？</summary>
+          <p>支持 Linux 和 macOS，AMD64 和 ARM64 使用同一套命令。源码启动需要 Git、Docker 和 Buildx。单机使用 Compose v2.24.0 及以上版本，分开部署需要 v2.24.4 及以上版本。</p>
+        </details>
+        <details>
+          <summary>代码仓库在内网，能自动构建吗？</summary>
+          <p>可以。EDO 主动检查仓库变更，按分支、标签或 Pull Request 触发流水线，无需公网 Webhook。独立构建机通过 HTTPS 主动领取任务，无需开放入站端口。</p>
+        </details>
+        <details>
+          <summary>需要自己安装数据库吗？</summary>
+          <p>默认随 EDO 启动 PostgreSQL 18。首次初始化可配置外部 PostgreSQL 或 MySQL 8.4，本地开发也可用 SQLite。</p>
+        </details>
+        <details>
+          <summary>临时应用到期后，数据会被删除吗？</summary>
+          <p>不会。EDO 会停用应用，回收托管的 DNS 记录和网关路由，保留运行实例、存储卷和数据库数据。到期前可续期或改为长期。</p>
+        </details>
+        <details id="comparison">
+          <summary>EDO 和 Jenkins、Drone 有什么区别？</summary>
+          <p>EDO 将流水线、发布审批和运行环境放在同一工作台。你可以从发布记录找到对应的实例，直接查看日志、打开终端或回退 Compose 镜像。</p>
+          <div class="matrix" role="region" aria-label="方案对比" tabindex="0">
+            <table class="compare-table">
+              <caption>常见部署方式举例</caption>
+              <thead>
+                <tr>
+                  <th>能力</th>
+                  <th class="col-edo">EDO (Easy DevOps)</th>
+                  <th>Jenkins</th>
+                  <th>Drone + Ansible + Portainer</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>启动方式</td>
+                  <td class="col-edo"><span class="tag-built">./edo.sh start</span></td>
+                  <td>Docker</td>
+                  <td>分别部署</td>
+                </tr>
+                <tr>
+                  <td>流水线编排</td>
+                  <td class="col-edo"><span class="tag-built">内置可视化</span></td>
+                  <td>Jenkinsfile 脚本</td>
+                  <td>YAML</td>
+                </tr>
+                <tr>
+                  <td>构建隔离</td>
+                  <td class="col-edo">内置 DinD 或 Agent + DinD</td>
+                  <td>Agent</td>
+                  <td>Runner</td>
+                </tr>
+                <tr>
+                  <td>审批与放行</td>
+                  <td class="col-edo"><span class="tag-built">内置审批与人工放行</span></td>
+                  <td>input 步骤</td>
+                  <td>手动晋级</td>
+                </tr>
+                <tr>
+                  <td>SSH 与容器终端</td>
+                  <td class="col-edo"><span class="tag-built">内置部署、日志与终端</span></td>
+                  <td>SSH 插件</td>
+                  <td>Ansible + Portainer</td>
+                </tr>
+                <tr>
+                  <td>Kubernetes</td>
+                  <td class="col-edo"><span class="tag-built">多集群管理 + K3s / k3d</span></td>
+                  <td>kubectl 插件</td>
+                  <td>Portainer</td>
+                </tr>
+                <tr>
+                  <td>发布回退</td>
+                  <td class="col-edo"><span class="tag-built">Compose 镜像回退</span></td>
+                  <td>按方案配置</td>
+                  <td>按方案配置</td>
+                </tr>
+                <tr>
+                  <td>自动域名与 HTTPS</td>
+                  <td class="col-edo"><span class="tag-built">Nginx / APISIX + ACME</span></td>
+                  <td>按方案配置</td>
+                  <td>按方案配置</td>
+                </tr>
+              </tbody>
+            </table>
           </div>
-
-          <div class="doc-card">
-            <h3>交付、域名与基础设施</h3>
-            <div class="doc-links">
-              <a href="https://github.com/linabellbiu/edo/blob/main/docs/unified-delivery.md" target="_blank" rel="noopener noreferrer">统一发布模型与 Compose <span>&rarr;</span></a>
-              <a href="https://github.com/linabellbiu/edo/blob/main/docs/domain-gateways.md" target="_blank" rel="noopener noreferrer">域名网关与 ACME 证书 <span>&rarr;</span></a>
-              <a href="https://github.com/linabellbiu/edo/blob/main/docs/kubernetes.md" target="_blank" rel="noopener noreferrer">Kubernetes 与 K3s 管理 <span>&rarr;</span></a>
-            </div>
-          </div>
-
-          <div class="doc-card">
-            <h3>权限、架构与开发</h3>
-            <div class="doc-links">
-              <a href="https://github.com/linabellbiu/edo/blob/main/docs/access-control.md" target="_blank" rel="noopener noreferrer">组织、项目与 RBAC <span>&rarr;</span></a>
-              <a href="https://github.com/linabellbiu/edo/blob/main/docs/refactor.md" target="_blank" rel="noopener noreferrer">系统架构说明 <span>&rarr;</span></a>
-              <a href="https://github.com/linabellbiu/edo/blob/main/docs/development.md" target="_blank" rel="noopener noreferrer">本地开发与测试 <span>&rarr;</span></a>
-            </div>
-          </div>
-        </div>
+        </details>
+        <details>
+          <summary>可以免费自托管吗？</summary>
+          <p>可以。EDO 采用 AGPL-3.0 开源协议，源码和发行包均可在 GitHub 下载。</p>
+        </details>
       </div>
     </section>
   </main>
-
-  <!-- 极简页脚 -->
-  <footer class="site-footer">
-    <div class="container">
-      <div class="footer-top">
-        <div class="footer-brand">
-          <a class="brand" href="#top">
-            <img src="./assets/edo-logo.svg" alt="EDO Easy DevOps Logo" width="26" height="26" />
-            <span>EDO · Easy DevOps</span>
-          </a>
-          <p>开源自托管 CI/CD 与云原生运维平台。</p>
+  <footer id="docs">
+    <div class="wrap">
+      <div class="links">
+        <div><a class="brand" href="#top" aria-label="EDO 首页"><img src="./assets/edo-logo.svg" alt="" width="34" height="34">EDO</a><a class="index" href="https://github.com/linabellbiu/edo/blob/main/docs/README.md">全部文档<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></div>
+        <div>
+          <h3>部署与运维</h3>
+          <a href="https://github.com/linabellbiu/edo/blob/main/docs/deployment.md">部署与升级</a>
+          <a href="https://github.com/linabellbiu/edo/blob/main/docs/runtime-configuration.md">运行配置</a>
+          <a href="https://github.com/linabellbiu/edo/blob/main/docs/build-agents.md">独立构建机</a>
         </div>
-
-        <div class="footer-cols">
-          <div class="footer-col">
-            <h4>导航</h4>
-            <ul>
-              <li><a href="#capabilities">核心能力</a></li>
-              <li><a href="#workbench">界面预览</a></li>
-              <li><a href="#architecture">架构设计</a></li>
-              <li><a href="#install">快速部署</a></li>
-            </ul>
-          </div>
-          <div class="footer-col">
-            <h4>资源</h4>
-            <ul>
-              <li><a href="https://github.com/linabellbiu/edo" target="_blank" rel="noopener noreferrer">GitHub</a></li>
-              <li><a href="https://github.com/linabellbiu/edo/releases" target="_blank" rel="noopener noreferrer">Releases</a></li>
-              <li><a href="https://github.com/linabellbiu/edo/blob/main/docs/README.md" target="_blank" rel="noopener noreferrer">文档索引</a></li>
-              <li><a href="https://github.com/linabellbiu/edo/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">安全策略</a></li>
-            </ul>
-          </div>
+        <div>
+          <h3>应用交付</h3>
+          <a href="https://github.com/linabellbiu/edo/blob/main/docs/unified-delivery.md">流水线与发布</a>
+          <a href="https://github.com/linabellbiu/edo/blob/main/docs/domain-gateways.md">域名与证书</a>
+          <a href="https://github.com/linabellbiu/edo/blob/main/docs/kubernetes.md">Kubernetes</a>
+        </div>
+        <div>
+          <h3>开发与管理</h3>
+          <a href="https://github.com/linabellbiu/edo/blob/main/docs/access-control.md">组织与权限</a>
+          <a href="https://github.com/linabellbiu/edo/blob/main/docs/refactor.md">系统架构</a>
+          <a href="https://github.com/linabellbiu/edo/blob/main/docs/development.md">本地开发</a>
         </div>
       </div>
-
-      <div class="footer-bottom">
-        <span>EDO · Easy DevOps (EasyDevOps) · AGPL-3.0</span>
-        <span>Go + Vue 3 · Docker Compose</span>
+      <div class="legal">
+        <span>EDO · Easy DevOps</span>
+        <a href="https://github.com/linabellbiu/edo/blob/main/LICENSE">AGPL-3.0</a>
+        <a href="https://github.com/linabellbiu/edo/releases">发行版</a>
+        <a href="https://github.com/linabellbiu/edo/blob/main/SECURITY.md">安全策略</a>
+        <a href="#top">回到顶部<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
       </div>
     </div>
   </footer>
-
-  <!-- 高清截图灯箱 -->
-  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="界面截图预览">
-    <div class="lightbox-inner">
-      <div class="lightbox-bar">
-        <span id="lightboxCaption">界面预览</span>
-        <button class="lightbox-close" id="lightboxClose" type="button">关闭</button>
-      </div>
-      <img id="lightboxImg" src="" alt="" />
-    </div>
-  </div>
-
-  <script src="./main.js"></script>
 </body>
 </html>
