@@ -115,6 +115,22 @@ pre {
   margin-inline: auto;
 }
 
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  z-index: 100;
+  padding: 10px 16px;
+  background: var(--primary);
+  color: #ffffff;
+  font-weight: 600;
+  border-radius: 0 0 8px 0;
+}
+
+.skip-link:focus {
+  left: 0;
+}
+
 /* Header */
 .site-header {
   position: sticky;
@@ -1070,9 +1086,65 @@ pre {
   color: var(--primary-ink);
 }
 
+/* FAQ Accordion */
+.faq-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.faq-item {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 0 22px;
+  transition: border-color 0.16s ease;
+}
+
+.faq-item[open] {
+  border-color: var(--primary);
+}
+
+.faq-item summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 18px 0;
+  font-weight: 650;
+  font-size: 0.96rem;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.faq-item summary::-webkit-details-marker {
+  display: none;
+}
+
+.faq-item summary::after {
+  content: "+";
+  font-size: 1.2rem;
+  font-weight: 500;
+  color: var(--primary);
+  flex-shrink: 0;
+  transition: transform 0.16s ease;
+}
+
+.faq-item[open] summary::after {
+  content: "−";
+}
+
+.faq-item p {
+  margin: 0 0 18px;
+  font-size: 0.91rem;
+  color: var(--text-secondary);
+  line-height: 1.68;
+}
+
 /* Footer - Google Cloud structured footer */
 .site-footer {
-  background: var(--bg-subtle);
+  background: var(--bg);
   border-top: 1px solid var(--border);
   padding: 56px 0 36px;
 }
@@ -1243,6 +1315,7 @@ pre {
   .pillars-grid,
   .topology-grid,
   .docs-grid,
+  .faq-list,
   .footer-grid {
     grid-template-columns: 1fr;
   }

@@ -3,9 +3,136 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>EDO · EasyDevOps — 自托管 CI/CD 与云原生运维平台</title>
-  <meta name="description" content="EDO（EasyDevOps）是面向工程团队的自托管 CI/CD 与运维平台，在一个工作台内完成可视化流水线、制品晋级、主机与 Kubernetes 管理、域名证书自动化与系统监控。" />
+  <title>EDO · EasyDevOps — 开源自托管 CI/CD 与 Kubernetes 运维平台</title>
+  <meta name="description" content="EDO（EasyDevOps）是开源自托管的 CI/CD 与云原生运维平台，支持可视化流水线、制品晋级、Docker Compose 与 Kubernetes 多集群管理、K3s/k3d 集群创建、域名自动注册、ACME 证书同步与内置 72 小时系统监控。" />
+  <meta name="keywords" content="EDO, EasyDevOps, 自托管 CI/CD, 开源 DevOps 平台, 可视化流水线, Kubernetes 多集群管理, K3s, k3d, Docker Compose 部署, ACME 证书自动续期, Nginx APISIX 自动注册域名, 内网构建机" />
+  <meta name="author" content="EDO (EasyDevOps)" />
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0b0e14" media="(prefers-color-scheme: dark)" />
+  <!-- 若绑定自定义域名，请将下方 canonical、og:url、og:image、twitter:image 及 robots.txt / sitemap.xml 中的根域名替换为你的正式 HTTPS 域名 -->
+  <link rel="canonical" href="https://edo-site.pages.dev/" />
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="website" />
+  <meta property="og:locale" content="zh_CN" />
+  <meta property="og:site_name" content="EDO · EasyDevOps" />
+  <meta property="og:url" content="https://edo-site.pages.dev/" />
+  <meta property="og:title" content="EDO · EasyDevOps — 开源自托管 CI/CD 与 Kubernetes 运维平台" />
+  <meta property="og:description" content="在一个工作台内完成代码构建、审批发布、主机与多集群 Kubernetes 管理、域名证书自动化与 72 小时系统监控，支持单机与内网独立构建机部署。" />
+  <meta property="og:image" content="https://edo-site.pages.dev/assets/applications.jpg" />
+  <meta property="og:image:width" content="1728" />
+  <meta property="og:image:height" content="876" />
+  <meta property="og:image:alt" content="EDO 应用列表与交付工作台界面" />
+
+  <!-- Twitter / X Card -->
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="EDO · EasyDevOps — 开源自托管 CI/CD 与 Kubernetes 运维平台" />
+  <meta name="twitter:description" content="自托管 CI/CD 与云原生运维平台：可视化流水线、制品晋级、多集群 Kubernetes、ACME 证书自动化与内置 72 小时监控。" />
+  <meta name="twitter:image" content="https://edo-site.pages.dev/assets/applications.jpg" />
+  <meta name="twitter:image:alt" content="EDO 应用列表与交付工作台界面" />
+
   <link rel="icon" type="image/svg+xml" href="./assets/edo-logo.svg" />
+  <link rel="preload" as="image" href="./assets/applications.jpg" />
+
+  <!-- JSON-LD 结构化数据 -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "EDO (EasyDevOps)",
+        "alternateName": ["EDO", "EasyDevOps"],
+        "url": "https://edo-site.pages.dev/",
+        "downloadUrl": "https://github.com/linabellbiu/edo/releases",
+        "codeRepository": "https://github.com/linabellbiu/edo",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Linux, macOS",
+        "softwareRequirements": "Git, Docker, Docker Compose v2.24.0+, Buildx",
+        "inLanguage": "zh-CN",
+        "license": "https://www.gnu.org/licenses/agpl-3.0.html",
+        "isAccessibleForFree": true,
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "CNY"
+        },
+        "image": "https://edo-site.pages.dev/assets/applications.jpg",
+        "screenshot": [
+          "https://edo-site.pages.dev/assets/applications.jpg",
+          "https://edo-site.pages.dev/assets/pipeline.jpg",
+          "https://edo-site.pages.dev/assets/kubernetes.jpg",
+          "https://edo-site.pages.dev/assets/monitoring.jpg"
+        ],
+        "description": "面向工程团队的自托管 CI/CD 与云原生运维平台，支持可视化流水线、制品晋级、主机与多集群 Kubernetes 管理、域名自动注册、ACME 证书同步与内置 72 小时监控。",
+        "featureList": [
+          "可视化阶段与并行流水线编排",
+          "跨流水线制品晋级与 Compose 镜像回退",
+          "单机 DinD 与云端控制面 + 内网独立构建机部署",
+          "SSH 主机、Docker 容器与 Kubernetes Pod 浏览器终端及文件管理",
+          "多集群 Kubernetes 管理与原生 K3s / k3d 集群创建",
+          "Nginx 与 APISIX 自动注册域名、应用有效期及 ACME DNS-01 证书同步",
+          "公司、部门、项目三级组织与精细 RBAC 权限控制",
+          "内置 72 小时持久化系统与队列监控"
+        ]
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "EDO 支持哪些操作系统与芯片架构？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "支持 Linux 与 macOS，提供 AMD64 与 ARM64（含 Apple Silicon）一致的部署命令，仅需准备 Git、Docker、Docker Compose v2.24.0+ 和 Buildx，执行 ./edo.sh start 即可完成单机启动。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "内网环境无法让 Git 平台回调，如何使用 EDO 构建？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "EDO 主动检查 Git 仓库变更，不依赖代码平台的公网 Webhook 回调。采用分离部署时，内网独立构建机运行 Agent 与本机 DinD，通过 HTTPS 长轮询主动向控制面领取任务，无需开放构建机入站端口。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "EDO 默认使用什么数据库，是否支持外部数据库？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "正式 Compose 部署默认内置 PostgreSQL 18，首次启动自动生成随机密钥与密码并初始化数据库；同时支持在首次初始化时配置外部 PostgreSQL、MySQL 8.4 或在本地开发模式使用 SQLite。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "应用有效期到期后会删除业务实例或数据库数据吗？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "不会。应用到期前会通过飞书、钉钉、企业微信或邮件发送提醒，支持续期或改为长期；到期后仅停用应用并回收托管的 DNS 记录与网关路由，已部署的运行实例、卷与数据库数据均保持保留。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "EDO 与 Jenkins 或 Drone 组合方案有什么区别？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "EDO 将可视化流水线、制品晋级与审批放行、SSH 与容器终端、多集群 Kubernetes 管理、自动域名证书以及 72 小时系统监控集成在同一套前后端分离工作台中，开箱即用，减少多套工具拼装与插件维护成本。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "EDO 采用什么开源协议？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "EDO 全部源码基于 AGPL-3.0 开源协议发布，可免费自托管部署，完整源码与发布包托管在 GitHub 仓库 linabellbiu/edo。"
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
   <script>
     (function () {
       try {
@@ -20,11 +147,12 @@
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
+  <a class="skip-link" href="#top">跳至正文内容</a>
   <!-- 顶部导航 -->
   <header class="site-header">
     <div class="container header-inner">
       <a class="brand" href="#top" aria-label="EDO 首页">
-        <img src="./assets/edo-logo.svg" alt="EDO Logo" />
+        <img src="./assets/edo-logo.svg" alt="EDO Logo" width="30" height="30" />
         <span>EDO</span>
         <span class="brand-sub">EasyDevOps</span>
       </a>
@@ -122,7 +250,7 @@
             <button class="browser-action" type="button" data-lightbox="./assets/applications.jpg" data-caption="应用工作台：代码仓库、最近运行、任务状态与关联资源">放大查看</button>
           </div>
           <div class="browser-screen" data-lightbox="./assets/applications.jpg" data-caption="应用工作台：代码仓库、最近运行、任务状态与关联资源">
-            <img src="./assets/applications.jpg" alt="EDO 应用列表界面，展示代码仓库、最近运行、任务状态与关联资源" />
+            <img src="./assets/applications.jpg" alt="EDO 应用列表界面，展示代码仓库、最近运行、任务状态与关联资源" width="1728" height="876" fetchpriority="high" decoding="async" />
           </div>
         </div>
       </div>
@@ -240,7 +368,7 @@
               <button class="browser-action" type="button" data-lightbox="./assets/pipeline.jpg" data-caption="可视化流水线：代码源、阶段顺序与并行任务分支">放大查看</button>
             </div>
             <div class="browser-screen" data-lightbox="./assets/pipeline.jpg" data-caption="可视化流水线：代码源、阶段顺序与并行任务分支">
-              <img src="./assets/pipeline.jpg" alt="EDO 可视化流水线界面，展示代码源、构建与部署阶段" loading="lazy" />
+              <img src="./assets/pipeline.jpg" alt="EDO 可视化流水线界面，展示代码源、构建与部署阶段" width="1728" height="876" loading="lazy" decoding="async" />
             </div>
           </div>
         </div>
@@ -263,7 +391,7 @@
               <button class="browser-action" type="button" data-lightbox="./assets/applications.jpg" data-caption="应用列表：代码仓库、最近运行、任务状态与关联资源">放大查看</button>
             </div>
             <div class="browser-screen" data-lightbox="./assets/applications.jpg" data-caption="应用列表：代码仓库、最近运行、任务状态与关联资源">
-              <img src="./assets/applications.jpg" alt="EDO 应用列表界面，展示仓库状态、最近运行和关联资源" loading="lazy" />
+              <img src="./assets/applications.jpg" alt="EDO 应用列表界面，展示仓库状态、最近运行和关联资源" width="1728" height="876" loading="lazy" decoding="async" />
             </div>
           </div>
         </div>
@@ -286,7 +414,7 @@
               <button class="browser-action" type="button" data-lightbox="./assets/kubernetes.jpg" data-caption="Kubernetes 工作区：多集群命名空间树与工作负载管理">放大查看</button>
             </div>
             <div class="browser-screen" data-lightbox="./assets/kubernetes.jpg" data-caption="Kubernetes 工作区：多集群命名空间树与工作负载管理">
-              <img src="./assets/kubernetes.jpg" alt="EDO Kubernetes 工作负载管理界面，展示集群命名空间树和 Deployment 列表" loading="lazy" />
+              <img src="./assets/kubernetes.jpg" alt="EDO Kubernetes 工作负载管理界面，展示集群命名空间树和 Deployment 列表" width="1728" height="876" loading="lazy" decoding="async" />
             </div>
           </div>
         </div>
@@ -309,7 +437,7 @@
               <button class="browser-action" type="button" data-lightbox="./assets/monitoring.jpg" data-caption="内置系统监控：CPU、内存、Go Runtime、Worker 与 JetStream 指标">放大查看</button>
             </div>
             <div class="browser-screen" data-lightbox="./assets/monitoring.jpg" data-caption="内置系统监控：CPU、内存、Go Runtime、Worker 与 JetStream 指标">
-              <img src="./assets/monitoring.jpg" alt="EDO 内置系统监控界面，展示服务器 CPU、内存、Worker 和 JetStream 趋势图" loading="lazy" />
+              <img src="./assets/monitoring.jpg" alt="EDO 内置系统监控界面，展示服务器 CPU、内存、Worker 和 JetStream 趋势图" width="1728" height="1105" loading="lazy" decoding="async" />
             </div>
           </div>
         </div>
@@ -332,7 +460,7 @@
               <button class="browser-action" type="button" data-lightbox="./assets/login-methods.jpg" data-caption="登录方式管理：飞书、钉钉、LDAP、OAuth 与邮箱验证码">放大查看</button>
             </div>
             <div class="browser-screen" data-lightbox="./assets/login-methods.jpg" data-caption="登录方式管理：飞书、钉钉、LDAP、OAuth 与邮箱验证码">
-              <img src="./assets/login-methods.jpg" alt="EDO 登录方式设置界面，展示多种身份认证开关与配置项" loading="lazy" />
+              <img src="./assets/login-methods.jpg" alt="EDO 登录方式设置界面，展示多种身份认证开关与配置项" width="1728" height="876" loading="lazy" decoding="async" />
             </div>
           </div>
         </div>
@@ -645,8 +773,51 @@
       </div>
     </section>
 
+    <!-- 常见问题 FAQ（与 JSON-LD FAQPage 同步） -->
+    <section class="section" id="faq">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-eyebrow">FAQ</div>
+          <h2>常见问题</h2>
+          <p>关于部署架构、内网构建、数据库选型、应用有效期与开源协议的核心说明。</p>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary>EDO 支持哪些操作系统与芯片架构？</summary>
+            <p>支持 Linux 与 macOS，提供 AMD64 与 ARM64（含 Apple Silicon）一致的部署命令，仅需准备 Git、Docker、Docker Compose v2.24.0+ 和 Buildx，执行 <code>./edo.sh start</code> 即可完成单机启动。</p>
+          </details>
+
+          <details class="faq-item" open>
+            <summary>内网环境无法让 Git 平台回调，如何使用 EDO 构建？</summary>
+            <p>EDO 主动检查 Git 仓库变更，不依赖代码平台的公网 Webhook 回调。采用分离部署时，内网独立构建机运行 Agent 与本机 DinD，通过 HTTPS 长轮询主动向控制面领取任务，无需开放构建机入站端口。</p>
+          </details>
+
+          <details class="faq-item">
+            <summary>EDO 默认使用什么数据库，是否支持外部数据库？</summary>
+            <p>正式 Compose 部署默认内置 PostgreSQL 18，首次启动自动生成随机密钥与密码并初始化数据库；同时支持在首次初始化时配置外部 PostgreSQL、MySQL 8.4 或在本地开发模式使用 SQLite。</p>
+          </details>
+
+          <details class="faq-item">
+            <summary>应用有效期到期后会删除业务实例或数据库数据吗？</summary>
+            <p>不会。应用到期前会通过飞书、钉钉、企业微信或邮件发送提醒，支持续期或改为长期；到期后仅停用应用并回收托管的 DNS 记录与网关路由，已部署的运行实例、卷与数据库数据均保持保留。</p>
+          </details>
+
+          <details class="faq-item">
+            <summary>EDO 与 Jenkins 或 Drone 组合方案有什么区别？</summary>
+            <p>EDO 将可视化流水线、制品晋级与审批放行、SSH 与容器终端、多集群 Kubernetes 管理、自动域名证书以及 72 小时系统监控集成在同一套前后端分离工作台中，开箱即用，减少多套工具拼装与插件维护成本。</p>
+          </details>
+
+          <details class="faq-item">
+            <summary>EDO 采用什么开源协议？</summary>
+            <p>EDO 全部源码基于 AGPL-3.0 开源协议发布，可免费自托管部署，完整源码与发布包托管在 GitHub 仓库 <code>linabellbiu/edo</code>。</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
     <!-- 文档中心索引 -->
-    <section class="section" id="docs">
+    <section class="section section-subtle" id="docs">
       <div class="container">
         <div class="section-head">
           <div class="section-eyebrow">Documentation</div>
@@ -720,7 +891,7 @@
       <div class="footer-grid">
         <div class="footer-brand">
           <a class="brand" href="#top">
-            <img src="./assets/edo-logo.svg" alt="EDO Logo" />
+            <img src="./assets/edo-logo.svg" alt="EDO Logo" width="30" height="30" />
             <span>EDO · EasyDevOps</span>
           </a>
           <p>面向工程团队的自托管 CI/CD 与云原生运维平台，聚焦构建、审批发布、主机与 Kubernetes 管理及域名证书自动化。</p>

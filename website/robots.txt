@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://edo-site.pages.dev/sitemap.xml
