@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100" role="img" aria-label="EDO">
+  <path fill="#3856F5" fill-rule="evenodd" d="M6 25L46 3Q50 1 54 3L94 25L50 49L24 34.82V62.82L50 77L94 53V68.5Q94 73 90 75.18L54 94.82Q50 97 46 94.82L10 75.18Q6 73 6 68.5Z"/>
+  <path fill="#273BD2" fill-rule="evenodd" d="M6 25L24 34.82V62.82L50 77V95.91Q48 95.91 46 94.82L10 75.18Q6 73 6 68.5Z"/>
+  <path fill="#0DC5B4" fill-rule="evenodd" d="M32 46.18L50 56L94 32V46L50 70L32 60.18Z"/>
+</svg>

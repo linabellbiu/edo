@@ -52,7 +52,7 @@ function mount(t, {locale = 'zh-CN', theme = 'light', connecting = false} = {}) 
   const modules = {
     vue: {...vue, Transition: pass},
     'vue-i18n': {useI18n: () => ({t: key => key.split('.').reduce((value, part) => value?.[part], messages[preferences.locale]) || key})},
-    'vue-router': {useRoute: () => route, useRouter: () => ({resolve: () => ({name: 'projects', meta: {}}), replace: async () => {}, push: async () => {}})},
+    'vue-router': {useRoute: () => route, useRouter: () => ({resolve: () => ({name: 'projects', meta: {}}), replace: async () => {}, push: async path => { calls.destination = path }})},
     'ant-design-vue': {ConfigProvider: pass, Modal: {destroyAll: () => { calls.clearConfirmations++ }}},
     'lucide-vue-next': new Proxy({}, {get: () => icon}),
     '@/router/navigation': {navigation: [{items: []}], flatNavigation: () => [], navigationTrail: () => [], findNavigationItem: () => undefined, visibleNavigationItems: items => items},
@@ -151,6 +151,30 @@ test('标签补齐后保留返回禁用、主题切换、页面刷新及真实�
   assert.ok(h.byLabel(common.exitFullscreen), '浏览器原生全屏变化必须更新按钮名称')
   h.document.fullscreenElement = null; h.listeners.get('fullscreenchange')?.(); await vue.nextTick()
   assert.ok(h.byLabel(common.fullscreen), 'Escape退出全屏也应恢复名称')
+})
+
+test('侧栏品牌按钮随主题和折叠状态切换，窄屏保留完整标识并可返回概览', async t => {
+  const h = mount(t)
+  for (const [locale, theme] of [['zh-CN', 'light'], ['en-US', 'dark']]) {
+    h.preferences.locale = locale
+    h.preferences.theme = theme
+    const suffix = theme === 'dark' ? '-dark' : ''
+    for (const collapsed of [false, true]) {
+      h.preferences.sidebarCollapsed = collapsed
+      await vue.nextTick()
+      const logo = h.byLabel(`EDO ${messages[locale].nav.overview}`)
+      assert.equal(logo.props.type, 'button')
+      const image = walk(logo).find(item => item.tag === 'img')
+      assert.equal(image.props.src, `/branding/edo-lockup${suffix}.svg`)
+      assert.equal(image.props.alt, '')
+      const source = walk(logo).find(item => item.tag === 'source')
+      assert.equal(source?.props.srcset, collapsed ? `/branding/edo${suffix}.svg` : undefined)
+      if (collapsed) assert.equal(source.props.media, '(width > 900px)')
+      h.calls.destination = undefined
+      logo.props.onClick()
+      assert.equal(h.calls.destination, '/')
+    }
+  }
 })
 
 test('侧栏、关闭标签及用户菜单名称本地化且卸载释放全屏监听', async t => {

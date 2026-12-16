@@ -31,7 +31,8 @@
   <meta name="twitter:image" content="https://edo-2ub.pages.dev/assets/applications.jpg" />
   <meta name="twitter:image:alt" content="EDO (Easy DevOps) 应用列表与交付工作台界面" />
 
-  <link rel="icon" type="image/svg+xml" href="./assets/edo-logo.svg" />
+  <link rel="icon" type="image/svg+xml" href="./assets/edo-logo.svg?v=deliver-1" />
+  <link rel="icon" type="image/svg+xml" href="./assets/edo-dark.svg" media="(prefers-color-scheme: dark)" />
   <link rel="preload" as="image" href="./assets/pipeline.jpg" />
 
   <!-- JSON-LD 结构化数据 -->
@@ -149,8 +150,8 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="./styles.css?v=bloom-1">
-  <script defer src="./main.js?v=bloom-1"></script>
+  <link rel="stylesheet" href="./styles.css?v=deliver-1">
+  <script defer src="./main.js?v=deliver-1"></script>
 </head>
 <body id="top">
   <a href="#content" class="skip">跳到正文</a>
@@ -179,7 +180,10 @@
   </svg>
   <header>
     <div class="wrap bar">
-      <a class="brand" href="#top" aria-label="EDO 首页"><img src="./assets/edo-logo.svg" alt="" width="34" height="34">EDO</a>
+      <a class="brand" href="#top" aria-label="EDO 首页">
+        <img class="brand-light" src="./assets/edo-lockup.svg" alt="" width="105" height="34">
+        <img class="brand-dark" src="./assets/edo-lockup-dark.svg" alt="" width="105" height="34">
+      </a>
       <nav id="nav" aria-label="主导航">
         <a href="#workbench">产品预览</a>
         <a href="#capabilities">核心功能</a>
@@ -305,14 +309,8 @@
                 <use href="#plate" transform="scale(.96)" fill="none" stroke="white" opacity=".32"/>
                 <use href="#lip" fill="none" stroke="url(#glint)" stroke-width="2.5"/>
                 <use href="#lip" transform="translate(0 21)" fill="none" stroke="#72a1ff" opacity=".83"/>
-                <g transform="matrix(1 .57 -1 .57 0 0)">
-                  <g fill="none" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M-42-27h83l-50 61h50" stroke="#2554dc" opacity=".47"/>
-                    <path d="M-44-30h83l-50 61h50" stroke="white"/>
-                  </g>
-                  <circle cx="-44" cy="34" r="11" fill="#437cf5"/>
-                  <circle cx="-46" cy="31" r="11" fill="#a5f3fc"/>
-                </g>
+                <image href="./assets/edo-reverse.svg" x="-50" y="-50" width="100" height="100"
+                       transform="scale(1.14 .93)" aria-hidden="true"/>
               </g>
             </g>
           </g>
@@ -363,35 +361,45 @@
         <div class="slides">
           <figure id="pipeline" role="tabpanel" aria-labelledby="show-pipeline">
             <a class="screen" href="./assets/pipeline.jpg" aria-label="放大查看流水线">
-              <img width="1728" height="876" src="./assets/pipeline.jpg" alt="流水线编辑器中的代码源、构建和部署阶段" fetchpriority="high">
+              <picture class="console-preview">
+                <img width="1728" height="876" src="./assets/pipeline.jpg" alt="流水线编辑器中的代码源、构建和部署阶段" fetchpriority="high">
+              </picture>
               <span><svg class="icon" aria-hidden="true"><use href="#i-expand"/></svg></span>
             </a>
             <figcaption>在画布上编排测试、构建和部署，阶段内的任务可以并行执行。<a href="https://github.com/linabellbiu/edo/blob/main/docs/unified-delivery.md">查看文档<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></figcaption>
           </figure>
           <figure id="applications" role="tabpanel" aria-labelledby="show-applications">
             <a class="screen" href="./assets/applications.jpg" aria-label="放大查看应用管理">
-              <img width="1728" height="876" src="./assets/applications.jpg" alt="应用列表中的代码仓库、任务状态与关联资源" loading="lazy">
+              <picture class="console-preview">
+                <img width="1728" height="876" src="./assets/applications.jpg" alt="应用列表中的代码仓库、任务状态与关联资源" loading="lazy">
+              </picture>
               <span><svg class="icon" aria-hidden="true"><use href="#i-expand"/></svg></span>
             </a>
             <figcaption>从应用找到对应的提交、发布记录和运行实例。<a href="https://github.com/linabellbiu/edo/blob/main/docs/application-versions.md">查看文档<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></figcaption>
           </figure>
           <figure id="kubernetes" role="tabpanel" aria-labelledby="show-kubernetes">
             <a class="screen" href="./assets/kubernetes.jpg" aria-label="放大查看Kubernetes">
-              <img width="1728" height="876" src="./assets/kubernetes.jpg" alt="多集群工作负载与 Pod 就绪状态" loading="lazy">
+              <picture class="console-preview">
+                <img width="1728" height="876" src="./assets/kubernetes.jpg" alt="多集群工作负载与 Pod 就绪状态" loading="lazy">
+              </picture>
               <span><svg class="icon" aria-hidden="true"><use href="#i-expand"/></svg></span>
             </a>
             <figcaption>跨集群查看工作负载，进入 Pod 看日志、查事件、开终端。<a href="https://github.com/linabellbiu/edo/blob/main/docs/kubernetes.md">查看文档<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></figcaption>
           </figure>
           <figure id="monitoring" role="tabpanel" aria-labelledby="show-monitoring">
             <a class="screen" href="./assets/monitoring.jpg" aria-label="放大查看系统监控">
-              <img width="1728" height="1105" src="./assets/monitoring.jpg" alt="系统监控中的资源用量与队列趋势" loading="lazy">
+              <picture class="console-preview">
+                <img width="1728" height="1105" src="./assets/monitoring.jpg" alt="系统监控中的资源用量与队列趋势" loading="lazy">
+              </picture>
               <span><svg class="icon" aria-hidden="true"><use href="#i-expand"/></svg></span>
             </a>
             <figcaption>查看 CPU、内存和任务队列，回看最近 72 小时的采样记录。<a href="https://github.com/linabellbiu/edo/blob/main/docs/runtime-configuration.md">查看文档<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></figcaption>
           </figure>
           <figure id="login-methods" role="tabpanel" aria-labelledby="show-login-methods">
             <a class="screen" href="./assets/login-methods.jpg" aria-label="放大查看统一登录">
-              <img width="1728" height="876" src="./assets/login-methods.jpg" alt="登录方式与第三方身份源设置" loading="lazy">
+              <picture class="console-preview dimmed">
+                <img width="1728" height="876" src="./assets/login-methods.jpg" alt="登录方式与第三方身份源设置" loading="lazy">
+              </picture>
               <span><svg class="icon" aria-hidden="true"><use href="#i-expand"/></svg></span>
             </a>
             <figcaption>接入团队已有的登录方式，按项目和角色分配权限。<a href="https://github.com/linabellbiu/edo/blob/main/docs/access-control.md">查看文档<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></figcaption>
@@ -672,7 +680,13 @@
   <footer id="docs">
     <div class="wrap">
       <div class="links">
-        <div><a class="brand" href="#top" aria-label="EDO 首页"><img src="./assets/edo-logo.svg" alt="" width="34" height="34">EDO</a><a class="index" href="https://github.com/linabellbiu/edo/blob/main/docs/README.md">全部文档<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></div>
+        <div>
+          <a class="brand" href="#top" aria-label="EDO 首页">
+            <img class="brand-light" src="./assets/edo-lockup.svg" alt="" width="105" height="34">
+            <img class="brand-dark" src="./assets/edo-lockup-dark.svg" alt="" width="105" height="34">
+          </a>
+          <a class="index" href="https://github.com/linabellbiu/edo/blob/main/docs/README.md">全部文档<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>
+        </div>
         <div>
           <h3>部署与运维</h3>
           <a href="https://github.com/linabellbiu/edo/blob/main/docs/deployment.md">部署与升级</a>

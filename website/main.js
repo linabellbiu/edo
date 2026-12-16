@@ -143,8 +143,10 @@
     viewport.scrollTop = expanded ? y * viewport.scrollHeight - viewport.clientHeight / 2 : 0;
   }
   function updateViewer() {
-    const picture = gallery.panel().querySelector('img').cloneNode();
-    picture.loading = 'eager';
+    const picture = gallery.panel().querySelector('.console-preview').cloneNode(true);
+    const image = picture.querySelector('img');
+    image.loading = 'eager';
+    picture.style.setProperty('--ratio', image.width / image.height);
     document.querySelector('#viewer-name').textContent = gallery.button().innerText;
     viewport.replaceChildren(picture);
     setZoom(false);

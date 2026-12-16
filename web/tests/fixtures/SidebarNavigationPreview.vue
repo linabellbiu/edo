@@ -50,7 +50,12 @@ function select(path: string) {
   <ConfigProvider :theme="antTheme">
   <div class="sidebar-preview" :class="{ 'preview-collapsed': collapsed }">
     <aside class="vben-sidebar" :class="{ collapsed }">
-      <div class="vben-logo"><span class="logo-mark"><span>Z</span></span><strong>EDO</strong></div>
+      <button class="vben-logo" type="button" aria-label="EDO 概览" @click="select('/')">
+        <picture>
+          <source v-if="collapsed" media="(width > 900px)" :srcset="dark ? '/branding/edo-dark.svg' : '/branding/edo.svg'" />
+          <img :src="dark ? '/branding/edo-lockup-dark.svg' : '/branding/edo-lockup.svg'" alt="" height="30" />
+        </picture>
+      </button>
       <nav class="vben-navigation" aria-label="侧栏导航预览">
         <SidebarNavigation
           :overview-items="overviewItems"

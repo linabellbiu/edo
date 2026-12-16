@@ -280,10 +280,12 @@ onBeforeUnmount(() => {
   <div class="vben-app" :class="{ 'content-maximized': contentMaximized, 'sidebar-collapsed': preferences.sidebarCollapsed, 'kube-navigation-active': route.path === '/kubernetes' }">
     <aside class="vben-sidebar" :class="{ collapsed: preferences.sidebarCollapsed, 'mobile-open': mobileMenuOpen }">
       <button class="mobile-close" type="button" :aria-label="t('common.closeNavigation')" @click="mobileMenuOpen = false"><X /></button>
-      <div class="vben-logo" @click="navigate('/')">
-        <span class="logo-mark"><span>Z</span></span>
-        <strong>EDO</strong>
-      </div>
+      <button class="vben-logo" type="button" :aria-label="`EDO ${t('nav.overview')}`" @click="navigate('/')">
+        <picture>
+          <source v-if="preferences.sidebarCollapsed" media="(width > 900px)" :srcset="preferences.theme === 'dark' ? '/branding/edo-dark.svg' : '/branding/edo.svg'" />
+          <img :src="preferences.theme === 'dark' ? '/branding/edo-lockup-dark.svg' : '/branding/edo-lockup.svg'" alt="" height="30" />
+        </picture>
+      </button>
 
       <nav class="vben-navigation" @transitionend="revealCurrentMenu">
         <SidebarNavigation

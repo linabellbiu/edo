@@ -83,12 +83,9 @@ button { color: inherit; }
 .vben-app.sidebar-collapsed { grid-template-columns: 64px minmax(0,1fr); }
 .vben-sidebar { position: sticky; top: 0; z-index: 40; display: flex; width: 100%; height: 100vh; flex-direction: column; overflow: hidden; border-right: 1px solid var(--edo-border); background: var(--edo-surface); }
 .vben-sidebar.collapsed { width: 100%; }
-.vben-logo { display: flex; height: 52px; flex: 0 0 52px; align-items: center; gap: 10px; overflow: hidden; padding: 0 16px; border-bottom: 1px solid var(--edo-border); cursor: pointer; white-space: nowrap; }
-.vben-logo strong { font-size: 18px; font-weight: 700; letter-spacing: .04em; }
-.vben-sidebar.collapsed .vben-logo strong { display: none; }
-.logo-mark { position: relative; display: grid; width: 27px; height: 27px; flex: 0 0 27px; place-items: center; transform: rotate(-8deg); border-radius: 8px 10px 8px 10px; color: #fff; background: linear-gradient(135deg,#7c5cff 0%,#4d8cff 52%,#42c9b8 100%); box-shadow: inset 0 1px 0 rgb(255 255 255 / 35%); }
-.logo-mark::after { position: absolute; inset: 5px -4px -3px 5px; z-index: -1; border-radius: inherit; background: linear-gradient(135deg,#a45cff,#32c8c0); content: ""; opacity: .58; }
-.logo-mark span { transform: rotate(8deg); font-size: 14px; font-weight: 800; }
+.vben-logo { display: flex; height: 52px; flex: 0 0 52px; align-items: center; overflow: hidden; padding: 0 16px; border: 0; border-bottom: 1px solid var(--edo-border); background: transparent; cursor: pointer; }
+.vben-logo img { display: block; }
+.vben-logo:focus-visible { outline: 2px solid var(--edo-primary); outline-offset: -3px; }
 .vben-navigation { min-height: 0; flex: 1; overflow-x: hidden; overflow-y: auto; padding: 8px; scrollbar-width: thin; }
 .vben-navigation .ant-menu { border-inline-end: 0 !important; background: transparent; }
 .vben-navigation .ant-menu-inline-collapsed { width: 48px; }
@@ -421,7 +418,7 @@ button { color: inherit; }
   .vben-sidebar { position: fixed; left: 0; width: 230px; transform: translateX(-102%); box-shadow: 12px 0 30px rgb(0 0 0 / 18%); transition: transform 220ms ease; }
   .vben-sidebar.mobile-open { transform: translateX(0); }
   .vben-sidebar.collapsed { width: 230px; }
-  .vben-sidebar.collapsed .vben-logo strong, .vben-sidebar.collapsed .sidebar-collapse span { display: block; }
+  .vben-sidebar.collapsed .sidebar-collapse span { display: block; }
   .mobile-close { position: absolute; top: 10px; right: 8px; z-index: 2; display: grid; width: 32px; height: 32px; place-items: center; border: 0; background: transparent; }
   .mobile-close svg { width: 17px; }
   .mobile-backdrop { position: fixed; inset: 0; z-index: 35; display: block; background: rgb(0 0 0 / 36%); opacity: 0; visibility: hidden; transition: opacity 180ms ease, visibility 180ms; }

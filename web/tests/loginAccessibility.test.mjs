@@ -31,6 +31,15 @@ async function renderLogin(labels, theme) {
   return renderToString(app)
 }
 
+test('登录页品牌在蓝色背景上使用浅色字标，窄屏跟随界面主题', async () => {
+  for (const theme of ['light', 'dark']) {
+    const html = await renderLogin({}, theme)
+    assert.match(html, /<source media="\(width &gt; 820px\)" srcset="\/branding\/edo-lockup-reverse\.svg"/)
+    const src = theme === 'dark' ? '/branding/edo-lockup-dark.svg' : '/branding/edo-lockup.svg'
+    assert.ok(html.includes(`<img src="${src}" alt="EDO"`))
+  }
+})
+
 test('登录页语言与主题图标在中英及深浅主题下均提供本地化可访问名称', async () => {
   for (const labels of [
     { 'common.language': '语言', 'common.theme': '主题' },

@@ -94,7 +94,10 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
       <button type="button" :aria-label="t('common.theme')" @click="preferences.toggleTheme()"><Sun v-if="preferences.theme === 'dark'" /><Moon v-else /></button>
     </div>
     <section class="login-visual">
-      <div class="visual-brand"><span class="logo-mark"><span>Z</span></span><strong>EDO</strong></div>
+      <picture class="visual-brand">
+        <source media="(width > 820px)" :srcset="'/branding/edo-lockup-reverse.svg'" />
+        <img :src="preferences.theme === 'dark' ? '/branding/edo-lockup-dark.svg' : '/branding/edo-lockup.svg'" alt="EDO" height="32" />
+      </picture>
       <div class="visual-copy"><p>EasyDevOps</p><h1>应用构建<br>自动部署</h1><span>连接仓库，配置流水线，自动完成测试、构建和发布。</span></div>
       <div class="visual-orbits"><i /><i /><i /></div>
     </section>
@@ -129,7 +132,7 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
 .login-visual { position: relative; display: flex; min-height: 100vh; flex-direction: column; justify-content: space-between; overflow: hidden; padding: 42px 7vw 64px; color: #fff; background: radial-gradient(circle at 18% 20%,rgb(116 107 255 / 95%),transparent 38%),radial-gradient(circle at 78% 78%,rgb(47 201 190 / 80%),transparent 36%),linear-gradient(145deg,#2d3c86,#5367df 56%,#335e8c); }
 .login-visual::after { position: absolute; inset: 0; background-image: linear-gradient(rgb(255 255 255 / 5%) 1px,transparent 1px),linear-gradient(90deg,rgb(255 255 255 / 5%) 1px,transparent 1px); background-size: 42px 42px; content: ""; mask-image: linear-gradient(to bottom,black,transparent); }
 .visual-brand, .visual-copy { position: relative; z-index: 1; }
-.visual-brand { display: flex; align-items: center; gap: 13px; font-size: 21px; letter-spacing: .06em; }
+.visual-brand img { display: block; }
 .visual-copy { max-width: 590px; }
 .visual-copy p { margin: 0 0 16px; color: rgb(255 255 255 / 72%); letter-spacing: .08em; }
 .visual-copy h1 { margin: 0 0 22px; font-size: clamp(42px,4.2vw,68px); line-height: 1.12; letter-spacing: -.04em; }
@@ -144,5 +147,12 @@ label { display: grid; gap: 7px; color: var(--edo-text); font-weight: 500; }
 label :deep(.ant-input-prefix) svg { width: 17px; color: var(--edo-muted); }
 .oauth-list { display: flex; flex-wrap: wrap; gap: 8px; }.login-copyright { margin-top: 58px; color: var(--edo-muted); font-size: 12px; }
 .email-code-row { display: flex; gap: 8px; min-width: 0; }.email-code-row > :first-child { min-width: 0; }
-@media (max-width: 820px) { .vben-login-page { display: block; background: var(--edo-bg); }.login-visual { display: none; }.login-panel { background: var(--edo-bg); }.login-card { padding: 26px; border: 1px solid var(--edo-border); border-radius: 10px; background: var(--edo-surface); box-shadow: var(--edo-shadow); } }
+@media (max-width: 820px) {
+  .vben-login-page { display: block; background: var(--edo-bg); }
+  .login-visual { display: contents; }
+  .login-visual::after, .visual-copy, .visual-orbits { display: none; }
+  .visual-brand { position: absolute; top: 21px; left: 22px; }
+  .login-panel { background: var(--edo-bg); }
+  .login-card { padding: 26px; border: 1px solid var(--edo-border); border-radius: 10px; background: var(--edo-surface); box-shadow: var(--edo-shadow); }
+}
 </style>

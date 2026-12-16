@@ -46,4 +46,12 @@ for (const html of [home, missing]) {
     checkFile(url.pathname === '/' ? '/index.html' : url.pathname);
   }
 }
+
+// 官网和控制台独立打包，避免同一套标志在两个入口出现偏差。
+for (const asset of ['edo', 'edo-dark', 'edo-lockup', 'edo-lockup-dark']) {
+  const path = '/assets/' + (asset === 'edo' ? 'edo-logo' : asset) + '.svg';
+  const shared = new URL('../web/public/branding/' + asset + '.svg', import.meta.url);
+  assert(files.has(path), '官网未使用品牌资源 ' + path);
+  assert.equal(read(path), readFileSync(shared, 'utf8'), path + ' 与控制台标志不一致');
+}
 console.log('官网校验通过，已检查 %d 个文件。', files.size);

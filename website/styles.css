@@ -50,8 +50,8 @@ header { position: sticky; z-index: 4; top: 0; background: var(--page); }
 header.scrolled { background: color-mix(in srgb, var(--page) 89%, transparent); backdrop-filter: blur(20px); box-shadow: 0 1px color-mix(in srgb, var(--line) 62%, transparent); }
 .bar, .brand, nav, .actions, .round, .github, .primary, .secondary, .hero-actions, .tabs, .tabs button, .gallery-bar, .arrows, .viewer-bar, .legal { display: flex; align-items: center; }
 .bar { height: var(--bar); gap: clamp(44px, 6vw, 94px); }
-.brand { gap: 9px; font: 750 25px/1 Arial,sans-serif; letter-spacing: -.045em; }
-.brand:hover { color: var(--ink); }
+.brand img { width: auto; height: 34px; }
+[data-theme="light"] .brand-dark, [data-theme="dark"] .brand-light { display: none; }
 nav { gap: clamp(24px, 3vw, 43px); font-size: 15px; font-weight: 500; }
 nav a { padding-block: 8px; }
 nav a[aria-current] { color: var(--accent); }
@@ -91,6 +91,7 @@ h1 span { color: var(--accent); }
 .secondary:hover { background: var(--hover); color: var(--active); }
 .machine { width: 106%; margin-block: -1%; overflow: visible; }
 .machine .crown { transform: translateY(var(--drift,0)); }
+.machine .crown image { filter: drop-shadow(2px 3px 0 #224cc39e); }
 .machine .middle { transform: translateY(calc(var(--drift,0) * .5)); }
 .machine .lattice { opacity: .54; }
 .machine .traces { stroke: var(--wire); }
@@ -130,7 +131,15 @@ h1 span { color: var(--accent); }
 .ready .stage::before { content: ""; position: absolute; top: 0; left: 0; width: 100%; aspect-ratio: 1728 / 876; border-radius: var(--radius); box-shadow: 0 0 0 1px #667ca016, 0 5px 15px #253b7807, 0 26px 68px -18px #22499524; pointer-events: none; }
 .screen { display: block; position: relative; aspect-ratio: 1728 / 876; border-radius: var(--radius); background: var(--wash); overflow: hidden; cursor: zoom-in; }
 .screen:focus-visible { outline-offset: -3px; outline-color: var(--blue); }
-.screen img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.console-preview { display: block; position: relative; margin-inline: auto; }
+.console-preview img { display: block; width: 100%; height: auto; }
+/* 与控制台侧栏的 52px 顶栏对齐，原截图宽 1728px。 */
+.console-preview::after {
+  content: ""; position: absolute; top: 0; left: 0; pointer-events: none;
+  width: calc(100% * 125 / 1728); aspect-ratio: 125 / 50;
+  background: white url("./assets/edo-lockup.svg") center / calc(100% * 93 / 125) auto no-repeat;
+}
+.console-preview.dimmed::after { filter: brightness(.54); }
 .screen span { position: absolute; bottom: 20px; right: 20px; padding: 12px; background: #fff; color: #23304b; box-shadow: 0 4px 16px #233c6e17; border-radius: 50%; transition: transform .3s; }
 .screen:hover span { transform: scale(1.08); }
 figcaption { display: flex; align-items: center; gap: 16px; justify-content: space-between; padding: 24px 4px 5px; font-size: 15px; color: var(--body); }
@@ -146,8 +155,8 @@ html:has(dialog[open]) { overflow: hidden; }
 #zoom[aria-pressed="false"] .icon:last-child, #zoom[aria-pressed="true"] .icon:first-child { display: none; }
 .viewport { overflow: auto; max-height: calc(96dvh - 52px); }
 .viewport:focus-visible { outline-offset: -3px; }
-.viewport img { display: block; width: 100%; height: auto; max-height: calc(96dvh - 52px); object-fit: contain; cursor: zoom-in; }
-.viewport.zoomed img { max-height: none; width: max(1728px, 135%); cursor: zoom-out; }
+.viewport .console-preview { width: min(100%, (96dvh - 52px) * var(--ratio)); cursor: zoom-in; }
+.viewport.zoomed .console-preview { width: max(1728px, 135%); cursor: zoom-out; }
 .features { display: grid; grid-template-columns: repeat(3,1fr); gap: 6%; padding-block: clamp(72px,8vw,122px); }
 .features a > .icon { width: 34px; height: 34px; color: var(--accent); stroke-width: 1.55; }
 .features a:nth-child(2) > .icon { color: #0f9d82; }
@@ -246,8 +255,7 @@ html:not(.ready) figure { margin-block: 48px; }
 }
 @media (max-width: 700px) {
   :root { --gutter: clamp(18px, 5.6vw, 32px); --bar: 60px; }
-  .brand { font-size: 22px; gap: 7px; }
-  .brand img { width: 30px; height: 30px; }
+  .brand img { height: 30px; }
   .github { background: transparent; padding: 8px 4px; font-size: 14px; color: var(--ink); }
   .github .icon:last-child { display: none; }
   .actions { gap: 8px; }
