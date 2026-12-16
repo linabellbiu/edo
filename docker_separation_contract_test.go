@@ -184,8 +184,8 @@ func TestSourceBuildComposeReusesProductionServices(t *testing.T) {
 			if build.Args["EDO_NPM_REGISTRY"] != "${EDO_NPM_REGISTRY:-https://registry.npmmirror.com}" {
 				t.Error("Web 源码构建必须保留 npm 镜像源配置")
 			}
-		} else if build.Args["EDO_VERSION"] != "${EDO_VERSION:-dev}" || build.Args["GOPROXY"] != "${EDO_GO_PROXY:-https://goproxy.cn,direct}" || build.Args["EDO_DEBIAN_MIRROR"] != "${EDO_DEBIAN_MIRROR:-http://mirrors.huaweicloud.com}" {
-			t.Errorf("%s 源码构建必须保留版本、Go 代理和 Debian 镜像源配置", name)
+		} else if build.Args["EDO_VERSION"] != "${EDO_VERSION:-dev}" || build.Args["GOPROXY"] != "${EDO_GO_PROXY:-https://goproxy.cn,direct}" || build.Args["EDO_ALPINE_MIRROR"] != "${EDO_ALPINE_MIRROR:-https://mirrors.huaweicloud.com}" {
+			t.Errorf("%s 源码构建必须保留版本、Go 代理和 Alpine 镜像源配置", name)
 		}
 	}
 }
@@ -272,7 +272,7 @@ func TestProductionComposeUsesNativePlatform(t *testing.T) {
 		}
 		checkImage("EDO_DOCKER_CLI_IMAGE", args["EDO_DOCKER_CLI_IMAGE"], "docker")
 		checkImage("EDO_GO_BUILD_IMAGE", args["EDO_GO_BUILD_IMAGE"], "golang")
-		checkImage("EDO_API_BASE_IMAGE", args["EDO_API_BASE_IMAGE"], "debian")
+		checkImage("EDO_API_BASE_IMAGE", args["EDO_API_BASE_IMAGE"], "alpine")
 	}
 }
 
@@ -329,7 +329,7 @@ func TestWebImageUsesIndependentNonRootRuntime(t *testing.T) {
 	if len(parts) != 2 {
 		t.Fatal("Web 必须使用版本固定的 NGINX 官方稳定镜像")
 	}
-	for _, required := range []string{"ARG EDO_NODE_BUILD_IMAGE=node:24.16.0-bookworm-slim", "ARG EDO_WEB_BASE_IMAGE=nginx:1.30.6-alpine", "FROM --platform=$BUILDPLATFORM ${EDO_NODE_BUILD_IMAGE} AS web-builder", "RUN npm ci", "RUN npm run build", "COPY --chmod=0444 web/nginx.conf /etc/nginx/nginx.conf", "COPY --from=web-builder /src/web/dist/ /usr/share/nginx/html/", "RUN chmod -R a=rX /usr/share/nginx/html", "USER 101:101", "ENTRYPOINT [\"nginx\"]", "CMD [\"-g\", \"daemon off;\"]"} {
+	for _, required := range []string{"ARG EDO_NODE_BUILD_IMAGE=node:24.16.0-bookworm-slim", "ARG EDO_WEB_BASE_IMAGE=nginx:1.30.6-alpine-slim", "FROM --platform=$BUILDPLATFORM ${EDO_NODE_BUILD_IMAGE} AS web-builder", "RUN npm ci", "RUN npm run build && chmod -R a=rX /src/web/dist", "COPY --chmod=0444 web/nginx.conf /etc/nginx/nginx.conf", "COPY --from=web-builder /src/web/dist/ /usr/share/nginx/html/", "USER 101:101", "ENTRYPOINT [\"nginx\"]", "CMD [\"-g\", \"daemon off;\"]"} {
 		if !strings.Contains(dockerfile, required) {
 			t.Errorf("缺少 Web 镜像隔离契约: %s", required)
 		}
@@ -340,10 +340,9 @@ func TestWebImageUsesIndependentNonRootRuntime(t *testing.T) {
 	runtime := parts[1]
 	configCopy := strings.Index(runtime, "COPY --chmod=0444 web/nginx.conf /etc/nginx/nginx.conf")
 	assetsCopy := strings.Index(runtime, "COPY --from=web-builder /src/web/dist/ /usr/share/nginx/html/")
-	publicPermissions := strings.Index(runtime, "RUN chmod -R a=rX /usr/share/nginx/html")
 	nonRoot := strings.Index(runtime, "USER 101:101")
-	if configCopy < 0 || assetsCopy < 0 || publicPermissions < 0 || nonRoot < 0 || configCopy >= nonRoot || assetsCopy >= publicPermissions || publicPermissions >= nonRoot {
-		t.Fatal("Web 运行层必须先复制公开资源并设置只读可访问权限，再切换非 root 用户")
+	if configCopy < 0 || assetsCopy < 0 || nonRoot < 0 || configCopy >= nonRoot || assetsCopy >= nonRoot {
+		t.Fatal("Web 运行层必须先复制公开资源，再切换非 root 用户")
 	}
 }
 

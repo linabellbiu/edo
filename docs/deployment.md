@@ -70,13 +70,13 @@ curl --fail http://localhost:8080/api/v1/health/ready
 | API、迁移 | `api-latest` | `api-v0.1.0-beta.7` |
 | Web | `web-latest` | `web-v0.1.0-beta.7` |
 
-基础依赖镜像：`alpine:3.22`、`postgres:18.6-trixie`、`redis:7.4.9`、`nats:2.12.12-alpine`、`docker:29.8.2-cli` / `dind`、`golang:1.26.10-alpine`、`debian:bookworm-slim`、`node:24.16.0-trixie-slim`、`nginx:1.30.6-alpine3.24`。可在 `.env` 通过 [`EDO_*_IMAGE`](runtime-configuration.md#compose-配置) 覆盖。
+基础依赖镜像：`alpine:3.22`、`postgres:18.6-trixie`、`redis:7.4.9`、`nats:2.12.12-alpine`、`docker:29.8.2-cli` / `dind`、`golang:1.26.10-alpine`、`node:24.16.0-trixie-slim`、`nginx:1.30.6-alpine-slim`。可在 `.env` 通过 [`EDO_*_IMAGE`](runtime-configuration.md#compose-配置) 覆盖。
 
 ### 本地源码构建
 
 在完整的 Git 仓库中执行 `./edo.sh build start`，脚本先检查网络，再构建 `edo:local` 和 `edo-web:local` 并启动服务。迁移复用 API 镜像。独立构建机只构建 Agent 使用的后端镜像。发布包不含源码，无法执行 `build start`。
 
-可通过 `EDO_GO_PROXY`、`EDO_NPM_REGISTRY`、`EDO_DEBIAN_MIRROR` 覆盖构建依赖源。
+可通过 `EDO_GO_PROXY`、`EDO_NPM_REGISTRY`、`EDO_ALPINE_MIRROR` 覆盖构建依赖源。
 
 ### 发布镜像到腾讯云
 

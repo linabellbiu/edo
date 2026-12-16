@@ -1,7 +1,7 @@
 # 构建镜像可由 Compose 传入用户指定的同步源；直接 docker build 保留官方默认值。
 ARG EDO_DOCKER_CLI_IMAGE=docker:29.8.2-cli
 ARG EDO_GO_BUILD_IMAGE=golang:1.26.10-bookworm
-ARG EDO_API_BASE_IMAGE=debian:bookworm-slim
+ARG EDO_API_BASE_IMAGE=alpine:3.22
 FROM ${EDO_DOCKER_CLI_IMAGE} AS docker-cli
 
 # 多架构发布在构建机上交叉编译，运行层仍使用目标平台的 CLI 和基础镜像。
@@ -43,16 +43,14 @@ RUN set -eu; for arch in amd64 arm64; do \
 
 # API 镜像只编译 Go；生产与开发 Web 均由 web/Dockerfile 独立构建。
 FROM ${EDO_API_BASE_IMAGE} AS api-runtime
-ARG EDO_DEBIAN_MIRROR=http://deb.debian.org
+ARG EDO_ALPINE_MIRROR=https://dl-cdn.alpinelinux.org
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
-RUN sed -i "s|http://deb.debian.org|${EDO_DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
-    && apt-get -o Acquire::Retries=5 update \
-    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates curl tzdata \
-    && rm -rf /var/lib/apt/lists/* \
-    && groupadd --gid 10001 edo \
-    && useradd --uid 10001 --gid edo --no-create-home --home-dir /app --shell /usr/sbin/nologin edo \
+RUN sed -i "s|https://dl-cdn.alpinelinux.org|${EDO_ALPINE_MIRROR}|g" /etc/apk/repositories \
+    && apk add --no-cache ca-certificates curl tzdata \
+    && addgroup -g 10001 -S edo \
+    && adduser -u 10001 -S -G edo -H -h /app -s /sbin/nologin edo \
     && mkdir -p /app/data \
     && chown -R edo:edo /app
 WORKDIR /app
