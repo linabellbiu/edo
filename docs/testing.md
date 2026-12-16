@@ -42,6 +42,8 @@ node --test web/tests/*.test.mjs
 npm run build --prefix web
 ```
 
+修改 `cmd/edo-compose` 的工具代码或升级 Go 版本后，执行 `bash tools/build-compose-tools.sh`，一并提交 `deploy/compose-tools/` 中变更的文件。CI 打包时使用 `go.mod` 指定的 Go 版本重新交叉编译，逐字节比对 Linux、macOS 的 AMD64 和 ARM64 工具。部署端只运行本机对应的文件。
+
 MySQL 业务集成（需独立可丢弃 MySQL 8.4 及管理 DSN `EDO_TEST_MYSQL_ADMIN_DSN`）：
 
 ```sh

@@ -13,29 +13,10 @@ case "$(uname -m)" in
   *) echo '网络检查工具仅支持 AMD64 和 ARM64。' >&2; exit 1 ;;
 esac
 
-tool="bin/edo-compose-$os-$arch"
-if [ -d cmd/edo-compose ]; then
-  # 源码模式仅首次或源码变化时构建。先写入独立目录，并发启动也不会执行半成品。
-  checksum=$(cat go.mod cmd/edo-compose/Dockerfile cmd/edo-compose/*.go | cksum)
-  tool="$tool-${checksum%% *}"
-  if [ ! -x "$tool" ]; then
-    mkdir -p bin
-    tmp=$(mktemp -d bin/.edo-compose.XXXXXX)
-    trap 'rm -rf "$tmp"' EXIT
-    if ! command -v go >/dev/null 2>&1 || ! CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" GOPROXY=off \
-        go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$tmp/edo-compose" ./cmd/edo-compose; then
-      docker buildx build --file cmd/edo-compose/Dockerfile \
-        --build-arg EDO_GO_BUILD_IMAGE \
-        --build-arg "HOSTOS=$os" --build-arg "HOSTARCH=$arch" \
-        --output "type=local,dest=$tmp" .
-    fi
-    mv "$tmp/edo-compose" "$tool"
-    rmdir "$tmp"
-    trap - EXIT
-  fi
-fi
+# Git 仓库与发布包都自带宿主机工具，启动时不编译，也不使用旧的本地构建缓存。
+tool="deploy/compose-tools/edo-compose-$os-$arch"
 if [ ! -x "$tool" ]; then
-  echo "缺少可执行文件 $tool，请重新解压完整的 Compose 发布包。" >&2
+  echo "网络检查工具 $tool 缺失或不可执行，请检查 Git 工作目录或重新解压完整发布包。" >&2
   exit 1
 fi
 exec "$tool" "$@"

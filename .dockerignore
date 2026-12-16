@@ -6,6 +6,7 @@
 **/.env*
 !.env.example
 bin
+deploy/compose-tools
 data
 deply
 internal/webui/dist

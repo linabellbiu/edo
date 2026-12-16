@@ -25,7 +25,7 @@
 
 ### 脚本启动
 
-在 Linux 或 macOS 上准备 Git、Docker、Docker Compose **v2.24.0+** 和 Buildx。AMD64 与 ARM64 使用同一套命令。
+在 Linux 或 macOS 上准备 Git、Docker 和 Docker Compose **v2.24.0+**。AMD64 与 ARM64 使用同一套命令。
 
 ```sh
 git clone --branch main https://github.com/linabellbiu/edo.git
@@ -35,7 +35,7 @@ cd edo
 
 [`edo.sh`](edo.sh) 自动检查网络，使用已发布的 Docker 镜像启动控制面和内置构建器。本地缺少镜像时自动拉取。首次启动会生成密钥和数据库密码并初始化数据库，无需手动创建 `.env`。
 
-要运行当前源码，将最后一行换成 `./edo.sh build start`。需要分开部署时，见[独立构建机](#独立构建机)。
+要从源码构建 EDO，请准备 Docker Buildx，将最后一行换成 `./edo.sh build start`。需要分开部署时，见[独立构建机](#独立构建机)。
 
 ### 首次访问与验证
 

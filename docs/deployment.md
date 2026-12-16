@@ -8,7 +8,7 @@ Linux 和 macOS 均支持 AMD64、ARM64。单机部署需要 Docker 和 Docker C
 
 ### 使用 Git 仓库安装
 
-准备 Git 和 Docker Buildx。默认使用已发布的 EDO 镜像。
+使用 Git 获取部署文件，默认启动已发布的 EDO 镜像。
 
 ```sh
 git clone --branch main https://github.com/linabellbiu/edo.git
@@ -16,7 +16,9 @@ cd edo
 ./edo.sh start
 ```
 
-脚本检查网络后启动服务，等待服务就绪后退出。本地缺少镜像时由 Compose 自动拉取。首次运行会自动准备网络检查工具，优先使用本机 Go 工具链，也可通过 Buildx 构建这个小工具，无需手动安装 Go。要运行当前仓库的源码，将最后一行换成 `./edo.sh build start`。
+脚本使用仓库自带的工具检查宿主机网络，随后由 Compose 拉取本地缺少的镜像并等待服务就绪。单机、控制面和独立构建机的 `start`、`restart` 和 `check` 均无需 Go 或 Buildx。
+
+要从当前源码构建 EDO，请准备 Docker Buildx，将最后一行换成 `./edo.sh build start`。
 
 ### 使用发布包安装
 

@@ -204,8 +204,6 @@ jobs:
         run: go vet ./...
       - name: Go 全量构建
         run: go build ./...
-      - name: Docker 打包、启动脚本与网络检查测试
-        run: go test -count=1 -timeout=10m . ./cmd/edo-compose
       # 默认安装与源码编译分别是两份配置，必须一起校验，避免 include 或覆盖写错。
       - name: Compose 配置校验
         run: |
@@ -222,7 +220,7 @@ jobs:
           test ! -e .env.runtime
           for os in linux darwin; do
             for arch in amd64 arm64; do
-              test -x "bin/edo-compose-$os-$arch"
+              test -x "deploy/compose-tools/edo-compose-$os-$arch"
             done
           done
           ./edo-compose config --format json |
@@ -232,6 +230,8 @@ jobs:
               $s.api.image == ($image + ":api-" + $version) and
               $s.migrate.image == $s.api.image and
               $s.web.image == ($image + ":web-" + $version)'
+      - name: Docker 打包、启动脚本与网络检查测试
+        run: go test -count=1 -timeout=10m . ./cmd/edo-compose
       - name: Mage 入口静态检查
         run: go vet -tags mage mage_file.go
 
