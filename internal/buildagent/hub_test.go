@@ -106,6 +106,52 @@ func TestAgentSettingsIsolation(t *testing.T) {
 	}
 }
 
+func TestAgentSettingsIgnoreLegacyImagesAndKeepRegistrations(t *testing.T) {
+	h := newTestHub(t)
+	other := uuid.NewString()
+	first := modify(t, h, "add", "", Update{Name: "first", Capacity: 3})
+	second, err := h.Mutate(t.Context(), other, uuid.NewString(), "add", "", Update{Version: new(1), Name: "second", Capacity: 2, Enabled: new(true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := h.cfg
+	initial.Projects = map[string]bool{other: true}
+	initial.Timing = Timing{Wait: 9, Heartbeat: 6, Offline: 12}
+	legacy, err := json.Marshal(struct {
+		settings
+		Images map[string]string `json:"images"`
+	}{initial, map[string]string{project: "node:24", other: "golang:1.26"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.service.SaveBuildAgentConfig(t.Context(), uuid.NewString(), string(legacy), 2); err != nil {
+		t.Fatal(err)
+	}
+	load := func() *Hub {
+		t.Helper()
+		hub, err := New(t.Context(), h.service, slog.Default(), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, b := hub.View(project), hub.View(other)
+		if !b.Enabled || a.Timing != initial.Timing || len(a.Nodes) != 1 || len(b.Nodes) != 1 ||
+			a.Nodes[0].Name != "first" || b.Nodes[0].Name != "second" ||
+			hub.authenticate(first) != a.Nodes[0].ID || hub.authenticate(second.Token) != b.Nodes[0].ID {
+			t.Fatal("读取和保存旧设置应保留各项目的构建机、令牌和调度配置")
+		}
+		return hub
+	}
+	loaded := load()
+	if loaded.Enabled(project) {
+		t.Fatal("旧运行镜像不应自动启用独立构建机")
+	}
+	modify(t, loaded, "settings", "", Update{Timing: initial.Timing})
+	raw, _, err := h.service.BuildAgentConfig(t.Context())
+	if err != nil || strings.Contains(raw, `"images"`) || !load().Enabled(project) {
+		t.Fatal("再次保存后应启用当前项目的独立构建机并清除废弃字段", err)
+	}
+}
+
 func TestRemoveEnabledAgentProtectsWorkAndRestoresSchedulingOnFailure(t *testing.T) {
 	db := testutil.NewDatabase(t)
 	h, err := New(t.Context(), configuration.NewService(db, nil), slog.Default(), false)

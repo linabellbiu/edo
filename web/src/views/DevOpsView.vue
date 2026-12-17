@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { dockerTargetError, dockerBuildPlatformError } from '@/utils/buildTarget'
+import { buildRuntimeImageError, DEFAULT_RUNTIME_IMAGE, dockerTargetError, dockerBuildPlatformError } from '@/utils/buildTarget'
 import BuildPlanFields from '@/components/BuildPlanFields.vue'
 import type {PipelineBuildPlan} from '@/types/pipeline'
 import DeliveryVariablesView from './DeliveryVariablesView.vue'
@@ -215,8 +215,6 @@ const creatingApplicationRepository=ref(false)
 const credentialCreation=reactive({open:false,target:'git' as 'git'|'api',provider:'github',authType:'token' as Credential['auth_type']})
 const formSection=computed(()=>creatingApplicationRepository.value?'repositories':props.section)
 const formEditingID=computed(()=>creatingApplicationRepository.value?'':editingID.value)
-const DEFAULT_RUNTIME_IMAGE='alpine:3.22'
-const runtimeImageOptions=['alpine:3.22','node:24-alpine','golang:1.26-alpine','maven:3.9-eclipse-temurin-21-alpine'].map(value=>({value}))
 const buildForm=reactive({name:'',kind:'dockerfile' as 'dockerfile'|'script',description:'',script:'',dockerfile_path:'Dockerfile',context_path:'.',working_directory:'.',artifact_path:'',runtime_image:DEFAULT_RUNTIME_IMAGE,image_registry_id:'',target_stage:'',platform:'linux/amd64',pull:true,cache_enabled:true,timeout_seconds:1800})
 const registryForm=reactive({name:'',provider:'generic' as RegistryProvider,endpoint:'https://',namespace:'',username:'',credential:'',allow_insecure_http:false})
 const buildPlanNameError=computed(()=>{
@@ -1754,6 +1752,8 @@ async function save(){
    if(buildForm.kind==='dockerfile'&&buildImageDestination.value==='registry'&&!buildForm.image_registry_id){message.error('请选择镜像仓库');return}
 	   if(buildForm.kind==='script'&&!buildForm.script.trim()){message.error('请填写构建脚本');return}
 	   if(buildForm.kind==='script'&&buildSaveArtifact.value&&!buildForm.artifact_path.trim()){message.error('开启保存产物后，请填写产物路径');return}
+   const runtimeImageError=buildForm.kind==='script'?buildRuntimeImageError(buildForm.runtime_image):''
+   if(runtimeImageError){message.error(runtimeImageError);return}
    if(buildForm.kind==='dockerfile'&&dockerTargetError(buildForm.target_stage)){message.error(dockerTargetError(buildForm.target_stage));return}
    if(buildForm.kind==='dockerfile'&&dockerBuildPlatformError(buildForm.platform)){message.error(dockerBuildPlatformError(buildForm.platform));return}
    const buildArgs=buildForm.kind==='dockerfile'?parseVariableText(buildArgsText.value,'构建参数'):{values:{},error:''}
@@ -1765,7 +1765,7 @@ async function save(){
     dockerfile_path:buildForm.kind==='dockerfile'?buildForm.dockerfile_path:'',
     working_directory:'.',
 	    artifact_path:buildForm.kind==='script'&&buildSaveArtifact.value?buildForm.artifact_path:'',
-    runtime_image:'',
+    runtime_image:buildForm.kind==='script'?(buildForm.runtime_image.trim()||DEFAULT_RUNTIME_IMAGE):'',
     target_stage:buildForm.kind==='dockerfile'?buildForm.target_stage.trim():'',
     platform:buildForm.kind==='dockerfile'?(buildForm.platform||'linux/amd64'):'',
     image_registry_id:buildForm.kind==='dockerfile'&&buildImageDestination.value==='registry'?buildForm.image_registry_id:'',

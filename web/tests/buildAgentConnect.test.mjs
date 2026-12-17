@@ -47,14 +47,14 @@ test('添加构建机只提交令牌类型，默认内网且不读取浏览器�
   }
 })
 
-function deletionFixture(t) {
+function settingsFixture(t) {
   const calls = []
   const props = vue.reactive({ editable: true })
-  const settings = { version: 4, enabled: true, workspace_image: 'alpine:3.22', wait_seconds: 5,
+  const settings = { version: 4, enabled: true, wait_seconds: 5,
     heartbeat_seconds: 5, offline_seconds: 10, nodes: [{ id: 'a', name: 'ci', enabled: true, active: 0 }], queued: 0 }
   const client = { request: async request => {
     calls.push(request)
-    return { data: { settings: { ...settings, version: 5, nodes: [] } } }
+    return { data: { settings: { ...settings, ...request.data, version: 5, nodes: request.method === 'delete' ? [] : settings.nodes } } }
   }}
   const { state, stop } = componentHarness('../src/components/BuildAgentSettings.vue', {
     props, modules: { '@/api/client': { __esModule: true, default: client } },
@@ -64,8 +64,23 @@ function deletionFixture(t) {
   return { state, props, calls, node: state.state.value.nodes[0] }
 }
 
+test('构建机设置仅保存调度和心跳参数，旧接口返回的工具链镜像不会被带回', async t => {
+  const { state, calls } = settingsFixture(t)
+  state.apply({ ...state.state.value, workspace_image: 'node:24' })
+  assert.equal(state.dirty.value, false)
+  state.form.wait_seconds = 12
+  assert.equal(state.dirty.value, true)
+  assert.equal(state.invalid.value, false)
+  await state.save('put', '', state.form)
+  assert.deepEqual(calls, [{ method: 'put', url: '/settings/build-agents',
+    data: { expected_version: 4, enabled: true, wait_seconds: 12, heartbeat_seconds: 5, offline_seconds: 10 } }])
+  assert.equal(state.dirty.value, false)
+  const source = readFileSync(new URL('../src/components/BuildAgentSettings.vue', import.meta.url), 'utf8')
+  assert.doesNotMatch(source, /workspace_image|自定义构建工具链|运行镜像/)
+})
+
 test('等待连接的构建机确认后直接删除，仅提交目标 ID 与确认时的版本', async t => {
-  const { state, node, calls } = deletionFixture(t)
+  const { state, node, calls } = settingsFixture(t)
   state.requestRemoval(node)
   assert.equal(state.removal.value.name, 'ci')
   assert.equal(calls.length, 0)
@@ -78,7 +93,7 @@ test('等待连接的构建机确认后直接删除，仅提交目标 ID 与确�
 })
 
 test('删除确认期间复核任务、版本与授权，不能覆盖未保存配置', async t => {
-  const { state, props, node, calls } = deletionFixture(t)
+  const { state, props, node, calls } = settingsFixture(t)
   state.form.wait_seconds++
   state.requestRemoval(node)
   assert.equal(state.removal.value, undefined)

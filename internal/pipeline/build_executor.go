@@ -694,13 +694,19 @@ func (s *Service) executePipelineBuild(ctx context.Context, prepared *buildExecu
 }
 
 func effectiveBuildRuntimeImage(config model.WorkflowNodeConfig, plan workflowBuildPlanSnapshot) string {
-	if config.InlineBuild != nil {
-		return plan.RuntimeImage
+	image := strings.TrimSpace(plan.RuntimeImage)
+	if config.InlineBuild == nil {
+		if override := strings.TrimSpace(config.RuntimeImage); override != "" {
+			return override
+		}
+	} else if image == "" && plan.Workspace {
+		// 旧工作区快照未复制运行镜像，内联任务仍保留当时的配置。
+		image = strings.TrimSpace(config.InlineBuild.RuntimeImage)
 	}
-	if strings.TrimSpace(config.RuntimeImage) != "" {
-		return config.RuntimeImage
+	if image == "" && plan.Workspace {
+		return model.DefaultRuntimeImage
 	}
-	return plan.RuntimeImage
+	return image
 }
 
 func expandPipelineBuildArgument(value string, run model.PipelineRun, imageReference ...string) string {
@@ -788,9 +794,11 @@ func (s *Service) executePipelineShell(
 	}
 	cacheKey, cacheRoot, cacheOutput := "", "", ""
 	if workspaceBuild && prepared.agent {
-		// 自定义构建仍从项目根目录执行。工具链与 Agent 进程隔离，脚本不能读取登记令牌。
-		runtimeImage = s.agents.WorkspaceImage(prepared.run.ProjectID)
-		s.appendRunLog(ctx, prepared.run.ID, stage, "info", "构建机工作区工具链 "+runtimeImage)
+		if !dockerengine.ValidRuntimeImage(runtimeImage) {
+			s.logger.WarnContext(ctx, "自定义构建运行镜像无效", "operation", "build_runtime_image", "node_id", prepared.node.ID, "run_id", prepared.run.ID, "err", errBuildRuntimeImage)
+			return dockerengine.ScriptContainerResult{}, errBuildRuntimeImage
+		}
+		s.appendRunLog(ctx, prepared.run.ID, stage, "info", "自定义构建运行镜像 "+runtimeImage)
 	} else if workspaceBuild {
 		runtimeImage = workspaceBuildCacheIdentity()
 	}

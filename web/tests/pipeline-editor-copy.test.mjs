@@ -29,6 +29,7 @@ function inlineComponent(path, modules = {}) {
 }
 const helpComponent=inlineComponent('../src/components/DeploymentFieldHelp.vue')
 const advancedComponent=inlineComponent('../src/components/BuildPlanAdvancedFields.vue',{'@/components/DeploymentFieldHelp.vue':{default:helpComponent},'@/utils/buildTarget':loadFrontend('../src/utils/buildTarget.ts')})
+const runtimeComponent=inlineComponent('../src/components/BuildRuntimeImageField.vue',{'@/components/DeploymentFieldHelp.vue':{default:helpComponent},'@/utils/buildTarget':loadFrontend('../src/utils/buildTarget.ts')})
 
 const passthrough = {
   inheritAttrs: false,
@@ -168,6 +169,52 @@ test('流水线隐藏重复构建方式，独立方案编辑保留类型选择�
    assert.doesNotMatch(html,/Dockerfile 路径|关联镜像仓库/)
   }
  }
+})
+
+test('运行镜像仅在自定义构建的高级配置展示一次，独立方案及任务共用说明和只读控制',async()=>{
+ const find=node=>node.tag==='section'&&node.props?.some(prop=>prop.name==='class'&&prop.value?.content==='build-advanced-fields')?node:node.children?.map(find).find(Boolean)
+ const section=find(baseParse(editorTemplate)).loc.source
+ const components={BuildRuntimeImageField:runtimeComponent,'a-auto-complete':passthrough}
+ for(const disabled of [true,false]){
+  const plan={kind:'script',script:'npm ci',runtime_image:'node:24-alpine'}
+  for(const hideAdvanced of [true,false]){
+   const html=await render(buildPlanFieldsTemplate,{plan,disabled,hideAdvanced,emit(){}},components)
+   assert.equal((html.match(/aria-label="运行镜像"/g)||[]).length,hideAdvanced?0:1)
+  }
+  for(const [config,image] of [
+   [{inline_build:plan},'node:24-alpine'],
+   [{build_plan_id:'shared'},'node:24-alpine'],
+   [{build_plan_id:'shared',runtime_image:'node:22-alpine'},'node:22-alpine'],
+  ]){
+   const html=await render(section,{selectedTask:{},selectedNode:{type:'build',config},selectedBuildPlan:plan,canEdit:!disabled,updateSelectedBuildRuntimeImage(){}},components)
+   assert.equal((html.match(/aria-label="运行镜像"/g)||[]).length,1)
+   assert.ok(html.includes('value="'+image+'"'))
+   assert.equal(/disabled[^>]*aria-label="运行镜像"/.test(html),disabled)
+   assert.match(html,/运行镜像说明/)
+   assert.match(html,/独立构建机/)
+   assert.match(html,/内置构建/)
+   assert.equal(html.includes('清空后沿用构建方案'),!!config.build_plan_id)
+   assert.doesNotMatch(html,/Docker target|镜像名称/)
+  }
+ }
+})
+
+test('运行镜像的 Escape 只关闭候选列表，不清空输入或关闭方案抽屉', async () => {
+  let input
+  const changes = []
+  await render('<BuildRuntimeImageField inherited-image="node:24-alpine" :disabled="false" @change="change" />',
+    { change: image => changes.push(image) },
+    { BuildRuntimeImageField: runtimeComponent, 'a-auto-complete': { setup(_, { attrs }) { input = attrs; return () => null } } })
+  const events = []
+  const key = { preventDefault() { events.push('prevent') }, stopPropagation() { events.push('stop') } }
+  input.onKeydown({ ...key, key: 'Tab' })
+  assert.deepEqual(events, [])
+  input.onKeydown({ ...key, key: 'Escape' })
+  assert.deepEqual(events.sort(), ['prevent', 'stop'])
+  assert.deepEqual(changes, [])
+  input['onUpdate:value'](undefined)
+  input['onUpdate:value']('python:3.14-alpine')
+  assert.deepEqual(changes, ['', 'python:3.14-alpine'])
 })
 
 test('任务操作区在常规和高级配置外提供独立保存入口，只读隐藏，不附带启用',async()=>{

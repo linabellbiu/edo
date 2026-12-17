@@ -52,6 +52,7 @@ func workflowResourceFailureMessage(resource string, err error) string {
 		ErrDeploymentPlanTargetMismatch,
 		ErrInvalidBuildPlatform,
 		ErrInvalidBuildTarget,
+		errBuildRuntimeImage,
 		ErrInvalidRegistryEndpoint,
 		ErrInsecureRegistryEndpoint,
 		ErrDeploymentInputs,

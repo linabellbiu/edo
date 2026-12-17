@@ -160,8 +160,15 @@ func (a *agent) loop(ctx context.Context) {
 	a.released = make(chan struct{}, 1)
 	a.reportNow = make(chan struct{}, 1)
 	var group sync.WaitGroup
-	group.Go(func() { a.heartbeats(ctx) })
+	// 重启时控制面可能仍保留上次的在线状态。先确认本次引擎平台，避免接单后无法计算缓存键。
+	ready := make(chan struct{})
+	group.Go(func() { a.heartbeats(ctx, ready) })
 	defer group.Wait()
+	select {
+	case <-ctx.Done():
+		return
+	case <-ready:
+	}
 	for ctx.Err() == nil {
 		var next offer
 		if err := a.exchange(ctx, "poll", "", nil, &next, 70*time.Second); err != nil {
@@ -191,7 +198,7 @@ func (a *agent) loop(ctx context.Context) {
 	}
 }
 
-func (a *agent) heartbeats(ctx context.Context) {
+func (a *agent) heartbeats(ctx context.Context, ready chan<- struct{}) {
 	interval := time.Duration(DefaultTiming().Heartbeat) * time.Second
 	for ctx.Err() == nil {
 		start := time.Now()
@@ -234,6 +241,10 @@ func (a *agent) heartbeats(ctx context.Context) {
 			a.logger.Warn("上报构建机心跳失败", "operation", "agent_heartbeat", "err", err)
 			delay(ctx, min(interval, time.Second))
 			continue
+		}
+		if b.Ready && ready != nil {
+			close(ready)
+			ready = nil
 		}
 		a.mu.Lock()
 		for _, key := range reply.Cancel {

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -34,20 +35,28 @@ func registerBuildAgentRoutes(api, protected *gin.RouterGroup, deps Dependencies
 				ctx := c.Request.Context()
 				scope, _ := database.DepartmentScopeFromContext(ctx)
 				actor, _ := currentUser(c)
-				var u buildagent.Update
+				var request struct {
+					buildagent.Update
+					LegacyImage json.RawMessage `json:"workspace_image"`
+				}
 				c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
-				if err := c.ShouldBindJSON(&u); err != nil {
+				if err := c.ShouldBindJSON(&request); err != nil {
 					deps.Logger.WarnContext(ctx, "构建机参数格式无效", "operation", "agent_"+action, "user_id", actor.ID, "err", err)
 					writeError(c, http.StatusBadRequest, "invalid_agent", "请检查构建机参数")
 					return
 				}
-				issued, err := hub.Mutate(ctx, scope.ProjectID, actor.ID, action, c.Param("id"), u)
+				if len(request.LegacyImage) != 0 {
+					deps.Logger.WarnContext(ctx, "构建机设置不再接受运行镜像", "operation", "agent_"+action, "user_id", actor.ID, "project_id", scope.ProjectID)
+					writeError(c, http.StatusBadRequest, "invalid_agent", "请刷新页面后重试。运行镜像已移至自定义构建的高级配置。")
+					return
+				}
+				issued, err := hub.Mutate(ctx, scope.ProjectID, actor.ID, action, c.Param("id"), request.Update)
 				if err != nil {
 					deps.Logger.WarnContext(ctx, "保存构建机设置失败", "operation", "agent_"+action, "user_id", actor.ID, "project_id", scope.ProjectID, "err", err)
 					switch {
 					case errors.Is(err, configuration.ErrVersionConflict):
 						writeError(c, http.StatusConflict, "agent_version_conflict", "构建设置已变更，请刷新后重试")
-					case errors.Is(err, buildagent.ErrNetwork), errors.Is(err, buildagent.ErrImage), errors.Is(err, buildagent.ErrInvalid), errors.Is(err, buildagent.ErrBusy), errors.Is(err, buildagent.ErrMissing):
+					case errors.Is(err, buildagent.ErrNetwork), errors.Is(err, buildagent.ErrInvalid), errors.Is(err, buildagent.ErrBusy), errors.Is(err, buildagent.ErrMissing):
 						writeError(c, http.StatusBadRequest, "invalid_agent", err.Error())
 					default:
 						writeInternalError(c)

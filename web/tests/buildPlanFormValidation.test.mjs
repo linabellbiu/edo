@@ -49,6 +49,7 @@ for (const editing of [false, true]) for (const kind of ['script', 'dockerfile']
   test(`${editing ? '编辑' : '新建'}切换为 ${kind} 后，隐藏方式的无效参数不得阻止保存或进入请求`, async t => {
     const h = harness(t, { editing })
     h.state.buildForm.kind = kind
+    h.state.buildForm.runtime_image = kind === 'script' ? '  registry.example:5000/team/node:24-alpine  ' : 'node:latest'
     h.state.buildArgsText.value = kind === 'dockerfile' ? 'VERSION=1=public' : 'INVALID DOCKER ARG'
     h.state.buildEnvironmentText.value = kind === 'script' ? 'MODE=public' : 'INVALID SHELL ENV'
     await h.state.save()
@@ -57,6 +58,7 @@ for (const editing of [false, true]) for (const kind of ['script', 'dockerfile']
     assert.equal(request.method, editing ? 'put' : 'post')
     assert.equal(request.path, editing ? '/build-plans/plan-a' : '/build-plans')
     assert.equal(request.body.kind, kind)
+    assert.equal(request.body.runtime_image, kind === 'script' ? 'registry.example:5000/team/node:24-alpine' : '')
     assert.deepEqual(request.body.build_args, kind === 'dockerfile' ? { VERSION: '1=public' } : {})
     assert.deepEqual(request.body.environment_variables, kind === 'script' ? { MODE: 'public' } : {})
     assert.equal(h.state.formOpen.value, false)
@@ -64,6 +66,28 @@ for (const editing of [false, true]) for (const kind of ['script', 'dockerfile']
     assert.equal(h.notifications.some(item => item.kind === 'error'), false)
   })
 }
+
+test('自定义构建方案回显并保留已有镜像，清空恢复默认镜像，非法输入不提交', async t => {
+  const image = 'registry.example/team/node@sha256:' + 'f'.repeat(64)
+  for (const clear of [false, true]) {
+    const h = harness(t, { editing: true })
+    h.state.edit({ id: 'plan-a', name: '构建方案', kind: 'script', script: 'npm ci', runtime_image: image })
+    assert.equal(h.state.buildForm.runtime_image, image)
+    if (clear) {
+      for (const value of ['node', 'node:LaTeSt', 'registry.example:5000/team/node', 'https://example.org/node:24', 'node:24 alpine', 'node@sha256:abcd']) {
+        h.state.buildForm.runtime_image = value
+        await h.state.save()
+        assert.equal(writes(h).length, 0, value)
+        assert.equal(h.state.formOpen.value, true)
+        assert.match(h.notifications.at(-1).value, /运行镜像|固定版本/)
+      }
+      h.state.buildForm.runtime_image = ''
+    }
+    await h.state.save()
+    assert.equal(writes(h).length, 1)
+    assert.equal(writes(h)[0].body.runtime_image, clear ? 'alpine:3.22' : image)
+  }
+})
 
 for (const [kind, field, value, expected] of [
   ['dockerfile', 'buildArgsText', 'INVALID', /构建参数第 1 行格式无效/],

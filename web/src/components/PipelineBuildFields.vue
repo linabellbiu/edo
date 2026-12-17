@@ -41,7 +41,7 @@ const scope=()=>JSON.stringify([auth.user?.id,auth.user?.project_id,auth.user?.p
 watch(scope,async()=>{controller?.abort();controller=new AbortController();const current=scope(),signal=controller.signal;projectRegistries.value=[];error.value='';if(!auth.canAny(['image_registry.read'])||operationResources?.restricts())return;try{const {data}=await client.get('/image-registries',{signal});if(!signal.aborted&&current===scope())projectRegistries.value=data.image_registries.filter((v:{is_active:boolean;project_id:string})=>v.is_active&&v.project_id===auth.user?.project_id)}catch(e){if(!signal.aborted&&current===scope())error.value=apiErrorMessage(e)}},{immediate:true})
 onBeforeUnmount(()=>controller?.abort())
 function change(patch:Partial<WorkflowNodeConfig>){if(!props.disabled&&!props.buildPlan)emit('change',patch)}
-function update(patch:Partial<PipelineBuildPlan>){if(plan.value)change({inline_build:{...plan.value,...patch},...(patch.runtime_image!==undefined?{runtime_image:patch.runtime_image,toolchain_language:undefined,toolchain_version:undefined}:{})})}
+function update(patch:Partial<PipelineBuildPlan>){if(plan.value)change({inline_build:{...plan.value,...patch}})}
 function output(index:number,patch:Partial<{name:string;paths:string[]}>){change({build_outputs:outputs.value.map((v,i)=>i===index?{...v,...patch}:v)})}
 function cache(patch:Record<string,unknown>){change({cache:{key:'dependencies',lock_files:[],paths:[],...props.node.config.cache,...patch}})}
 </script>

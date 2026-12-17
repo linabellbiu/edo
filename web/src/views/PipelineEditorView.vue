@@ -15,8 +15,9 @@ import client from '@/api/client'
 import { provideApplicationOperationResources, mergeApplicationResourceOptions } from '@/composables/useApplicationOperationResources'
 import { deploymentExecution, clearTaskDeploymentExecution } from '@/utils/deploymentExecution'
 import PipelineTaskControls from '@/components/PipelineTaskControls.vue'
-import { dockerTargetError, dockerBuildPlatformError } from '@/utils/buildTarget'
+import { buildRuntimeImageError, DEFAULT_RUNTIME_IMAGE, dockerTargetError, dockerBuildPlatformError, runtimeImageOptions } from '@/utils/buildTarget'
 import BuildPlanAdvancedFields from '@/components/BuildPlanAdvancedFields.vue'
+import BuildRuntimeImageField from '@/components/BuildRuntimeImageField.vue'
 import PipelineBuildFields from '@/components/PipelineBuildFields.vue'
 import DeploymentFieldHelp from '@/components/DeploymentFieldHelp.vue'
 import {effectiveKubernetesPlan,snapshotKubernetesPlan} from '@/utils/kubernetesPlanOverride'
@@ -116,9 +117,7 @@ const taskMeta = Object.fromEntries(
   ]),
 ) as Record<TaskNodeType, TaskDefinition>
 const taskCategories = ['全部', '构建', '测试', '扫描', '发布', '部署', '工具'] as const
-const DEFAULT_RUNTIME_IMAGE = 'alpine:3.22'
 const DEFAULT_TAG_PATTERN = 'v*'
-const runtimeImageOptions = ['alpine:3.22', 'node:24-alpine', 'golang:1.26-alpine', 'python:3.14-alpine', 'maven:3.9-eclipse-temurin-21-alpine'].map(value => ({ value }))
 const deploymentKindNames: Record<DeploymentPlanKind, string> = {
   script: '自定义部署', docker: 'Docker 容器', compose: 'Docker Compose', compose_stack: 'Docker Compose', kubernetes: 'Kubernetes',
 }
@@ -140,7 +139,7 @@ const applications = ref<ApplicationRecord[]>([])
 const templates = ref<Workflow[]>([])
 const projectBuildPlans = ref<PipelineBuildPlan[]>([])
 const inlineBuildDrafts=new Map<string,Partial<WorkflowNodeConfig>>()
-const libraryBuildDrafts=new Map<string,string>()
+const libraryBuildDrafts=new Map<string,Partial<WorkflowNodeConfig>>()
 const buildSourceDrafts=new Map<string,'inline'|'plan'>()
 const changingBuildPlanNodeID=ref('')
 const buildFieldErrors=reactive<Record<string,string>>({})
@@ -411,7 +410,7 @@ function createSourceNode(): WorkflowNode {
 
 function createTaskNode(type: TaskNodeType, definition?: TaskDefinition): WorkflowNode {
   const config: WorkflowNodeConfig = {}
-  if (type === 'build') config.inline_build = {id:'',name:definition?.label||'自定义构建',kind:definition?.id==='image-build'?'dockerfile':'script',script:'set -eu\n# 在这里填写构建命令\n',dockerfile_path:'Dockerfile',context_path:'.',working_directory:'.',runtime_image:DEFAULT_RUNTIME_IMAGE,cache_enabled:true,pull:true,timeout_seconds:1800,is_active:true}
+  if (type === 'build') config.inline_build = {id:'',name:definition?.label||'自定义构建',kind:definition?.id==='image-build'?'dockerfile':'script',script:'set -eu\n# 在这里填写构建命令\n',dockerfile_path:'Dockerfile',context_path:'.',working_directory:'.',runtime_image:definition?.id==='image-build'?undefined:DEFAULT_RUNTIME_IMAGE,cache_enabled:true,pull:true,timeout_seconds:1800,is_active:true}
   if (type === 'shell') {
     config.script = definition?.presetScript || 'set -eu\n'
     config.runtime_image = DEFAULT_RUNTIME_IMAGE
@@ -814,6 +813,7 @@ function taskFormIssue(task: WorkflowNode) {
   const plan = task.config.inline_build || buildPlans.value.find(plan => plan.id === task.config.build_plan_id)
   const targetError = task.type === 'build' && plan?.kind === 'dockerfile' ? dockerTargetError(task.config.target_stage ?? plan.target_stage) : ''
   const platformError = task.type === 'build' && plan?.kind === 'dockerfile' ? dockerBuildPlatformError(task.config.build_platform || plan.platform) : ''
+  const imageError = task.type === 'build' && plan?.kind === 'script' ? buildRuntimeImageError(task.config.inline_build?.runtime_image ?? task.config.runtime_image) : ''
   if (task.type === 'deploy') {
     const base = deploymentPlans.value.find(plan => plan.id === task.config.deployment_plan_id)
     const deployment = task.config.inline_deployment_plan || (base && (task.config.deployment_override?.plan_snapshot?.kind || base.kind) === 'kubernetes' ? effectiveKubernetesPlan(base, task.config.deployment_override) : undefined)
@@ -832,8 +832,9 @@ function taskFormIssue(task: WorkflowNode) {
     const runtimeError = cfg ? kubernetesDeploymentRuntimeError(cfg) : ''
     if (runtimeError) return { task, error: runtimeError, tab: 'common' as const }
   }
-  const error = targetError || platformError || environmentVariableErrors[task.id] || buildFieldErrors[task.id]
-  if (error) return { task, error, tab: targetError || platformError || !buildFieldErrors[task.id] ? 'advanced' as const : 'common' as const }
+  const advancedError = targetError || platformError || imageError || environmentVariableErrors[task.id]
+  const error = advancedError || buildFieldErrors[task.id]
+  if (error) return { task, error, tab: advancedError ? 'advanced' as const : 'common' as const }
   return null
 }
 
@@ -1100,6 +1101,19 @@ function updateSelectedBuildTarget(value: string) {
 function updateSelectedBuildPlatform(value: string) {
   if (!canEdit.value || selectedNode.value?.type !== 'build' || selectedBuildPlan.value?.kind !== 'dockerfile') return
   updateSelectedNode({}, { build_platform: value })
+}
+
+function updateSelectedBuildRuntimeImage(value: string) {
+  const node = selectedNode.value
+  if (!canEdit.value || node?.type !== 'build' || selectedBuildPlan.value?.kind !== 'script') return
+  const inline = node.config.inline_build
+  if (inline && inline.runtime_image === value) return
+  updateSelectedNode({}, {
+    inline_build: inline ? { ...inline, runtime_image: value } : undefined,
+    runtime_image: inline ? undefined : value || undefined,
+    toolchain_language: undefined,
+    toolchain_version: undefined,
+  })
 }
 
 function appendNotificationRule(
@@ -1575,20 +1589,23 @@ function buildSource(node:WorkflowNode){return node.config.inline_build?'inline'
 function changeBuildSource(value:'inline'|'plan'){
  const node=selectedNode.value
  if(!node||node.type!=='build'||!canEdit.value||buildSource(node)===value)return
- if(node.config.inline_build)inlineBuildDrafts.set(node.id,JSON.parse(JSON.stringify({inline_build:node.config.inline_build,build_outputs:node.config.build_outputs,cache:node.config.cache,runtime_image:node.config.runtime_image,toolchain_language:node.config.toolchain_language,toolchain_version:node.config.toolchain_version})))
- if(node.config.build_plan_id)libraryBuildDrafts.set(node.id,node.config.build_plan_id)
+ const {inline_build,build_outputs,cache,build_plan_id,runtime_image,toolchain_language,toolchain_version}=node.config
+ const runtime={runtime_image,toolchain_language,toolchain_version}
+ if(inline_build)inlineBuildDrafts.set(node.id,cloneWorkflowValue({inline_build,build_outputs,cache,...runtime}))
+ if(build_plan_id)libraryBuildDrafts.set(node.id,{build_plan_id,...runtime})
  buildSourceDrafts.set(node.id,value);changingBuildPlanNodeID.value='';delete buildFieldErrors[node.id]
  const kind=selectedBuildPlan.value?.kind||'dockerfile'
- const draft=inlineBuildDrafts.get(node.id)||{inline_build:{id:'',name:node.name,kind,script:kind==='script'?'set -eu\n# 在这里填写构建命令\n':undefined,dockerfile_path:'Dockerfile',context_path:'.',pull:true,cache_enabled:true,timeout_seconds:1800,is_active:true}}
- updateSelectedNode({},value==='inline'?{...draft,build_plan_id:undefined}:{inline_build:undefined,build_outputs:undefined,cache:undefined,runtime_image:undefined,toolchain_language:undefined,toolchain_version:undefined,build_plan_id:libraryBuildDrafts.get(node.id)})
+ const draft=inlineBuildDrafts.get(node.id)||{inline_build:{id:'',name:node.name,kind,script:kind==='script'?'set -eu\n# 在这里填写构建命令\n':undefined,runtime_image:kind==='script'?DEFAULT_RUNTIME_IMAGE:undefined,dockerfile_path:'Dockerfile',context_path:'.',pull:true,cache_enabled:true,timeout_seconds:1800,is_active:true}}
+ updateSelectedNode({},{inline_build:undefined,build_outputs:undefined,cache:undefined,build_plan_id:undefined,runtime_image:undefined,toolchain_language:undefined,toolchain_version:undefined,...(value==='inline'?draft:libraryBuildDrafts.get(node.id))})
 }
 function changeLibraryBuildPlan(value:string){
  const node=selectedNode.value
  if(!node||node.type!=='build'||!canEdit.value||!canReadBuildPlan.value||buildSource(node)!=='plan'||node.config.build_plan_id===value)return
  if(node.config.build_plan_id&&changingBuildPlanNodeID.value!==node.id)return
  if(!activeBuildPlans.value.some(plan=>plan.id===value)||!canSelectApplicationPlan('build_plans',value))return
- libraryBuildDrafts.set(node.id,value);changingBuildPlanNodeID.value=''
- updateSelectedNode({},{build_plan_id:value,inline_build:undefined})
+ const draft={build_plan_id:value,runtime_image:undefined,toolchain_language:undefined,toolchain_version:undefined}
+ libraryBuildDrafts.set(node.id,draft);changingBuildPlanNodeID.value=''
+ updateSelectedNode({},{...draft,inline_build:undefined})
 }
 function unlockBuildPlanSelection(){if(canEdit.value&&canReadBuildPlan.value&&selectedNode.value?.type==='build')changingBuildPlanNodeID.value=selectedNode.value.id}
 function modifyLinkedBuildPlan(){if(canModifyBuildPlan.value)void router.push({path:'/build-plans',query:{plan:selectedLibraryBuildPlan.value!.id,edit:'1',return_to:route.fullPath}})}
@@ -2271,10 +2288,17 @@ onBeforeRouteLeave(async () => {
               </div>
               <div v-else-if="canReadNotificationChannels && activeNotificationChannels.length" class="node-notification-empty">当前任务尚未配置通知；建议至少添加“失败”通知。</div>
             </section>
-            <section v-if="selectedTask&&selectedNode.type==='build'&&selectedBuildPlan?.kind==='dockerfile'" class="build-advanced-fields">
+            <section v-if="selectedTask&&selectedNode.type==='build'&&selectedBuildPlan" class="build-advanced-fields">
               <h3 class="task-section-heading">高级配置</h3>
-              <a-form-item v-if="selectedBuildPlan?.kind==='dockerfile'" label="镜像名称"><a-input :value="selectedNode.config.image_name" :disabled="!canEdit" :placeholder="editorApplication?.name||'留空使用应用名'" aria-label="镜像名称" @update:value="updateSelectedNode({},{image_name:String($event||'')})"/></a-form-item>
-              <BuildPlanAdvancedFields :target="selectedBuildTarget" :platform="selectedBuildPlatform" :disabled="!canEdit" @change="updateSelectedBuildTarget" @platform-change="updateSelectedBuildPlatform"/>
+              <template v-if="selectedBuildPlan.kind==='dockerfile'">
+                <a-form-item label="镜像名称"><a-input :value="selectedNode.config.image_name" :disabled="!canEdit" :placeholder="editorApplication?.name||'留空使用应用名'" aria-label="镜像名称" @update:value="updateSelectedNode({},{image_name:String($event||'')})"/></a-form-item>
+                <BuildPlanAdvancedFields :target="selectedBuildTarget" :platform="selectedBuildPlatform" :disabled="!canEdit" @change="updateSelectedBuildTarget" @platform-change="updateSelectedBuildPlatform"/>
+              </template>
+              <BuildRuntimeImageField v-else
+                :value="selectedNode.config.inline_build?.runtime_image ?? selectedNode.config.runtime_image"
+                :inherited-image="selectedNode.config.inline_build ? undefined : selectedBuildPlan.runtime_image || DEFAULT_RUNTIME_IMAGE"
+                :disabled="!canEdit" @change="updateSelectedBuildRuntimeImage"
+              />
             </section>
             <PipelineTaskControls v-if="selectedTask && !['build','deploy','register_domain'].includes(selectedNode.type)" :key="selectedNode.id" :node="selectedNode" :applicationID="applicationID" :applicationName="publicMode ? undefined : editorApplication?.name" :disabled="!canEdit" :script-build="(selectedNode.config.inline_build||activeBuildPlans.find(plan=>plan.id===selectedNode?.config.build_plan_id))?.kind==='script'" :build-nodes="stages.flatMap(stage=>stage.tasks).filter(task=>task.type==='build')" @change="updateSelectedNode({},$event)"/>
             <a-divider v-if="selectedTask && !['build','deploy','register_domain'].includes(selectedNode.type)" class="node-notification-divider" />

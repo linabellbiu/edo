@@ -20,8 +20,6 @@ import (
 	"github.com/google/uuid"
 
 	"edo/internal/configuration"
-	"edo/internal/dockerengine"
-	"edo/internal/model"
 )
 
 type Timing struct {
@@ -57,7 +55,6 @@ type registration struct {
 	SecondHash string `json:"second_hash,omitempty"`
 }
 type settings struct {
-	Images map[string]string `json:"images,omitempty"`
 	Timing
 	Projects map[string]bool `json:"projects"`
 	Nodes    []registration  `json:"nodes"`
@@ -71,8 +68,7 @@ type Status struct {
 	Active   int        `json:"active"`
 }
 type View struct {
-	WorkspaceImage string `json:"workspace_image"`
-	Required       bool   `json:"required"`
+	Required bool `json:"required"`
 	Timing
 	Version int      `json:"version"`
 	Enabled bool     `json:"enabled"`
@@ -80,10 +76,9 @@ type View struct {
 	Queued  int      `json:"queued"`
 }
 type Update struct {
-	Network        string          `json:"network"`
-	Endpoints      json.RawMessage `json:"endpoints"` // 拒绝旧页面提交地址，避免误创建构建机。
-	LoadLimit      *int            `json:"load_limit"`
-	WorkspaceImage string          `json:"workspace_image"`
+	Network   string          `json:"network"`
+	Endpoints json.RawMessage `json:"endpoints"` // 拒绝旧页面提交地址，避免误创建构建机。
+	LoadLimit *int            `json:"load_limit"`
 	Timing
 	Version  *int   `json:"expected_version"`
 	Enabled  *bool  `json:"enabled"`
@@ -94,7 +89,6 @@ type Update struct {
 var (
 	ErrInvalid     = errors.New("请检查构建机名称、并发数、负载上限和时间设置，离线判定时间须大于心跳间隔")
 	ErrBusy        = errors.New("当前仍有任务，请等待结束后再删除构建机或切换执行方式")
-	ErrImage       = errors.New("请为自定义构建填写带固定版本或摘要的工具链镜像")
 	ErrMissing     = errors.New("构建机不存在或不属于当前项目")
 	ErrUnavailable = errors.New("构建机任务已失效")
 	ErrFailed      = errors.New("构建机执行失败，请检查任务日志")
@@ -152,21 +146,10 @@ func (h *Hub) Enabled(project string) bool {
 	return h.required || h.cfg.Projects[project]
 }
 
-func (h *Hub) WorkspaceImage(project string) string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.cfg.workspaceImage(project)
-}
-func (s settings) workspaceImage(project string) string {
-	if image := s.Images[project]; image != "" {
-		return image
-	}
-	return model.DefaultRuntimeImage
-}
 func (h *Hub) View(project string) View {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	v := View{WorkspaceImage: h.cfg.workspaceImage(project), Timing: h.cfg.Timing, Version: h.version, Required: h.required, Enabled: h.required || h.cfg.Projects[project], Nodes: []Status{}}
+	v := View{Timing: h.cfg.Timing, Version: h.version, Required: h.required, Enabled: h.required || h.cfg.Projects[project], Nodes: []Status{}}
 	for _, n := range h.cfg.Nodes {
 		if n.Project != project {
 			continue
@@ -217,7 +200,7 @@ func (h *Hub) Mutate(ctx context.Context, project, actor, op, id string, u Updat
 		h.mu.Unlock()
 		return nil, configuration.ErrVersionConflict
 	}
-	cfg := settings{Images: maps.Clone(h.cfg.Images), Timing: h.cfg.Timing, Projects: maps.Clone(h.cfg.Projects), Nodes: slices.Clone(h.cfg.Nodes)}
+	cfg := settings{Timing: h.cfg.Timing, Projects: maps.Clone(h.cfg.Projects), Nodes: slices.Clone(h.cfg.Nodes)}
 	index := slices.IndexFunc(cfg.Nodes, func(n registration) bool { return n.Project == project && n.ID == id })
 	projectBusy := op == "settings" && h.busyLocked(project, "")
 	h.mu.Unlock()
@@ -232,15 +215,6 @@ func (h *Hub) Mutate(ctx context.Context, project, actor, op, id string, u Updat
 		}
 		if !h.required && *u.Enabled != cfg.Projects[project] && projectBusy {
 			return nil, ErrBusy
-		}
-		if image := strings.TrimSpace(u.WorkspaceImage); image != "" {
-			if !dockerengine.ValidRuntimeImage(image) {
-				return nil, ErrImage
-			}
-			if cfg.Images == nil {
-				cfg.Images = map[string]string{}
-			}
-			cfg.Images[project] = image
 		}
 		cfg.Timing = u.Timing
 		if h.required {

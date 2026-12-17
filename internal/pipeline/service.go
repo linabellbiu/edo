@@ -47,6 +47,7 @@ var (
 	ErrApplicationExists              = errors.New("应用名称已存在")
 	ErrApplicationNotFound            = errors.New("应用不存在")
 	ErrInvalidBuildPlan               = errors.New("构建方案配置无效")
+	errBuildRuntimeImage              = errors.New("运行镜像须指定版本标签或摘要，不能使用 latest")
 	ErrInvalidBuildTarget             = errors.New("Docker target 只能填写一个阶段名，最多 128 个字符，只能包含字母、数字、下划线、点或连字符")
 	ErrInvalidBuildPlatform           = errors.New("构建平台只能选择 linux/amd64 或 linux/arm64")
 	ErrBuildPlanExists                = errors.New("构建方案名称已存在")
@@ -583,6 +584,9 @@ func normalizeBuildPlanInput(input BuildPlanInput) (BuildPlanInput, error) {
 		if input.RuntimeImage == "" {
 			input.RuntimeImage = model.DefaultRuntimeImage
 		}
+		if !dockerengine.ValidRuntimeImage(input.RuntimeImage) {
+			return input, fmt.Errorf("%w：%w", ErrInvalidBuildPlan, errBuildRuntimeImage)
+		}
 		if !validScriptEnvironmentVariables(input.EnvironmentVariables) {
 			return input, ErrInvalidScriptEnvironment
 		}
@@ -591,7 +595,7 @@ func normalizeBuildPlanInput(input BuildPlanInput) (BuildPlanInput, error) {
 			return input, ErrInvalidBuildPlan
 		}
 	}
-	validKind := (input.Kind == model.BuildPlanScript && strings.TrimSpace(input.Script) != "" && validRuntimeImageReference(input.RuntimeImage)) ||
+	validKind := (input.Kind == model.BuildPlanScript && strings.TrimSpace(input.Script) != "") ||
 		(input.Kind == model.BuildPlanDockerfile && input.DockerfilePath != "")
 	if !validResourceName(input.Name) || !validKind || input.TimeoutSeconds < 30 || input.TimeoutSeconds > 7200 ||
 		len(input.Script) > 256*1024 || utf8.RuneCountInString(input.Description) > 500 ||
@@ -623,26 +627,6 @@ func normalizeSelectedBuildPlatform(value string) (string, error) {
 		return "", ErrInvalidBuildPlatform
 	}
 	return value, nil
-}
-
-// validRuntimeImageReference 只接受固定 tag 或 digest。裸镜像名和 latest 会让
-// 同一份流水线快照在不同时间解析到不同内容，不能作为可审计的执行配置。
-func validRuntimeImageReference(value string) bool {
-	if value == "" || len(value) > 512 {
-		return false
-	}
-	named, err := distributionreference.ParseNormalizedNamed(value)
-	if err != nil {
-		return false
-	}
-	if tagged, ok := named.(distributionreference.Tagged); ok {
-		if strings.EqualFold(tagged.Tag(), "latest") {
-			return false
-		}
-		return true
-	}
-	_, ok := named.(distributionreference.Digested)
-	return ok
 }
 
 func validBuildVariables(values map[string]string) bool {

@@ -62,7 +62,19 @@ func TestBuildAgentProjectSettingsAndMachineAuth(t *testing.T) {
 	if read.Code != 200 || json.Unmarshal(read.Body.Bytes(), &status) != nil || len(status.Nodes) != 1 || !status.Nodes[0].Online || status.Nodes[0].CPU != 45 || status.Nodes[0].LoadLimit != 62 || status.Nodes[0].EffectiveCapacity != 1 || strings.Contains(read.Body.String(), result.Token) {
 		t.Fatal("构建机状态异常", read.Code)
 	}
-	update := performJSONRequest(t, router, http.MethodPut, endpoint, map[string]any{"expected_version": 1, "enabled": true, "wait_seconds": 30, "heartbeat_seconds": 4, "offline_seconds": 12, "workspace_image": "alpine:3.22"}, admin)
+	if strings.Contains(read.Body.String(), "workspace_image") {
+		t.Fatal("构建机状态不应包含运行镜像")
+	}
+	settings := map[string]any{"expected_version": 1, "enabled": true, "wait_seconds": 30, "heartbeat_seconds": 4, "offline_seconds": 12}
+	for _, legacy := range []any{"alpine:3.22", "", nil} {
+		settings["workspace_image"] = legacy
+		res := performJSONRequest(t, router, http.MethodPut, endpoint, settings, admin)
+		if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), "自定义构建") {
+			t.Fatal("旧页面提交运行镜像时应拒绝保存并提示配置位置", res.Code)
+		}
+	}
+	delete(settings, "workspace_image")
+	update := performJSONRequest(t, router, http.MethodPut, endpoint, settings, admin)
 	if update.Code != 200 || json.Unmarshal(update.Body.Bytes(), &result) != nil || !result.Settings.Enabled || result.Settings.Wait != 30 || result.Settings.Heartbeat != 4 || result.Settings.Offline != 12 {
 		t.Fatal("热更新失败", update.Code)
 	}

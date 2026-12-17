@@ -871,6 +871,10 @@ func sanitizeWorkflowNode(node *model.WorkflowNode, deploymentKinds ...model.Dep
 		}
 	}
 	node.Config.RuntimeImage = strings.TrimSpace(node.Config.RuntimeImage)
+	if node.Type == model.WorkflowNodeBuild && node.Config.InlineBuild == nil && node.Config.RuntimeImage != "" && !dockerengine.ValidRuntimeImage(node.Config.RuntimeImage) {
+		slog.Warn("构建任务运行镜像覆盖值无效", "operation", "workflow_build_runtime_override", "node_id", node.ID, "err", errBuildRuntimeImage)
+		return fmt.Errorf("%w：%w", ErrInvalidWorkflow, errBuildRuntimeImage)
+	}
 	node.Config.ToolchainLanguage = strings.ToLower(strings.TrimSpace(node.Config.ToolchainLanguage))
 	node.Config.ToolchainVersion = strings.TrimSpace(node.Config.ToolchainVersion)
 	node.Config.WorkingDirectory = strings.TrimSpace(node.Config.WorkingDirectory)
@@ -1248,7 +1252,7 @@ func (s *Service) validateWorkflowWithMode(
 				if !validScriptEnvironmentVariables(node.Config.EnvironmentVariables) {
 					issues = append(issues, WorkflowIssue{Code: "invalid_shell_task", Message: fmt.Sprintf("脚本任务“%s”的环境变量无效；CI、HOME、TMPDIR 和 EDO 流水线元数据名称由系统保留", node.Name), NodeID: node.ID, StageID: stage.ID})
 				} else if strings.TrimSpace(node.Config.Script) == "" || len(node.Config.Script) > 256*1024 || node.Config.TimeoutSeconds < 30 || node.Config.TimeoutSeconds > 7200 ||
-					!validRuntimeImageReference(node.Config.RuntimeImage) {
+					!dockerengine.ValidRuntimeImage(node.Config.RuntimeImage) {
 					issues = append(issues, WorkflowIssue{Code: "invalid_shell_task", Message: fmt.Sprintf("脚本任务“%s”的命令、超时或环境变量无效", node.Name), NodeID: node.ID, StageID: stage.ID})
 				}
 			case model.WorkflowNodeManual, model.WorkflowNodeApproval:
@@ -1850,8 +1854,14 @@ func (s *Service) newStageResolvedWorkflowRunWithDatabase(
 						s.logger.WarnContext(ctx, "构建目标阶段无效", "operation", "workflow_build_target_resolve", "node_id", current.ID, "build_plan_id", plan.ID, "err", ErrInvalidBuildTarget)
 						return ErrInvalidBuildTarget
 					}
-					buildPlans[current.ID] = buildPlanSnapshot(plan)
-					entry := buildPlans[current.ID]
+					entry := buildPlanSnapshot(plan)
+					if plan.Kind == model.BuildPlanScript {
+						resource = "自定义构建运行镜像"
+						entry.RuntimeImage = effectiveBuildRuntimeImage(current.Config, entry)
+						if !dockerengine.ValidRuntimeImage(entry.RuntimeImage) {
+							return errBuildRuntimeImage
+						}
+					}
 					entry.Outputs = current.Config.BuildOutputs
 					buildPlans[current.ID] = entry
 					resolvedBuildPlans[plan.ID] = plan
@@ -2332,7 +2342,7 @@ func buildPlanSnapshot(plan model.BuildPlan) workflowBuildPlanSnapshot {
 		snapshot.Platform = ""
 		snapshot.TargetStage = ""
 		snapshot.Workspace = true
-		snapshot.RuntimeImage, snapshot.WorkingDirectory = "", "."
+		snapshot.WorkingDirectory = "."
 	}
 	return snapshot
 }

@@ -309,6 +309,56 @@ async function linkedBuildHarness(options={}){
  const h=await harness({...options,get:r=>options.get?.(r)||(r.path==='/build-plans'?{data:{build_plans:[linkedBuildPlan]}}:r.path==='/applications/app-project-a/workflows/flow-project-a'?{data:{workflow,issues:[]}}:undefined)})
  h.state.selectNode('build');await settle();return h
 }
+const scriptPlan={...linkedBuildPlan,kind:'script',script:'npm ci',runtime_image:'node:24-alpine'}
+const scriptBuildOptions={get:r=>r.path==='/build-plans'?{data:{build_plans:[scriptPlan,{...linkedBuildPlan,id:'replacement'}]}}:undefined}
+test('自定义构建的运行镜像按任务覆盖，清空后继续继承构建方案',async t=>{
+ for(const clear of [false,true]){
+  const h=await linkedBuildHarness(scriptBuildOptions);t.after(h.stop)
+  assert.equal(h.state.selectedNode.value.config.runtime_image,undefined)
+  h.state.updateSelectedBuildRuntimeImage('node:latest')
+  await h.state.save(false)
+  assert.equal(writes(h).length,0)
+  assert.equal(h.state.propertyTab.value,'advanced')
+  assert.match(h.notifications.at(-1).text,/latest/)
+  h.state.updateSelectedBuildRuntimeImage('node:22-alpine')
+  if(clear)h.state.updateSelectedBuildRuntimeImage('')
+  assert.equal(h.state.selectedBuildPlan.value.runtime_image,'node:24-alpine')
+  await h.state.save(false)
+  const saved=writes(h).find(r=>r.method==='put').body.stages[0].tasks[0].config
+  assert.equal(saved.runtime_image,clear?undefined:'node:22-alpine')
+  assert.equal(saved.inline_build,undefined)
+  assert.equal(saved.build_plan_id,'shared-build')
+  assert.equal(writes(h).some(r=>r.path==='/build-plans'),false)
+ }
+})
+test('切换方案来源独立保留运行镜像，修改内联镜像解除旧语言绑定，镜像构建禁用该字段',async t=>{
+ const h=await linkedBuildHarness(scriptBuildOptions);t.after(h.stop)
+ const config=()=>h.state.selectedNode.value.config
+ h.state.updateSelectedBuildRuntimeImage('node:22-alpine')
+ h.state.changeBuildSource('inline')
+ assert.equal(config().runtime_image,undefined)
+ assert.equal(config().inline_build.runtime_image,'alpine:3.22')
+ h.state.updateSelectedNode({},{inline_build:{...config().inline_build,runtime_image:'node:24-alpine'},runtime_image:'node:24-alpine',toolchain_language:'nodejs',toolchain_version:'24'})
+ h.state.changeBuildSource('plan')
+ assert.equal(config().runtime_image,'node:22-alpine')
+ assert.equal(config().toolchain_language,undefined)
+ h.state.changeBuildSource('inline')
+ assert.equal(config().toolchain_language,'nodejs')
+ h.state.updateSelectedBuildRuntimeImage('node:20-alpine')
+ h.state.changeBuildSource('plan')
+ h.state.unlockBuildPlanSelection()
+ h.state.changeLibraryBuildPlan('replacement')
+ assert.equal(h.state.selectedBuildPlan.value.kind,'dockerfile')
+ h.state.updateSelectedBuildRuntimeImage('node:18-alpine')
+ assert.equal(config().runtime_image,undefined)
+ h.state.changeBuildSource('inline')
+ await h.state.save(false)
+ const saved=writes(h).find(r=>r.method==='put').body.stages[0].tasks[0].config
+ assert.equal(saved.inline_build.runtime_image,'node:20-alpine')
+ assert.equal(saved.runtime_image,undefined)
+ assert.equal(saved.toolchain_language,undefined)
+ assert.equal(saved.toolchain_version,undefined)
+})
 test('构建任务回显通用方案，修改跳到准确方案且更换需要显式解锁',async t=>{
  const h=await linkedBuildHarness({codes:[...permissions,'build_plan.update']});t.after(h.stop)
  assert.equal(h.state.buildSource(h.state.selectedNode.value),'plan')

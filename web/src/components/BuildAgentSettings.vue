@@ -27,7 +27,6 @@ interface Machine {
 interface Settings {
   version: number;
   required: boolean;
-  workspace_image: string;
   enabled: boolean;
   wait_seconds: number;
   heartbeat_seconds: number;
@@ -39,7 +38,7 @@ interface Settings {
 const props = defineProps<{ editable: boolean }>();
 const endpoint = "/settings/build-agents";
 const state = ref<Settings>();
-const form = reactive({ enabled: false, workspace_image: "", wait_seconds: 5, heartbeat_seconds: 5, offline_seconds: 10 });
+const form = reactive({ enabled: false, wait_seconds: 5, heartbeat_seconds: 5, offline_seconds: 10 });
 const node = reactive({ id: "", name: "", capacity: 1, load_limit: 90, enabled: true });
 const network = ref<AccessToken["network"]>("private");
 const invalidNode = computed(() => !node.name.trim() || !Number.isInteger(node.capacity) || node.capacity < 1 || node.capacity > 32
@@ -75,8 +74,8 @@ const request = new AbortController();
 
 function apply(data: Settings) {
   state.value = data;
-  const { enabled, workspace_image, wait_seconds, heartbeat_seconds, offline_seconds } = data;
-  Object.assign(form, { enabled, workspace_image, wait_seconds, heartbeat_seconds, offline_seconds });
+  const { enabled, wait_seconds, heartbeat_seconds, offline_seconds } = data;
+  Object.assign(form, { enabled, wait_seconds, heartbeat_seconds, offline_seconds });
   conflict.value = false;
   error.value = "";
 }
@@ -166,7 +165,6 @@ onBeforeUnmount(() => {
         <label>当前项目使用独立构建机
           <a-switch v-model:checked="form.enabled" :disabled="!editable || state.required || saving" />
         </label>
-        <label v-if="form.enabled">自定义构建工具链 <a-input v-model:value="form.workspace_image" :disabled="!editable || saving" :maxlength="512" style="width: min(270px, 100%)" /></label>
         <span v-if="state.required" class="agent-note">控制面已关闭内置构建器</span>
         <span v-else-if="form.enabled" class="agent-note">没有可用构建机时，任务排队等待</span>
       </div>
@@ -175,7 +173,7 @@ onBeforeUnmount(() => {
         <label>长轮询等待 <a-input-number v-model:value="form.wait_seconds" :min="1" :max="60" :precision="0" :disabled="!editable || saving" /> 秒</label>
         <label>心跳间隔 <a-input-number v-model:value="form.heartbeat_seconds" :min="1" :max="60" :precision="0" :disabled="!editable || saving" /> 秒</label>
         <label>离线判定 <a-input-number v-model:value="form.offline_seconds" :min="1" :max="600" :precision="0" :disabled="!editable || saving" /> 秒</label>
-        <a-button v-if="editable" type="primary" :disabled="!dirty || invalid || conflict || !form.workspace_image.trim()" :loading="saving && !editing && !removal" @click="save('put', '', form)">保存</a-button>
+        <a-button v-if="editable" type="primary" :disabled="!dirty || invalid || conflict" :loading="saving && !editing && !removal" @click="save('put', '', form)">保存</a-button>
         <span v-if="invalid" role="alert">请填写有效秒数，离线判定时间须大于心跳间隔</span>
       </div>
     </template>

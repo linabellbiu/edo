@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http/cgi"
 	"net/http/httptest"
@@ -150,19 +151,40 @@ fi`, ArtifactPath: "output"})}}
 	execute("generated-by-agent")
 	// 停掉 Git 服务、重启构建机进程，二次运行只能使用本机的对象和依赖缓存。
 	remote.Close()
-	run.ID += "-cached"
-	run.ExecutionJobID += "-cached"
-	run.RowID = 0
-	component.RowID = 0
-	component.ID += "-cached"
-	component.PipelineRunID = run.ID
-	if err := db.Create(&run).Error; err != nil {
-		t.Fatal(err)
+	nextRun := func(suffix string) {
+		t.Helper()
+		run.ID += suffix
+		run.ExecutionJobID += suffix
+		run.RowID = 0
+		component.RowID = 0
+		component.ID += suffix
+		component.PipelineRunID = run.ID
+		if err := db.Create(&run).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&component).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := db.Create(&component).Error; err != nil {
-		t.Fatal(err)
-	}
+	nextRun("-cached")
 	execute("generated-by-agent-cached")
+
+	// 同一台构建机、同一份源码，任务切换到 Node 镜像后不能复用 Alpine 的依赖缓存。
+	var next workflowSnapshot
+	if err := json.Unmarshal([]byte(run.WorkflowSnapshot), &next); err != nil {
+		t.Fatal(err)
+	}
+	plan := next.BuildPlans[node.ID]
+	plan.RuntimeImage = "node:24-bookworm-slim"
+	plan.Script = "set -eu\ntest ! -f .cache/item\nmkdir -p .cache output\nnode -p 'process.versions.node.split(\".\")[0]' > output/result\n"
+	next.BuildPlans[node.ID] = plan
+	data, err := json.Marshal(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.WorkflowSnapshot = string(data)
+	nextRun("-node")
+	execute("24\n")
 }
 
 func TestAgentPipelineDoesNotDispatchStartedJobAgain(t *testing.T) {
