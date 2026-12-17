@@ -48,7 +48,7 @@ case "$*" in
   *" network inspect "*) echo '{"name":"bridge","config":[{"subnet":"172.17.0.0/16"}]}' ;;
   *" config --format json") echo "$PROJECT" ;;
   *"/networks.json config --quiet"|*"/networks.json up -d --no-build --wait"|*"/networks.json run --rm -T register --if-missing") ;;
-  *" ps --all --quiet "*|*" stop "*) ;;
+  *" ps --all --quiet "*|*" stop "*|*" pull api web"|*" pull agent") ;;
   *) exit 42 ;;
 esac
 `)
@@ -71,10 +71,11 @@ esac
 	}
 	const project = `{"name":"qa","networks":{"edo":{"name":"qa_edo"},"edo-builder":{"name":"qa_builder"}}}`
 	for _, role := range []string{"", "control ", "agent "} {
-		for _, action := range []string{"start", "check", "restart"} {
+		for _, action := range []string{"start", "check", "restart", "upgrade"} {
 			calls := run(role+action, project, "")
 			if !strings.Contains(calls, " network inspect ") ||
-				strings.Contains(calls, " run --rm -T register --if-missing") != (role == "agent " && action == "start") ||
+				strings.Contains(calls, " run --rm -T register --if-missing") != (role == "agent " && (action == "start" || action == "upgrade")) ||
+				strings.Contains(calls, " pull ") != (action == "upgrade") ||
 				strings.Contains(calls, "/networks.json up -d --no-build --wait") != (action != "check") ||
 				strings.Contains(calls, "/networks.json config --quiet") != (action != "start") {
 				t.Fatalf("%s%s 未按预期检查网络和启动：%s", role, action, calls)

@@ -55,12 +55,13 @@ ARG EDO_ALPINE_MIRROR=https://dl-cdn.alpinelinux.org
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
-# 健康检查使用 Alpine 自带 wget，运行层仅安装 CA 证书与时区数据。
+# 提供内置健康检查的统一命令入口，保留 /app/edo 供启动脚本使用。
 RUN sed -i "s|https://dl-cdn.alpinelinux.org|${EDO_ALPINE_MIRROR}|g" /etc/apk/repositories \
     && apk add --no-cache ca-certificates tzdata \
     && addgroup -g 10001 -S edo \
     && adduser -u 10001 -S -G edo -H -h /app -s /sbin/nologin edo \
     && mkdir -p /app/data /app/agent-auth \
+    && ln -s /app/edo /usr/local/bin/edo \
     && chmod 700 /app/agent-auth \
     && chown -R edo:edo /app
 WORKDIR /app

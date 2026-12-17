@@ -2,6 +2,8 @@ package main
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -149,6 +151,52 @@ func TestProductionComposeSeparatesWebAndAPI(t *testing.T) {
 	}
 	if !slices.Contains(api.Volumes, "./data:/app/data") || !slices.Contains(migrate.Volumes, "./data:/app/data") || !slices.Equal(builder.Networks, []string{"edo-builder"}) {
 		t.Fatal("数据库持久化与构建器网络隔离必须保留")
+	}
+}
+
+func TestAPIHealthcheckUsesImageCapabilities(t *testing.T) {
+	probe := separationComposeServices(t, "docker-compose.yml")["api"].Healthcheck.Test
+	if len(probe) != 2 || probe[0] != "CMD-SHELL" || !strings.Contains(separationReadFile(t, "Dockerfile"), "ln -s /app/edo /usr/local/bin/edo") {
+		t.Fatal("正式 API 必须提供内置探针和缓存镜像检查入口")
+	}
+	dev := separationComposeServices(t, "deploy/compose.dev.yml")["api"].Healthcheck.Test
+	if !slices.Equal(dev, []string{"CMD", "/out/edo", "healthcheck"}) {
+		t.Fatal("开发镜像必须直接调用 Go 就绪检查")
+	}
+	for _, tc := range []struct {
+		name, tools, want string
+		fail              bool
+	}{
+		{"内置探针", "edo", "edo healthcheck", false},
+		{"内置探针失败不回退", "edo curl wget", "edo healthcheck", true},
+		{"旧版 Debian", "curl", "curl ", false},
+		{"旧版 Alpine", "wget", "wget ", false},
+		{"缺少检查工具", "", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			for name := range strings.FieldsSeq(tc.tools) {
+				body := "#!/bin/sh\necho " + name + " \"$@\"\n"
+				if name == "edo" && tc.fail {
+					body += "exit 1\n"
+				}
+				if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			script := strings.ReplaceAll(probe[1], "$$", "$")
+			script = strings.ReplaceAll(script, "/usr/local/bin/edo", filepath.Join(root, "edo"))
+			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", script)
+			cmd.Env = []string{"PATH=" + root}
+			out, err := cmd.Output()
+			got := strings.TrimSpace(string(out))
+			if (err != nil) != tc.fail || !strings.HasPrefix(got, tc.want) || strings.Contains(got, "\n") {
+				t.Fatalf("检查命令错误 %q，退出结果 %v", got, err)
+			}
+			if (tc.tools == "wget" || tc.tools == "curl") && !strings.HasSuffix(got, "http://127.0.0.1:8080/api/v1/health/ready") {
+				t.Fatalf("缓存镜像必须检查同一就绪地址，实际命令 %q", got)
+			}
+		})
 	}
 }
 

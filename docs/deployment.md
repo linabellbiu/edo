@@ -31,6 +31,7 @@ cd edo
 | 操作 | 单机（含构建器） | 控制面 | 独立构建机 |
 | --- | --- | --- | --- |
 | 使用成品镜像启动 | `./edo.sh start` | `./edo.sh control start` | `./edo.sh agent start` |
+| 拉取成品镜像并升级 | `./edo.sh upgrade` | `./edo.sh control upgrade` | `./edo.sh agent upgrade` |
 | 源码构建并启动 | `./edo.sh build start` | `./edo.sh control build start` | `./edo.sh agent build start` |
 | 重启 | `./edo.sh restart` | `./edo.sh control restart` | `./edo.sh agent restart` |
 | 停止 | `./edo.sh stop` | `./edo.sh control stop` | `./edo.sh agent stop` |
@@ -104,7 +105,20 @@ curl --fail http://localhost:8080/api/v1/health/ready
 
 ## 更新发布
 
-更新前确认没有运行中的任务，保留原项目名、配置、挂载与密钥。要构建并运行 `main` 分支最新源码，在仓库根目录执行以下命令。
+升级前先暂停接单并等待运行中的任务结束。保留原项目名、配置、挂载和密钥。Git 安装首次使用新脚本时，在原部署目录执行 `git pull --ff-only origin main`。后续只需更新镜像时，按原角色执行上表的 `upgrade` 命令。
+
+例如，控制面使用以下命令升级和验证。
+
+```sh
+./edo.sh control upgrade
+./edo.sh control status
+```
+
+`upgrade` 先检查配置和网络，再拉取 Compose 中指定的镜像。单机和控制面拉取 API、Web，迁移与 API 共用镜像。独立构建机只拉取 Agent 镜像，复用已有登记。检查或拉取失败时原容器保持运行。拉取成功后由 Compose 应用变更并等待就绪，期间可能短暂中断服务。固定版本部署要先更新发布包或镜像标签。
+
+`start` 会复用本地已有镜像，适合离线启动。新 API 镜像内置 `edo healthcheck`，仅访问容器内的就绪接口。使用旧缓存镜像时，检查会选用该镜像已有的 HTTP 工具。
+
+需要从源码构建时，在仓库根目录执行以下命令。
 
 ```sh
 git pull --ff-only origin main
@@ -114,7 +128,7 @@ curl --fail http://localhost:8080/api/v1/health/ready
 ```
 
 - 使用发布包时，在原部署目录更新包内文件，保留 `.env` 和 `data/`，再按[原角色](#脚本命令速查)执行 `start`。分开部署时，控制面和构建机使用同一版本。
-- 使用仓库默认成品镜像的单机部署，更新同一标签时先执行 `docker compose pull api web`，再执行 `./edo.sh start`。有自定义 Compose 文件的部署沿用原来的 `-f` 参数和镜像来源。
+- 有自定义 Compose 文件的部署沿用原来的 `-f` 参数和镜像来源。
 - PostgreSQL 跨大版本升级需先 `pg_dump -Fc` 导出，再用 `pg_restore` 导入新库。
 - systemd 独立部署可参考 [EDO 保护发布](../tools/release-activate/README.md)。
 

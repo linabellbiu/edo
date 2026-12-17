@@ -87,6 +87,10 @@ func run() error {
 	if len(os.Args) > 1 {
 		command = os.Args[1]
 	}
+	if command == "healthcheck" {
+		// 探针独立于业务配置、密钥和日志目录，只访问容器内的就绪接口。
+		return checkReadiness("http://127.0.0.1:8080/api/v1/health/ready", 4*time.Second)
+	}
 	if command == "agent" {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
@@ -131,8 +135,36 @@ func run() error {
 	case "legacy-import":
 		return runLegacyImport(ctx, cfg, logger, os.Args[2:])
 	default:
-		return fmt.Errorf("未知启动命令 %q，可用命令: server、agent、migrate、admin、legacy-import、version", command)
+		return fmt.Errorf("未知启动命令 %q，可用命令: server、agent、migrate、admin、legacy-import、version、healthcheck", command)
 	}
+}
+
+func checkReadiness(endpoint string, timeout time.Duration) error {
+	client := &http.Client{
+		Timeout:       timeout,
+		Transport:     &http.Transport{DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Get(endpoint)
+	if err != nil {
+		slog.Error("访问就绪接口失败", "operation", "healthcheck", "err", err)
+		return errors.New("无法访问本机就绪接口")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		slog.Error("就绪接口返回异常状态码", "operation", "healthcheck", "http_status", resp.StatusCode)
+		return errors.New("服务尚未就绪")
+	}
+	var result struct {
+		Status string `json:"status"`
+	}
+	err = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&result)
+	// 可选构建器离线时 API 仍可用，与服务端就绪语义一致。
+	if err != nil || (result.Status != "ok" && result.Status != "degraded") {
+		slog.Error("就绪接口未返回可用状态", "operation", "healthcheck", "err", err)
+		return errors.New("服务尚未就绪")
+	}
+	return nil
 }
 
 func loadRuntimeEnvironmentFile(path string) error {

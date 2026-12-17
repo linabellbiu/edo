@@ -10,9 +10,11 @@ usage() {
   单机           ./edo.sh start            ./edo.sh build start
   控制面         ./edo.sh control start    ./edo.sh control build start
   独立构建机     ./edo.sh agent start      ./edo.sh agent build start
+  升级成品镜像   ./edo.sh upgrade          ./edo.sh control upgrade    ./edo.sh agent upgrade
   重新登记       ./edo.sh agent register
 
   start        使用 Compose 配置的镜像启动，缺少时拉取
+  upgrade      检查网络，拉取当前角色的成品镜像并启动
   build start  先构建镜像再启动，仅限源码目录
   build        仅准备镜像，源码目录构建，发布包拉取
   restart      沿用上次的镜像来源，重启应用并重读配置
@@ -44,7 +46,7 @@ if [ "$role" = agent ]; then
   build_file=deploy/compose.agent-build.yml
 fi
 case "$action" in
-  start|restart|check|build|status|logs|stop) ;;
+  start|upgrade|restart|check|build|status|logs|stop) ;;
   register)
     if [ "$role" != agent ]; then usage >&2; exit 2; fi
     if [ -s ./edo-agent-token ]; then
@@ -104,15 +106,17 @@ if "$source_build"; then
 fi
 
 case "$action" in
-  build|start)
+  build|start|upgrade)
     if "$source_build"; then
       # up 自带网络检查，源码构建前先检查以免白跑。migrate 复用 api。
       if [ "$action" = start ]; then compose check; fi
       compose build $apps
-    elif [ "$action" = build ]; then
+    elif [ "$action" = build ] || [ "$action" = upgrade ]; then
+      # 先完成检查和拉取，任一步失败都不停止当前服务。
+      if [ "$action" = upgrade ]; then compose check; fi
       compose pull $apps
     fi
-    if [ "$action" = start ]; then
+    if [ "$action" != build ]; then
       if [ "$role" = agent ] && [ ! -s ./edo-agent-token ]; then register_agent --if-missing; fi
       compose up -d --no-build --wait
     fi ;;

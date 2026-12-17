@@ -162,7 +162,16 @@ services:
       docker-builder:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/v1/health/ready"]
+      # 新镜像直接执行内置探针。只有升级前的缓存镜像才使用原有 HTTP 工具。
+      test:
+        - CMD-SHELL
+        - |
+          if [ -x /usr/local/bin/edo ]; then exec /usr/local/bin/edo healthcheck; fi
+          url=http://127.0.0.1:8080/api/v1/health/ready
+          if command -v curl >/dev/null; then exec curl --noproxy '*' -fsS -o /dev/null "$$url"; fi
+          if command -v wget >/dev/null; then exec wget -Y off -q -O /dev/null "$$url"; fi
+          echo '当前 API 镜像缺少健康检查命令，请使用对应角色的 upgrade 更新镜像' >&2
+          exit 1
       interval: 15s
       timeout: 5s
       retries: 5

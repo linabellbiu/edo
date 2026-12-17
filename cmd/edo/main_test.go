@@ -5,6 +5,8 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +21,48 @@ import (
 	"edo/internal/config"
 	"edo/internal/testutil"
 )
+
+func TestCheckReadiness(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		code      int
+		body      string
+		wantReady bool
+	}{
+		{"正常", 200, `{"status":"ok"}`, true},
+		{"可选构建器离线", 200, `{"status":"degraded"}`, true},
+		{"依赖不可用", 503, `{"status":"failed"}`, false},
+		{"错误状态", 200, `{"status":"failed"}`, false},
+		{"跳转到成功页面", 302, "", false},
+		{"无效响应", 200, "unexpected response", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/redirect" {
+					_, _ = io.WriteString(w, `{"status":"ok"}`)
+					return
+				}
+				w.Header().Set("Location", "/redirect")
+				w.WriteHeader(tc.code)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			if err := checkReadiness(server.URL, time.Second); (err == nil) != tc.wantReady {
+				t.Fatalf("期望就绪=%v，实际错误=%v", tc.wantReady, err)
+			}
+		})
+	}
+}
+
+func TestCheckReadinessTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	if err := checkReadiness(server.URL, 50*time.Millisecond); err == nil {
+		t.Fatal("就绪检查超时必须失败")
+	}
+}
 
 func TestLoadRuntimeEnvironmentFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".env")

@@ -35,6 +35,7 @@ case "$*" in
     if [ "$FILES" = unavailable ]; then exit 1; fi
     echo "$FILES" ;;
   *" build "*) if [ "$FAIL" = build ]; then exit 1; fi ;;
+  *" pull "*) if [ "$FAIL" = pull ]; then exit 1; fi ;;
 esac
 `)
 	write("edo-compose", `#!/bin/sh
@@ -82,7 +83,7 @@ esac
 	}
 	help := strings.Join(run("--help", true), "\n")
 	for _, role := range []string{"", "control ", "agent "} {
-		for _, action := range []string{"start", "build start"} {
+		for _, action := range []string{"start", "build start", "upgrade"} {
 			if !strings.Contains(help, "./edo.sh "+role+action) {
 				t.Fatalf("缺少启动说明 %s%s", role, action)
 			}
@@ -92,6 +93,7 @@ esac
 		"down", "stop -v", "control", "agent", "control down", "other stop", "agent stop -v",
 		"register", "control register", "agent register extra", "agent start extra",
 		"build stop", "build restart", "start build", "build start -d", "control build logs", "agent build start --pull",
+		"build upgrade", "control upgrade --force", "agent upgrade extra",
 	} {
 		check(args, false)
 	}
@@ -113,6 +115,9 @@ esac
 	check("check", true, guard+base+"check")
 	check("control build", true, direct+control+"pull api web")
 	check("control start", true, guard+control+up)
+	check("upgrade", true, guard+base+"check", direct+base+"pull api web", guard+base+up)
+	check("control upgrade", true, guard+control+"check", direct+control+"pull api web", guard+control+up)
+	check("agent upgrade", true, guard+agent+"check", direct+agent+"pull agent", guard+agent+ensure, guard+agent+up)
 	check("agent build", true, direct+agent+"pull agent")
 	check("agent check", true, guard+agent+"check")
 	check("agent register", true, direct+agent+"ps --all --quiet agent", guard+agent+register)
@@ -133,6 +138,7 @@ esac
 	write("docker-compose.override.yml", "")
 	const override = "-f docker-compose.override.yml "
 	check("start", true, guard+base+override+up)
+	check("upgrade", true, guard+base+override+"check", direct+base+override+"pull api web", guard+base+override+up)
 	check("control check", true, guard+control+"check")
 	write("Dockerfile", "")
 	for _, dir := range []string{"deploy", "web"} {
@@ -186,8 +192,13 @@ esac
 		check(tc.role+"restart", true, ps, inspect, guard+img+"check", direct+img+stop, guard+img+up)
 		files += ",/EDO test/deploy/" + tc.overlay + ",/tmp/networks.json"
 		check(tc.role+"restart", true, ps, inspect, guard+src+"check", direct+src+stop, guard+src+up)
+		// 即使有源码，upgrade 也只拉取此角色的发布镜像，保留现有环境及登记方式。
+		check(tc.role+"upgrade", true, guard+img+"check", direct+img+"pull "+tc.apps, guard+img+up)
+		fail = "pull"
+		check(tc.role+"upgrade", false, guard+img+"check", direct+img+"pull "+tc.apps)
 		// 未能定位镜像来源、配置检查或构建失败时，不停已有服务，也不回退到成品镜像。
 		fail = "guard"
+		check(tc.role+"upgrade", false, guard+img+"check")
 		check(tc.role+"restart", false, ps, inspect, guard+src+"check")
 		check(tc.role+"start", false, guard+img+up)
 		check(tc.role+"build start", false, guard+src+"check")

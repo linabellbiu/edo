@@ -10,12 +10,15 @@
 | --- | --- | --- |
 | 使用成品镜像启动 | `./edo.sh control start` | `./edo.sh agent start` |
 | 源码构建并启动 | `./edo.sh control build start` | `./edo.sh agent build start` |
+| 拉取成品镜像并升级 | `./edo.sh control upgrade` | `./edo.sh agent upgrade` |
 | 重启并重读配置 | `./edo.sh control restart` | `./edo.sh agent restart` |
 | 停止（保留卷） | `./edo.sh control stop` | `./edo.sh agent stop` |
 | 仅准备镜像 | `./edo.sh control build` | `./edo.sh agent build` |
 | 状态 / 日志 / 检查 | `status` / `logs` / `check` | `status` / `logs` / `check` |
 
-`build` 单独执行时，源码目录只构建，发布包只拉取。发布包不支持 `build start`。`restart` 沿用现有容器的镜像来源。控制面和构建机默认项目名分别为 `edo` 与 `edo-agent`。同机联调请使用独立目录或 `.env.agent`。停止或重启前先暂停接单并等待运行中任务结束。
+`build` 单独执行时，源码目录只构建，发布包只拉取。发布包不支持 `build start`。`restart` 沿用现有容器的镜像来源。控制面和构建机默认项目名分别为 `edo` 与 `edo-agent`。同机联调请使用独立目录或 `.env.agent`。停止、重启或升级前先暂停接单并等待运行中任务结束。
+
+`upgrade` 先检查网络，再拉取对应角色的成品镜像并启动。先升级控制面，再逐台升级构建机，保留已有登记。使用固定版本发布包时，先将两端的部署文件更新到同一版本。
 
 ## 启动控制面
 
