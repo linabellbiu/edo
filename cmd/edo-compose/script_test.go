@@ -105,6 +105,8 @@ esac
 	const legacy = "-f deploy/compose.agent-legacy.yml "
 	const register = "run --rm -T register"
 	const ensure = register + " --if-missing"
+	const prepare = "pull --policy missing agent docker-builder"
+	const dind = "pull --policy missing docker-builder"
 	const up = "up -d --no-build --wait"
 	const direct = "docker compose "
 	const guard = "guard "
@@ -117,15 +119,18 @@ esac
 	check("control start", true, guard+control+up)
 	check("upgrade", true, guard+base+"check", direct+base+"pull api web", guard+base+up)
 	check("control upgrade", true, guard+control+"check", direct+control+"pull api web", guard+control+up)
-	check("agent upgrade", true, guard+agent+"check", direct+agent+"pull agent", guard+agent+ensure, guard+agent+up)
+	check("agent upgrade", true, guard+agent+"check", direct+agent+"pull agent", direct+agent+dind, guard+agent+ensure, guard+agent+up)
 	check("agent build", true, direct+agent+"pull agent")
 	check("agent check", true, guard+agent+"check")
-	check("agent register", true, direct+agent+"ps --all --quiet agent", guard+agent+register)
-	check("agent start", true, guard+agent+ensure, guard+agent+up)
+	check("agent register", true, direct+agent+"ps --all --quiet agent", direct+agent+prepare, guard+agent+register)
+	check("agent start", true, direct+agent+prepare, guard+agent+ensure, guard+agent+up)
 	check("agent start --url http://lan.example", false)
 	check("control start --url http://lan.example", false)
+	fail = "pull"
+	check("agent start", false, direct+agent+prepare)
+	check("agent register", false, direct+agent+"ps --all --quiet agent", direct+agent+prepare)
 	fail = "register"
-	check("agent start", false, guard+agent+ensure)
+	check("agent start", false, direct+agent+prepare, guard+agent+ensure)
 	fail = ""
 	write("edo-agent-token", "test.registration")
 	check("agent start", true, guard+agent+legacy+up)
@@ -158,10 +163,12 @@ esac
 	}
 	check("agent build", true, direct+agent+agentSource+"build agent")
 	check("agent stop", true, direct+agent+"stop")
-	check("agent start", true, guard+agent+ensure, guard+agent+up)
-	check("agent build start", true, guard+agent+agentSource+"check", direct+agent+agentSource+"build agent", guard+agent+agentSource+ensure, guard+agent+agentSource+up)
+	check("agent start", true, direct+agent+prepare, guard+agent+ensure, guard+agent+up)
+	check("agent build start", true, guard+agent+agentSource+"check", direct+agent+agentSource+"build agent", direct+agent+agentSource+dind, guard+agent+agentSource+ensure, guard+agent+agentSource+up)
+	fail = "pull"
+	check("agent build start", false, guard+agent+agentSource+"check", direct+agent+agentSource+"build agent", direct+agent+agentSource+dind)
 	fail = "register"
-	check("agent build start", false, guard+agent+agentSource+"check", direct+agent+agentSource+"build agent", guard+agent+agentSource+ensure)
+	check("agent build start", false, guard+agent+agentSource+"check", direct+agent+agentSource+"build agent", direct+agent+agentSource+dind, guard+agent+agentSource+ensure)
 	fail = ""
 	write("edo-agent-token", "test.registration")
 	write(".env.agent", "EDO_AGENT_URL=https://control.example.org")

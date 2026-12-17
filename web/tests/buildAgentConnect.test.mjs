@@ -26,7 +26,13 @@ test('添加构建机只提交令牌类型，默认内网且不读取浏览器�
     await state.save('post', '', state.node)
     assert.deepEqual(calls[0], { id: '', name: '公网机', capacity: 1, load_limit: 90, enabled: true, network: 'public', expected_version: 1 })
     assert.deepEqual(state.issued.value, {network:'public', token:'fixture.public'})
-    state.issued.value = undefined
+    assert.equal(state.editing.value, true)
+    assert.equal(state.locked.value, true)
+    await state.save('post', '', state.node)
+    assert.equal(calls.length, 1)
+    state.closeEditor()
+    assert.equal(state.editing.value, false)
+    assert.equal(state.issued.value, undefined)
     state.edit()
     assert.equal(state.network.value, 'private')
     state.node.name = '内网机'
@@ -41,7 +47,7 @@ test('添加构建机只提交令牌类型，默认内网且不读取浏览器�
   }
 })
 
-function connect({ success = true, publicOnly = false } = {}) {
+function connect({ success = true, publicOnly = false, pending = false } = {}) {
   const source = readFileSync(new URL('../src/components/BuildAgentConnect.vue', import.meta.url), 'utf8')
   const script = compileScript(parse(source).descriptor, { id: 'build-agent-connect' }).content
   const output = ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
@@ -59,15 +65,22 @@ function connect({ success = true, publicOnly = false } = {}) {
   new Function('require', 'exports', 'document', output)(name => modules[name], exports, document)
   const token = publicOnly ? 'fixture.public' : 'fixture.secret'
   const access = { network: publicOnly ? 'public' : 'private', token }
-  const state = exports.default.setup({ access }, { expose() {}, emit() {} })
-  return { state, copied, nodes, notices, token }
+  const events = []
+  let creates = 0
+  const props = vue.reactive({
+    network: access.network, access: pending ? undefined : access,
+    saving: false, disabled: false,
+    create: async () => { creates++; props.access = access },
+  })
+  const state = exports.default.setup(props, { expose() {}, emit: (...args) => events.push(args) })
+  return { state, copied, nodes, notices, token, props, events, creates: () => creates }
 }
 
 test('接入命令仅启动交互流程，令牌单独复制且用完清除', async () => {
   const { state, copied, nodes, notices, token } = connect()
   assert.equal(state.command.value, './edo.sh agent start')
   state.mode.value = 'compose'
-  const command = 'docker compose -f docker-compose.agent.yml run --rm register &&\ndocker compose -f docker-compose.agent.yml up -d'
+  const command = 'docker compose -f docker-compose.agent.yml pull --policy missing agent docker-builder &&\ndocker compose -f docker-compose.agent.yml run --rm register --if-missing &&\ndocker compose -f docker-compose.agent.yml up -d'
   assert.equal(state.command.value, command)
   state.commandText.value = { textContent: state.command.value }
   await state.copy('命令')
@@ -85,7 +98,7 @@ test('复制失败也清除临时明文，不误报成功', async () => {
 })
 
 
-test('确认弹窗只显示和复制已签发的令牌，切换启动方式不会切换令牌', async () => {
+test('同一弹窗只显示和复制已签发的令牌，切换启动方式不会切换令牌', async () => {
   for (const publicOnly of [false,true]) {
     const { state, copied, token } = connect({publicOnly})
     assert.equal(state.scope.value, publicOnly ? '公网' : '内网')
@@ -94,6 +107,38 @@ test('确认弹窗只显示和复制已签发的令牌，切换启动方式不�
     await state.copy('令牌')
     assert.deepEqual(copied, [token, token])
   }
+})
+
+test('创建时一次签发并复制，复制失败留在原处重试且不能更换已签发的范围', async () => {
+  const { state, props, events, copied, token, notices, nodes, creates } = connect({pending:true, success:false})
+  props.disabled = true
+  await state.createAndCopy()
+  assert.equal(creates(), 0)
+  props.disabled = false
+  props.saving = true
+  await state.createAndCopy()
+  state.chooseNetwork('public')
+  assert.deepEqual(events, [])
+  props.saving = false
+  state.chooseNetwork('private')
+  await state.createAndCopy()
+  state.chooseNetwork('public')
+  props.disabled = true
+  await state.createAndCopy()
+  assert.deepEqual(events, [['update:network','private']])
+  assert.equal(creates(), 1)
+  assert.deepEqual(copied, [token,token])
+  assert.equal(nodes.size, 0)
+  assert.ok(notices.every(text => text.includes('复制失败')))
+})
+
+test('令牌类型和一次性令牌在添加表单同一个弹窗，编辑不签发', () => {
+  const source = name => readFileSync(new URL('../src/components/'+name+'.vue', import.meta.url),'utf8')
+  const editor = source('BuildAgentSettings')
+  const connect = source('BuildAgentConnect')
+  assert.match(editor, /<a-modal\b[^]*?<BuildAgentConnect v-if="editing && !node.id"[^]*?<\/a-modal>/)
+  assert.doesNotMatch(connect, /<a-modal|下一步/)
+  assert.match(connect, /aria-label="令牌类型"[^]*?<a-input-password[^]*?创建并复制令牌/)
 })
 
 test('表单和接入步骤不再展示或自动填入控制面地址', () => {

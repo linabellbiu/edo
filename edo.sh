@@ -79,6 +79,13 @@ compose() {
 }
 
 register_agent() {
+  # 登记成功会持久化令牌。先拉齐 Agent 和 DinD，避免输入后才发现镜像不可用。
+  # 源码模式使用本地构建的 Agent，upgrade 已经显式拉取过 Agent。
+  if "$source_build" || [ "$action" = upgrade ]; then
+    compose pull --policy missing docker-builder
+  else
+    compose pull --policy missing agent docker-builder
+  fi
   set -- register "$@"
   if [ ! -t 0 ]; then set -- -T "$@"; fi
   compose run --rm "$@"

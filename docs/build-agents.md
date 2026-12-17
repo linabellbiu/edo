@@ -30,15 +30,16 @@
 
 ## 接入一台内网构建机
 
-1. 在目标项目进入「系统设置 → 构建设置 → 添加构建机」（需要 `config.update` 权限），设置名称、最大并发（1–32）和负载上限。选择**内网令牌**（默认）或**公网令牌**，保存后复制唯一签发的令牌。关闭弹窗后无法再次查看。
-2. 在构建机的同版本 EDO 目录执行 `./edo.sh agent start`，在终端输入控制面地址并回车，例如 `http://192.168.1.10:8080` 或 `https://edo.example.com`。请替换为真实地址。
-3. 粘贴令牌并回车，输入不回显。验证通过后启动 Agent 与本机 DinD。后续启动无需重复输入。
+1. 在目标项目进入「系统设置 → 构建设置 → 添加构建机」（需要 `config.update` 权限），填写名称、最大并发（1–32）和负载上限。在同一弹窗中复制启动命令。
+2. 在构建机的同版本 EDO 目录执行 `./edo.sh agent start`。脚本会先拉取缺少的 Agent 和 DinD 镜像，已有镜像可直接复用。镜像就绪后，在终端输入控制面地址并回车，例如 `http://192.168.1.10:8080` 或 `https://edo.example.com`。请替换为真实地址。
+3. 在原弹窗选择**内网令牌**（默认）或**公网令牌**，点击「创建并复制令牌」。在终端粘贴令牌并回车，输入不回显。复制失败可在原处重试，关闭弹窗后无法再次查看。验证通过后启动 Agent 与本机 DinD，后续启动无需重复输入。
 4. 返回「构建设置」确认在线，按项目启用独立构建机。用 `./edo.sh agent logs` 查看连接状态。
 
-直接使用 Docker Compose 时，在同一目录执行以下命令，按提示输入地址，再粘贴令牌。后续启动只需执行第二行。
+直接使用 Docker Compose 时，在同一目录执行以下命令，按提示输入地址，再粘贴令牌。后续启动只需执行最后一行。
 
 ```sh
-docker compose -f docker-compose.agent.yml run --rm register &&
+docker compose -f docker-compose.agent.yml pull --policy missing agent docker-builder &&
+docker compose -f docker-compose.agent.yml run --rm register --if-missing &&
 docker compose -f docker-compose.agent.yml up -d
 ```
 

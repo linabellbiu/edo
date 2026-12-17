@@ -42,12 +42,16 @@ const state = ref<Settings>();
 const form = reactive({ enabled: false, workspace_image: "", wait_seconds: 5, heartbeat_seconds: 5, offline_seconds: 10 });
 const node = reactive({ id: "", name: "", capacity: 1, load_limit: 90, enabled: true });
 const network = ref<AccessToken["network"]>("private");
-const networks = [{ label: "内网令牌", value: "private" }, { label: "公网令牌", value: "public" }];
 const invalidNode = computed(() => !node.name.trim() || !Number.isInteger(node.capacity) || node.capacity < 1 || node.capacity > 32
   || !Number.isInteger(node.load_limit) || node.load_limit < 1 || node.load_limit > 100);
 const editing = ref(false), saving = ref(false), loading = ref(false);
 const issued = ref<AccessToken>();
-watch(() => props.editable, editable => { if (!editable) issued.value = undefined; });
+const locked = computed(() => saving.value || !!issued.value);
+function closeEditor() {
+  issued.value = undefined;
+  editing.value = false;
+}
+watch(() => props.editable, editable => { if (!editable) closeEditor(); }, { flush: "sync" });
 const error = ref(""), conflict = ref(false);
 const invalid = computed(() => ![form.wait_seconds, form.heartbeat_seconds, form.offline_seconds].every(n => Number.isInteger(n) && n > 0)
   || form.wait_seconds > 60 || form.heartbeat_seconds > 60 || form.offline_seconds > 600 || form.offline_seconds <= form.heartbeat_seconds);
@@ -84,6 +88,7 @@ async function load(manual = true) {
   }
 }
 function edit(item?: Machine) {
+  issued.value = undefined;
   if (!item) network.value = "private";
   Object.assign(node, item ? { id: item.id, name: item.name, enabled: item.enabled, capacity: item.capacity, load_limit: item.load_limit }
     : { id: "", name: "", capacity: 1, load_limit: 90, enabled: true });
@@ -91,6 +96,7 @@ function edit(item?: Machine) {
 }
 async function save(method: "post" | "put" | "delete", id: string, values: object) {
   if (disposed || !props.editable || !state.value || saving.value || conflict.value) return;
+  if (method === "post" && (!editing.value || issued.value || invalidNode.value)) return;
   saving.value = true;
   loading.value = false;
   reading = false;
@@ -100,11 +106,14 @@ async function save(method: "post" | "put" | "delete", id: string, values: objec
       url: endpoint + (id ? "/" + id : ""), method,
       data: { ...values, ...(method === "post" ? { network: network.value } : {}), expected_version: state.value.version },
     });
-    if (disposed || !props.editable) return;
+    if (disposed || !props.editable || (method === "post" && !editing.value)) return;
     apply(data.settings);
-    editing.value = false;
-    if (method === "post" && data.token && data.network === network.value) issued.value = { token: data.token, network: data.network };
-    else if (method === "post") message.error("控制面未返回接入令牌，请检查版本是否一致");
+    if (method === "post" && data.token && data.network === network.value) {
+      issued.value = { token: data.token, network: data.network };
+      return;
+    }
+    closeEditor();
+    if (method === "post") message.error("控制面未返回匹配的接入令牌，请检查版本是否一致");
     else message.success(method === "delete" ? "已移除构建机" : "已保存");
   } catch (err) {
     if (!disposed) message.error(apiErrorMessage(err));
@@ -197,26 +206,25 @@ onBeforeUnmount(() => {
         </template>
       </a-table-column>
     </a-table>
-    <a-modal v-model:open="editing" :title="node.id ? '编辑构建机' : '添加构建机'" :width="400" :confirm-loading="saving"
-      :mask-closable="false" :closable="!saving" :keyboard="!saving" :cancel-button-props="{ disabled: saving }"
-      :ok-button-props="{ disabled: invalidNode || conflict }" ok-text="保存" cancel-text="取消"
-      @ok="save(node.id ? 'put' : 'post', node.id, node)">
-      <a-form layout="vertical">
-        <a-form-item label="名称"><a-input v-model:value="node.name" :maxlength="64" /></a-form-item>
-        <a-form-item v-if="!node.id" label="令牌类型" :extra="network === 'private' ? '仅可连接内网控制面。' : '仅可连接公网控制面，建议使用 HTTPS。'">
-          <a-segmented v-model:value="network" :disabled="saving" :options="networks" aria-label="令牌类型" />
-        </a-form-item>
-        <div class="agent-controls">
-          <a-form-item label="最大并发"><a-input-number v-model:value="node.capacity" :min="1" :max="32" :precision="0" /></a-form-item>
-          <a-form-item label="负载上限"><a-input-number v-model:value="node.load_limit" :min="1" :max="100" :precision="0" /> %</a-form-item>
-          <a-form-item label="接收新任务"><a-switch v-model:checked="node.enabled" /></a-form-item>
+    <a-modal v-if="editable" :open="editing" :title="node.id ? '编辑构建机' : '添加构建机'" :width="576" centered
+      :mask-closable="false" :closable="!saving" :keyboard="!saving" :footer="null" destroy-on-close @cancel="closeEditor">
+      <div class="machine-editor">
+        <a-form class="machine-fields" layout="vertical" name="build-agent" :model="node" :disabled="locked">
+          <a-form-item label="名称" name="name"><a-input v-model:value="node.name" :maxlength="64" autocomplete="off" /></a-form-item>
+          <a-form-item label="最大并发" name="capacity"><a-input-number v-model:value="node.capacity" :min="1" :max="32" :precision="0" /></a-form-item>
+          <a-form-item label="负载上限 (%)" name="load_limit"><a-input-number v-model:value="node.load_limit" :min="1" :max="100" :precision="0" /></a-form-item>
+          <a-form-item label="接收新任务" name="enabled"><a-switch v-model:checked="node.enabled" /></a-form-item>
+        </a-form>
+        <div class="machine-hint">CPU 或内存接近上限时降低并发，达上限后暂停接单。</div>
+        <div v-if="conflict && !issued" role="alert">设置已变更，请关闭并刷新后重试</div>
+        <BuildAgentConnect v-if="editing && !node.id" v-model:network="network" :access="issued"
+          :saving="saving" :disabled="invalidNode || conflict" :create="() => save('post', '', node)" @close="closeEditor" />
+        <div v-else-if="node.id" class="machine-actions">
+          <a-button :disabled="saving" @click="closeEditor">取消</a-button>
+          <a-button type="primary" :loading="saving" :disabled="invalidNode || conflict" @click="save('put', node.id, node)">保存</a-button>
         </div>
-        <p class="agent-note">CPU 或内存使用率接近上限时逐步减少并发，达到上限后暂停接收新任务。</p>
-        <p v-if="conflict" role="alert">设置已变更，请关闭并刷新后重试</p>
-        <p v-else class="agent-note">仅接入可信主机。构建机可读取当前项目分配给它的源码、构建变量和推送凭据。</p>
-      </a-form>
+      </div>
     </a-modal>
-    <BuildAgentConnect v-if="editable && issued" :access="issued" @close="issued = undefined" />
   </section>
 </template>
 
@@ -227,6 +235,16 @@ onBeforeUnmount(() => {
 .timing { margin: 16px 0; padding-bottom: 16px; border-bottom: 1px solid var(--edo-border); }
 .timing :deep(.ant-input-number) { width: 74px; }
 .agent-note { color: var(--edo-muted); }
+.machine-editor { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+.machine-fields { display: grid; grid-template-columns: minmax(0, 1fr) 84px 100px 78px; gap: 8px 14px; }
+.machine-fields :deep(.ant-form-item) { min-width: 0; margin-bottom: 0; }
+.machine-fields :deep(.ant-input-number) { width: 100%; }
+.machine-hint { color: var(--edo-muted); font-size: 12px; line-height: 1.6; }
+.machine-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+@media (max-width: 540px) {
+  .machine-fields { grid-template-columns: 1fr 1.2fr 1fr; gap: 8px; }
+  .machine-fields :deep(.ant-form-item:first-child) { grid-column: 1 / -1; }
+}
 .machine-name { overflow-wrap: anywhere; }
 .agent-dot { display: inline-block; margin: 0 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--edo-muted); vertical-align: middle; }
 .good { background: var(--edo-success, #168456); }
