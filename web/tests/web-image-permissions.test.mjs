@@ -8,6 +8,7 @@ import { join } from 'node:path'
 const dockerfile = readFileSync(new URL('../Dockerfile', import.meta.url), 'utf8')
 const instructions = dockerfile.split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('#'))
 const runtime = instructions.slice(instructions.findIndex(line => /^FROM\s+\S+\s+AS\s+web-runtime$/i.test(line)))
+const builder = instructions.slice(instructions.findIndex(line => /^FROM\s+.*\s+AS\s+web-builder$/i.test(line)), instructions.indexOf(runtime[0]))
 const modeOf = file => lstatSync(file).mode & 0o777
 
 function privateContext(t) {
@@ -47,12 +48,11 @@ test('NGINX 配置 COPY 在私有 0600 上下文中仍生成非 root 可读的�
 test('静态产物的真实 chmod 恢复私有目录和文件的公开只读权限且不影响相邻私有文件', t => {
   const fixture = privateContext(t)
   const owner = lstatSync(fixture.files[0]).uid
-  const adjustment = runtime.find(line => /^RUN\s+chmod\s+-R\s+\S+\s+\/usr\/share\/nginx\/html\/?$/.test(line))
-  if (adjustment) {
-    const [, permission] = adjustment.match(/^RUN\s+chmod\s+-R\s+(\S+)\s+\/usr\/share\/nginx\/html\/?$/)
-    assert.equal(permission, 'a=rX', '公共内容不可保留写权限或把普通文件全部变为可执行')
-    execFileSync('/bin/chmod', ['-R', permission, fixture.publicRoot], { env: { PATH: '/usr/bin:/bin', LANG: 'C' }, timeout: 10_000 })
-  }
+  const adjustment = builder.at(-1)?.match(/^RUN npm run build && chmod -R (\S+) \/src\/web\/dist$/)
+  assert.ok(adjustment, '必须在构建完成后、复制到 NGINX 前调整公开目录权限')
+  const [, permission] = adjustment
+  assert.equal(permission, 'a=rX', '公共内容不可保留写权限或把普通文件全部变为可执行')
+  execFileSync('/bin/chmod', ['-R', permission, fixture.publicRoot], { env: { PATH: '/usr/bin:/bin', LANG: 'C' }, timeout: 10_000 })
   for (const directory of fixture.directories) assert.equal(modeOf(directory), 0o555, directory)
   for (const file of fixture.files) {
     assert.equal(modeOf(file), 0o444, file)
@@ -64,15 +64,15 @@ test('静态产物的真实 chmod 恢复私有目录和文件的公开只读权�
   assert.equal(modeOf(fixture.source), 0o600)
 })
 
-test('运行镜像只调整公开产物权限且继续使用非 root 用户，不增加可写所有权或系统修改', () => {
+test('构建阶段只调整公开产物权限，运行镜像使用非 root 用户且不再修改权限', () => {
   assert.equal(runtime[0], 'FROM ${EDO_WEB_BASE_IMAGE} AS web-runtime')
   assert.ok(instructions.some(line => /^ARG EDO_WEB_BASE_IMAGE=nginx:\S+$/.test(line)), '可覆盖的运行镜像仍需提供固定版本 NGINX 默认值')
   assert.deepEqual(runtime.filter(line => /^USER\s/.test(line)), ['USER 101:101'])
-  assert.deepEqual(runtime.filter(line => /^RUN\s/.test(line)), ['RUN chmod -R a=rX /usr/share/nginx/html'])
+  assert.deepEqual(builder.filter(line => /\bchmod\b|\bchown\b/.test(line)), ['RUN npm run build && chmod -R a=rX /src/web/dist'])
+  assert.deepEqual(runtime.filter(line => /^RUN\s/.test(line)), [])
   assert.equal(runtime.some(line => /--chown|\bchown\b/.test(line)), false)
   assert.ok(runtime.includes('COPY --chmod=0444 web/nginx.conf /etc/nginx/nginx.conf'))
   const copiedAssets = runtime.indexOf('COPY --from=web-builder /src/web/dist/ /usr/share/nginx/html/')
-  const adjustedAssets = runtime.indexOf('RUN chmod -R a=rX /usr/share/nginx/html')
-  assert.ok(copiedAssets >= 0 && adjustedAssets > copiedAssets && adjustedAssets < runtime.indexOf('USER 101:101'))
+  assert.ok(copiedAssets >= 0 && copiedAssets < runtime.indexOf('USER 101:101'))
   assert.ok(runtime.includes('ENTRYPOINT ["nginx"]'))
 })
