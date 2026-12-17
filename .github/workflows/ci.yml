@@ -48,7 +48,7 @@ jobs:
       matrix:
         suite: [core, pipeline, httpapi, kube, repository]
         driver: [sqlite, mysql]
-    # MySQL 业务用例各自创建并删除独立数据库，仅此临时实例授予建库权限。
+    # 每个业务用例都要在独立库中重建表。仅将临时 MySQL 数据放到限额内存盘，避免大量 DDL 等待磁盘同步。
     services:
       mysql:
         image: ${{ matrix.driver == 'mysql' && 'mysql:8.4' || '' }}
@@ -58,6 +58,7 @@ jobs:
         ports:
           - 3306:3306
         options: >-
+          --tmpfs /var/lib/mysql:rw,nosuid,nodev,noexec,size=2g
           --health-cmd "mysqladmin ping -h 127.0.0.1 -pedo_test"
           --health-interval 5s
           --health-timeout 3s
