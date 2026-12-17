@@ -11,7 +11,21 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/net/idna"
 )
+
+// IsDockerHostAlias 识别随容器所在主机改变指向的 Docker 宿主机别名，不执行 DNS 查询。
+func IsDockerHostAlias(host string) bool {
+	host = strings.TrimSpace(host)
+	if utf8.RuneCountInString(host) != len(host) {
+		if name, err := idna.Lookup.ToASCII(host); err == nil {
+			host = name
+		}
+	}
+	return strings.EqualFold(strings.TrimRight(host, "."), "host.docker.internal")
+}
 
 // ErrPrivateAddress 表示目标地址解析到了私网、环回、链路本地或其他非公网地址。
 var ErrPrivateAddress = errors.New("目标地址指向私有网络或本机，已拒绝访问")
@@ -25,7 +39,7 @@ func ValidateHost(host string) error {
 	if host == "" {
 		return ErrPrivateAddress
 	}
-	if strings.EqualFold(host, "localhost") {
+	if strings.EqualFold(host, "localhost") || IsDockerHostAlias(host) {
 		return ErrPrivateAddress
 	}
 	if ip := net.ParseIP(host); ip != nil {
@@ -56,6 +70,9 @@ func DialContext(dialer *net.Dialer) func(context.Context, string, string) (net.
 		if err != nil {
 			return nil, fmt.Errorf("解析连接目标失败: %w", err)
 		}
+		if IsDockerHostAlias(host) {
+			return nil, ErrPrivateAddress
+		}
 		var ips []net.IP
 		if ip := net.ParseIP(host); ip != nil {
 			ips = []net.IP{ip}
@@ -84,4 +101,3 @@ func DialContext(dialer *net.Dialer) func(context.Context, string, string) (net.
 		return nil, lastErr
 	}
 }
-

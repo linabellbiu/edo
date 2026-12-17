@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/caarlos0/env/v11"
+
+	"edo/internal/netguard"
 )
 
 const (
@@ -459,6 +461,9 @@ func validDockerBuilderRuntime(host, certPath string) bool {
 	}
 	if host == "" {
 		// 未显式配置时由 Docker 标准环境变量决定本机连接及其 TLS 参数。
+		if u, err := url.Parse(strings.TrimSpace(os.Getenv("DOCKER_HOST"))); err == nil && netguard.IsDockerHostAlias(u.Hostname()) {
+			return false
+		}
 		return certPath == ""
 	}
 	parsed, _ := url.Parse(host)
@@ -485,7 +490,7 @@ func validDockerBuilderHost(value string) bool {
 	}
 	switch parsed.Scheme {
 	case "tcp":
-		return parsed.Host != "" && parsed.Path == ""
+		return parsed.Host != "" && parsed.Path == "" && !netguard.IsDockerHostAlias(parsed.Hostname())
 	case "unix":
 		return parsed.Host == "" && strings.HasPrefix(parsed.Path, "/") && parsed.Path != "/"
 	default:

@@ -9,10 +9,10 @@ import { fileURLToPath } from 'node:url';
 const options = {}, args = process.argv.slice(2);
 for (let index = 0; index < args.length; index++) {
   if (args[index] === '--help') {
-    console.log('node tools/rbac-acceptance/sql-workflow.mjs --admin-file /私有/admin.json --source-manifest /私有/http-01/manifest.json --out /私有/sql-01 [--phase prepare|target|submit|recheck|review|execute|verify|cleanup|all] [--application-id UUID --pipeline-run-id UUID --environment-id UUID --branch refs/heads/main]');
+    console.log('node tools/rbac-acceptance/sql-workflow.mjs --admin-file /私有/admin.json --source-manifest /私有/http-01/manifest.json --out /私有/sql-01 [--api-network-id 验收专网完整ID] [--phase prepare|target|submit|recheck|review|execute|verify|cleanup|all] [--application-id UUID --pipeline-run-id UUID --environment-id UUID --branch refs/heads/main]');
     process.exit(0);
   }
-  if (!['--admin-file', '--source-manifest', '--out', '--phase', '--base-url', '--application-id', '--pipeline-run-id', '--environment-id', '--branch'].includes(args[index]) || !args[index + 1]) throw new Error('参数无效，请使用 --help');
+  if (!['--admin-file', '--source-manifest', '--out', '--phase', '--base-url', '--api-network-id', '--application-id', '--pipeline-run-id', '--environment-id', '--branch'].includes(args[index]) || !args[index + 1]) throw new Error('参数无效，请使用 --help');
   options[args[index].slice(2)] = args[++index];
 }
 let base;
@@ -54,7 +54,8 @@ if (!manifest) {
   const suffix = `${new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14)}_${randomBytes(3).toString('hex')}`;
   manifest = { schema: 1, baseURL: base.origin, sourceRunID: source.runID, prefix: `rbac_sql_${suffix}`, projectID: source.projects.A, otherProjectID: source.projects.B, departmentID: source.departments.D1,
     applicationID: null, pipelineRunID: null, environmentID: source.resources?.A?.environment || null, branch: 'refs/heads/main',
-    container: `edo-rbac-sql-${suffix.replaceAll('_', '-')}`, network: `edo-rbac-sql-${suffix.replaceAll('_', '-')}`, image: 'mysql:8.4', checkImage: 'sqlfluff/sqlfluff:4.4.0', apiHost: 'host.docker.internal',
+    container: `edo-rbac-sql-${suffix.replaceAll('_', '-')}`, network: `edo-rbac-sql-${suffix.replaceAll('_', '-')}`, image: 'mysql:8.4', checkImage: 'sqlfluff/sqlfluff:4.4.0',
+    apiNetworkID: options['api-network-id'], apiHost: options['api-network-id'] ? `edo-rbac-sql-${suffix.replaceAll('_', '-')}` : '127.0.0.1',
     databaseName: `rbac_sql_${randomBytes(6).toString('hex')}`, tableName: `rbac_sql_evidence_${randomBytes(5).toString('hex')}`, marker: randomBytes(12).toString('hex'), created: [], targetReady: false, roles: {}, users: {} };
 }
 for (const [flag, key] of [['application-id', 'applicationID'], ['pipeline-run-id', 'pipelineRunID'], ['environment-id', 'environmentID']]) if (options[flag]) {
@@ -67,6 +68,9 @@ if (options.branch) {
 }
 if (!identifier(manifest.databaseName) || !identifier(manifest.tableName) || !/^[0-9a-f]{24}$/.test(manifest.marker)) throw new Error('专用数据库或证据表标识无效');
 const targetName = manifest.prefix.replace('rbac_sql_', 'edo-rbac-sql-').replaceAll('_', '-');
+if (options['api-network-id'] && manifest.apiNetworkID !== options['api-network-id'] ||
+    manifest.apiNetworkID && !/^[0-9a-f]{64}$/.test(manifest.apiNetworkID) ||
+    manifest.apiHost !== (manifest.apiNetworkID ? targetName : '127.0.0.1')) throw new Error('目标地址或验收专网与计划不匹配，请使用新的验收目录');
 if (manifest.container !== targetName || manifest.network !== targetName || manifest.image !== 'mysql:8.4' || manifest.checkImage !== 'sqlfluff/sqlfluff:4.4.0' || manifest.containerID && !/^[0-9a-f]{64}$/.test(manifest.containerID) || manifest.networkID && !/^[0-9a-f]{64}$/.test(manifest.networkID)) throw new Error('专属 Docker 目标标识无效');
 const report = { schema: 1, baseURL: base.origin, phase, startedAt: new Date().toISOString(), cases: [], limitations: [
   '使用当前真实的“保存并检查→待审核→执行”流程；不声称存在独立草稿保存或提交接口。',
@@ -175,6 +179,8 @@ async function containerIdentity({ allowStopped = false, allowAbsent = false } =
   return values[0];
 }
 async function networkIdentity() {
+  // 已有的 API 验收专网归调用方所有，清理时只删除本轮的 MySQL 容器。
+  if (manifest.apiNetworkID) return null;
   const result = await docker(['network', 'inspect', '--format', '{{.Id}}\t{{index .Labels "edo.rbac.run"}}', manifest.network]);
   if (result.code !== 0) {
     const listed = await docker(['network', 'ls', '--format', '{{.Name}}']);
@@ -219,21 +225,33 @@ async function createTarget() {
     if (present.code !== 0) await mustDocker('target.pull-required-image', ['pull', image], '', 180000);
   }
   manifest.beforeContainers = await containerBaseline();
-  // Docker Desktop 的 internal 网络不提供发布端口；独立 bridge 禁止容器互通，并只发布到宿主回环。
-  manifest.networkID = await mustDocker('target.create-private-network', ['network', 'create', '--driver', 'bridge', '--opt', 'com.docker.network.bridge.enable_icc=false', '--label', `edo.rbac.run=${manifest.prefix}`, manifest.network]);
-  if (!/^[0-9a-f]{64}$/.test(manifest.networkID)) throw new Error('创建网络未返回准确 UUID');
+  const networkArgs = ['--network'];
+  if (manifest.apiNetworkID) {
+    const network = JSON.parse(await mustDocker('target.verify-api-network', ['network', 'inspect', '--format', '{{json .}}', manifest.apiNetworkID]));
+    if (network.Id !== manifest.apiNetworkID || !network.Internal || network.Driver !== 'bridge' || Object.keys(network.Containers || {}).length !== 1) throw new Error('请指定只有验收 API 容器接入的内部桥接网络');
+    networkArgs.push(manifest.apiNetworkID);
+  } else {
+    manifest.networkID = await mustDocker('target.create-private-network', ['network', 'create', '--driver', 'bridge', '--opt', 'com.docker.network.bridge.enable_icc=false', '--label', `edo.rbac.run=${manifest.prefix}`, manifest.network]);
+    if (!/^[0-9a-f]{64}$/.test(manifest.networkID)) throw new Error('创建网络未返回准确 UUID');
+    networkArgs.push(manifest.network, '--publish', '127.0.0.1::3306');
+  }
   await checkpoint();
-  manifest.containerID = await mustDocker('target.create-isolated-mysql', ['run', '--detach', '--name', manifest.container, '--label', `edo.rbac.run=${manifest.prefix}`, '--label', 'edo.purpose=rbac-sql-acceptance', '--network', manifest.network,
-    '--publish', '127.0.0.1::3306', '--cpus', '1', '--memory', '1g', '--memory-swap', '1g', '--pids-limit', '256', '--read-only', '--security-opt', 'no-new-privileges',
+  manifest.containerID = await mustDocker('target.create-isolated-mysql', ['run', '--detach', '--name', manifest.container, '--label', `edo.rbac.run=${manifest.prefix}`, '--label', 'edo.purpose=rbac-sql-acceptance', ...networkArgs,
+    '--cpus', '1', '--memory', '1g', '--memory-swap', '1g', '--pids-limit', '256', '--read-only', '--security-opt', 'no-new-privileges',
     '--tmpfs', '/var/lib/mysql:rw,nosuid,noexec,size=536870912', '--tmpfs', '/var/run/mysqld:rw,nosuid,noexec,size=16777216', '--tmpfs', '/tmp:rw,nosuid,noexec,size=16777216',
     '--mount', `type=bind,src=${secretsDir},dst=/run/edo-rbac-secrets,readonly`, '--env-file', join(secretsDir, 'mysql.env'), manifest.image,
     '--innodb-buffer-pool-size=64M', '--innodb-redo-log-capacity=64M', '--performance-schema=OFF', '--max-connections=20', '--skip-log-bin']);
   if (!/^[0-9a-f]{64}$/.test(manifest.containerID)) throw new Error('创建容器未返回准确 UUID');
   await checkpoint(); await containerIdentity();
-  const mapping = await mustDocker('target.loopback-mapping', ['inspect', '--format', '{{json (index .NetworkSettings.Ports "3306/tcp")}}', manifest.container]);
-  const ports = JSON.parse(mapping);
-  if (!Array.isArray(ports) || ports.length !== 1 || ports[0].HostIp !== '127.0.0.1' || !/^\d{1,5}$/.test(ports[0].HostPort)) throw new Error('目标没有唯一 loopback 端口');
-  manifest.port = Number(ports[0].HostPort); await checkpoint();
+  if (manifest.apiNetworkID) {
+    manifest.port = 3306;
+  } else {
+    const mapping = await mustDocker('target.loopback-mapping', ['inspect', '--format', '{{json (index .NetworkSettings.Ports "3306/tcp")}}', manifest.container]);
+    const ports = JSON.parse(mapping);
+    if (!Array.isArray(ports) || ports.length !== 1 || ports[0].HostIp !== '127.0.0.1' || !/^\d{1,5}$/.test(ports[0].HostPort)) throw new Error('目标没有唯一 loopback 端口');
+    manifest.port = Number(ports[0].HostPort);
+  }
+  await checkpoint();
   let ready = false;
   for (let attempt = 0; attempt < 90; attempt++) {
     const result = await docker(['exec', '-i', manifest.container, 'mysql', '--defaults-extra-file=/run/edo-rbac-secrets/root.cnf', '--batch', '--skip-column-names'], 'SELECT 1;\n');
@@ -411,14 +429,14 @@ async function cleanup() {
   if (containerID) await mustDocker('cleanup.remove-only-labeled-container', ['rm', '--force', containerID]);
   else record('cleanup.test-container-already-absent', true);
   if (networkID) await mustDocker('cleanup.remove-only-labeled-network', ['network', 'rm', networkID]);
-  else record('cleanup.test-network-already-absent', true);
+  else record(manifest.apiNetworkID ? 'cleanup.api-network-preserved' : 'cleanup.test-network-already-absent', true);
   manifest.targetReady = false; manifest.cleaned = true; await checkpoint();
   await checkContainerBaseline('cleanup.other-containers-unchanged');
 }
 try {
   await checkpoint();
   if (phase === 'prepare') {
-    report.plan = { projectID: manifest.projectID, applicationID: manifest.applicationID, pipelineRunID: manifest.pipelineRunID, environmentID: manifest.environmentID, branch: manifest.branch, image: manifest.image, checkImage: manifest.checkImage, apiHost: manifest.apiHost, container: manifest.container, network: manifest.network,
+    report.plan = { projectID: manifest.projectID, applicationID: manifest.applicationID, pipelineRunID: manifest.pipelineRunID, environmentID: manifest.environmentID, branch: manifest.branch, image: manifest.image, checkImage: manifest.checkImage, apiHost: manifest.apiHost, container: manifest.container, network: manifest.apiNetworkID || manifest.network,
       phases: ['target:独立目标与正常连接预检', 'submit:保存并由真实后台检查', 'review:独立岗位审核', 'execute:权限负例后真实执行', 'verify:只读表、记录及回执验收', 'cleanup:停用专属配置并清理专属容器网络'], roles: { requester: ['sql_change.create', 'sql_change.update', 'sql_change.check'], reviewer: ['sql_change.review'], executor: ['sql_change.execute', 'application_database.execute'] } };
     if (![manifest.applicationID, manifest.pipelineRunID, manifest.environmentID].every(uuid)) skip('fixture.normal-application-and-run', '等待正常 EDO 流程提供真实应用、分支运行和环境，当前不创建容器或触发任务');
     record('plan.no-http-docker-or-tasks', true);

@@ -24,6 +24,7 @@ import (
 
 	"edo/internal/kube"
 	"edo/internal/model"
+	"edo/internal/netguard"
 	"edo/internal/sshclient"
 )
 
@@ -114,6 +115,10 @@ func (s *Service) normalizeK3d(ctx context.Context, input Input) (Input, []Host,
 			}
 		}
 		if input.Endpoint == "" {
+			if local.APIHost == "" {
+				slog.WarnContext(ctx, "未指定本地 k3d API 地址", "operation", "k3d_validate_endpoint", "host_id", host.ID, "err", ErrInvalidInput)
+				return input, nil, nil, nil, nil, &ValidationError{Message: "请填写 EDO 可以访问的 k3d API 主机名或 IP"}
+			}
 			input.Endpoint = "https://" + net.JoinHostPort(local.APIHost, strconv.Itoa(options.APIPort))
 		}
 	}
@@ -159,6 +164,10 @@ func (s *Service) normalizeK3d(ctx context.Context, input Input) (Input, []Host,
 	}
 	if advertised, err := netip.ParseAddr(endpoint.Hostname()); err == nil && advertised.Unmap() != address.Unmap() && host.Mode != model.HostModeLocal {
 		return input, nil, nil, nil, nil, &ValidationError{Message: "k3d API 地址的 IP 必须与所选绑定地址一致"}
+	}
+	if netguard.IsDockerHostAlias(endpoint.Hostname()) {
+		slog.WarnContext(ctx, "k3d API 地址不能使用 Docker 宿主机别名", "operation", "k3d_validate_endpoint", "host_id", host.ID, "err", ErrInvalidInput)
+		return input, nil, nil, nil, nil, &ValidationError{Message: "请填写 EDO 可以访问的 k3d API 主机名或 IP"}
 	}
 	if host.Mode == model.HostModeLocal && (endpoint.Hostname() == "0.0.0.0" || endpoint.Hostname() == "::") {
 		return input, nil, nil, nil, nil, &ValidationError{Message: "本地 k3d API 地址必须填写 EDO 可以访问的主机名或 IP"}

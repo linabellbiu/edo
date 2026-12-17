@@ -4,6 +4,34 @@ import { test } from 'node:test'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as vue from 'vue'
+import { componentHarness } from './acceptanceHarness.mjs'
+
+test('添加构建机拒绝 Docker 宿主机别名，保留可达的内网和公网入口', () => {
+  const browser = { location: new URL('http://host.docker.internal:8080') }
+  const { state, stop } = componentHarness('../src/components/BuildAgentSettings.vue', {
+    props: { editable: true }, globals: { window: browser },
+  })
+  try {
+    state.edit()
+    assert.equal(state.addressMissing.value, true)
+    browser.location = new URL('http://192.168.1.10:8080')
+    state.edit()
+    assert.equal(state.endpoints.private, browser.location.origin)
+    state.state.value = { endpoints: { private: 'http://HOST.Docker.Internal.:8080', public: 'https://edo.example' } }
+    state.edit()
+    assert.equal(state.endpoints.private, '')
+    assert.equal(state.endpoints.public, 'https://edo.example')
+    state.endpoints.private = 'http://host.docker.internal'
+    state.endpoints.public = 'https://host。docker。internal.:8443'
+    assert.equal(state.privateBlocked.value, true)
+    assert.equal(state.publicBlocked.value, true)
+    state.endpoints.private = 'http://edo.lan:8080'
+    state.endpoints.public = 'https://edo.example'
+    assert.equal(state.privateBlocked.value || state.publicBlocked.value, false)
+  } finally {
+    stop()
+  }
+})
 
 function connect({ success = true, publicOnly = false } = {}) {
   const source = readFileSync(new URL('../src/components/BuildAgentConnect.vue', import.meta.url), 'utf8')

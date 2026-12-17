@@ -18,6 +18,7 @@ import (
 
 	"edo/internal/database"
 	"edo/internal/model"
+	"edo/internal/netguard"
 	"edo/internal/sshclient"
 )
 
@@ -194,14 +195,15 @@ func (r *localK3dRuntime) describe(ctx context.Context) (LocalK3dInfo, error) {
 	switch parsed.Scheme {
 	case "tcp", "http", "https":
 		result.BindAddress = "0.0.0.0"
-		result.APIHost = parsed.Hostname()
+		if !netguard.IsDockerHostAlias(parsed.Hostname()) {
+			result.APIHost = parsed.Hostname()
+		} else {
+			result.APIHost = ""
+		}
 	case "unix", "npipe":
 		if _, err := os.Stat("/.dockerenv"); err == nil {
 			result.BindAddress = "0.0.0.0"
 			result.APIHost = ""
-			if addresses, err := net.DefaultResolver.LookupHost(ctx, "host.docker.internal"); err == nil && len(addresses) > 0 {
-				result.APIHost = "host.docker.internal"
-			}
 		}
 	default:
 		return LocalK3dInfo{}, &ValidationError{Message: "本地 k3d 暂不支持当前 Docker 连接协议"}

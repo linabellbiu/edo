@@ -73,6 +73,6 @@ test('本地模式依据运行环境允许通配或回环绑定，API 地址必�
  const {validK3dBindAddress,validK3dAPIHost}=loadFrontend('../src/utils/k3dProvision.ts')
  assert.equal(validK3dBindAddress('0.0.0.0',true),true);assert.equal(validK3dBindAddress('127.0.0.1',true),true)
  assert.equal(validK3dBindAddress('0.0.0.0'),false)
- for(const host of ['docker-runtime.example','127.0.0.1','host.docker.internal'])assert.equal(validK3dAPIHost(host),true)
- for(const host of ['0.0.0.0','https://host','host:16443','user@host','host/path','host?x=y',''])assert.equal(validK3dAPIHost(host),false)
+ for(const host of ['docker-runtime.example','127.0.0.1','docker-builder'])assert.equal(validK3dAPIHost(host),true)
+ for(const host of ['host.docker.internal','HOST.docker.internal.','0.0.0.0','https://host','host:16443','user@host','host/path','host?x=y',''])assert.equal(validK3dAPIHost(host),false)
 })

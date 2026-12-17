@@ -68,6 +68,7 @@ export function defaultK3dBindAddress(host?: { address: string }): string {
 }
 
 export function validK3dAPIHost(value:string):boolean {
+  if (/^host\.docker\.internal\.*$/i.test(value)) return false
   if(!value||value.length>253||/[\s/:@?#\\]/.test(value)||value==='0.0.0.0')return false
   try{return new URL(`https://${value}`).hostname===value}catch{return false}
 }

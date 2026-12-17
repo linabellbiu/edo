@@ -132,6 +132,16 @@ func New(ctx context.Context, service *configuration.Service, logger *slog.Logge
 		}
 		h.version = v
 	}
+	// 已保存的地址只用于下次填写，不能依据项目的上次选择撤销其他构建机。
+	for project, e := range h.cfg.Endpoints {
+		if !validAddress(e.Private, false) {
+			e.Private = ""
+		}
+		if !validAddress(e.Public, false) {
+			e.Public = ""
+		}
+		h.cfg.Endpoints[project] = e
+	}
 	for i := range h.cfg.Nodes {
 		n := &h.cfg.Nodes[i]
 		if n.LoadLimit == 0 {
@@ -343,7 +353,7 @@ func tokenHash(token string) string {
 }
 
 func (h *Hub) authenticate(token string) string {
-	id, _, ok := strings.Cut(token, ".")
+	id, rest, ok := strings.Cut(token, ".")
 	if !ok || len(token) > maxTokenBytes {
 		return ""
 	}
@@ -355,6 +365,13 @@ func (h *Hub) authenticate(token string) string {
 			continue
 		}
 		if subtle.ConstantTimeCompare([]byte(n.Hash), []byte(digest))|subtle.ConstantTimeCompare([]byte(n.SecondHash), []byte(digest)) == 1 {
+			// 对已签发的令牌也核对其绑定地址，旧版构建机不能继续使用被禁用的入口。
+			if encoded, ok := strings.CutPrefix(rest, "v1."); ok {
+				address, _, _ := strings.Cut(encoded, ".")
+				if _, err := decodeAddress(address); err != nil {
+					return ""
+				}
+			}
 			return id
 		}
 	}

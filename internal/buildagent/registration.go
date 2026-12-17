@@ -19,6 +19,8 @@ import (
 
 	"github.com/google/uuid"
 	"golang.org/x/term"
+
+	"edo/internal/netguard"
 )
 
 const maxTokenBytes = 2048
@@ -50,6 +52,9 @@ func validAddress(base string, legacy bool) bool {
 	u, err := url.Parse(base)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Opaque != "" || strings.HasSuffix(u.Host, ":") ||
 		(u.Scheme != "http" && u.Scheme != "https") || (!legacy && u.Path != "") {
+		return false
+	}
+	if netguard.IsDockerHostAlias(u.Hostname()) {
 		return false
 	}
 	if p := u.Port(); p != "" {
@@ -93,6 +98,14 @@ func tokenPath() string {
 	return "/run/secrets/edo-agent"
 }
 
+func decodeAddress(encoded string) (string, error) {
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
+	if err != nil || !validAddress(string(raw), false) {
+		return "", errToken
+	}
+	return string(raw), nil
+}
+
 func parseToken(token string, logger *slog.Logger) (*agent, error) {
 	if len(token) > maxTokenBytes {
 		return nil, errToken
@@ -105,11 +118,10 @@ func parseToken(token string, logger *slog.Logger) (*agent, error) {
 	var base string
 	switch {
 	case len(parts) == 4 && parts[1] == "v1":
-		raw, err := base64.RawURLEncoding.Strict().DecodeString(parts[2])
-		if err != nil || !validAddress(string(raw), false) {
-			return nil, errToken
+		base, err = decodeAddress(parts[2])
+		if err != nil {
+			return nil, err
 		}
-		base = string(raw)
 	case len(parts) == 2 && len(token) <= 180:
 		base = strings.TrimRight(strings.TrimSpace(os.Getenv("EDO_AGENT_URL")), "/")
 		if !validAddress(base, true) {

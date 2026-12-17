@@ -44,6 +44,16 @@ const form = reactive({ enabled: false, workspace_image: "", wait_seconds: 5, he
 const node = reactive({ id: "", name: "", capacity: 1, load_limit: 90, enabled: true });
 const endpoints = reactive<Endpoints>({ private: "", public: "" });
 const addressMissing = computed(() => !node.id && !endpoints.private.trim() && !endpoints.public.trim());
+const addressHint = "请填写构建机可访问的控制面 IP 或域名，不能使用 Docker 宿主机别名";
+function isDockerHost(address: string) {
+  try {
+    return new URL(address).hostname.toLowerCase().replace(/\.+$/, "") === "host.docker.internal";
+  } catch {
+    return false;
+  }
+}
+const privateBlocked = computed(() => !node.id && isDockerHost(endpoints.private));
+const publicBlocked = computed(() => !node.id && isDockerHost(endpoints.public));
 const invalidNode = computed(() => !node.name.trim() || !Number.isInteger(node.capacity) || node.capacity < 1 || node.capacity > 32
   || !Number.isInteger(node.load_limit) || node.load_limit < 1 || node.load_limit > 100);
 const editing = ref(false), saving = ref(false), loading = ref(false);
@@ -86,10 +96,12 @@ async function load(manual = true) {
 }
 function initialAddresses(): Endpoints {
   const saved = state.value?.endpoints;
-  if (saved?.private || saved?.public) return saved;
+  if (saved?.private || saved?.public) {
+    return { private: isDockerHost(saved.private) ? "" : saved.private, public: isDockerHost(saved.public) ? "" : saved.public };
+  }
   const { hostname, origin } = window.location;
   // 仅建议当前访问入口，不把浏览器回环、未指定地址或容器自身地址当作远程入口。
-  if (/^(localhost|127\..*|0\.0\.0\.0|\[::1?\])$/i.test(hostname)) return { private: "", public: "" };
+  if (isDockerHost(origin) || /^(localhost|127\..*|0\.0\.0\.0|\[::1?\])$/i.test(hostname)) return { private: "", public: "" };
   const local = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|\[(f[cd]|fe[89ab]))|(\.local|\.lan|\.internal)$/i.test(hostname)
     || (!hostname.includes(".") && !hostname.includes(":"));
   return local ? { private: origin, public: "" } : { private: "", public: origin };
@@ -209,15 +221,16 @@ onBeforeUnmount(() => {
     </a-table>
     <a-modal v-model:open="editing" :title="node.id ? '编辑构建机' : '添加构建机'" :width="400" :confirm-loading="saving"
       :mask-closable="false" :closable="!saving" :keyboard="!saving" :cancel-button-props="{ disabled: saving }"
-      :ok-button-props="{ disabled: invalidNode || addressMissing || conflict }" ok-text="保存" cancel-text="取消"
+      :ok-button-props="{ disabled: invalidNode || addressMissing || privateBlocked || publicBlocked || conflict }" ok-text="保存" cancel-text="取消"
       @ok="save(node.id ? 'put' : 'post', node.id, node)">
       <a-form layout="vertical">
         <a-form-item label="名称"><a-input v-model:value="node.name" :maxlength="64" /></a-form-item>
         <template v-if="!node.id">
-          <a-form-item label="控制面内网地址">
-            <a-input v-model:value="endpoints.private" placeholder="http://edo.lan:8080" :maxlength="1024" allow-clear />
+          <a-form-item label="控制面内网地址" :validate-status="privateBlocked ? 'error' : undefined" :help="privateBlocked ? addressHint : undefined">
+            <a-input v-model:value="endpoints.private" placeholder="例如 http://192.168.1.10:8080" :maxlength="1024" allow-clear />
           </a-form-item>
-          <a-form-item label="控制面公网地址" extra="至少填一个构建机可访问的地址。下次添加时自动填入。">
+          <a-form-item label="控制面公网地址" :validate-status="publicBlocked ? 'error' : undefined" :help="publicBlocked ? addressHint : undefined"
+            extra="至少填一个构建机可访问的地址。下次添加时自动填入。">
             <a-input v-model:value="endpoints.public" placeholder="https://edo.example.com" :maxlength="1024" allow-clear />
           </a-form-item>
         </template>

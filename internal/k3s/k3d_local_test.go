@@ -215,6 +215,14 @@ func localK3dFixture(t *testing.T) (fixture, *localCLIFixture, Input) {
 	input := Input{Action: "create", Mode: "k3d", Profile: "default", Name: "本地容器测试", ServerHostID: host.ID, K3d: &K3dOptions{ImageSource: "dockerhub", Image: "docker.io/rancher/k3s:v1.37.1-k3s1", APIPort: 16443, BindAddress: "0.0.0.0", ServerResources: &cli.server, WorkerResources: &cli.worker}}
 	return f, cli, input
 }
+func TestLocalK3dRejectsDockerHostAlias(t *testing.T) {
+	f, _, input := localK3dFixture(t)
+	input.Endpoint = "https://HOST.docker.internal.:16443"
+	if _, _, _, _, _, err := f.service.normalizeK3d(f.ctx, input); ValidationMessage(err) != "请填写 EDO 可以访问的 k3d API 主机名或 IP" {
+		t.Fatal("本地 k3d 不应接入 Docker 宿主机别名", err)
+	}
+}
+
 func TestLocalK3dPreviewCheckAndSnapshotDoNotNeedSSHOrSudo(t *testing.T) {
 	f, cli, input := localK3dFixture(t)
 	info, err := f.service.LocalK3dInfo(f.ctx, f.actor.ID)

@@ -23,6 +23,10 @@ func TestValidateHostRejectsLiteralPrivateAddresses(t *testing.T) {
 		{host: "fe80::1", blocked: true},
 		{host: "localhost", blocked: true},
 		{host: "LOCALHOST", blocked: true},
+		{host: "host.docker.internal", blocked: true},
+		{host: "HOST.Docker.Internal.", blocked: true},
+		{host: "host。docker。internal", blocked: true},
+		{host: "host.docker.internal.example.org", blocked: false},
 		{host: "example.com", blocked: false},
 		{host: "8.8.8.8", blocked: false},
 		{host: "2001:4860:4860::8888", blocked: false},
@@ -37,6 +41,13 @@ func TestValidateHostRejectsLiteralPrivateAddresses(t *testing.T) {
 				t.Fatalf("不应拒绝 %s，实际 err=%v", tc.host, err)
 			}
 		})
+	}
+}
+
+func TestDockerAliasRejectedBeforeResolution(t *testing.T) {
+	_, err := DialContext(nil)(t.Context(), "tcp", "host.docker.internal:8080")
+	if !errors.Is(err, ErrPrivateAddress) {
+		t.Fatal("应在发起连接前拒绝宿主机别名", err)
 	}
 }
 

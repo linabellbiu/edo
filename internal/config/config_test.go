@@ -133,6 +133,17 @@ func TestValidateRejectsInvalidDockerBuilderHost(t *testing.T) {
 	}
 }
 
+func TestDockerBuilderRejectsHostAlias(t *testing.T) {
+	const alias = "tcp://HOST.docker.internal.:2376"
+	t.Setenv("DOCKER_HOST", alias)
+	if validDockerBuilderRuntime(alias, "/certs/client") || validDockerBuilderRuntime("", "") {
+		t.Fatal("显式配置和默认 Docker 环境都不能使用宿主机别名")
+	}
+	if !validDockerBuilderRuntime("tcp://docker-builder:2376", "/certs/client") {
+		t.Fatal("显式指定的 DinD 服务不应受默认环境影响")
+	}
+}
+
 func TestValidateRequiresMTLSForExplicitDockerBuilderTCP(t *testing.T) {
 	for _, test := range []struct {
 		name     string

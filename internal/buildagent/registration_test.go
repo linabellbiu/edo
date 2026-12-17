@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -72,6 +73,52 @@ func TestAgentTokenAddresses(t *testing.T) {
 	a, err := parseToken(legacy[0].Token, slog.Default())
 	if err != nil || a.base != "https://legacy.invalid/prefix/api/v1/build-agent/" {
 		t.Fatal("旧令牌地址错误")
+	}
+}
+
+func TestDockerHostAliasRevokedAcrossRestarts(t *testing.T) {
+	h := newTestHub(t)
+	public := "https://edo.example"
+	ok := modify(t, h, "add", "", Update{Name: "node", Capacity: 1, Endpoints: &Endpoints{Public: public}})
+	id := h.authenticate(ok)
+	const old = "http://host.docker.internal:8080"
+	for _, address := range []string{old, "https://HOST.DOCKER.INTERNAL./", "https://host。docker。internal"} {
+		for _, pair := range []Endpoints{{Private: address, Public: public}, {Public: address}} {
+			if tokens, err := issueTokens(id, &pair); err != ErrAddress || len(tokens) != 0 {
+				t.Fatal("不应签发指向宿主机别名的令牌")
+			}
+		}
+	}
+
+	// 模拟升级前保存的双令牌，只拒绝绑定旧别名的那一枚。
+	revoked := id + ".v1." + base64.RawURLEncoding.EncodeToString([]byte(old)) + "." + rand.Text() + rand.Text()
+	h.cfg.Nodes[0].SecondHash = h.cfg.Nodes[0].Hash
+	h.cfg.Nodes[0].Hash = tokenHash(revoked)
+	h.cfg.Endpoints[project] = Endpoints{Private: old, Public: public}
+	data, err := json.Marshal(h.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.service.SaveBuildAgentConfig(t.Context(), uuid.NewString(), string(data), h.version); err != nil {
+		t.Fatal(err)
+	}
+	again, err := New(t.Context(), h.service, slog.Default(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.View(project).Endpoints != (Endpoints{Public: public}) || again.authenticate(revoked) != "" || again.authenticate(ok) != id || id == "" {
+		t.Fatal("重启后旧地址仍可用，或误伤了同一构建机的公网令牌")
+	}
+	t.Setenv("EDO_AGENT_URL", old)
+	legacy, _ := issueTokens(id, nil)
+	for _, token := range []string{revoked, legacy[0].Token} {
+		if _, err := parseToken(token, slog.Default()); err == nil {
+			t.Fatal("构建机不应连接已禁用的地址")
+		}
+	}
+	lan, err := issueTokens(id, &Endpoints{Private: "http://192.168.1.10:8080"})
+	if err != nil || len(lan) != 1 || lan[0].Network != "private" {
+		t.Fatal("应保留普通内网入口", err)
 	}
 }
 
