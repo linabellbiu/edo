@@ -49,7 +49,9 @@ docker compose -f docker-compose.agent.yml up -d
 
 控制面只保存令牌摘要。登记容器验证成功后将地址与令牌一起写入专用卷 `edo-agent-auth`，文件权限为 `0600`。Agent 只读挂载，任务容器不可见。不要把令牌写入命令参数或共享给其他构建机。
 
-更换地址时，先暂停接单并等待任务结束，依次执行 `./edo.sh agent stop`、`./edo.sh agent register` 和 `./edo.sh agent restart`。重新登记需要输入地址和令牌，失败时保留原配置。更改网络范围或遗失令牌时，在控制面移除已暂停的构建机，再重新添加并登记。移除后旧令牌失效。
+更换地址时，先暂停接单并等待任务结束，依次执行 `./edo.sh agent stop`、`./edo.sh agent register` 和 `./edo.sh agent restart`。重新登记需要输入地址和令牌，失败时保留原配置。
+
+在「系统设置 → 构建设置」中，点击构建机旁的「删除」并确认。等待连接、在线、离线或已暂停的构建机只要空闲就可以删除。有任务占用时，可先在「编辑」中关闭「接收新任务」，等占用归零后再删除。删除后原令牌立即失效，主机上的容器和文件保留。更改网络范围或遗失令牌时，删除后重新添加并登记。
 
 已配置 `edo-agent-token` 和 `EDO_AGENT_URL` 的旧构建机可继续用脚本启动。直接使用 Compose 时还需加 `-f deploy/compose.agent-legacy.yml`。改用交互登记前，先停止旧构建机并移走旧文件。
 

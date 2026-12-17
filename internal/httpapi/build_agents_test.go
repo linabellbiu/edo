@@ -110,4 +110,24 @@ func TestBuildAgentProjectSettingsAndMachineAuth(t *testing.T) {
 	if state.Code != 200 || strings.Contains(state.Body.String(), issued.Token) || strings.Contains(state.Body.String(), result.Token) || strings.Contains(state.Body.String(), "endpoints") {
 		t.Fatal("常规设置不应返回令牌和地址")
 	}
+	// 已启用但尚未连接的构建机不需要先暂停。
+	remove := func(id string, version int, actor *http.Cookie) *httptest.ResponseRecorder {
+		return performJSONRequest(t, router, http.MethodDelete, endpoint+"/"+id, map[string]int{"expected_version": version}, actor)
+	}
+	waiting := issued.Settings.Nodes[1].ID
+	if got := remove(waiting, 3, cookie); got.Code != http.StatusForbidden {
+		t.Fatal("普通成员不可删除构建机", got.Code)
+	}
+	if got := remove(waiting, 2, admin); got.Code != http.StatusConflict {
+		t.Fatal("过期版本不应删除构建机", got.Code)
+	}
+	var deleted struct{ Settings buildagent.View }
+	got := remove(waiting, 3, admin)
+	if got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &deleted) != nil || deleted.Settings.Version != 4 ||
+		len(deleted.Settings.Nodes) != 1 || deleted.Settings.Nodes[0].ID != status.Nodes[0].ID || beat(issued.Token) != 401 || beat(result.Token) != 200 {
+		t.Fatal("应只删除目标构建机并撤销其令牌", got.Code)
+	}
+	if got := remove(status.Nodes[0].ID, 4, admin); got.Code != 200 || beat(result.Token) != 401 {
+		t.Fatal("在线空闲构建机应能直接删除", got.Code)
+	}
 }

@@ -48,6 +48,7 @@ type machine struct {
 	active        int
 	untracked     int
 	polling       bool
+	removing      bool
 	localCheckout bool
 }
 
@@ -121,7 +122,7 @@ func (h *Hub) best(project, platform string, now time.Time, localCheckout bool) 
 			continue
 		}
 		m := h.runtime[n.ID]
-		if !m.online(now, h.cfg.Timing) || !m.Ready || (!m.polling && now.Sub(m.lastPoll) >= time.Duration(h.cfg.Offline)*time.Second) {
+		if m.removing || !m.online(now, h.cfg.Timing) || !m.Ready || (!m.polling && now.Sub(m.lastPoll) >= time.Duration(h.cfg.Offline)*time.Second) {
 			continue
 		}
 		if platform != "" && platform != m.Platform || localCheckout && !m.localCheckout {

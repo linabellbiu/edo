@@ -47,7 +47,7 @@ func registerBuildAgentRoutes(api, protected *gin.RouterGroup, deps Dependencies
 					switch {
 					case errors.Is(err, configuration.ErrVersionConflict):
 						writeError(c, http.StatusConflict, "agent_version_conflict", "构建设置已变更，请刷新后重试")
-					case errors.Is(err, buildagent.ErrNetwork), errors.Is(err, buildagent.ErrImage), errors.Is(err, buildagent.ErrInvalid), errors.Is(err, buildagent.ErrBusy), errors.Is(err, buildagent.ErrPause), errors.Is(err, buildagent.ErrMissing):
+					case errors.Is(err, buildagent.ErrNetwork), errors.Is(err, buildagent.ErrImage), errors.Is(err, buildagent.ErrInvalid), errors.Is(err, buildagent.ErrBusy), errors.Is(err, buildagent.ErrMissing):
 						writeError(c, http.StatusBadRequest, "invalid_agent", err.Error())
 					default:
 						writeInternalError(c)

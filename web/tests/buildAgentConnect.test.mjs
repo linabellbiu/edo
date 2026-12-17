@@ -47,6 +47,57 @@ test('添加构建机只提交令牌类型，默认内网且不读取浏览器�
   }
 })
 
+function deletionFixture(t) {
+  const calls = []
+  const props = vue.reactive({ editable: true })
+  const settings = { version: 4, enabled: true, workspace_image: 'alpine:3.22', wait_seconds: 5,
+    heartbeat_seconds: 5, offline_seconds: 10, nodes: [{ id: 'a', name: 'ci', enabled: true, active: 0 }], queued: 0 }
+  const client = { request: async request => {
+    calls.push(request)
+    return { data: { settings: { ...settings, version: 5, nodes: [] } } }
+  }}
+  const { state, stop } = componentHarness('../src/components/BuildAgentSettings.vue', {
+    props, modules: { '@/api/client': { __esModule: true, default: client } },
+  })
+  t.after(stop)
+  state.apply(settings)
+  return { state, props, calls, node: state.state.value.nodes[0] }
+}
+
+test('等待连接的构建机确认后直接删除，仅提交目标 ID 与确认时的版本', async t => {
+  const { state, node, calls } = deletionFixture(t)
+  state.requestRemoval(node)
+  assert.equal(state.removal.value.name, 'ci')
+  assert.equal(calls.length, 0)
+  await state.save('delete', 'other', {})
+  assert.equal(calls.length, 0)
+  await Promise.all([state.save('delete', 'a', {}), state.save('delete', 'a', {})])
+  assert.deepEqual(calls, [{ method: 'delete', url: '/settings/build-agents/a', data: { expected_version: 4 } }])
+  assert.equal(state.removal.value, undefined)
+  assert.deepEqual(state.state.value.nodes, [])
+})
+
+test('删除确认期间复核任务、版本与授权，不能覆盖未保存配置', async t => {
+  const { state, props, node, calls } = deletionFixture(t)
+  state.form.wait_seconds++
+  state.requestRemoval(node)
+  assert.equal(state.removal.value, undefined)
+  state.form.wait_seconds--
+  state.requestRemoval(node)
+  node.active = 1
+  assert.match(state.removalBlocked.value, /任务/)
+  await state.save('delete', 'a', {})
+  node.active = 0
+  state.state.value.version++
+  assert.match(state.removalBlocked.value, /变更/)
+  await state.save('delete', 'a', {})
+  props.editable = false
+  assert.equal(state.removal.value, undefined)
+  state.requestRemoval(node)
+  await state.save('delete', 'a', {})
+  assert.equal(calls.length, 0)
+})
+
 function connect({ success = true, publicOnly = false, pending = false } = {}) {
   const source = readFileSync(new URL('../src/components/BuildAgentConnect.vue', import.meta.url), 'utf8')
   const script = compileScript(parse(source).descriptor, { id: 'build-agent-connect' }).content

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 
 	"edo/internal/config"
 	"edo/internal/configuration"
@@ -102,6 +103,69 @@ func TestAgentSettingsIsolation(t *testing.T) {
 	modify(t, again, "remove", id, Update{})
 	if again.authenticate(token) != "" {
 		t.Fatal("删除后令牌未撤销")
+	}
+}
+
+func TestRemoveEnabledAgentProtectsWorkAndRestoresSchedulingOnFailure(t *testing.T) {
+	db := testutil.NewDatabase(t)
+	h, err := New(t.Context(), configuration.NewService(db, nil), slog.Default(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := modify(t, h, "add", "", Update{Name: "worker", Capacity: 2})
+	id := h.authenticate(token)
+	remove := func(ctx context.Context) error {
+		_, err := h.Mutate(ctx, project, uuid.NewString(), "remove", id, Update{Version: new(1)})
+		return err
+	}
+	beat := heartbeat{Metrics: Metrics{Ready: true, Platform: "linux/arm64", Running: 1}}
+	if _, err := h.beat(id, beat); err != nil || !errors.Is(remove(t.Context()), ErrBusy) {
+		t.Fatal("心跳报告仍有任务时不可删除", err)
+	}
+	beat.Running = 0
+	if _, err := h.beat(id, beat); err != nil {
+		t.Fatal(err)
+	}
+	j := &task{ctx: t.Context(), project: project, id: "pending"}
+	h.jobs[j.id] = j
+	h.queue = []*task{j}
+	if offer, err := h.poll(t.Context(), id); err != nil || offer.ID != j.id || !errors.Is(remove(t.Context()), ErrBusy) {
+		t.Fatal("已预留并发时不可删除", err)
+	}
+	if _, _, err := h.assigned(id, j.id, true); err != nil || !errors.Is(remove(t.Context()), ErrBusy) {
+		t.Fatal("任务执行中不可删除", err)
+	}
+	delete(h.jobs, j.id)
+	m := h.runtime[id]
+	m.active--
+	m.stopping = map[string]*stoppingTask{j.id: {}}
+	if !errors.Is(remove(t.Context()), ErrBusy) {
+		t.Fatal("等待任务退出时不可删除")
+	}
+	delete(m.stopping, j.id)
+	// 在写入过程中验证调度器不会把新任务分配给正在删除的机器。
+	checked := false
+	if err := db.Callback().Update().Before("gorm:update").Register("test:agent_removal", func(tx *gorm.DB) {
+		if checked {
+			return
+		}
+		checked = true
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.best(project, "", h.now(), false) != "" {
+			t.Error("配置保存期间不能接单")
+		}
+		tx.AddError(errors.New("模拟配置保存失败"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := remove(t.Context()); err == nil || !checked || h.best(project, "", h.now(), false) != id || h.authenticate(token) != id {
+		t.Fatal("保存失败后构建机应可继续接单")
+	}
+	modify(t, h, "remove", id, Update{})
+	again, err := New(t.Context(), h.service, slog.Default(), false)
+	if err != nil || again.authenticate(token) != "" || len(again.View(project).Nodes) != 0 {
+		t.Fatal("重启后不应恢复已删除的登记", err)
 	}
 }
 

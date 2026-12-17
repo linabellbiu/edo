@@ -45,14 +45,28 @@ const network = ref<AccessToken["network"]>("private");
 const invalidNode = computed(() => !node.name.trim() || !Number.isInteger(node.capacity) || node.capacity < 1 || node.capacity > 32
   || !Number.isInteger(node.load_limit) || node.load_limit < 1 || node.load_limit > 100);
 const editing = ref(false), saving = ref(false), loading = ref(false);
+const error = ref(""), conflict = ref(false);
+const busyNotice = "仍有任务占用，请等待任务结束后再删除";
+const removal = ref<{ id: string; name: string; version: number }>();
+const removalBlocked = computed(() => {
+  const target = removal.value;
+  if (!target) return "";
+  const current = state.value?.nodes.find(item => item.id === target.id);
+  if (!current || state.value?.version !== target.version || conflict.value) return "设置已变更，请刷新后重试";
+  return current.active ? busyNotice : "";
+});
 const issued = ref<AccessToken>();
 const locked = computed(() => saving.value || !!issued.value);
 function closeEditor() {
   issued.value = undefined;
   editing.value = false;
 }
-watch(() => props.editable, editable => { if (!editable) closeEditor(); }, { flush: "sync" });
-const error = ref(""), conflict = ref(false);
+watch(() => props.editable, editable => {
+  if (!editable) {
+    closeEditor();
+    removal.value = undefined;
+  }
+}, { flush: "sync" });
 const invalid = computed(() => ![form.wait_seconds, form.heartbeat_seconds, form.offline_seconds].every(n => Number.isInteger(n) && n > 0)
   || form.wait_seconds > 60 || form.heartbeat_seconds > 60 || form.offline_seconds > 600 || form.offline_seconds <= form.heartbeat_seconds);
 const dirty = computed(() => !!state.value && (Object.keys(form) as (keyof typeof form)[]).some(key => form[key] !== state.value![key]));
@@ -94,8 +108,13 @@ function edit(item?: Machine) {
     : { id: "", name: "", capacity: 1, load_limit: 90, enabled: true });
   editing.value = true;
 }
+function requestRemoval(item: Machine) {
+  if (!state.value || !props.editable || saving.value || dirty.value || conflict.value || item.active) return;
+  removal.value = { id: item.id, name: item.name, version: state.value.version };
+}
 async function save(method: "post" | "put" | "delete", id: string, values: object) {
   if (disposed || !props.editable || !state.value || saving.value || conflict.value) return;
+  if (method === "delete" && (!id || removal.value?.id !== id || dirty.value || removalBlocked.value)) return;
   if (method === "post" && (!editing.value || issued.value || invalidNode.value)) return;
   saving.value = true;
   loading.value = false;
@@ -113,8 +132,9 @@ async function save(method: "post" | "put" | "delete", id: string, values: objec
       return;
     }
     closeEditor();
+    removal.value = undefined;
     if (method === "post") message.error("控制面未返回匹配的接入令牌，请检查版本是否一致");
-    else message.success(method === "delete" ? "已移除构建机" : "已保存");
+    else message.success(method === "delete" ? "已删除构建机" : "已保存");
   } catch (err) {
     if (!disposed) message.error(apiErrorMessage(err));
   } finally { saving.value = false; }
@@ -155,7 +175,7 @@ onBeforeUnmount(() => {
         <label>长轮询等待 <a-input-number v-model:value="form.wait_seconds" :min="1" :max="60" :precision="0" :disabled="!editable || saving" /> 秒</label>
         <label>心跳间隔 <a-input-number v-model:value="form.heartbeat_seconds" :min="1" :max="60" :precision="0" :disabled="!editable || saving" /> 秒</label>
         <label>离线判定 <a-input-number v-model:value="form.offline_seconds" :min="1" :max="600" :precision="0" :disabled="!editable || saving" /> 秒</label>
-        <a-button v-if="editable" type="primary" :disabled="!dirty || invalid || conflict || !form.workspace_image.trim()" :loading="saving && !editing" @click="save('put', '', form)">保存</a-button>
+        <a-button v-if="editable" type="primary" :disabled="!dirty || invalid || conflict || !form.workspace_image.trim()" :loading="saving && !editing && !removal" @click="save('put', '', form)">保存</a-button>
         <span v-if="invalid" role="alert">请填写有效秒数，离线判定时间须大于心跳间隔</span>
       </div>
     </template>
@@ -177,7 +197,7 @@ onBeforeUnmount(() => {
               :class="{ good: record.enabled && record.ready && record.online, bad: record.enabled && record.last_seen && (!record.online || !record.ready) }" />
           </a-tooltip>
           <span v-if="record.network" class="agent-note">{{ record.network === 'private' ? '内网' : '公网' }}</span>
-          <span v-if="!record.enabled" class="agent-note">已暂停</span>
+          <span v-if="!record.enabled" class="agent-note paused">已暂停</span>
         </template>
       </a-table-column>
       <a-table-column title="平台" key="platform"><template #default="{ record }">{{ record.platform || "—" }}</template></a-table-column>
@@ -195,17 +215,24 @@ onBeforeUnmount(() => {
       <a-table-column title="CPU" key="cpu"><template #default="{ record }">{{ record.online ? record.cpu.toFixed(1) + "%" : "—" }}</template></a-table-column>
       <a-table-column title="内存" key="memory"><template #default="{ record }">{{ record.online ? record.memory.toFixed(1) + "%" : "—" }}</template></a-table-column>
       <a-table-column title="最后心跳" key="last"><template #default="{ record }">{{ record.last_seen ? new Date(record.last_seen).toLocaleString() : "等待连接" }}</template></a-table-column>
-      <a-table-column v-if="editable" title="操作" key="action" align="right" :width="164">
+      <a-table-column v-if="editable" title="操作" key="action" align="right" :width="128" fixed="right">
         <template #default="{ record }">
           <a-space :size="6">
             <a-button size="small" :disabled="dirty || conflict || saving" @click="edit(record)">编辑</a-button>
-            <a-popconfirm v-if="!record.enabled" title="移除后，原令牌立即失效。确认移除？" ok-text="移除" cancel-text="取消" :ok-button-props="{ danger: true }" @confirm="save('delete', record.id, {})">
-              <a-button size="small" danger :disabled="dirty || conflict || saving || !!record.active">移除</a-button>
-            </a-popconfirm>
+            <a-tooltip :title="record.active ? busyNotice : undefined">
+              <a-button size="small" danger :disabled="dirty || conflict || saving || !!record.active" @click="requestRemoval(record)">删除</a-button>
+            </a-tooltip>
           </a-space>
         </template>
       </a-table-column>
     </a-table>
+    <a-modal v-if="editable && removal" open centered title="删除构建机" :width="420"
+      ok-text="确认删除" cancel-text="取消" :ok-button-props="{ danger: true, disabled: !!removalBlocked }"
+      :confirm-loading="saving" :cancel-button-props="{ disabled: saving }" :mask-closable="false"
+      :closable="!saving" :keyboard="!saving" @cancel="removal = undefined" @ok="save('delete', removal.id, {})">
+      <div v-if="removalBlocked" role="alert">{{ removalBlocked }}</div>
+      <div v-else class="machine-name">确认删除构建机「{{ removal.name }}」？原接入令牌将立即失效，主机上的容器和文件会保留。</div>
+    </a-modal>
     <a-modal v-if="editable" :open="editing" :title="node.id ? '编辑构建机' : '添加构建机'" :width="576" centered
       :mask-closable="false" :closable="!saving" :keyboard="!saving" :footer="null" destroy-on-close @cancel="closeEditor">
       <div class="machine-editor">
@@ -235,6 +262,7 @@ onBeforeUnmount(() => {
 .timing { margin: 16px 0; padding-bottom: 16px; border-bottom: 1px solid var(--edo-border); }
 .timing :deep(.ant-input-number) { width: 74px; }
 .agent-note { color: var(--edo-muted); }
+.agent-note.paused { display: inline-block; margin-inline-start: 6px; white-space: nowrap; }
 .machine-editor { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
 .machine-fields { display: grid; grid-template-columns: minmax(0, 1fr) 84px 100px 78px; gap: 8px 14px; }
 .machine-fields :deep(.ant-form-item) { min-width: 0; margin-bottom: 0; }

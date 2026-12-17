@@ -93,9 +93,8 @@ type Update struct {
 
 var (
 	ErrInvalid     = errors.New("请检查构建机名称、并发数、负载上限和时间设置，离线判定时间须大于心跳间隔")
-	ErrBusy        = errors.New("当前仍有任务，请等待结束后再移除构建机或切换执行方式")
+	ErrBusy        = errors.New("当前仍有任务，请等待结束后再删除构建机或切换执行方式")
 	ErrImage       = errors.New("请为自定义构建填写带固定版本或摘要的工具链镜像")
-	ErrPause       = errors.New("请先暂停构建机，再移除")
 	ErrMissing     = errors.New("构建机不存在或不属于当前项目")
 	ErrUnavailable = errors.New("构建机任务已失效")
 	ErrFailed      = errors.New("构建机执行失败，请检查任务日志")
@@ -191,6 +190,21 @@ func (h *Hub) View(project string) View {
 	return v
 }
 
+// 调用方持有 h.mu。切换执行方式检查整个项目，删除只检查目标构建机。
+func (h *Hub) busyLocked(project, id string) bool {
+	for _, j := range h.jobs {
+		if j.project == project && (id == "" || j.owner == id) {
+			return true
+		}
+	}
+	for _, n := range h.cfg.Nodes {
+		if n.Project == project && (id == "" || n.ID == id) && h.runtime[n.ID].busy() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // Mutate 由系统设置的 RBAC 入口调用。操作和项目由路由及已授权的上下文确定。
 func (h *Hub) Mutate(ctx context.Context, project, actor, op, id string, u Update) (*AccessToken, error) {
 	if project == "" || actor == "" || u.Version == nil {
@@ -205,19 +219,7 @@ func (h *Hub) Mutate(ctx context.Context, project, actor, op, id string, u Updat
 	}
 	cfg := settings{Images: maps.Clone(h.cfg.Images), Timing: h.cfg.Timing, Projects: maps.Clone(h.cfg.Projects), Nodes: slices.Clone(h.cfg.Nodes)}
 	index := slices.IndexFunc(cfg.Nodes, func(n registration) bool { return n.Project == project && n.ID == id })
-	busy := false
-	for _, j := range h.jobs {
-		if j.project == project && (op == "settings" || j.owner == id) {
-			busy = true
-			break
-		}
-	}
-	for _, n := range cfg.Nodes {
-		if n.Project == project && (op == "settings" || id == n.ID) && h.runtime[n.ID].busy() > 0 {
-			busy = true
-			break
-		}
-	}
+	projectBusy := op == "settings" && h.busyLocked(project, "")
 	h.mu.Unlock()
 	var token *AccessToken
 	switch op {
@@ -228,7 +230,7 @@ func (h *Hub) Mutate(ctx context.Context, project, actor, op, id string, u Updat
 		if h.required && !*u.Enabled {
 			return nil, ErrInvalid
 		}
-		if busy && !h.required && *u.Enabled != cfg.Projects[project] {
+		if !h.required && *u.Enabled != cfg.Projects[project] && projectBusy {
 			return nil, ErrBusy
 		}
 		if image := strings.TrimSpace(u.WorkspaceImage); image != "" {
@@ -292,12 +294,6 @@ func (h *Hub) Mutate(ctx context.Context, project, actor, op, id string, u Updat
 		if index < 0 {
 			return nil, ErrMissing
 		}
-		if busy {
-			return nil, ErrBusy
-		}
-		if cfg.Nodes[index].Enabled {
-			return nil, ErrPause
-		}
 		cfg.Nodes = slices.Delete(cfg.Nodes, index, index+1)
 	default:
 		return nil, ErrInvalid
@@ -309,12 +305,26 @@ func (h *Hub) Mutate(ctx context.Context, project, actor, op, id string, u Updat
 	if len(data) > 60000 {
 		return nil, ErrInvalid
 	}
-	v, err := h.service.SaveBuildAgentConfig(ctx, actor, string(data), *u.Version)
-	if err != nil {
-		return nil, err
+	if op == "remove" {
+		// 与调度共用临界区，避免校验空闲后、配置落库前又分配任务。
+		h.mu.Lock()
+		if h.busyLocked(project, id) {
+			h.mu.Unlock()
+			return nil, ErrBusy
+		}
+		h.runtime[id].removing = true
+		h.mu.Unlock()
 	}
+	v, err := h.service.SaveBuildAgentConfig(ctx, actor, string(data), *u.Version)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if err != nil {
+		if op == "remove" {
+			h.runtime[id].removing = false
+			h.signal()
+		}
+		return nil, err
+	}
 	h.cfg, h.version = cfg, v
 	switch op {
 	case "add":
