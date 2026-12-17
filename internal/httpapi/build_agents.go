@@ -17,7 +17,9 @@ func registerBuildAgentRoutes(api, protected *gin.RouterGroup, deps Dependencies
 	if hub == nil {
 		return
 	}
-	api.POST("/build-agent/:action", gin.WrapH(hub))
+	api.POST("/build-agent/:action", func(c *gin.Context) {
+		hub.ServeAgent(c.Writer, c.Request, c.ClientIP())
+	})
 	agents := protected.Group("/settings/build-agents")
 	agents.GET("", requirePermission(deps.Access, deps.Logger, access.PermissionConfigRead), func(c *gin.Context) {
 		scope, _ := database.DepartmentScopeFromContext(c.Request.Context())
@@ -39,13 +41,13 @@ func registerBuildAgentRoutes(api, protected *gin.RouterGroup, deps Dependencies
 					writeError(c, http.StatusBadRequest, "invalid_agent", "请检查构建机参数")
 					return
 				}
-				tokens, err := hub.Mutate(ctx, scope.ProjectID, actor.ID, action, c.Param("id"), u)
+				issued, err := hub.Mutate(ctx, scope.ProjectID, actor.ID, action, c.Param("id"), u)
 				if err != nil {
 					deps.Logger.WarnContext(ctx, "保存构建机设置失败", "operation", "agent_"+action, "user_id", actor.ID, "project_id", scope.ProjectID, "err", err)
 					switch {
 					case errors.Is(err, configuration.ErrVersionConflict):
 						writeError(c, http.StatusConflict, "agent_version_conflict", "构建设置已变更，请刷新后重试")
-					case errors.Is(err, buildagent.ErrAddress), errors.Is(err, buildagent.ErrImage), errors.Is(err, buildagent.ErrInvalid), errors.Is(err, buildagent.ErrBusy), errors.Is(err, buildagent.ErrPause), errors.Is(err, buildagent.ErrMissing):
+					case errors.Is(err, buildagent.ErrNetwork), errors.Is(err, buildagent.ErrImage), errors.Is(err, buildagent.ErrInvalid), errors.Is(err, buildagent.ErrBusy), errors.Is(err, buildagent.ErrPause), errors.Is(err, buildagent.ErrMissing):
 						writeError(c, http.StatusBadRequest, "invalid_agent", err.Error())
 					default:
 						writeInternalError(c)
@@ -54,12 +56,9 @@ func registerBuildAgentRoutes(api, protected *gin.RouterGroup, deps Dependencies
 				}
 				c.Header("Cache-Control", "no-store")
 				result := gin.H{"settings": hub.View(scope.ProjectID)}
-				if len(tokens) > 0 {
-					if u.Endpoints == nil {
-						result["token"] = tokens[0].Token
-					} else {
-						result["tokens"] = tokens
-					}
+				if issued != nil {
+					result["token"] = issued.Token
+					result["network"] = issued.Network
 				}
 				c.JSON(http.StatusOK, result)
 			})

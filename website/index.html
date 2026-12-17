@@ -471,12 +471,12 @@
 <span>cd edo</span>
 <span>./edo.sh control start</span></code></pre>
               </div>
-              <p>在「系统设置 → 构建设置」添加构建机，选择内网或公网令牌，确认对应的控制面地址。</p>
+              <p>在「系统设置 → 构建设置」添加构建机，选择内网或公网令牌，保存后复制令牌。</p>
             </div>
             <div id="agent" class="mode" role="tabpanel" aria-labelledby="start-agent">
               <h3>内网构建机</h3>
               <p class="requirements">Linux · Docker · Compose v2.24.4+</p>
-              <p>在同版本 EDO 目录运行命令，按提示粘贴所选令牌。令牌已包含地址，后续启动自动复用。</p>
+              <p>在同版本 EDO 目录运行命令，先输入控制面地址，再粘贴令牌。内网令牌只能连接内网，后续启动自动复用。</p>
               <div class="shell">
                 <button class="copy" aria-label="复制内网构建机命令"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span aria-live="polite">复制</span></button>
                 <pre tabindex="0"><code><span>./edo.sh agent start</span></code></pre>

@@ -48,6 +48,7 @@ func TestBuildAgentProjectSettingsAndMachineAuth(t *testing.T) {
 	}
 	beat := func(token string) int {
 		r := httptest.NewRequest("POST", heartbeat, strings.NewReader(`{"platform":"linux/arm64","ready":true,"cpu":45,"memory":52}`))
+		r.RemoteAddr = "192.168.1.15:4000"
 		r.Header.Set("Authorization", "Bearer "+token)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, r)
@@ -65,31 +66,48 @@ func TestBuildAgentProjectSettingsAndMachineAuth(t *testing.T) {
 	if update.Code != 200 || json.Unmarshal(update.Body.Bytes(), &result) != nil || !result.Settings.Enabled || result.Settings.Wait != 30 || result.Settings.Heartbeat != 4 || result.Settings.Offline != 12 {
 		t.Fatal("热更新失败", update.Code)
 	}
-	// 同一登记可选择两条线路，不重复占用名额，也不把令牌带入常规设置。
-	add := map[string]any{"expected_version": 2, "enabled": true, "capacity": 2, "name": "dual", "endpoints": buildagent.Endpoints{Private: "http://user@lan"}}
-	if res := performJSONRequest(t, router, http.MethodPost, endpoint, add, admin); res.Code != http.StatusBadRequest {
-		t.Fatal("非法地址不应创建登记", res.Code)
+	// 只签发一种范围，旧页面提交的地址和无效类型都不能创建登记。
+	add := map[string]any{"expected_version": 2, "enabled": true, "capacity": 2, "name": "internet", "endpoints": map[string]string{"private": "http://edo.lan:8080"}}
+	if res := performJSONRequest(t, router, http.MethodPost, endpoint, add, admin); res.Code != 400 {
+		t.Fatal("旧地址不应创建登记", res.Code)
 	}
-	add["endpoints"] = buildagent.Endpoints{Private: "http://edo.lan:8080", Public: "https://edo.example.org"}
+	delete(add, "endpoints")
+	add["network"] = "all"
+	if res := performJSONRequest(t, router, http.MethodPost, endpoint, add, admin); res.Code != 400 {
+		t.Fatal("不应接受不受限的令牌", res.Code)
+	}
+	add["network"] = "public"
 	res := performJSONRequest(t, router, http.MethodPost, endpoint, add, admin)
 	var issued struct {
-		Tokens   []buildagent.AccessToken
-		Settings buildagent.View
+		Token, Network string
+		Settings       buildagent.View
 	}
-	if res.Code != 200 || res.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(res.Body.Bytes(), &issued) != nil || len(issued.Tokens) != 2 || len(issued.Settings.Nodes) != 2 {
-		t.Fatal("内外网令牌签发异常", res.Code)
+	if res.Code != 200 || res.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(res.Body.Bytes(), &issued) != nil || issued.Network != "public" || issued.Token == "" || len(issued.Settings.Nodes) != 2 || strings.Contains(res.Body.String(), `"tokens"`) || strings.Contains(res.Body.String(), "endpoints") {
+		t.Fatal("应只返回所选类型的令牌", res.Code)
 	}
-	for _, option := range issued.Tokens {
+	for _, test := range []struct {
+		token, remote, forwarded string
+		want                     int
+	}{
+		{result.Token, "192.168.0.5:4200", "", 200},
+		{result.Token, "203.0.113.1:4300", "192.168.0.5", 403},
+		{result.Token, "172.20.0.3:4200", "203.0.113.1", 403},
+		{issued.Token, "203.0.113.1:4300", "", 200},
+		{strings.Replace(result.Token, ".private.", ".public.", 1), "203.0.113.1:4300", "", 401},
+	} {
 		r := httptest.NewRequest("POST", "/api/v1/build-agent/verify", nil)
-		r.Header.Set("Authorization", "Bearer "+option.Token)
+		r.RemoteAddr = test.remote
+		r.Header.Set("Authorization", "Bearer "+test.token)
+		r.Header.Set("X-Real-IP", test.forwarded)
+		r.Header.Set("X-Forwarded-For", test.forwarded)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, r)
-		if w.Code != 200 || !strings.Contains(w.Body.String(), issued.Settings.Nodes[1].ID) {
-			t.Fatal("验证接口未返回同一构建机身份", w.Code)
+		if w.Code != test.want {
+			t.Fatal("令牌范围或来源验证异常", w.Code, test.want)
 		}
 	}
 	state := performJSONRequest(t, router, http.MethodGet, endpoint, nil, admin)
-	if state.Code != 200 || strings.Contains(state.Body.String(), issued.Tokens[0].Token) || strings.Contains(state.Body.String(), issued.Tokens[1].Token) {
-		t.Fatal("常规设置意外返回令牌")
+	if state.Code != 200 || strings.Contains(state.Body.String(), issued.Token) || strings.Contains(state.Body.String(), result.Token) || strings.Contains(state.Body.String(), "endpoints") {
+		t.Fatal("常规设置不应返回令牌和地址")
 	}
 }

@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -26,18 +26,12 @@ import (
 const maxTokenBytes = 2048
 
 var (
-	ErrAddress = errors.New("请至少填写一个有效的 HTTP 或 HTTPS 控制面地址，内网和公网地址不能相同")
+	errAddress = errors.New("请填写构建机可访问的 HTTP 或 HTTPS 控制面地址，不含路径、参数或凭据")
 	errToken   = errors.New("构建机令牌无效，请重新复制完整令牌")
 )
 
-type Endpoints struct {
-	Private string `json:"private"`
-	Public  string `json:"public"`
-}
-
 type AccessToken struct {
 	Network string `json:"network"`
-	URL     string `json:"url"`
 	Token   string `json:"token"`
 }
 
@@ -65,30 +59,9 @@ func validAddress(base string, legacy bool) bool {
 	return true
 }
 
-// 新接入每个地址各签发一个独立随机令牌，身份与并发配额共用。完整令牌（含地址）参与摘要校验。
-func issueTokens(id string, endpoints *Endpoints) ([]AccessToken, error) {
-	if endpoints == nil {
-		// 旧客户端仍使用文件令牌和单独配置的地址。
-		return []AccessToken{{Token: id + "." + rand.Text() + rand.Text()}}, nil
-	}
-	e := *endpoints
-	e.Private = strings.TrimRight(strings.TrimSpace(e.Private), "/")
-	e.Public = strings.TrimRight(strings.TrimSpace(e.Public), "/")
-	if strings.EqualFold(e.Private, e.Public) {
-		return nil, ErrAddress
-	}
-	var tokens []AccessToken
-	for _, option := range []AccessToken{{Network: "private", URL: e.Private}, {Network: "public", URL: e.Public}} {
-		if option.URL == "" {
-			continue
-		}
-		if !validAddress(option.URL, false) {
-			return nil, ErrAddress
-		}
-		option.Token = id + ".v1." + base64.RawURLEncoding.EncodeToString([]byte(option.URL)) + "." + rand.Text() + rand.Text()
-		tokens = append(tokens, option)
-	}
-	return tokens, nil
+// 令牌只携带构建机身份、协议版本、网络范围和随机值。完整令牌参与摘要校验。
+func issueToken(id, network string) *AccessToken {
+	return &AccessToken{Network: network, Token: id + ".v2." + network + "." + rand.Text() + rand.Text()}
 }
 
 func tokenPath() string {
@@ -106,7 +79,7 @@ func decodeAddress(encoded string) (string, error) {
 	return string(raw), nil
 }
 
-func parseToken(token string, logger *slog.Logger) (*agent, error) {
+func parseToken(token, address string, logger *slog.Logger) (*agent, error) {
 	if len(token) > maxTokenBytes {
 		return nil, errToken
 	}
@@ -115,8 +88,24 @@ func parseToken(token string, logger *slog.Logger) (*agent, error) {
 	if err != nil || id.String() != parts[0] {
 		return nil, errToken
 	}
-	var base string
+	var base, scope string
 	switch {
+	case len(parts) == 4 && parts[1] == "v2":
+		scope = parts[2]
+		if scope != privateNetwork && scope != publicNetwork {
+			return nil, errToken
+		}
+		base = strings.TrimRight(strings.TrimSpace(address), "/")
+		if !validAddress(base, false) {
+			return nil, errAddress
+		}
+		u, _ := url.Parse(base)
+		if ip, err := netip.ParseAddr(u.Hostname()); err == nil && !permitsIP(scope, ip) {
+			return nil, errScope
+		}
+	case address != "":
+		// 交互登记不接受没有明确网络类型的旧令牌。
+		return nil, errToken
 	case len(parts) == 4 && parts[1] == "v1":
 		base, err = decodeAddress(parts[2])
 		if err != nil {
@@ -135,7 +124,7 @@ func parseToken(token string, logger *slog.Logger) (*agent, error) {
 		return nil, errToken
 	}
 	return &agent{base: base + "/api/v1/build-agent/", token: token, logger: logger,
-		client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		client: controlClient(scope, logger),
 		tasks:  make(map[string]context.CancelFunc)}, nil
 }
 
@@ -146,12 +135,18 @@ func loadAgent(file string, logger *slog.Logger) (*agent, error) {
 		return nil, errors.New("未读取到构建机令牌，请先登记构建机")
 	}
 	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, maxTokenBytes+3))
-	if err != nil || len(raw) > maxTokenBytes+2 {
+	const maxCredentials = maxTokenBytes + 1024 + 3
+	raw, err := io.ReadAll(io.LimitReader(f, maxCredentials+1))
+	if err != nil || len(raw) > maxCredentials {
 		logger.Error("读取构建机令牌失败", "operation", "agent_read_token", "err", err)
 		return nil, errToken
 	}
-	return parseToken(strings.TrimSpace(string(raw)), logger)
+	token, address, _ := strings.Cut(strings.TrimSpace(string(raw)), "\n")
+	a, err := parseToken(token, address, logger)
+	if err != nil {
+		logger.Warn("本地构建机登记信息无效", "operation", "agent_load", "err", err)
+	}
+	return a, err
 }
 
 // Register 在临时容器中运行，只有验证成功后才原子替换已存令牌。
@@ -163,13 +158,24 @@ func Register(ctx context.Context, logger *slog.Logger, input *os.File, output i
 			return err
 		}
 	}
-	fmt.Fprint(output, "请粘贴内网或公网令牌并按回车（输入不显示） ")
+	reader := bufio.NewReaderSize(input, maxTokenBytes+3)
+	fmt.Fprint(output, "请输入控制面地址（含 http:// 或 https://） ")
+	line, readErr := reader.ReadSlice('\n')
+	address := strings.TrimRight(strings.TrimSpace(string(line)), "/")
+	if readErr != nil || !validAddress(address, false) {
+		logger.WarnContext(ctx, "控制面地址无效", "operation", "agent_input_address", "err", errors.Join(errAddress, readErr))
+		return errAddress
+	}
+	if strings.HasPrefix(strings.ToLower(address), "http://") {
+		fmt.Fprintln(output, "HTTP 会明文传输令牌和构建数据，请仅在可信内网使用。")
+	}
+	fmt.Fprint(output, "请粘贴构建机令牌并按回车（输入不显示） ")
 	var raw []byte
 	var err error
 	if fd := int(input.Fd()); term.IsTerminal(fd) {
 		raw, err = term.ReadPassword(fd)
 	} else {
-		raw, err = bufio.NewReaderSize(input, maxTokenBytes+3).ReadSlice('\n')
+		raw, err = reader.ReadSlice('\n')
 		if errors.Is(err, io.EOF) && len(raw) > 0 {
 			err = nil
 		}
@@ -179,25 +185,27 @@ func Register(ctx context.Context, logger *slog.Logger, input *os.File, output i
 		logger.WarnContext(ctx, "读取输入失败", "operation", "agent_input", "err", err)
 		return errors.New("未读到完整令牌，请在终端重新登记")
 	}
-	a, err := parseToken(strings.TrimSpace(string(raw)), logger)
+	a, err := parseToken(strings.TrimSpace(string(raw)), address, logger)
 	if err != nil {
+		logger.WarnContext(ctx, "构建机登记参数无效", "operation", "agent_register", "err", err)
 		return err
 	}
-	fmt.Fprintln(output, "控制面地址", strings.TrimSuffix(a.base, "/api/v1/build-agent/"))
-	if strings.HasPrefix(a.base, "http://") {
-		fmt.Fprintln(output, "当前使用 HTTP，令牌和构建数据将明文传输。请仅在可信内网使用。")
-	}
+	defer a.client.CloseIdleConnections()
+	fmt.Fprintln(output, "控制面地址", address)
 	var result verification
 	id, _, _ := strings.Cut(a.token, ".")
 	if err := a.exchange(ctx, "verify", "", nil, &result, 10*time.Second); err != nil || result.ID != id {
 		logger.ErrorContext(ctx, "校验构建机身份失败", "operation", "agent_verify", "agent_id", id, "err", err)
-		return errors.New("构建机登记失败，请检查令牌是否有效、所选地址是否可达且控制面版本匹配")
+		if errors.Is(err, errScope) {
+			return errScope
+		}
+		return errors.New("构建机登记失败，请检查令牌是否有效、地址是否可达且控制面版本匹配")
 	}
-	if err := saveToken(file, a.token); err != nil {
+	if err := saveToken(file, a.token+"\n"+address); err != nil {
 		logger.ErrorContext(ctx, "保存构建机令牌失败", "operation", "agent_save_token", "err", err)
 		return errors.New("无法保存构建机令牌，请检查存储权限")
 	}
-	fmt.Fprintln(output, "构建机令牌已验证并保存。")
+	fmt.Fprintln(output, "构建机已验证，地址和令牌已保存。")
 	return nil
 }
 

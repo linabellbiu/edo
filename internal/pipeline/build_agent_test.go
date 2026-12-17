@@ -99,17 +99,17 @@ fi`, ArtifactPath: "output"})}}
 	}
 	service.ConfigureBuildAgents(hub)
 	service.scriptRunner = nil
-	tokens, err := hub.Mutate(t.Context(), run.ProjectID, run.CreatedBy, "add", "", buildagent.Update{Name: "local", Capacity: 1, Enabled: new(true), Version: new(0)})
+	issued, err := hub.Mutate(t.Context(), run.ProjectID, run.CreatedBy, "add", "", buildagent.Update{Name: "local", Capacity: 1, Enabled: new(true), Version: new(0)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(hub)
 	defer srv.Close()
 	file := filepath.Join(t.TempDir(), "agent-token")
-	if err = os.WriteFile(file, []byte(tokens[0].Token), 0600); err != nil {
+	if err = os.WriteFile(file, []byte(issued.Token+"\n"+srv.URL), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("EDO_AGENT_URL", srv.URL)
+	t.Setenv("EDO_AGENT_URL", "")
 	t.Setenv("EDO_AGENT_TOKEN_FILE", file)
 	t.Setenv("EDO_DOCKER_BUILDER_HOST", host)
 	t.Setenv("EDO_DOCKER_BUILDER_TLS_CERT_PATH", "")

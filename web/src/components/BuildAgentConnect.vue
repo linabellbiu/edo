@@ -4,15 +4,10 @@ import { message } from "ant-design-vue";
 import { Copy } from "lucide-vue-next";
 import { selectAndCopyFullText } from "@/directives/copyFullText";
 
-export interface AccessToken { network: "private" | "public"; url: string; token: string }
-const props = defineProps<{ tokens: AccessToken[] }>();
+export interface AccessToken { network: "private" | "public"; token: string }
+const props = defineProps<{ access: AccessToken }>();
 const emit = defineEmits<{ close: [] }>();
-const networks = [
-  { label: "内网令牌", value: "private" },
-  { label: "公网令牌", value: "public" },
-].map(option => ({ ...option, disabled: !props.tokens.some(t => t.network === option.value) }));
-const network = ref(networks[0].disabled ? "public" : "private");
-const selected = computed(() => props.tokens.find(t => t.network === network.value)!);
+const scope = computed(() => props.access.network === "private" ? "内网" : "公网");
 const mode = ref("shell");
 const modes = [{ label: "Shell 脚本", value: "shell" }, { label: "Docker Compose", value: "compose" }];
 const compose = "docker compose -f docker-compose.agent.yml";
@@ -27,7 +22,7 @@ async function copy(kind: "命令" | "令牌") {
   if (temporary) {
     // 内网 HTTP 可能没有 Clipboard API，仅在主动复制时临时创建可选文本。
     temporary.style.cssText = "position:fixed;left:-9999px;user-select:text";
-    temporary.textContent = selected.value.token;
+    temporary.textContent = props.access.token;
     document.body.append(temporary);
   }
   try {
@@ -50,19 +45,11 @@ async function copy(kind: "命令" | "令牌") {
         <code ref="commandText">{{ command }}</code>
         <a-button size="small" aria-label="复制命令" title="复制命令" @click="copy('命令')"><Copy :size="14" /></a-button>
       </div>
-      <div class="step-row">
-        <strong>2. 按提示粘贴令牌并回车</strong>
-        <a-segmented v-model:value="network" :options="networks" aria-label="选择令牌" />
-      </div>
-      <div class="target" aria-live="polite">
-        <span class="muted">控制面地址</span>
-        <code>{{ selected.url }}</code>
-      </div>
+      <strong>2. 在终端输入控制面地址，再粘贴{{ scope }}令牌</strong>
       <div class="credential">
-        <a-input-password :key="network" :value="selected.token" readonly autocomplete="off" aria-label="构建机令牌" />
+        <a-input-password :value="access.token" readonly autocomplete="off" :aria-label="scope + '令牌'" />
         <a-button type="primary" @click="copy('令牌')"><Copy :size="14" />复制令牌</a-button>
       </div>
-      <div v-if="selected.url.startsWith('http://')" class="warning">HTTP 会明文传输令牌和构建数据，仅限可信内网使用。</div>
       <div class="actions"><span class="muted">关闭后无法再次查看令牌</span><a-button @click="emit('close')">关闭</a-button></div>
     </div>
   </a-modal>
@@ -77,9 +64,6 @@ async function copy(kind: "命令" | "令牌") {
 .command code { flex: 1; min-width: 0; white-space: pre-wrap; user-select: text; line-height: 1.65; }
 code { font-size: 13px; overflow-wrap: anywhere; }
 .muted { color: var(--edo-muted); font-size: 12px; }
-.target { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 10px; }
-.target code { user-select: all; }
-.warning { font-size: 12px; color: var(--edo-warning, #b56a10); }
 .credential :deep(.ant-input-affix-wrapper) { min-width: 0; flex: 1; }
 .actions { justify-content: space-between; }
 </style>

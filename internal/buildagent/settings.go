@@ -42,6 +42,7 @@ const (
 )
 
 type Node struct {
+	Network   string `json:"network,omitempty"`
 	LoadLimit int    `json:"load_limit"`
 	ID        string `json:"id"`
 	Name      string `json:"name"`
@@ -56,8 +57,7 @@ type registration struct {
 	SecondHash string `json:"second_hash,omitempty"`
 }
 type settings struct {
-	Endpoints map[string]Endpoints `json:"endpoints,omitempty"`
-	Images    map[string]string    `json:"images,omitempty"`
+	Images map[string]string `json:"images,omitempty"`
 	Timing
 	Projects map[string]bool `json:"projects"`
 	Nodes    []registration  `json:"nodes"`
@@ -71,9 +71,8 @@ type Status struct {
 	Active   int        `json:"active"`
 }
 type View struct {
-	Endpoints      Endpoints `json:"endpoints"`
-	WorkspaceImage string    `json:"workspace_image"`
-	Required       bool      `json:"required"`
+	WorkspaceImage string `json:"workspace_image"`
+	Required       bool   `json:"required"`
 	Timing
 	Version int      `json:"version"`
 	Enabled bool     `json:"enabled"`
@@ -81,9 +80,10 @@ type View struct {
 	Queued  int      `json:"queued"`
 }
 type Update struct {
-	Endpoints      *Endpoints `json:"endpoints"`
-	LoadLimit      *int       `json:"load_limit"`
-	WorkspaceImage string     `json:"workspace_image"`
+	Network        string          `json:"network"`
+	Endpoints      json.RawMessage `json:"endpoints"` // 拒绝旧页面提交地址，避免误创建构建机。
+	LoadLimit      *int            `json:"load_limit"`
+	WorkspaceImage string          `json:"workspace_image"`
 	Timing
 	Version  *int   `json:"expected_version"`
 	Enabled  *bool  `json:"enabled"`
@@ -132,16 +132,6 @@ func New(ctx context.Context, service *configuration.Service, logger *slog.Logge
 		}
 		h.version = v
 	}
-	// 已保存的地址只用于下次填写，不能依据项目的上次选择撤销其他构建机。
-	for project, e := range h.cfg.Endpoints {
-		if !validAddress(e.Private, false) {
-			e.Private = ""
-		}
-		if !validAddress(e.Public, false) {
-			e.Public = ""
-		}
-		h.cfg.Endpoints[project] = e
-	}
 	for i := range h.cfg.Nodes {
 		n := &h.cfg.Nodes[i]
 		if n.LoadLimit == 0 {
@@ -177,7 +167,7 @@ func (s settings) workspaceImage(project string) string {
 func (h *Hub) View(project string) View {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	v := View{Endpoints: h.cfg.Endpoints[project], WorkspaceImage: h.cfg.workspaceImage(project), Timing: h.cfg.Timing, Version: h.version, Required: h.required, Enabled: h.required || h.cfg.Projects[project], Nodes: []Status{}}
+	v := View{WorkspaceImage: h.cfg.workspaceImage(project), Timing: h.cfg.Timing, Version: h.version, Required: h.required, Enabled: h.required || h.cfg.Projects[project], Nodes: []Status{}}
 	for _, n := range h.cfg.Nodes {
 		if n.Project != project {
 			continue
@@ -202,7 +192,7 @@ func (h *Hub) View(project string) View {
 }
 
 // Mutate 由系统设置的 RBAC 入口调用。操作和项目由路由及已授权的上下文确定。
-func (h *Hub) Mutate(ctx context.Context, project, actor, op, id string, u Update) ([]AccessToken, error) {
+func (h *Hub) Mutate(ctx context.Context, project, actor, op, id string, u Update) (*AccessToken, error) {
 	if project == "" || actor == "" || u.Version == nil {
 		return nil, ErrInvalid
 	}
@@ -213,7 +203,7 @@ func (h *Hub) Mutate(ctx context.Context, project, actor, op, id string, u Updat
 		h.mu.Unlock()
 		return nil, configuration.ErrVersionConflict
 	}
-	cfg := settings{Endpoints: maps.Clone(h.cfg.Endpoints), Images: maps.Clone(h.cfg.Images), Timing: h.cfg.Timing, Projects: maps.Clone(h.cfg.Projects), Nodes: slices.Clone(h.cfg.Nodes)}
+	cfg := settings{Images: maps.Clone(h.cfg.Images), Timing: h.cfg.Timing, Projects: maps.Clone(h.cfg.Projects), Nodes: slices.Clone(h.cfg.Nodes)}
 	index := slices.IndexFunc(cfg.Nodes, func(n registration) bool { return n.Project == project && n.ID == id })
 	busy := false
 	for _, j := range h.jobs {
@@ -229,7 +219,7 @@ func (h *Hub) Mutate(ctx context.Context, project, actor, op, id string, u Updat
 		}
 	}
 	h.mu.Unlock()
-	var tokens []AccessToken
+	var token *AccessToken
 	switch op {
 	case "settings":
 		if !u.Timing.valid() || u.Enabled == nil {
@@ -274,33 +264,22 @@ func (h *Hub) Mutate(ctx context.Context, project, actor, op, id string, u Updat
 				return nil, ErrInvalid
 			}
 			id = uuid.NewString()
-			var err error
-			tokens, err = issueTokens(id, u.Endpoints)
-			if err != nil {
-				return nil, err
+			if len(u.Endpoints) != 0 {
+				return nil, ErrNetwork
 			}
-			if u.Endpoints != nil {
-				if cfg.Endpoints == nil {
-					cfg.Endpoints = map[string]Endpoints{}
-				}
-				var saved Endpoints
-				for _, option := range tokens {
-					if option.Network == "private" {
-						saved.Private = option.URL
-					} else {
-						saved.Public = option.URL
-					}
-				}
-				cfg.Endpoints[project] = saved
+			if u.Network == "" {
+				u.Network = privateNetwork
 			}
-			n := registration{Project: project, Hash: tokenHash(tokens[0].Token)}
-			if len(tokens) > 1 {
-				n.SecondHash = tokenHash(tokens[1].Token)
+			if u.Network != privateNetwork && u.Network != publicNetwork {
+				return nil, ErrNetwork
 			}
+			token = issueToken(id, u.Network)
 			index = len(cfg.Nodes)
-			cfg.Nodes = append(cfg.Nodes, n)
+			cfg.Nodes = append(cfg.Nodes, registration{Node: Node{Network: u.Network}, Project: project, Hash: tokenHash(token.Token)})
 		} else if index < 0 {
 			return nil, ErrMissing
+		} else if len(u.Endpoints) != 0 || (u.Network != "" && u.Network != cfg.Nodes[index].Network) {
+			return nil, ErrNetwork
 		}
 		limit := cfg.Nodes[index].LoadLimit
 		if u.LoadLimit != nil {
@@ -308,7 +287,7 @@ func (h *Hub) Mutate(ctx context.Context, project, actor, op, id string, u Updat
 		} else if limit == 0 {
 			limit = defaultLoadLimit
 		}
-		cfg.Nodes[index].Node = Node{ID: id, Name: name, Capacity: u.Capacity, LoadLimit: limit, Enabled: *u.Enabled}
+		cfg.Nodes[index].Node = Node{Network: cfg.Nodes[index].Network, ID: id, Name: name, Capacity: u.Capacity, LoadLimit: limit, Enabled: *u.Enabled}
 	case "remove":
 		if index < 0 {
 			return nil, ErrMissing
@@ -344,7 +323,7 @@ func (h *Hub) Mutate(ctx context.Context, project, actor, op, id string, u Updat
 		delete(h.runtime, id)
 	}
 	h.signal()
-	return tokens, nil
+	return token, nil
 }
 
 func tokenHash(token string) string {

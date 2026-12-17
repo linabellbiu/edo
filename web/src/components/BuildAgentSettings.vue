@@ -9,6 +9,7 @@ import BuildAgentConnect, { type AccessToken } from "@/components/BuildAgentConn
 import PageToolbar from "@/components/PageToolbar.vue";
 
 interface Machine {
+  network?: AccessToken["network"];
   id: string;
   name: string;
   enabled: boolean;
@@ -23,9 +24,7 @@ interface Machine {
   memory: number;
   last_seen?: string;
 }
-interface Endpoints { private: string; public: string }
 interface Settings {
-  endpoints?: Endpoints;
   version: number;
   required: boolean;
   workspace_image: string;
@@ -42,23 +41,13 @@ const endpoint = "/settings/build-agents";
 const state = ref<Settings>();
 const form = reactive({ enabled: false, workspace_image: "", wait_seconds: 5, heartbeat_seconds: 5, offline_seconds: 10 });
 const node = reactive({ id: "", name: "", capacity: 1, load_limit: 90, enabled: true });
-const endpoints = reactive<Endpoints>({ private: "", public: "" });
-const addressMissing = computed(() => !node.id && !endpoints.private.trim() && !endpoints.public.trim());
-const addressHint = "请填写构建机可访问的控制面 IP 或域名，不能使用 Docker 宿主机别名";
-function isDockerHost(address: string) {
-  try {
-    return new URL(address).hostname.toLowerCase().replace(/\.+$/, "") === "host.docker.internal";
-  } catch {
-    return false;
-  }
-}
-const privateBlocked = computed(() => !node.id && isDockerHost(endpoints.private));
-const publicBlocked = computed(() => !node.id && isDockerHost(endpoints.public));
+const network = ref<AccessToken["network"]>("private");
+const networks = [{ label: "内网令牌", value: "private" }, { label: "公网令牌", value: "public" }];
 const invalidNode = computed(() => !node.name.trim() || !Number.isInteger(node.capacity) || node.capacity < 1 || node.capacity > 32
   || !Number.isInteger(node.load_limit) || node.load_limit < 1 || node.load_limit > 100);
 const editing = ref(false), saving = ref(false), loading = ref(false);
-const tokens = ref<AccessToken[]>([]);
-watch(() => props.editable, editable => { if (!editable) tokens.value = []; });
+const issued = ref<AccessToken>();
+watch(() => props.editable, editable => { if (!editable) issued.value = undefined; });
 const error = ref(""), conflict = ref(false);
 const invalid = computed(() => ![form.wait_seconds, form.heartbeat_seconds, form.offline_seconds].every(n => Number.isInteger(n) && n > 0)
   || form.wait_seconds > 60 || form.heartbeat_seconds > 60 || form.offline_seconds > 600 || form.offline_seconds <= form.heartbeat_seconds);
@@ -94,20 +83,8 @@ async function load(manual = true) {
     if (revision === read) { loading.value = false; reading = false; }
   }
 }
-function initialAddresses(): Endpoints {
-  const saved = state.value?.endpoints;
-  if (saved?.private || saved?.public) {
-    return { private: isDockerHost(saved.private) ? "" : saved.private, public: isDockerHost(saved.public) ? "" : saved.public };
-  }
-  const { hostname, origin } = window.location;
-  // 仅建议当前访问入口，不把浏览器回环、未指定地址或容器自身地址当作远程入口。
-  if (isDockerHost(origin) || /^(localhost|127\..*|0\.0\.0\.0|\[::1?\])$/i.test(hostname)) return { private: "", public: "" };
-  const local = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|\[(f[cd]|fe[89ab]))|(\.local|\.lan|\.internal)$/i.test(hostname)
-    || (!hostname.includes(".") && !hostname.includes(":"));
-  return local ? { private: origin, public: "" } : { private: "", public: origin };
-}
 function edit(item?: Machine) {
-  if (!item) Object.assign(endpoints, initialAddresses());
+  if (!item) network.value = "private";
   Object.assign(node, item ? { id: item.id, name: item.name, enabled: item.enabled, capacity: item.capacity, load_limit: item.load_limit }
     : { id: "", name: "", capacity: 1, load_limit: 90, enabled: true });
   editing.value = true;
@@ -119,14 +96,14 @@ async function save(method: "post" | "put" | "delete", id: string, values: objec
   reading = false;
   ++read;
   try {
-    const { data } = await client.request<{ settings: Settings; tokens?: AccessToken[] }>({
+    const { data } = await client.request<{ settings: Settings; token?: string; network?: AccessToken["network"] }>({
       url: endpoint + (id ? "/" + id : ""), method,
-      data: { ...values, ...(method === "post" ? { endpoints: { ...endpoints } } : {}), expected_version: state.value.version },
+      data: { ...values, ...(method === "post" ? { network: network.value } : {}), expected_version: state.value.version },
     });
     if (disposed || !props.editable) return;
     apply(data.settings);
     editing.value = false;
-    if (data.tokens?.length) tokens.value = data.tokens;
+    if (method === "post" && data.token && data.network === network.value) issued.value = { token: data.token, network: data.network };
     else if (method === "post") message.error("控制面未返回接入令牌，请检查版本是否一致");
     else message.success(method === "delete" ? "已移除构建机" : "已保存");
   } catch (err) {
@@ -149,7 +126,7 @@ onBeforeUnmount(() => {
   disposed = true;
   request.abort();
   clearInterval(timer);
-  tokens.value = [];
+  issued.value = undefined;
 });
 </script>
 
@@ -190,6 +167,7 @@ onBeforeUnmount(() => {
             <span class="agent-dot" tabindex="0" role="img" :aria-label="status(record)"
               :class="{ good: record.enabled && record.ready && record.online, bad: record.enabled && record.last_seen && (!record.online || !record.ready) }" />
           </a-tooltip>
+          <span v-if="record.network" class="agent-note">{{ record.network === 'private' ? '内网' : '公网' }}</span>
           <span v-if="!record.enabled" class="agent-note">已暂停</span>
         </template>
       </a-table-column>
@@ -221,19 +199,13 @@ onBeforeUnmount(() => {
     </a-table>
     <a-modal v-model:open="editing" :title="node.id ? '编辑构建机' : '添加构建机'" :width="400" :confirm-loading="saving"
       :mask-closable="false" :closable="!saving" :keyboard="!saving" :cancel-button-props="{ disabled: saving }"
-      :ok-button-props="{ disabled: invalidNode || addressMissing || privateBlocked || publicBlocked || conflict }" ok-text="保存" cancel-text="取消"
+      :ok-button-props="{ disabled: invalidNode || conflict }" ok-text="保存" cancel-text="取消"
       @ok="save(node.id ? 'put' : 'post', node.id, node)">
       <a-form layout="vertical">
         <a-form-item label="名称"><a-input v-model:value="node.name" :maxlength="64" /></a-form-item>
-        <template v-if="!node.id">
-          <a-form-item label="控制面内网地址" :validate-status="privateBlocked ? 'error' : undefined" :help="privateBlocked ? addressHint : undefined">
-            <a-input v-model:value="endpoints.private" placeholder="例如 http://192.168.1.10:8080" :maxlength="1024" allow-clear />
-          </a-form-item>
-          <a-form-item label="控制面公网地址" :validate-status="publicBlocked ? 'error' : undefined" :help="publicBlocked ? addressHint : undefined"
-            extra="至少填一个构建机可访问的地址。下次添加时自动填入。">
-            <a-input v-model:value="endpoints.public" placeholder="https://edo.example.com" :maxlength="1024" allow-clear />
-          </a-form-item>
-        </template>
+        <a-form-item v-if="!node.id" label="令牌类型" :extra="network === 'private' ? '仅可连接内网控制面。' : '仅可连接公网控制面，建议使用 HTTPS。'">
+          <a-segmented v-model:value="network" :disabled="saving" :options="networks" aria-label="令牌类型" />
+        </a-form-item>
         <div class="agent-controls">
           <a-form-item label="最大并发"><a-input-number v-model:value="node.capacity" :min="1" :max="32" :precision="0" /></a-form-item>
           <a-form-item label="负载上限"><a-input-number v-model:value="node.load_limit" :min="1" :max="100" :precision="0" /> %</a-form-item>
@@ -244,7 +216,7 @@ onBeforeUnmount(() => {
         <p v-else class="agent-note">仅接入可信主机。构建机可读取当前项目分配给它的源码、构建变量和推送凭据。</p>
       </a-form>
     </a-modal>
-    <BuildAgentConnect v-if="editable && tokens.length" :tokens="tokens" @close="tokens = []" />
+    <BuildAgentConnect v-if="editable && issued" :access="issued" @close="issued = undefined" />
   </section>
 </template>
 

@@ -6,28 +6,36 @@ import ts from 'typescript'
 import * as vue from 'vue'
 import { componentHarness } from './acceptanceHarness.mjs'
 
-test('添加构建机拒绝 Docker 宿主机别名，保留可达的内网和公网入口', () => {
-  const browser = { location: new URL('http://host.docker.internal:8080') }
+test('添加构建机只提交令牌类型，默认内网且不读取浏览器地址', async () => {
+  const calls = []
+  const settings = { version: 1, nodes: [], queued: 0 }
+  const client = { request: async request => {
+    calls.push(request.data)
+    return {data: {settings, token: 'fixture.' + request.data.network, network: request.data.network}}
+  }}
   const { state, stop } = componentHarness('../src/components/BuildAgentSettings.vue', {
-    props: { editable: true }, globals: { window: browser },
+    props: { editable: true }, modules: { '@/api/client': { __esModule: true, default: client } },
+    globals: { window: { get location() { throw Error('不能自动读取页面地址') } } },
   })
   try {
+    state.state.value = settings
     state.edit()
-    assert.equal(state.addressMissing.value, true)
-    browser.location = new URL('http://192.168.1.10:8080')
+    assert.equal(state.network.value, 'private')
+    state.network.value = 'public'
+    state.node.name = '公网机'
+    await state.save('post', '', state.node)
+    assert.deepEqual(calls[0], { id: '', name: '公网机', capacity: 1, load_limit: 90, enabled: true, network: 'public', expected_version: 1 })
+    assert.deepEqual(state.issued.value, {network:'public', token:'fixture.public'})
+    state.issued.value = undefined
     state.edit()
-    assert.equal(state.endpoints.private, browser.location.origin)
-    state.state.value = { endpoints: { private: 'http://HOST.Docker.Internal.:8080', public: 'https://edo.example' } }
-    state.edit()
-    assert.equal(state.endpoints.private, '')
-    assert.equal(state.endpoints.public, 'https://edo.example')
-    state.endpoints.private = 'http://host.docker.internal'
-    state.endpoints.public = 'https://host。docker。internal.:8443'
-    assert.equal(state.privateBlocked.value, true)
-    assert.equal(state.publicBlocked.value, true)
-    state.endpoints.private = 'http://edo.lan:8080'
-    state.endpoints.public = 'https://edo.example'
-    assert.equal(state.privateBlocked.value || state.publicBlocked.value, false)
+    assert.equal(state.network.value, 'private')
+    state.node.name = '内网机'
+    await state.save('post','',state.node)
+    assert.equal(calls[1].network,'private')
+    assert.deepEqual(state.issued.value, {network:'private', token:'fixture.private'})
+    state.edit({id:'x',name:'公网机',capacity:1,load_limit:90,enabled:true})
+    await state.save('put','x',state.node)
+    assert.equal('network' in calls[2], false)
   } finally {
     stop()
   }
@@ -49,10 +57,9 @@ function connect({ success = true, publicOnly = false } = {}) {
   }
   const exports = {}
   new Function('require', 'exports', 'document', output)(name => modules[name], exports, document)
-  const token = 'fixture.secret'
-  const tokens = [{ network: 'public', url: 'https://example.org', token: 'fixture.public' }]
-  if (!publicOnly) tokens.push({ network: 'private', url: 'http://edo.lan:8080', token })
-  const state = exports.default.setup({ tokens }, { expose() {}, emit() {} })
+  const token = publicOnly ? 'fixture.public' : 'fixture.secret'
+  const access = { network: publicOnly ? 'public' : 'private', token }
+  const state = exports.default.setup({ access }, { expose() {}, emit() {} })
   return { state, copied, nodes, notices, token }
 }
 
@@ -78,20 +85,20 @@ test('复制失败也清除临时明文，不误报成功', async () => {
 })
 
 
-test('同一台机器默认选择内网，切换后显示与复制使用同一个令牌', async () => {
-  const { state, copied, token } = connect()
-  assert.equal(state.selected.value.url, 'http://edo.lan:8080')
-  await state.copy('令牌')
-  state.network.value = 'public'
-  assert.equal(state.selected.value.url, 'https://example.org')
-  await state.copy('令牌')
-  assert.deepEqual(copied, [token, 'fixture.public'])
-  assert.equal(state.command.value, './edo.sh agent start')
+test('确认弹窗只显示和复制已签发的令牌，切换启动方式不会切换令牌', async () => {
+  for (const publicOnly of [false,true]) {
+    const { state, copied, token } = connect({publicOnly})
+    assert.equal(state.scope.value, publicOnly ? '公网' : '内网')
+    await state.copy('令牌')
+    state.mode.value = 'compose'
+    await state.copy('令牌')
+    assert.deepEqual(copied, [token, token])
+  }
 })
 
-test('只配置公网时直接选中公网，内网选项不可用', () => {
-  const { state } = connect({ publicOnly: true })
-  assert.equal(state.network.value, 'public')
-  assert.equal(state.selected.value.url, 'https://example.org')
-  assert.equal(state.networks[0].disabled, true)
+test('表单和接入步骤不再展示或自动填入控制面地址', () => {
+  const source = name => readFileSync(new URL('../src/components/'+name+'.vue', import.meta.url),'utf8')
+  assert.doesNotMatch(source('BuildAgentSettings'), /endpoints|控制面内网地址|控制面公网地址|window.location/)
+  assert.match(source('BuildAgentConnect'), /在终端输入控制面.*地址，再粘贴/)
+  assert.doesNotMatch(source('BuildAgentConnect'), /selected.url|access.url|host.docker.internal/)
 })

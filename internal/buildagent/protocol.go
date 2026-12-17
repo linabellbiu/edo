@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path"
@@ -79,6 +80,12 @@ type logChunk struct {
 }
 
 func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	h.ServeAgent(w, r, host)
+}
+
+// ServeAgent 对验证、心跳、长轮询及任务数据使用同一网络限制。
+func (h *Hub) ServeAgent(w http.ResponseWriter, r *http.Request, clientIP string) {
 	w.Header().Set("Cache-Control", "no-store")
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	id := h.authenticate(token)
@@ -86,6 +93,11 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !ok || id == "" || r.Method != http.MethodPost {
 		h.logger.Warn("构建机身份验证失败", "operation", "agent_auth")
 		http.Error(w, "构建机身份无效", http.StatusUnauthorized)
+		return
+	}
+	if strings.HasPrefix(token, id+".v2."+privateNetwork+".") && !privateRequest(r, clientIP) {
+		h.logger.WarnContext(r.Context(), "拒绝公网使用内网构建机令牌", "operation", "agent_auth", "agent_id", id, "err", errScope)
+		http.Error(w, "内网令牌仅限内网接入", http.StatusForbidden)
 		return
 	}
 	err := h.handle(w, r, action, id)
