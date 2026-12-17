@@ -1,5 +1,6 @@
 import { applicationDomainZh, applicationDomainEn } from './applicationDomain'
 import { memberAccessZh, memberAccessEn } from './memberAccess'
+import { roleEditorZh, roleEditorEn } from './roleEditor'
 import { refreshControlZh, refreshControlEn } from './refreshControl'
 import { monitorTimeRangeZh, monitorTimeRangeEn } from './monitorTimeRange'
 import { projectInfrastructureAuthorizationZh, projectInfrastructureAuthorizationEn } from './projectInfrastructureAuthorization'
@@ -25,6 +26,7 @@ export const messages = {
     refreshControl: refreshControlZh,
     monitorTimeRange: monitorTimeRangeZh,
     memberAccess: memberAccessZh,
+    roleEditor: roleEditorZh,
     runtimeSettings: {
       storage: '存储设置', storageHeading: '运行目录与制品', artifactLimit: '单个文件制品上限（MiB）',
       artifactLimitInvalid: '请输入 1 字节到 1 TiB 之间的大小', storageSaved: '存储设置已生效',
@@ -305,6 +307,7 @@ export const messages = {
     refreshControl: refreshControlEn,
     monitorTimeRange: monitorTimeRangeEn,
     memberAccess: memberAccessEn,
+    roleEditor: roleEditorEn,
     runtimeSettings: {
       storage: 'Storage settings', storageHeading: 'Runtime directories and artifacts', artifactLimit: 'Single artifact file limit (MiB)',
       artifactLimitInvalid: 'Enter a size from 1 byte to 1 TiB', storageSaved: 'Storage settings applied',
