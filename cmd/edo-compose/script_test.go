@@ -40,6 +40,9 @@ esac
 	write("edo-compose", `#!/bin/sh
 printf 'guard %s\n' "$*" >> calls
 if [ "$FAIL" = guard ]; then exit 1; fi
+case "$*" in
+  *" run --rm "*) if [ "$FAIL" = register ]; then exit 1; fi ;;
+esac
 `)
 	for _, name := range []string{"dirname", "cat"} {
 		file, err := exec.LookPath(name)
@@ -86,7 +89,8 @@ if [ "$FAIL" = guard ]; then exit 1; fi
 		}
 	}
 	for _, args := range []string{
-		"down", "stop -v", "control", "agent", "control down", "other stop", "agent stop -v", "agent start",
+		"down", "stop -v", "control", "agent", "control down", "other stop", "agent stop -v",
+		"register", "control register", "agent register extra", "agent start extra",
 		"build stop", "build restart", "start build", "build start -d", "control build logs", "agent build start --pull",
 	} {
 		check(args, false)
@@ -96,6 +100,9 @@ if [ "$FAIL" = guard ]; then exit 1; fi
 	const source = "-f deploy/compose.build.yml "
 	const agent = "-p edo-agent -f docker-compose.agent.yml "
 	const agentSource = "-f deploy/compose.agent-build.yml "
+	const legacy = "-f deploy/compose.agent-legacy.yml "
+	const register = "run --rm -T register"
+	const ensure = register + " --if-missing"
 	const up = "up -d --no-build --wait"
 	const direct = "docker compose "
 	const guard = "guard "
@@ -107,8 +114,17 @@ if [ "$FAIL" = guard ]; then exit 1; fi
 	check("control build", true, direct+control+"pull api web")
 	check("control start", true, guard+control+up)
 	check("agent build", true, direct+agent+"pull agent")
+	check("agent check", true, guard+agent+"check")
+	check("agent register", true, direct+agent+"ps --all --quiet agent", guard+agent+register)
+	check("agent start", true, guard+agent+ensure, guard+agent+up)
+	check("agent start --url http://lan.example", false)
+	check("control start --url http://lan.example", false)
+	fail = "register"
+	check("agent start", false, guard+agent+ensure)
+	fail = ""
 	write("edo-agent-token", "test.registration")
-	check("agent start", true, guard+agent+up)
+	check("agent start", true, guard+agent+legacy+up)
+	check("agent register", false)
 	// 发布包不能将明确的源码构建请求悄悄改成拉取或启动。
 	for _, role := range []string{"", "control ", "agent "} {
 		check(role+"build start", false)
@@ -136,15 +152,18 @@ if [ "$FAIL" = guard ]; then exit 1; fi
 	}
 	check("agent build", true, direct+agent+agentSource+"build agent")
 	check("agent stop", true, direct+agent+"stop")
-	check("agent start", false)
-	check("agent build start", false)
+	check("agent start", true, guard+agent+ensure, guard+agent+up)
+	check("agent build start", true, guard+agent+agentSource+"check", direct+agent+agentSource+"build agent", guard+agent+agentSource+ensure, guard+agent+agentSource+up)
+	fail = "register"
+	check("agent build start", false, guard+agent+agentSource+"check", direct+agent+agentSource+"build agent", guard+agent+agentSource+ensure)
+	fail = ""
 	write("edo-agent-token", "test.registration")
 	write(".env.agent", "EDO_AGENT_URL=https://control.example.org")
 	if err := os.Mkdir(filepath.Join(root, "edo-agent-git"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	const withEnv = "--env-file .env.agent " + agent
-	const withGit = "-f deploy/compose.agent-git.yml "
+	const withGit = legacy + "-f deploy/compose.agent-git.yml "
 	const inspect = `docker inspect --format {{index .Config.Labels "com.docker.compose.project.config_files"}} current-id`
 	for _, tc := range []struct {
 		role, imageFlags, buildFlags, apps, overlay string

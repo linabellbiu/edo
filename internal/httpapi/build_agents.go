@@ -39,13 +39,13 @@ func registerBuildAgentRoutes(api, protected *gin.RouterGroup, deps Dependencies
 					writeError(c, http.StatusBadRequest, "invalid_agent", "请检查构建机参数")
 					return
 				}
-				token, err := hub.Mutate(ctx, scope.ProjectID, actor.ID, action, c.Param("id"), u)
+				tokens, err := hub.Mutate(ctx, scope.ProjectID, actor.ID, action, c.Param("id"), u)
 				if err != nil {
 					deps.Logger.WarnContext(ctx, "保存构建机设置失败", "operation", "agent_"+action, "user_id", actor.ID, "project_id", scope.ProjectID, "err", err)
 					switch {
 					case errors.Is(err, configuration.ErrVersionConflict):
 						writeError(c, http.StatusConflict, "agent_version_conflict", "构建设置已变更，请刷新后重试")
-					case errors.Is(err, buildagent.ErrImage), errors.Is(err, buildagent.ErrInvalid), errors.Is(err, buildagent.ErrBusy), errors.Is(err, buildagent.ErrPause), errors.Is(err, buildagent.ErrMissing):
+					case errors.Is(err, buildagent.ErrAddress), errors.Is(err, buildagent.ErrImage), errors.Is(err, buildagent.ErrInvalid), errors.Is(err, buildagent.ErrBusy), errors.Is(err, buildagent.ErrPause), errors.Is(err, buildagent.ErrMissing):
 						writeError(c, http.StatusBadRequest, "invalid_agent", err.Error())
 					default:
 						writeInternalError(c)
@@ -53,7 +53,15 @@ func registerBuildAgentRoutes(api, protected *gin.RouterGroup, deps Dependencies
 					return
 				}
 				c.Header("Cache-Control", "no-store")
-				c.JSON(http.StatusOK, gin.H{"token": token, "settings": hub.View(scope.ProjectID)})
+				result := gin.H{"settings": hub.View(scope.ProjectID)}
+				if len(tokens) > 0 {
+					if u.Endpoints == nil {
+						result["token"] = tokens[0].Token
+					} else {
+						result["tokens"] = tokens
+					}
+				}
+				c.JSON(http.StatusOK, result)
 			})
 	}
 	register(http.MethodPut, "", "settings")

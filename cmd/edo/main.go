@@ -90,6 +90,12 @@ func run() error {
 	if command == "agent" {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
+		if len(os.Args) > 2 {
+			if os.Args[2] != "register" || len(os.Args) > 4 || len(os.Args) == 4 && os.Args[3] != "--if-missing" {
+				return errors.New("请使用 edo agent register 并按提示粘贴令牌")
+			}
+			return buildagent.Register(ctx, slog.Default(), os.Stdin, os.Stderr, len(os.Args) == 4)
+		}
 		return buildagent.Run(ctx, slog.Default())
 	}
 	if command == "version" {

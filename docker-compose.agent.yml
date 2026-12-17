@@ -1,21 +1,36 @@
 # 每台内网构建机单独部署。无需开放入站端口，也不挂载宿主 Docker 套接字。
 name: edo-agent
+x-agent-runtime: &agent-runtime
+  image: uswccr.ccs.tencentyun.com/easydevops/edo:api-latest
+  init: true
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+
 services:
+  # 仅显式 run 时启动，令牌通过标准输入写入独立卷，不进入 Compose 配置。
+  register:
+    <<: *agent-runtime
+    profiles: ["setup"]
+    entrypoint: ["/app/docker-entrypoint.sh", "agent", "register"]
+    command: []
+    environment:
+      EDO_AGENT_TOKEN_FILE: /app/agent-auth/token
+    networks: [edo]
+    volumes:
+      - edo-agent-auth:/app/agent-auth
+    logging:
+      driver: none
   agent:
-    image: uswccr.ccs.tencentyun.com/easydevops/edo:api-latest
+    <<: *agent-runtime
     command: ["agent"]
     environment:
-      EDO_AGENT_URL: ${EDO_AGENT_URL:?请填写控制面的 HTTPS 地址}
+      EDO_AGENT_TOKEN_FILE: /app/agent-auth/token
       EDO_DOCKER_BUILDER_HOST: tcp://docker-builder:2376
       EDO_DOCKER_BUILDER_TLS_CERT_PATH: /certs/client
       TMPDIR: /app/data
-    init: true
-    read_only: true
-    security_opt:
-      - no-new-privileges:true
-    secrets:
-      - edo-agent
     volumes:
+      - edo-agent-auth:/app/agent-auth:ro
       - edo-builder-client-certs:/certs/client:ro
       - edo-agent-work:/app/data
     tmpfs:
@@ -41,11 +56,8 @@ networks:
   edo-builder:
 
 volumes:
+  edo-agent-auth:
   edo-agent-work:
   edo-builder-data:
   edo-builder-client-certs:
   edo-builder-ca-certs:
-
-secrets:
-  edo-agent:
-    file: ./edo-agent-token

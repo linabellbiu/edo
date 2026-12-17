@@ -1,6 +1,6 @@
 # 独立构建机
 
-构建机通过 HTTPS 主动长轮询领取任务，无需开放入站端口，控制面也无需访问内网 Docker。两端使用同版本发布包或源码，并安装 Docker 和 Compose **v2.24.4+**。Git 仓库和发布包均自带网络检查工具。仅从源码构建 EDO 时需要 Docker Buildx。
+构建机通过 HTTP 或 HTTPS 主动长轮询领取任务，无需开放入站端口，控制面也无需访问内网 Docker。两端使用同版本发布包或源码，并安装 Docker 和 Compose **v2.24.4+**。Git 仓库和发布包均自带网络检查工具。仅从源码构建 EDO 时需要 Docker Buildx。
 
 ## 一键管理
 
@@ -21,20 +21,31 @@
 
 执行 `./edo.sh control start` 启动轻量控制面（关闭内置 DinD，所有项目均使用独立构建机）。已有部署也可保留内置构建器，按项目单独启用独立构建机。
 
-控制面需通过 HTTPS 对构建机可访问，反向代理应允许长轮询、流式上传/下载，且空闲超时大于长轮询等待时间。
+准备构建机容器能访问的控制面地址。`localhost` 和 `127.0.0.1` 在容器内指向容器自身。反向代理应允许长轮询和流式上传下载，空闲超时应大于长轮询等待时间。
+
+推荐使用 HTTPS，构建机会正常校验证书。HTTP 会明文传输令牌和构建数据，仅限可信内网使用。
 
 ## 接入一台内网构建机
 
-1. 在目标项目进入「系统设置 → 构建设置」（需 `config.update` 权限），点击「添加构建机」，配置名称、最大并发（1–32）与负载上限，下载一次性 `edo-agent-token`（仅保存摘要，勿共用或泄露）。
-2. 在构建机解压同版本发布包，将令牌放至 `docker-compose.agent.yml` 同级目录，仅限容器 UID `10001` 只读（Linux：`chown 10001:10001 edo-agent-token && chmod 400 edo-agent-token`）。
-3. 在构建机目录 `.env` 配置控制面地址：
+1. 在目标项目进入「系统设置 → 构建设置 → 添加构建机」（需要 `config.update` 权限），设置名称、最大并发（1–32）和负载上限。内网地址与公网地址至少填一个，包含协议、主机和端口，例如 `http://edo.lan:8080` 或 `https://edo.example.com`。项目会记住上次保存的地址。
+2. 在接入弹窗中选择 **内网令牌** 或 **公网令牌**，核对显示的地址。默认优先内网，只填了公网地址时默认选公网。两个选项对应同一台构建机，任选一个即可。关闭弹窗后无法再次查看令牌。
+3. 在构建机的同版本 EDO 目录执行 `./edo.sh agent start`。按提示粘贴所选令牌并回车，输入不回显。终端会显示对应地址，验证通过后启动 Agent 与本机 DinD。
+4. 返回「构建设置」确认在线，按项目启用独立构建机。用 `./edo.sh agent logs` 查看连接状态。
 
-```dotenv
-EDO_AGENT_URL=https://control.example.org
+直接使用 Docker Compose 时，在同一目录执行以下命令，按提示粘贴令牌。后续启动只需执行第二行。
+
+```sh
+docker compose -f docker-compose.agent.yml run --rm register &&
+docker compose -f docker-compose.agent.yml up -d
 ```
 
-4. 执行 `./edo.sh agent start`（仅启动 Agent 与带 mTLS 的独立 DinD，不挂载宿主机 Docker Socket），用 `./edo.sh agent logs` 确认连接。
-5. 返回「构建设置」确认在线后，按项目启用独立构建机。暂停后停止派发新任务，移除前须先暂停并等待任务结束。
+### 保存和更换令牌
+
+令牌编码所选地址，构建机只连接该地址。控制面只保存完整令牌的 SHA-256 摘要，移除构建机时两种令牌同时失效。登记容器验证成功后将令牌写入专用卷 `edo-agent-auth`，文件权限为 `0600`。Agent 只读挂载，任务容器不可见。不要把令牌写入命令参数或共享给其他构建机。
+
+要换用另一枚令牌，先暂停接单，等任务结束后依次执行 `./edo.sh agent stop`、`./edo.sh agent register` 和 `./edo.sh agent restart`。验证失败会保留原令牌。更改项目中记住的地址只影响后续签发。
+
+已配置 `edo-agent-token` 和 `EDO_AGENT_URL` 的旧构建机可继续用脚本启动。直接使用 Compose 时还需加 `-f deploy/compose.agent-legacy.yml`。改用交互登记前，先停止旧构建机并移走旧文件。
 
 ## 源码检出与缓存
 

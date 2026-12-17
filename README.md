@@ -50,7 +50,7 @@ cd edo
 
 NGINX 提供 Web 静态资源并反向代理 HTTP API 与 WebSocket。Go 后端在同一进程中处理 API 请求、调度流水线并执行后台任务。
 
-两种部署方式默认都使用 Docker-in-Docker（DinD）构建。单机部署时，控制面直接调用内置 DinD。分开部署时，每台独立构建机都运行 Agent 和自己的 DinD。Agent 通过 HTTPS 长轮询向控制面领取任务，再通过 mTLS 调用本机 DinD。
+两种部署方式默认都使用 Docker-in-Docker（DinD）构建。单机部署时，控制面直接调用内置 DinD。分开部署时，每台独立构建机都运行 Agent 和自己的 DinD。Agent 通过 HTTP 或 HTTPS 长轮询向控制面领取任务，再通过 mTLS 调用本机 DinD。
 
 ```mermaid
 flowchart LR
@@ -59,7 +59,7 @@ flowchart LR
     API -->|会话 · 锁 · 监控| Redis[("Redis 7")]
     API -->|任务队列| NATS["NATS JetStream"]
     API -->|mTLS :2376| Builder["内置 DinD 构建器"]
-    Agent["独立构建机<br/>Agent + DinD"] -->|HTTPS 长轮询| API
+    Agent["独立构建机<br/>Agent + DinD"] -->|HTTP / HTTPS 长轮询| API
     API -->|SSH · Docker · K8s · DNS| Targets["目标主机 · 集群 · 网关"]
 
     classDef client fill:#3B82F6,stroke:#2563EB,color:#fff,stroke-width:2px
@@ -153,9 +153,9 @@ flowchart LR
 
 | 顺序 | 位置 | 操作 |
 | :---: | --- | --- |
-| 1 | 控制面 | 执行 `./edo.sh control start` 启动控制面（不启动内置 DinD），配置构建机可访问的 HTTPS 地址。 |
-| 2 | EDO 页面 | 进入「系统设置 → 构建设置 → 添加构建机」，配置并发与负载上限并下载一次性 `edo-agent-token`。 |
-| 3 | 构建机 | 按[接入说明](docs/build-agents.md#接入一台内网构建机)设置令牌权限，在 `.env` 配置 `EDO_AGENT_URL` 后执行 `./edo.sh agent start`，启动 Agent 和本机 DinD。 |
+| 1 | 控制面 | 执行 `./edo.sh control start` 启动控制面。 |
+| 2 | EDO 页面 | 进入「系统设置 → 构建设置 → 添加构建机」，填写内网或公网地址，选择对应令牌。 |
+| 3 | 构建机 | 执行 `./edo.sh agent start`，确认弹窗中的控制面地址，按提示粘贴[内网或公网令牌](docs/build-agents.md#接入一台内网构建机)。后续启动自动复用。 |
 | 4 | EDO 页面 | 确认构建机在线，按项目启用独立构建机。 |
 
 控制面按 CPU、内存与并发压力动态调度任务；构建机无需开放入站端口，支持直接检出源码与复用本地依赖缓存。详见 [独立构建机](docs/build-agents.md)。

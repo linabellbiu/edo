@@ -1,0 +1,11 @@
+# 已登记的文件令牌仍然只读挂载，沿用原来的控制面地址。
+services:
+  agent:
+    environment:
+      EDO_AGENT_URL: ${EDO_AGENT_URL:-}
+      EDO_AGENT_TOKEN_FILE: /run/secrets/edo-agent
+    secrets: [edo-agent]
+
+secrets:
+  edo-agent:
+    file: ./edo-agent-token

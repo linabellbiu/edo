@@ -10,13 +10,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 	"time"
 
@@ -43,21 +40,11 @@ type agent struct {
 	reportNow   chan struct{}
 }
 
-// Run 不启动 HTTP 监听。只接受 HTTPS，回环地址允许用于同机联调。
+// Run 不启动 HTTP 监听。新令牌只连接选定的控制面地址。
 func Run(ctx context.Context, logger *slog.Logger) error {
-	base := strings.TrimRight(strings.TrimSpace(os.Getenv("EDO_AGENT_URL")), "/")
-	u, err := url.Parse(base)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
-		!(u.Scheme == "https" || u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback()) {
-		return errors.New("请将 EDO_AGENT_URL 设置为控制面的 HTTPS 地址")
-	}
-	file := os.Getenv("EDO_AGENT_TOKEN_FILE")
-	if file == "" {
-		file = "/run/secrets/edo-agent"
-	}
-	data, err := os.ReadFile(file)
-	if err != nil || len(data) > 182 || !strings.Contains(string(data), ".") {
-		return errors.New("构建机令牌文件无效或不可读")
+	a, err := loadAgent(tokenPath(), logger)
+	if err != nil {
+		return err
 	}
 	cfg, err := config.AgentRuntime()
 	if err != nil {
@@ -65,8 +52,7 @@ func Run(ctx context.Context, logger *slog.Logger) error {
 	}
 	engine := dockerengine.NewService(nil, nil, cfg)
 	engine.StartBuilderMaintenance(ctx, logger, dockerengine.BuilderStorageConfig{Interval: cfg.BuilderGCInterval, Keep: cfg.BuilderGCKeep, MaxBytes: cfg.BuilderGCMaxBytes})
-	a := &agent{base: base + "/api/v1/build-agent/", token: strings.TrimSpace(string(data)), engine: engine, logger: logger,
-		client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, tasks: map[string]context.CancelFunc{}}
+	a.engine = engine
 	if err := a.configureWorkspace(); err != nil {
 		logger.ErrorContext(ctx, "准备构建机工作区失败", "operation", "agent_workspace", "err", err)
 		return errors.New("构建机工作区不可用，请检查缓存目录和 Git 配置")

@@ -111,6 +111,9 @@ func (h *Hub) handle(w http.ResponseWriter, r *http.Request, action, id string) 
 		return json.NewEncoder(w).Encode(value)
 	}
 	switch action {
+	case "verify":
+		// 登记只校验身份，不更新心跳、领取任务或打断已运行的构建机。
+		return respond(verification{ID: id})
 	case "heartbeat":
 		var b heartbeat
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&b) != nil {

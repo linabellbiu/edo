@@ -3,7 +3,6 @@ package buildagent
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -52,11 +51,13 @@ type Node struct {
 
 type registration struct {
 	Node
-	Project string `json:"project"`
-	Hash    string `json:"hash"`
+	Project    string `json:"project"`
+	Hash       string `json:"hash"`
+	SecondHash string `json:"second_hash,omitempty"`
 }
 type settings struct {
-	Images map[string]string `json:"images,omitempty"`
+	Endpoints map[string]Endpoints `json:"endpoints,omitempty"`
+	Images    map[string]string    `json:"images,omitempty"`
 	Timing
 	Projects map[string]bool `json:"projects"`
 	Nodes    []registration  `json:"nodes"`
@@ -70,8 +71,9 @@ type Status struct {
 	Active   int        `json:"active"`
 }
 type View struct {
-	WorkspaceImage string `json:"workspace_image"`
-	Required       bool   `json:"required"`
+	Endpoints      Endpoints `json:"endpoints"`
+	WorkspaceImage string    `json:"workspace_image"`
+	Required       bool      `json:"required"`
 	Timing
 	Version int      `json:"version"`
 	Enabled bool     `json:"enabled"`
@@ -79,8 +81,9 @@ type View struct {
 	Queued  int      `json:"queued"`
 }
 type Update struct {
-	LoadLimit      *int   `json:"load_limit"`
-	WorkspaceImage string `json:"workspace_image"`
+	Endpoints      *Endpoints `json:"endpoints"`
+	LoadLimit      *int       `json:"load_limit"`
+	WorkspaceImage string     `json:"workspace_image"`
 	Timing
 	Version  *int   `json:"expected_version"`
 	Enabled  *bool  `json:"enabled"`
@@ -164,7 +167,7 @@ func (s settings) workspaceImage(project string) string {
 func (h *Hub) View(project string) View {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	v := View{WorkspaceImage: h.cfg.workspaceImage(project), Timing: h.cfg.Timing, Version: h.version, Required: h.required, Enabled: h.required || h.cfg.Projects[project], Nodes: []Status{}}
+	v := View{Endpoints: h.cfg.Endpoints[project], WorkspaceImage: h.cfg.workspaceImage(project), Timing: h.cfg.Timing, Version: h.version, Required: h.required, Enabled: h.required || h.cfg.Projects[project], Nodes: []Status{}}
 	for _, n := range h.cfg.Nodes {
 		if n.Project != project {
 			continue
@@ -189,18 +192,18 @@ func (h *Hub) View(project string) View {
 }
 
 // Mutate 由系统设置的 RBAC 入口调用。操作和项目由路由及已授权的上下文确定。
-func (h *Hub) Mutate(ctx context.Context, project, actor, op, id string, u Update) (string, error) {
+func (h *Hub) Mutate(ctx context.Context, project, actor, op, id string, u Update) ([]AccessToken, error) {
 	if project == "" || actor == "" || u.Version == nil {
-		return "", ErrInvalid
+		return nil, ErrInvalid
 	}
 	h.saveMu.Lock()
 	defer h.saveMu.Unlock()
 	h.mu.Lock()
 	if *u.Version != h.version {
 		h.mu.Unlock()
-		return "", configuration.ErrVersionConflict
+		return nil, configuration.ErrVersionConflict
 	}
-	cfg := settings{Images: maps.Clone(h.cfg.Images), Timing: h.cfg.Timing, Projects: maps.Clone(h.cfg.Projects), Nodes: slices.Clone(h.cfg.Nodes)}
+	cfg := settings{Endpoints: maps.Clone(h.cfg.Endpoints), Images: maps.Clone(h.cfg.Images), Timing: h.cfg.Timing, Projects: maps.Clone(h.cfg.Projects), Nodes: slices.Clone(h.cfg.Nodes)}
 	index := slices.IndexFunc(cfg.Nodes, func(n registration) bool { return n.Project == project && n.ID == id })
 	busy := false
 	for _, j := range h.jobs {
@@ -216,21 +219,21 @@ func (h *Hub) Mutate(ctx context.Context, project, actor, op, id string, u Updat
 		}
 	}
 	h.mu.Unlock()
-	token := ""
+	var tokens []AccessToken
 	switch op {
 	case "settings":
 		if !u.Timing.valid() || u.Enabled == nil {
-			return "", ErrInvalid
+			return nil, ErrInvalid
 		}
 		if h.required && !*u.Enabled {
-			return "", ErrInvalid
+			return nil, ErrInvalid
 		}
 		if busy && !h.required && *u.Enabled != cfg.Projects[project] {
-			return "", ErrBusy
+			return nil, ErrBusy
 		}
 		if image := strings.TrimSpace(u.WorkspaceImage); image != "" {
 			if !dockerengine.ValidRuntimeImage(image) {
-				return "", ErrImage
+				return nil, ErrImage
 			}
 			if cfg.Images == nil {
 				cfg.Images = map[string]string{}
@@ -249,24 +252,45 @@ func (h *Hub) Mutate(ctx context.Context, project, actor, op, id string, u Updat
 	case "add", "edit":
 		name := strings.TrimSpace(u.Name)
 		if name == "" || utf8.RuneCountInString(name) > 64 || strings.IndexFunc(name, unicode.IsControl) >= 0 || u.Capacity < 1 || u.Capacity > maxCapacity || u.Enabled == nil || (u.LoadLimit != nil && (*u.LoadLimit < 1 || *u.LoadLimit > 100)) {
-			return "", ErrInvalid
+			return nil, ErrInvalid
 		}
 		for _, n := range cfg.Nodes {
 			if n.Project == project && n.ID != id && strings.EqualFold(n.Name, name) {
-				return "", ErrInvalid
+				return nil, ErrInvalid
 			}
 		}
 		if op == "add" {
 			if len(cfg.Nodes) >= 128 {
-				return "", ErrInvalid
+				return nil, ErrInvalid
 			}
 			id = uuid.NewString()
-			token = id + "." + rand.Text() + rand.Text()
-			digest := sha256.Sum256([]byte(token))
+			var err error
+			tokens, err = issueTokens(id, u.Endpoints)
+			if err != nil {
+				return nil, err
+			}
+			if u.Endpoints != nil {
+				if cfg.Endpoints == nil {
+					cfg.Endpoints = map[string]Endpoints{}
+				}
+				var saved Endpoints
+				for _, option := range tokens {
+					if option.Network == "private" {
+						saved.Private = option.URL
+					} else {
+						saved.Public = option.URL
+					}
+				}
+				cfg.Endpoints[project] = saved
+			}
+			n := registration{Project: project, Hash: tokenHash(tokens[0].Token)}
+			if len(tokens) > 1 {
+				n.SecondHash = tokenHash(tokens[1].Token)
+			}
 			index = len(cfg.Nodes)
-			cfg.Nodes = append(cfg.Nodes, registration{Project: project, Hash: hex.EncodeToString(digest[:])})
+			cfg.Nodes = append(cfg.Nodes, n)
 		} else if index < 0 {
-			return "", ErrMissing
+			return nil, ErrMissing
 		}
 		limit := cfg.Nodes[index].LoadLimit
 		if u.LoadLimit != nil {
@@ -277,28 +301,28 @@ func (h *Hub) Mutate(ctx context.Context, project, actor, op, id string, u Updat
 		cfg.Nodes[index].Node = Node{ID: id, Name: name, Capacity: u.Capacity, LoadLimit: limit, Enabled: *u.Enabled}
 	case "remove":
 		if index < 0 {
-			return "", ErrMissing
+			return nil, ErrMissing
 		}
 		if busy {
-			return "", ErrBusy
+			return nil, ErrBusy
 		}
 		if cfg.Nodes[index].Enabled {
-			return "", ErrPause
+			return nil, ErrPause
 		}
 		cfg.Nodes = slices.Delete(cfg.Nodes, index, index+1)
 	default:
-		return "", ErrInvalid
+		return nil, ErrInvalid
 	}
 	data, err := json.Marshal(cfg)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if len(data) > 60000 {
-		return "", ErrInvalid
+		return nil, ErrInvalid
 	}
 	v, err := h.service.SaveBuildAgentConfig(ctx, actor, string(data), *u.Version)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -310,20 +334,27 @@ func (h *Hub) Mutate(ctx context.Context, project, actor, op, id string, u Updat
 		delete(h.runtime, id)
 	}
 	h.signal()
-	return token, nil
+	return tokens, nil
+}
+
+func tokenHash(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
 }
 
 func (h *Hub) authenticate(token string) string {
 	id, _, ok := strings.Cut(token, ".")
-	if !ok || len(token) > 180 {
+	if !ok || len(token) > maxTokenBytes {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(token))
-	digest := hex.EncodeToString(sum[:])
+	digest := tokenHash(token)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, n := range h.cfg.Nodes {
-		if n.ID == id && subtle.ConstantTimeCompare([]byte(n.Hash), []byte(digest)) == 1 {
+		if n.ID != id {
+			continue
+		}
+		if subtle.ConstantTimeCompare([]byte(n.Hash), []byte(digest))|subtle.ConstantTimeCompare([]byte(n.SecondHash), []byte(digest)) == 1 {
 			return id
 		}
 	}

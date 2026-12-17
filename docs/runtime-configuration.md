@@ -58,7 +58,8 @@
 | `EDO_RUNTIME_CONNECT_TIMEOUT`、`REQUEST_TIMEOUT`、`TERMINAL_MAX_DURATION` | `10s`、`30s`、`2h` |
 | `EDO_AGENT_ONLY` | 默认 `false`；轻量控制面设为 `true`，强制使用独立构建机 |
 | `EDO_AGENT_CACHE_DIRECTORY`、`EDO_AGENT_GIT_DIRECTORY` | 构建机缓存目录与本地只读 Git 配置目录（默认 `/run/secrets/edo-agent-git`），见 [私有仓库](build-agents.md#私有仓库) |
-| `EDO_AGENT_URL`、`EDO_AGENT_TOKEN_FILE` | `edo agent` 专用：控制面 HTTPS 地址（必填）与令牌文件路径（默认 `/run/secrets/edo-agent`） |
+| `EDO_AGENT_TOKEN_FILE` | 构建机令牌文件。Compose 在专用卷使用 `/app/agent-auth/token`，直接运行二进制时默认 `/run/secrets/edo-agent` |
+| `EDO_AGENT_URL` | 仅用于旧版文件令牌。[内网和公网令牌](build-agents.md#接入一台内网构建机)已包含地址，忽略此变量 |
 | `EDO_DOCKER_BUILDER_POOLS` | 可选，按项目 UUID 分配专用 Docker 构建器 |
 | `EDO_DOCKER_BUILDER_HOST`、`EDO_DOCKER_BUILDER_TLS_CERT_PATH` | 构建器地址与 mTLS 证书目录 |
 | `EDO_DOCKER_BUILDER_GC_INTERVAL`、`GC_KEEP`、`GC_MAX_BYTES` | `24h`、`168h`、`5368709120`（间隔 `0s` 关闭，仅回收 EDO 管理的构建器） |

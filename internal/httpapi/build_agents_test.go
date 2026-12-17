@@ -65,4 +65,31 @@ func TestBuildAgentProjectSettingsAndMachineAuth(t *testing.T) {
 	if update.Code != 200 || json.Unmarshal(update.Body.Bytes(), &result) != nil || !result.Settings.Enabled || result.Settings.Wait != 30 || result.Settings.Heartbeat != 4 || result.Settings.Offline != 12 {
 		t.Fatal("热更新失败", update.Code)
 	}
+	// 同一登记可选择两条线路，不重复占用名额，也不把令牌带入常规设置。
+	add := map[string]any{"expected_version": 2, "enabled": true, "capacity": 2, "name": "dual", "endpoints": buildagent.Endpoints{Private: "http://user@lan"}}
+	if res := performJSONRequest(t, router, http.MethodPost, endpoint, add, admin); res.Code != http.StatusBadRequest {
+		t.Fatal("非法地址不应创建登记", res.Code)
+	}
+	add["endpoints"] = buildagent.Endpoints{Private: "http://edo.lan:8080", Public: "https://edo.example.org"}
+	res := performJSONRequest(t, router, http.MethodPost, endpoint, add, admin)
+	var issued struct {
+		Tokens   []buildagent.AccessToken
+		Settings buildagent.View
+	}
+	if res.Code != 200 || res.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(res.Body.Bytes(), &issued) != nil || len(issued.Tokens) != 2 || len(issued.Settings.Nodes) != 2 {
+		t.Fatal("内外网令牌签发异常", res.Code)
+	}
+	for _, option := range issued.Tokens {
+		r := httptest.NewRequest("POST", "/api/v1/build-agent/verify", nil)
+		r.Header.Set("Authorization", "Bearer "+option.Token)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), issued.Settings.Nodes[1].ID) {
+			t.Fatal("验证接口未返回同一构建机身份", w.Code)
+		}
+	}
+	state := performJSONRequest(t, router, http.MethodGet, endpoint, nil, admin)
+	if state.Code != 200 || strings.Contains(state.Body.String(), issued.Tokens[0].Token) || strings.Contains(state.Body.String(), issued.Tokens[1].Token) {
+		t.Fatal("常规设置意外返回令牌")
+	}
 }

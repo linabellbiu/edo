@@ -54,7 +54,8 @@ RUN sed -i "s|https://dl-cdn.alpinelinux.org|${EDO_ALPINE_MIRROR}|g" /etc/apk/re
     && apk add --no-cache ca-certificates tzdata \
     && addgroup -g 10001 -S edo \
     && adduser -u 10001 -S -G edo -H -h /app -s /sbin/nologin edo \
-    && mkdir -p /app/data \
+    && mkdir -p /app/data /app/agent-auth \
+    && chmod 700 /app/agent-auth \
     && chown -R edo:edo /app
 WORKDIR /app
 COPY --from=go-builder --chown=edo:edo /out/edo /app/edo

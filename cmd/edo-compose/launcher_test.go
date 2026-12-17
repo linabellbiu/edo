@@ -39,7 +39,6 @@ func TestCheckoutStartsWithoutCompiler(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("edo-agent-token", "test.registration")
 	write("ip", "#!/bin/sh\necho '[{\"dst\":\"192.0.2.0/24\",\"dev\":\"eth0\"}]'\n")
 	write("netstat", "#!/bin/sh\necho '192.0.2/24 link#1 UCS en0'\n")
 	write("docker", `#!/bin/sh
@@ -48,7 +47,7 @@ case "$*" in
   *" network ls "*) echo bridge ;;
   *" network inspect "*) echo '{"name":"bridge","config":[{"subnet":"172.17.0.0/16"}]}' ;;
   *" config --format json") echo "$PROJECT" ;;
-  *"/networks.json config --quiet"|*"/networks.json up -d --no-build --wait") ;;
+  *"/networks.json config --quiet"|*"/networks.json up -d --no-build --wait"|*"/networks.json run --rm -T register --if-missing") ;;
   *" ps --all --quiet "*|*" stop "*) ;;
   *) exit 42 ;;
 esac
@@ -75,6 +74,7 @@ esac
 		for _, action := range []string{"start", "check", "restart"} {
 			calls := run(role+action, project, "")
 			if !strings.Contains(calls, " network inspect ") ||
+				strings.Contains(calls, " run --rm -T register --if-missing") != (role == "agent " && action == "start") ||
 				strings.Contains(calls, "/networks.json up -d --no-build --wait") != (action != "check") ||
 				strings.Contains(calls, "/networks.json config --quiet") != (action != "start") {
 				t.Fatalf("%s%s 未按预期检查网络和启动：%s", role, action, calls)

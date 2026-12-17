@@ -14,7 +14,7 @@ trap 'rm -rf "$temp"' EXIT
 target="$temp/$name"
 mkdir -p "$target/deploy" "$output"
 cp docker-compose.yml docker-compose.control.yml docker-compose.volumes.yml edo-compose edo.sh .env.example LICENSE "$target/"
-cp deploy/compose.agent-git.yml deploy/compose-init.sh deploy/compose-runtime.env "$target/deploy/"
+cp deploy/compose.agent-git.yml deploy/compose.agent-legacy.yml deploy/compose-init.sh deploy/compose-runtime.env "$target/deploy/"
 # 发布包从源码重建，同时验证 Git 安装使用的每个工具与本次构建一致。
 bash tools/build-compose-tools.sh "$target/deploy/compose-tools"
 for binary in "$target"/deploy/compose-tools/*; do

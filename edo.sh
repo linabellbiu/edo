@@ -10,6 +10,7 @@ usage() {
   单机           ./edo.sh start            ./edo.sh build start
   控制面         ./edo.sh control start    ./edo.sh control build start
   独立构建机     ./edo.sh agent start      ./edo.sh agent build start
+  重新登记       ./edo.sh agent register
 
   start        使用 Compose 配置的镜像启动，缺少时拉取
   build start  先构建镜像再启动，仅限源码目录
@@ -20,7 +21,7 @@ usage() {
   logs         查看最近 100 行日志并跟随
   check        检查 Compose 配置和本机网络
 
-单机包含内置构建器，控制面不启动内置构建器。独立构建机需准备控制面地址和 edo-agent-token。
+独立构建机首次启动只需粘贴所选的内网或公网令牌，后续启动自动复用。
 EOF
 }
 
@@ -43,14 +44,13 @@ if [ "$role" = agent ]; then
   build_file=deploy/compose.agent-build.yml
 fi
 case "$action" in
-  start|restart|check)
-    if [ "$role" = agent ] && [ ! -s ./edo-agent-token ]; then
-      echo '请在「系统设置 → 构建设置」添加构建机，将非空令牌文件保存为 ./edo-agent-token。' >&2
+  start|restart|check|build|status|logs|stop) ;;
+  register)
+    if [ "$role" != agent ]; then usage >&2; exit 2; fi
+    if [ -s ./edo-agent-token ]; then
+      echo '仍在使用旧令牌文件，请先停止构建机并移走 edo-agent-token，再重新登记。' >&2
       exit 1
     fi ;;
-  build|status|logs|stop)
-    # 仅渲染配置，不启动容器。这些操作不需要控制面地址和令牌。
-    if [ "$role" = agent ]; then export EDO_AGENT_URL=unused; fi ;;
   *) usage >&2; exit 2 ;;
 esac
 
@@ -65,19 +65,26 @@ compose() {
     set -- -f docker-compose.yml "$@"
   else
     if [ -d ./edo-agent-git ]; then set -- -f deploy/compose.agent-git.yml "$@"; fi
+    if [ -s ./edo-agent-token ]; then set -- -f deploy/compose.agent-legacy.yml "$@"; fi
     if "$source_build"; then set -- -f "$build_file" "$@"; fi
     set -- -p "${COMPOSE_PROJECT_NAME:-edo-agent}" -f docker-compose.agent.yml "$@"
     if [ -f .env.agent ]; then set -- --env-file .env.agent "$@"; fi
   fi
   case "$operation" in
-    check|up) ./edo-compose "$@" ;;
+    check|up|run) ./edo-compose "$@" ;;
     *) docker compose "$@" ;;
   esac
 }
 
+register_agent() {
+  set -- register "$@"
+  if [ ! -t 0 ]; then set -- -T "$@"; fi
+  compose run --rm "$@"
+}
+
 if [ "$action" = build ] && [ -f Dockerfile ]; then
   source_build=true
-elif [ "$action" = restart ]; then
+elif [ "$action" = restart ] || [ "$action" = register ]; then
   # 以当前项目的容器为准，停止后仍可恢复上次的构建配置，不在工作目录记录状态。
   container=$(compose ps --all --quiet "${apps%% *}")
   if [ -n "$container" ]; then
@@ -105,7 +112,11 @@ case "$action" in
     elif [ "$action" = build ]; then
       compose pull $apps
     fi
-    if [ "$action" = start ]; then compose up -d --no-build --wait; fi ;;
+    if [ "$action" = start ]; then
+      if [ "$role" = agent ] && [ ! -s ./edo-agent-token ]; then register_agent --if-missing; fi
+      compose up -d --no-build --wait
+    fi ;;
+  register) register_agent ;;
   restart)
     compose check
     compose stop $apps

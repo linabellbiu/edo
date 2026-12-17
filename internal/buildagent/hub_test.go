@@ -54,11 +54,14 @@ func modify(t *testing.T, h *Hub, action, id string, u Update) string {
 	if u.Timing == (Timing{}) {
 		u.Timing = DefaultTiming()
 	}
-	token, err := h.Mutate(t.Context(), project, uuid.NewString(), action, id, u)
+	tokens, err := h.Mutate(t.Context(), project, uuid.NewString(), action, id, u)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return token
+	if len(tokens) == 0 {
+		return ""
+	}
+	return tokens[0].Token
 }
 func TestAgentSettingsIsolation(t *testing.T) {
 	h := newTestHub(t)

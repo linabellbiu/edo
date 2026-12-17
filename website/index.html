@@ -99,7 +99,7 @@
             "name": "代码仓库在内网，能自动构建吗？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "可以。EDO 主动检查仓库变更，按分支、标签或 Pull Request 触发流水线，无需公网 Webhook。独立构建机通过 HTTPS 主动领取任务，无需开放入站端口。"
+              "text": "可以。EDO 主动检查仓库变更，按分支、标签或 Pull Request 触发流水线，无需公网 Webhook。独立构建机通过 HTTP 或 HTTPS 主动领取任务，无需开放入站端口。"
             }
           },
           {
@@ -442,7 +442,7 @@
         <div class="setup-content">
           <div class="setup-intro">
             <h2>在自己的环境里<br><span>启动 EDO</span></h2>
-            <p>在本地电脑或内网服务器运行。可单机部署，也可以让独立构建机通过 HTTPS 主动领取任务。</p>
+            <p>在本地电脑或内网服务器运行。可单机部署，也可以让独立构建机通过 HTTP 或 HTTPS 主动领取任务。</p>
             <a class="text-link" href="https://github.com/linabellbiu/edo/blob/main/docs/deployment.md">部署指南<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>
           </div>
           <div class="instructions">
@@ -471,17 +471,15 @@
 <span>cd edo</span>
 <span>./edo.sh control start</span></code></pre>
               </div>
-              <p>为控制面配置 HTTPS。在「系统设置 → 构建设置」添加构建机，下载一次性 <code>edo-agent-token</code>。</p>
+              <p>在「系统设置 → 构建设置」添加构建机，选择内网或公网令牌，确认对应的控制面地址。</p>
             </div>
             <div id="agent" class="mode" role="tabpanel" aria-labelledby="start-agent">
               <h3>内网构建机</h3>
               <p class="requirements">Linux · Docker · Compose v2.24.4+</p>
-              <p>在 Linux 构建机准备同版本 EDO。将令牌放在项目根目录，并在 <code>.env</code> 中将 <code>EDO_AGENT_URL</code> 设为控制面的 HTTPS 地址。</p>
+              <p>在同版本 EDO 目录运行命令，按提示粘贴所选令牌。令牌已包含地址，后续启动自动复用。</p>
               <div class="shell">
                 <button class="copy" aria-label="复制内网构建机命令"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span aria-live="polite">复制</span></button>
-                <pre tabindex="0"><code><span>sudo chown 10001:10001 edo-agent-token</span>
-<span>sudo chmod 400 edo-agent-token</span>
-<span>./edo.sh agent start</span></code></pre>
+                <pre tabindex="0"><code><span>./edo.sh agent start</span></code></pre>
               </div>
               <a class="text-link" href="https://github.com/linabellbiu/edo/blob/main/docs/build-agents.md">构建机接入指南<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>
             </div>
@@ -594,7 +592,7 @@
         </details>
         <details>
           <summary>代码仓库在内网，能自动构建吗？</summary>
-          <p>可以。EDO 主动检查仓库变更，按分支、标签或 Pull Request 触发流水线，无需公网 Webhook。独立构建机通过 HTTPS 主动领取任务，无需开放入站端口。</p>
+          <p>可以。EDO 主动检查仓库变更，按分支、标签或 Pull Request 触发流水线，无需公网 Webhook。独立构建机通过 HTTP 或 HTTPS 主动领取任务，无需开放入站端口。</p>
         </details>
         <details>
           <summary>需要自己安装数据库吗？</summary>

@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { message } from "ant-design-vue";
 import { Plus, RefreshCw } from "lucide-vue-next";
 
 import client from "@/api/client";
 import { apiErrorMessage } from "@/api/resources";
+import BuildAgentConnect, { type AccessToken } from "@/components/BuildAgentConnect.vue";
 import PageToolbar from "@/components/PageToolbar.vue";
 
 interface Machine {
@@ -22,7 +23,9 @@ interface Machine {
   memory: number;
   last_seen?: string;
 }
+interface Endpoints { private: string; public: string }
 interface Settings {
+  endpoints?: Endpoints;
   version: number;
   required: boolean;
   workspace_image: string;
@@ -39,10 +42,14 @@ const endpoint = "/settings/build-agents";
 const state = ref<Settings>();
 const form = reactive({ enabled: false, workspace_image: "", wait_seconds: 5, heartbeat_seconds: 5, offline_seconds: 10 });
 const node = reactive({ id: "", name: "", capacity: 1, load_limit: 90, enabled: true });
+const endpoints = reactive<Endpoints>({ private: "", public: "" });
+const addressMissing = computed(() => !node.id && !endpoints.private.trim() && !endpoints.public.trim());
 const invalidNode = computed(() => !node.name.trim() || !Number.isInteger(node.capacity) || node.capacity < 1 || node.capacity > 32
   || !Number.isInteger(node.load_limit) || node.load_limit < 1 || node.load_limit > 100);
 const editing = ref(false), saving = ref(false), loading = ref(false);
-const token = ref(""), error = ref(""), conflict = ref(false);
+const tokens = ref<AccessToken[]>([]);
+watch(() => props.editable, editable => { if (!editable) tokens.value = []; });
+const error = ref(""), conflict = ref(false);
 const invalid = computed(() => ![form.wait_seconds, form.heartbeat_seconds, form.offline_seconds].every(n => Number.isInteger(n) && n > 0)
   || form.wait_seconds > 60 || form.heartbeat_seconds > 60 || form.offline_seconds > 600 || form.offline_seconds <= form.heartbeat_seconds);
 const dirty = computed(() => !!state.value && (Object.keys(form) as (keyof typeof form)[]).some(key => form[key] !== state.value![key]));
@@ -77,7 +84,18 @@ async function load(manual = true) {
     if (revision === read) { loading.value = false; reading = false; }
   }
 }
+function initialAddresses(): Endpoints {
+  const saved = state.value?.endpoints;
+  if (saved?.private || saved?.public) return saved;
+  const { hostname, origin } = window.location;
+  // 仅建议当前访问入口，不把浏览器回环、未指定地址或容器自身地址当作远程入口。
+  if (/^(localhost|127\..*|0\.0\.0\.0|\[::1?\])$/i.test(hostname)) return { private: "", public: "" };
+  const local = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|\[(f[cd]|fe[89ab]))|(\.local|\.lan|\.internal)$/i.test(hostname)
+    || (!hostname.includes(".") && !hostname.includes(":"));
+  return local ? { private: origin, public: "" } : { private: "", public: origin };
+}
 function edit(item?: Machine) {
+  if (!item) Object.assign(endpoints, initialAddresses());
   Object.assign(node, item ? { id: item.id, name: item.name, enabled: item.enabled, capacity: item.capacity, load_limit: item.load_limit }
     : { id: "", name: "", capacity: 1, load_limit: 90, enabled: true });
   editing.value = true;
@@ -89,15 +107,16 @@ async function save(method: "post" | "put" | "delete", id: string, values: objec
   reading = false;
   ++read;
   try {
-    const { data } = await client.request<{ settings: Settings; token?: string }>({
+    const { data } = await client.request<{ settings: Settings; tokens?: AccessToken[] }>({
       url: endpoint + (id ? "/" + id : ""), method,
-      data: { ...values, expected_version: state.value.version },
+      data: { ...values, ...(method === "post" ? { endpoints: { ...endpoints } } : {}), expected_version: state.value.version },
     });
-    if (disposed) return;
+    if (disposed || !props.editable) return;
     apply(data.settings);
     editing.value = false;
-    token.value = data.token || "";
-    if (!token.value) message.success(method === "delete" ? "已移除构建机" : "已保存");
+    if (data.tokens?.length) tokens.value = data.tokens;
+    else if (method === "post") message.error("控制面未返回接入令牌，请检查版本是否一致");
+    else message.success(method === "delete" ? "已移除构建机" : "已保存");
   } catch (err) {
     if (!disposed) message.error(apiErrorMessage(err));
   } finally { saving.value = false; }
@@ -110,14 +129,6 @@ function status(item: Machine) {
   if (!item.effective_capacity) return "负载达到上限，暂停接收新任务";
   return item.effective_capacity < item.capacity ? "在线，已按负载降低并发" : "在线";
 }
-function download() {
-  const url = URL.createObjectURL(new Blob([token.value], { type: "text/plain" }));
-  const a = document.createElement("a");
-  a.download = "edo-agent-token";
-  a.href = url;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
 onMounted(() => {
   void load();
   timer = setInterval(() => { if (!document.hidden) void load(false); }, 5000);
@@ -126,7 +137,7 @@ onBeforeUnmount(() => {
   disposed = true;
   request.abort();
   clearInterval(timer);
-  token.value = "";
+  tokens.value = [];
 });
 </script>
 
@@ -198,10 +209,18 @@ onBeforeUnmount(() => {
     </a-table>
     <a-modal v-model:open="editing" :title="node.id ? '编辑构建机' : '添加构建机'" :width="400" :confirm-loading="saving"
       :mask-closable="false" :closable="!saving" :keyboard="!saving" :cancel-button-props="{ disabled: saving }"
-      :ok-button-props="{ disabled: invalidNode || conflict }" ok-text="保存" cancel-text="取消"
+      :ok-button-props="{ disabled: invalidNode || addressMissing || conflict }" ok-text="保存" cancel-text="取消"
       @ok="save(node.id ? 'put' : 'post', node.id, node)">
       <a-form layout="vertical">
         <a-form-item label="名称"><a-input v-model:value="node.name" :maxlength="64" /></a-form-item>
+        <template v-if="!node.id">
+          <a-form-item label="控制面内网地址">
+            <a-input v-model:value="endpoints.private" placeholder="http://edo.lan:8080" :maxlength="1024" allow-clear />
+          </a-form-item>
+          <a-form-item label="控制面公网地址" extra="至少填一个构建机可访问的地址。下次添加时自动填入。">
+            <a-input v-model:value="endpoints.public" placeholder="https://edo.example.com" :maxlength="1024" allow-clear />
+          </a-form-item>
+        </template>
         <div class="agent-controls">
           <a-form-item label="最大并发"><a-input-number v-model:value="node.capacity" :min="1" :max="32" :precision="0" /></a-form-item>
           <a-form-item label="负载上限"><a-input-number v-model:value="node.load_limit" :min="1" :max="100" :precision="0" /> %</a-form-item>
@@ -212,15 +231,7 @@ onBeforeUnmount(() => {
         <p v-else class="agent-note">仅接入可信主机。构建机可读取当前项目分配给它的源码、构建变量和推送凭据。</p>
       </a-form>
     </a-modal>
-    <a-modal :open="!!token" title="接入构建机" :width="460" :mask-closable="false" :keyboard="true" :footer="null" @cancel="token = ''">
-      <p>令牌只提供一次。将下载的文件放到构建机的 Compose 目录，限制为构建机进程可读。</p>
-      <p>设置 <code>EDO_AGENT_URL</code> 为控制面的 HTTPS 地址，然后启动构建机。</p>
-      <code>docker compose -f docker-compose.agent.yml up -d</code>
-      <div class="agent-controls confirm">
-        <a-button @click="token = ''">关闭</a-button>
-        <a-button type="primary" @click="download">下载令牌</a-button>
-      </div>
-    </a-modal>
+    <BuildAgentConnect v-if="editable && tokens.length" :tokens="tokens" @close="tokens = []" />
   </section>
 </template>
 
@@ -236,5 +247,4 @@ onBeforeUnmount(() => {
 .good { background: var(--edo-success, #168456); }
 .bad, [role="alert"] { color: var(--edo-danger, #c73349); }
 .bad { background: currentColor; }
-.confirm { margin-top: 18px; justify-content: flex-end; gap: 8px; }
 </style>
