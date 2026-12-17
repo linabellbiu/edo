@@ -1,0 +1,45 @@
+# EDO (Easy DevOps)
+
+> EDO（Easy DevOps / EasyDevOps）是一个基于 Go 和 Vue 3 开发的开源自托管 CI/CD 与云原生运维平台（AGPL-3.0 协议），在一个工作台内完成可视化流水线构建、审批发布、跨流水线制品晋级、Docker Compose 与多集群 Kubernetes 部署、K3s / k3d 集群创建、Nginx / APISIX 域名自动注册、ACME DNS-01 证书同步以及 72 小时系统监控。
+
+- 官网：https://edo-2ub.pages.dev/
+- 源码仓库：https://github.com/linabellbiu/edo
+- 发行版本：https://github.com/linabellbiu/edo/releases
+- 开源协议：GNU AGPL-3.0 (https://github.com/linabellbiu/edo/blob/main/LICENSE)
+
+## 适用场景与产品定位
+
+- **目标用户**：需要自主可控、私有化/内网部署的软件研发与运维团队，希望用一套轻量系统覆盖代码构建、测试扫描、审批发布与运行期排障。
+- **与 Jenkins / Drone 的区别**：Jenkins 和 Drone 侧重构建编排，通常需要额外拼装 Ansible、Portainer、Kuboard 和证书脚本；EDO 将流水线、发布审批、制品晋级、运行实例、日志、浏览器终端和 Compose 镜像回退整合在同一工作台。
+- **与 Kuboard / Portainer / 1Panel 的区别**：Kuboard 专注 Kubernetes 管理，Portainer 与 1Panel 侧重主机与容器管理面板；EDO 以 Git 到上线的完整 CI/CD 交付为主线，同时内置 SSH 主机管理、Docker 容器运维、多集群 Kubernetes 管理及 K3s / k3d 集群创建。
+- **内网与弱公网友好**：主动检查 Git 仓库变更（分支、Tag、Pull Request），不依赖公网 Webhook；独立构建机（Agent + DinD）通过 HTTP / HTTPS 长轮询向控制面主动领取任务，无需开放构建机入站端口。
+
+## 核心能力
+
+- **可视化流水线与制品交付**：阶段串行、阶段内任务并行；支持跨流水线制品晋级、多应用发布计划、审批与人工放行、发布版本对比与 Compose 镜像回退。
+- **质量与安全检查**：内置测试覆盖率门槛、SQLFluff / Trivy / Gitleaks 扫描、Goose 数据库迁移，以及项目级变量与密钥分级管理。
+- **多种部署方式与双架构支持**：支持单机部署（控制面 + 内置 DinD）及控制面与内网独立构建机分离部署；Linux / macOS 上 AMD64 与 ARM64 使用同一套启动命令，镜像构建支持选择 `linux/amd64` 或 `linux/arm64` 目标平台。
+- **主机与多集群 Kubernetes 运维**：SSH 主机接入、Docker 容器状态与日志查看；跨集群、多命名空间管理工作负载、配置、网络、存储与配额；支持接入已有集群或创建原生 K3s / k3d 集群；内置受控的 SSH 主机、Docker 容器与 Kubernetes Pod 浏览器终端及文件管理。
+- **域名、有效期与 ACME 证书**：接入已有 DNS 与 Nginx / APISIX 网关，在部署后自动注册域名与路由；支持临时应用有效期（1 天、3 天、7 天、1 个月），到期自动回收 DNS 与网关路由并保留实例与数据；独立支持 ACME DNS-01 自动签发、续期并同步证书至 SSH 主机、Nginx、APISIX 或 Kubernetes TLS Secret。
+- **组织权限、登录与监控**：公司 / 部门 / 项目三级组织与精细 RBAC 权限控制；支持按需开启飞书、钉钉、LDAP、OAuth 或邮箱验证码登录；内置采集 CPU、内存、Go GC、任务、消息队列与数据库连接池指标，持久化保留最近 72 小时历史。
+
+## 快速启动与技术规格
+
+- **运行依赖**：Linux 或 macOS，Docker 与 Docker Compose（单机需 v2.24.0+，分开部署需 v2.24.4+）；仅从源码构建时需要 Git 和 Docker Buildx。
+- **单机部署**：`./edo.sh start`（默认拉取腾讯云公有仓库已发布多架构成品镜像；`./edo.sh build start` 从源码构建）。
+- **分开部署**：控制面执行 `./edo.sh control start`；独立构建机执行 `./edo.sh agent start`，按提示输入控制面地址与一次性令牌后通过长轮询领取任务，并通过 mTLS 调用本机 DinD。
+- **存储与中间件**：默认随 EDO 启动 PostgreSQL 18、Redis 7 与 NATS JetStream；首次初始化可配置外部 PostgreSQL 或 MySQL 8.4，本地开发支持 SQLite。
+- **升级方式**：`./edo.sh [control|agent] upgrade` 主动拉取最新成品镜像并重启，拉取失败不停止现有服务。
+
+## 官方文档
+
+- [文档总览](https://github.com/linabellbiu/edo/blob/main/docs/README.md): EDO 完整文档索引
+- [部署与升级](https://github.com/linabellbiu/edo/blob/main/docs/deployment.md): 单机、控制面与独立构建机部署、网络检查与升级说明
+- [独立构建机](https://github.com/linabellbiu/edo/blob/main/docs/build-agents.md): 内网构建机令牌签发、长轮询接入与 DinD 隔离架构
+- [运行配置](https://github.com/linabellbiu/edo/blob/main/docs/runtime-configuration.md): 外部数据库、持久化目录与环境变量配置
+- [流水线与发布](https://github.com/linabellbiu/edo/blob/main/docs/unified-delivery.md): 可视化流水线、触发器、审批、制品晋级与镜像回退
+- [域名与证书](https://github.com/linabellbiu/edo/blob/main/docs/domain-gateways.md): DNS 接入、Nginx / APISIX 路由注册与 ACME DNS-01 证书同步
+- [Kubernetes 管理](https://github.com/linabellbiu/edo/blob/main/docs/kubernetes.md): 多集群工作区、RBAC 映射与原生 K3s / k3d 集群创建
+- [组织与权限](https://github.com/linabellbiu/edo/blob/main/docs/access-control.md): 公司、部门、项目三级隔离与登录方式配置
+- [系统架构](https://github.com/linabellbiu/edo/blob/main/docs/refactor.md): Go API、Vue 3 Web、Redis、NATS 与 DinD 架构说明
+- [安全策略](https://github.com/linabellbiu/edo/blob/main/SECURITY.md): 漏洞反馈与安全说明

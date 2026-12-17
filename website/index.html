@@ -12,6 +12,7 @@
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#0c1120" media="(prefers-color-scheme: dark)" />
   <link rel="canonical" href="https://edo-2ub.pages.dev/" />
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://edo-2ub.pages.dev/llms.txt" />
 
   <!-- Open Graph -->
   <meta property="og:type" content="website" />
@@ -42,6 +43,14 @@
     "@context": "https://schema.org",
     "@graph": [
       {
+        "@type": "WebSite",
+        "name": "EDO (Easy DevOps)",
+        "alternateName": ["EDO", "Easy DevOps", "EasyDevOps"],
+        "url": "https://edo-2ub.pages.dev/",
+        "inLanguage": "zh-CN",
+        "description": "EDO（Easy DevOps）开源自托管 CI/CD 与 Kubernetes 运维平台官方网站"
+      },
+      {
         "@type": "SoftwareApplication",
         "name": "EDO (Easy DevOps)",
         "alternateName": [
@@ -51,14 +60,22 @@
           "EDO Easy DevOps"
         ],
         "url": "https://edo-2ub.pages.dev/",
+        "sameAs": [
+          "https://github.com/linabellbiu/edo"
+        ],
         "downloadUrl": "https://github.com/linabellbiu/edo/releases",
         "codeRepository": "https://github.com/linabellbiu/edo",
+        "softwareHelp": "https://github.com/linabellbiu/edo/blob/main/docs/README.md",
         "applicationCategory": "DeveloperApplication",
+        "applicationSubCategory": "CI/CD, DevOps, Kubernetes Management",
         "operatingSystem": "Linux, macOS",
-        "softwareRequirements": "Git, Docker, Docker Compose v2.24.0+, Buildx",
+        "runtimePlatform": "Docker, Docker Compose, Kubernetes",
+        "programmingLanguage": ["Go", "TypeScript", "Vue"],
+        "softwareRequirements": "Docker, Docker Compose v2.24.0+ (源码构建另需 Git 与 Docker Buildx)",
         "inLanguage": "zh-CN",
         "license": "https://www.gnu.org/licenses/agpl-3.0.html",
         "isAccessibleForFree": true,
+        "keywords": "EDO, Easy DevOps, EasyDevOps, 自托管 CI/CD, 开源 DevOps 平台, Kubernetes 多集群管理, K3s, k3d, Docker Compose, ACME DNS-01, 内网构建机",
         "offers": {
           "@type": "Offer",
           "price": "0",
@@ -124,6 +141,22 @@
             "acceptedAnswer": {
               "@type": "Answer",
               "text": "EDO 将流水线、发布审批和运行环境放在同一工作台。你可以从发布记录找到对应的实例，直接查看日志、打开终端或回退 Compose 镜像。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "EDO 和 Kuboard、1Panel、Portainer 有什么区别？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Kuboard 专注 Kubernetes 集群管理，Portainer 和 1Panel 侧重主机与容器面板。EDO 以 Git 提交到应用上线的完整 CI/CD 交付为主线，同时内置 SSH 主机管理、Docker 容器运维、多集群 Kubernetes 管理、原生 K3s 与 k3d 集群创建，以及 Nginx / APISIX 自动域名与 ACME 证书同步。"
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "构建机放在公司内网、没有公网 IP 时如何接入控制面？",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "在控制面签发内网或公网一次性接入令牌后，在构建机终端运行 ./edo.sh agent start 并输入控制面地址与令牌。构建机通过 HTTP 或 HTTPS 长轮询主动向控制面领取任务，再通过 mTLS 调用本机 DinD，不需要在构建机上开放入站端口。"
             }
           },
           {
@@ -668,6 +701,14 @@
               </tbody>
             </table>
           </div>
+        </details>
+        <details>
+          <summary>EDO 和 Kuboard、1Panel、Portainer 有什么区别？</summary>
+          <p>Kuboard 专注 Kubernetes 集群管理，Portainer 和 1Panel 侧重主机与容器面板。EDO 以 Git 提交到应用上线的完整 CI/CD 交付为主线，同时内置 SSH 主机管理、Docker 容器运维、多集群 Kubernetes 管理、原生 K3s 与 k3d 集群创建，以及 Nginx / APISIX 自动域名与 ACME 证书同步。</p>
+        </details>
+        <details>
+          <summary>构建机放在公司内网、没有公网 IP 时如何接入控制面？</summary>
+          <p>在控制面签发内网或公网一次性接入令牌后，在构建机终端运行 <code>./edo.sh agent start</code> 并输入控制面地址与令牌。构建机通过 HTTP 或 HTTPS 长轮询主动向控制面领取任务，再通过 mTLS 调用本机 DinD，不需要在构建机上开放入站端口。</p>
         </details>
         <details>
           <summary>可以免费自托管吗？</summary>

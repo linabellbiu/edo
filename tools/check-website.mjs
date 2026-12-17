@@ -23,6 +23,8 @@ function read(path) {
 checkFile('/_headers');
 assert(read('/robots.txt').includes('Sitemap: ' + new URL('sitemap.xml', site).href), 'robots.txt 未指向本站地图');
 assert(read('/sitemap.xml').includes('<loc>' + site.href + '</loc>'), '站点地图缺少首页');
+const llms = read('/llms.txt');
+assert(llms.includes('# EDO (Easy DevOps)') && llms.includes(site.href), 'llms.txt 缺少项目标题或官网地址');
 
 const home = read('/index.html');
 const missing = read('/404.html');
