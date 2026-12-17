@@ -209,6 +209,29 @@ func TestReleaseWaitsForImagesAndExcludesBuildRecords(t *testing.T) {
 			t.Fatalf("创建 Release 前必须等待 %s 成功", job)
 		}
 	}
+	images := workflow.Jobs["images"]
+	for _, job := range []string{"binaries", "web-dist"} {
+		if !slices.Contains(images.Needs, job) {
+			t.Fatalf("组装镜像前必须等待 %s 完成", job)
+		}
+	}
+	contexts := map[string]string{
+		"Dockerfile":     "api-binaries=${{ runner.temp }}/packages/api",
+		"web/Dockerfile": "web-builder=${{ runner.temp }}/packages/web",
+	}
+	for _, step := range images.Steps {
+		if !strings.HasPrefix(step.Uses, "docker/build-push-action@") {
+			continue
+		}
+		file := step.With["file"]
+		if want, ok := contexts[file]; !ok || step.With["build-contexts"] != want || step.With["platforms"] != "linux/amd64,linux/arm64" {
+			t.Fatalf("%s 必须复用本次发布的产物并构建两个架构", file)
+		}
+		delete(contexts, file)
+	}
+	if len(contexts) != 0 {
+		t.Fatal("未完整构建 API 和 Web 镜像")
+	}
 	for _, step := range release.Steps {
 		if strings.HasPrefix(step.Uses, "actions/download-artifact@") && step.With["pattern"] == "!*.dockerbuild" {
 			return
@@ -287,7 +310,11 @@ func TestDockerAPIRuntimeDoesNotDependOnWebBuild(t *testing.T) {
 		"FROM --platform=$BUILDPLATFORM ${EDO_GO_BUILD_IMAGE} AS go-source",
 		"FROM go-source AS go-builder",
 		`CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build`,
-		"COPY --from=go-builder --chown=edo:edo /out/edo /app/edo",
+		"FROM scratch AS api-binaries",
+		"COPY --from=go-builder /out/edo /out/${TARGETARCH}/edo",
+		"COPY --from=go-builder /out/terminal-tools /out/terminal-tools",
+		"COPY --from=api-binaries --chown=edo:edo /out/${TARGETARCH}/edo /app/edo",
+		"COPY --from=api-binaries --chown=edo:edo /out/terminal-tools /app/terminal-tools",
 	} {
 		if !strings.Contains(dockerfile, required) {
 			t.Errorf("缺少 API 构建契约: %s", required)

@@ -43,6 +43,12 @@ RUN set -eu; \
         -o "/out/terminal-tools/linux-$arch/edo-terminal-session" ./cmd/edo-terminal-session; \
     done
 
+# 源码构建与发布包使用相同的目录布局。发布时 Buildx 用同名上下文提供已编译的文件。
+FROM scratch AS api-binaries
+ARG TARGETARCH
+COPY --from=go-builder /out/edo /out/${TARGETARCH}/edo
+COPY --from=go-builder /out/terminal-tools /out/terminal-tools
+
 # API 镜像只编译 Go；生产与开发 Web 均由 web/Dockerfile 独立构建。
 FROM ${EDO_API_BASE_IMAGE} AS api-runtime
 ARG EDO_ALPINE_MIRROR=https://dl-cdn.alpinelinux.org
@@ -58,8 +64,9 @@ RUN sed -i "s|https://dl-cdn.alpinelinux.org|${EDO_ALPINE_MIRROR}|g" /etc/apk/re
     && chmod 700 /app/agent-auth \
     && chown -R edo:edo /app
 WORKDIR /app
-COPY --from=go-builder --chown=edo:edo /out/edo /app/edo
-COPY --from=go-builder --chown=edo:edo /out/terminal-tools /app/terminal-tools
+ARG TARGETARCH
+COPY --from=api-binaries --chown=edo:edo /out/${TARGETARCH}/edo /app/edo
+COPY --from=api-binaries --chown=edo:edo /out/terminal-tools /app/terminal-tools
 COPY --chmod=0555 deploy/docker-entrypoint.sh /app/docker-entrypoint.sh
 # 应用配置和本地部署目录使用既有数据卷，不能落到只读的 /app 根目录。
 ENV HOME=/app/data \

@@ -27,6 +27,7 @@ env:
 jobs:
   images:
     name: 多架构镜像
+    needs: [binaries, web-dist]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -41,7 +42,27 @@ jobs:
           ref: refs/tags/${{ env.VERSION }}
           persist-credentials: false
 
-      # 编译在构建机上执行，QEMU 只需处理另一架构的运行层。
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '{binary-linux-*,web-dist}'
+          merge-multiple: true
+          path: ${{ runner.temp }}/packages
+      - name: 校验并解压本次发布的 Linux 和前端产物
+        working-directory: ${{ runner.temp }}/packages
+        run: |
+          set -euo pipefail
+          sha256sum -c ./*.sha256
+          for arch in amd64 arm64; do
+            mkdir -p "api/out/$arch"
+            tar -xzf "edo-$VERSION-linux-$arch.tar.gz" -C "api/out/$arch" edo
+            chmod 755 "terminal-tools/linux-$arch/edo-terminal-session"
+          done
+          mv terminal-tools api/out/
+          mkdir -p web/src/web
+          tar -xzf "edo-web-$VERSION.tar.gz" -C web/src/web --strip-components=1 "edo-web-$VERSION/dist"
+          chmod -R a=rX web/src/web/dist
+
+      # 只组装运行层，两个架构共用同一份前端文件。
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
 
@@ -59,6 +80,7 @@ jobs:
         with:
           context: .
           file: Dockerfile
+          build-contexts: api-binaries=${{ runner.temp }}/packages/api
           platforms: linux/amd64,linux/arm64
           push: true
           provenance: false
@@ -74,6 +96,7 @@ jobs:
         with:
           context: .
           file: web/Dockerfile
+          build-contexts: web-builder=${{ runner.temp }}/packages/web
           platforms: linux/amd64,linux/arm64
           push: true
           provenance: false
@@ -129,6 +152,10 @@ jobs:
           name="edo-${VERSION}-${{ matrix.os }}-${{ matrix.arch }}"
           CGO_ENABLED=0 GOOS=${{ matrix.os }} GOARCH=${{ matrix.arch }} \
             go build -trimpath -tags=nomsgpack -buildvcs=false -ldflags="-s -w -X main.version=${VERSION}" -o edo ./cmd/edo
+          if [[ "${{ matrix.os }}" == linux ]]; then
+            CGO_ENABLED=0 GOOS=linux GOARCH=${{ matrix.arch }} \
+              go build -trimpath -buildvcs=false -ldflags="-s -w" -o "terminal-tools/linux-${{ matrix.arch }}/edo-terminal-session" ./cmd/edo-terminal-session
+          fi
           tar -czf "${name}.tar.gz" edo
           sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256"
       - uses: actions/upload-artifact@v4
@@ -137,6 +164,7 @@ jobs:
           path: |
             edo-*.tar.gz
             edo-*.tar.gz.sha256
+            terminal-tools/
           retention-days: 1
 
   web-dist:
@@ -219,4 +247,4 @@ jobs:
             --verify-tag \
             --generate-notes \
             --title "EDO ${VERSION}" \
-            artifacts/*
+            artifacts/*.tar.gz artifacts/checksums.txt

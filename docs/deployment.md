@@ -80,7 +80,9 @@ curl --fail http://localhost:8080/api/v1/health/ready
 
 ### 发布镜像到腾讯云
 
-发布者在 GitHub Actions Secrets 配置 `TCR_USERNAME` 和 `TCR_PASSWORD` 后，推送 `v*` 标签即可由 [EDO Release](../.github/workflows/release.yml) 自动构建推送多架构镜像并生成 Release 包。
+在 GitHub Actions Secrets 配置 `TCR_USERNAME` 和 `TCR_PASSWORD`。确认目标提交的 [EDO CI](../.github/workflows/ci.yml) 全部通过，再为该提交推送 `v*` 标签。
+
+[EDO Release](../.github/workflows/release.yml) 复用同一次发布的 Linux 二进制和前端静态文件组装镜像。API 和 Web 的 AMD64、ARM64 清单都通过校验后，才更新 `api-latest` 和 `web-latest`。手动补发历史版本会保留当前默认镜像。
 
 ### 访问与配置覆盖
 

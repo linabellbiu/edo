@@ -9,9 +9,11 @@
 
 ## CI 流水线
 
+分支推送和 PR 运行应用检查。发布时选用检查全部通过的提交，推送 `v*` 标签只触发 [EDO Release](../.github/workflows/release.yml)，不会再跑一遍相同的应用测试。
+
 `.github/workflows/ci.yml` 包含五类独立任务，汇总到 `test` 门禁检查：
 
-1. **业务测试**：分片运行 SQLite 与 MySQL（`-race`，单包超时 20m）。
+1. **业务测试**：SQLite 与 MySQL 分别并行运行核心、基础设施、流水线、HTTP 接口、Kubernetes 和仓库测试（`-race`，单包超时 20m）。HTTP 接口按同一正则的匹配与补集分成两组。临时 MySQL 使用上限为 2 GiB 的内存盘，仍为每个用例单独建库。
 2. **真实数据库**：SQLite、PostgreSQL 18、MySQL 8.4 迁移、升级与行标识测试。
 3. **Go 检查**：`go vet`、全量构建、Docker 打包契约测试与 `mage_file.go` 检查。
 4. **前端**：Node 回归测试、类型检查与生产构建。

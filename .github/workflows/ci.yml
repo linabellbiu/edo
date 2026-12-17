@@ -2,6 +2,8 @@ name: EDO CI
 
 on:
   push:
+    # 发布前已在分支上完成验证，标签只交给 EDO Release。
+    branches: ['**']
     # 仅修改静态官网及官网专属发布配置时，交由 EDO Website 独立校验和发布，不触发全量 CI。
     paths-ignore:
       - 'website/**'
@@ -46,7 +48,7 @@ jobs:
       # 一个分片失败仍收集其他分片结果；不移除竞争检测。
       fail-fast: false
       matrix:
-        suite: [core, pipeline, httpapi, kube, repository]
+        suite: [core, infrastructure, pipeline, httpapi-a, httpapi-b, kube, repository]
         driver: [sqlite, mysql]
     # 每个业务用例都要在独立库中重建表。仅将临时 MySQL 数据放到限额内存盘，避免大量 DDL 等待磁盘同步。
     services:
@@ -76,13 +78,24 @@ jobs:
           EDO_TEST_BUSINESS_DRIVER: ${{ matrix.driver }}
           EDO_TEST_MYSQL_ADMIN_DSN: ${{ matrix.driver == 'mysql' && 'root:edo_test@tcp(127.0.0.1:3306)/?charset=utf8mb4' || '' }}
         run: |
-          if [[ "$SUITE" == core ]]; then
-            packages=$(go list ./... | grep -Ev '^edo/internal/(database|pipeline|httpapi|kube|repository)$')
+          args=()
+          # 耗时最长的两个包先并行启动。其余新增包自动归到 core。
+          infrastructure=(k3s deployment access dockerengine sqlchange)
+          if [[ "$SUITE" == infrastructure ]]; then
+            packages=$(printf './internal/%s\n' "${infrastructure[@]}")
+          elif [[ "$SUITE" == core ]]; then
+            exclude=$(IFS='|'; echo "${infrastructure[*]}")
+            packages=$(go list ./... | grep -Ev "^edo/internal/(database|pipeline|httpapi|kube|repository|$exclude)$")
+          elif [[ "$SUITE" == httpapi-* ]]; then
+            # 同一表达式正选和反选，新增测试、示例和模糊测试种子也都会运行。
+            packages=./internal/httpapi
+            match='^Test[A-M]'
+            if [[ "$SUITE" == httpapi-a ]]; then args=(-run "$match"); else args=(-skip "$match"); fi
           else
             packages="./internal/$SUITE"
           fi
           # Go 的单包超时与 Actions 的任务超时独立，显式设置并保留总时限。
-          go test -race -p 2 -count=1 -timeout=20m $packages
+          go test -race -p 2 -count=1 -timeout=20m "${args[@]}" $packages
 
   database:
     name: 真实数据库（${{ matrix.driver }}）
