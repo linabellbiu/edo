@@ -13,7 +13,7 @@ async function passwordForm({ fail = false } = {}) {
   const source = readFileSync(new URL('../src/views/SettingsView.vue', import.meta.url), 'utf8')
   const script = compileScript(parse(source).descriptor, { id: 'settings-password-form', inlineTemplate: true }).content
   const output = ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText
-  const client = { put: async (path, body) => { requests.push({ path, body: { ...body } }); if (fail) throw new Error('当前密码不正确'); return { data: {} } } }
+  const client = { put: async (path, body) => { requests.push({ path, body: { ...body } }); if (fail) throw new Error('新密码不能与当前密码相同'); return { data: {} } } }
   const blank = { render: () => null }, icon = () => vue.h('span')
   const modules = {
     vue, 'vue-router': { useRoute: () => ({ query: {} }), useRouter: () => ({ replace() {} }) },
@@ -41,25 +41,25 @@ async function passwordForm({ fail = false } = {}) {
   return { requests, errors, locations, names, model, submit: async () => { assert.equal(typeof submit, 'function'); const event = new Event('submit', { cancelable: true }); submit(event); await vue.nextTick(); await new Promise(resolve => setImmediate(resolve)); await vue.nextTick(); assert.equal(event.defaultPrevented, true) } }
 }
 
-test('自身改密编译模板绑定真实 Ant Form 模型和三个字段，原生提交入口才能发请求', async () => {
+test('自身改密编译模板绑定真实 Ant Form 模型和新密码确认两个字段，原生提交入口无需当前密码即可发请求', async () => {
   const h = await passwordForm()
   assert.ok(h.model, '缺少 model 时 Ant Form 不会触发 finish')
-  assert.deepEqual(h.names, ['current', 'next', 'confirm'])
-  Object.assign(h.model, { current: 'public-current-test-password', next: 'short', confirm: 'short' })
+  assert.deepEqual(h.names, ['next', 'confirm'])
+  Object.assign(h.model, { next: 'short', confirm: 'short' })
   await h.submit()
-  assert.deepEqual(h.requests, [{ path: '/auth/password', body: { current_password: 'public-current-test-password', new_password: 'short' } }])
+  assert.deepEqual(h.requests, [{ path: '/auth/password', body: { new_password: 'short' } }])
   assert.deepEqual(h.locations, ['/login?reason=password_changed'])
 })
 
 test('真实 Ant Form 拒绝空值和确认不一致，短密码可提交，接口失败保留输入', async () => {
   const h = await passwordForm({ fail: true })
   assert.ok(h.model)
-  Object.assign(h.model, { current: 'public-current-test-password', next: '', confirm: '' })
+  Object.assign(h.model, { next: '', confirm: '' })
   await h.submit(); assert.equal(h.requests.length, 0)
   h.model.next = 'short'; h.model.confirm = 'different-public-password'
   await h.submit(); assert.equal(h.requests.length, 0)
   h.model.confirm = h.model.next
   await h.submit(); assert.equal(h.requests.length, 1)
-  assert.deepEqual(h.locations, []); assert.equal(h.errors.at(-1), '当前密码不正确')
+  assert.deepEqual(h.locations, []); assert.equal(h.errors.at(-1), '新密码不能与当前密码相同')
   assert.equal(h.model.next, 'short')
 })

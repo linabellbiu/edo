@@ -73,7 +73,7 @@ const lockout = ref<LockoutSetting | null>(null),
   variableLoading = ref(false),
   variableSearch = ref(""),
   variableKind = ref("all");
-const password = reactive({ current: "", next: "", confirm: "" });
+const password = reactive({ next: "", confirm: "" });
 const bytesPerMiB = 1024 ** 2, maxArtifactMiB = 1024 ** 2;
 const artifactLimitMiB = computed<number | null>({
   get: () => runtimeDirectories.value?.artifact_max_bytes ? runtimeDirectories.value.artifact_max_bytes / bytesPerMiB : null,
@@ -231,7 +231,6 @@ async function changePassword() {
   passwordSaving.value = true;
   try {
     await client.put("/auth/password", {
-      current_password: password.current,
       new_password: password.next,
     });
     location.assign("/login?reason=password_changed");
@@ -411,7 +410,7 @@ onMounted(() => {
         </div>
       </header>
       <a-form :model="password" layout="vertical" class="settings-form" @finish="changePassword"
-        ><a-form-item name="current" label="当前密码" required><a-input-password v-model:value="password.current" autocomplete="current-password" /></a-form-item><a-form-item name="next" label="新密码" required><a-input-password v-model:value="password.next" autocomplete="new-password" /></a-form-item><a-form-item name="confirm" label="再次输入新密码" required><a-input-password v-model:value="password.confirm" autocomplete="new-password" /></a-form-item><a-button type="primary" html-type="submit" :loading="passwordSaving">修改密码</a-button></a-form
+        ><a-form-item name="next" label="新密码" required><a-input-password v-model:value="password.next" autocomplete="new-password" /></a-form-item><a-form-item name="confirm" label="再次输入新密码" required><a-input-password v-model:value="password.confirm" autocomplete="new-password" /></a-form-item><a-button type="primary" html-type="submit" :loading="passwordSaving">修改密码</a-button></a-form
       >
     </article>
     <template v-if="active === 'general'">

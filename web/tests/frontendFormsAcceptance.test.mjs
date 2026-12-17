@@ -17,17 +17,17 @@ test('个人设置始终可见，变量、登录方式和配置分别按权限�
   assert.ok(!administrator.state.sections.value.some(item=>item.key==='database'))
 })
 
-test('修改密码拒绝空值和确认不一致，短密码成功后重新登录，失败保留表单',async t=>{
+test('修改密码无需当前密码，拒绝空值和确认不一致，短密码成功后重新登录，失败保留表单',async t=>{
   const h=settings(t)
-  Object.assign(h.state.password,{current:'old-test-password',next:'',confirm:''})
+  Object.assign(h.state.password,{next:'',confirm:''})
   await h.state.changePassword();assert.equal(writes(h).length,0)
   h.state.password.next='short';h.state.password.confirm='different-password'
   await h.state.changePassword();assert.equal(writes(h).length,0)
   h.state.password.confirm='short';await h.state.changePassword()
-  assert.deepEqual(writes(h)[0].body,{current_password:'old-test-password',new_password:'short'})
+  assert.deepEqual(writes(h)[0].body,{new_password:'short'})
   assert.deepEqual(h.locations,['/login?reason=password_changed'])
-  const denied=settings(t,{api:{put:async()=>{throw new Error('原密码不正确')}}})
-  Object.assign(denied.state.password,{current:'wrong-test-password',next:'new-test-password',confirm:'new-test-password'})
+  const denied=settings(t,{api:{put:async()=>{throw new Error('新密码不能与当前密码相同')}}})
+  Object.assign(denied.state.password,{next:'new-test-password',confirm:'new-test-password'})
   await denied.state.changePassword()
   assert.deepEqual(denied.locations,[]);assert.equal(denied.state.passwordSaving.value,false)
   assert.equal(denied.state.password.next,'new-test-password')
