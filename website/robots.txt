@@ -28,4 +28,4 @@ Allow: /
 User-agent: Bytespider
 Allow: /
 
-Sitemap: https://edo-2ub.pages.dev/sitemap.xml
+Sitemap: https://www.easydevops.cn/sitemap.xml

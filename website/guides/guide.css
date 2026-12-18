@@ -1,0 +1,33 @@
+.guide-bar, .more-guides { display: flex; align-items: center; gap: clamp(18px, 3vw, 42px); }
+.guide-bar { min-height: var(--bar); border-bottom: 1px solid var(--line); font-size: 15px; }
+.guide-bar a:last-child { margin-left: auto; }
+.reading { display: grid; grid-template-columns: minmax(178px, 235px) minmax(0, 750px); gap: 7%; padding-block: clamp(32px, 6vw, 80px); justify-content: center; }
+aside { position: sticky; top: calc(var(--bar) + 42px); align-self: start; display: grid; gap: 1rem; font-size: 14px; }
+aside a { border-left: 2px solid var(--line); padding-left: 14px; color: var(--body); }
+aside a:hover, aside a:focus-visible { border-color: currentColor; }
+.byline, .date { color: var(--quiet); font-size: 14px; }
+article h1 { font-size: clamp(30px, 3.5vw, 44px); letter-spacing: -.03em; line-height: 1.32; margin: 14px 0 20px; text-wrap: pretty; }
+article h2 { font-size: clamp(21px, 2.1vw, 26px); line-height: 1.4; margin: 2em 0 .7em; letter-spacing: -.015em; }
+article h2:target { color: var(--accent); }
+article p, article li, article dd { color: var(--body); line-height: 1.88; }
+article :is(p,ol,ul,pre) { margin-block: 1em; }
+article .summary { font-size: clamp(17px, 1.55vw, 20px); }
+.date { border-bottom: 1px solid var(--line); padding-bottom: 26px; }
+article a:not(h2 a) { color: var(--accent); text-decoration: underline; text-underline-offset: 4px; }
+article pre { background: #10182c; color: #edf1ff; border-radius: 12px; padding: 18px 22px; overflow-x: auto; font: 14px/1.85 ui-monospace, monospace; }
+article :not(pre) > code { background: var(--wash); color: var(--ink); padding: 2px 5px; border-radius: 4px; overflow-wrap: anywhere; font-size: .9em; }
+article ol, article ul { padding-left: 1.4em; }
+article li { padding-left: .25em; margin-bottom: .65em; }
+article li::marker { color: var(--accent); font-weight: 600; }
+article dt { font-weight: 600; }
+article dd { margin: 5px 0 20px; }
+.more-guides { padding-block: 40px; flex-wrap: wrap; font-size: 15px; }
+@media (max-width: 850px) {
+  .reading { display: flex; flex-direction: column; gap: 0; }
+  aside { display: none; }
+  .more-guides { align-items: start; flex-direction: column; }
+}
+@media (max-width: 400px) {
+  .guide-bar { font-size: 13px; gap: 12px; }
+  .guide-bar .brand img { height: 26px; }
+}

@@ -3,34 +3,33 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>EDO (Easy DevOps) — 开源自托管 CI/CD 与 Kubernetes 运维平台</title>
-  <meta name="description" content="EDO（Easy DevOps / EasyDevOps）是开源自托管的轻量 DevOps 与 CI/CD 运维平台，在一个工作台内完成可视化流水线、制品晋级、Docker Compose 与 Kubernetes 多集群管理、K3s/k3d 集群创建、域名自动注册、ACME 证书同步与 72 小时系统监控。" />
-  <meta name="keywords" content="EDO, Easy DevOps, easy devops, EasyDevOps, EDO Easy DevOps, 自托管 DevOps, 开源 DevOps 平台, 轻量 DevOps, 一站式 CI/CD, 可视化流水线, Kubernetes 多集群管理, K3s, k3d, Docker Compose 部署, ACME 证书自动续期, Nginx APISIX 自动注册域名, 内网构建机" />
+  <title>EDO (Easy DevOps) | 开源自托管 CI/CD 平台，部署 Docker 与 Kubernetes</title>
+  <meta name="description" content="EDO（Easy DevOps）是开源自托管的 CI/CD 平台。用可视化流水线从 Git 构建镜像，审批后发布到 Docker Compose 或 Kubernetes。支持内网构建机、制品晋级和镜像回退。" />
   <meta name="author" content="EDO (Easy DevOps)" />
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
-  <meta name="google-site-verification" content="yN5XVjDwhmcOK8bm3vInLWj_s-uhczqmhHkl5KTz6Zs" />
+  <meta name="google-site-verification" content="v5dQrgQVYeUOW8jEtBgBc8OQH5LI2rfvMiZbLPl8WvU" />
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#0c1120" media="(prefers-color-scheme: dark)" />
-  <link rel="canonical" href="https://edo-2ub.pages.dev/" />
-  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://edo-2ub.pages.dev/llms.txt" />
+  <link rel="canonical" href="https://www.easydevops.cn/" />
+  <link rel="help" type="text/plain" title="EDO 资料索引" href="https://www.easydevops.cn/llms.txt" />
 
   <!-- Open Graph -->
   <meta property="og:type" content="website" />
   <meta property="og:locale" content="zh_CN" />
-  <meta property="og:site_name" content="EDO · Easy DevOps" />
-  <meta property="og:url" content="https://edo-2ub.pages.dev/" />
-  <meta property="og:title" content="EDO (Easy DevOps) — 开源自托管 CI/CD 与 Kubernetes 运维平台" />
-  <meta property="og:description" content="EDO（Easy DevOps）：在一个工作台内完成代码构建、审批发布、主机与多集群 Kubernetes 管理、域名证书自动化与 72 小时系统监控，支持单机与内网独立构建机部署。" />
-  <meta property="og:image" content="https://edo-2ub.pages.dev/assets/applications.jpg" />
+  <meta property="og:site_name" content="EDO (Easy DevOps)" />
+  <meta property="og:url" content="https://www.easydevops.cn/" />
+  <meta property="og:title" content="EDO (Easy DevOps) | 开源自托管 CI/CD 平台，部署 Docker 与 Kubernetes" />
+  <meta property="og:description" content="EDO（Easy DevOps）是开源自托管的 CI/CD 平台。用可视化流水线从 Git 构建镜像，审批后发布到 Docker Compose 或 Kubernetes。支持内网构建机、制品晋级和镜像回退。" />
+  <meta property="og:image" content="https://www.easydevops.cn/assets/applications.jpg" />
   <meta property="og:image:width" content="1728" />
   <meta property="og:image:height" content="876" />
   <meta property="og:image:alt" content="EDO (Easy DevOps) 应用列表与交付工作台界面" />
 
   <!-- Twitter / X Card -->
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="EDO (Easy DevOps) — 开源自托管 CI/CD 与 Kubernetes 运维平台" />
-  <meta name="twitter:description" content="EDO（Easy DevOps）开源自托管 DevOps 与 CI/CD 平台：可视化流水线、制品晋级、多集群 Kubernetes、ACME 证书自动化与内置 72 小时监控。" />
-  <meta name="twitter:image" content="https://edo-2ub.pages.dev/assets/applications.jpg" />
+  <meta name="twitter:title" content="EDO (Easy DevOps) | 开源自托管 CI/CD 平台，部署 Docker 与 Kubernetes" />
+  <meta name="twitter:description" content="EDO（Easy DevOps）是开源自托管的 CI/CD 平台。用可视化流水线从 Git 构建镜像，审批后发布到 Docker Compose 或 Kubernetes。支持内网构建机、制品晋级和镜像回退。" />
+  <meta name="twitter:image" content="https://www.easydevops.cn/assets/applications.jpg" />
   <meta name="twitter:image:alt" content="EDO (Easy DevOps) 应用列表与交付工作台界面" />
 
   <link rel="icon" type="image/svg+xml" href="./assets/edo-logo.svg?v=deliver-1" />
@@ -45,60 +44,50 @@
       {
         "@type": "WebSite",
         "name": "EDO (Easy DevOps)",
-        "alternateName": ["EDO", "Easy DevOps", "EasyDevOps"],
-        "url": "https://edo-2ub.pages.dev/",
+        "alternateName": [
+          "EDO",
+          "Easy DevOps",
+          "EasyDevOps"
+        ],
+        "url": "https://www.easydevops.cn/",
         "inLanguage": "zh-CN",
-        "description": "EDO（Easy DevOps）开源自托管 CI/CD 与 Kubernetes 运维平台官方网站"
+        "description": "EDO（Easy DevOps）是开源自托管的 CI/CD 平台。用可视化流水线从 Git 构建镜像，审批后发布到 Docker Compose 或 Kubernetes。支持内网构建机、制品晋级和镜像回退。",
+        "@id": "https://www.easydevops.cn/#website",
+        "about": {
+          "@id": "https://www.easydevops.cn/#project"
+        }
       },
       {
-        "@type": "SoftwareApplication",
+        "@type": "SoftwareSourceCode",
+        "@id": "https://www.easydevops.cn/#project",
         "name": "EDO (Easy DevOps)",
         "alternateName": [
           "EDO",
           "Easy DevOps",
-          "EasyDevOps",
-          "EDO Easy DevOps"
+          "EasyDevOps"
         ],
-        "url": "https://edo-2ub.pages.dev/",
-        "sameAs": [
-          "https://github.com/linabellbiu/edo"
-        ],
-        "downloadUrl": "https://github.com/linabellbiu/edo/releases",
+        "url": "https://www.easydevops.cn/",
+        "description": "EDO（Easy DevOps）是开源自托管的 CI/CD 平台。用可视化流水线从 Git 构建镜像，审批后发布到 Docker Compose 或 Kubernetes。支持内网构建机、制品晋级和镜像回退。",
         "codeRepository": "https://github.com/linabellbiu/edo",
-        "softwareHelp": "https://github.com/linabellbiu/edo/blob/main/docs/README.md",
-        "applicationCategory": "DeveloperApplication",
-        "applicationSubCategory": "CI/CD, DevOps, Kubernetes Management",
-        "operatingSystem": "Linux, macOS",
-        "runtimePlatform": "Docker, Docker Compose, Kubernetes",
-        "programmingLanguage": ["Go", "TypeScript", "Vue"],
-        "softwareRequirements": "Docker, Docker Compose v2.24.0+ (源码构建另需 Git 与 Docker Buildx)",
-        "inLanguage": "zh-CN",
-        "license": "https://www.gnu.org/licenses/agpl-3.0.html",
+        "sameAs": "https://github.com/linabellbiu/edo",
+        "license": "https://github.com/linabellbiu/edo/blob/main/LICENSE",
         "isAccessibleForFree": true,
-        "keywords": "EDO, Easy DevOps, EasyDevOps, 自托管 CI/CD, 开源 DevOps 平台, Kubernetes 多集群管理, K3s, k3d, Docker Compose, ACME DNS-01, 内网构建机",
-        "offers": {
-          "@type": "Offer",
-          "price": "0",
-          "priceCurrency": "CNY"
-        },
-        "image": "https://edo-2ub.pages.dev/assets/applications.jpg",
-        "screenshot": [
-          "https://edo-2ub.pages.dev/assets/applications.jpg",
-          "https://edo-2ub.pages.dev/assets/pipeline.jpg",
-          "https://edo-2ub.pages.dev/assets/kubernetes.jpg",
-          "https://edo-2ub.pages.dev/assets/monitoring.jpg"
+        "programmingLanguage": [
+          "Go",
+          "TypeScript"
         ],
-        "description": "EDO（Easy DevOps）是面向工程团队的开源自托管 CI/CD 与云原生运维平台，支持可视化流水线、制品晋级、主机与多集群 Kubernetes 管理、域名自动注册、ACME 证书同步与内置 72 小时监控。",
-        "featureList": [
-          "可视化阶段与并行流水线编排",
-          "跨流水线制品晋级与 Compose 镜像回退",
-          "单机 DinD 与云端控制面 + 内网独立构建机部署",
-          "SSH 主机、Docker 容器与 Kubernetes Pod 浏览器终端及文件管理",
-          "多集群 Kubernetes 管理与原生 K3s / k3d 集群创建",
-          "Nginx 与 APISIX 自动注册域名、应用有效期及 ACME DNS-01 证书同步",
-          "公司、部门、项目三级组织与精细 RBAC 权限控制",
-          "内置 72 小时持久化系统与队列监控"
-        ]
+        "runtimePlatform": [
+          "Docker",
+          "Docker Compose"
+        ],
+        "inLanguage": "zh-CN",
+        "image": "https://www.easydevops.cn/assets/applications.jpg",
+        "discussionUrl": "https://github.com/linabellbiu/edo/issues",
+        "hasPart": {
+          "@type": "CreativeWork",
+          "name": "EDO 使用文档",
+          "url": "https://github.com/linabellbiu/edo/blob/main/docs/README.md"
+        }
       },
       {
         "@type": "FAQPage",
@@ -108,7 +97,7 @@
             "name": "启动 EDO 需要什么环境？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "支持 Linux 和 macOS，AMD64 和 ARM64 使用同一套命令。源码启动需要 Git、Docker 和 Buildx。单机使用 Compose v2.24.0 及以上版本，分开部署需要 v2.24.4 及以上版本。"
+              "text": "EDO 支持 Linux 和 macOS，适用于 AMD64 和 ARM64。单机部署需要 Docker 与 Compose v2.24.0 或更高版本，分开部署需要 Compose v2.24.4 或更高版本。普通启动直接使用成品镜像，从源码构建时才需要 Buildx。"
             }
           },
           {
@@ -156,7 +145,7 @@
             "name": "构建机放在公司内网、没有公网 IP 时如何接入控制面？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "在控制面签发内网或公网一次性接入令牌后，在构建机终端运行 ./edo.sh agent start 并输入控制面地址与令牌。构建机通过 HTTP 或 HTTPS 长轮询主动向控制面领取任务，再通过 mTLS 调用本机 DinD，不需要在构建机上开放入站端口。"
+              "text": "在构建机运行 ./edo.sh agent start，待镜像就绪后输入控制面地址，再在控制面创建对应范围的令牌并粘贴到终端。构建机主动向控制面长轮询领取任务，无需对公网开放入站端口。"
             }
           },
           {
@@ -167,7 +156,16 @@
               "text": "可以。EDO 采用 AGPL-3.0 开源协议，源码和发行包均可在 GitHub 下载。"
             }
           }
-        ]
+        ],
+        "@id": "https://www.easydevops.cn/#faq",
+        "url": "https://www.easydevops.cn/#faq",
+        "isPartOf": {
+          "@id": "https://www.easydevops.cn/#website"
+        },
+        "about": {
+          "@id": "https://www.easydevops.cn/#project"
+        },
+        "inLanguage": "zh-CN"
       }
     ]
   }
@@ -184,7 +182,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="./styles.css?v=deliver-1">
+  <link rel="stylesheet" href="./styles.css?v=guides-1">
   <script defer src="./main.js?v=deliver-1"></script>
 </head>
 <body id="top">
@@ -236,9 +234,9 @@
     <div class="intro">
       <section class="wrap hero" aria-labelledby="headline">
         <div class="intro-text">
-          <p class="eyebrow" lang="en">Easy DevOps</p>
+          <p class="eyebrow" lang="en">EDO · Easy DevOps</p>
           <h1 id="headline">从代码提交，<br><span>到应用上线。</span></h1>
-          <p class="lead"><span>EDO 是开源自托管的 DevOps 平台。</span><span>接入 Git 仓库，</span><span>自动构建并部署到</span> Docker 或 Kubernetes。</p>
+          <p class="lead">EDO 是开源自托管的 CI/CD 平台。<br>从 Git 构建镜像，审批后发布到 Docker Compose 或 Kubernetes。</p>
           <div class="hero-actions">
             <a class="primary" href="#install">快速部署<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
             <a class="secondary" href="#workbench"><svg class="icon" aria-hidden="true"><use href="#i-preview"/></svg>预览工作台</a>
@@ -476,7 +474,7 @@
           <div class="setup-intro">
             <h2>在自己的环境里<br><span>启动 EDO</span></h2>
             <p>在本地电脑或内网服务器运行。可单机部署，也可以让独立构建机通过 HTTP 或 HTTPS 主动领取任务。</p>
-            <a class="text-link" href="https://github.com/linabellbiu/edo/blob/main/docs/deployment.md">部署指南<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>
+            <a class="text-link" href="/guides/docker-compose/">部署指南<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
           </div>
           <div class="instructions">
             <div class="tabs" role="tablist" aria-label="部署方式">
@@ -486,7 +484,7 @@
             </div>
             <div id="standalone" class="mode" role="tabpanel" aria-labelledby="start-standalone">
               <h3>单机部署</h3>
-              <p class="requirements">Linux / macOS · Git · Buildx · Docker · Compose v2.24.0+</p>
+              <p class="requirements">Linux / macOS · Docker · Compose v2.24.0+</p>
               <div class="shell">
                 <button class="copy" aria-label="复制单机部署命令"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span aria-live="polite">复制</span></button>
                 <pre tabindex="0"><code><span>git clone --branch main https://github.com/linabellbiu/edo.git</span>
@@ -497,31 +495,31 @@
             </div>
             <div id="control" class="mode" role="tabpanel" aria-labelledby="start-control">
               <h3>控制面</h3>
-              <p class="requirements">Linux / macOS · Git · Buildx · Docker · Compose v2.24.4+</p>
+              <p class="requirements">Linux / macOS · Docker · Compose v2.24.4+</p>
               <div class="shell">
                 <button class="copy" aria-label="复制控制面命令"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span aria-live="polite">复制</span></button>
                 <pre tabindex="0"><code><span>git clone --branch main https://github.com/linabellbiu/edo.git</span>
 <span>cd edo</span>
 <span>./edo.sh control start</span></code></pre>
               </div>
-              <p>在「系统设置 → 构建设置」添加构建机，选择内网或公网令牌，保存后复制令牌。</p>
+              <p>在「系统设置 → 构建设置」添加构建机。待构建机镜像就绪后，按控制面地址选择令牌范围并创建令牌。</p>
             </div>
             <div id="agent" class="mode" role="tabpanel" aria-labelledby="start-agent">
               <h3>内网构建机</h3>
-              <p class="requirements">Linux · Docker · Compose v2.24.4+</p>
-              <p>在同版本 EDO 目录运行命令，先输入控制面地址，再粘贴令牌。内网令牌只能连接内网，后续启动自动复用。</p>
+              <p class="requirements">Linux / macOS · Docker · Compose v2.24.4+</p>
+              <p>在同版本 EDO 目录运行命令，先输入控制面地址，再粘贴对应的令牌。后续启动自动复用登记信息。</p>
               <div class="shell">
                 <button class="copy" aria-label="复制内网构建机命令"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span aria-live="polite">复制</span></button>
                 <pre tabindex="0"><code><span>./edo.sh agent start</span></code></pre>
               </div>
-              <a class="text-link" href="https://github.com/linabellbiu/edo/blob/main/docs/build-agents.md">构建机接入指南<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>
+              <a class="text-link" href="/guides/private-runner/">构建机接入指南<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
             </div>
           </div>
         </div>
         <div class="setup-more">
           <details id="first-login">
             <summary>首次登录</summary>
-            <p>在部署主机打开 <code>http://localhost:8080</code>，使用初始账号 <code>admin</code> 和密码 <code>123456</code> 登录并立即修改密码。远程访问时将 localhost 换成主机地址。</p>
+            <p>在部署主机打开 <code>http://localhost:8080</code>，按照<a class="text-link" href="https://github.com/linabellbiu/edo/blob/main/docs/deployment.md">部署手册</a>登录并立即修改初始密码。远程访问时将 localhost 换成主机地址。</p>
             <p>Web 健康检查 <code>/healthz</code>，API 就绪检查 <code>/api/v1/health/ready</code>。</p>
           </details>
           <details id="architecture">
@@ -616,12 +614,21 @@
         </div>
       </div>
     </section>
+    <section class="wrap guides" id="guides" aria-labelledby="guides-title">
+      <h2 id="guides-title">使用指南</h2>
+      <div>
+        <a href="/guides/docker-compose/">用 Docker Compose 自托管 EDO<span aria-hidden="true">→</span></a>
+        <a href="/guides/private-runner/">内网构建机如何接入 CI/CD<span aria-hidden="true">→</span></a>
+        <a href="/guides/artifact-promotion/">制品晋级和 Compose 镜像回退<span aria-hidden="true">→</span></a>
+        <a href="/guides/kubernetes/">接入已有 Kubernetes 工作负载<span aria-hidden="true">→</span></a>
+      </div>
+    </section>
     <section class="wrap faq" id="faq">
       <h2>常见问题</h2>
       <div>
         <details>
           <summary>启动 EDO 需要什么环境？</summary>
-          <p>支持 Linux 和 macOS，AMD64 和 ARM64 使用同一套命令。源码启动需要 Git、Docker 和 Buildx。单机使用 Compose v2.24.0 及以上版本，分开部署需要 v2.24.4 及以上版本。</p>
+          <p>EDO 支持 Linux 和 macOS，适用于 AMD64 和 ARM64。单机部署需要 Docker 与 Compose v2.24.0 或更高版本，分开部署需要 Compose v2.24.4 或更高版本。普通启动直接使用成品镜像，从源码构建时才需要 Buildx。</p>
         </details>
         <details>
           <summary>代码仓库在内网，能自动构建吗？</summary>
@@ -708,7 +715,7 @@
         </details>
         <details>
           <summary>构建机放在公司内网、没有公网 IP 时如何接入控制面？</summary>
-          <p>在控制面签发内网或公网一次性接入令牌后，在构建机终端运行 <code>./edo.sh agent start</code> 并输入控制面地址与令牌。构建机通过 HTTP 或 HTTPS 长轮询主动向控制面领取任务，再通过 mTLS 调用本机 DinD，不需要在构建机上开放入站端口。</p>
+          <p>在构建机运行 <code>./edo.sh agent start</code>，待镜像就绪后输入控制面地址，再在控制面创建对应范围的令牌并粘贴到终端。构建机主动向控制面长轮询领取任务，无需对公网开放入站端口。</p>
         </details>
         <details>
           <summary>可以免费自托管吗？</summary>
@@ -725,6 +732,7 @@
             <img class="brand-light" src="./assets/edo-lockup.svg" alt="" width="105" height="34">
             <img class="brand-dark" src="./assets/edo-lockup-dark.svg" alt="" width="105" height="34">
           </a>
+          <a class="index" href="#guides">使用指南</a>
           <a class="index" href="https://github.com/linabellbiu/edo/blob/main/docs/README.md">全部文档<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>
         </div>
         <div>

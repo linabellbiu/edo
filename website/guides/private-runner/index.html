@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>内网 CI/CD 怎样接入独立构建机？ | EDO 使用指南</title>
+  <meta name="description" content="在没有公网 IP 的主机上接入 EDO 构建机，选择内网或公网令牌，检查长轮询、仓库连接与任务领取情况。">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <link rel="canonical" href="https://www.easydevops.cn/guides/private-runner/">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="EDO (Easy DevOps)">
+  <meta property="og:url" content="https://www.easydevops.cn/guides/private-runner/">
+  <meta property="og:title" content="内网 CI/CD 怎样接入独立构建机？ | EDO 使用指南">
+  <meta property="og:description" content="在没有公网 IP 的主机上接入 EDO 构建机，选择内网或公网令牌，检查长轮询、仓库连接与任务领取情况。">
+  <meta property="og:image" content="https://www.easydevops.cn/assets/pipeline.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="/assets/edo-logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css?v=guides-1">
+  <link rel="stylesheet" href="/guides/guide.css?v=1">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "TechArticle",
+        "@id": "https://www.easydevops.cn/guides/private-runner/#article",
+        "headline": "内网 CI/CD 怎样接入独立构建机？",
+        "description": "在没有公网 IP 的主机上接入 EDO 构建机，选择内网或公网令牌，检查长轮询、仓库连接与任务领取情况。",
+        "url": "https://www.easydevops.cn/guides/private-runner/",
+        "mainEntityOfPage": "https://www.easydevops.cn/guides/private-runner/",
+        "inLanguage": "zh-CN",
+        "datePublished": "2026-12-18",
+        "dateModified": "2026-12-18",
+        "author": {
+          "@type": "Organization",
+          "name": "EDO (Easy DevOps)",
+          "url": "https://www.easydevops.cn/"
+        },
+        "isPartOf": {
+          "@id": "https://www.easydevops.cn/#website"
+        },
+        "about": {
+          "@id": "https://www.easydevops.cn/#project"
+        },
+        "citation": [
+          "https://github.com/linabellbiu/edo/blob/main/docs/build-agents.md",
+          "https://github.com/linabellbiu/edo/blob/main/docs/deployment.md"
+        ]
+      },
+      {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+          {
+            "@type": "ListItem",
+            "position": 1,
+            "name": "EDO 官网",
+            "item": "https://www.easydevops.cn/"
+          },
+          {
+            "@type": "ListItem",
+            "position": 2,
+            "name": "内网构建机",
+            "item": "https://www.easydevops.cn/guides/private-runner/"
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+  <script>
+    try {
+      const saved = localStorage.getItem('edo.website.theme');
+      document.documentElement.dataset.theme = saved || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    } catch {}
+  </script>
+</head>
+<body>
+  <a class="skip" href="#article">跳到正文</a>
+  <header>
+    <div class="wrap guide-bar">
+      <a class="brand" href="/" aria-label="EDO 官网">
+        <img class="brand-light" src="/assets/edo-lockup.svg" width="105" height="34" alt="">
+        <img class="brand-dark" src="/assets/edo-lockup-dark.svg" width="105" height="34" alt="">
+      </a>
+      <a href="/#guides">使用指南</a>
+      <a href="https://github.com/linabellbiu/edo">GitHub ↗</a>
+    </div>
+  </header>
+  <main class="wrap reading">
+    <aside aria-label="本页目录">
+      <strong>本页目录</strong>
+      <a href="#network">控制面和构建机各自需要访问什么？</a>
+      <a href="#connect">按什么顺序登记构建机？</a>
+      <a href="#scope">怎么选内网令牌或公网令牌？</a>
+      <a href="#diagnose">在线却没有完成构建，先看哪里？</a>
+    </aside>
+    <article id="article">
+      <div class="byline"><a href="/">EDO 官网</a> / 内网构建机</div>
+      <h1>内网 CI/CD 怎样接入独立构建机？</h1>
+      <p class="summary">EDO 构建机通过长轮询主动向控制面领取任务，无需为构建机开放公网入站端口。首先确认构建机能访问控制面、代码仓库和镜像仓库，再根据控制面地址选择令牌。</p>
+      <p class="date">EDO (Easy DevOps) · 更新于 <time datetime="2026-12-18">2026 年 12 月 18 日</time></p>
+      <h2 id="network"><a href="#network">控制面和构建机各自需要访问什么？</a></h2>
+      <p>例如，团队把 Git 服务和构建机留在办公网。使用 EDO 的仓库轮询触发时，控制面需要能检查 Git 仓库的变化。执行任务的构建机也要能检出指定提交、拉取构建镜像并推送制品。先分别确认这两条路径，避免把「构建机在线」误当成「仓库已经接通」。</p>
+      <p>两端使用同一版本的 EDO，安装 Docker 与 Compose v2.24.4 或更高版本。新建独立控制面时，在控制面主机的部署目录运行 <code>./edo.sh control start</code>。已有控制面可直接添加构建机。</p>
+      <h2 id="connect"><a href="#connect">按什么顺序登记构建机？</a></h2>
+      <ol>
+      <li>在目标项目打开「系统设置 → 构建设置 → 添加构建机」，填写名称、最大并发和负载上限。保留弹窗。</li>
+      <li>在构建机的 EDO 目录运行 <code>./edo.sh agent start</code>。脚本先准备 Agent 与 DinD 镜像，再提示填写控制面地址。</li>
+      <li>输入构建机能够直接访问的控制面地址，优先使用证书有效的 HTTPS 地址。回到弹窗创建并复制对应范围的令牌，在终端提示处粘贴。输入不会回显。</li>
+      <li>在「构建设置」确认构建机在线，为目标项目启用它。触发一次测试构建，核对任务使用的构建机和实际检出的提交。</li>
+      </ol>
+      <h2 id="scope"><a href="#scope">怎么选内网令牌或公网令牌？</a></h2>
+      <p>看控制面地址在构建机上解析到的目标。控制面使用私网地址时选内网令牌，使用公网地址时选公网令牌。构建机自身有没有公网 IP 不能决定这个选择。</p>
+      <p>登记时使用最终地址。构建机不跟随重定向，建立新连接时会重新检查目标地址。若反向代理把 HTTP 跳到 HTTPS，直接填写最终的 HTTPS 地址。</p>
+      <h2 id="diagnose"><a href="#diagnose">在线却没有完成构建，先看哪里？</a></h2>
+      <p>先区分任务尚未派发、领取失败和代码检出失败。依次检查项目是否启用了构建机、并发和负载是否已到上限、代理是否支持长轮询以及构建机是否能访问指定仓库。</p>
+      <pre tabindex="0"><code>./edo.sh agent status
+./edo.sh agent logs</code></pre>
+      <p>若连接按固定间隔断开，检查代理的空闲超时是否长于长轮询等待时间。若只有私有仓库失败，核对构建机上的克隆地址和认证方式。</p>
+      <h2>参考文档</h2>
+      <ul>
+        <li><a href="https://github.com/linabellbiu/edo/blob/main/docs/build-agents.md">独立构建机手册 ↗</a></li>
+        <li><a href="https://github.com/linabellbiu/edo/blob/main/docs/deployment.md">控制面部署说明 ↗</a></li>
+      </ul>
+    </article>
+  </main>
+  <footer>
+    <div class="wrap more-guides">
+      <strong>继续阅读</strong>
+      <a href="/guides/docker-compose/">Docker Compose 部署 →</a>
+      <a href="/guides/artifact-promotion/">制品晋级与回退 →</a>
+      <a href="/guides/kubernetes/">Kubernetes 应用发布 →</a>
+    </div>
+  </footer>
+</body>
+</html>

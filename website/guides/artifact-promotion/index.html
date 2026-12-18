@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>测试通过的镜像怎样发布到生产？ | EDO 使用指南</title>
+  <meta name="description" content="在 EDO 中跨流水线复用已验证的单个制品，核对镜像摘要和目标环境，保留生产审批，并了解 Compose 镜像回退的边界。">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <link rel="canonical" href="https://www.easydevops.cn/guides/artifact-promotion/">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="EDO (Easy DevOps)">
+  <meta property="og:url" content="https://www.easydevops.cn/guides/artifact-promotion/">
+  <meta property="og:title" content="测试通过的镜像怎样发布到生产？ | EDO 使用指南">
+  <meta property="og:description" content="在 EDO 中跨流水线复用已验证的单个制品，核对镜像摘要和目标环境，保留生产审批，并了解 Compose 镜像回退的边界。">
+  <meta property="og:image" content="https://www.easydevops.cn/assets/pipeline.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="/assets/edo-logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css?v=guides-1">
+  <link rel="stylesheet" href="/guides/guide.css?v=1">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "TechArticle",
+        "@id": "https://www.easydevops.cn/guides/artifact-promotion/#article",
+        "headline": "测试通过的镜像怎样发布到生产？",
+        "description": "在 EDO 中跨流水线复用已验证的单个制品，核对镜像摘要和目标环境，保留生产审批，并了解 Compose 镜像回退的边界。",
+        "url": "https://www.easydevops.cn/guides/artifact-promotion/",
+        "mainEntityOfPage": "https://www.easydevops.cn/guides/artifact-promotion/",
+        "inLanguage": "zh-CN",
+        "datePublished": "2026-12-18",
+        "dateModified": "2026-12-18",
+        "author": {
+          "@type": "Organization",
+          "name": "EDO (Easy DevOps)",
+          "url": "https://www.easydevops.cn/"
+        },
+        "isPartOf": {
+          "@id": "https://www.easydevops.cn/#website"
+        },
+        "about": {
+          "@id": "https://www.easydevops.cn/#project"
+        },
+        "citation": [
+          "https://github.com/linabellbiu/edo/blob/main/docs/application-versions.md",
+          "https://github.com/linabellbiu/edo/blob/main/docs/delivery-workbench.md",
+          "https://github.com/linabellbiu/edo/blob/main/docs/unified-delivery.md"
+        ]
+      },
+      {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+          {
+            "@type": "ListItem",
+            "position": 1,
+            "name": "EDO 官网",
+            "item": "https://www.easydevops.cn/"
+          },
+          {
+            "@type": "ListItem",
+            "position": 2,
+            "name": "制品晋级与回退",
+            "item": "https://www.easydevops.cn/guides/artifact-promotion/"
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+  <script>
+    try {
+      const saved = localStorage.getItem('edo.website.theme');
+      document.documentElement.dataset.theme = saved || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    } catch {}
+  </script>
+</head>
+<body>
+  <a class="skip" href="#article">跳到正文</a>
+  <header>
+    <div class="wrap guide-bar">
+      <a class="brand" href="/" aria-label="EDO 官网">
+        <img class="brand-light" src="/assets/edo-lockup.svg" width="105" height="34" alt="">
+        <img class="brand-dark" src="/assets/edo-lockup-dark.svg" width="105" height="34" alt="">
+      </a>
+      <a href="/#guides">使用指南</a>
+      <a href="https://github.com/linabellbiu/edo">GitHub ↗</a>
+    </div>
+  </header>
+  <main class="wrap reading">
+    <aside aria-label="本页目录">
+      <strong>本页目录</strong>
+      <a href="#choice">重试、晋级、回退分别适合什么情况？</a>
+      <a href="#requirements">哪些流水线支持晋级？</a>
+      <a href="#steps">从测试版本发起生产发布</a>
+      <a href="#rollback">Compose 镜像回退会恢复数据吗？</a>
+    </aside>
+    <article id="article">
+      <div class="byline"><a href="/">EDO 官网</a> / 制品晋级与回退</div>
+      <h1>测试通过的镜像怎样发布到生产？</h1>
+      <p class="summary">同一个应用有测试和生产两条流水线时，可以从测试环境的成功版本发起制品晋级。EDO 复用已经验证的制品，跳过对应构建，继续执行生产流水线的审批、放行和部署。</p>
+      <p class="date">EDO (Easy DevOps) · 更新于 <time datetime="2026-12-18">2026 年 12 月 18 日</time></p>
+      <h2 id="choice"><a href="#choice">重试、晋级、回退分别适合什么情况？</a></h2>
+      <dl>
+      <dt>构建失败，需要再跑一次</dt><dd>选择重试。普通重试会重新构建，明确选择可用制品时才能跳过对应构建。</dd>
+      <dt>测试通过，要把相同制品上线</dt><dd>选择晋级。核对制品摘要，避免同一条 Git 提交在不同时间构建出不同镜像。</dd>
+      <dt>新版本异常，要恢复之前的镜像</dt><dd>在符合条件的 Compose 部署位置发起镜像回退。先检查数据库结构是否仍兼容上一版程序。</dd>
+      </dl>
+      <h2 id="requirements"><a href="#requirements">哪些流水线支持晋级？</a></h2>
+      <p>目标流水线须属于同一应用，已启用且允许手动触发。它需要有一个与制品来源匹配的构建任务，部署任务要引用这份制品。</p>
+      <p>可选来源包括本地 Docker 镜像、同项目仓库镜像和可用文件制品。多个构建来源以及多服务 Compose 项目不支持单制品晋级。需要一起更新 Web、API 两个服务时，应核对整套 Compose 发布配置。</p>
+      <h2 id="steps"><a href="#steps">从测试版本发起生产发布</a></h2>
+      <ol>
+      <li>进入「应用 → 发布版本」，找到测试环境中已验证的成功记录，核对 Git 提交、部署位置和制品摘要。</li>
+      <li>点击「晋级」，选择生产流水线。逐项检查目标主机或集群、环境和审批步骤。如果制品或目标配置发生变化，重新预览。</li>
+      <li>确认后，在新运行中检查构建是否跳过、审批是否执行。发布成功后，对比两条记录中的制品摘要，确认部署的是同一版本。</li>
+      </ol>
+      <h2 id="rollback"><a href="#rollback">Compose 镜像回退会恢复数据吗？</a></h2>
+      <p>回退仅切换镜像，数据库、持久卷和外部存储会保留当前状态。若新版本执行了不兼容的数据库迁移，单独恢复旧镜像可能无法使应用正常运行。</p>
+      <p>单服务回退需要上一镜像和配置快照。多服务只能回到同一受管位置的上一次完整成功发布，要求除镜像外的配置一致、使用固定摘要，且目标主机仍保留两版镜像和相应部署文件。</p>
+      <h2>参考文档</h2>
+      <ul>
+        <li><a href="https://github.com/linabellbiu/edo/blob/main/docs/application-versions.md">应用发布版本与回退 ↗</a></li>
+        <li><a href="https://github.com/linabellbiu/edo/blob/main/docs/delivery-workbench.md">交付操作与制品晋级 ↗</a></li>
+        <li><a href="https://github.com/linabellbiu/edo/blob/main/docs/unified-delivery.md">多镜像 Compose 部署 ↗</a></li>
+      </ul>
+    </article>
+  </main>
+  <footer>
+    <div class="wrap more-guides">
+      <strong>继续阅读</strong>
+      <a href="/guides/docker-compose/">Docker Compose 部署 →</a>
+      <a href="/guides/private-runner/">内网构建机 →</a>
+      <a href="/guides/kubernetes/">Kubernetes 应用发布 →</a>
+    </div>
+  </footer>
+</body>
+</html>

@@ -20,18 +20,24 @@ if ! curl --noproxy '*' --retry 5 --retry-all-errors --retry-delay 1 --max-time 
   docker logs "$container"
   exit 1
 fi
-for file in robots.txt sitemap.xml llms.txt styles.css main.js assets/*; do
+cmp index.html "$tmp/index.html"
+for file in robots.txt sitemap.xml llms.txt styles.css main.js assets/* guides/*.css guides/*/index.html; do
   mkdir -p "$tmp/$(dirname "$file")"
-  curl --noproxy '*' -fsS "$url/$file" -o "$tmp/$file"
+  curl --noproxy '*' -fsS "$url/${file%index.html}" -o "$tmp/$file"
+  cmp "$file" "$tmp/$file"
 done
-for file in index.html robots.txt sitemap.xml llms.txt; do
-  sed 's|https://edo-2ub\.pages\.dev|https://www.easydevops.cn|g' "$file" | cmp - "$tmp/$file"
+for file in index.html guides/*/index.html; do
+  result=$(curl --noproxy '*' -fsS -o /dev/null -w '%{http_code} %{redirect_url}' "$url/$file?src=test")
+  [[ "$result" == "301 https://www.easydevops.cn/${file%index.html}?src=test" ]]
 done
-for file in styles.css main.js assets/*; do cmp "$file" "$tmp/$file"; done
+for dir in guides/*/; do
+  result=$(curl --noproxy '*' -fsS -o /dev/null -w '%{http_code} %{redirect_url}' "$url/${dir%/}")
+  [[ "$result" == "301 $url/$dir" ]]
+done
 grep -Fq 'rel="canonical" href="https://www.easydevops.cn/"' "$tmp/index.html"
-for path in missing _headers container/Dockerfile; do
+for path in missing guides/missing/ _headers container/Dockerfile; do
   status=$(curl --noproxy '*' -sS -o "$tmp/missing" -w '%{http_code}' "$url/$path")
   [[ "$status" == 404 ]]
   cmp 404.html "$tmp/missing"
 done
-echo '官网容器首页、静态资源、域名和 404 校验通过'
+echo '官网容器首页、指南、静态资源、规范网址和 404 校验通过'

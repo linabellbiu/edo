@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>用 Docker Compose 自托管 EDO | EDO 使用指南</title>
+  <meta name="description" content="在 Linux 或 macOS 上用 Docker Compose 启动 EDO，检查 Web 与 API 是否就绪，区分启动、升级和从源码构建。">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <link rel="canonical" href="https://www.easydevops.cn/guides/docker-compose/">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="EDO (Easy DevOps)">
+  <meta property="og:url" content="https://www.easydevops.cn/guides/docker-compose/">
+  <meta property="og:title" content="用 Docker Compose 自托管 EDO | EDO 使用指南">
+  <meta property="og:description" content="在 Linux 或 macOS 上用 Docker Compose 启动 EDO，检查 Web 与 API 是否就绪，区分启动、升级和从源码构建。">
+  <meta property="og:image" content="https://www.easydevops.cn/assets/applications.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="/assets/edo-logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css?v=guides-1">
+  <link rel="stylesheet" href="/guides/guide.css?v=1">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "TechArticle",
+        "@id": "https://www.easydevops.cn/guides/docker-compose/#article",
+        "headline": "用 Docker Compose 自托管 EDO",
+        "description": "在 Linux 或 macOS 上用 Docker Compose 启动 EDO，检查 Web 与 API 是否就绪，区分启动、升级和从源码构建。",
+        "url": "https://www.easydevops.cn/guides/docker-compose/",
+        "mainEntityOfPage": "https://www.easydevops.cn/guides/docker-compose/",
+        "inLanguage": "zh-CN",
+        "datePublished": "2026-12-18",
+        "dateModified": "2026-12-18",
+        "author": {
+          "@type": "Organization",
+          "name": "EDO (Easy DevOps)",
+          "url": "https://www.easydevops.cn/"
+        },
+        "isPartOf": {
+          "@id": "https://www.easydevops.cn/#website"
+        },
+        "about": {
+          "@id": "https://www.easydevops.cn/#project"
+        },
+        "citation": [
+          "https://github.com/linabellbiu/edo/blob/main/docs/deployment.md",
+          "https://github.com/linabellbiu/edo/blob/main/docs/runtime-configuration.md"
+        ]
+      },
+      {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+          {
+            "@type": "ListItem",
+            "position": 1,
+            "name": "EDO 官网",
+            "item": "https://www.easydevops.cn/"
+          },
+          {
+            "@type": "ListItem",
+            "position": 2,
+            "name": "Docker Compose 部署",
+            "item": "https://www.easydevops.cn/guides/docker-compose/"
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+  <script>
+    try {
+      const saved = localStorage.getItem('edo.website.theme');
+      document.documentElement.dataset.theme = saved || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    } catch {}
+  </script>
+</head>
+<body>
+  <a class="skip" href="#article">跳到正文</a>
+  <header>
+    <div class="wrap guide-bar">
+      <a class="brand" href="/" aria-label="EDO 官网">
+        <img class="brand-light" src="/assets/edo-lockup.svg" width="105" height="34" alt="">
+        <img class="brand-dark" src="/assets/edo-lockup-dark.svg" width="105" height="34" alt="">
+      </a>
+      <a href="/#guides">使用指南</a>
+      <a href="https://github.com/linabellbiu/edo">GitHub ↗</a>
+    </div>
+  </header>
+  <main class="wrap reading">
+    <aside aria-label="本页目录">
+      <strong>本页目录</strong>
+      <a href="#prepare">先确认运行环境</a>
+      <a href="#start">下载部署文件并启动</a>
+      <a href="#verify">怎样确认部署成功？</a>
+      <a href="#upgrade">启动、升级和源码构建怎么选？</a>
+    </aside>
+    <article id="article">
+      <div class="byline"><a href="/">EDO 官网</a> / Docker Compose 部署</div>
+      <h1>用 Docker Compose 自托管 EDO</h1>
+      <p class="summary">一台装有 Docker 的主机就能运行 EDO 控制面和内置构建器。第一次部署可以用发行包直接启动，也可以用 Git 取回部署文件。两种方式默认都使用已经构建好的镜像。</p>
+      <p class="date">EDO (Easy DevOps) · 更新于 <time datetime="2026-12-18">2026 年 12 月 18 日</time></p>
+      <h2 id="prepare"><a href="#prepare">先确认运行环境</a></h2>
+      <p>单机部署需要 Docker 和 Docker Compose v2.24.0 或更高版本。Linux 和 macOS 都支持 AMD64 与 ARM64。要把构建任务放到另一台主机，先看<a href="/guides/private-runner/">内网构建机接入指南</a>，两台主机都需要 Compose v2.24.4 或更高版本。</p>
+      <p>在部署主机检查 Docker 服务是否运行，确认安装的是 Compose 插件。</p>
+      <pre tabindex="0"><code>docker info
+docker compose version</code></pre>
+      <h2 id="start"><a href="#start">下载部署文件并启动</a></h2>
+      <p>已下载 <a href="https://github.com/linabellbiu/edo/releases">GitHub Releases</a> 中的 <code>edo-compose-&lt;tag&gt;.tar.gz</code> 时，解压并进入部署目录，从下面的第三行开始执行。使用 Git 获取部署文件时，执行全部四行。</p>
+      <pre tabindex="0"><code>git clone --branch main https://github.com/linabellbiu/edo.git
+cd edo
+./edo.sh check
+./edo.sh start</code></pre>
+      <p><code>check</code> 会检查 Compose 配置、主机路由和 Docker 网络。遇到网段冲突时，先根据提示核对重叠的网络。启动脚本会拉取缺少的镜像，并等待服务就绪。</p>
+      <h2 id="verify"><a href="#verify">怎样确认部署成功？</a></h2>
+      <p>在部署主机运行以下命令。如果改过默认端口，请把 <code>8080</code> 换成实际端口。</p>
+      <pre tabindex="0"><code>./edo.sh status
+curl --fail http://localhost:8080/healthz
+curl --fail http://localhost:8080/api/v1/health/ready</code></pre>
+      <p>第一个地址检查 Web 服务，第二个检查 API 就绪状态。初始化任务 <code>bootstrap</code> 和 <code>migrate</code> 以状态码 0 退出属于正常情况。若网页能打开但 API 尚未就绪，先用 <code>docker compose logs --tail 100 bootstrap migrate</code> 检查初始化是否完成。</p>
+      <p>在主机上打开 <code>http://localhost:8080</code>。首次登录后立即修改初始密码，再接入代码仓库。</p>
+      <h2 id="upgrade"><a href="#upgrade">启动、升级和源码构建怎么选？</a></h2>
+      <dl>
+      <dt><code>./edo.sh start</code></dt><dd>启动单机环境，复用本机已有镜像。普通启动无需 Go 或 Buildx。</dd>
+      <dt><code>./edo.sh upgrade</code></dt><dd>主动拉取新版镜像并重启。完成后重新检查服务状态和就绪地址。</dd>
+      <dt><code>./edo.sh build start</code></dt><dd>在需要运行本地代码修改时使用。请在完整源码目录中执行，并准备 Docker Buildx。</dd>
+      </dl>
+      <h2>参考文档</h2>
+      <ul>
+        <li><a href="https://github.com/linabellbiu/edo/blob/main/docs/deployment.md">部署手册 ↗</a></li>
+        <li><a href="https://github.com/linabellbiu/edo/blob/main/docs/runtime-configuration.md">配置与持久化 ↗</a></li>
+      </ul>
+    </article>
+  </main>
+  <footer>
+    <div class="wrap more-guides">
+      <strong>继续阅读</strong>
+      <a href="/guides/private-runner/">内网构建机 →</a>
+      <a href="/guides/artifact-promotion/">制品晋级与回退 →</a>
+      <a href="/guides/kubernetes/">Kubernetes 应用发布 →</a>
+    </div>
+  </footer>
+</body>
+</html>
