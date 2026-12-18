@@ -21,15 +21,17 @@
 
 ## 官网发布
 
-推送到 `main` 的改动包含 `website/` 文件时，[EDO Website](https://github.com/linabellbiu/edo/actions/workflows/website.yml) 自动校验静态站点，发布到 Cloudflare Pages 项目 `edo`，再核对[正式站](https://edo-2ub.pages.dev/)的首页、样式和脚本。此流程独立于应用镜像发布。
+[EDO 官网](https://www.easydevops.cn/) 通过 Cloudflare Tunnel 访问 NAS 上的只读 Nginx 容器。推送到 `main` 的改动包含 `website/` 文件时，[EDO Website](https://github.com/linabellbiu/edo/actions/workflows/website.yml) 会核对页面、搜索元数据和容器响应。校验通过后，独立发布 AMD64 与 ARM64 官网镜像。此流程不再向 Pages 发布。
 
-首次配置时，在仓库 Actions Secrets 中保存 `CLOUDFLARE_ACCOUNT_ID` 和 `CLOUDFLARE_API_TOKEN`。按 [Cloudflare 指南](https://developers.cloudflare.com/pages/how-to/use-direct-upload-with-continuous-integration/) 为目标账号创建具备 Cloudflare Pages 编辑权限的专用令牌。
+镜像仓库使用 GitHub Actions 的 `TCR_USERNAME` 与 `TCR_PASSWORD`。根据发布摘要核对 `website-<提交 SHA>` 和 `website-latest`，在 NAS 的官网 Compose 服务中固定镜像摘要，仅更新 `edo-website`。流水线完成后仍须确认 NAS 上的版本和健康状态，逐页核对公开站点地图中的网址。
 
 手动发布时选择 **Run workflow → main**。勾选「仅校验官网，不发布」可在没有发布凭据的情况下检查页面。也可以在仓库根目录用 Node.js 24 执行以下命令。
 
 ```sh
 node --check website/main.js
 node tools/check-website.mjs
+# 需要本机 Docker
+bash website/container/test.sh
 ```
 
 ## 本地常用验证命令
