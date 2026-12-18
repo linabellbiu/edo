@@ -74,7 +74,9 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
-          "$RUNNER_TEMP/pages/node_modules/.bin/wrangler" pages deploy website \
+          # 部署脚本和 Nginx 配置不作为站点资源发布。
+          rsync -a --exclude='/container/' website/ "$RUNNER_TEMP/site/"
+          "$RUNNER_TEMP/pages/node_modules/.bin/wrangler" pages deploy "$RUNNER_TEMP/site" \
             --project-name=edo --branch=main --commit-hash="$GITHUB_SHA"
 
       - name: 核对正式站首页和前端资源
@@ -96,3 +98,59 @@ jobs:
             done
           done
           printf '已核对 [EDO 官网](%s/) · `%s`\n' "$SITE_URL" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+  image:
+    name: 官网容器校验与发布
+    if: ${{ !github.event.repository.fork && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      IMAGE: uswccr.ccs.tencentyun.com/easydevops/edo
+      PUBLISH: ${{ github.event_name != 'pull_request' && !inputs.check_only }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /website/
+            /tools/check-website.mjs
+            /web/public/branding/
+      - name: 校验官网源码并实测只读容器
+        run: |
+          node --check website/main.js
+          node tools/check-website.mjs
+          bash website/container/test.sh
+
+      # 静态文件在构建机生成，两种目标架构的运行层只需复制文件。
+      - uses: docker/setup-buildx-action@v3
+        if: env.PUBLISH == 'true'
+      - name: 登录腾讯云容器镜像服务
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: uswccr.ccs.tencentyun.com
+          username: ${{ secrets.TCR_USERNAME }}
+          password: ${{ secrets.TCR_PASSWORD }}
+      - name: 推送独立官网镜像
+        if: env.PUBLISH == 'true'
+        id: website
+        uses: docker/build-push-action@v6
+        with:
+          context: website
+          file: website/container/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          tags: ${{ env.IMAGE }}:website-${{ github.sha }}
+      - name: 核实双架构后更新官网默认标签
+        if: env.PUBLISH == 'true'
+        env:
+          DIGEST: ${{ steps.website.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools inspect --raw "$IMAGE@$DIGEST" |
+            jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | contains(["amd64", "arm64"])'
+          docker buildx imagetools create --tag "$IMAGE:website-latest" "$IMAGE@$DIGEST"
+          printf '官网镜像 `%s:website-%s`，摘要 `%s`\n' "$IMAGE" "$GITHUB_SHA" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# 在官网目录之外运行检查，避免将测试文件打入镜像。
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image="edo-website-test:${GITHUB_RUN_ID:-local}-$$"
+tmp=$(mktemp -d)
+cleanup() {
+  if [[ -n "${container:-}" ]]; then docker rm -f "$container" >/dev/null; fi
+  docker image rm "$image" >/dev/null 2>&1 || true
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+docker build -f container/Dockerfile -t "$image" .
+container=$(docker run -d --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+  -p 127.0.0.1::8080 "$image")
+url="http://$(docker port "$container" 8080/tcp)"
+if ! curl --noproxy '*' --retry 5 --retry-connrefused --retry-delay 1 -fsS "$url/" -o "$tmp/index.html"; then
+  docker logs "$container"
+  exit 1
+fi
+for file in robots.txt sitemap.xml llms.txt styles.css main.js assets/*; do
+  mkdir -p "$tmp/$(dirname "$file")"
+  curl --noproxy '*' -fsS "$url/$file" -o "$tmp/$file"
+done
+for file in index.html robots.txt sitemap.xml llms.txt; do
+  sed 's|https://edo-2ub\.pages\.dev|https://www.easydevops.cn|g' "$file" | cmp - "$tmp/$file"
+done
+for file in styles.css main.js assets/*; do cmp "$file" "$tmp/$file"; done
+grep -Fq 'rel="canonical" href="https://www.easydevops.cn/"' "$tmp/index.html"
+for path in missing _headers container/Dockerfile; do
+  status=$(curl --noproxy '*' -sS -o "$tmp/missing" -w '%{http_code}' "$url/$path")
+  [[ "$status" == 404 ]]
+  cmp 404.html "$tmp/missing"
+done
+echo '官网容器首页、静态资源、域名和 404 校验通过'
