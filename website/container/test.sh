@@ -15,7 +15,8 @@ docker build -f container/Dockerfile -t "$image" .
 container=$(docker run -d --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
   -p 127.0.0.1::8080 "$image")
 url="http://$(docker port "$container" 8080/tcp)"
-if ! curl --noproxy '*' --retry 5 --retry-connrefused --retry-delay 1 -fsS "$url/" -o "$tmp/index.html"; then
+# 端口映射可能早于 Nginx 就绪，首次连接被重置时也需要重试。
+if ! curl --noproxy '*' --retry 5 --retry-all-errors --retry-delay 1 --max-time 5 -fsS "$url/" -o "$tmp/index.html"; then
   docker logs "$container"
   exit 1
 fi
