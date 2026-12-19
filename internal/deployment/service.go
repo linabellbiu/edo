@@ -1329,8 +1329,8 @@ func (s *Service) run(ctx context.Context, deploymentID, expectedImageID string,
 			code, message = stackRollbackFailureDetails(err, commandExitCode)
 			s.logger.ErrorContext(ctx, "Compose 项目回退失败", "operation", "compose_stack_rollback_execute", "deployment_id", record.ID, "host_id", record.HostID, "err", err)
 		} else if record.CommandScript != "" {
-			code, message = sshCommandFailureDetails(err, commandExitCode)
-			s.logger.Error("命令脚本部署失败", "operation", "command_deployment_execute", "deployment_id", deploymentID,
+			code, message = sshCommandFailureDetails(&record, err, commandExitCode)
+			s.logger.ErrorContext(ctx, message, "operation", "command_deployment_execute", "deployment_id", deploymentID,
 				"target_id", record.TargetID, "host_id", record.HostID, "exit_code", commandExitCode, "err", err)
 		} else if record.DeploymentPlanKind == model.DeploymentPlanCompose {
 			code, message = dockerComposeFailureDetails(err)
@@ -1461,27 +1461,32 @@ func dockerComposeFailureDetails(err error) (string, string) {
 	}
 }
 
-func sshCommandFailureDetails(err error, exitCode *int) (string, string) {
+func sshCommandFailureDetails(record *model.DeploymentRecord, err error, exitCode *int) (string, string) {
+	// 内置 Compose 与用户脚本共用主机执行通道，展示时按本次发布快照区分。
+	deployment, command := "命令脚本部署", "脚本"
+	if record.DeploymentPlanKind == model.DeploymentPlanComposeStack && !isCustomScriptRuntime(record) {
+		deployment, command = "Docker Compose 部署", "命令"
+	}
 	switch {
 	case errors.Is(err, sshdeploy.ErrComposeDockerSudo):
 		return "compose_docker_sudo_unavailable", sshdeploy.ErrComposeDockerSudo.Error()
 	case errors.Is(err, context.DeadlineExceeded):
-		return "ssh_command_timeout", "命令脚本部署超时：目标主机未在规定时间内执行完成"
+		return "ssh_command_timeout", deployment + "超时：目标主机未在规定时间内执行完成"
 	case errors.Is(err, context.Canceled):
-		return "ssh_command_canceled", "命令脚本部署已取消"
+		return "ssh_command_canceled", deployment + "已取消"
 	case errors.Is(err, sshdeploy.ErrInvalidScript):
-		return "ssh_command_config_invalid", "命令脚本部署失败：部署脚本或工作目录配置无效"
+		return "ssh_command_config_invalid", deployment + "失败：部署" + command + "或工作目录配置无效"
 	case errors.Is(err, sshdeploy.ErrHostUnavailable):
-		return "ssh_host_unavailable", "命令脚本部署失败：无法连接目标主机，请检查主机状态和 SSH 配置"
+		return "ssh_host_unavailable", deployment + "失败：无法连接目标主机，请检查主机状态和 SSH 配置"
 	case errors.Is(err, sshdeploy.ErrLocalExecUnsupported):
-		return "ssh_local_execution_unsupported", "命令脚本部署失败：当前 EDO 运行方式不支持本地脚本执行"
+		return "ssh_local_execution_unsupported", deployment + "失败：当前 EDO 运行方式不支持本地" + command + "执行"
 	case errors.Is(err, sshdeploy.ErrCommandFailed):
 		if exitCode != nil {
-			return "ssh_command_failed", fmt.Sprintf("命令脚本部署失败：脚本退出码为 %d，请查看部署控制台输出", *exitCode)
+			return "ssh_command_failed", fmt.Sprintf("%s失败：%s退出码为 %d，请查看部署控制台输出", deployment, command, *exitCode)
 		}
-		return "ssh_command_failed", "命令脚本部署失败：脚本返回非零退出状态，请查看部署控制台输出"
+		return "ssh_command_failed", deployment + "失败：" + command + "返回非零退出状态，请查看部署控制台输出"
 	default:
-		return "ssh_deployment_failed", "命令脚本部署失败：目标主机未完成脚本执行，请检查部署控制台和系统日志"
+		return "ssh_deployment_failed", deployment + "失败：目标主机未完成" + command + "执行，请检查部署控制台和系统日志"
 	}
 }
 

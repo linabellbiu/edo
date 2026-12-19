@@ -33,6 +33,7 @@ type hostScriptRunnerStub struct {
 	input  sshdeploy.Input
 	result sshdeploy.Result
 	err    error
+	stderr string
 }
 
 const (
@@ -90,6 +91,9 @@ func (s *idempotentHostScriptRunnerStub) RunHostDeploymentScript(ctx context.Con
 
 func (s *hostScriptRunnerStub) RunHostDeploymentScript(_ context.Context, input sshdeploy.Input) (sshdeploy.Result, error) {
 	s.input = input
+	if s.stderr != "" {
+		_, _ = io.WriteString(input.Stderr, s.stderr)
+	}
 	return s.result, s.err
 }
 
@@ -463,10 +467,56 @@ func TestSSHCommandFailureDetailsReturnsSafeReason(t *testing.T) {
 		{context.DeadlineExceeded, nil, "ssh_command_timeout", "命令脚本部署超时：目标主机未在规定时间内执行完成"},
 	}
 	for _, test := range tests {
-		code, message := sshCommandFailureDetails(test.err, test.exitCode)
+		code, message := sshCommandFailureDetails(&model.DeploymentRecord{DeploymentPlanKind: model.DeploymentPlanScript}, test.err, test.exitCode)
 		if code != test.wantCode || message != test.wantMessage || strings.Contains(message, "remote detail") {
 			t.Fatalf("SSH 失败原因分类不安全或不准确: code=%q message=%q", code, message)
 		}
+	}
+}
+
+func TestComposeStackFailureUsesRecordedExecutionMode(t *testing.T) {
+	const command = "docker compose up -d\n"
+	for _, tc := range []struct {
+		name, script, message string
+	}{
+		{"内置 Compose", command, "Docker Compose 部署失败：命令退出码为 1，请查看部署控制台输出"},
+		{"自定义部署脚本", "# EDO 用户部署脚本 v1\n" + command, "命令脚本部署失败：脚本退出码为 1，请查看部署控制台输出"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service, db, _ := newDeploymentTestService(t)
+			environment, host := createSSHDeploymentResources(t, db)
+			target, err := service.CreateTarget(t.Context(), "admin", TargetInput{
+				Name: "Compose 部署", Platform: model.DeploymentSSH, EnvironmentID: environment.ID,
+				HostID: host.ID, WorkingDirectory: "/srv/demo", RolloutTimeout: 90,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stderr, logs strings.Builder
+			service.logger = slog.New(slog.NewTextHandler(&logs, nil))
+			service.ssh = &hostScriptRunnerStub{
+				result: sshdeploy.Result{Started: true, ExitCode: 1}, err: sshdeploy.ErrCommandFailed,
+				stderr: "bind: address already in use\n",
+			}
+			ctx := deploymentPipelineExecutionContext(t, db, target, "compose-run")
+			record, err := service.RequestCommandSnapshotAndRun(ctx, "operator", *target, CommandRequestInput{
+				ApplicationID: deploymentTestApplicationID, TargetID: target.ID, PipelineRunID: "compose-run",
+				WorkflowNodeID: "deploy", DeploymentPlanID: "compose-plan", PlanKind: model.DeploymentPlanComposeStack,
+				Script: tc.script, TimeoutSeconds: 90, Stdout: io.Discard, Stderr: &stderr,
+				ScriptDigest: model.DeploymentPlanExecutionDigest(model.DeploymentPlanComposeStack, tc.script, 90),
+			})
+			if !errors.Is(err, sshdeploy.ErrCommandFailed) || record == nil || record.Status != model.DeploymentFailed {
+				t.Fatalf("应返回失败的部署记录及原始执行错误：%v", err)
+			}
+			if record.ErrorCode != "ssh_command_failed" || record.CommandExitCode == nil || *record.CommandExitCode != 1 ||
+				record.ErrorMessage != tc.message {
+				t.Fatalf("部署失败分类错误：%s %s", record.ErrorCode, record.ErrorMessage)
+			}
+			if stderr.String() != "bind: address already in use\n" || !strings.Contains(logs.String(), record.ID) ||
+				!strings.Contains(logs.String(), tc.message) {
+				t.Fatal("部署控制台和系统日志应保留原始诊断及部署标识")
+			}
+		})
 	}
 }
 

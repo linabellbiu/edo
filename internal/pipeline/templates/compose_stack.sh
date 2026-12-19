@@ -135,6 +135,11 @@ original_matches() {
   [ "$edo_result" = "$image" ] || return 1
  done <"$release/old-services"
 }
+# 端口冲突后再次启动旧容器时，Docker 可能报告健康但没有恢复端口映射。
+# 对实际运行的容器逐个核对发布端口，跳过不使用端口映射的网络模式。
+inspect_image_and_ports() {
+ capture_docker docker_command inspect --format '{{.Image}}{{if and .State.Running (ne .HostConfig.NetworkMode "host") (ne .HostConfig.NetworkMode "none")}}{{range $port, $bindings := .HostConfig.PortBindings}}{{if and $bindings (not (index $.NetworkSettings.Ports $port))}} missing{{end}}{{end}}{{end}}' "$1"
+}
 restore_previous() {
  cp "$1" "$current" || return 1
  shift
@@ -146,7 +151,7 @@ restore_previous() {
   capture_docker dc "$current" ps --all --quiet "$service" || return 1
   restored_count=0
   for id in $edo_result; do
-   capture_docker docker_command inspect --format '{{.Image}}' "$id" || return 1
+   inspect_image_and_ports "$id" || return 1
    [ "$edo_result" = "$image" ] || return 1
    restored_count=$((restored_count+1))
   done
@@ -182,13 +187,28 @@ for service in __EDO_SERVICES__; do
   capture_docker docker_command image inspect --format '{{.Id}}' "$expected" || rollback '读取目标镜像失败'
   expected_id=$edo_result
  fi
- capture_docker dc "$current" ps --all --quiet "$service" || rollback '读取部署后服务实例失败'
- ids=$edo_result
- [ -n "$ids" ] || rollback '部署后未找到服务实例'
+ for attempt in 1 2; do
+  capture_docker dc "$current" ps --all --quiet "$service" || rollback '读取部署后服务实例失败'
+  ids=$edo_result
+  [ -n "$ids" ] || rollback '部署后未找到服务实例'
+  missing_ports=false
+  count=0
+  for id in $ids; do
+   count=$((count+1))
+   inspect_image_and_ports "$id" || rollback '读取部署后容器镜像和端口失败'
+   actual=${edo_result%% *}
+   [ -z "$expected_id" ] || [ "$actual" = "$expected_id" ] || rollback '部署后容器镜像与目标镜像不一致'
+   if [ "$actual" != "$edo_result" ]; then
+    printf '服务 %s 的容器 %s 缺少端口映射\n' "$service" "$id" >>"$log"
+    [ "$attempt" = 1 ] && awk -v id="$id" '$1==id {found=1} END {exit !found}' "$release/old-restarts" || rollback '容器端口映射未生效'
+    missing_ports=true
+   fi
+  done
+  [ "$missing_ports" = true ] || break
+  printf '服务 %s 复用了端口未绑定的容器，正在单独重建该服务\n' "$service" >&3
+  dc "$current" up -d --no-deps --no-build --pull never --force-recreate --scale "$service=$count" --wait --wait-timeout __EDO_TIMEOUT__ "$service" >>"$log" 2>&1 || rollback '重建端口映射异常的服务失败'
+ done
  for id in $ids; do
-  capture_docker docker_command inspect --format '{{.Image}}' "$id" || rollback '读取部署后容器镜像失败'
-  actual=$edo_result
-  [ -z "$expected_id" ] || [ "$actual" = "$expected_id" ] || rollback '部署后容器镜像与目标镜像不一致'
   capture_docker docker_command inspect --format '{{.RestartCount}}' "$id" || rollback '读取部署后容器重启次数失败'
   restarts=$edo_result
   previous_restarts=$(awk -v id="$id" '$1 == id {print $2}' "$release/old-restarts")

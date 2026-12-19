@@ -254,7 +254,7 @@ func TestComposeDirectImagesPropagateDownstreamArchitecture(t *testing.T) {
 }
 
 func TestComposeInlineScriptFailurePreservesOrRestoresImages(t *testing.T) {
-	for _, mode := range []string{"success", "pull-fails", "update-fails", "sudo-first", "sudo-update", "sudo-inspect-fails"} {
+	for _, mode := range []string{"success", "pull-fails", "update-fails", "sudo-first", "sudo-update", "sudo-inspect-fails", "port-recovery", "port-fails"} {
 		t.Run(mode, func(t *testing.T) {
 			work := t.TempDir()
 			bin := filepath.Join(work, "bin")
@@ -287,7 +287,19 @@ printf '%s\n' "$*" >> "$TRACE"
 if [ "$MODE" = sudo-inspect-fails ] && [ "$1" = inspect ]; then
  case "$3" in *State.Status*) echo 'private-inspect-result'; echo 'status unavailable' >&2; exit 37;; esac
 fi
-if [ "$1" = inspect ]; then case "$3" in *working_dir*) pwd;; *RestartCount*) echo 0;; *State.Status*) echo 'running 0 ';; *) cat "$STATE";; esac; exit 0; fi
+if [ "$1" = inspect ]; then
+ case "$3" in
+  *working_dir*) pwd;;
+  *RestartCount*) echo 0;;
+  *State.Status*) echo 'running 0 ';;
+  *PortBindings*)
+   if [ "$MODE" = port-fails ] || { [ "$MODE" = port-recovery ] && [ ! -f "$FAILED" ]; }; then
+    echo "$(cat "$STATE") missing"
+   else cat "$STATE"; fi;;
+  *) cat "$STATE";;
+ esac
+ exit 0
+fi
 if [ "$1" = image ]; then echo "sha256:$NEW_ID"; exit 0; fi
 for arg in "$@"; do
  case "$arg" in
@@ -299,6 +311,7 @@ for arg in "$@"; do
   echo test-container; exit 0;;
  pull) [ "$MODE" != pull-fails ]; exit $?;;
  up)
+  case "$*" in *--force-recreate*) touch "$FAILED";; esac
   if [ "$MODE" = update-fails ] && [ ! -f "$FAILED" ]; then touch "$FAILED"; echo broken > "$STATE"; exit 9; fi
   if grep -q "$NEW_ID" .edo/compose/sample/current.yml; then echo "sha256:$NEW_ID" > "$STATE"; else echo "sha256:$OLD_ID" > "$STATE"; fi
   exit 0;;
@@ -324,7 +337,7 @@ exit 99
 			cmd.Stdin = strings.NewReader("export AUTHENTICATED_SHELL=$$\n" + script)
 			cmd.Env = append(os.Environ(), "PATH="+bin+":/usr/bin:/bin", "TRACE="+trace, "STATE="+state, "OLD_ID="+oldID, "NEW_ID="+newID, "MODE="+mode, "FAILED="+filepath.Join(work, "failed"), "EDO_DEPLOYMENT_ID=deployment-one", "EDO_DEPLOYMENT_TARGET_ID=target-one", "EDO_COMMIT_SHA="+strings.Repeat("c", 40))
 			output, err := cmd.CombinedOutput()
-			success := mode == "success" || mode == "sudo-first" || mode == "sudo-update"
+			success := mode == "success" || mode == "sudo-first" || mode == "sudo-update" || mode == "port-recovery"
 			if (err == nil) != success {
 				t.Fatalf("结果错误: %s %v %s", mode, err, output)
 			}
@@ -348,6 +361,16 @@ exit 99
 				t.Fatalf("镜像状态错误: %s %s", mode, actual)
 			}
 			commands, _ := os.ReadFile(trace)
+			if strings.HasPrefix(mode, "port-") {
+				if strings.Count(string(commands), "--force-recreate") != 1 || !strings.Contains(string(commands), "--no-deps --no-build --pull never --force-recreate --scale web=1 --wait --wait-timeout 90 web") {
+					t.Fatalf("端口异常时应只重建受影响的服务一次: %s", commands)
+				}
+				if mode == "port-fails" && (!strings.Contains(string(output), "容器端口映射未生效") || strings.Contains(string(output), "已恢复上一镜像配置")) {
+					t.Fatalf("端口持续异常时不应误报成功或恢复: %s", output)
+				}
+			} else if strings.Contains(string(commands), "--force-recreate") {
+				t.Fatalf("端口正常时不应强制重建: %s", commands)
+			}
 			if mode == "pull-fails" && strings.Contains(string(commands), " up ") {
 				t.Fatal("拉取失败后不应更新")
 			}
