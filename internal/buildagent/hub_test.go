@@ -23,6 +23,7 @@ import (
 	"edo/internal/configuration"
 	"edo/internal/database"
 	"edo/internal/dockerengine"
+	"edo/internal/model"
 	"edo/internal/repository"
 	"edo/internal/testutil"
 )
@@ -296,6 +297,31 @@ func TestLongPollHotSettingsAndCancellation(t *testing.T) {
 	b, err := h.beat(id, heartbeat{Metrics: Metrics{Ready: true, Platform: "linux/arm64"}, Tasks: []string{"old"}})
 	if err != nil || len(b.Cancel) != 1 || b.Cancel[0] != "old" {
 		t.Fatal("取消任务未通知", err)
+	}
+}
+
+func TestAgentDirectCheckoutReportsAnonymousDenial(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("匿名检出不应发送凭据")
+		}
+		http.Error(w, "private remote diagnostic", http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	git, err := repository.NewAgentGit("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var diagnostic bytes.Buffer
+	a := agent{git: git, logger: slog.New(slog.NewTextHandler(&diagnostic, nil)), cacheRoot: t.TempDir()}
+	src := repository.AgentSource{
+		ProjectID: project, RepositoryID: "repo", CloneURL: server.URL + "/repo.git", AllowInsecureHTTP: true,
+		AuthType: model.GitAuthNone, Ref: "refs/heads/main", CommitSHA: strings.Repeat("a", 40), Timeout: 3 * time.Second,
+	}
+	err = a.checkout(t.Context(), "job", src, filepath.Join(t.TempDir(), "src"), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "匿名") || strings.Contains(err.Error(), server.URL) ||
+		strings.Contains(diagnostic.String()+err.Error(), "private remote diagnostic") || !strings.Contains(diagnostic.String(), "agent_git_checkout") {
+		t.Fatal("构建机应记录检出失败，仅将安全的拒绝原因发给流水线")
 	}
 }
 

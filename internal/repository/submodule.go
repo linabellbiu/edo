@@ -109,7 +109,7 @@ func (c *GitClient) checkoutSubmodules(ctx context.Context, parent model.GitRepo
 				return err
 			}
 			if err := remote.FetchContext(ctx, &git.FetchOptions{Auth: auth, Depth: 1, Tags: git.NoTags, RefSpecs: []gitconfig.RefSpec{gitconfig.RefSpec("+" + locked.String() + ":" + exactCheckoutReference)}}); err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
-				return fmt.Errorf("获取 Git 子模块固定版本失败: %w", err)
+				return fmt.Errorf("获取 Git 子模块固定版本失败: %w", remoteFailure(err, auth))
 			}
 		}
 		if _, err := c.materialize(childRepo, locked, childCache, target); err != nil {

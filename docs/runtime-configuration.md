@@ -55,6 +55,7 @@
 | `EDO_NATS_MAX_AGE`、`MAX_BYTES`、`DEAD_MAX_BYTES`、`REPLICAS` | `168h`、`536870912`、`268435456`、`1` |
 | `EDO_WORKER_CONCURRENCY`、`TASK_TIMEOUT`、`LEASE_DURATION`、`SHUTDOWN_TIMEOUT` | `8`、`30m`、`45s`、`30s` |
 | `EDO_GIT_TIMEOUT`、`EDO_GIT_KNOWN_HOSTS_FILE` | `30s`、空 |
+| `EDO_ACME_DNS_RESOLVERS` | [证书验证记录的专用解析器](domain-gateways.md#验证记录已写入签发仍然超时)，默认使用系统解析器。最多 4 个 IPv4 或 IPv6 地址，逗号分隔，可指定端口 |
 | `EDO_RUNTIME_CONNECT_TIMEOUT`、`REQUEST_TIMEOUT`、`TERMINAL_MAX_DURATION` | `10s`、`30s`、`2h` |
 | `EDO_AGENT_ONLY` | 默认 `false`；轻量控制面设为 `true`，强制使用独立构建机 |
 | `EDO_AGENT_CACHE_DIRECTORY`、`EDO_AGENT_GIT_DIRECTORY` | 构建机缓存目录与本地只读 Git 配置目录（默认 `/run/secrets/edo-agent-git`），见 [私有仓库](build-agents.md#私有仓库) |

@@ -185,7 +185,11 @@ func (g *AgentGit) Checkout(ctx context.Context, src AgentSource, root, destinat
 		if secret != "" {
 			basic = base64.StdEncoding.EncodeToString([]byte(username + ":" + secret))
 		}
-		return false, errors.New(logredact.Text(err.Error(), secret, basic))
+		diagnostic := logredact.Text(err.Error(), secret, basic)
+		if message := RemoteErrorMessage(err); message != "" {
+			return false, &gitRemoteError{diagnostic: diagnostic, message: message}
+		}
+		return false, errors.New(diagnostic)
 	}
 	return hit, nil
 }

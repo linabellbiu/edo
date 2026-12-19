@@ -6,6 +6,7 @@ import (
 	"edo/internal/database"
 	"edo/internal/dockerengine"
 	"edo/internal/model"
+	"edo/internal/repository"
 	"edo/internal/shellcheck"
 	"errors"
 	"io"
@@ -111,6 +112,9 @@ func (s *Service) composeSourceError(ctx context.Context, operation, app string,
 	s.logger.WarnContext(ctx, "读取 Compose 服务失败", "operation", operation, "application_id", app, "err", err)
 	if errors.Is(err, credential.ErrApplicationCredentialScope) {
 		return credential.ErrApplicationCredentialScope
+	}
+	if repository.RemoteErrorMessage(err) != "" {
+		return err
 	}
 	return ErrComposeSource
 }

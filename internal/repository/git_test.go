@@ -2,19 +2,73 @@ package repository
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/pem"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	gitssh "github.com/go-git/go-git/v5/plumbing/transport/ssh"
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 
 	"edo/internal/config"
 	"edo/internal/model"
 )
+
+func TestGitSSHNegotiatesTrustedHostKeyAndRejectsReplacement(t *testing.T) {
+	user, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(private, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted, err := ssh.NewPublicKey(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := ssh.NewPublicKey(user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "known_hosts")
+	const address = "git.example.org:2222"
+	if err := os.WriteFile(file, []byte(knownhosts.Line([]string{address}, trusted)+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	client := GitClient{config: config.Git{KnownHostsFile: file}}
+	auth, err := client.authMethod(model.GitRepository{CloneURL: "ssh://git@" + address + "/team/demo.git", AuthType: model.GitAuthSSHKey}, string(pem.EncodeToMemory(block)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := auth.(gitssh.AuthMethod).ClientConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(cfg.HostKeyAlgorithms, []string{trusted.Type()}) {
+		t.Fatalf("协商类型与已信任的主机密钥不符 %v", cfg.HostKeyAlgorithms)
+	}
+	peer := &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 2222}
+	if err := cfg.HostKeyCallback(address, peer, trusted); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.HostKeyCallback(address, peer, other) == nil || cfg.HostKeyCallback("git.example.org:22", peer, trusted) == nil {
+		t.Fatal("不应信任被替换的密钥或未登记的端口")
+	}
+}
 
 func TestValidateCloneURL(t *testing.T) {
 	valid := []string{

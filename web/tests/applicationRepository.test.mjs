@@ -180,6 +180,47 @@ test('HTTP 仓库必须提供带风险提示的显式勾选，HTTPS 和 SSH 不�
   }
 })
 
+test('编辑仓库替换凭据后，连接测试和保存均按新凭据读取账号', async () => {
+  const { state, requests } = formHarness({ section: 'repositories' })
+  state.edit({ id: 'repo', name: 'demo', provider: 'gitee', auth_type: 'token', username: 'old-user', credential_id: 'old',
+    clone_url: 'https://example.com/team/demo.git', default_branch: 'main', allow_insecure_http: false })
+  await state.testRepository()
+  assert.equal(requests[0].path, '/repositories/repo/test')
+  state.repoForm.credential_id = 'replacement'
+  await state.testRepository()
+  await state.save()
+  assert.equal(requests[1].path, '/repositories/test')
+  assert.equal(requests[1].payload.credential_id, 'replacement')
+  assert.equal(requests[1].payload.username, '')
+  assert.equal(requests[2].path, '/repositories/repo')
+  assert.deepEqual(requests[1].payload, { ...requests[2].payload, credential: null })
+})
+
+test('仓库切换至匿名访问后，连接测试不得使用原仓库的凭据', async () => {
+  const { state, requests } = formHarness({ section: 'repositories' })
+  state.edit({ id: 'repo', name: 'demo', provider: 'gitee', auth_type: 'token', username: 'old-user', credential_id: 'old',
+    clone_url: 'https://example.com/team/demo.git', default_branch: 'main' })
+  state.repoForm.auth_type = 'none'
+  await state.testRepository()
+  assert.equal(requests[0].path, '/repositories/test')
+  assert.equal(requests[0].payload.auth_type, 'none')
+  assert.equal(requests[0].payload.credential_id, null)
+  assert.equal(requests[0].payload.username, '')
+})
+
+test('修改仓库地址后不携带旧的 Git 和平台凭据进行连接测试', async () => {
+  const { state, requests } = formHarness({ section: 'repositories' })
+  state.edit({ id: 'repo', name: 'demo', provider: 'gitee', auth_type: 'token', credential_id: 'old', api_credential_id: 'api-old',
+    clone_url: 'https://example.com/team/demo.git', default_branch: 'main' })
+  state.repoForm.clone_url = 'https://another.example.com/team/demo.git'
+  state.repositoryAddressChanged()
+  await state.testRepository()
+  assert.equal(requests[0].path, '/repositories/test')
+  assert.equal(requests[0].payload.clone_url, state.repoForm.clone_url)
+  assert.equal(requests[0].payload.credential_id, null)
+  assert.equal(requests[0].payload.api_credential_id, '')
+})
+
 test('HTTP 仓库默认不许可，连接测试与保存均不得自动开启', async () => {
   const { state, requests } = formHarness()
   state.createApplicationRepository()

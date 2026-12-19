@@ -338,6 +338,8 @@ func (h dnsHandler) writeServiceError(c *gin.Context, operation string, err erro
 		writeError(c, http.StatusConflict, "dns_account_in_use", dnsmanager.ErrProviderAccountInUse.Error())
 	case errors.Is(err, dnsmanager.ErrProviderAccountOff):
 		writeError(c, http.StatusConflict, "dns_account_disabled", dnsmanager.ErrProviderAccountOff.Error())
+	case errors.Is(err, dnsmanager.ErrAccountDepartment):
+		writeError(c, http.StatusConflict, "dns_account_department_mismatch", dnsmanager.ErrAccountDepartment.Error())
 	case errors.Is(err, dnsmanager.ErrInvalidDomain):
 		writeError(c, http.StatusBadRequest, "invalid_domain", dnsmanager.ErrInvalidDomain.Error())
 	case errors.Is(err, dnsmanager.ErrDomainExists):

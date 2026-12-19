@@ -140,7 +140,7 @@ func (c *GitClient) fixedCommitCachedAt(ctx context.Context, repository model.Gi
 		return commit, nil
 	}
 	if !errors.Is(fetchErr, git.ErrExactSHA1NotSupported) {
-		return nil, fmt.Errorf("读取 Git 提交信息失败: %w", fetchErr)
+		return nil, fmt.Errorf("读取 Git 提交信息失败: %w", remoteFailure(fetchErr, auth))
 	}
 	if err := queryContext.Err(); err != nil {
 		return nil, err
@@ -148,7 +148,7 @@ func (c *GitClient) fixedCommitCachedAt(ctx context.Context, repository model.Gi
 	// 仅在服务端明确不支持按 SHA 获取时回退；认证、证书、网络和协议错误不得重复请求。
 	refspec := gitconfig.RefSpec("+" + reference.String() + ":refs/edo/metadata/ref")
 	if err := remote.FetchContext(queryContext, &git.FetchOptions{Auth: auth, RefSpecs: []gitconfig.RefSpec{refspec}, Depth: depth, Tags: git.NoTags}); err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
-		return nil, fmt.Errorf("读取 Git 提交信息失败: %w", err)
+		return nil, fmt.Errorf("读取 Git 提交信息失败: %w", remoteFailure(err, auth))
 	}
 	commit, err := pinnedCommitObject(objects, hash)
 	if err != nil {

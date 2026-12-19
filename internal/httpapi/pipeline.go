@@ -989,7 +989,9 @@ func (h pipelineHandler) writeError(c *gin.Context, operation string, err error)
 	case errors.Is(err, pipeline.ErrRunApprovalUnavailable):
 		writeError(c, http.StatusServiceUnavailable, "pipeline_approval_unavailable", err.Error())
 	default:
-		writeInternalError(c)
+		if !writeRepositoryConnectionError(c, err) {
+			writeInternalError(c)
+		}
 	}
 }
 

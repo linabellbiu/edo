@@ -163,6 +163,16 @@ func (h repositoryHandler) writeTestError(c *gin.Context, operation string, err 
 		writeError(c, http.StatusBadRequest, "insecure_repository", repository.ErrInsecureRepository.Error())
 	case errors.Is(err, credential.ErrApplicationCredentialScope):
 		writeError(c, http.StatusForbidden, "credential_scope_denied", credential.ErrApplicationCredentialScope.Error())
+	default:
+		if !writeRepositoryConnectionError(c, err) {
+			writeError(c, http.StatusBadGateway, "repository_unreachable", "无法连接代码仓库，请检查地址、凭据及网络")
+		}
+	}
+}
+
+// Git 服务端拒绝访问不代表 EDO 登录失效。连接测试和流水线引用查询使用相同的安全提示。
+func writeRepositoryConnectionError(c *gin.Context, err error) bool {
+	switch {
 	case errors.Is(err, repository.ErrInvalidCredential):
 		writeError(c, http.StatusBadRequest, "invalid_credential", repository.ErrInvalidCredential.Error())
 	case errors.Is(err, repository.ErrRepositoryNotFound):
@@ -170,8 +180,13 @@ func (h repositoryHandler) writeTestError(c *gin.Context, operation string, err 
 	case errors.Is(err, repository.ErrKnownHostsRequired):
 		writeError(c, http.StatusConflict, "known_hosts_required", repository.ErrKnownHostsRequired.Error())
 	default:
-		writeError(c, http.StatusBadGateway, "repository_unreachable", "无法连接代码仓库，请检查地址、凭据及网络")
+		message := repository.RemoteErrorMessage(err)
+		if message == "" {
+			return false
+		}
+		writeError(c, http.StatusBadGateway, "repository_unreachable", message)
 	}
+	return true
 }
 
 func (h repositoryHandler) writeServiceError(c *gin.Context, operation string, err error) {

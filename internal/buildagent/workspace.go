@@ -49,6 +49,9 @@ func (a *agent) checkout(ctx context.Context, key string, src repository.AgentSo
 	if err != nil {
 		// 远端响应不可信，不把远端正文、仓库地址或凭据拼进任务日志。
 		a.logger.ErrorContext(ctx, "构建机检出固定版本失败", "operation", "agent_git_checkout", "task_id", key, "repository_id", src.RepositoryID, "err", err)
+		if message := repository.RemoteErrorMessage(err); message != "" {
+			return errors.New(message)
+		}
 		return errors.New("构建机检出失败，请检查仓库连接、只读凭据和固定提交")
 	}
 	if hit {

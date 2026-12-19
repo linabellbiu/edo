@@ -59,6 +59,8 @@ type Config struct {
 	Runtime     Runtime
 	Scheduler   Scheduler
 	Artifacts   Artifacts
+
+	ACMEDNSResolvers ACMEResolvers `env:"EDO_ACME_DNS_RESOLVERS" json:"-"`
 }
 
 type Logging struct {

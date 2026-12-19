@@ -210,6 +210,7 @@ const DEFAULT_APPLICATION_POLL_INTERVAL=3
 const workflowPickerOpen=ref(false)
 const appForm=reactive({name:'',description:'',repository_id:'',workflow_template_id:'',poll_interval_seconds:DEFAULT_APPLICATION_POLL_INTERVAL})
 const repoForm=reactive({name:'',provider:'github',clone_url:'',default_branch:'main',auth_type:'none',username:'',credential_id:'',api_credential_id:'',allow_insecure_http:false})
+let initialRepositoryForm:typeof repoForm|undefined
 const repositoryUsesHTTP=computed(()=>/^http:\/\//i.test(repoForm.clone_url.trim()))
 const creatingApplicationRepository=ref(false)
 const credentialCreation=reactive({open:false,target:'git' as 'git'|'api',provider:'github',authType:'token' as Credential['auth_type']})
@@ -1640,6 +1641,7 @@ function parseVariableText(source:string,label:string){
  return {values,error:''}
 }
 function resetForms(){
+ initialRepositoryForm=undefined
 	 credentialCreation.open=false
 	 creatingApplicationRepository.value=false
 	 editingID.value='';selectedWorkflowTemplateID.value='';workflowPickerOpen.value=false;workflowRemovalID.value='';registryTested.value=false;buildImageDestination.value='local';buildSaveArtifact.value=false;buildArgsText.value='';buildEnvironmentText.value=''
@@ -1712,6 +1714,7 @@ function edit(row:ResourceRecord){
  if(props.section==='repositories'){
   const item=row as Repository
 	  Object.assign(repoForm,{name:item.name,provider:item.provider,clone_url:item.clone_url,default_branch:item.default_branch,auth_type:item.auth_type,username:item.username||'',credential_id:item.credential_id||'',api_credential_id:item.api_credential_id||'',allow_insecure_http:item.allow_insecure_http})
+  initialRepositoryForm={...repoForm}
  }
  if(props.section==='build-plans'){
   const item=row as BuildPlan
@@ -1743,7 +1746,7 @@ async function save(){
   }
   if(section==='repositories'){
    endpoint=resourceID?`/repositories/${resourceID}`:'/repositories'
-	   payload={...repoForm,credential_id:repoForm.auth_type==='none'?null:repoForm.credential_id||null,api_credential_id:repoForm.provider==='generic'?'':repoForm.api_credential_id||''}
+   payload=repositoryRequestPayload()
    method=resourceID?'put':'post'
   }
   if(props.section==='build-plans'){
@@ -2019,7 +2022,35 @@ function confirmDeleteRepository(repository:Repository){
  })
  resourceStatusDialog=dialog
 }
-async function testRepository(){if(testing.value||saving.value||!formOpen.value||!canUseResourceForm()||!auth.canAny(['repository.execute']))return;const request=startResourceFormRequest('repository.execute');testing.value=true;try{const payload={...repoForm,credential_id:repoForm.auth_type==='none'?null:repoForm.credential_id||null,api_credential_id:repoForm.provider==='generic'?'':repoForm.api_credential_id||'',credential:null};const result=formEditingID.value?await client.post<RefResult>(`/repositories/${formEditingID.value}/test`,undefined,{...request.options,timeout:35000}):await client.post<RefResult>('/repositories/test',payload,{...request.options,timeout:35000});if(request.current())message.success(`连接成功：${result.data.branches?.length||0} 个分支，${result.data.tags?.length||0} 个标签`)}catch(error){if(request.current())message.error(apiErrorMessage(error))}finally{finishResourceFormRequest(request.controller)}}
+function repositoryRequestPayload(){
+ const credentialID=repoForm.auth_type==='none'?null:repoForm.credential_id||null
+ // 切换凭据时由后端读取新凭据的用户名，避免沿用上一次的账号。
+ const username=repoForm.auth_type==='none'||credentialID&&credentialID!==initialRepositoryForm?.credential_id?'':repoForm.username
+ return {...repoForm,username,credential_id:credentialID,api_credential_id:repoForm.provider==='generic'?'':repoForm.api_credential_id||''}
+}
+function repositoryAddressChanged(){
+ if(!initialRepositoryForm)return
+ repoForm.credential_id=''
+ repoForm.api_credential_id=''
+}
+async function testRepository(){
+ if(testing.value||saving.value||!formOpen.value||!canUseResourceForm()||!auth.canAny(['repository.execute']))return
+ const request=startResourceFormRequest('repository.execute')
+ testing.value=true
+ try{
+  const payload=repositoryRequestPayload()
+  const saved=initialRepositoryForm
+  // 仅未修改连接信息时使用服务端已保存的凭据，未保存的编辑按当前草稿测试。
+  const unchanged=formEditingID.value&&saved&&saved.clone_url===repoForm.clone_url&&saved.provider===repoForm.provider
+   &&saved.auth_type===repoForm.auth_type&&saved.credential_id===repoForm.credential_id&&saved.username===repoForm.username
+   &&saved.allow_insecure_http===repoForm.allow_insecure_http
+  const options={...request.options,timeout:35000}
+  const result=unchanged
+   ?await client.post<RefResult>(`/repositories/${formEditingID.value}/test`,undefined,options)
+   :await client.post<RefResult>('/repositories/test',{...payload,credential:null},options)
+  if(request.current())message.success(`连接成功：${result.data.branches?.length||0} 个分支，${result.data.tags?.length||0} 个标签`)
+ }catch(error){if(request.current())message.error(apiErrorMessage(error))}finally{finishResourceFormRequest(request.controller)}
+}
 async function testStoredRepository(repository:Repository){repositoryTestingID.value=repository.id;try{const result=await client.post<RefResult>(`/repositories/${repository.id}/test`,undefined,{timeout:35000});message.success(`连接成功：${result.data.branches?.length||0} 个分支，${result.data.tags?.length||0} 个标签`);await refresh()}catch(error){message.error(apiErrorMessage(error))}finally{repositoryTestingID.value=''}}
 async function testRegistry(){if(testing.value||saving.value||!formOpen.value||!canUseResourceForm()||!auth.canAny(['image_registry.execute']))return;const request=startResourceFormRequest('image_registry.execute'),payload=registryRequestPayload(),snapshot=JSON.stringify(payload);testing.value=true;registryTested.value=false;try{await client.post('/image-registries/test',payload,{...request.options,timeout:35000});if(!request.current()||snapshot!==JSON.stringify(registryRequestPayload()))return;registryTested.value=true;message.success('镜像仓库登录成功')}catch(error){if(request.current()&&snapshot===JSON.stringify(registryRequestPayload()))message.error(apiErrorMessage(error))}finally{finishResourceFormRequest(request.controller)}}
 async function action(path:string){try{await client.post(path,undefined,{timeout:35000});await refresh()}catch(error){message.error(apiErrorMessage(error))}}
@@ -3281,7 +3312,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
  <div class="form-grid">
   <a-form-item label="名称" required><a-input v-model:value="repoForm.name"/></a-form-item>
   <a-form-item label="平台"><a-select v-model:value="repoForm.provider" :options="['github','gitlab','gitea','gitee','generic'].map(value=>({value,label:value}))"/></a-form-item>
-  <a-form-item class="span2" label="Git 地址" required><a-input v-model:value="repoForm.clone_url"/></a-form-item>
+  <a-form-item class="span2" label="Git 地址" required><a-input v-model:value="repoForm.clone_url" @change="repositoryAddressChanged"/></a-form-item>
   <a-form-item v-if="repositoryUsesHTTP" class="span2">
    <a-checkbox v-model:checked="repoForm.allow_insecure_http">{{ t('repositoryForm.allowHttp') }}</a-checkbox>
    <small class="field-hint">{{ t('repositoryForm.httpWarning') }}</small>

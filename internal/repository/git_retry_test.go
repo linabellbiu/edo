@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -85,7 +86,34 @@ func TestListRefsLimitsAttemptsAndRejectsPermanentHTTPFailures(t *testing.T) {
 			if err == nil || calls.Load() != want || IsTransientGitError(err) != (status == 502) {
 				t.Fatalf("请求次数或错误分类不正确: calls=%d want=%d err=%v", calls.Load(), want, err)
 			}
+			if message := RemoteErrorMessage(err); message == "" || strings.Contains(message, server.URL) {
+				t.Fatalf("远端失败应返回安全的操作提示：%q", message)
+			}
 		})
+	}
+}
+
+func TestCheckoutRejectedCredentialDoesNotRetryOrLeak(t *testing.T) {
+	const token = "test-rejected-credential"
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if user, password, ok := r.BasicAuth(); !ok || user != "reader" || password != token {
+			t.Error("未按配置发送 Git 凭据")
+		}
+		http.Error(w, "untrusted remote body "+r.Header.Get("Authorization")+" "+token, http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	client := NewGitClient(config.Git{Timeout: 3 * time.Second})
+	repo := model.GitRepository{CloneURL: server.URL + "/repo.git", AuthType: model.GitAuthToken, Username: "reader"}
+	err := client.Checkout(t.Context(), repo, token, "refs/heads/main", strings.Repeat("a", 40), filepath.Join(t.TempDir(), "src"))
+	if !errors.Is(err, transport.ErrAuthenticationRequired) || calls.Load() != 1 {
+		t.Fatalf("认证失败后不应降级或重试，请求次数 %d", calls.Load())
+	}
+	message := RemoteErrorMessage(err)
+	if !strings.Contains(message, "认证失败") || strings.Contains(message, "匿名") ||
+		strings.Contains(err.Error(), "untrusted") || strings.Contains(err.Error()+message, token) {
+		t.Fatal("凭据错误的提示不正确或泄漏了远端响应")
 	}
 }
 

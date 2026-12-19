@@ -107,6 +107,9 @@ func (s *Service) listWorkflowRefs(ctx context.Context, application *model.Appli
 			s.logger.Error("读取手动执行代码版本失败，仍可选择已有制品", "operation", "pipeline_manual_refs", "application_id", application.ID, "workflow_id", workflowID, "err", err)
 		}
 		options.ReferenceError = "代码仓库暂时不可用，仍可选择已有制品执行"
+		if message := repository.RemoteErrorMessage(err); message != "" {
+			options.ReferenceError = message + "。仍可选择已有制品执行"
+		}
 		return options, nil
 	}
 	options.Branches, options.Tags = refs.Branches, refs.Tags

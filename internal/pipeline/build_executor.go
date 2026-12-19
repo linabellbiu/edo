@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -142,7 +143,7 @@ func (s *Service) executeBuildTask(ctx context.Context, payload BuildTaskPayload
 		}
 		if err != nil {
 			return s.finishBuildTaskFailure(ctx, runningState, buildTaskCanRetry(prepared),
-				"获取代码失败，请检查仓库连接和所选 Commit", err)
+				cmp.Or(repository.RemoteErrorMessage(err), "获取代码失败，请检查仓库连接和所选 Commit"), err)
 		}
 		defer checkout.Release()
 		// 检出和工作区准备可能长时间等待，开始新的执行动作前重新核验冻结授权。
@@ -936,7 +937,7 @@ func (s *Service) executeOnAgent(ctx context.Context, p *buildExecutionContext, 
 			p.run.ProjectID, p.component.RepositoryID, pipelineRunCheckoutRef(p.run), p.run.CommitSHA, p.run.ID+":"+p.node.ID, bindings)
 		if err != nil {
 			s.logger.ErrorContext(taskCtx, "准备构建机源码失败", "operation", "pipeline_agent_checkout", "run_id", p.run.ID, "repository_id", p.component.RepositoryID, "err", err)
-			s.appendRunLog(taskCtx, p.run.ID, "checkout", "error", "获取代码失败，请检查仓库连接、应用凭据授权和所选 Commit")
+			s.appendRunLog(taskCtx, p.run.ID, "checkout", "error", cmp.Or(repository.RemoteErrorMessage(err), "获取代码失败，请检查仓库连接、应用凭据授权和所选 Commit"))
 			return nil, nil, err
 		}
 		if lease != nil {

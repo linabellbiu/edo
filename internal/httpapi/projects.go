@@ -30,13 +30,17 @@ func projectScope(service *access.Service, logger *slog.Logger) gin.HandlerFunc 
 			return
 		}
 		path := strings.TrimPrefix(c.Request.URL.Path, "/api/v1")
-		// 监控目录按部门共享；仅创建时校验可选的业务来源项目，不以它过滤目录。
-		monitorSource := path == "/monitor-rules" && c.Request.Method == http.MethodPost && (c.GetHeader("X-EDO-Project-ID") != "" || c.Query("project_id") != "")
+		id := c.GetHeader("X-EDO-Project-ID")
+		if id == "" {
+			id = c.Query("project_id")
+		}
+		// 部门共享资源创建时，校验并保存显式选择的来源项目及其部门，避免静默落到默认项目。
+		sharedCreate := id != "" && c.Request.Method == http.MethodPost && (path == "/monitor-rules" || path == "/dns/accounts" || path == "/dns/domains")
 		// DNS 目录保持部门可见，自动注册策略与证书配置按当前项目分别管理。
 		dnsPath := strings.TrimPrefix(c.FullPath(), "/api/v1/dns/domains/:id/")
 		registration := dnsPath == "registration" || dnsPath == "certificates" || strings.HasPrefix(dnsPath, "certificates/")
-		domainList := path == "/dns/domains" && c.Request.Method == http.MethodGet && (c.GetHeader("X-EDO-Project-ID") != "" || c.Query("project_id") != "")
-		business := registration || domainList || monitorSource || path == "/sql-changes" || strings.HasPrefix(path, "/sql-changes/") || path == "/delivery-variables" || strings.HasPrefix(path, "/delivery-variables/") || path == "/application-databases" || strings.HasPrefix(path, "/application-databases/") || path == "/environment-policies" || strings.HasPrefix(path, "/environment-policies/")
+		domainList := path == "/dns/domains" && c.Request.Method == http.MethodGet && id != ""
+		business := registration || domainList || sharedCreate || path == "/sql-changes" || strings.HasPrefix(path, "/sql-changes/") || path == "/delivery-variables" || strings.HasPrefix(path, "/delivery-variables/") || path == "/application-databases" || strings.HasPrefix(path, "/application-databases/") || path == "/environment-policies" || strings.HasPrefix(path, "/environment-policies/")
 		business = business || path == "/project-resource-transfers" || strings.HasPrefix(path, "/project-resource-transfers/") || path == "/hosts/workflows"
 		for _, prefix := range []string{"/settings/build-agents", "/delivery-defaults", "/git-credentials", "/repositories", "/applications", "/workflows", "/workflow-templates", "/workflow-presets", "/workflow-runtime-versions", "/build-plans", "/image-registries", "/deployment-plans", "/release-plans", "/pipeline-runs", "/artifacts", "/deployments", "/notification-channels", "/notifications", "/schedules", "/tasks", "/events", "/assistant"} {
 			if path == prefix || strings.HasPrefix(path, prefix+"/") {
@@ -44,7 +48,7 @@ func projectScope(service *access.Service, logger *slog.Logger) gin.HandlerFunc 
 				break
 			}
 		}
-		if (path == "/auth/me" || path == "/settings/builtin-variables" || path == "/roles" || strings.HasPrefix(path, "/roles/") || path == "/users" || strings.HasPrefix(path, "/users/") || path == "/permissions" || path == "/hosts" || strings.HasPrefix(path, "/hosts/") || path == "/environments" || strings.HasPrefix(path, "/environments/")) && (c.GetHeader("X-EDO-Project-ID") != "" || c.Query("project_id") != "") {
+		if (path == "/auth/me" || path == "/settings/builtin-variables" || path == "/roles" || strings.HasPrefix(path, "/roles/") || path == "/users" || strings.HasPrefix(path, "/users/") || path == "/permissions" || path == "/hosts" || strings.HasPrefix(path, "/hosts/") || path == "/environments" || strings.HasPrefix(path, "/environments/")) && id != "" {
 			business = true
 		}
 		platformContext := path == "/roles" || strings.HasPrefix(path, "/roles/") || path == "/users" || strings.HasPrefix(path, "/users/") || path == "/permissions" || path == "/settings/builtin-variables" || path == "/hosts" || strings.HasPrefix(path, "/hosts/") || path == "/environments" || strings.HasPrefix(path, "/environments/")
@@ -57,10 +61,6 @@ func projectScope(service *access.Service, logger *slog.Logger) gin.HandlerFunc 
 		user, ok := currentUser(c)
 		if !ok {
 			return
-		}
-		id := c.GetHeader("X-EDO-Project-ID")
-		if id == "" {
-			id = c.Query("project_id")
 		}
 		if id == "" {
 			markProjectScopeRejection(c, "", "project_required")
@@ -79,7 +79,7 @@ func projectScope(service *access.Service, logger *slog.Logger) gin.HandlerFunc 
 			c.Abort()
 			return
 		}
-		if err != nil || !project.IsActive || monitorSource && !project.IsDefault && !user.IsSuperuser && project.DepartmentID != user.DepartmentID {
+		if err != nil || !project.IsActive || sharedCreate && !project.IsDefault && !user.IsSuperuser && project.DepartmentID != user.DepartmentID {
 			if platformContext {
 				logger.Debug("平台操作不采用不可访问的项目上下文", "operation", "platform_scope", "project_id", projectAuditUUID(id), "err", err)
 				return

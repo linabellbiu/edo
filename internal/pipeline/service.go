@@ -2003,6 +2003,8 @@ func (s *Service) markSyncFailure(ctx context.Context, applicationID string, syn
 		message = credential.ErrApplicationCredentialScope.Error()
 	} else if repository.IsTransientGitError(syncErr) {
 		message = "代码仓库暂时不可用，将在下次检查时重试"
+	} else if remoteMessage := repository.RemoteErrorMessage(syncErr); remoteMessage != "" {
+		message = remoteMessage
 	}
 	s.markSyncFailureMessage(ctx, applicationID, message)
 }

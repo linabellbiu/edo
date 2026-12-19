@@ -792,7 +792,7 @@ func runServer(ctx context.Context, cfg config.Config, logger *slog.Logger, runt
 	startBackground("server_k3s_installations", func() error { return k3sService.Run(serviceCtx) })
 	startBackground("server_outbox", func() error { return publisher.Run(serviceCtx) })
 	startBackground("server_task_consumer", func() error { return taskWorker.Run(serviceCtx) })
-	domains := dnsmanager.NewController(dnsService)
+	domains := dnsmanager.NewController(dnsService, cfg.ACMEDNSResolvers...)
 	startBackground("server_application_domains", func() error { return domains.Run(serviceCtx) })
 	startBackground("server_domain_certificates", func() error { return domains.RunCertificates(serviceCtx) })
 	startBackground("server_application_lifetimes", func() error {

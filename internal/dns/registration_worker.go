@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -26,8 +27,9 @@ type Controller struct {
 	issue    func(context.Context, domainproxy.Config, string, string, domainproxy.RecordProvider, string) (*domainproxy.Certificate, error)
 }
 
-func NewController(s *Service) *Controller {
-	return &Controller{Service: s, apply: domainproxy.Apply, remove: domainproxy.Remove, issue: domainproxy.Issue, syncCert: domainproxy.SyncCertificate}
+func NewController(s *Service, resolvers ...netip.AddrPort) *Controller {
+	issuer := domainproxy.NewIssuer(resolvers...)
+	return &Controller{Service: s, apply: domainproxy.Apply, remove: domainproxy.Remove, issue: issuer.Issue, syncCert: domainproxy.SyncCertificate}
 }
 
 // 每条绑定独立领取，不在数据库事务中等待网络操作。进程中断后由超时租约恢复。

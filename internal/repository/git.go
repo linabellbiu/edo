@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -124,7 +126,7 @@ func (c *GitClient) ListRefs(
 	// 查询引用是只读操作；重试共用原始总超时，不为每次尝试重新计时。
 	for attempt := 0; ; attempt++ {
 		if err := queryContext.Err(); err != nil {
-			return RefResult{}, fmt.Errorf("查询 Git 远程引用失败: %w", err)
+			return RefResult{}, fmt.Errorf("查询 Git 远程引用失败: %w", remoteFailure(err, auth))
 		}
 		refs, err := remote.ListContext(queryContext, &git.ListOptions{
 			Auth:          auth,
@@ -134,7 +136,7 @@ func (c *GitClient) ListRefs(
 			return refsToResult(refs)
 		}
 		if attempt == 2 || !IsTransientGitError(err) || queryContext.Err() != nil {
-			return RefResult{}, fmt.Errorf("查询 Git 远程引用失败: %w", err)
+			return RefResult{}, fmt.Errorf("查询 Git 远程引用失败: %w", remoteFailure(err, auth))
 		}
 		delay := time.Duration(attempt+1) * 200 * time.Millisecond
 		if retryAfter := gitRetryAfter(err); retryAfter > delay {
@@ -144,7 +146,7 @@ func (c *GitClient) ListRefs(
 		select {
 		case <-queryContext.Done():
 			timer.Stop()
-			return RefResult{}, fmt.Errorf("查询 Git 远程引用失败: %w", queryContext.Err())
+			return RefResult{}, fmt.Errorf("查询 Git 远程引用失败: %w", remoteFailure(queryContext.Err(), auth))
 		case <-timer.C:
 		}
 	}
@@ -255,6 +257,9 @@ func (c *GitClient) checkoutCachedAt(
 	if exactErr == nil || errors.Is(exactErr, git.NoErrAlreadyUpToDate) {
 		return c.materialize(cachedRepository, hash, cacheDirectory, destination)
 	}
+	if errors.Is(exactErr, transport.ErrAuthenticationRequired) || errors.Is(exactErr, transport.ErrAuthorizationFailed) || errors.Is(exactErr, transport.ErrRepositoryNotFound) {
+		return false, fmt.Errorf("获取 Git 固定版本失败: %w", remoteFailure(exactErr, auth))
+	}
 
 	// 部分服务端不允许按 SHA 请求对象。此时仅沿原始 Ref 有界补充历史，
 	// 每一轮仍验证固定 SHA 是否存在，绝不把 Ref 当前 tip 当作替代结果。
@@ -264,7 +269,7 @@ func (c *GitClient) checkoutCachedAt(
 		if err := remote.FetchContext(checkoutContext, &git.FetchOptions{
 			Auth: auth, RefSpecs: []gitconfig.RefSpec{refspec}, Depth: depth, Tags: git.NoTags,
 		}); err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
-			return false, fmt.Errorf("按 Git 引用补充固定 Commit 历史失败: %w", err)
+			return false, fmt.Errorf("按 Git 引用补充固定 Commit 历史失败: %w", remoteFailure(err, auth))
 		}
 		if checkoutCommitAvailable(cachedRepository, hash) {
 			return c.materialize(cachedRepository, hash, cacheDirectory, destination)
@@ -508,11 +513,18 @@ func (c *GitClient) authMethod(repository model.GitRepository, credential string
 		if err != nil {
 			return nil, fmt.Errorf("解析 SSH 私钥失败: %w", err)
 		}
-		hostKeyCallback, err := gitssh.NewKnownHostsCallback(c.config.KnownHostsFile)
+		hosts, err := gitssh.NewKnownHostsDb(c.config.KnownHostsFile)
 		if err != nil {
 			return nil, fmt.Errorf("读取 SSH known_hosts 文件失败: %w", err)
 		}
-		publicKeys.HostKeyCallback = hostKeyCallback
+		// 自定义校验回调后 go-git 不再推断主机密钥类型。协商与校验应使用同一份信任记录。
+		port := endpoint.Port
+		if port <= 0 {
+			port = gitssh.DefaultPort
+		}
+		address := net.JoinHostPort(strings.Trim(endpoint.Host, "[]"), strconv.Itoa(port))
+		publicKeys.HostKeyCallback = hosts.HostKeyCallback()
+		publicKeys.HostKeyAlgorithms = hosts.HostKeyAlgorithms(address)
 		return publicKeys, nil
 	default:
 		return nil, ErrInvalidCredential

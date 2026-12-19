@@ -19,6 +19,80 @@ import (
 	"edo/internal/projectresource"
 )
 
+func TestDNSCreationUsesSelectedProjectAndDepartment(t *testing.T) {
+	f := newOperationsContractFixture(t, func(d *Dependencies, db *gorm.DB) {
+		d.ProjectResources = projectresource.New(db, d.Access, d.Logger)
+	})
+	department := createDepartmentForHTTPTest(t, f.router, f.cookie, "交付部")
+	project := createOrdinaryProjectForHTTPTest(t, f.router, f.cookie, "交付应用", department)
+	other := createOrdinaryProjectForHTTPTest(t, f.router, f.cookie, "部门内其他应用", department)
+	testProjectScopes.Store(f.cookie.Value, project)
+	t.Cleanup(func() { testProjectScopes.Delete(f.cookie.Value) })
+
+	account := f.request(t, http.MethodPost, "/api/v1/dns/accounts", map[string]any{
+		"name": "验收账号", "provider": "cloudflare", "config": map[string]string{"api_token": "mock-api-token"},
+	}, http.StatusCreated)
+	accountID := operationsID(t, account, "account")
+	zone := f.request(t, http.MethodPost, "/api/v1/dns/domains", map[string]string{
+		"account_id": accountID, "name": "delivery.example.org",
+	}, http.StatusCreated)
+	zoneID := operationsID(t, zone, "domain")
+	var stored model.DNSDomain
+	if err := f.db.Preload("Account").Where("uuid = ?", zoneID).Take(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.ProjectID != project || stored.DepartmentID != department || stored.Account.ID != accountID ||
+		stored.Account.ProjectID != project || stored.Account.DepartmentID != department {
+		t.Fatalf("管理其他部门项目时资源归属错误，账号 %s/%s，域名 %s/%s", stored.Account.DepartmentID, stored.Account.ProjectID, stored.DepartmentID, stored.ProjectID)
+	}
+	root := "/api/v1/dns/domains/" + zoneID
+	f.request(t, http.MethodGet, root+"/certificates", nil, http.StatusOK)
+	f.request(t, http.MethodPut, root+"/registration", map[string]any{
+		"enabled": true, "subdomain": "qa", "gateway": "apisix", "admin_url": "https://gateway.example.org",
+		"admin_key": "mock-admin-key", "record_type": "A", "record_value": "192.0.2.10",
+	}, http.StatusNoContent)
+	testProjectScopes.Store(f.cookie.Value, other)
+	sibling := f.request(t, http.MethodGet, root+"/registration", nil, http.StatusOK)
+	if policy := operationsObject(t, sibling, "policy"); policy["enabled"] != false || policy["has_admin_key"] != false {
+		t.Fatal("其他项目不应继承该项目的网关配置")
+	}
+	assertOperationsRedacted(t, sibling, "mock-admin-key", "gateway.example.org")
+	// 另一个项目可以使用本部门的厂商账号，但不得修改账号原归属。
+	shared := f.request(t, http.MethodPost, "/api/v1/dns/domains", map[string]string{
+		"account_id": accountID, "name": "sibling.example.org",
+	}, http.StatusCreated)
+	var second model.DNSDomain
+	if err := f.db.Preload("Account").Where("uuid = ?", operationsID(t, shared, "domain")).Take(&second).Error; err != nil {
+		t.Fatal(err)
+	}
+	if second.ProjectID != other || second.Account.ProjectID != project || second.DepartmentID != department {
+		t.Fatal("同部门引用账号时不应改变厂商账号或域名的项目归属")
+	}
+	testProjectScopes.Store(f.cookie.Value, database.GlobalDefaultProjectID())
+	f.request(t, http.MethodPost, "/api/v1/dns/domains", map[string]string{
+		"account_id": accountID, "name": "foreign.example.org",
+	}, http.StatusConflict, "dns_account_department_mismatch")
+	foreign := f.request(t, http.MethodPost, "/api/v1/dns/accounts", map[string]any{
+		"name": "其他部门账号", "provider": "cloudflare", "config": map[string]string{"api_token": "mock-api-token"},
+	}, http.StatusCreated)
+	f.request(t, http.MethodPut, root, map[string]string{
+		"account_id": operationsID(t, foreign, "account"), "name": stored.Name,
+	}, http.StatusConflict, "dns_account_department_mismatch")
+	f.request(t, http.MethodPost, "/api/v1/dns/accounts?project_id="+uuid.NewString(), map[string]any{
+		"name": "错误项目账号", "provider": "cloudflare", "config": map[string]string{"api_token": "mock-api-token"},
+	}, http.StatusForbidden, "project_denied")
+
+	// 跨部门个人直授可访问项目，不自动获得该部门的基础设施管理范围。
+	role := createRoleForHTTPTest(t, f.router, f.cookie, "dns-creator", []string{"dns.create", "dns.read"})
+	user := createUserForHTTPTest(t, f.router, f.cookie, "dns-creator", "", []string{role})
+	bindRoleAndProjectForHTTPTest(t, f.router, f.cookie, user, role, project)
+	member := *f
+	member.cookie = loginForDepartmentTest(t, f.router, "dns-creator")
+	member.request(t, http.MethodPost, "/api/v1/dns/accounts?project_id="+project, map[string]any{
+		"name": "跨部门账号", "provider": "cloudflare", "config": map[string]string{"api_token": "mock-api-token"},
+	}, http.StatusForbidden, "project_denied")
+}
+
 func TestApplicationDomainHTTPPermissionsAndLifetime(t *testing.T) {
 	ctx := t.Context()
 	var deps Dependencies

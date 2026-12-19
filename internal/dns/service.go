@@ -23,6 +23,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"edo/internal/database"
 	"edo/internal/domainproxy"
 	"edo/internal/model"
 	"edo/internal/secret"
@@ -36,6 +37,7 @@ var (
 	ErrProviderAccountMissing = errors.New("DNS 厂商账号不存在")
 	ErrProviderAccountInUse   = errors.New("DNS 厂商账号仍被域名使用，不能删除")
 	ErrProviderAccountOff     = errors.New("DNS 厂商账号已停用")
+	ErrAccountDepartment      = errors.New("请选择与域名同部门的 DNS 厂商账号")
 	ErrInvalidDomain          = errors.New("域名信息无效")
 	ErrDomainExists           = errors.New("该厂商账号下已存在此域名")
 	ErrDomainNotFound         = errors.New("域名不存在")
@@ -300,6 +302,9 @@ func (s *Service) CreateDomain(ctx context.Context, actorID string, input Domain
 	if err != nil {
 		return nil, err
 	}
+	if scope, ok := database.DepartmentScopeFromContext(ctx); ok && scope.DepartmentID != account.DepartmentID {
+		return nil, ErrAccountDepartment
+	}
 	if !account.IsActive {
 		return nil, ErrProviderAccountOff
 	}
@@ -312,7 +317,8 @@ func (s *Service) CreateDomain(ctx context.Context, actorID string, input Domain
 		ID: uuid.NewString(), AccountID: account.ID, Name: name, Description: description,
 		IsActive: true, CreatedBy: actorID, CreatedAt: now, UpdatedAt: now, Account: *account,
 	}
-	if err := s.db.WithContext(ctx).Create(domain).Error; err != nil {
+	// 厂商账号可供同部门的其他项目引用，只保存关联 ID，不以新域名的项目再次写入账号。
+	if err := s.db.WithContext(ctx).Omit("Account").Create(domain).Error; err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
 			return nil, ErrDomainExists
 		}
@@ -329,6 +335,9 @@ func (s *Service) UpdateDomain(ctx context.Context, id string, input DomainInput
 	account, err := s.FindProviderAccount(ctx, strings.TrimSpace(input.AccountID))
 	if err != nil {
 		return nil, err
+	}
+	if existing.DepartmentID != account.DepartmentID {
+		return nil, ErrAccountDepartment
 	}
 	if !account.IsActive {
 		return nil, ErrProviderAccountOff

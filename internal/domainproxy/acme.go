@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -56,7 +57,63 @@ func NewAccountKey() (string, error) {
 
 type txtLookup func(context.Context, string) ([]string, error)
 
-func Issue(ctx context.Context, c Config, name, zone string, dns RecordProvider, accountKey string) (*Certificate, error) {
+type Issuer struct {
+	lookups []txtLookup
+}
+
+func NewIssuer(servers ...netip.AddrPort) Issuer {
+	var issuer Issuer
+	for _, server := range servers {
+		resolver := &net.Resolver{
+			PreferGo: true,
+			Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				var dialer net.Dialer
+				return dialer.DialContext(ctx, network, server.String())
+			},
+		}
+		issuer.lookups = append(issuer.lookups, resolver.LookupTXT)
+	}
+	return issuer
+}
+
+// 只向管理员指定的解析器查询，未配置时沿用系统解析器。某个解析器仍缓存
+// NXDOMAIN 或上次的 TXT 时，其他解析器返回本次验证值即可交给签发机构验证。
+func (i Issuer) checkTXT(ctx context.Context, fqdn, proof string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	lookups := i.lookups
+	if len(lookups) == 0 {
+		lookups = []txtLookup{net.DefaultResolver.LookupTXT}
+	}
+	results := make(chan error, len(lookups))
+	for _, lookup := range lookups {
+		go func() {
+			values, err := lookup(ctx, fqdn)
+			if err == nil && !slices.Contains(values, proof) {
+				err = errChallenge
+			}
+			results <- err
+		}()
+	}
+	var failures error
+	for range lookups {
+		select {
+		case err := <-results:
+			if err == nil {
+				return ctx.Err()
+			}
+			failures = errors.Join(failures, err)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return failures
+}
+
+func (i Issuer) Issue(ctx context.Context, c Config, name, zone string, dns RecordProvider, accountKey string) (*Certificate, error) {
 	if err := ValidateIssuer(c.Email, c.DirectoryURL); err != nil {
 		return nil, err
 	}
@@ -72,7 +129,7 @@ func Issue(ctx context.Context, c Config, name, zone string, dns RecordProvider,
 	a := &acme.Client{DirectoryURL: c.DirectoryURL, HTTPClient: client}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
-	cert, err := issue(ctx, a, net.DefaultResolver.LookupTXT, c.Email, name, zone+".", dns, accountKey)
+	cert, err := i.issue(ctx, a, c.Email, name, zone+".", dns, accountKey)
 	if err != nil {
 		// 厂商响应和 ACME 的 problem detail 可能包含敏感内容，仅记录操作和错误类型。
 		slog.ErrorContext(ctx, "申请应用域名证书失败", "domain", name, "err", diagnose(err))
@@ -106,7 +163,7 @@ func diagnose(err error) string {
 	return fmt.Sprintf("%s (%T)", step, err)
 }
 
-func issue(ctx context.Context, a *acme.Client, lookup txtLookup, email, name, zone string, dns RecordProvider, accountKey string) (*Certificate, error) {
+func (i Issuer) issue(ctx context.Context, a *acme.Client, email, name, zone string, dns RecordProvider, accountKey string) (*Certificate, error) {
 	block, rest := pem.Decode([]byte(accountKey))
 	if block == nil || block.Type != "EC PRIVATE KEY" || len(bytes.TrimSpace(rest)) > 0 {
 		return nil, errIssue
@@ -144,7 +201,7 @@ func issue(ctx context.Context, a *acme.Client, lookup txtLookup, email, name, z
 		if index < 0 {
 			return nil, errIssue
 		}
-		if err = validateDNS(ctx, a, lookup, dns, base, zone, auth.URI, auth.Challenges[index]); err != nil {
+		if err = i.validateDNS(ctx, a, dns, base, zone, auth.URI, auth.Challenges[index]); err != nil {
 			return nil, err
 		}
 	}
@@ -184,7 +241,7 @@ func issue(ctx context.Context, a *acme.Client, lookup txtLookup, email, name, z
 	return cert, nil
 }
 
-func validateDNS(ctx context.Context, a *acme.Client, lookup txtLookup, dns RecordProvider, name, zone, authURL string, ch *acme.Challenge) (result error) {
+func (i Issuer) validateDNS(ctx context.Context, a *acme.Client, dns RecordProvider, name, zone, authURL string, ch *acme.Challenge) (result error) {
 	proof, err := a.DNS01ChallengeRecord(ch.Token)
 	if err != nil {
 		return &issueFailure{"创建验证值", err}
@@ -217,12 +274,13 @@ func validateDNS(ctx context.Context, a *acme.Client, lookup txtLookup, dns Reco
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
 	for {
-		values, err := lookup(wait, fqdn)
-		if err == nil && slices.Contains(values, proof) {
+		err := i.checkTXT(wait, fqdn, proof)
+		if err == nil {
 			break
 		}
 		select {
 		case <-wait.Done():
+			slog.WarnContext(ctx, "等待证书验证记录生效失败", "domain", name, "custom_resolvers", len(i.lookups), "err", err)
 			return &issueFailure{"等待验证记录生效", errChallenge}
 		case <-tick.C:
 		}

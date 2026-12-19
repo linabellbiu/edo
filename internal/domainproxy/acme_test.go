@@ -7,16 +7,19 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/libdns/libdns"
 	"golang.org/x/crypto/acme"
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 type challengeDNS struct {
@@ -154,14 +157,19 @@ func testACMEOrder(t *testing.T, name string) {
 	dns := &challengeDNS{rows: []libdns.Record{libdns.TXT{Name: "keep", Text: "keep"}}}
 	lookup := func(_ context.Context, fqdn string) ([]string, error) {
 		if fqdn != "_acme-challenge.demo.example.test." || len(dns.rows) != 2 {
-			t.Fatal("错误的域名验证请求")
+			t.Error("错误的域名验证请求")
+			return nil, errors.New("错误的域名验证请求")
 		}
 		return []string{strings.Trim(dns.rows[1].RR().Data, "\"")}, nil
 	}
+	stale := func(context.Context, string) ([]string, error) {
+		return nil, &net.DNSError{IsNotFound: true}
+	}
+	issuer := Issuer{lookups: []txtLookup{stale, lookup}}
 	var prior string
 	for range 2 {
 		client := &acme.Client{DirectoryURL: server.URL + "/directory", HTTPClient: server.Client()}
-		cert, err := issue(ctx, client, lookup, "test@example.org", name, "example.test.", dns, key)
+		cert, err := issuer.issue(ctx, client, "test@example.org", name, "example.test.", dns, key)
 		if err != nil {
 			t.Fatalf("申请失败 %v %s", err, diagnose(err))
 		}
@@ -186,7 +194,8 @@ func TestACMEProtectsExistingRecordsAndCleansOnCancellation(t *testing.T) {
 	defer cancel()
 	dns := &challengeDNS{rows: []libdns.Record{libdns.TXT{Name: "_acme-challenge.demo", Text: "other"}}}
 	lookup := func(context.Context, string) ([]string, error) { cancel(); return nil, context.Canceled }
-	run := func() error { return validateDNS(ctx, client, lookup, dns, demoSite().Name, "example.test.", "", ch) }
+	issuer := Issuer{lookups: []txtLookup{lookup}}
+	run := func() error { return issuer.validateDNS(ctx, client, dns, demoSite().Name, "example.test.", "", ch) }
 	if !errors.Is(run(), ErrConflict) || dns.writes != 0 || dns.deletes != 0 {
 		t.Fatal("已有记录不能接管")
 	}
@@ -199,4 +208,76 @@ func TestACMEProtectsExistingRecordsAndCleansOnCancellation(t *testing.T) {
 	if !errors.Is(run(), errChallenge) || len(dns.rows) != 0 || dns.deletes != 2 {
 		t.Fatal("取消后应独立清理临时记录")
 	}
+}
+
+func TestACMEOnlyUsesConfiguredResolvers(t *testing.T) {
+	const fqdn = "_acme-challenge.demo.example.test."
+	system := net.DefaultResolver
+	if len(NewIssuer().lookups) != 0 {
+		t.Fatal("未配置时不能设置额外的 DNS 服务器")
+	}
+	server, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	done := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 1500)
+		n, peer, err := server.ReadFromUDP(buf)
+		if err != nil {
+			done <- err
+			return
+		}
+		var msg dnsmessage.Message
+		if err := msg.Unpack(buf[:n]); err != nil || len(msg.Questions) != 1 || msg.Questions[0].Name.String() != fqdn || msg.Questions[0].Type != dnsmessage.TypeTXT {
+			done <- errors.New("应只查询当前挑战的 TXT 记录")
+			return
+		}
+		msg.Response = true
+		msg.Additionals = nil
+		msg.Answers = []dnsmessage.Resource{{
+			Header: dnsmessage.ResourceHeader{Name: msg.Questions[0].Name, Class: dnsmessage.ClassINET},
+			Body:   &dnsmessage.TXTResource{TXT: []string{"current-proof"}},
+		}}
+		reply, err := msg.Pack()
+		if err == nil {
+			_, err = server.WriteToUDP(reply, peer)
+		}
+		done <- err
+	}()
+	issuer := NewIssuer(server.LocalAddr().(*net.UDPAddr).AddrPort())
+	if err := issuer.checkTXT(t.Context(), fqdn, "current-proof"); err != nil {
+		t.Fatalf("未从指定的 DNS 服务器读取到本次 TXT: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if net.DefaultResolver != system {
+		t.Fatal("不应替换系统解析器")
+	}
+}
+
+func TestACMEPropagationRejectsStaleTXTAndCancelsQueries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stale := func(context.Context, string) ([]string, error) { return []string{"old-proof"}, nil }
+		slow := func(ctx context.Context, _ string) ([]string, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		issuer := Issuer{lookups: []txtLookup{stale, slow}}
+		start := time.Now()
+		if err := issuer.checkTXT(t.Context(), "example.test.", "proof"); err == nil || time.Since(start) != 3*time.Second {
+			t.Fatal("过期的验证值不能通过，单轮慢请求应按时退出")
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		issuer.lookups[0] = func(context.Context, string) ([]string, error) {
+			cancel()
+			return []string{"proof"}, nil
+		}
+		if err := issuer.checkTXT(ctx, "example.test.", "proof"); !errors.Is(err, context.Canceled) || time.Since(start) != 3*time.Second {
+			t.Fatal("取消后应立即退出，不能继续交给签发机构")
+		}
+	})
 }
