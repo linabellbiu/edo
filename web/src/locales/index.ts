@@ -232,6 +232,7 @@ export const messages = {
       runStatus: { none: '暂无运行', detected: '已创建', ready: '待执行', running: '执行中', awaitingApproval: '等待审核', succeeded: '已完成', failed: '失败', skipped: '已跳过', blocked: '已阻塞', canceled: '已取消' },
       syncStatus: { idle: '等待检查', checking: '检查中', synced: '已同步', changed: '发现更新', failed: '检查失败' },
     },
+    pipelineReview: {title:'驳回「{name}」的发布申请？',hint:'本次运行将结束，后续任务不会执行。已完成的部署保持不变。',reject:'驳回',cancel:'取消',rejected:'已驳回'},
     pipelineStop: {title:'停止这次流水线运行？',hint:'将中断当前任务并停止后续节点，保留已有日志和制品。已经提交的部署操作可能已生效，不会自动回滚；停止流水线不等于停止已部署的应用。',confirm:'停止流水线',cancel:'返回',stopping:'停止中',stopped:'已停止',accepted:'已请求停止，正在等待当前任务退出'},
     pipelineRunGraph: {
       ariaLabel: '流水线只读执行拓扑', title: '执行拓扑', nodeCount: '执行项：{count}', empty: '暂无可展示的执行任务',
@@ -513,6 +514,7 @@ export const messages = {
       runStatus: { none: 'No runs', detected: 'Created', ready: 'Pending', running: 'Running', awaitingApproval: 'Awaiting approval', succeeded: 'Completed', failed: 'Failed', skipped: 'Skipped', blocked: 'Blocked', canceled: 'Canceled' },
       syncStatus: { idle: 'Waiting', checking: 'Checking', synced: 'Synced', changed: 'Update found', failed: 'Check failed' },
     },
+    pipelineReview: {title:'Reject the release of {name}?',hint:'This run will end and subsequent tasks will be skipped. Completed deployments will stay in place.',reject:'Reject',cancel:'Cancel',rejected:'Rejected'},
     pipelineStop: {title:'Stop this pipeline run?',hint:'Interrupt the current task and prevent subsequent tasks. Existing logs and artifacts are retained. Submitted deployments may already have taken effect and will not be rolled back. This does not stop the deployed application.',confirm:'Stop pipeline',cancel:'Back',stopping:'Stopping',stopped:'Stopped',accepted:'Stop requested; waiting for the current task to exit'},
     pipelineRunGraph: {
       ariaLabel: 'Read-only pipeline execution graph', title: 'Execution graph', nodeCount: 'Executions: {count}', empty: 'No execution tasks to display',

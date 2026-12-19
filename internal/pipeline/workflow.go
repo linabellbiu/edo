@@ -3076,10 +3076,52 @@ func (s *Service) enqueueDeployExecution(ctx context.Context, run *model.Pipelin
 }
 
 func (s *Service) ApproveRun(ctx context.Context, runID, actorID string) (*model.PipelineRun, error) {
+	return s.ApproveRunAtNode(ctx, runID, actorID, "")
+}
+
+func (s *Service) ApproveRunAtNode(ctx context.Context, runID, actorID, expectedNodeID string) (*model.PipelineRun, error) {
+	run, err := s.recordRunReview(ctx, runID, actorID, expectedNodeID, false)
+	if err != nil {
+		return nil, err
+	}
+	if run.Status == model.PipelineRunAwaitingApproval {
+		s.realtime.Changed(ctx, "pipeline_runs", run.ID)
+		return s.FindRun(ctx, run.ID)
+	}
+	advanceContext, cancel := context.WithTimeout(context.WithoutCancel(access.WithApplicationExecutionAccess(ctx, access.ApplicationExecutionAccess{})), 10*time.Second)
+	defer cancel()
+	advanced, err := s.AdvanceRun(advanceContext, run.ID, actorID, "")
+	if err == nil {
+		return advanced, nil
+	}
+	cause := fmt.Errorf("审核任务 %s 通过后自动推进失败: %w", run.CurrentNodeID, err)
+	return nil, s.failExecution(advanceContext, failureStateForRun(*run), "审核通过后未能进入下一任务", cause)
+}
+
+const rejectedRunStage = "rejected"
+const rejectedRunMessage = "审批已驳回"
+
+func (s *Service) RejectRun(ctx context.Context, runID, actorID, expectedNodeID string) (*model.PipelineRun, error) {
+	run, err := s.recordRunReview(ctx, runID, actorID, expectedNodeID, true)
+	if err != nil {
+		return nil, err
+	}
+	s.realtime.Changed(ctx, "pipeline_runs", run.ID)
+	s.realtime.LogsChanged(ctx, run.ID)
+	return s.FindRun(ctx, run.ID)
+}
+
+// 审核、驳回和停止共用调度锁，数据库行锁保证多实例下按同一节点串行计票。
+func (s *Service) recordRunReview(ctx context.Context, runID, actorID, expectedNodeID string, reject bool) (*model.PipelineRun, error) {
+	s.pipelineAdvanceMu.Lock()
+	defer s.pipelineAdvanceMu.Unlock()
 	var run model.PipelineRun
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.First(&run, "uuid = ?", runID).Error; err != nil {
-			return ErrInvalidWorkflowTransition
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&run, "uuid = ?", runID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrInvalidWorkflowTransition
+			}
+			return err
 		}
 		if err := s.checkRunApplicationRequest(ctx, tx, run, actorID, access.PermissionDeploymentReview); err != nil {
 			return err
@@ -3092,7 +3134,8 @@ func (s *Service) ApproveRun(ctx context.Context, runID, actorID string) (*model
 			return err
 		}
 		current, found := workflowFindNode(snapshot.Source, snapshot.Stages, run.CurrentNodeID)
-		if !found || current.Type != model.WorkflowNodeApproval || !snapshot.ApprovalEnabled || run.Status != model.PipelineRunAwaitingApproval {
+		if !found || current.Type != model.WorkflowNodeApproval || !snapshot.ApprovalEnabled || run.Status != model.PipelineRunAwaitingApproval ||
+			actorID == "" || expectedNodeID != "" && current.ID != expectedNodeID {
 			return ErrInvalidWorkflowTransition
 		}
 		if (run.CreatedBy != "" && run.CreatedBy == actorID) || (snapshot.AuthorityID != "" && snapshot.AuthorityID == actorID) {
@@ -3103,6 +3146,9 @@ func (s *Service) ApproveRun(ctx context.Context, runID, actorID string) (*model
 			return cicd.ErrReleaseProtected
 		}
 		now := time.Now().UTC()
+		if reject {
+			return s.rejectApprovalNode(ctx, tx, &run, current, actorID, snapshot.ExecutionVersion >= 2, now)
+		}
 		approval := model.PipelineRunApproval{
 			ID: uuid.NewString(), PipelineRunID: run.ID, NodeID: current.ID,
 			RequestedBy: run.CreatedBy, ApprovedBy: actorID, ApprovedAt: now,
@@ -3123,7 +3169,7 @@ func (s *Service) ApproveRun(ctx context.Context, runID, actorID string) (*model
 			}
 		}
 		result := tx.Model(&model.PipelineRun{}).
-			Where("uuid = ? AND status = ?", run.ID, model.PipelineRunAwaitingApproval).
+			Where("uuid = ? AND status = ? AND current_node_id = ?", run.ID, model.PipelineRunAwaitingApproval, current.ID).
 			Updates(map[string]any{
 				"status": model.PipelineRunRunning, "approved_by": actorID, "approved_at": now,
 				"message": "审核通过", "updated_at": now,
@@ -3139,17 +3185,49 @@ func (s *Service) ApproveRun(ctx context.Context, runID, actorID string) (*model
 		return nil
 	})
 	if err != nil {
+		s.logger.WarnContext(ctx, "处理流水线审核失败", "operation", "workflow_run_review", "pipeline_run_id", runID, "actor_id", actorID, "node_id", run.CurrentNodeID, "reject", reject, "err", err)
 		return nil, err
 	}
-	if run.Status == model.PipelineRunAwaitingApproval {
-		return s.FindRun(ctx, run.ID)
+	return &run, nil
+}
+
+// 驳回与通过票分开记录。运行、当前节点和日志同一事务结束，后续调度无法再次通过该关。
+func (s *Service) rejectApprovalNode(ctx context.Context, tx *gorm.DB, run *model.PipelineRun, node model.WorkflowNode, actorID string, hasNodeRuns bool, now time.Time) error {
+	var voted int64
+	if err := tx.Model(&model.PipelineRunApproval{}).
+		Where("pipeline_run_id = ? AND node_id = ? AND approved_by = ?", run.ID, node.ID, actorID).
+		Count(&voted).Error; err != nil {
+		return err
 	}
-	advanceContext, cancel := context.WithTimeout(context.WithoutCancel(access.WithApplicationExecutionAccess(ctx, access.ApplicationExecutionAccess{})), 10*time.Second)
-	defer cancel()
-	advanced, err := s.AdvanceRun(advanceContext, run.ID, actorID, "")
-	if err == nil {
-		return advanced, nil
+	if voted != 0 {
+		return ErrInvalidWorkflowTransition
 	}
-	cause := fmt.Errorf("审核任务 %s 通过后自动推进失败: %w", run.CurrentNodeID, err)
-	return nil, s.failExecution(advanceContext, failureStateForRun(run), "审核通过后未能进入下一任务", cause)
+	result := tx.Model(run).
+		Where("status = ? AND current_node_id = ?", model.PipelineRunAwaitingApproval, node.ID).
+		Updates(map[string]any{
+			"status": model.PipelineRunFailed, "stage": rejectedRunStage, "message": rejectedRunMessage,
+			"approved_by": nil, "approved_at": nil, "updated_at": now,
+		})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrInvalidWorkflowTransition
+	}
+	if hasNodeRuns {
+		result = tx.Model(&model.PipelineNodeRun{}).
+			Where("pipeline_run_id = ? AND node_id = ? AND status = ?", run.ID, node.ID, model.PipelineRunAwaitingApproval).
+			Updates(map[string]any{
+				"status": model.PipelineRunFailed, "stage": rejectedRunStage, "message": rejectedRunMessage,
+				"updated_at": now, "finished_at": now,
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrInvalidWorkflowTransition
+		}
+	}
+	logCtx := withPipelineNodeLog(ctx, node.ID, node.Name)
+	return s.appendRunLogInTransaction(logCtx, tx, run.ID, rejectedRunStage, "warning", rejectedRunMessage)
 }

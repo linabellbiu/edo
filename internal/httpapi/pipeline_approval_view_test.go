@@ -24,6 +24,74 @@ type approvalViewHTTP struct {
 	Reason            string `json:"reason"`
 }
 
+func TestPipelineRejectHTTPGuardsActionAndAuditsReviewer(t *testing.T) {
+	var db *gorm.DB
+	router, cleanup := newAuthTestRouter(t, func(_ *Dependencies, storage *gorm.DB) { db = storage })
+	defer cleanup()
+	admin := loginForDepartmentTest(t, router, "admin")
+	role := createRoleForHTTPTest(t, router, admin, "review-voter", []string{"project.read", "pipeline_run.read", "deployment.review"})
+	reviewerID := createUserForHTTPTest(t, router, admin, "voter", "", []string{role})
+	reviewer := loginForDepartmentTest(t, router, "voter")
+	readonlyRole := createRoleForHTTPTest(t, router, admin, "review-reader", []string{"project.read", "pipeline_run.read"})
+	createUserForHTTPTest(t, router, admin, "reader", "", []string{readonlyRole})
+	reader := loginForDepartmentTest(t, router, "reader")
+	var requester model.User
+	if err := db.First(&requester, "username = ?", "admin").Error; err != nil {
+		t.Fatal(err)
+	}
+	app := model.Application{ID: uuid.NewString(), ProjectID: database.DefaultProjectID(database.DefaultDepartmentID), DepartmentID: database.DefaultDepartmentID,
+		Name: "review_http", IsActive: true, RepositoryID: createRepositoryForDepartmentTest(t, router, admin, "审核驳回测试仓库")}
+	if err := db.Create(&app).Error; err != nil {
+		t.Fatal(err)
+	}
+	gate := model.WorkflowNode{ID: "review", Type: model.WorkflowNodeApproval, Name: "发布审核"}
+	snapshot, err := json.Marshal(map[string]any{
+		"schema_version": model.WorkflowSchemaVersion, "execution_version": 2, "approval_enabled": true, "authority_id": requester.ID,
+		"source": model.WorkflowNode{ID: "source", Type: model.WorkflowNodeTrigger},
+		"stages": []model.WorkflowStage{{ID: "release", Tasks: []model.WorkflowNode{gate}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := model.PipelineRun{ID: uuid.NewString(), ProjectID: app.ProjectID, DepartmentID: app.DepartmentID, ApplicationID: app.ID,
+		Trigger: "manual", Status: model.PipelineRunAwaitingApproval, Stage: "approval", CurrentNodeID: gate.ID, WorkflowSnapshot: string(snapshot), CreatedBy: requester.ID}
+	if err := db.Create(&run).Error; err != nil {
+		t.Fatal(err)
+	}
+	node := model.PipelineNodeRun{ID: uuid.NewString(), PipelineRunID: run.ID, DepartmentID: run.DepartmentID, ProjectID: run.ProjectID,
+		NodeID: gate.ID, Name: gate.Name, Type: gate.Type, Status: run.Status, Stage: run.Stage}
+	if err := db.Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/pipeline-runs/" + run.ID
+	post := func(action string, actor *http.Cookie, body any, expected int) []byte {
+		t.Helper()
+		res := performJSONRequest(t, router, http.MethodPost, path+action, body, actor)
+		if res.Code != expected {
+			t.Fatalf("%s 返回 %d，预期 %d: %s", action, res.Code, expected, res.Body.String())
+		}
+		return res.Body.Bytes()
+	}
+	post("/approve", reviewer, map[string]string{"decision": "reject"}, http.StatusBadRequest)
+	post("/reject", reader, nil, http.StatusForbidden)
+	post("/reject", admin, nil, http.StatusConflict)
+	post("/reject", reviewer, map[string]string{"expected_node_id": "stale"}, http.StatusConflict)
+	body := post("/reject", reviewer, map[string]string{"expected_node_id": gate.ID}, http.StatusOK)
+	var payload struct {
+		Run model.PipelineRun `json:"pipeline_run"`
+	}
+	if json.Unmarshal(body, &payload) != nil || payload.Run.Status != model.PipelineRunFailed || payload.Run.Stage != "rejected" ||
+		payload.Run.Message != "审批已驳回" || payload.Run.ApprovedBy != nil {
+		t.Fatalf("驳回响应错误: %s", body)
+	}
+	post("/approve", reviewer, nil, http.StatusConflict)
+	var audited int64
+	if err := db.Model(&model.AuditLog{}).Where("action = ? AND resource_id = ? AND actor_user_id = ? AND result = ?",
+		"workflow_run.reject", run.ID, reviewerID, model.AuditSucceeded).Count(&audited).Error; err != nil || audited != 1 {
+		t.Fatalf("缺少驳回审核人审计: count=%d err=%v", audited, err)
+	}
+}
+
 func TestPipelineApprovalViewUsesCurrentReaderAndRealVotesHTTP(t *testing.T) {
 	var db *gorm.DB
 	router, cleanup := newAuthTestRouter(t, func(_ *Dependencies, storage *gorm.DB) { db = storage })

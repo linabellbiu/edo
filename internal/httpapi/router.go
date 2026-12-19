@@ -380,6 +380,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	protected.POST("/pipeline-runs/:id/retry", auditAction(deps.Audits, deps.Logger, "workflow_run.retry", "pipeline_run"), requirePermission(deps.Access, deps.Logger, "pipeline_run.execute"), sharedApplicationAccess(deps), pipelineAPI.retryRun)
 	protected.POST("/pipeline-runs/:id/advance", auditAction(deps.Audits, deps.Logger, "workflow_run.advance", "pipeline_run"), requirePermission(deps.Access, deps.Logger, "pipeline_run.execute"), sharedApplicationAccess(deps), pipelineAPI.advanceRun)
 	protected.POST("/pipeline-runs/:id/approve", auditAction(deps.Audits, deps.Logger, "workflow_run.approve", "pipeline_run"), requirePermission(deps.Access, deps.Logger, access.PermissionDeploymentReview), sharedApplicationAccess(deps), pipelineAPI.approveRun)
+	protected.POST("/pipeline-runs/:id/reject", auditAction(deps.Audits, deps.Logger, "workflow_run.reject", "pipeline_run"), requirePermission(deps.Access, deps.Logger, access.PermissionDeploymentReview), sharedApplicationAccess(deps), pipelineAPI.rejectRun)
 
 	clusterAPI := clusterHandler{docker: deps.Docker, kube: deps.Kubernetes, access: deps.Access, logger: deps.Logger}
 	registerProgressiveDelivery(protected, deps, clusterAPI)

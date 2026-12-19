@@ -71,3 +71,27 @@ test('项目切换后丢弃迟到审核响应，不把其他项目状态带入�
  assert.equal(h.state.currentRunApproval(run),undefined)
  assert.equal(h.state.canApproveRun(run),false)
 })
+
+test('驳回要确认并绑定原审核节点，驳回成功后不可再次投票',async()=>{
+ const row={...pending,approval:approval()}
+ const h=runListHarness({records:[row],post:async()=>{row.status='failed';row.stage='rejected';return {data:{pipeline_run:row}}}})
+ const run=open(h)
+ await h.state.loadRunApproval(run.id)
+ h.state.confirmRejectRun(run)
+ assert.equal(h.posts.length,0)
+ await h.confirmations[0].onOk()
+ assert.deepEqual(h.posts.map(({path,body})=>[path,body]),[['/pipeline-runs/run/reject',{expected_node_id:'gate'}]])
+ assert.equal(h.state.canApproveRun(run),false)
+ assert.equal(h.state.runs.value[0].stage,'rejected')
+})
+
+test('弹窗打开后审批节点已推进，不能把原驳回决定交给新节点',async()=>{
+ const row={...pending,approval:approval()}
+ const h=runListHarness({records:[row]}),run=open(h)
+ await h.state.loadRunApproval(run.id)
+ h.state.confirmRejectRun(run)
+ row.current_node_id='next'
+ row.approval=approval({node_id:'next'})
+ await h.confirmations[0].onOk()
+ assert.equal(h.posts.length,0)
+})

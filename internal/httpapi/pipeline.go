@@ -1,10 +1,14 @@
 package httpapi
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -554,10 +558,50 @@ func (h pipelineHandler) retryRun(c *gin.Context) {
 }
 
 func (h pipelineHandler) approveRun(c *gin.Context) {
-	actor, _ := currentUser(c)
-	run, err := h.service.ApproveRun(pipelineRequestContext(c), c.Param("id"), actor.ID)
+	h.reviewRun(c, "workflow_run_approve", h.service.ApproveRunAtNode)
+}
+
+func (h pipelineHandler) rejectRun(c *gin.Context) {
+	h.reviewRun(c, "workflow_run_reject", h.service.RejectRun)
+}
+
+// 路径决定审核动作。旧客户端可不传参数，拒绝把携带其他审核决定的请求误当作通过。
+func reviewNodeID(c *gin.Context) (string, bool) {
+	if c.Request.URL.Query().Has("decision") {
+		return "", false
+	}
+	if c.Request.ContentLength == 0 {
+		return "", true
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
 	if err != nil {
-		h.writeError(c, "workflow_run_approve", err)
+		return "", false
+	}
+	if len(body) == 0 {
+		return "", true
+	}
+	var fields map[string]string
+	if err := json.Unmarshal(body, &fields); err != nil || fields == nil {
+		return "", false
+	}
+	if len(fields) == 0 {
+		return "", true
+	}
+	node := fields["expected_node_id"]
+	return node, len(fields) == 1 && strings.TrimSpace(node) != ""
+}
+
+func (h pipelineHandler) reviewRun(c *gin.Context, operation string, review func(context.Context, string, string, string) (*model.PipelineRun, error)) {
+	node, valid := reviewNodeID(c)
+	if !valid {
+		h.logger.Warn("流水线审核参数无效", "operation", operation, "pipeline_run_id", c.Param("id"), "request_id", requestIDFrom(c))
+		writeError(c, http.StatusBadRequest, "invalid_workflow_review", "审核参数无效，请刷新后重试")
+		return
+	}
+	actor, _ := currentUser(c)
+	run, err := review(pipelineRequestContext(c), c.Param("id"), actor.ID, node)
+	if err != nil {
+		h.writeError(c, operation, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"pipeline_run": run})

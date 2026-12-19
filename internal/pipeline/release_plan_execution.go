@@ -671,7 +671,7 @@ func (s *Service) ReconcileReleasePlanExecution(ctx context.Context, executionID
 						item.PipelineRunID, execution.ID, item.ID, model.PipelineRunBlocked,
 					).
 					Updates(map[string]any{
-						"status": model.PipelineRunCanceled, "stage": "canceled",
+						"status": model.PipelineRunSkipped, "stage": "skipped",
 						"message": message, "updated_at": now,
 					})
 				if runResult.Error != nil {
@@ -818,8 +818,15 @@ func (s *Service) syncReleasePlanExecutionItems(ctx context.Context, execution *
 			status, message, finishedAt = model.ReleasePlanExecutionItemSkipped, run.Message, &now
 		case model.PipelineRunFailed:
 			status, message, finishedAt = model.ReleasePlanExecutionItemFailed, "流水线执行失败", &now
+			if run.Stage == rejectedRunStage {
+				message = rejectedRunMessage
+			}
 		case model.PipelineRunCanceled:
 			status, message, finishedAt = model.ReleasePlanExecutionItemCanceled, "流水线已取消", &now
+		case model.PipelineRunAwaitingApproval:
+			status, message = model.ReleasePlanExecutionItemRunning, "等待其他成员审核"
+		case model.PipelineRunRunning:
+			status, message = model.ReleasePlanExecutionItemRunning, "流水线正在执行"
 		case model.PipelineRunBlocked:
 			if item.Status == model.ReleasePlanExecutionItemRunning {
 				status, message = model.ReleasePlanExecutionItemPending, "等待恢复启动"
@@ -869,11 +876,14 @@ func releasePlanExecutionSkips(
 		changed = false
 		for i := range snapshot.Groups {
 			group := snapshot.Groups[i]
-			ownFailure := false
+			ownFailure, canceled := false, false
 			for _, itemID := range group.ItemIDs {
 				status := items[itemID].Status
-				if status == model.ReleasePlanExecutionItemCanceled ||
-					(group.FailurePolicy == model.ReleaseGroupStopOnFailure && status == model.ReleasePlanExecutionItemFailed) {
+				if status == model.ReleasePlanExecutionItemCanceled {
+					ownFailure, canceled = true, true
+					break
+				}
+				if group.FailurePolicy == model.ReleaseGroupStopOnFailure && status == model.ReleasePlanExecutionItemFailed {
 					ownFailure = true
 				}
 			}
@@ -891,7 +901,9 @@ func releasePlanExecutionSkips(
 				blocked[group.ID], changed = true, true
 			}
 			message := "同组应用失败，已按停止策略跳过"
-			if dependencyFailure {
+			if canceled {
+				message = "同组应用已取消，已跳过"
+			} else if dependencyFailure {
 				message = "发布计划前置执行失败，已跳过"
 			}
 			for _, itemID := range group.ItemIDs {

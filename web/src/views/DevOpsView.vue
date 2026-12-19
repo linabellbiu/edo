@@ -409,16 +409,34 @@ async function loadRunApproval(runID:string){
  finally{if(runApprovalRequests.get(runID)===controller){runApprovalRequests.delete(runID);runApprovalLoading.value[runID]=false}}
 }
 async function refreshRunApprovals(){await Promise.all(visibleApprovalRuns().map(run=>loadRunApproval(run.id)))}
-async function approveRun(run:Run){
+const reviewAction=ref<'approve'|'reject'>('approve')
+function confirmRejectRun(run:Run){
  if(!canApproveRun(run))return
+ const scope=approvalScope(),node=run.current_node_id
+ Modal.confirm({
+  title:t('pipelineReview.title',{name:applicationName(run)}),
+  content:t('pipelineReview.hint'),okType:'danger',okText:t('pipelineReview.reject'),cancelText:t('pipelineReview.cancel'),
+  onOk:()=>approveRun(run,'reject',scope,node),
+ })
+}
+async function approveRun(run:Run,decision:'approve'|'reject'='approve',scope=approvalScope(),node=run.current_node_id){
+ const isCurrent=()=>scope===approvalScope()&&visibleApprovalRuns().some(row=>row.id===run.id&&row.current_node_id===node)
+ if(!node||!canApproveRun(run)||!isCurrent())return
  approvingRunID.value=run.id
+ reviewAction.value=decision
  try{
   await loadRunApproval(run.id)
-  if(!auth.canAny(['deployment.review'])||!currentRunApproval(run)?.can_approve)return
-  await client.post(`/pipeline-runs/${encodeURIComponent(run.id)}/approve`,undefined,{timeout:35000})
+  if(!isCurrent()||!auth.canAny(['deployment.review'])||!currentRunApproval(run)?.can_approve)return
+  await client.post(`/pipeline-runs/${encodeURIComponent(run.id)}/${decision}`,{expected_node_id:node},{timeout:35000})
+  if(scope!==approvalScope())return
+  delete runApprovals.value[run.id]
   await refresh()
   await loadRunApproval(run.id)
- }catch(error){message.error(apiErrorMessage(error));await loadRunApproval(run.id)}
+ }catch(error){
+  if(scope!==approvalScope())return
+  message.error(apiErrorMessage(error));await loadRunApproval(run.id)
+  if(decision==='reject')throw error
+ }
  finally{approvingRunID.value=''}
 }
 function visibleDeploymentRunIDs(){
@@ -750,6 +768,7 @@ const releasePlanRunnableApplicationIDs=computed(()=>applications.value.filter(a
 
 function applicationRunStatus(run?:Run):StatusMeta{
  if(!run)return {tone:'neutral',label:t('applicationCard.runStatus.none'),live:false}
+ if(run.stage==='rejected')return {tone:'danger',label:t('pipelineReview.rejected'),live:false}
  if(run.stage==='stopping')return {tone:'warning',label:t('pipelineStop.stopping'),live:true}
  if(run.status==='canceled')return {tone:'neutral',label:t('pipelineStop.stopped'),live:false}
  const states:Record<string,StatusMeta>={
@@ -2638,7 +2657,7 @@ function artifactSelectOption(artifact:ManualArtifact){
 function retryArtifactOptionsFor(group:RetryArtifactGroup){return group.artifacts.map(artifactSelectOption)}
 function formatRunTime(value:string){return formatDateTime(value,locale.value==='en-US'?'en-US':'zh-CN')}
 function formatRunRelativeTime(value:string){return formatRelativeTime(value,relativeTimeNow.value,locale.value==='en-US'?'en-US':'zh-CN')}
-function runStatusLabel(status:string,stage?:string){if(stage==='stopping')return t('pipelineStop.stopping');if(stage==='workflow_waiting')return t('pipelineRunGraph.state.workflowWaiting');return ({detected:'已发现',ready:'准备就绪',blocked:'已阻塞',awaiting_approval:'等待审核',running:'执行中',succeeded:'已成功',failed:'已失败',skipped:'已跳过',canceled:t('pipelineStop.stopped')} as Record<string,string>)[status]||status}
+function runStatusLabel(status:string,stage?:string){if(stage==='rejected')return t('pipelineReview.rejected');if(stage==='stopping')return t('pipelineStop.stopping');if(stage==='workflow_waiting')return t('pipelineRunGraph.state.workflowWaiting');return ({detected:'已发现',ready:'准备就绪',blocked:'已阻塞',awaiting_approval:'等待审核',running:'执行中',succeeded:'已成功',failed:'已失败',skipped:'已跳过',canceled:t('pipelineStop.stopped')} as Record<string,string>)[status]||status}
 function runStatusColor(status:string){return status==='succeeded'?'success':status==='failed'||status==='blocked'?'error':status==='running'?'processing':status==='awaiting_approval'?'warning':'default'}
 function refreshVisibleState(){
  relativeTimeNow.value=Date.now()
@@ -3214,7 +3233,10 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
                 <span v-else-if="runApprovalLoading[run.id]">正在检查审核状态</span>
                 <span v-else>{{ runApprovalErrors[run.id] || '等待最新审核状态' }} <a-button size="small" type="link" @click="loadRunApproval(run.id)">重新检查</a-button></span>
               </div>
-              <a-button v-if="run.status==='awaiting_approval'&&auth.canAny(['deployment.review'])" type="primary" :loading="approvingRunID===run.id||runApprovalLoading[run.id]" :disabled="!canApproveRun(run)" @click="approveRun(run)">{{ currentRunApproval(run)?.approved_by_me?'已审核':'通过审核' }}</a-button>
+              <template v-if="run.status==='awaiting_approval'&&auth.canAny(['deployment.review'])">
+                <a-button v-if="currentRunApproval(run)?.can_approve" danger :loading="approvingRunID===run.id&&reviewAction==='reject'" :disabled="!canApproveRun(run)" @click="confirmRejectRun(run)">{{ t('pipelineReview.reject') }}</a-button>
+                <a-button type="primary" :loading="approvingRunID===run.id&&reviewAction==='approve'||runApprovalLoading[run.id]&&!approvingRunID" :disabled="!canApproveRun(run)" @click="approveRun(run)">{{ currentRunApproval(run)?.approved_by_me?'已审核':'通过审核' }}</a-button>
+              </template>
               <a-button v-if="run.stage==='manual'&&auth.canAny(['pipeline_run.execute'])" type="primary" @click="action(`/pipeline-runs/${run.id}/advance`)">放行并继续</a-button>
             </footer>
           </section>

@@ -14,7 +14,7 @@ export function compile(path, modules={}) {
 export const runFilterModule=compile('../src/utils/pipelineRunFilters.ts')
 export function runListHarness({records=[],query={},get,post,user={id:'reviewer',project_id:'project',permissions:['deployment.read','deployment.review']},canAny=()=>true}={}) {
   const route=vue.reactive({query:{view:'runs',...query}}), requests=[],posts=[],errors=[]
-  const auth=vue.reactive({user,canAny})
+  const auth=vue.reactive({user,canAny}),confirmations=[]
   const update=async value=>{route.query=value.query}
   const client={async get(path,options={}){
     requests.push({path,...options})
@@ -28,11 +28,11 @@ export function runListHarness({records=[],query={},get,post,user={id:'reviewer'
     vue:{...vue,onMounted(){},onBeforeUnmount(){},watch(){}},
     'vue-router':{useRoute:()=>route,useRouter:()=>({push:update,replace:update})},
     'vue-i18n':{useI18n:()=>({t:key=>key,locale:vue.ref('zh-CN')})},
-    'ant-design-vue':{Modal:{},message:{error:error=>errors.push(error)}},
+    'ant-design-vue':{Modal:{confirm:value=>confirmations.push(value)},message:{error:error=>errors.push(error)}},
     '@/stores/auth':{useAuthStore:()=>auth},
     '@/api/client':{default:client},
     '@/api/resources':{apiErrorMessage:error=>error.message},
     '@/utils/pipelineRunFilters':runFilterModule,
   }).default
-  return {state:component.setup({section:'release-plans'},{expose(){}}),route,requests,posts,errors,auth}
+  return {state:component.setup({section:'release-plans'},{expose(){}}),route,requests,posts,errors,auth,confirmations}
 }
