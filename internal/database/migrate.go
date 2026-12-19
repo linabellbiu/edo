@@ -463,6 +463,9 @@ var migrations = []migration{
 		return tx.AutoMigrate(&model.DomainRegistrationPolicy{}, &model.ApplicationDomain{}, &model.ApplicationLifetime{})
 	}},
 	{version: "202612130095", up: migrateDomainCertificates},
+	{version: "202612190096", up: func(tx *gorm.DB) error {
+		return addColumns(tx, &model.DeploymentRecord{}, []string{"ComposeRollbackSnapshot"})
+	}},
 }
 
 func migrateDomainCertificates(tx *gorm.DB) error {

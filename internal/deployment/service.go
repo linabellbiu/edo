@@ -1084,7 +1084,7 @@ func (s *Service) run(ctx context.Context, deploymentID, expectedImageID string,
 	if err := s.db.WithContext(ctx).First(&record, "uuid = ?", deploymentID).Error; err != nil {
 		return s.markFailed(ctx, deploymentID, "deployment_record_missing", "发布记录读取失败", err, "", nil)
 	}
-	if record.UsesDeliveryVariables && releaseEnvironment(ctx) == nil {
+	if record.UsesDeliveryVariables && (releaseEnvironment(ctx) == nil || record.Operation == model.DeploymentRollback && record.DeploymentPlanKind == model.DeploymentPlanComposeStack) {
 		values, files, resolveErr := s.resolveRecordVariableSet(ctx, &record)
 		if resolveErr != nil {
 			s.logger.Error("恢复发布变量失败", "operation", "deployment_variables_resolve", "deployment_id", record.ID, "err", resolveErr)
@@ -1359,11 +1359,15 @@ func (s *Service) run(ctx context.Context, deploymentID, expectedImageID string,
 			"deployment_id", deploymentID, "target_id", record.TargetID)
 		previousImageID = ""
 	}
+	if record.Operation == model.DeploymentRelease && record.DeploymentPlanKind == model.DeploymentPlanComposeStack && record.Platform == model.DeploymentSSH {
+		s.recordStackRelease(ctx, &record)
+	}
 	finishedAt := time.Now().UTC()
 	if err := s.db.WithContext(ctx).Model(&model.DeploymentRecord{}).Where("uuid = ?", deploymentID).
 		Updates(map[string]any{
 			"status": model.DeploymentSucceeded, "expected_image_id": record.ExpectedImageID,
-			"previous_image": previousImage, "previous_image_id": previousImageID,
+			"compose_rollback_snapshot": record.ComposeRollbackSnapshot,
+			"previous_image":            previousImage, "previous_image_id": previousImageID,
 			"finished_at": finishedAt, "updated_at": finishedAt,
 			"error_code": "", "error_message": "", "warning_message": warningMessage,
 			"command_exit_code": commandExitCode,

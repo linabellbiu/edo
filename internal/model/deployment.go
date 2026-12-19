@@ -122,6 +122,9 @@ type DeploymentRecord struct {
 	UpdatedAt             time.Time             `gorm:"not null" json:"updated_at"`
 	StartedAt             *time.Time            `json:"started_at,omitempty"`
 	FinishedAt            *time.Time            `json:"finished_at,omitempty"`
+
+	// 仅保留回滚校验所需的运行身份和摘要，不保存环境文件内容。
+	ComposeRollbackSnapshot string `gorm:"type:text" json:"-"`
 }
 
 func (DeploymentRecord) TableName() string { return "deployment_records" }

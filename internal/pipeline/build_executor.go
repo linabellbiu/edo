@@ -175,6 +175,9 @@ func (s *Service) executeBuildTask(ctx context.Context, payload BuildTaskPayload
 		err = ErrPipelineExecutionConfig
 	}
 	if err != nil {
+		if errors.Is(err, buildagent.ErrInterrupted) {
+			return s.finishBuildTaskFailure(ctx, runningState, false, buildagent.ErrInterrupted.Error(), err)
+		}
 		if errors.Is(err, dockerengine.ErrProjectBuilderUnavailable) || errors.Is(err, errProjectBuild) {
 			// 已选定的项目构建器失败后不能把同一任务自动发送至其他端点。
 			return s.finishBuildTaskFailure(ctx, runningState, false, "项目构建器排队或执行失败，请检查构建日志", err)

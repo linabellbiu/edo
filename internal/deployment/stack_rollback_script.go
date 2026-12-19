@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"edo/internal/composeconfig"
+	"edo/internal/configfile"
 	"edo/internal/dockerengine"
 )
 
@@ -38,10 +39,22 @@ func stackRollbackScript(plan *stackRollbackPlan, attemptID string) (string, err
 	if plan.UseSudo {
 		docker = "sudo -n docker"
 	}
+	var envArgs, fileChecks strings.Builder
+	if len(plan.Files) == 0 {
+		envArgs.WriteString(" --env-file /dev/null")
+	}
+	for _, file := range plan.Files {
+		if !configfile.ValidPath(file.Path) || !validStackHash(file.Hash) {
+			return "", ErrRollbackTargetChanged
+		}
+		fmt.Fprintf(&envArgs, " --env-file %s", quote(file.Path))
+		fmt.Fprintf(&fileChecks, " file_hash %s %s || return 1\n", quote(file.Path), quote(file.Hash))
+	}
 	var script strings.Builder
 	fmt.Fprintf(&script, `set -eu
 umask 077
-unset COMPOSE_REMOVE_ORPHANS COMPOSE_PROFILES COMPOSE_ENV_FILES
+unset COMPOSE_PROFILES COMPOSE_ENV_FILES
+export COMPOSE_REMOVE_ORPHANS=0
 project=%s
 directory=%s
 [ "$(pwd -P)" = "$directory" ] || exit 20
@@ -56,6 +69,11 @@ done
 current="$state/current.yml"
 prior="$prior_dir/compose.yml"
 file_hash() {
+ hash_path=$1
+ while [ "${hash_path%%/*}" != "$hash_path" ]; do
+  hash_path=${hash_path%%/*}
+  [ -d "$hash_path" ] && [ ! -L "$hash_path" ] || return 1
+ done
  [ -f "$1" ] && [ ! -L "$1" ] || return 1
  value=$(sha256sum "$1") || return 1
  [ "${value%%%% *}" = "$2" ]
@@ -63,15 +81,19 @@ file_hash() {
 file_hash "$current" %s || exit 22
 file_hash "$source_dir/compose.yml" %s || exit 22
 file_hash "$prior" %s || exit 22
+check_env_files() {
+%s :
+}
+check_env_files || exit 22
 docker_command() { %s "$@"; }
 dc() {
  compose_file=$1
  shift
- docker_command compose --ansi never --env-file /dev/null --project-name "$project" --project-directory "$directory" --file "$compose_file" "$@"
+ docker_command compose --ansi never%s --project-name "$project" --project-directory "$directory" --file "$compose_file" "$@"
 }
 dc "$current" config --quiet >/dev/null 2>&1 || exit 25
 dc "$prior" config --quiet >/dev/null 2>&1 || exit 25
-`, quote(plan.Project), quote(plan.Directory), plan.SourceID, plan.PreviousID, attemptID, lock, quote(plan.CurrentFileHash), quote(plan.CurrentFileHash), quote(plan.TargetFileHash), docker)
+`, quote(plan.Project), quote(plan.Directory), plan.SourceID, plan.PreviousID, attemptID, lock, quote(plan.CurrentFileHash), quote(plan.CurrentFileHash), quote(plan.TargetFileHash), fileChecks.String(), docker, envArgs.String())
 	script.WriteString(composeCaptureScript)
 	var services, scales []string
 	var targetChecks, sourceChecks strings.Builder
@@ -86,6 +108,14 @@ dc "$prior" config --quiet >/dev/null 2>&1 || exit 25
 			}
 		}
 		service := quote(change.Service)
+		if change.TargetConfigHash != "" {
+			if !validStackHash(change.TargetConfigHash) {
+				return "", ErrRollbackTargetChanged
+			}
+			fmt.Fprintf(&script, "capture_docker dc \"$prior\" config --hash %s 2>/dev/null || exit 25\n[ \"${edo_output#* }\" = %s ] || exit 26\n", service, quote(change.TargetConfigHash))
+		} else if len(plan.Files)+len(plan.Bindings) > 0 {
+			return "", ErrRollbackTargetChanged
+		}
 		fmt.Fprintf(&script, `capture_docker dc "$current" ps --all --quiet %s 2>/dev/null || exit 24
 ids=$edo_output
 [ "$(printf '%%s\n' "$ids" | LC_ALL=C sort)" = %s ] || exit 24
@@ -102,8 +132,8 @@ done
 		}
 		services = append(services, service)
 		scales = append(scales, "--scale "+quote(fmt.Sprintf("%s=%d", change.Service, change.Replicas)))
-		fmt.Fprintf(&targetChecks, " verify_service \"$1\" %s %d %s %s || return 1\n", service, change.Replicas, quote(change.TargetID), quote(change.Target))
-		fmt.Fprintf(&sourceChecks, " verify_service \"$1\" %s %d %s %s || return 1\n", service, change.Replicas, quote(change.CurrentID), quote(change.Current))
+		fmt.Fprintf(&targetChecks, " verify_service \"$1\" %s %d %s %s %s || return 1\n", service, change.Replicas, quote(change.TargetID), quote(change.Target), quote(change.TargetConfigHash))
+		fmt.Fprintf(&sourceChecks, " verify_service \"$1\" %s %d %s %s %s || return 1\n", service, change.Replicas, quote(change.CurrentID), quote(change.Current), quote(change.ConfigHash))
 	}
 	if len(services) == 0 {
 		return "", ErrRollbackTargetChanged
@@ -115,6 +145,7 @@ verify_service() {
  capture_docker dc "$1" config --hash "$2" 2>/dev/null || return 1
  verified_hash=${edo_output#* }
  [ -n "$verified_hash" ] || return 1
+ [ -z "$6" ] || [ "$verified_hash" = "$6" ] || return 1
  capture_docker dc "$1" ps --all --quiet "$2" 2>/dev/null || return 1
  verified_ids=$edo_output
  verified_count=0
@@ -127,7 +158,9 @@ verify_service() {
  [ "$verified_count" = "$3" ]
 }
 apply() {
+ check_env_files || return 1
  dc "$1" up --detach --no-build --no-deps --pull never --wait --wait-timeout %d %s %s >/dev/null 2>&1 || return 1
+ check_env_files || return 1
  if [ "$2" = target ]; then
 %s
  else

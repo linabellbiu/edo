@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +16,123 @@ import (
 	"edo/internal/config"
 	"edo/internal/dockerengine"
 )
+
+func TestAgentReconcileInterruptedTask(t *testing.T) {
+	h := newTestHub(t)
+	id := h.authenticate(modify(t, h, "add", "", Update{Name: "worker", Capacity: 1}))
+	now := time.Now()
+	h.now = func() time.Time { return now }
+	job := &task{ctx: t.Context(), project: project, id: "running", owner: id, started: true, done: make(chan Result, 1)}
+	h.jobs[job.id] = job
+	h.runtime[id].active = 1
+	beat := func(running int, ids ...string) {
+		t.Helper()
+		if _, err := h.beat(id, heartbeat{Metrics: Metrics{Ready: true, Platform: "linux/arm64", Running: running}, Tasks: ids}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beat(0)
+	now = now.Add(time.Minute)
+	beat(1, job.id)
+	if job.closed || h.View(project).Nodes[0].Active != 1 {
+		t.Fatal("延迟心跳与短时断线不应结束仍在执行的任务")
+	}
+	beat(0)
+	now = now.Add(time.Minute)
+	beat(1)
+	beat(0)
+	if job.closed {
+		t.Fatal("不完整的上报不应作为任务丢失证据")
+	}
+	now = now.Add(time.Duration(h.cfg.Offline) * time.Second)
+	job.ioMu.Lock()
+	beat(0)
+	job.ioMu.Unlock()
+	if job.closed {
+		t.Fatal("任务传输中不能确认任务丢失")
+	}
+	beat(0)
+	beat(0)
+	if !job.closed {
+		t.Fatal("完整心跳持续缺少已领取的任务，应结束等待")
+	}
+}
+
+// 任务已经下发时重启构建机，必须在超时前明确失败，不能在重连后重复执行。
+func TestAgentDockerRestartDuringBuild(t *testing.T) {
+	host := os.Getenv("EDO_TEST_AGENT_DOCKER_HOST")
+	if host == "" {
+		t.Skip("请指定隔离的本机测试引擎")
+	}
+	h := newTestHub(t)
+	token := modify(t, h, "add", "", Update{Name: "restart", Capacity: 1, LoadLimit: new(100)})
+	modify(t, h, "settings", "", Update{Timing: Timing{Wait: 1, Heartbeat: 1, Offline: 3}})
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	engine := dockerengine.NewService(nil, nil, config.Runtime{DockerBuilderHost: host, ConnectTimeout: 3 * time.Second, RequestTimeout: 5 * time.Second})
+	api, err := engine.BuilderClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer api.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	launch := func() func() {
+		a := &agent{base: srv.URL + "/", client: srv.Client(), token: token, logger: slog.Default(), engine: engine, tasks: map[string]context.CancelFunc{}}
+		session, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); a.loop(session) }()
+		return func() { stop(); <-done }
+	}
+	stop := launch()
+	defer stop()
+	batch := uuid.NewString()
+	var starts atomic.Int32
+	submit := func(command string) <-chan error {
+		finished := make(chan error, 1)
+		input := &dockerengine.ScriptContainerInput{
+			Image: "alpine:3.22", WorkingDirectory: ".", SourceDirectory: t.TempDir(),
+			Timeout: time.Minute, Script: command, Labels: map[string]string{"test.batch": batch},
+		}
+		go func() {
+			_, err := h.Execute(ctx, project, Work{Definition: Definition{Script: input, Timeout: time.Minute}, Start: func(string) error { starts.Add(1); return nil }})
+			finished <- err
+		}()
+		return finished
+	}
+	running := func() int {
+		result, err := api.ContainerList(ctx, client.ContainerListOptions{Filters: client.Filters{"label": {"test.batch=" + batch: true}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(result.Items)
+	}
+	first := submit("sleep 35")
+	for running() == 0 {
+		select {
+		case err := <-first:
+			t.Fatalf("构建容器未就绪便结束了任务: %v", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	stop()
+	if running() != 0 {
+		t.Fatal("构建机退出后仍有测试任务在运行")
+	}
+	stopRestarted := launch()
+	defer stopRestarted()
+	select {
+	case err := <-first:
+		if !errors.Is(err, ErrInterrupted) || starts.Load() != 1 || h.View(project).Nodes[0].Active != 0 {
+			t.Fatalf("任务未按中断处理: %v, 下发次数 %d, 状态 %+v", err, starts.Load(), h.View(project))
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatalf("构建机重启后仍占用旧任务名额: %+v", h.View(project))
+	}
+	if err := <-submit("true"); err != nil || starts.Load() != 2 {
+		t.Fatalf("重新提交后未恢复构建: %v, 下发次数 %d", err, starts.Load())
+	}
+}
 
 func TestMachineEffectiveCapacity(t *testing.T) {
 	h := newTestHub(t)

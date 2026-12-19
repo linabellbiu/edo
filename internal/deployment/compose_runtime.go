@@ -25,9 +25,10 @@ func (s *Service) composeRuntimeScope(ctx context.Context, record *model.Deploym
 		return "", dockerengine.ComposeProjectScope{}, err
 	}
 	var snapshot struct {
-		ApplicationConfigDirectory string                `json:"application_config_directory"`
-		SchemaVersion              uint16                `json:"schema_version"`
-		Stages                     []model.WorkflowStage `json:"stages"`
+		VariableBindings           map[string][]model.DeliveryVariableBinding `json:"variable_bindings"`
+		ApplicationConfigDirectory string                                     `json:"application_config_directory"`
+		SchemaVersion              uint16                                     `json:"schema_version"`
+		Stages                     []model.WorkflowStage                      `json:"stages"`
 		DeploymentPlans            map[string]struct {
 			ID          string                   `json:"id"`
 			Kind        model.DeploymentPlanKind `json:"kind"`
@@ -105,5 +106,12 @@ func (s *Service) composeRuntimeScope(ctx context.Context, record *model.Deploym
 		}
 		configurationDirectory = snapshot.ApplicationConfigDirectory
 	}
-	return capability.RuntimeID, dockerengine.ComposeProjectScope{RequiresHealthURL: settings.HealthURL != "", AdoptExisting: settings.AdoptExisting, ConfigurationDirectory: configurationDirectory, ConfigurationParameters: configuration.DeploymentParameters, ConfigurationFiles: configuration.ConfigurationFiles, HostID: record.HostID, ProjectName: settings.ProjectName, WorkingDirectory: record.WorkingDirectory, Services: services, CompletionServices: completedServices, UseSudo: settings.UseSudo, EnvFile: settings.EnvFile, TagVariable: tagVariable}, nil
+	return capability.RuntimeID, dockerengine.ComposeProjectScope{
+		VariableBindings: snapshot.VariableBindings[record.WorkflowNodeID], CustomScript: configuration.DeploymentScript != "",
+		RequiresHealthURL: settings.HealthURL != "", AdoptExisting: settings.AdoptExisting,
+		ConfigurationDirectory: configurationDirectory, ConfigurationParameters: configuration.DeploymentParameters,
+		ConfigurationFiles: configuration.ConfigurationFiles, HostID: record.HostID, ProjectName: settings.ProjectName,
+		WorkingDirectory: record.WorkingDirectory, Services: services, CompletionServices: completedServices,
+		UseSudo: settings.UseSudo, EnvFile: settings.EnvFile, TagVariable: tagVariable,
+	}, nil
 }

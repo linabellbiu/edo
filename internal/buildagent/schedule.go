@@ -87,6 +87,9 @@ func (h *Hub) beat(id string, b heartbeat) (heartbeatReply, error) {
 	// 取消指令生效前，控制面已结束但机器仍在执行的任务也占用并发。
 	m.untracked = max(0, b.Running-len(b.Tasks))
 	reply := heartbeatReply{Timing: h.cfg.Timing}
+	if m.active > 0 {
+		h.reconcileTasks(id, b, m.last)
+	}
 	for key, stop := range m.stopping {
 		// 第一个心跳可能在领取前已经发出。看到一次取消周期后，再以任务消失为退出确认。
 		if stop.seen && !slices.Contains(b.Tasks, key) {
@@ -110,6 +113,33 @@ func (h *Hub) beat(id string, b heartbeat) (heartbeatReply, error) {
 		h.signal()
 	}
 	return reply, nil
+}
+
+// 断网期间无法判断任务是否仍在执行。只在恢复心跳后，由连续完整的任务清单确认任务丢失。
+func (h *Hub) reconcileTasks(id string, b heartbeat, now time.Time) {
+	for _, j := range h.jobs {
+		if j.owner != id || !j.started || j.ctx.Err() != nil {
+			continue
+		}
+		if b.Running != len(b.Tasks) || slices.Contains(b.Tasks, j.id) {
+			j.missingSince = time.Time{}
+			continue
+		}
+		// 第一次心跳可能在接单前已经发出，至少再等一个离线判定周期。
+		if j.missingSince.IsZero() {
+			j.missingSince = now
+			continue
+		}
+		// 结果或日志还在传输时交给下一次心跳核对，不能持有调度锁等待网络。
+		if now.Sub(j.missingSince) < time.Duration(h.cfg.Offline)*time.Second || !j.ioMu.TryLock() {
+			continue
+		}
+		if !j.closed {
+			j.closed = true
+			close(j.done)
+		}
+		j.ioMu.Unlock()
+	}
 }
 
 // 最忙的资源决定负载。相同压力下先比较容量占用，再轮转。预占也计入并发。
@@ -242,7 +272,7 @@ type task struct {
 	Work
 	ctx                          context.Context
 	project, platform, id, owner string
-	assigned                     time.Time
+	assigned, missingSince       time.Time
 	started                      bool
 	done                         chan Result
 	ioMu                         sync.Mutex
@@ -320,8 +350,12 @@ func (h *Hub) Execute(ctx context.Context, project string, w Work) (Result, erro
 	select {
 	case <-ctx.Done():
 		return Result{}, ctx.Err()
-	case r := <-j.done:
+	case r, reported := <-j.done:
 		finished = true
+		if !reported {
+			h.logger.ErrorContext(ctx, "构建机已停止上报已领取任务", "operation", "agent_task_missing", "agent_id", j.owner, "task_id", j.id, "err", ErrInterrupted)
+			return Result{}, ErrInterrupted
+		}
 		if r.Failed {
 			return r, ErrFailed
 		}

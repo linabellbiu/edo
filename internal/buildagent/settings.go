@@ -92,6 +92,7 @@ var (
 	ErrMissing     = errors.New("构建机不存在或不属于当前项目")
 	ErrUnavailable = errors.New("构建机任务已失效")
 	ErrFailed      = errors.New("构建机执行失败，请检查任务日志")
+	ErrInterrupted = errors.New("构建机已不再执行该任务，未收到执行结果，请核对后手动重试")
 )
 
 type Hub struct {

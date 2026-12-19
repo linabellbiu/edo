@@ -73,6 +73,9 @@ func (r *stackHostRunner) RunHostDeploymentScript(ctx context.Context, in sshdep
 	cmd.Dir = r.directory
 	if !r.localDocker {
 		cmd.Env = []string{"PATH=" + r.directory + "/bin:/bin:/usr/bin", "COMPOSE_REMOVE_ORPHANS=1"}
+		for key, value := range in.Environment {
+			cmd.Env = append(cmd.Env, key+"="+value)
+		}
 	}
 	out, err := cmd.CombinedOutput()
 	if cmd.ProcessState == nil {

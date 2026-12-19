@@ -1291,6 +1291,7 @@ func TestExternalDatabaseMigration(t *testing.T) {
 			exercisePipelineStatusUpgrade(t, db)
 			exerciseDeploymentObservationUpgrade(t, ctx, db)
 			exerciseProjectDepartmentUpgrade(t, db)
+			exerciseComposeSnapshotUpgrade(t, db)
 		})
 	}
 }

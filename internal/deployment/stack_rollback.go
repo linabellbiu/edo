@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -32,6 +33,7 @@ type stackRollbackService struct {
 	StackImageChange
 	CurrentID, TargetID string
 	ConfigHash          string
+	TargetConfigHash    string `json:",omitempty"`
 	Containers          []string
 }
 
@@ -39,6 +41,8 @@ type stackRollbackPlan struct {
 	SourceID, PreviousID, Endpoint, Project, Directory            string
 	SourceDigest, PreviousDigest, CurrentFileHash, TargetFileHash string
 	Services                                                      []stackRollbackService
+	Files                                                         []stackEnvFile                  `json:",omitempty"`
+	Bindings                                                      []model.DeliveryVariableBinding `json:",omitempty"`
 	UseSudo                                                       bool
 	Timeout                                                       int
 	previous                                                      model.DeploymentRecord
@@ -54,23 +58,28 @@ func (p *stackRollbackPlan) fingerprint() string {
 
 var (
 	errStackHistory  = errors.New("需要同一位置上连续两次成功发布的 Compose 配置快照")
-	errStackDynamic  = errors.New("仅支持固定镜像摘要的常驻服务，不能包含外部配置、变量、一次性任务或自定义健康检查")
+	errStackDynamic  = errors.New("无法核实镜像或外部配置，请从流水线重新发布常驻服务")
 	errStackChanged  = errors.New("项目、服务或镜像以外的配置已变化，请通过流水线重新发布")
 	errStackBaseline = errors.New("无法核实当前项目、镜像或全部副本，请检查部署位置与运行状态")
-	errStackImages   = errors.New("目标主机缺少已确认的镜像，不能回退")
+	errStackImages   = errors.New("目标主机的镜像已丢失或标签指向已变化，不能回退")
 	errStackNoChange = errors.New("两次发布的服务镜像相同，无需回退")
 )
 
 // 静态快照要求所有服务都有摘要，且没有需要再次求值的外部配置。不能运行历史脚本。
 func staticStackSnapshot(record *model.DeploymentRecord, scope dockerengine.ComposeProjectScope) (map[string]any, map[string]string, string, error) {
-	if record.UsesDeliveryVariables || scope.EnvFile != "" || scope.ConfigurationParameters != "" || len(scope.ConfigurationFiles) > 0 || len(scope.CompletionServices) > 0 || scope.RequiresHealthURL || scope.AdoptExisting {
+	return readStackDefinition(record, scope, nil)
+}
+
+func readStackDefinition(record *model.DeploymentRecord, scope dockerengine.ComposeProjectScope, snapshot *stackReleaseSnapshot) (map[string]any, map[string]string, string, error) {
+	if scope.CustomScript || scope.EnvFile != "" || len(scope.ConfigurationFiles) > 0 || len(scope.CompletionServices) > 0 || scope.RequiresHealthURL || scope.AdoptExisting ||
+		snapshot == nil && (record.UsesDeliveryVariables || scope.ConfigurationParameters != "" || len(scope.VariableBindings) > 0) {
 		return nil, nil, "", errStackDynamic
 	}
 	content, err := frozenComposeContent(record)
 	if err != nil || uuid.Validate(record.ID) != nil {
 		return nil, nil, "", errStackHistory
 	}
-	if strings.Contains(content, "$") {
+	if snapshot == nil && strings.Contains(content, "$") {
 		return nil, nil, "", errStackDynamic
 	}
 	var doc map[string]any
@@ -88,25 +97,42 @@ func staticStackSnapshot(record *model.DeploymentRecord, scope dockerengine.Comp
 		return nil, nil, "", errStackChanged
 	}
 	images := make(map[string]string)
+	// 允许仓库 ENV 参与端口、容器环境插值。其他字段（尤其命令、卷、项目名）仍须为静态内容。
+	fixed := maps.Clone(doc)
+	delete(fixed, "services")
+	unresolved := make(map[string]any, len(services))
+	fixed["services"] = unresolved
 	for _, name := range scope.Services {
 		service, ok := services[name].(map[string]any)
 		if !ok {
 			return nil, nil, "", errStackChanged
 		}
-		for _, key := range []string{"build", "env_file", "extends", "profiles", "post_start", "pre_stop", "secrets", "configs", "label_file", "provider", "develop"} {
+		for _, key := range []string{"build", "extends", "profiles", "post_start", "pre_stop", "secrets", "configs", "label_file", "provider", "develop"} {
 			if _, ok := service[key]; ok {
 				return nil, nil, "", errStackDynamic
 			}
+		}
+		if files, ok := service["env_file"]; ok && !verifiedStackEnvFiles(files, snapshot) {
+			return nil, nil, "", errStackDynamic
 		}
 		if env, ok := service["environment"]; ok && !staticStackEnvironment(env) {
 			return nil, nil, "", errStackDynamic
 		}
 		image, _ := service["image"].(string)
-		if !immutableImageReference(image) {
+		if _, err := validateImage(image, snapshot == nil); err != nil || strings.TrimSpace(image) != image {
 			return nil, nil, "", errStackDynamic
 		}
 		images[name] = image
 		delete(service, "image")
+		check := maps.Clone(service)
+		if snapshot != nil && (len(snapshot.Files) > 0 || len(snapshot.Bindings) > 0) {
+			delete(check, "environment")
+			delete(check, "ports")
+		}
+		unresolved[name] = check
+	}
+	if encoded, err := json.Marshal(fixed); err != nil || strings.Contains(string(encoded), "$") {
+		return nil, nil, "", errStackDynamic
 	}
 	return doc, images, fmt.Sprintf("%x", sha256.Sum256([]byte(content+"\n"))), nil
 }
@@ -174,27 +200,56 @@ func (s *Service) buildStackRollback(ctx context.Context, source *model.Deployme
 	if err != nil || priorEndpoint != endpoint || scope.ProjectName != priorScope.ProjectName || scope.UseSudo != priorScope.UseSudo || !slices.Equal(scope.Services, priorScope.Services) {
 		return nil, errors.Join(errStackChanged, err)
 	}
-	current, images, fileHash, err := staticStackSnapshot(source, scope)
+	currentSnapshot, err := stackReleaseIdentity(source, endpoint, scope)
 	if err != nil {
 		return nil, err
 	}
-	prior, old, priorHash, err := staticStackSnapshot(&previous, priorScope)
+	priorSnapshot, err := stackReleaseIdentity(&previous, priorEndpoint, priorScope)
+	if err != nil || !matchingStackInputs(currentSnapshot, priorSnapshot) {
+		return nil, errors.Join(errStackChanged, err)
+	}
+	current, images, fileHash, err := readStackDefinition(source, scope, currentSnapshot)
+	if err != nil {
+		return nil, err
+	}
+	prior, old, priorHash, err := readStackDefinition(&previous, priorScope, priorSnapshot)
 	if err != nil {
 		return nil, err
 	}
 	if !reflect.DeepEqual(current, prior) {
 		return nil, errStackChanged
 	}
-	if reflect.DeepEqual(images, old) {
-		return nil, errStackNoChange
-	}
 	refs := make([]string, 0, len(images)*2)
+	frozen := make(map[string]string)
 	for _, service := range scope.Services {
 		refs = append(refs, images[service], old[service])
+		if currentSnapshot != nil {
+			if currentSnapshot.Services[service].Count != priorSnapshot.Services[service].Count {
+				return nil, errStackChanged
+			}
+			for _, entry := range []struct{ ref, id string }{
+				{images[service], currentSnapshot.Services[service].ImageID},
+				{old[service], priorSnapshot.Services[service].ImageID},
+			} {
+				if id := frozen[entry.ref]; id != "" && id != entry.id {
+					return nil, errStackImages
+				}
+				frozen[entry.ref] = entry.id
+			}
+		}
+	}
+	if maps.Equal(images, old) {
+		return nil, errStackNoChange
 	}
 	readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	state, ids, err := s.docker.ComposeRollbackImages(readCtx, endpoint, scope, refs)
+	var state dockerengine.RuntimeState
+	var ids map[string]string
+	if currentSnapshot == nil {
+		state, ids, err = s.docker.ComposeRollbackImages(readCtx, endpoint, scope, refs)
+	} else {
+		state, ids, err = s.docker.VerifiedComposeRollbackImages(readCtx, endpoint, scope, refs, frozen)
+	}
 	if errors.Is(err, dockerengine.ErrComposeImageUnavailable) {
 		return nil, errors.Join(errStackImages, err)
 	}
@@ -203,6 +258,9 @@ func (s *Service) buildStackRollback(ctx context.Context, source *model.Deployme
 	}
 	result := &stackRollbackPlan{SourceID: source.ID, PreviousID: previous.ID, Endpoint: endpoint, Project: scope.ProjectName, Directory: source.WorkingDirectory,
 		SourceDigest: source.CommandDigest, PreviousDigest: previous.CommandDigest, CurrentFileHash: fileHash, TargetFileHash: priorHash, UseSudo: scope.UseSudo, Timeout: int(timeout / time.Second), previous: previous}
+	if currentSnapshot != nil {
+		result.Files, result.Bindings = currentSnapshot.Files, currentSnapshot.Bindings
+	}
 	for _, service := range state.Services {
 		if service.Count < 1 || service.Count != service.ReadyCount || service.Count != len(service.Containers) {
 			return nil, errStackBaseline
@@ -211,6 +269,16 @@ func (s *Service) buildStackRollback(ctx context.Context, source *model.Deployme
 			CurrentID: ids[images[service.Name]], TargetID: ids[old[service.Name]], ConfigHash: service.Containers[0].ConfigurationHash}
 		if !validStackHash(change.ConfigHash) {
 			return nil, errStackBaseline
+		}
+		if currentSnapshot != nil {
+			expected := currentSnapshot.Services[service.Name]
+			if expected.Hash != change.ConfigHash || expected.Count != service.Count {
+				return nil, errStackBaseline
+			}
+			change.TargetConfigHash = priorSnapshot.Services[service.Name].Hash
+			if change.Current == change.Target && change.ConfigHash != change.TargetConfigHash {
+				return nil, errStackChanged
+			}
 		}
 		for _, container := range service.Containers {
 			if !validStackHash(container.ID) || !container.Running || container.ConfigurationHash != change.ConfigHash || container.Image != change.Current || container.ImageID != change.CurrentID {
@@ -278,6 +346,7 @@ func (s *Service) requestStackRollback(ctx context.Context, source *model.Deploy
 	prototype := &model.DeploymentRecord{ProjectID: source.ProjectID, DepartmentID: source.DepartmentID, ApplicationID: source.ApplicationID, PipelineRunID: source.PipelineRunID, WorkflowNodeID: source.WorkflowNodeID,
 		DeploymentPlanID: source.DeploymentPlanID, DeploymentPlanKind: source.DeploymentPlanKind, TargetID: source.TargetID, Operation: model.DeploymentRollback, Status: model.DeploymentQueued,
 		CommandScript: prior.CommandScript, CommandDigest: prior.CommandDigest, CommandTimeout: prior.CommandTimeout, ComposeDigest: expected.ExpectedStackFingerprint,
+		UsesDeliveryVariables: prior.UsesDeliveryVariables, ComposeRollbackSnapshot: prior.ComposeRollbackSnapshot,
 		ArtifactID: prior.ArtifactID, Image: prior.Image, RequestedBy: actor, ApprovedBy: &actor, ApprovedAt: &now, CreatedAt: now, UpdatedAt: now}
 	copyTargetSnapshot(prototype, source)
 	record, _, err := s.createRollbackAttempt(ctx, source, prototype)
@@ -301,7 +370,8 @@ func (s *Service) executeStackRollback(ctx context.Context, record *model.Deploy
 	}
 	plan, err := s.buildStackRollback(ctx, source)
 	if err != nil || plan.fingerprint() != record.ComposeDigest || record.CommandScript != plan.previous.CommandScript || record.CommandDigest != plan.PreviousDigest ||
-		record.Image != plan.previous.Image || record.ArtifactID != plan.previous.ArtifactID || record.CommandTimeout != plan.previous.CommandTimeout || record.UsesDeliveryVariables {
+		record.Image != plan.previous.Image || record.ArtifactID != plan.previous.ArtifactID || record.CommandTimeout != plan.previous.CommandTimeout ||
+		record.UsesDeliveryVariables != plan.previous.UsesDeliveryVariables || record.ComposeRollbackSnapshot != plan.previous.ComposeRollbackSnapshot {
 		return nil, errors.Join(ErrRollbackTargetChanged, err)
 	}
 	script, err := stackRollbackScript(plan, record.ID)
@@ -311,9 +381,21 @@ func (s *Service) executeStackRollback(ctx context.Context, record *model.Deploy
 	if err := s.requireExecutionPermission(ctx, record); err != nil {
 		return nil, err
 	}
+	var environment map[string]string
+	if record.UsesDeliveryVariables {
+		environment = releaseEnvironment(ctx)
+		if len(environment) != len(plan.Bindings) || len(releaseEnvFiles(ctx)) > 0 || releaseConfiguration(ctx) != nil {
+			return nil, ErrRollbackTargetChanged
+		}
+		for _, binding := range plan.Bindings {
+			if _, ok := environment[binding.Name]; !ok {
+				return nil, ErrRollbackTargetChanged
+			}
+		}
+	}
 	result, err := s.ssh.RunHostDeploymentScript(ctx, sshdeploy.Input{
 		HostID: source.HostID, EnvironmentID: source.EnvironmentID, WorkingDirectory: source.WorkingDirectory,
-		ComposeDockerSudo: plan.UseSudo, Script: script, Timeout: time.Duration(plan.Timeout) * time.Second,
+		ComposeDockerSudo: plan.UseSudo, Script: script, Timeout: time.Duration(plan.Timeout) * time.Second, Environment: environment,
 	})
 	if !result.Started {
 		return nil, errors.Join(errors.New("Compose 项目回退未启动"), err)
