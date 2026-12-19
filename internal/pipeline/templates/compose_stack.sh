@@ -65,6 +65,7 @@ printf '生成 Compose 文件：%s\n' "$release/compose.yml" >&3
 dc "$release/compose.yml" config --quiet >>"$log" 2>&1 || error 'EDO Compose 配置或变量校验失败'
 printf 'services:\n' >"$release/old-images.yml"
 : >"$release/old-restarts"
+: >"$release/old-services"
 existing=false
 for service in __EDO_SERVICES__; do
  capture_docker dc "$release/compose.yml" ps --all --quiet "$service" || error '无法读取原服务实例'
@@ -75,6 +76,9 @@ for service in __EDO_SERVICES__; do
  fi
  existing=true
  previous=''
+ replicas=0
+ reference=''
+ config_hash=''
  for id in $ids; do
   capture_docker docker_command inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$id" || error '无法核对原 Compose 工作目录'
   original_directory=$edo_result
@@ -85,15 +89,29 @@ for service in __EDO_SERVICES__; do
   image=$edo_result
   printf '%s' "$image" | grep -Eq '^sha256:[a-f0-9]{64}$' || error '原镜像身份无效'
   [ -z "$previous" ] || [ "$image" = "$previous" ] || error '同一服务存在不同版本，请先核对基线'
+  if [ -f "$current" ]; then
+   capture_docker docker_command inspect --format '{{.Config.Image}} {{index .Config.Labels "com.docker.compose.config-hash"}}' "$id" || error '无法核对原服务配置'
+   if [ "$replicas" = 0 ]; then
+    reference=${edo_result%% *}
+    config_hash=${edo_result#* }
+    case "$reference" in -*|*[[:space:]]*) reference=''; config_hash='';; esac
+    case "$config_hash" in *[!a-f0-9]*) config_hash='';; esac
+   elif [ "$edo_result" != "$reference $config_hash" ]; then
+    config_hash=''
+   fi
+  fi
+  replicas=$((replicas+1))
   previous=$image
   capture_docker docker_command inspect --format '{{.RestartCount}}' "$id" || error '无法读取原服务运行状态'
   restarts=$edo_result
   printf '%s %s\n' "$id" "$restarts" >>"$release/old-restarts"
  done
  printf '  "%s":\n    image: "%s"\n' "$service" "$previous" >>"$release/old-images.yml"
+ printf '%s %s %s %s %s\n' "$service" "$replicas" "$previous" "$reference" "$config_hash" >>"$release/old-services"
 done
 if [ -f "$current" ]; then
  if [ "$existing" = true ]; then
+  cp "$current" "$release/original.yml"
   dc "$current" --file "$release/old-images.yml" config --no-interpolate --no-env-resolution --no-path-resolution --format json >"$release/previous.yml" 2>>"$log" || error '无法记录上一镜像配置'
   printf '%s\n' '回滚配置已记录原容器的实际镜像 ID。' >&3
  else
@@ -105,14 +123,45 @@ fi
 echo '正在准备本次 Compose 镜像'
 dc "$release/compose.yml" pull --policy missing --include-deps __EDO_UP_SERVICES__ >>"$log" 2>&1 || error '镜像拉取失败，请检查镜像及主机网络'
 cp "$release/compose.yml" "$current"
+# 原引用仍对应旧镜像，且当前插值结果与现场配置一致时，保留原始文件和未变化的服务。
+# 标签已移动或首次接管时，只能使用发布前记录的镜像 ID。
+original_matches() {
+ [ -f "$release/original.yml" ] || return 1
+ while read -r service replicas image reference config_hash; do
+  [ -n "$reference" ] && [ -n "$config_hash" ] || return 1
+  capture_docker dc "$release/original.yml" config --hash "$service" || return 1
+  [ "${edo_result#* }" = "$config_hash" ] || return 1
+  capture_docker docker_command image inspect --format '{{.Id}}' "$reference" || return 1
+  [ "$edo_result" = "$image" ] || return 1
+ done <"$release/old-services"
+}
+restore_previous() {
+ cp "$1" "$current" || return 1
+ shift
+ while read -r service replicas image reference config_hash; do
+  set -- "$@" --scale "$service=$replicas"
+ done <"$release/old-services"
+ dc "$current" up -d --no-build --pull never --wait --wait-timeout __EDO_TIMEOUT__ "$@" __EDO_UP_SERVICES__ >>"$log" 2>&1 || return 1
+ while read -r service replicas image reference config_hash; do
+  capture_docker dc "$current" ps --all --quiet "$service" || return 1
+  restored_count=0
+  for id in $edo_result; do
+   capture_docker docker_command inspect --format '{{.Image}}' "$id" || return 1
+   [ "$edo_result" = "$image" ] || return 1
+   restored_count=$((restored_count+1))
+  done
+  [ "$restored_count" = "$replicas" ] || return 1
+ done <"$release/old-services"
+}
 rollback() {
  edo_command_exit=$?
  printf '%s（退出码 %s）\n' "${1:-Compose 部署或验收失败}" "$edo_command_exit" >&2
  show_error_details
  if [ -f "$release/previous.yml" ]; then
-  printf '恢复上一 Compose 配置：%s\n' "$release/previous.yml" >&3
-  cp "$release/previous.yml" "$current"
-  if dc "$current" up -d --no-build --pull never --wait --wait-timeout __EDO_TIMEOUT__ __EDO_UP_SERVICES__ >>"$log" 2>&1; then
+  restore_file="$release/previous.yml"
+  if original_matches; then restore_file="$release/original.yml"; fi
+  printf '恢复上一 Compose 配置：%s\n' "$restore_file" >&3
+  if restore_previous "$restore_file"; then
    echo '本次发布失败，已恢复上一镜像配置' >&2
   else
    echo '本次发布失败，恢复上一镜像也失败，请检查现场' >&2
