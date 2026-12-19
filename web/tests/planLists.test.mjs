@@ -145,6 +145,7 @@ test('同次聚合失败不能被成功取消或跳过的最后一个运行盖�
     { statuses: ['failed', 'skipped'], runStatuses: ['failed', 'canceled'] },
     { statuses: ['failed', 'skipped'] },
     { statuses: ['failed', 'canceled'] },
+    { statuses: ['failed', 'canceled', 'skipped'], itemApplications: ['a', 'b', 'c'] },
   ]) for (const reversed of [false, true]) {
     const { state, plan, members } = releaseStatusHarness(t, { ...result, reversed })
     assert.equal(state.visiblePlanStatus(plan), 'failed', JSON.stringify({ ...result, reversed }))
@@ -156,6 +157,7 @@ test('同次聚合失败不能被成功取消或跳过的最后一个运行盖�
 test('本次所有有效执行项取消或全部跳过才显示中性特殊态，混合跳过与成功仍整体成功', t => {
   for (const options of [
     { aggregate: 'failed', statuses: ['canceled', 'canceled'], expected: 'canceled', tone: 'neutral' },
+    { aggregate: 'failed', statuses: ['canceled', 'skipped'], expected: 'canceled', tone: 'neutral' },
     { aggregate: 'succeeded', statuses: ['skipped', 'skipped'], expected: 'skipped', tone: 'neutral' },
     { aggregate: 'succeeded', statuses: ['skipped', 'succeeded'], expected: 'succeeded', tone: 'success' },
     { aggregate: 'succeeded', statuses: ['succeeded', 'skipped'], expected: 'succeeded', tone: 'success' },

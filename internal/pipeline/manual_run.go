@@ -35,6 +35,8 @@ type ManualRunOptions struct {
 	Artifacts          []ManualRunArtifact `json:"artifacts"`
 	ReferenceError     string              `json:"reference_error,omitempty"`
 	PermissionWarnings []string            `json:"permission_warnings,omitempty"`
+	PermissionDenied   bool                `json:"permission_denied,omitempty"`
+	ReleaseSkippedRefs []string            `json:"release_skipped_refs,omitempty"`
 }
 
 type ManualRunArtifact struct {
@@ -76,7 +78,15 @@ func (s *Service) ListWorkflowRefs(ctx context.Context, applicationID, workflowI
 	}
 	options, err := s.listWorkflowRefs(ctx, application, workflow)
 	if err == nil && len(checkManualPermissions) > 0 && checkManualPermissions[0] && workflow.IsActive && len(options.ManualSources) > 0 {
-		options.PermissionWarnings = s.manualKubernetesWarnings(ctx, workflow)
+		options.PermissionWarnings, options.PermissionDenied = s.manualKubernetesWarnings(ctx, workflow)
+		if len(options.PermissionWarnings) > 0 {
+			for _, branch := range options.Branches {
+				ref := "refs/heads/" + branch.Name
+				if !releasePlanRefMatchesSourceBranch(workflow.Source, ref) {
+					options.ReleaseSkippedRefs = append(options.ReleaseSkippedRefs, ref)
+				}
+			}
+		}
 	}
 	return options, err
 }

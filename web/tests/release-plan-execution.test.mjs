@@ -320,16 +320,62 @@ test('失败后的状态刷新迟到也不覆盖新项目', async t => {
   assert.equal(old.options.signal.aborted, true); assert.equal(h.state.releasePlans.value[0].project_id, 'project-b')
 })
 
-test('弹窗真实渲染不把第一条流水线伪装为已选，阻断原因可见且提交禁用', async t => {
-  const h = await harness(); t.after(h.stop); h.state.applications.value[0].workflows.push(workflow('flow-other'))
-  await open(h, 'member-a')
+async function renderPlanExecution(h) {
   const descriptor = parse(readFileSync(new URL('../src/components/ReleasePlanExecuteModal.vue', import.meta.url), 'utf8')).descriptor
   const output = ts.transpileModule(compileScript(descriptor, { id: 'release-plan-render', inlineTemplate: true }).content, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText
   const module = { exports: {} }, icon = { render: () => null }
   new Function('require', 'module', 'exports', output)(name => name === 'vue' ? vue : name === 'vue-i18n' ? { useI18n: () => ({ t: translate }) } : name === 'ant-design-vue' ? { theme: { useToken: () => ({ token: vue.ref({ zIndexPopupBase: 1000 }) }) } } : new Proxy({}, { get: () => icon }), module, module.exports)
   const app = vue.createSSRApp(module.exports.default, { open: true, planTitle: '发布计划', groups: h.state.planExecutionGroups.value })
   for (const name of ['a-modal', 'a-select', 'a-radio-group', 'a-radio-button', 'a-button', 'a-select-option', 'a-select-opt-group']) app.component(name, { props: ['okButtonProps'], setup: (props, { slots }) => () => vue.h(name === 'a-modal' ? 'dialog' : 'span', {}, [slots.default?.(), ...(name === 'a-modal' ? [vue.h('button', { disabled: props.okButtonProps.disabled }, '确认并执行')] : [])]) })
-  const html = await renderToString(app)
+  return renderToString(app)
+}
+
+test('发布计划在提交前标出缺权的应用，分支跳过和复用制品单独判定', async t => {
+  const h = await harness({ get: request => request.path.endsWith('/flow-b/repository-refs') ? { data: {
+    branches: [{ name: 'main', sha: 'sha-main' }, { name: 'feature', sha: 'sha-feature' }],
+    manual_sources: [{ id: 'source-flow-b', name: '代码源' }],
+    artifacts: [{ id: 'previous', name: '镜像', kind: 'oci_image', digest: 'sha256:fixture', ref: 'refs/heads/feature' }],
+    permission_warnings: ['部署任务“发布”需要 Kubernetes 的「修改工作负载」权限。'],
+    permission_denied: true, release_skipped_refs: ['refs/heads/feature'],
+  } } : undefined })
+  t.after(h.stop)
+  const [docker, kube] = await open(h)
+  assert.equal(h.requests.find(request => request.path.endsWith('/flow-b/repository-refs')).options.params.manual_run, true)
+  assert.equal(docker.loadState, 'ready')
+  assert.equal(kube.loadState, 'blocked')
+  const html = await renderPlanExecution(h)
+  assert.match(html, /修改工作负载/)
+  assert.match(html, /<button disabled>确认并执行<\/button>/)
+  h.state.executeReleasePlan()
+  assert.deepEqual(posts(h), [])
+  h.state.updatePlanExecutionRef('member-b', 'refs/heads/feature')
+  assert.equal(kube.loadState, 'ready')
+  assert.equal(kube.reason, '')
+  h.state.updatePlanExecutionMode('member-b', 'artifact')
+  assert.equal(kube.loadState, 'blocked')
+  assert.match(kube.reason, /修改工作负载/)
+  h.state.updatePlanExecutionMode('member-b', 'code')
+  h.state.executeReleasePlan()
+  assert.equal(posts(h).length, 1)
+})
+
+test('暂时无法核对部署权限时显示提示，保留后端复查入口', async t => {
+  const h = await harness({ get: request => request.path.endsWith('/flow-a/repository-refs') ? { data: {
+    branches: [{ name: 'main', sha: 'sha-main' }], manual_sources: [{ id: 'source-flow-a' }],
+    permission_warnings: ['暂时无法检查部署权限，执行时会重新检查。'],
+  } } : undefined })
+  t.after(h.stop)
+  const [item] = await open(h, 'member-a')
+  assert.equal(item.loadState, 'ready')
+  assert.match(item.reason, /暂时无法检查部署权限/)
+  h.state.executeReleasePlan()
+  assert.equal(posts(h).length, 1)
+})
+
+test('弹窗真实渲染不把第一条流水线伪装为已选，阻断原因可见且提交禁用', async t => {
+  const h = await harness(); t.after(h.stop); h.state.applications.value[0].workflows.push(workflow('flow-other'))
+  await open(h, 'member-a')
+  const html = await renderPlanExecution(h)
   assert.match(html, /应用存在多条可手动执行的流水线，无法确定执行目标/); assert.doesNotMatch(html, /流水线 flow-a|流水线 flow-other/)
   assert.match(html, /<button disabled>确认并执行<\/button>/)
 })

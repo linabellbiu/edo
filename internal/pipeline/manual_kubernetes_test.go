@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -15,6 +16,80 @@ import (
 	"edo/internal/model"
 	"edo/internal/repository"
 )
+
+func releasePlanKubernetesFixture(t *testing.T, branch string) (*Service, context.Context, *model.ReleasePlan, ReleasePlanExecutionInput) {
+	t.Helper()
+	s, app, _, _, source, stages := newReusableKubernetesOverrideFixture(t)
+	source.Config.Branch = branch
+	stages[len(stages)-1].Tasks[0].Config.DeploymentOverride.Kubernetes = json.RawMessage(`{"node_port":false}`)
+	saved, err := s.SaveWorkflow(deliveryTestContext(), app.ID, "admin", WorkflowInput{
+		Name: app.Workflow.Name, Revision: app.Workflow.Revision, SchemaVersion: model.WorkflowSchemaVersion,
+		Source: source, Stages: stages, Activate: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := createReleasePlanExecutionTestApplication(t, s, s.db, app.RepositoryID, "docker_app")
+	second := releasePlanExecutionTestApplication{
+		applicationID: app.ID, workflowID: saved.Workflow.ID, workflowRevision: saved.Workflow.Revision, sourceNodeID: source.ID,
+	}
+	commit := strings.Repeat("e", 40)
+	setReleasePlanExecutionTestRefs(s, s.db, s.secrets, commit)
+	plan := createReleasePlanExecutionTestPlan(t, s, []releasePlanExecutionTestApplication{first, second})
+	for _, row := range []any{
+		&model.User{ID: "worker", Username: "worker", DepartmentID: app.DepartmentID, IsActive: true},
+		&model.ProjectMember{ProjectID: app.ProjectID, UserID: "worker"},
+	} {
+		if err := s.db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{UserID: "worker", DepartmentID: app.DepartmentID, ProjectID: app.ProjectID})
+	return s, ctx, plan, releasePlanExecutionTestInput(plan, "kube-preflight", commit, first, second)
+}
+
+func TestReleasePlanKubernetesPermissionDeniedBeforeAnyRun(t *testing.T) {
+	s, ctx, plan, input := releasePlanKubernetesFixture(t, "main")
+	_, err := s.CreateReleasePlanExecution(ctx, plan.ID, "worker", input)
+	if !errors.Is(err, ErrKubernetesTemplatePermission) || !strings.Contains(err.Error(), "override_app") ||
+		!strings.Contains(err.Error(), "修改工作负载") || !strings.Contains(err.Error(), "修改服务与网络") {
+		t.Fatalf("应在全部应用开始前提示缺少的部署权限: %v", err)
+	}
+	var count int64
+	if err := s.db.Model(&model.PipelineRun{}).Where("release_plan_execution_id <> ?", "").Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("缺权时已有应用开始: count=%d err=%v", count, err)
+	}
+}
+
+func TestReleasePlanKubernetesBranchMismatchSkipsPermissionBlock(t *testing.T) {
+	s, ctx, plan, input := releasePlanKubernetesFixture(t, "release/*")
+	id := plan.Groups[0].Applications[1].ApplicationID
+	options, err := s.ListWorkflowRefs(ctx, id, input.Selections[1].WorkflowID, true)
+	if err != nil || !options.PermissionDenied || len(options.ReleaseSkippedRefs) != 1 || options.ReleaseSkippedRefs[0] != "refs/heads/main" {
+		t.Fatalf("预览未正确标记跳过的分支: %+v err=%v", options, err)
+	}
+	execution, err := s.CreateReleasePlanExecution(ctx, plan.ID, "worker", input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if releasePlanExecutionItemForApplication(t, execution.Items, id).Status != model.ReleasePlanExecutionItemSkipped {
+		t.Fatal("分支不匹配应直接跳过部署")
+	}
+}
+
+func TestReleasePlanKubernetesArtifactStillRequiresDeploymentPermission(t *testing.T) {
+	s, ctx, plan, input := releasePlanKubernetesFixture(t, "release/*")
+	app, err := s.FindApplication(ctx, plan.Groups[0].Applications[1].ApplicationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selection := &input.Selections[1]
+	stored := createPreviousManualArtifact(t, s.db, app, selection.CommitSHA)
+	selection.Ref, selection.CommitSHA, selection.ArtifactID = "", "", stored.ID
+	if _, err := s.CreateReleasePlanExecution(ctx, plan.ID, "worker", input); !errors.Is(err, ErrKubernetesTemplatePermission) {
+		t.Fatalf("复用制品不应跳过部署权限: %v", err)
+	}
+}
 
 func TestManualKubernetesAssignedWorkflowWarningsAndExecution(t *testing.T) {
 	s, app, _, plan, source, stages := newReusableKubernetesOverrideFixture(t)
@@ -61,20 +136,20 @@ func TestManualKubernetesAssignedWorkflowWarningsAndExecution(t *testing.T) {
 	commit := strings.Repeat("a", 40)
 	s.repositories = repository.NewService(s.db, s.secrets, credential.NewService(s.db, s.secrets), pipelineRefLister{refs: repository.RefResult{Branches: []repository.GitRef{{Name: "main", SHA: commit}}}})
 	options, err := s.ListWorkflowRefs(shared, app.ID, wf.ID, true)
-	if err != nil || len(options.PermissionWarnings) != 1 || !strings.Contains(options.PermissionWarnings[0], "修改工作负载") || len(options.Branches) != 1 {
+	if err != nil || !options.PermissionDenied || len(options.PermissionWarnings) != 1 || !strings.Contains(options.PermissionWarnings[0], "修改工作负载") || len(options.Branches) != 1 {
 		t.Fatalf("手动选版本须保留选项并提示权限不足: %+v %v", options, err)
 	}
 	refs, err := s.ListWorkflowRefs(shared, app.ID, wf.ID)
 	if err != nil || len(refs.PermissionWarnings) != 0 || len(refs.Branches) != 1 {
 		t.Fatalf("普通版本读取不受执行预检影响: %+v %v", refs, err)
 	}
-	if warnings := s.manualKubernetesWarnings(owner, wf); len(warnings) != 0 {
+	if warnings, denied := s.manualKubernetesWarnings(owner, wf); denied || len(warnings) != 0 {
 		t.Fatalf("管理员不应误报: %v", warnings)
 	}
 	disabled := *wf
 	disabled.Stages = cloneWorkflowStages(wf.Stages)
 	disabled.Stages[len(disabled.Stages)-1].Tasks[0].Disabled = true
-	if warnings := s.manualKubernetesWarnings(shared, &disabled); len(warnings) != 0 {
+	if warnings, denied := s.manualKubernetesWarnings(shared, &disabled); denied || len(warnings) != 0 {
 		t.Fatalf("停用任务不应预检: %v", warnings)
 	}
 	run, err := s.newResolvedWorkflowRun(shared, app, wf, wf.Source, "manual", "refs/heads/main", commit, person.ID, "", time.Now())
@@ -96,7 +171,7 @@ func TestManualKubernetesAssignedWorkflowWarningsAndExecution(t *testing.T) {
 	if err != nil || !hasWorkflowIssue(result.Issues, "missing_deployment_plan") {
 		t.Fatalf("停用的部署方案仍需提示不可用: %+v %v", result, err)
 	}
-	if warnings := s.manualKubernetesWarnings(shared, wf); len(warnings) != 0 {
+	if warnings, denied := s.manualKubernetesWarnings(shared, wf); denied || len(warnings) != 0 {
 		t.Fatalf("不能把已停用方案误报成成员权限不足: %v", warnings)
 	}
 }
@@ -115,13 +190,13 @@ func TestManualKubernetesWarningsRespectTemplateNetworkChanges(t *testing.T) {
 	ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{UserID: "worker", DepartmentID: app.DepartmentID, ProjectID: app.ProjectID})
 	wf := &model.ReleaseWorkflow{ID: "manual_network", Stages: stages}
 	task := &wf.Stages[len(stages)-1].Tasks[0]
-	if warnings := s.manualKubernetesWarnings(ctx, wf); len(warnings) != 0 {
+	if warnings, denied := s.manualKubernetesWarnings(ctx, wf); denied || len(warnings) != 0 {
 		t.Fatalf("普通副本覆盖不要求网络权限: %v", warnings)
 	}
 	task.Config.DeploymentOverride.PlanSnapshot = model.NewWorkflowDeploymentPlanSnapshot(*base, nil)
 	task.Config.DeploymentOverride.Kubernetes = json.RawMessage(`{"node_port":false}`)
-	warnings := s.manualKubernetesWarnings(ctx, wf)
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "修改服务与网络") || strings.Contains(warnings[0], "工作负载") {
+	warnings, denied := s.manualKubernetesWarnings(ctx, wf)
+	if !denied || len(warnings) != 1 || !strings.Contains(warnings[0], "修改服务与网络") || strings.Contains(warnings[0], "工作负载") {
 		t.Fatalf("明确覆盖网络时只提示网络权限: %v", warnings)
 	}
 	err := s.validateDeploymentOverridePatchPermission(ctx, s.db, task.Config.DeploymentOverride)

@@ -91,10 +91,10 @@ func workflowInfrastructurePermissions(db *gorm.DB, ctx context.Context, userID 
 
 // 手动选版本时只提示启用的部署任务。沿用已有制品只跳过构建和脚本检查，
 // 不跳过部署。这里不访问集群，也不替代执行时逐任务授权。
-func (s *Service) manualKubernetesWarnings(ctx context.Context, workflow *model.ReleaseWorkflow) []string {
+func (s *Service) manualKubernetesWarnings(ctx context.Context, workflow *model.ReleaseWorkflow) ([]string, bool) {
 	scope, ok := database.DepartmentScopeFromContext(ctx)
 	if !ok || scope.UserID == "" {
-		return nil
+		return nil, false
 	}
 	tasks := workflowTasks(enabledWorkflowStages(workflow.Stages))
 	plans := make(map[string]model.DeploymentPlan)
@@ -113,7 +113,7 @@ func (s *Service) manualKubernetesWarnings(ctx context.Context, workflow *model.
 		var rows []model.DeploymentPlan
 		if err := s.db.WithContext(ctx).Select("uuid", "execution_config").Where("uuid IN ? AND is_active = ? AND kind = ?", ids, true, model.DeploymentPlanKubernetes).Find(&rows).Error; err != nil {
 			s.logger.WarnContext(ctx, "读取手动执行部署方案失败", "operation", "manual_workflow_plan_permissions", "workflow_id", workflow.ID, "err", err)
-			return []string{"暂时无法检查部署权限，执行时会重新检查。"}
+			return []string{"暂时无法检查部署权限，执行时会重新检查。"}, false
 		}
 		for _, row := range rows {
 			plans[row.ID] = row
@@ -128,6 +128,9 @@ func (s *Service) manualKubernetesWarnings(ctx context.Context, workflow *model.
 		override := task.Config.DeploymentOverride
 		var config *model.DeploymentExecutionConfig
 		if inline := task.Config.InlineDeploymentPlan; inline != nil {
+			if inline.Kind != model.DeploymentPlanKubernetes {
+				continue
+			}
 			config = inline.ExecutionConfig
 		} else if base, ok := plans[task.Config.DeploymentPlanID]; ok {
 			config = model.WorkflowDeploymentSnapshotBase(base, override).ExecutionConfig
@@ -160,14 +163,14 @@ func (s *Service) manualKubernetesWarnings(ctx context.Context, workflow *model.
 			fresh, err = workflowInfrastructurePermissions(s.db, ctx, scope.UserID)
 			if err != nil {
 				s.logger.WarnContext(ctx, "读取手动执行部署权限失败", "operation", "manual_workflow_template_permissions", "workflow_id", workflow.ID, "user_id", scope.UserID, "err", err)
-				return []string{"暂时无法检查部署权限，执行时会重新检查。"}
+				return []string{"暂时无法检查部署权限，执行时会重新检查。"}, false
 			}
 		}
 		if denied := kubernetesPermissionError(fresh, true, network || !model.KubernetesDeploymentNetworkDefault(settings)); denied != nil {
 			warnings = append(warnings, fmt.Sprintf("部署任务“%s”%s。", task.Name, denied))
 		}
 	}
-	return warnings
+	return warnings, len(warnings) > 0
 }
 
 func checkDuplicateKubernetesTargets(stages []model.WorkflowStage, plans map[string]model.DeploymentPlan, targets map[string]model.DeploymentTarget) []WorkflowIssue {

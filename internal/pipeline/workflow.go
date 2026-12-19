@@ -1704,7 +1704,7 @@ func (s *Service) newStageResolvedWorkflowRun(
 	trigger, ref, commitSHA, actorID, message string,
 	now time.Time,
 ) (*model.PipelineRun, error) {
-	return s.newStageResolvedWorkflowRunWithDatabase(ctx, s.db, application, workflow, node, trigger, ref, commitSHA, actorID, message, now)
+	return s.newStageResolvedWorkflowRunWithDatabase(ctx, s.db, application, workflow, node, trigger, ref, commitSHA, actorID, message, now, false)
 }
 
 func (s *Service) newStageResolvedWorkflowRunWithDatabase(
@@ -1715,6 +1715,7 @@ func (s *Service) newStageResolvedWorkflowRunWithDatabase(
 	node model.WorkflowNode,
 	trigger, ref, commitSHA, actorID, message string,
 	now time.Time,
+	blockDeploymentDenials bool,
 ) (*model.PipelineRun, error) {
 	if application == nil || workflow == nil || application.DepartmentID == "" ||
 		(workflow.DepartmentID != "" && workflow.DepartmentID != application.DepartmentID) || (workflow.ProjectID != "" && workflow.ProjectID != application.ProjectID) {
@@ -2032,6 +2033,13 @@ func (s *Service) newStageResolvedWorkflowRunWithDatabase(
 			if resolveErr != nil {
 				if errors.Is(resolveErr, errWorkflowSnapshotUnavailable) {
 					return nil, resolveErr
+				}
+				// 发布计划要在创建任何运行前发现明确的缺权。读取失败等不确定错误仍由原任务处理。
+				var denied kubernetesPermissionDenied
+				if blockDeploymentDenials && current.Type == model.WorkflowNodeDeploy && errors.As(resolveErr, &denied) {
+					s.logger.WarnContext(ctx, "发布计划部署权限不足", "operation", "release_plan_deployment_permission",
+						"application_id", application.ID, "workflow_id", workflow.ID, "node_id", current.ID, "actor_id", authorityID, "err", resolveErr)
+					return nil, kubernetesPermissionDenied(fmt.Sprintf("应用“%s”的部署任务“%s”%s。", application.Name, current.Name, denied))
 				}
 				s.recordWorkflowTaskFailure(ctx, taskFailures, current.ID, "workflow_task_resources", workflowResourceFailureMessage(resource, resolveErr), resolveErr)
 			}
@@ -2476,7 +2484,7 @@ func (s *Service) runFromSourceWithDatabase(ctx context.Context, database *gorm.
 	if workflow == nil || !workflow.IsActive {
 		return nil, ErrWorkflowNotActive
 	}
-	return s.newStageResolvedWorkflowRunWithDatabase(ctx, database, application, workflow, source, trigger, ref, commitSHA, actorID, message, now)
+	return s.newStageResolvedWorkflowRunWithDatabase(ctx, database, application, workflow, source, trigger, ref, commitSHA, actorID, message, now, false)
 }
 
 func parseWorkflowSnapshot(run *model.PipelineRun) (*workflowSnapshot, error) {

@@ -57,6 +57,7 @@ interface ReleasePlanExecutionItem {
   selectedRef: string
   selectedArtifactID: string
   referenceError?: string
+  permissionBlocked?: boolean
 }
 
 interface ReleasePlanExecutionGroup {
@@ -267,7 +268,7 @@ function updateArtifact(membershipID: string, value: unknown) {
 
 				<div class="item-field execution-content" :class="{ incomplete: item.loadState === 'ready' && !isExecutionContentSelected(item) }">
 				  <label>{{ t('releasePlanExecution.field.content') }}</label>
-				  <a-radio-group :value="item.executionMode" size="small" button-style="solid" :disabled="item.loadState !== 'ready'" @update:value="updateMode(item.membershipID, $event)">
+				  <a-radio-group :value="item.executionMode" size="small" button-style="solid" :disabled="item.loadState !== 'ready' && !item.permissionBlocked" @update:value="updateMode(item.membershipID, $event)">
 				    <a-radio-button value="code" :disabled="!item.refs.length">{{ t('releasePlanExecution.field.code') }}</a-radio-button>
 				    <a-radio-button value="artifact" :disabled="!item.artifacts.length">{{ t('releasePlanExecution.field.artifact') }}</a-radio-button>
 				  </a-radio-group>
@@ -275,7 +276,7 @@ function updateArtifact(membershipID: string, value: unknown) {
 				    v-if="item.executionMode === 'code'"
 				    :id="`execution-ref-${item.membershipID}`"
 				    :value="item.selectedRef || undefined"
-				    :disabled="item.loadState !== 'ready'"
+				    :disabled="item.loadState !== 'ready' && !item.permissionBlocked"
 				    allow-clear show-search option-filter-prop="label"
 				    :placeholder="t('releasePlanExecution.field.referencePlaceholder')"
 				    :not-found-content="t('releasePlanExecution.field.noReferences')"
@@ -296,7 +297,7 @@ function updateArtifact(membershipID: string, value: unknown) {
 				    v-else
 				    :id="`execution-artifact-${item.membershipID}`"
 				    :value="item.selectedArtifactID || undefined"
-				    :disabled="item.loadState !== 'ready'"
+				    :disabled="item.loadState !== 'ready' && !item.permissionBlocked"
 				    allow-clear show-search option-filter-prop="label"
 				    :placeholder="t('releasePlanExecution.field.artifactPlaceholder')"
 				    :not-found-content="t('releasePlanExecution.field.noArtifacts')"

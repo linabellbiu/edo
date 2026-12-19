@@ -172,7 +172,9 @@ function visiblePlanStatus(plan: ReleasePlanItem) {
     if (!['pending', 'running', 'succeeded', 'failed'].includes(execution.status)) return 'unknown'
     if (execution.status === 'pending' || execution.status === 'running') return execution.status
     const items = completeExecutionItems(execution)
-    if (execution.status === 'failed' && items.length && items.every(item => item.status === 'canceled')) return 'canceled'
+    // 顺序发布被取消后，尚未开始的应用会标为跳过。
+    if (execution.status === 'failed' && items.some(item => item.status === 'canceled')
+      && items.every(item => item.status === 'canceled' || item.status === 'skipped')) return 'canceled'
     if (execution.status === 'succeeded' && items.length && items.every(item => item.status === 'skipped')) return 'skipped'
     return execution.status || 'unknown'
   }

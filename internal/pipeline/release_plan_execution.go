@@ -437,12 +437,17 @@ func (s *Service) prepareReleasePlanExecution(
 			}
 
 			itemID := uuid.NewString()
-			run, err := s.newResolvedWorkflowRun(
-				ctx,
+			// 分支不符时整个应用跳过。沿用制品只跳过构建和检查，后续部署仍需校验。
+			branchMismatch := selectedArtifact == nil && !releasePlanRefMatchesSourceBranch(*source, ref)
+			run, err := s.newStageResolvedWorkflowRunWithDatabase(
+				ctx, s.db,
 				application, workflow, *source, "release_plan", ref, commitSHA,
-				actorID, "发布计划等待编排启动", now,
+				actorID, "发布计划等待编排启动", now, !branchMismatch,
 			)
 			if err != nil {
+				if errors.Is(err, ErrKubernetesTemplatePermission) {
+					return nil, err
+				}
 				s.logReleasePlanExecutionError("release_plan_execution_snapshot_workflow", groupApplication.ApplicationID, err)
 				return nil, ErrReleasePlanExecutionTemporarilyFailed
 			}
@@ -454,7 +459,6 @@ func (s *Service) prepareReleasePlanExecution(
 				run.CommitMessage = s.resolveCommitMessage(ctx, application, application.RepositoryID, ref, commitSHA)
 			}
 			run.Message = "发布计划等待编排启动"
-			branchMismatch := selectedArtifact == nil && !releasePlanRefMatchesSourceBranch(*source, ref)
 			if selectedArtifact != nil {
 				run.CurrentNodeID = selectedArtifact.resumeNode.ID
 				run.Stage = "task_succeeded"

@@ -120,13 +120,13 @@ type ReleasePlanGroup=NonNullable<ReleasePlan['groups']>[number]
 type ReleasePlanGroupApplication=ReleasePlanGroup['applications'][number]
 interface GitRef{name:string;sha:string}
 interface ManualArtifact{id:string;name:string;kind:'oci_image'|'file_bundle';digest:string;build_plan_id:string;ref?:string;commit_sha?:string;created_at:string}
-interface RefResult{branches:GitRef[];tags:GitRef[];manual_sources?:Array<{id:string;name:string;environment?:string}>;artifacts?:ManualArtifact[];reference_error?:string;permission_warnings?:string[]}
+interface RefResult{branches:GitRef[];tags:GitRef[];manual_sources?:Array<{id:string;name:string;environment?:string}>;artifacts?:ManualArtifact[];reference_error?:string;permission_warnings?:string[];permission_denied?:boolean;release_skipped_refs?:string[]}
 interface RetryArtifactGroup{node_id:string;node_name:string;artifacts:ManualArtifact[]}
 interface RetryRunOptions{ref:string;commit_sha:string;commit_message?:string;build_nodes:RetryArtifactGroup[]}
 type PlanExecutionLoadState='idle'|'loading'|'ready'|'blocked'|'error'
 interface PlanExecutionReference{kind:'branch'|'tag';ref:string;name:string;sha:string}
 interface PlanExecutionSource{id:string;name:string;environment?:string}
-interface PlanExecutionItem{membershipID:string;applicationID:string;applicationName:string;workflowID:string;workflowRevision:number;workflows:Array<{id:string;name:string;revision:number}>;loadState:PlanExecutionLoadState;reason?:string;staticBlocked:boolean;sources:PlanExecutionSource[];refs:PlanExecutionReference[];artifacts:ManualArtifact[];executionMode:'code'|'artifact';selectedSourceID:string;selectedRef:string;selectedArtifactID:string;referenceError?:string}
+interface PlanExecutionItem{membershipID:string;applicationID:string;applicationName:string;workflowID:string;workflowRevision:number;workflows:Array<{id:string;name:string;revision:number}>;loadState:PlanExecutionLoadState;reason?:string;staticBlocked:boolean;sources:PlanExecutionSource[];refs:PlanExecutionReference[];artifacts:ManualArtifact[];executionMode:'code'|'artifact';selectedSourceID:string;selectedRef:string;selectedArtifactID:string;referenceError?:string;permissionCheck?:{message:string;denied:boolean;skippedRefs:string[]};permissionBlocked?:boolean}
 interface PlanExecutionGroup{id:string;name:string;mode:string;failurePolicy:string;dependencies:string[];items:PlanExecutionItem[]}
 interface PlanExecutionScope{identity:string;projectID:string;epoch:number}
 interface ReleasePlanEditorValue{id:string;description:string;groups:Array<{id:string;name:string;mode:'parallel'|'sequential';failure_policy:'stop'|'continue';depends_on_group_ids:string[];applications:Array<{application_id:string;manual_deploy:boolean;source_type:string;source_value:string}>}>}
@@ -2492,17 +2492,27 @@ function buildPlanExecutionGroups(plan:ReleasePlan){
   }),
  }))
 }
+function syncPlanExecutionPermission(item:PlanExecutionItem){
+ const check=item.permissionCheck
+ if(!check||item.staticBlocked||(item.loadState!=='ready'&&!item.permissionBlocked))return
+ // 仅代码分支可以按后端的触发条件跳过部署，复用制品仍会执行部署任务。
+ const skipped=item.executionMode==='code'&&check.skippedRefs.includes(item.selectedRef)
+ item.permissionBlocked=!skipped&&check.denied
+ item.loadState=item.permissionBlocked?'blocked':'ready'
+ item.reason=skipped?'':check.message
+}
 async function loadPlanExecutionItem(membershipID:string,signal:AbortSignal){
  const scope=planExecutionOpenedScope
  const item=planExecutionItems().find(candidate=>candidate.membershipID===membershipID)
  if(!scope||!currentPlanExecutionScope(scope)||!item||item.staticBlocked||!item.workflowID)return
  const requestedWorkflowID=item.workflowID
+ item.permissionCheck=undefined;item.permissionBlocked=false
  const application=applications.value.find(candidate=>candidate.id===item.applicationID)
  const blockedReason=planApplicationBlockReason(application)
  if(blockedReason){item.loadState='blocked';item.reason=blockedReason;return}
  item.loadState='loading';item.reason=''
  try{
-  const data=(await client.get<RefResult>(`/applications/${item.applicationID}/workflows/${item.workflowID}/repository-refs`,{timeout:35000,signal,headers:{'X-EDO-Project-ID':scope.projectID}})).data
+  const data=(await client.get<RefResult>(`/applications/${item.applicationID}/workflows/${item.workflowID}/repository-refs`,{timeout:35000,signal,params:{manual_run:true},headers:{'X-EDO-Project-ID':scope.projectID}})).data
   if(signal.aborted||!currentPlanExecutionScope(scope)||item.workflowID!==requestedWorkflowID)return
 	  const sources=(data.manual_sources||[]).map(item=>({id:item.id,name:item.name,environment:item.environment}))
 	  const refs:PlanExecutionReference[]=[...(data.branches||[]).map(item=>({kind:'branch' as const,ref:`refs/heads/${item.name}`,name:item.name,sha:item.sha})),...(data.tags||[]).map(item=>({kind:'tag' as const,ref:`refs/tags/${item.name}`,name:item.name,sha:item.sha}))]
@@ -2517,6 +2527,10 @@ async function loadPlanExecutionItem(membershipID:string,signal:AbortSignal){
 	  item.executionMode=refs.length?'code':'artifact'
 	  item.selectedSourceID=sources[0]?.id||'';item.selectedRef=defaultRef
 	  item.selectedArtifactID=availableArtifacts.length===1?availableArtifacts[0].id:''
+  if(data.permission_warnings?.length){
+   item.permissionCheck={message:data.permission_warnings.join(' '),denied:!!data.permission_denied,skippedRefs:data.release_skipped_refs||[]}
+   syncPlanExecutionPermission(item)
+  }
  }catch(error){
   if(signal.aborted||!currentPlanExecutionScope(scope)||item.workflowID!==requestedWorkflowID)return
   item.loadState='error';item.reason=apiErrorMessage(error)
@@ -2552,8 +2566,8 @@ function openReleasePlan(planID:string,membershipID=''){
  void loadPlanExecutionItems(loadable,planExecutionController.signal)
 }
 function openReleasePlanApplication(planID:string,membershipID:string){openReleasePlan(planID,membershipID)}
-function updatePlanExecutionRef(membershipID:string,value:string){const item=planExecutionItems().find(candidate=>candidate.membershipID===membershipID);if(item)item.selectedRef=value}
-function updatePlanExecutionMode(membershipID:string,value:'code'|'artifact'){const item=planExecutionItems().find(candidate=>candidate.membershipID===membershipID);if(item)item.executionMode=value}
+function updatePlanExecutionRef(membershipID:string,value:string){const item=planExecutionItems().find(candidate=>candidate.membershipID===membershipID);if(item){item.selectedRef=value;syncPlanExecutionPermission(item)}}
+function updatePlanExecutionMode(membershipID:string,value:'code'|'artifact'){const item=planExecutionItems().find(candidate=>candidate.membershipID===membershipID);if(item){item.executionMode=value;syncPlanExecutionPermission(item)}}
 function updatePlanExecutionArtifact(membershipID:string,value:string){const item=planExecutionItems().find(candidate=>candidate.membershipID===membershipID);if(item)item.selectedArtifactID=value}
 function retryPlanExecutionApplication(membershipID:string){if(planExecutionController)void loadPlanExecutionItem(membershipID,planExecutionController.signal)}
 function setReleasePlanExecuting(planID:string,executing:boolean){
@@ -2588,6 +2602,7 @@ function executeReleasePlan(){
  const items=planExecutionItems()
  // 弹窗状态和当前流水线都要复核，不能仅依赖按钮禁用或已有输入值。
  if(!items.length||items.some(item=>{
+  syncPlanExecutionPermission(item)
   const application=applications.value.find(application=>application.id===item.applicationID)
   const workflows=applicationManualWorkflows(application)
   return item.loadState!=='ready'||item.staticBlocked||!application?.is_active||application.project_id!==scope.projectID||workflows.length!==1||workflows[0]?.id!==item.workflowID||workflows[0]?.revision!==item.workflowRevision||!item.sources.some(source=>source.id===item.selectedSourceID)||(item.executionMode==='artifact'?!item.artifacts.some(artifact=>artifact.id===item.selectedArtifactID):!item.refs.some(reference=>reference.ref===item.selectedRef&&reference.sha))
