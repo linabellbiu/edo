@@ -3,6 +3,7 @@ package kube
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -68,7 +69,7 @@ func (s *Service) rbacSyncFence(ctx context.Context, cluster *model.KubernetesCl
 		if err != nil {
 			return ErrRBACForbidden
 		}
-		if fresh.Digest != plan.freshDigest {
+		if fresh.User.DepartmentID != cluster.DepartmentID || fresh.Digest != plan.freshDigest {
 			return ErrRBACConflict
 		}
 	}
@@ -179,7 +180,7 @@ func (s *Service) applySubject(ctx context.Context, cluster *model.KubernetesClu
 		return err
 	}
 	record := model.KubernetesRBACSubject{ID: uuid.NewString(), ClusterID: cluster.ID, ProjectID: cluster.ProjectID, DepartmentID: cluster.DepartmentID, UserID: plan.userID, Revision: lease.revision, PolicyHash: plan.authorization.Version, Status: "synced", UpdatedAt: time.Now().UTC()}
-	return s.db.WithContext(ctx).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "cluster_id"}, {Name: "user_id"}}, DoUpdates: clause.AssignmentColumns([]string{"revision", "policy_hash", "status", "updated_at"})}).Create(&record).Error
+	return s.db.WithContext(rbacRecordContext(ctx, cluster)).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "cluster_id"}, {Name: "user_id"}}, DoUpdates: clause.AssignmentColumns([]string{"revision", "policy_hash", "status", "updated_at"})}).Create(&record).Error
 }
 
 // cleanupManagedRBAC touches only fully-owned objects and uses UID/version
@@ -336,7 +337,7 @@ func (s *Service) syncRBACCluster(ctx context.Context, cluster *model.Kubernetes
 	}
 	ctx, cancel := context.WithTimeout(ctx, RBACSyncTimeout)
 	defer cancel()
-	policy, _, err := s.readRBACPolicy(ctx, cluster)
+	policy, grants, err := s.readRBACPolicy(ctx, cluster)
 	if err != nil {
 		return err
 	}
@@ -358,12 +359,17 @@ func (s *Service) syncRBACCluster(ctx context.Context, cluster *model.Kubernetes
 	keep := map[string]bool{}
 	changed := policy.Status != "synced"
 	if policy.DesiredEnabled {
-		members := []model.ProjectMember{}
-		if err := database.EffectiveProjectMembers(s.db.WithContext(ctx)).Where("project_id = ?", cluster.ProjectID).Find(&members).Error; err != nil {
+		// readRBACPolicy 已按角色排序，一个角色可授权多个命名空间。
+		roleIDs := make([]string, 0, len(grants))
+		for _, grant := range grants {
+			roleIDs = append(roleIDs, grant.RoleID)
+		}
+		members, err := s.rbacRoleUsers(ctx, cluster, slices.Compact(roleIDs))
+		if err != nil {
 			return err
 		}
-		for _, member := range members {
-			plan, err := s.subjectPlan(ctx, cluster, member.UserID)
+		for _, userID := range members {
+			plan, err := s.subjectPlan(ctx, cluster, userID)
 			if errors.Is(err, ErrRBACForbidden) {
 				continue
 			}
@@ -377,7 +383,7 @@ func (s *Service) syncRBACCluster(ctx context.Context, cluster *model.Kubernetes
 				return ErrRBACConflict
 			}
 			var synced model.KubernetesRBACSubject
-			err = s.db.WithContext(ctx).Where("cluster_id = ? AND user_id = ? AND revision = ? AND policy_hash = ? AND status = ?", cluster.ID, member.UserID, expected, plan.authorization.Version, "synced").First(&synced).Error
+			err = s.db.WithContext(ctx).Where("cluster_id = ? AND user_id = ? AND revision = ? AND policy_hash = ? AND status = ?", cluster.ID, userID, expected, plan.authorization.Version, "synced").First(&synced).Error
 			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
 			}
@@ -389,7 +395,7 @@ func (s *Service) syncRBACCluster(ctx context.Context, cluster *model.Kubernetes
 					changed = true
 				}
 			}
-			keep[rbacHash(member.UserID)[:32]+"/"+plan.authorization.Version[:32]] = true
+			keep[rbacHash(userID)[:32]+"/"+plan.authorization.Version[:32]] = true
 		}
 	}
 	if err := s.cleanupManagedRBAC(ctx, cluster, client, lease, keep); err != nil {

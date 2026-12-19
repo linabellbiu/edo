@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"sort"
 	"time"
 
@@ -160,6 +161,24 @@ func (s *Service) canDelegateRBAC(ctx context.Context, cluster *model.Kubernetes
 	return nil
 }
 
+// 集群按部门共享。预览和同步都从授权角色筛选普通成员，再逐人复核有效权限。
+func (s *Service) rbacRoleUsers(ctx context.Context, cluster *model.KubernetesCluster, roleIDs []string) ([]string, error) {
+	if len(roleIDs) == 0 {
+		return nil, nil
+	}
+	var ids []string
+	err := s.db.WithContext(ctx).Table("user_roles").
+		Joins("JOIN users ON users.uuid = user_roles.user_id").
+		Where("users.department_id = ? AND users.is_active = ? AND users.is_superuser = ?", cluster.DepartmentID, true, false).
+		Where("user_roles.role_id IN ?", roleIDs).
+		Distinct().Order("user_roles.user_id").Pluck("user_roles.user_id", &ids).Error
+	if err != nil {
+		slog.ErrorContext(ctx, "读取集群授权角色成员失败", "operation", "kubernetes_rbac_role_users", "cluster_id", cluster.ID, "role_count", len(roleIDs), "err", err)
+		return nil, err
+	}
+	return ids, nil
+}
+
 func (s *Service) PreviewRoleGrant(ctx context.Context, actorID, clusterID, grantID string, input RBACGrantInput) (*RBACPreview, error) {
 	cluster, actor, err := s.rbacActor(ctx, actorID, clusterID, true)
 	if err != nil {
@@ -196,13 +215,8 @@ func (s *Service) PreviewRoleGrant(ctx context.Context, actorID, clusterID, gran
 	}
 	grant := RBACGrant{ID: grantID, RoleID: input.RoleID, RoleName: role.DisplayName, Namespace: input.Namespace, ClusterScope: input.ClusterScope, Permissions: input.Permissions}
 	result := &RBACPreview{Grant: grant, Rules: []RBACRulePreview{}, Subjects: []string{}, Warnings: []string{}, Revision: policy.Revision}
-	// 集群与角色均不绑定项目空间，预览同部门内持有该角色的启用用户。
-	var members []struct{ UserID string }
-	if err := s.db.WithContext(ctx).Table("user_roles").
-		Select("DISTINCT user_roles.user_id AS user_id").
-		Joins("JOIN users ON users.uuid = user_roles.user_id AND users.is_active = ? AND users.department_id = ?", true, cluster.DepartmentID).
-		Where("user_roles.role_id = ?", input.RoleID).
-		Scan(&members).Error; err != nil {
+	members, err := s.rbacRoleUsers(ctx, cluster, []string{input.RoleID})
+	if err != nil {
 		return nil, err
 	}
 	proposedPolicy := policy
@@ -218,9 +232,9 @@ func (s *Service) PreviewRoleGrant(ctx context.Context, actorID, clusterID, gran
 	}
 	encoded, _ := json.Marshal(input.Permissions)
 	proposed = append(proposed, model.KubernetesRoleGrant{RoleID: input.RoleID, Namespace: input.Namespace, ClusterScope: input.ClusterScope, Permissions: encoded})
-	for _, member := range members {
-		fresh, err := access.FreshPlatformPermissions(s.db, ctx, member.UserID)
-		if err != nil {
+	for _, userID := range members {
+		fresh, err := access.FreshPlatformPermissions(s.db, ctx, userID)
+		if err != nil || fresh.User.IsSuperuser || fresh.User.DepartmentID != cluster.DepartmentID {
 			continue
 		}
 		plan, err := compileRBACSubject(cluster, proposedPolicy, proposed, fresh)
@@ -245,7 +259,7 @@ func (s *Service) PreviewRoleGrant(ctx context.Context, actorID, clusterID, gran
 	sort.Strings(result.Subjects)
 	result.AffectedUsers = len(result.Subjects)
 	if result.AffectedUsers == 0 {
-		result.Warnings = append(result.Warnings, "此角色目前没有具备对应有效权限的项目成员；不会自动给其他用户分配角色")
+		result.Warnings = append(result.Warnings, "集群所属部门暂无符合授权条件的普通成员")
 	}
 	if !policy.Enabled {
 		result.Warnings = append(result.Warnings, "当前集群尚未启用原生 RBAC 映射，保存仅记录授权草稿；启用并同步成功后才按本范围访问")
@@ -253,6 +267,16 @@ func (s *Service) PreviewRoleGrant(ctx context.Context, actorID, clusterID, gran
 	result.Warnings = append(result.Warnings, "用户显式拒绝优先；Secret 内容仅在单独授予 kubernetes.secret.read 时可读。控制平面/工作节点标签不是访问授权角色。")
 	result.Warnings = append(result.Warnings, "同步会附加仅当前身份的权限自查，以及已授权命名空间的精确元数据读取；不包含其他命名空间或其他用户的权限。")
 	return result, nil
+}
+
+// 已核验集群的授权记录沿用集群的登记项目，仅在创建派生记录时设置，保留原操作者与部门边界。
+func rbacRecordContext(ctx context.Context, cluster *model.KubernetesCluster) context.Context {
+	scope, ok := database.DepartmentScopeFromContext(ctx)
+	if !ok || scope.ProjectID == "" || scope.ProjectID == cluster.ProjectID {
+		return ctx
+	}
+	scope.ProjectID = cluster.ProjectID
+	return database.WithDepartmentScope(ctx, scope)
 }
 
 func (s *Service) mutateRBAC(ctx context.Context, cluster *model.KubernetesCluster, expected uint64, mutate func(*gorm.DB, *model.KubernetesRBACPolicy) error) error {
@@ -264,7 +288,7 @@ func (s *Service) mutateRBAC(ctx context.Context, cluster *model.KubernetesClust
 				return ErrRBACConflict
 			}
 			policy = model.KubernetesRBACPolicy{ID: uuid.NewString(), ClusterID: cluster.ID, ProjectID: cluster.ProjectID, DepartmentID: cluster.DepartmentID, Status: "disabled", UpdatedAt: time.Now().UTC()}
-			if err := tx.Create(&policy).Error; err != nil {
+			if err := tx.WithContext(rbacRecordContext(ctx, cluster)).Create(&policy).Error; err != nil {
 				if errors.Is(err, gorm.ErrDuplicatedKey) {
 					return ErrRBACConflict
 				}
@@ -325,7 +349,7 @@ func (s *Service) SaveRoleGrant(ctx context.Context, actorID, clusterID, grantID
 		now := time.Now().UTC()
 		if grantID == "" {
 			grant := model.KubernetesRoleGrant{ID: uuid.NewString(), ClusterID: cluster.ID, ProjectID: cluster.ProjectID, DepartmentID: cluster.DepartmentID, RoleID: input.RoleID, Namespace: input.Namespace, ClusterScope: input.ClusterScope, Permissions: encoded, CreatedAt: now, UpdatedAt: now}
-			if err := tx.Create(&grant).Error; err != nil {
+			if err := tx.WithContext(rbacRecordContext(ctx, cluster)).Create(&grant).Error; err != nil {
 				if errors.Is(err, gorm.ErrDuplicatedKey) {
 					return ErrRBACConflict
 				}

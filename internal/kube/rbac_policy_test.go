@@ -344,6 +344,114 @@ func TestRBACPermissionScopesReuseNativeResourceCapabilities(t *testing.T) {
 	}
 }
 
+func TestRBACSyncMatchesDepartmentPreviewAcrossProjectChanges(t *testing.T) {
+	f := newRBACFixture(t)
+	db := f.service.db
+	// 失去集群登记项目的成员资格不改变同部门的平台角色。
+	if err := db.Where("user_id = ?", f.userID).Delete(&model.ProjectMember{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	other := model.Project{ID: uuid.NewString(), DepartmentID: f.cluster.DepartmentID, Name: "普通业务项目", IsActive: true}
+	if err := db.Create(&other).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ProjectMember{ProjectID: other.ID, UserID: f.userID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	inOtherProject := func(ctx context.Context) context.Context {
+		scope, _ := database.DepartmentScopeFromContext(ctx)
+		scope.ProjectID = other.ID
+		return database.WithDepartmentScope(ctx, scope)
+	}
+	f.adminCtx = inOtherProject(f.adminCtx)
+	f.userCtx = inOtherProject(f.userCtx)
+	for _, user := range []model.User{
+		{ID: uuid.NewString(), Username: "inactive", DepartmentID: f.cluster.DepartmentID},
+		{ID: uuid.NewString(), Username: "outside", DepartmentID: uuid.NewString(), IsActive: true},
+	} {
+		user.PasswordHash = "fixture"
+		if err := db.Create(&user).Error; err != nil {
+			t.Fatal(err)
+		}
+		if user.Username == "inactive" {
+			if err := db.Model(&user).Update("is_active", false).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := db.Create(&model.UserRole{UserID: user.ID, RoleID: f.roleID}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Create(&model.UserRole{UserID: f.adminID, RoleID: f.roleID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	preview, err := f.service.PreviewRoleGrant(f.adminCtx, f.adminID, f.cluster.ID, "", f.grantInput(0))
+	if err != nil || preview.AffectedUsers != 1 || !strings.Contains(preview.Subjects[0], ":"+f.userID+":") {
+		t.Fatalf("预览应仅包含同部门有效普通成员: %v", err)
+	}
+	state := f.enable(t)
+	syncPolicy := func() {
+		t.Helper()
+		result, err := f.service.SyncClusterRBAC(f.adminCtx, f.adminID, f.cluster.ID, state.Revision)
+		if err != nil || result.Status != "synced" {
+			t.Fatalf("同步未完成: %+v %v", result, err)
+		}
+	}
+	syncPolicy()
+	auth, err := f.service.authorizationCurrent(f.userCtx, f.cluster)
+	if err != nil || !auth.enforced() || !strings.Contains(auth.Principal, ":"+f.userID+":") {
+		t.Fatalf("预览中的同部门角色未同步: %v", err)
+	}
+	f.peer.mu.Lock()
+	binding := f.peer.objects["rolebindings/test/"+rbacObjectName(f.cluster.ID, f.userID, auth.Version, "test")]
+	subjects, _ := json.Marshal(binding["subjects"])
+	objects := len(f.peer.objects)
+	f.peer.mu.Unlock()
+	if objects != 4 || !strings.Contains(string(subjects), auth.Principal) {
+		t.Fatalf("应仅生成该成员的一组命名空间和集群角色与绑定，实际 %d 个对象", objects)
+	}
+	// 同一成员在业务项目中首次使用变更后的权限时，按需同步仍应保留集群归属。
+	if err := db.Create(&model.UserPermission{UserID: f.userID, Permission: "kubernetes.workload.update", Effect: model.PermissionDeny}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.authorizationForCluster(f.userCtx, f.cluster); err != nil {
+		t.Fatalf("业务项目首次请求未能同步新权限: %v", err)
+	}
+	var subject model.KubernetesRBACSubject
+	if err := db.First(&subject, "cluster_id = ? AND user_id = ?", f.cluster.ID, f.userID).Error; err != nil || subject.ProjectID != f.cluster.ProjectID {
+		t.Fatalf("原生身份记录未保留集群归属: %v", err)
+	}
+	if err := db.Where("user_id = ?", f.userID).Delete(&model.UserRole{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	syncPolicy()
+	f.peer.mu.Lock()
+	defer f.peer.mu.Unlock()
+	if len(f.peer.objects) != 0 {
+		t.Fatalf("移除角色后残留 %d 个对象", len(f.peer.objects))
+	}
+}
+
+func TestRBACSyncStopsIfMemberChangesDepartment(t *testing.T) {
+	f := newRBACFixture(t)
+	state := f.enable(t)
+	plan, err := f.service.subjectPlan(f.userCtx, f.cluster, f.userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := f.service.claimRBACSync(f.adminCtx, f.cluster, state.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.service.releaseRBACSync(f.adminCtx, f.cluster.ID, lease)
+	if err := f.service.db.Model(&model.User{}).Where("uuid = ?", f.userID).Update("department_id", uuid.NewString()).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.rbacSyncFence(f.adminCtx, f.cluster, lease, plan); !errors.Is(err, ErrRBACConflict) {
+		t.Fatalf("用户调离后仍允许提交旧授权: %v", err)
+	}
+}
+
 func TestRBACSyncUsesEffectiveDenyAndRevokesOldIdentity(t *testing.T) {
 	f := newRBACFixture(t)
 	if err := f.service.db.Create(&model.UserPermission{UserID: f.userID, Permission: "kubernetes.workload.update", Effect: model.PermissionDeny, CreatedAt: time.Now(), UpdatedAt: time.Now()}).Error; err != nil {
