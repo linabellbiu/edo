@@ -2,6 +2,7 @@ package domainproxy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -10,6 +11,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net"
@@ -108,10 +110,31 @@ func TestNginxExistingGatewaySSH(t *testing.T) {
 	first, second := certificate(t, s.Name), certificate(t, s.Name)
 	host, secrets := nginxSSHFixture(t, ctx, id, c, s, first)
 	expect("legacy.example.test", nil, "legacy")
-	for _, cert := range []*Certificate{first, second} {
+	var previous *pem.Block
+	for i, cert := range []*Certificate{first, second} {
 		if err := Apply(ctx, c, s, cert, host, secrets); err != nil {
 			t.Fatal(err)
 		}
+		// Nginx 异步重载时旧进程可能仍在接收连接。只允许上一次证书导致的握手失败，
+		// 不重试已发出的 HEAD，不用 GET 预热，等待重载和请求共用一个截止时间。
+		start := time.Now()
+		headCtx, stop := context.WithTimeout(ctx, nginxProbeTimeout)
+		body, err := probeNginxRequest(headCtx, id, s.Name, cert, http.MethodHead)
+		for previous != nil && headCtx.Err() == nil {
+			failed, ok := errors.AsType[*tls.CertificateVerificationError](err)
+			if !ok || len(failed.UnverifiedCertificates) == 0 || !bytes.Equal(failed.UnverifiedCertificates[0].Raw, previous.Bytes) {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+			body, err = probeNginxRequest(headCtx, id, s.Name, cert, http.MethodHead)
+		}
+		stop()
+		elapsed := time.Since(start)
+		if err != nil || body != "" || elapsed >= nginxProbeTimeout {
+			t.Fatalf("第 %d 次应用后 HTTPS HEAD 异常 耗时=%s 响应体字节=%d err=%v", i+1, elapsed, len(body), err)
+		}
+		t.Logf("第 %d 次应用后 HTTPS HEAD 200 证书匹配 响应体为空 耗时=%s", i+1, elapsed)
+		previous, _ = pem.Decode([]byte(cert.CertPEM))
 		expect(s.Name, nil, s.Name+"|http|/demo?q=1")
 		expect(s.Name, cert, s.Name+"|https|/demo?q=1")
 		expect("legacy.example.test", nil, "legacy")
@@ -264,13 +287,21 @@ func serveNginxSSH(ctx context.Context, raw net.Conn, cfg *ssh.ServerConfig, id 
 	_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{code}))
 }
 
-// nc 只转发容器内回环端口的字节，客户端实际校验本次临时证书和 SNI 域名。
+const nginxProbeTimeout = 3 * time.Second
+
 func probeNginx(ctx context.Context, id, host string, cert *Certificate) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	return probeNginxRequest(ctx, id, host, cert, http.MethodGet)
+}
+
+// nc 只转发容器内回环端口的字节，客户端实际校验本次临时证书和 SNI 域名。
+func probeNginxRequest(ctx context.Context, id, host string, cert *Certificate, method string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, nginxProbeTimeout)
 	defer cancel()
 	port := "80"
+	scheme := "http"
 	if cert != nil {
 		port = "443"
+		scheme = "https"
 	}
 	raw, peer := net.Pipe()
 	defer peer.Close()
@@ -295,7 +326,7 @@ func probeNginx(ctx context.Context, id, host string, cert *Certificate) (string
 		}
 		rw = client
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+host+"/demo?q=1", nil)
+	req, err := http.NewRequestWithContext(ctx, method, scheme+"://"+host+"/demo?q=1", nil)
 	if err != nil {
 		return "", err
 	}
@@ -303,13 +334,18 @@ func probeNginx(ctx context.Context, id, host string, cert *Certificate) (string
 	if err := req.Write(rw); err != nil {
 		return "", err
 	}
-	res, err := http.ReadResponse(bufio.NewReader(rw), req)
+	// HEAD 可以带有 GET 的 Content-Length。按请求方法解析消息边界，不等待连接 EOF。
+	reader := bufio.NewReader(rw)
+	res, err := http.ReadResponse(reader, req)
 	if err != nil {
 		return "", err
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		return "", errors.New(res.Status)
+	}
+	if method == http.MethodHead && (res.Body != http.NoBody || reader.Buffered() > 0) {
+		return "", errors.New("HEAD 响应头后有多余数据")
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, 1024))
 	return string(body), err

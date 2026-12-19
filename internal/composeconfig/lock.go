@@ -25,7 +25,40 @@ if ! (exec 9>>"$lock"); then
  exit 74
 fi
 exec 9>>"$lock"
-if flock --exclusive --nonblock --conflict-exit-code 75 9; then
+case "$(flock --help 2>&1 || :)" in
+ BusyBox*) edo_busybox_flock=1 ;;
+ *) edo_busybox_flock=0 ;;
+esac
+edo_try_project_lock() {
+ if [ "$edo_busybox_flock" = 0 ]; then
+  flock --exclusive --nonblock --conflict-exit-code 75 9
+  return $?
+ fi
+ # BusyBox 只有静默退出 1 表示竞争。无效描述符等错误也可能返回 1，但会输出诊断。
+ if edo_lock_error=$(flock -xn 9 2>&1); then
+  return 0
+ else
+  edo_lock_status=$?
+  if [ "$edo_lock_status" = 1 ] && [ -z "$edo_lock_error" ]; then return 75; fi
+  return 74
+ fi
+}
+edo_wait_project_lock() {
+ if [ "$edo_busybox_flock" = 0 ]; then
+  flock --exclusive --timeout "$1" --conflict-exit-code 75 9
+  return $?
+ fi
+ # BusyBox 不支持超时参数。始终在原描述符上尝试加锁，不启动可能残留的阻塞进程。
+ edo_lock_ticks=$(($1 * 4))
+ while [ "$edo_lock_ticks" -gt 0 ]; do
+  sleep 0.25 || return 74
+  if edo_try_project_lock; then return 0; else edo_lock_status=$?; fi
+  [ "$edo_lock_status" = 75 ] || return 74
+  edo_lock_ticks=$((edo_lock_ticks - 1))
+ done
+ return 75
+}
+if edo_try_project_lock; then
  :
 else
  edo_lock_status=$?
@@ -38,7 +71,7 @@ else
   exit %d
  fi
  printf '同一 Compose 项目正在执行其他操作，正在等待发布锁释放。\n'
- if flock --exclusive --timeout %d --conflict-exit-code 75 9; then
+ if edo_wait_project_lock %d; then
   :
  else
   edo_lock_status=$?

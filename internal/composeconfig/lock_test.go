@@ -18,6 +18,67 @@ func TestProjectLockRejectsInvalidArguments(t *testing.T) {
 	}
 }
 
+// 通过实际 shell 运行生成脚本，覆盖本机未安装 flock 时的工具分支及错误分类。
+func runLockTool(t *testing.T, tool string, wait, want int, message string) {
+	t.Helper()
+	script, err := ProjectLockScript(wait, 23)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sh", "-c", "set -eu\nstate=$1\n"+tool+"\n"+script+"printf acquired", "lock", t.TempDir())
+	output, err := cmd.CombinedOutput()
+	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != want || !strings.Contains(string(output), message) ||
+		(want != 0 && strings.Contains(string(output), "acquired")) {
+		t.Fatalf("锁工具返回结果不符合预期：%v，输出 %q", err, output)
+	}
+}
+
+func TestProjectLockBusyBoxWaitResumes(t *testing.T) {
+	runLockTool(t, `slept=0
+sleep() { slept=1; }
+flock() {
+ case "$*" in
+  --help) echo 'BusyBox multi-call binary' >&2; return 1 ;;
+  '-xn 9') [ "$slept" = 1 ] ;;
+  *) return 69 ;;
+ esac
+}`, 1, 0, "acquired")
+}
+
+func TestProjectLockBusyBoxContentionTimesOut(t *testing.T) {
+	runLockTool(t, `sleep() { :; }
+flock() {
+ case "$*" in
+  --help) echo BusyBox ;;
+  '-xn 9') return 1 ;;
+  *) return 69 ;;
+ esac
+}`, 1, 23, "发布锁超时")
+}
+
+func TestProjectLockBusyBoxDoesNotTreatFileErrorAsContention(t *testing.T) {
+	runLockTool(t, `flock() {
+ case "$*" in
+  --help) echo BusyBox ;;
+  '-xn 9') echo 'flock: Bad file descriptor' >&2; return 1 ;;
+  *) return 69 ;;
+ esac
+}`, 0, 74, "检查锁工具和文件系统支持")
+}
+
+func TestProjectLockUtilLinuxUsesNativeTimeout(t *testing.T) {
+	runLockTool(t, `flock() {
+ case "$*" in
+  --help) echo 'Usage: flock' ;;
+  '--exclusive --nonblock --conflict-exit-code 75 9') return 75 ;;
+  '--exclusive --timeout 30 --conflict-exit-code 75 9') return 0 ;;
+  *) return 69 ;;
+ esac
+}`, 30, 0, "acquired")
+}
+
 // 直接执行标准 flock，核验进程与 inode 生命周期；不连接 Docker daemon 或运行部署命令。
 // 开发机缺少工具时可指定现有 Linux 镜像，在无网络、无挂载的隔离容器内执行同一用例。
 func TestProjectLockKernelLifetimeAndIndependentProjects(t *testing.T) {
