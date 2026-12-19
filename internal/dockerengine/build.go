@@ -165,6 +165,18 @@ func (s *Service) buildAndPushWithOptions(
 		return BuiltImage{}, err
 	}
 
+	// Dockerfile 可能在最后一阶段固定了其他平台。推送前核验实际产物，不能用构建机架构替代目标。
+	var verifiedID string
+	if options.Platform != "" {
+		local, err := apiClient.ImageInspect(buildContextTimeout, image)
+		if err != nil {
+			return BuiltImage{}, fmt.Errorf("核对待推送镜像平台失败: %w", err)
+		}
+		if !IsValidImageID(local.ID) || local.Os+"/"+local.Architecture != options.Platform {
+			return BuiltImage{}, errors.New("Docker 构建结果与目标平台不一致，已取消推送")
+		}
+		verifiedID = local.ID
+	}
 	push, err := apiClient.ImagePush(buildContextTimeout, image, client.ImagePushOptions{RegistryAuth: encodedAuth})
 	if err != nil {
 		return BuiltImage{}, fmt.Errorf("提交 Docker 镜像推送失败: %w", err)
@@ -175,6 +187,9 @@ func (s *Service) buildAndPushWithOptions(
 	inspect, err := apiClient.ImageInspect(buildContextTimeout, image)
 	if err != nil {
 		return BuiltImage{}, fmt.Errorf("读取已推送镜像摘要失败: %w", err)
+	}
+	if verifiedID != "" && inspect.ID != verifiedID {
+		return BuiltImage{}, errors.New("推送期间镜像已变化，无法确认本次构建产物")
 	}
 	digest := matchingRepoDigest(image, inspect.RepoDigests)
 	if digest == "" {

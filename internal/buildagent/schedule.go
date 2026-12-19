@@ -5,7 +5,6 @@ import (
 	"io"
 	"math"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -171,6 +170,20 @@ func (h *Hub) best(project, platform string, now time.Time, localCheckout bool) 
 	return best
 }
 
+// 心跳平台是 Docker daemon 的原生架构，Dockerfile 的平台是 Buildx 的产出目标。
+// 先找可用的原生构建机；跨架构时仍原样传递 --platform，不按构建机改写目标。
+func (h *Hub) bestForTask(j *task, now time.Time) string {
+	id := h.best(j.project, j.platform, now, j.Checkout != nil)
+	if id != "" || !j.crossBuild() {
+		return id
+	}
+	return h.best(j.project, "", now, j.Checkout != nil)
+}
+
+func (j *task) crossBuild() bool {
+	return j.Script == nil && j.Dockerfile != "" && j.Image != "" && j.platform != "" && j.Options.Platform == j.platform
+}
+
 type offer struct {
 	Capacity int    `json:"capacity,omitempty"`
 	ID       string `json:"id,omitempty"`
@@ -206,7 +219,7 @@ func (h *Hub) poll(ctx context.Context, id string) (offer, error) {
 			}
 		}
 		for i, j := range h.queue {
-			if j.ctx.Err() != nil || h.best(j.project, j.platform, now, j.Checkout != nil) != id {
+			if j.ctx.Err() != nil || h.bestForTask(j, now) != id {
 				continue
 			}
 			h.queue = slices.Delete(h.queue, i, i+1)
@@ -296,7 +309,7 @@ func (h *Hub) Execute(ctx context.Context, project string, w Work) (Result, erro
 		input.SourceDirectory, input.OutputDirectory, input.CacheOutputDirectory = "", "", ""
 		j.Script = &input
 	}
-	if (j.Directory == "") != (j.Checkout != nil) || strings.Contains(j.platform, ",") ||
+	if (j.Directory == "") != (j.Checkout != nil) || (j.platform != "" && j.platform != "linux/amd64" && j.platform != "linux/arm64") ||
 		j.Checkout != nil && j.CacheDirectory != "" || j.Cache != nil && (j.Checkout == nil || j.Script == nil) {
 		return Result{}, ErrInvalid
 	}
@@ -379,7 +392,8 @@ func (h *Hub) assigned(id, key string, begin bool) (*task, string, error) {
 				return nil, "", ErrUnavailable
 			}
 			m := h.runtime[id]
-			if m.busy() > m.limit(n.Node) || j.Checkout != nil && !m.localCheckout {
+			if m.busy() > m.limit(n.Node) || j.Checkout != nil && !m.localCheckout ||
+				j.platform != "" && j.platform != m.Platform && !j.crossBuild() {
 				// 分配与下载之间可能发生降载或缩容，未开始的任务退回队列。
 				m.active--
 				j.owner = ""

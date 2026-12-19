@@ -34,6 +34,31 @@ import (
 
 const pushStreamTestImage = "registry.invalid/team/api:release"
 
+func TestBuildAndPushRejectsWrongPlatformBeforePush(t *testing.T) {
+	var pushed atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if pushStreamTestPing(w, r) {
+			return
+		}
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/images/"+pushStreamTestImage+"/json") {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"Id": "sha256:" + strings.Repeat("a", 64), "Os": "linux", "Architecture": "arm64"})
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/push") {
+			pushed.Store(true)
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	service, source := pushStreamTestService(t, server.URL)
+	_, err := service.BuildAndPushArtifactWithOptions(t.Context(), source, "Dockerfile", pushStreamTestImage,
+		RegistryAuth{}, BuildOptions{Platform: "linux/amd64"}, 3*time.Second, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "目标平台不一致") || pushed.Load() {
+		t.Fatalf("架构不符的产物不应推送: err=%v pushed=%v", err, pushed.Load())
+	}
+}
+
 func TestBuildAndPushStreamOutlivesOrdinaryRequestTimeout(t *testing.T) {
 	for _, test := range []struct {
 		name string

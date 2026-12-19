@@ -271,6 +271,91 @@ func TestLoadPlacementHeartbeatAndClaim(t *testing.T) {
 	}
 }
 
+func TestDockerfilePlacementPrefersNativeAndKeepsScriptPlatform(t *testing.T) {
+	h := newTestHub(t)
+	arm := h.authenticate(modify(t, h, "add", "", Update{Name: "arm", Capacity: 1}))
+	amd := h.authenticate(modify(t, h, "add", "", Update{Name: "amd", Capacity: 1}))
+	now := h.now()
+	for id, metrics := range map[string]Metrics{
+		arm: {Ready: true, Platform: "linux/arm64"},
+		amd: {Ready: true, Platform: "linux/amd64", CPU: 60},
+	} {
+		if _, err := h.beat(id, heartbeat{Metrics: metrics, LocalCheckout: true}); err != nil {
+			t.Fatal(err)
+		}
+		h.runtime[id].lastPoll = now
+	}
+	j := &task{project: project, platform: "linux/amd64", Work: Work{
+		Definition: Definition{Dockerfile: "Dockerfile", Image: "registry.invalid/team/demo:v1", Options: dockerengine.BuildOptions{Platform: "linux/amd64"}},
+		Checkout: func(context.Context, []string) (*repository.AgentSource, *repository.CheckoutLease, error) {
+			return nil, nil, ErrInvalid
+		},
+	}}
+	if h.bestForTask(j, now) != amd {
+		t.Fatal("有可用原生构建机时不应跨架构")
+	}
+	h.runtime[amd].active = 1
+	if h.bestForTask(j, now) != arm {
+		t.Fatal("原生构建机已满，应允许另一个构建机按目标平台构建")
+	}
+	h.runtime[arm].localCheckout = false
+	if h.bestForTask(j, now) != "" {
+		t.Fatal("跨架构构建不得忽略检出能力")
+	}
+	h.runtime[arm].localCheckout = true
+	j.Script = &dockerengine.ScriptContainerInput{Platform: j.platform}
+	if h.bestForTask(j, now) != "" {
+		t.Fatal("脚本执行环境必须匹配指定架构")
+	}
+}
+
+func TestDockerfileCrossBuildDispatchPreservesTargetAndFailure(t *testing.T) {
+	h := newTestHub(t)
+	modify(t, h, "settings", "", Update{})
+	id := h.authenticate(modify(t, h, "add", "", Update{Name: "arm", Capacity: 1}))
+	if _, err := h.beat(id, heartbeat{Metrics: Metrics{Ready: true, Platform: "linux/arm64"}}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	work := Work{
+		Directory: t.TempDir(), Start: func(string) error { return nil },
+		Definition: Definition{Dockerfile: "Dockerfile", Image: "registry.invalid/team/demo:v1", Timeout: time.Minute,
+			Options: dockerengine.BuildOptions{Platform: "linux/amd64"}},
+	}
+	go func() {
+		_, err := h.Execute(ctx, project, work)
+		done <- err
+	}()
+	next, err := h.poll(ctx, id)
+	if err != nil || next.ID == "" {
+		t.Fatalf("AMD64 任务留在队列: %v", err)
+	}
+	start := httptest.NewRequest(http.MethodPost, "/start", nil)
+	start.Header.Set(taskHeader, next.ID)
+	reply := httptest.NewRecorder()
+	if err := h.handle(reply, start, "start", id); err != nil {
+		t.Fatal(err)
+	}
+	var definition Definition
+	if err := readFrame(reply.Body, &definition); err != nil || definition.Options.Platform != "linux/amd64" {
+		t.Fatalf("跨架构任务目标被改写: %q err=%v", definition.Options.Platform, err)
+	}
+	var result bytes.Buffer
+	if err := writeFrame(&result, Result{Failed: true}); err != nil {
+		t.Fatal(err)
+	}
+	finish := httptest.NewRequest(http.MethodPost, "/result", &result)
+	finish.Header.Set(taskHeader, next.ID)
+	if err := h.handle(httptest.NewRecorder(), finish, "result", id); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, ErrFailed) {
+		t.Fatalf("Buildx 不能构建时必须保留失败，不能换平台重试: %v", err)
+	}
+}
+
 func TestLongPollHotSettingsAndCancellation(t *testing.T) {
 	h := newTestHub(t)
 	id := h.authenticate(modify(t, h, "add", "", Update{Name: "first", Capacity: 2}))
