@@ -1,6 +1,6 @@
 # EDO 部署说明
 
-推荐使用 [`edo.sh`](../edo.sh) 管理部署。脚本调用 Docker Compose，默认启动控制面和内置构建器。分开部署请参考[独立构建机](build-agents.md)，本地开发请参考 [README](../README.md#本地开发)。
+推荐使用 [`edo.sh`](../edo.sh) 管理部署。脚本调用 Docker Compose，默认启动控制面和内置构建器。分开部署请参考[独立构建机](build-agents.md)，开发环境请参考[本地开发](development.md)。
 
 ## Docker Compose
 
