@@ -377,6 +377,87 @@ func TestAgentDirectCheckoutOnlySendsMetadata(t *testing.T) {
 	}
 }
 
+type brokenSourceStream struct {
+	*httptest.ResponseRecorder
+	cancel context.CancelFunc
+}
+
+func (w brokenSourceStream) Write(p []byte) (int, error) {
+	// 元数据正常写入，在源码 gzip 包开始传输时模拟 Agent 重启。
+	if bytes.HasPrefix(p, []byte{0x1f, 0x8b}) {
+		w.cancel()
+		return 0, io.ErrClosedPipe
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func startTransferTask(t *testing.T, directory string) (*Hub, *http.Request, <-chan error) {
+	t.Helper()
+	h := newTestHub(t)
+	token := modify(t, h, "add", "", Update{Name: "builder", Capacity: 1})
+	modify(t, h, "settings", "", Update{})
+	id := h.authenticate(token)
+	if _, err := h.beat(id, heartbeat{Metrics: Metrics{Ready: true, Platform: "linux/arm64"}}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	t.Cleanup(cancel)
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.Execute(ctx, project, Work{Definition: Definition{Timeout: time.Minute}, Directory: directory, Start: func(string) error { return nil }})
+		done <- err
+	}()
+	next, err := h.poll(ctx, id)
+	if err != nil || next.ID == "" {
+		t.Fatalf("未分配任务: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/start", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set(taskHeader, next.ID)
+	req.RemoteAddr = "127.0.0.1:1234"
+	return h, req, done
+}
+
+func TestAgentSourceTransferDisconnect(t *testing.T) {
+	h, req, done := startTransferTask(t, t.TempDir())
+	var logs bytes.Buffer
+	h.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	ctx, cancel := context.WithCancel(req.Context())
+	defer cancel()
+	w := brokenSourceStream{httptest.NewRecorder(), cancel}
+	h.ServeHTTP(w, req.WithContext(ctx))
+	if err := <-done; !errors.Is(err, ErrInterrupted) || h.View(project).Nodes[0].Active != 0 {
+		t.Fatalf("传输中断后任务未正确结束: %v", err)
+	}
+	if !strings.Contains(logs.String(), io.ErrClosedPipe.Error()) || !strings.Contains(logs.String(), req.Header.Get(taskHeader)) ||
+		strings.Contains(logs.String(), strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")) || strings.Contains(w.Body.String(), io.ErrClosedPipe.Error()) {
+		t.Fatal("中断诊断必须保留原始错误和任务标识，不能输出凭据或回传诊断")
+	}
+}
+
+func TestAgentSourceArchiveFailureIsNotDisconnect(t *testing.T) {
+	h, req, done := startTransferTask(t, filepath.Join(t.TempDir(), "missing"))
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if err := <-done; !errors.Is(err, ErrFailed) {
+		t.Fatalf("读取源码失败被误判为传输中断: %v", err)
+	}
+}
+
+func TestAgentReportedBuildFailureIsNotDisconnect(t *testing.T) {
+	h, req, done := startTransferTask(t, t.TempDir())
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	var body bytes.Buffer
+	if err := writeFrame(&body, Result{Failed: true}); err != nil {
+		t.Fatal(err)
+	}
+	result := httptest.NewRequest(http.MethodPost, "/result", &body)
+	result.Header, result.RemoteAddr = req.Header.Clone(), req.RemoteAddr
+	h.ServeHTTP(httptest.NewRecorder(), result)
+	if err := <-done; !errors.Is(err, ErrFailed) {
+		t.Fatalf("构建机明确返回失败时不应误判为传输中断: %v", err)
+	}
+}
+
 func TestAgentLogSequenceAndResultValidation(t *testing.T) {
 	h := newTestHub(t)
 	token := modify(t, h, "add", "", Update{Name: "builder", Capacity: 1})

@@ -24,6 +24,20 @@ import (
 const taskHeader = "X-EDO-Task"
 const maxMetadata = 16 << 20
 
+// 只标记写入连接的错误，不能把读取源码或打包失败误报为构建机断开。
+type assignmentWriter struct{ io.Writer }
+
+func (w assignmentWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		return n, errors.Join(ErrInterrupted, err)
+	}
+	return n, nil
+}
+
 // 元数据与归档分帧，源码和制品在传输过程中无需全部载入内存。
 func writeFrame(w io.Writer, v any) error {
 	data, err := json.Marshal(v)
@@ -211,12 +225,26 @@ func (h *Hub) handle(w http.ResponseWriter, r *http.Request, action, id string) 
 		}
 		data.Timeout = time.Until(deadline)
 		w.Header().Set("Content-Type", "application/octet-stream")
-		if err = writeFrame(w, data); err == nil && directory != "" {
-			zip, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
+		stream := assignmentWriter{w}
+		if err = writeFrame(stream, data); err == nil && directory != "" {
+			zip, _ := gzip.NewWriterLevel(stream, gzip.BestSpeed)
 			err = dockerengine.WriteAgentSource(j.ctx, zip, directory)
 			if err == nil {
 				err = zip.Close()
 			}
+		}
+		// 小任务可能完全留在 HTTP 缓冲区，显式刷新才能及时发现对端断开。
+		if err == nil {
+			if flushErr := ctl.Flush(); flushErr != nil && !errors.Is(flushErr, http.ErrNotSupported) {
+				err = errors.Join(ErrInterrupted, flushErr)
+			}
+		}
+		if errors.Is(err, ErrInterrupted) && j.ctx.Err() == nil {
+			// 连接断开时请求上下文通常已取消，须在退出处理器前记录原始原因。
+			h.logger.WarnContext(ctx, "向构建机下发任务或源码中断", "operation", "agent_transfer", "agent_id", id, "task_id", j.id, "err", err)
+			j.closed = true
+			close(j.done)
+			return nil
 		}
 		if err != nil {
 			finish(Result{Failed: true})
