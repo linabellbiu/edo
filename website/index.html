@@ -182,8 +182,8 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="./styles.css?v=guides-1">
-  <script defer src="./main.js?v=deliver-1"></script>
+  <link rel="stylesheet" href="./styles.css?v=guides-2">
+  <script defer src="./main.js?v=deliver-2"></script>
 </head>
 <body id="top">
   <a href="#content" class="skip">跳到正文</a>
@@ -614,18 +614,34 @@
         </div>
       </div>
     </section>
-    <section class="wrap guides" id="guides" aria-labelledby="guides-title">
-      <h2 id="guides-title">使用指南</h2>
-      <div>
-        <a href="/guides/docker-compose/">用 Docker Compose 自托管 EDO<span aria-hidden="true">→</span></a>
-        <a href="/guides/private-runner/">内网构建机如何接入 CI/CD<span aria-hidden="true">→</span></a>
-        <a href="/guides/artifact-promotion/">制品晋级和 Compose 镜像回退<span aria-hidden="true">→</span></a>
-        <a href="/guides/kubernetes/">接入已有 Kubernetes 工作负载<span aria-hidden="true">→</span></a>
-      </div>
-    </section>
-    <section class="wrap faq" id="faq">
-      <h2>常见问题</h2>
-      <div>
+    <div class="wrap help">
+      <section class="guides" id="guides" aria-labelledby="guides-title">
+        <h2 id="guides-title">使用指南</h2>
+        <div class="guide-list">
+          <a href="/guides/docker-compose/">
+            <svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg>
+            用 Docker Compose 自托管 EDO
+            <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg>
+          </a>
+          <a href="/guides/private-runner/">
+            <svg class="icon" aria-hidden="true"><use href="#i-console"/></svg>
+            内网构建机如何接入 CI/CD
+            <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg>
+          </a>
+          <a href="/guides/artifact-promotion/">
+            <svg class="icon" aria-hidden="true"><use href="#i-pipeline"/></svg>
+            制品晋级和 Compose 镜像回退
+            <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg>
+          </a>
+          <a href="/guides/kubernetes/">
+            <svg class="icon" aria-hidden="true"><use href="#i-kubernetes"/></svg>
+            接入已有 Kubernetes 工作负载
+            <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg>
+          </a>
+        </div>
+      </section>
+      <section class="faq" id="faq" aria-labelledby="faq-title">
+        <h2 id="faq-title">常见问题</h2>
         <details>
           <summary>启动 EDO 需要什么环境？</summary>
           <p>EDO 支持 Linux 和 macOS，适用于 AMD64 和 ARM64。单机部署需要 Docker 与 Compose v2.24.0 或更高版本，分开部署需要 Compose v2.24.4 或更高版本。普通启动直接使用成品镜像，从源码构建时才需要 Buildx。</p>
@@ -721,8 +737,8 @@
           <summary>可以免费自托管吗？</summary>
           <p>可以。EDO 采用 AGPL-3.0 开源协议，源码和发行包均可在 GitHub 下载。</p>
         </details>
-      </div>
-    </section>
+      </section>
+    </div>
   </main>
   <footer id="docs">
     <div class="wrap">

@@ -244,7 +244,10 @@
     requestAnimationFrame(() => {
       scheduled = false;
       const atEnd = scrollY + innerHeight >= root.scrollHeight - 2;
-      const current = sections.filter(([, section]) => section.getBoundingClientRect().top <= innerHeight * .3 || atEnd).pop();
+      // 大屏下相邻锚点可能同时落在页底，优先标记仍在视口中的目标。
+      const linked = atEnd && sections.find(([link, section]) =>
+        link.hash === location.hash && section.getBoundingClientRect().top >= header.offsetHeight - 1);
+      const current = linked || sections.filter(([, section]) => section.getBoundingClientRect().top <= innerHeight * .3 || atEnd).pop();
       sections.forEach(([link]) => {
         if (link === current?.[0]) link.setAttribute('aria-current', 'location');
         else link.removeAttribute('aria-current');
@@ -255,6 +258,7 @@
     });
   }
   reduced.addEventListener('change', onScroll);
+  window.addEventListener('hashchange', onScroll);
   window.addEventListener('scroll', onScroll, { passive: true });
   root.classList.add('ready');
   openLinkedDetail();
@@ -269,6 +273,6 @@
         enter(target, 0, 18);
       });
     });
-    document.querySelectorAll('.stage, .features a, .setup-content, .faq').forEach(section => reveal.observe(section));
+    document.querySelectorAll('.stage, .features a, .setup-content, .help').forEach(section => reveal.observe(section));
   }
 })();
