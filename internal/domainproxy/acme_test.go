@@ -205,9 +205,41 @@ func TestACMEProtectsExistingRecordsAndCleansOnCancellation(t *testing.T) {
 		t.Fatal("厂商写入已成功但响应超时，应精确回收本次验证值")
 	}
 	dns.afterWrite = nil
-	if !errors.Is(run(), errChallenge) || len(dns.rows) != 0 || dns.deletes != 2 {
+	if !errors.Is(run(), ErrChallenge) || len(dns.rows) != 0 || dns.deletes != 2 {
 		t.Fatal("取消后应独立清理临时记录")
 	}
+}
+
+func TestACMEWaitsForPublicationBeforeQuery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		key, _, err := generateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		dns := &challengeDNS{}
+		client := &acme.Client{Key: key}
+		issuer := NewIssuer()
+		start := time.Now()
+		var first time.Time
+		issuer.lookups = []txtLookup{func(_ context.Context, fqdn string) ([]string, error) {
+			if first.IsZero() {
+				first = time.Now()
+			}
+			return nil, &net.DNSError{Name: fqdn, IsNotFound: true}
+		}}
+		run := func(ctx context.Context) error {
+			return issuer.validateDNS(ctx, client, dns, demoSite().Name, "example.test.", "", &acme.Challenge{Token: "test"})
+		}
+		if err := run(t.Context()); !errors.Is(err, ErrChallenge) || first.Sub(start) != 12*time.Second || time.Since(start) != 2*time.Minute {
+			t.Fatalf("首次查询或传播上限错误 %v %v %v", err, first.Sub(start), time.Since(start))
+		}
+		first = time.Time{}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := run(ctx); !errors.Is(err, context.DeadlineExceeded) || !first.IsZero() || len(dns.rows) != 0 || dns.deletes != 2 {
+			t.Fatalf("等待期间取消应立即清理本次记录，不能发出查询 %v", err)
+		}
+	})
 }
 
 func TestACMEOnlyUsesConfiguredResolvers(t *testing.T) {

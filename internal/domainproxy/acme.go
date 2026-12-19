@@ -29,8 +29,8 @@ type RecordProvider interface {
 
 var (
 	errIssue            = errors.New("签发证书失败，请检查签发机构及域名验证配置")
-	errChallenge        = errors.New("证书验证记录尚未生效，请检查域名解析")
-	errChallengeCleanup = errors.New("证书验证记录未能安全清理，请核对托管状态")
+	ErrChallenge        = errors.New("未查到本次证书验证记录，请检查 DNS 传播和解析器缓存")
+	ErrChallengeCleanup = errors.New("证书验证记录未能安全清理，请核对托管状态")
 )
 
 func generateKey() (*ecdsa.PrivateKey, string, error) {
@@ -58,11 +58,13 @@ func NewAccountKey() (string, error) {
 type txtLookup func(context.Context, string) ([]string, error)
 
 type Issuer struct {
-	lookups []txtLookup
+	lookups      []txtLookup
+	initialDelay time.Duration
 }
 
 func NewIssuer(servers ...netip.AddrPort) Issuer {
-	var issuer Issuer
+	// 厂商写入成功时权威服务器可能还没同步，立即查询会让所有递归解析器缓存 NXDOMAIN。
+	issuer := Issuer{initialDelay: 12 * time.Second}
 	for _, server := range servers {
 		resolver := &net.Resolver{
 			PreferGo: true,
@@ -93,7 +95,7 @@ func (i Issuer) checkTXT(ctx context.Context, fqdn, proof string) error {
 		go func() {
 			values, err := lookup(ctx, fqdn)
 			if err == nil && !slices.Contains(values, proof) {
-				err = errChallenge
+				err = ErrChallenge
 			}
 			results <- err
 		}()
@@ -133,7 +135,7 @@ func (i Issuer) Issue(ctx context.Context, c Config, name, zone string, dns Reco
 	if err != nil {
 		// 厂商响应和 ACME 的 problem detail 可能包含敏感内容，仅记录操作和错误类型。
 		slog.ErrorContext(ctx, "申请应用域名证书失败", "domain", name, "err", diagnose(err))
-		for _, safe := range []error{ErrConflict, errChallengeCleanup, errChallenge} {
+		for _, safe := range []error{ErrConflict, ErrChallengeCleanup, ErrChallenge} {
 			if errors.Is(err, safe) {
 				return nil, safe
 			}
@@ -263,7 +265,7 @@ func (i Issuer) validateDNS(ctx context.Context, a *acme.Client, dns RecordProvi
 		defer cancel()
 		if err := cleanupTXT(clean, dns, zone, record); err != nil {
 			slog.ErrorContext(clean, "清理证书验证记录失败", "domain", name, "err", diagnose(err))
-			result = errors.Join(result, errChallengeCleanup)
+			result = errors.Join(result, ErrChallengeCleanup)
 		}
 	}()
 	if _, err = dns.AppendRecords(ctx, zone, []libdns.Record{record}); err != nil {
@@ -271,17 +273,26 @@ func (i Issuer) validateDNS(ctx context.Context, a *acme.Client, dns RecordProvi
 	}
 	wait, stop := context.WithTimeout(ctx, 2*time.Minute)
 	defer stop()
+	select {
+	case <-wait.Done():
+		return &issueFailure{"等待验证记录同步", wait.Err()}
+	case <-time.After(i.initialDelay):
+	}
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
+	var lastErr error
 	for {
 		err := i.checkTXT(wait, fqdn, proof)
 		if err == nil {
 			break
 		}
+		if wait.Err() == nil || lastErr == nil {
+			lastErr = err
+		}
 		select {
 		case <-wait.Done():
-			slog.WarnContext(ctx, "等待证书验证记录生效失败", "domain", name, "custom_resolvers", len(i.lookups), "err", err)
-			return &issueFailure{"等待验证记录生效", errChallenge}
+			slog.WarnContext(ctx, "等待证书验证记录生效失败", "domain", name, "custom_resolvers", len(i.lookups), "err", lastErr)
+			return &issueFailure{"等待验证记录生效", ErrChallenge}
 		case <-tick.C:
 		}
 	}

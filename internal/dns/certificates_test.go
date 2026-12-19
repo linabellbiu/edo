@@ -18,6 +18,16 @@ import (
 
 type certificateGrants map[string]bool
 
+func TestCertificateChallengeErrorPrecedesRenewalSummary(t *testing.T) {
+	err := errors.Join(ErrRenew, domainproxy.ErrChallenge, errors.New("internal"))
+	if RegistrationError(err) != domainproxy.ErrChallenge.Error() {
+		t.Fatal("证书状态应说明验证记录尚未生效")
+	}
+	if RegistrationError(errors.Join(err, domainproxy.ErrChallengeCleanup)) != domainproxy.ErrChallengeCleanup.Error() {
+		t.Fatal("需要清理验证记录时应优先提示")
+	}
+}
+
 func (g certificateGrants) HasPermission(_ context.Context, _ *model.User, p string) (bool, error) {
 	return g[p], nil
 }

@@ -39,7 +39,8 @@ var (
 )
 
 func RegistrationError(err error) string {
-	for _, e := range []error{ErrCertificate, ErrCertificateInUse, ErrCertificateExists, ErrCertificateBusy, ErrCertificatePermission, ErrCertificateScope, ErrCertificatePending,
+	for _, e := range []error{domainproxy.ErrChallengeCleanup, domainproxy.ErrChallenge,
+		ErrCertificate, ErrCertificateInUse, ErrCertificateExists, ErrCertificateBusy, ErrCertificatePermission, ErrCertificateScope, ErrCertificatePending,
 		domainproxy.ErrSyncTarget, domainproxy.ErrSyncCertificate, domainproxy.ErrSyncConflict, domainproxy.ErrSyncPermission, domainproxy.ErrSyncReload, domainproxy.ErrSyncFailed,
 		ErrPolicy, ErrTerms, ErrInUse, ErrVersion, ErrUnavailable, ErrBinding, ErrLabel, ErrLocalAddress, ErrTarget, ErrInactive, ErrProtected, ErrChanged, ErrGatewayHost, ErrRenew, ErrRouting, ErrDomainDisabled, ErrDomainNotFound, ErrProviderAccountOff, ErrTokenRebindRequired, ErrRecordExists} {
 		if errors.Is(err, e) {
