@@ -180,6 +180,53 @@ test('HTTP 仓库必须提供带风险提示的显式勾选，HTTPS 和 SSH 不�
   }
 })
 
+test('Gitee 的 SSH 地址与访问令牌冲突时不发送请求，用户确认切换平台后重新选择凭据', async () => {
+  const { state, requests } = formHarness({ section: 'repositories' })
+  Object.assign(state.repoForm, {
+    name: 'demo', provider: 'gitea', clone_url: 'git@gitee.com:team/demo.git',
+    auth_type: 'token', credential_id: 'original', api_credential_id: 'original-api',
+  })
+  assert.equal(state.repositoryAuthError.value, 'repositoryForm.tokenOnSSH')
+  assert.equal(state.suggestedRepositoryPlatform.value.label, 'Gitee')
+  assert.equal(state.repoForm.provider, 'gitea')
+  await state.testRepository()
+  await state.save()
+  assert.equal(requests.length, 0)
+  state.useSuggestedRepositoryPlatform()
+  assert.equal(state.repoForm.provider, 'gitee')
+  assert.equal(state.repoForm.credential_id, '')
+  assert.equal(state.repoForm.api_credential_id, '')
+  assert.equal(state.repoForm.clone_url, 'git@gitee.com:team/demo.git')
+  state.repoForm.clone_url = 'https://gitee.com/team/demo.git'
+  state.repoForm.credential_id = 'replacement'
+  assert.equal(state.repositoryAuthError.value, '')
+  assert.equal(state.suggestedRepositoryPlatform.value, undefined)
+  await state.testRepository()
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].payload.credential_id, 'replacement')
+  assert.equal(requests[0].payload.provider, 'gitee')
+})
+
+test('应用内新建仓库拒绝 HTTPS 搭配私钥，使用 SSH 后允许独立的平台 API 令牌', async () => {
+  const { state, requests } = formHarness()
+  state.createApplicationRepository()
+  Object.assign(state.repoForm, {
+    name: 'demo', provider: 'gitea', auth_type: 'ssh_key', credential_id: 'ssh', api_credential_id: 'api',
+    clone_url: 'https://gitee.com.example.org/team/demo.git',
+  })
+  assert.equal(state.suggestedRepositoryPlatform.value, undefined)
+  assert.equal(state.repositoryAuthError.value, 'repositoryForm.keyOnHTTP')
+  await state.testRepository()
+  await state.save()
+  assert.equal(requests.length, 0)
+  state.repoForm.clone_url = 'ssh://git@gitee.com.example.org:2222/team/demo.git'
+  assert.equal(state.repositoryAuthError.value, '')
+  await state.save()
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].payload.auth_type, 'ssh_key')
+  assert.equal(requests[0].payload.api_credential_id, 'api')
+})
+
 test('编辑仓库替换凭据后，连接测试和保存均按新凭据读取账号', async () => {
   const { state, requests } = formHarness({ section: 'repositories' })
   state.edit({ id: 'repo', name: 'demo', provider: 'gitee', auth_type: 'token', username: 'old-user', credential_id: 'old',

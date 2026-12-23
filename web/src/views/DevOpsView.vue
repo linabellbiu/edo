@@ -211,6 +211,41 @@ const appForm=reactive({name:'',description:'',repository_id:'',workflow_templat
 const repoForm=reactive({name:'',provider:'github',clone_url:'',default_branch:'main',auth_type:'none',username:'',credential_id:'',api_credential_id:'',allow_insecure_http:false})
 let initialRepositoryForm:typeof repoForm|undefined
 const repositoryUsesHTTP=computed(()=>/^http:\/\//i.test(repoForm.clone_url.trim()))
+const repositoryPlatforms=[
+ {value:'github',label:'GitHub',host:'github.com'},
+ {value:'gitlab',label:'GitLab',host:'gitlab.com'},
+ {value:'gitea',label:'Gitea',host:'gitea.com'},
+ {value:'gitee',label:'Gitee',host:'gitee.com'},
+ {value:'generic',label:'Git'},
+]
+const repositoryEndpoint=computed(()=>{
+ const address=repoForm.clone_url.trim()
+ const scp=/^[\w.-]+@([\w.-]+):\S+$/.exec(address)
+ if(scp)return {protocol:'ssh:',hostname:scp[1].toLowerCase()}
+ if(!/^(?:https?|ssh):\/\//i.test(address))return
+ try{
+  const {protocol,hostname}=new URL(address)
+  return {protocol,hostname:hostname.toLowerCase()}
+ }catch{return undefined}
+})
+const suggestedRepositoryPlatform=computed(()=>{
+ const host=repositoryEndpoint.value?.hostname
+ if(!host||repoForm.provider==='generic')return
+ return repositoryPlatforms.find(item=>item.host===host&&item.value!==repoForm.provider)
+})
+function useSuggestedRepositoryPlatform(){
+ const platform=suggestedRepositoryPlatform.value
+ if(!platform||saving.value||testing.value)return
+ repoForm.provider=platform.value
+ repoForm.credential_id=''
+ repoForm.api_credential_id=''
+}
+const repositoryAuthError=computed(()=>{
+ const protocol=repositoryEndpoint.value?.protocol
+ if(protocol==='ssh:'&&repoForm.auth_type==='token')return t('repositoryForm.tokenOnSSH')
+ if((protocol==='https:'||protocol==='http:')&&repoForm.auth_type==='ssh_key')return t('repositoryForm.keyOnHTTP')
+ return ''
+})
 const creatingApplicationRepository=ref(false)
 const credentialCreation=reactive({open:false,target:'git' as 'git'|'api',provider:'github',authType:'token' as Credential['auth_type']})
 const formSection=computed(()=>creatingApplicationRepository.value?'repositories':props.section)
@@ -1743,6 +1778,7 @@ function edit(row:ResourceRecord){
 }
 async function save(){
  if(saving.value||testing.value||credentialCreation.open||!formOpen.value||!canUseResourceForm())return
+ if(formSection.value==='repositories'&&repositoryAuthError.value)return
  const request=startResourceFormRequest()
  saving.value=true
  try{
@@ -2049,7 +2085,7 @@ function repositoryAddressChanged(){
  repoForm.api_credential_id=''
 }
 async function testRepository(){
- if(testing.value||saving.value||!formOpen.value||!canUseResourceForm()||!auth.canAny(['repository.execute']))return
+ if(testing.value||saving.value||!formOpen.value||!canUseResourceForm()||!auth.canAny(['repository.execute'])||repositoryAuthError.value)return
  const request=startResourceFormRequest('repository.execute')
  testing.value=true
  try{
@@ -3363,8 +3399,16 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 <template v-if="formSection==='repositories'">
  <div class="form-grid">
   <a-form-item label="名称" required><a-input v-model:value="repoForm.name"/></a-form-item>
-  <a-form-item label="平台"><a-select v-model:value="repoForm.provider" :options="['github','gitlab','gitea','gitee','generic'].map(value=>({value,label:value}))"/></a-form-item>
-  <a-form-item class="span2" label="Git 地址" required><a-input v-model:value="repoForm.clone_url" @change="repositoryAddressChanged"/></a-form-item>
+  <a-form-item label="平台" :validate-status="suggestedRepositoryPlatform?'warning':undefined">
+   <a-select v-model:value="repoForm.provider" :options="repositoryPlatforms"/>
+   <template v-if="suggestedRepositoryPlatform" #help>
+    {{ suggestedRepositoryPlatform.host }}
+    <a-button type="link" size="small" :disabled="saving||testing" @click="useSuggestedRepositoryPlatform">{{ t('repositoryForm.switchProvider',{provider:suggestedRepositoryPlatform.label}) }}</a-button>
+   </template>
+  </a-form-item>
+  <a-form-item class="span2" label="Git 地址" required :help="repositoryAuthError||undefined" :validate-status="repositoryAuthError?'error':undefined">
+   <a-input v-model:value="repoForm.clone_url" @change="repositoryAddressChanged"/>
+  </a-form-item>
   <a-form-item v-if="repositoryUsesHTTP" class="span2">
    <a-checkbox v-model:checked="repoForm.allow_insecure_http">{{ t('repositoryForm.allowHttp') }}</a-checkbox>
    <small class="field-hint">{{ t('repositoryForm.httpWarning') }}</small>
@@ -3427,7 +3471,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
  </div>
  <a-alert v-if="registryTested" type="success" show-icon message="镜像仓库登录测试成功"/>
 </template>
-</a-form><template #footer><div class="drawer-actions"><a-button :disabled="saving||testing" @click="closeForm">{{ creatingApplicationRepository?t('applicationForm.backToApplication'):'取消' }}</a-button><a-button v-if="formSection==='repositories'&&auth.canAny(['repository.execute'])" :loading="testing" :disabled="saving" @click="testRepository">测试连接</a-button><a-button v-if="props.section==='image-registries'&&auth.canAny([`${sectionPermission}.execute`])" :loading="testing" @click="testRegistry">测试登录</a-button><a-button v-if="canSaveCurrent" type="primary" :loading="saving" :disabled="testing||(props.section==='image-registries'&&!registryTested)" @click="save">保存</a-button></div></template></a-drawer>
+</a-form><template #footer><div class="drawer-actions"><a-button :disabled="saving||testing" @click="closeForm">{{ creatingApplicationRepository?t('applicationForm.backToApplication'):'取消' }}</a-button><a-button v-if="formSection==='repositories'&&auth.canAny(['repository.execute'])" :loading="testing" :disabled="saving||!!repositoryAuthError" @click="testRepository">测试连接</a-button><a-button v-if="props.section==='image-registries'&&auth.canAny([`${sectionPermission}.execute`])" :loading="testing" @click="testRegistry">测试登录</a-button><a-button v-if="canSaveCurrent" type="primary" :loading="saving" :disabled="testing||(formSection==='repositories'&&!!repositoryAuthError)||(props.section==='image-registries'&&!registryTested)" @click="save">保存</a-button></div></template></a-drawer>
 <GitCredentialDrawer v-model:open="credentialCreation.open" :provider="credentialCreation.provider" :auth-type="credentialCreation.authType" :project-id="applicationOwnerEditing&&creatingApplicationRepository?applicationOwnerProjectID:undefined" lock-context @saved="repositoryCredentialSaved"/>
 <ApplicationTemplateMarket v-if="templateMarketOpen&&canUseMarket&&section==='applications'" :application-id="deliveryApplicationID" :applications="applications" :templates="workflowTemplates" :templates-pending="resourcePending['workflow-templates']" :templates-error="resourceErrors['workflow-templates']" :can-configure="canConfigureDelivery" @retry="retryResourceReads(['workflow-templates'])" @close="templateMarketOpen=false" @configure="configureDelivery" @created="deliveryCreated"/>
 <DeliveryWorkflowDrawer v-model:open="deliveryOpen" :application-id="deliveryApplicationID" :application-name="applications.find(item=>item.id===deliveryApplicationID)?.name" :initial-name="deliveryWorkflowName" :initial-kind="typeof route.query.delivery_kind==='string'?route.query.delivery_kind as DeliveryKind:undefined" :initial-cluster="typeof route.query.cluster==='string'?route.query.cluster:undefined" :initial-namespace="typeof route.query.namespace==='string'?route.query.namespace:undefined" :initial-workload="typeof route.query.workload==='string'?route.query.workload:undefined" :initial-container="typeof route.query.container==='string'?route.query.container:undefined" @created="deliveryCreated"/>

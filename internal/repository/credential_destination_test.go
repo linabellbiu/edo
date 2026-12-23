@@ -9,6 +9,43 @@ import (
 	"edo/internal/model"
 )
 
+func TestRepositoryRejectsSSHKeyOnHTTPSUpdate(t *testing.T) {
+	service, _ := newRepositoryTestService(t)
+	ctx := t.Context()
+	input := Input{Name: "编辑仓库", Provider: model.GitProviderGeneric, CloneURL: "https://git.example.com/team/demo.git", AuthType: model.GitAuthNone}
+	repo, err := service.Create(ctx, "owner", input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.AuthType = model.GitAuthSSHKey
+	if _, err := service.Update(ctx, "owner", repo.ID, input); !errors.Is(err, ErrGitAuthProtocol) {
+		t.Fatalf("HTTPS 地址不应允许 SSH 私钥，实际错误 %v", err)
+	}
+	stored, err := service.Find(ctx, repo.ID)
+	if err != nil || stored.AuthType != model.GitAuthNone {
+		t.Fatalf("拒绝更新后原仓库认证方式应保持不变，错误 %v", err)
+	}
+}
+
+func TestStoredRepositoryRejectsTokenOnSSHBeforeDecryption(t *testing.T) {
+	service, db := newRepositoryTestService(t)
+	ctx := t.Context()
+	repo, err := service.Create(ctx, "owner", Input{
+		Name: "旧仓库", Provider: model.GitProviderGitee, CloneURL: "https://git.example.com/team/demo.git", AuthType: model.GitAuthNone,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(repo).Updates(map[string]any{
+		"clone_url": "ssh://git@git.example.com:2222/team/demo.git", "auth_type": model.GitAuthToken, "credential_ciphertext": "invalid",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.TestConnection(ctx, repo.ID); !errors.Is(err, ErrGitAuthProtocol) {
+		t.Fatalf("旧仓库应在解密前报告协议不匹配，实际错误 %v", err)
+	}
+}
+
 func TestRepositoryDestinationChangeCannotReuseOtherOwnersPersonalToken(t *testing.T) {
 	service, db := newRepositoryTestService(t)
 	ctx := context.Background()

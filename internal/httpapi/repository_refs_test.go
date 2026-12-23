@@ -15,6 +15,25 @@ import (
 	"edo/internal/repository"
 )
 
+func TestRepositoryRejectsTokenOnSSHBeforeCredentialLookup(t *testing.T) {
+	router, closeTest := newAuthTestRouter(t)
+	defer closeTest()
+	cookie := loginForDepartmentTest(t, router, "admin")
+	input := map[string]string{
+		"name": "仓库连接", "provider": "gitea", "auth_type": "token",
+		"clone_url": "git@gitee.com:example/demo.git", "credential_id": "unavailable",
+	}
+	for _, path := range []string{"/api/v1/repositories/test", "/api/v1/repositories"} {
+		res := performJSONRequest(t, router, http.MethodPost, path, input, cookie)
+		var body errorResponse
+		if res.Code != http.StatusBadRequest || json.Unmarshal(res.Body.Bytes(), &body) != nil ||
+			body.Code != "repository_auth_mismatch" || body.Message != repository.ErrGitAuthProtocol.Error() ||
+			!strings.Contains(body.Message, "HTTPS") || !strings.Contains(body.Message, "SSH 私钥") {
+			t.Fatalf("%s 未明确指出 Git 地址与认证方式冲突，状态 %d，响应 %s", path, res.Code, res.Body.String())
+		}
+	}
+}
+
 func TestWorkflowRepositoryRefsRequireConfiguredGitCredential(t *testing.T) {
 	const commit = "abcdef0123456789abcdef0123456789abcdef01"
 	const token = "test-git-reader-only"

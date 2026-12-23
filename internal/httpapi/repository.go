@@ -173,6 +173,8 @@ func (h repositoryHandler) writeTestError(c *gin.Context, operation string, err 
 // Git 服务端拒绝访问不代表 EDO 登录失效。连接测试和流水线引用查询使用相同的安全提示。
 func writeRepositoryConnectionError(c *gin.Context, err error) bool {
 	switch {
+	case errors.Is(err, repository.ErrGitAuthProtocol):
+		writeError(c, http.StatusBadRequest, "repository_auth_mismatch", repository.ErrGitAuthProtocol.Error())
 	case errors.Is(err, repository.ErrInvalidCredential):
 		writeError(c, http.StatusBadRequest, "invalid_credential", repository.ErrInvalidCredential.Error())
 	case errors.Is(err, repository.ErrRepositoryNotFound):
@@ -192,6 +194,8 @@ func writeRepositoryConnectionError(c *gin.Context, err error) bool {
 func (h repositoryHandler) writeServiceError(c *gin.Context, operation string, err error) {
 	h.logger.Warn("代码仓库操作失败", "operation", operation, "request_id", requestIDFrom(c), "repository_id", c.Param("id"), "err", err)
 	switch {
+	case errors.Is(err, repository.ErrGitAuthProtocol):
+		writeError(c, http.StatusBadRequest, "repository_auth_mismatch", repository.ErrGitAuthProtocol.Error())
 	case errors.Is(err, repository.ErrCredentialRebindRequired):
 		writeError(c, http.StatusBadRequest, "repository_credential_rebind_required", repository.ErrCredentialRebindRequired.Error())
 	case errors.Is(err, repository.ErrInvalidRepositoryName):

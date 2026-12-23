@@ -33,6 +33,22 @@ func repositoryCredentialDestination(rawURL string) (credentialDestination, erro
 	return destination, nil
 }
 
+// 在读取凭据前检查 Git 传输协议。独立的平台 API 令牌不参与 Git 认证。
+func validateGitAuthProtocol(cloneURL string, authType model.GitAuthType) error {
+	if authType == model.GitAuthNone {
+		return nil
+	}
+	destination, err := repositoryCredentialDestination(cloneURL)
+	if err != nil {
+		return ErrInvalidRepository
+	}
+	if (destination.protocol == "ssh" && authType == model.GitAuthToken) ||
+		(destination.protocol != "ssh" && authType == model.GitAuthSSHKey) {
+		return ErrGitAuthProtocol
+	}
+	return nil
+}
+
 func credentialsNeedRebinding(existing *model.GitRepository, input Input) bool {
 	if existing == nil {
 		return false

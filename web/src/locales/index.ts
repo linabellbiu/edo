@@ -54,6 +54,9 @@ export const messages = {
     applicationForm: { createRepository: '创建代码仓库', backToApplication: '返回应用', repositoryCreated: '代码仓库已创建并选中' },
     repositoryForm: {
       allowHttp: '允许 HTTP（仅可信内网）', httpWarning: 'HTTP 不会加密仓库内容或凭据。',
+      switchProvider: '改用 {provider}',
+      tokenOnSSH: '访问令牌请使用 HTTPS 地址。保留 SSH 地址时，请选择 SSH 私钥。',
+      keyOnHTTP: 'SSH 私钥请使用 SSH 地址。使用 HTTPS 地址时，请选择访问令牌。',
       gitAuthentication: 'Git 认证', gitCredential: 'Git 凭据', gitCredentialHint: '用于拉取代码和查询分支、Tag。供其他成员或他们创建的应用使用时，请选项目令牌。',
       apiToken: '平台 API 令牌（可选）', createApiToken: '创建平台 API 令牌', apiReusePlaceholder: '留空则复用 Git 凭据中的 Token', apiTokenPlaceholder: '需要读取私有 PR/MR 时选择 Token',
       apiReuseHint: '用于读取 PR/MR。留空使用上面的 Git Token。',
@@ -336,6 +339,9 @@ export const messages = {
     applicationForm: { createRepository: 'Create repository', backToApplication: 'Back to application', repositoryCreated: 'Repository created and selected' },
     repositoryForm: {
       allowHttp: 'Allow HTTP (trusted networks only)', httpWarning: 'HTTP does not encrypt repository data or credentials.',
+      switchProvider: 'Switch to {provider}',
+      tokenOnSSH: 'Use an HTTPS URL with an access token, or choose an SSH private key for this SSH URL.',
+      keyOnHTTP: 'Use an SSH URL with a private key, or choose an access token with an HTTPS URL.',
       gitAuthentication: 'Git authentication', gitCredential: 'Git credential', gitCredentialHint: 'Used to fetch code and list branches and tags. Choose a project token for other members or apps they created.',
       apiToken: 'Platform API token (optional)', createApiToken: 'Create platform API token', apiReusePlaceholder: 'Leave blank to reuse the Git token', apiTokenPlaceholder: 'Select a token to read private PRs/MRs',
       apiReuseHint: 'Used to read PR/MR information. Leave blank to reuse the Git token above; select a separate token only if you need different API credentials.',

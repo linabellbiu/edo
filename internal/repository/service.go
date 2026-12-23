@@ -35,6 +35,7 @@ var (
 	ErrRepositoryInUse          = errors.New("代码仓库仍被应用绑定，请先更换相关应用的仓库或删除相关应用")
 	ErrRepositoryRunning        = errors.New("代码仓库仍有未结束的流水线或待回写的检查结果，请处理完成后再删除")
 	ErrInvalidCredential        = errors.New("代码仓库凭据配置无效")
+	ErrGitAuthProtocol          = errors.New("Git 地址与认证方式不匹配。使用访问令牌请填写 HTTPS 地址，使用 SSH 私钥请填写 SSH 地址")
 	ErrCredentialRebindRequired = errors.New("更换代码仓库地址后，请重新提供凭据或选择本人保存的令牌")
 	ErrKnownHostsRequired       = errors.New("SSH 仓库必须配置可信 known_hosts 文件")
 	ErrPullRequestMetadata      = errors.New("无法读取可靠的 PR/MR 分支元数据")
@@ -733,10 +734,6 @@ func (s *Service) TestInput(ctx context.Context, actorID string, input Input) (R
 	if err := normalizeRepositoryFields(&input); err != nil {
 		return RefResult{}, err
 	}
-	cloneURL, err := validateCloneURL(input.CloneURL, input.AllowInsecureHTTP)
-	if err != nil {
-		return RefResult{}, err
-	}
 
 	credentialValue := ""
 	switch input.AuthType {
@@ -777,7 +774,7 @@ func (s *Service) TestInput(ctx context.Context, actorID string, input Input) (R
 	}
 
 	return s.git.ListRefs(ctx, model.GitRepository{
-		Provider: input.Provider, CloneURL: cloneURL, AuthType: input.AuthType, Username: input.Username,
+		Provider: input.Provider, CloneURL: input.CloneURL, AuthType: input.AuthType, Username: input.Username,
 	}, credentialValue)
 }
 
@@ -813,6 +810,9 @@ func (s *Service) VisibleCredentialIDs(ctx context.Context, userID string, repos
 }
 
 func (s *Service) resolveCredential(ctx context.Context, repository *model.GitRepository) (string, error) {
+	if err := validateGitAuthProtocol(repository.CloneURL, repository.AuthType); err != nil {
+		return "", err
+	}
 	if repository.CredentialID != nil && *repository.CredentialID != "" {
 		if s.credentials == nil {
 			return "", ErrInvalidCredential
@@ -867,11 +867,6 @@ func (s *Service) normalizeInput(ctx context.Context, actorID, id string, existi
 	if err := normalizeRepositoryFields(&input); err != nil {
 		return normalizedInput{}, err
 	}
-	cloneURL, err := validateCloneURL(input.CloneURL, input.AllowInsecureHTTP)
-	if err != nil {
-		return normalizedInput{}, err
-	}
-	input.CloneURL = cloneURL
 	if err := validateCredentialDestination(existing, input); err != nil {
 		slog.WarnContext(ctx, "代码仓库目的地变化需要重新绑定凭据", "operation", "repository_credential_destination", "actor_user_id", actorID, "repository_id", id, "err", err)
 		return normalizedInput{}, err
@@ -908,6 +903,7 @@ func (s *Service) normalizeInput(ctx context.Context, actorID, id string, existi
 		if input.AuthType == model.GitAuthSSHKey && !strings.Contains(credential, "PRIVATE KEY") {
 			return normalizedInput{}, ErrInvalidCredential
 		}
+		var err error
 		credentialCiphertext, err = s.secrets.Encrypt(credential, credentialAAD(id))
 		if err != nil {
 			return normalizedInput{}, fmt.Errorf("加密代码仓库凭据失败: %w", err)
@@ -971,7 +967,12 @@ func normalizeRepositoryFields(input *Input) error {
 		!validProvider(input.Provider) || !validAuthType(input.AuthType) {
 		return ErrInvalidRepository
 	}
-	return nil
+	cloneURL, err := validateCloneURL(input.CloneURL, input.AllowInsecureHTTP)
+	if err != nil {
+		return err
+	}
+	input.CloneURL = cloneURL
+	return validateGitAuthProtocol(cloneURL, input.AuthType)
 }
 
 func credentialProviderCompatible(saved, repository model.GitProvider) bool {
