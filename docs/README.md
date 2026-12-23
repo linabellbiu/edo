@@ -13,7 +13,7 @@
 | [测试说明](testing.md) | 测试分层、CI 任务与本地验证命令 |
 | [应用与交付](unified-delivery.md) | 统一发布模型、多镜像 Compose 与资源生命周期 |
 | [流水线检查](delivery-checks.md) | 项目边界、变量与密钥、报告、安全扫描与环境保护 |
-| [交付操作](delivery-workbench.md) | 概览、快速发布、权限诊断与制品晋级 |
+| [交付操作](delivery-workbench.md) | 概览、权限诊断与制品晋级 |
 | [版本与回退](application-versions.md) | 版本比较、实例用量、晋级与 Compose 镜像回退 |
 | [流水线任务配置](pipeline-task-configuration.md) | 各类流水线任务的配置项 |
 | [自动注册域名](application-domains.md) | 流水线注册域名、权限与回收 |

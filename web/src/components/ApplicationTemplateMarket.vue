@@ -17,7 +17,6 @@ const deploymentOptions = [
 ] as const
 interface Profile { ref:string; commit_sha:string; markers:string[]; compose_path?:string }
 const props=defineProps<{
-  mode:'quick'|'templates'
   applicationId?:string
   applications:ApplicationOption[]
   templates:Workflow[]
@@ -91,8 +90,7 @@ async function detect(){
 }
 watch(()=>[selectedApp.value?.id,selectedApp.value?.repository_id].join('/'),()=>{
  lookup?.abort();detectError.value='';detecting.value=false;profile.value=undefined
- if(props.mode==='quick')void detect()
-},{immediate:true})
+})
 void loadPresets()
 
 function configure(){
@@ -117,7 +115,7 @@ async function create(){
 </script>
 
 <template>
- <a-drawer open :title="mode==='quick'?'快速发布':'应用模板市场'" width="min(780px, 100vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving" @close="!saving&&emit('close')">
+ <a-drawer open title="应用模板市场" width="min(780px, 100vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving" @close="!saving&&emit('close')">
   <a-form layout="vertical">
    <div class="market-grid">
     <a-form-item label="应用" required>

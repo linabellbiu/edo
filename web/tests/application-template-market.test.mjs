@@ -5,7 +5,7 @@ import {componentHarness} from './acceptanceHarness.mjs'
 const settle=async()=>{await vue.nextTick();await new Promise(resolve=>setImmediate(resolve));await vue.nextTick()}
 function market(t,detect,repository=true){
  const auth=vue.reactive({user:{id:'actor',project_id:'p',permissions:['application.read','workflow.read','workflow.create',...(repository?['repository.read']:[])]},canAny(codes){return codes.some(code=>this.user.permissions.includes(code))}})
- const props=vue.reactive({applicationId:'one',mode:'quick',applications:[{id:'one',project_id:'p',is_active:true,repository_id:'r'},{id:'two',project_id:'p',is_active:true,repository_id:'r2'},{id:'foreign',owner_project_id:'elsewhere',is_active:true}],templates:[{id:'shared',name:'内网测试',revision:4,stages:[{name:'检查'}],is_active:true},{id:'disabled',is_active:false}]})
+ const props=vue.reactive({applicationId:'one',applications:[{id:'one',project_id:'p',is_active:true,repository_id:'r'},{id:'two',project_id:'p',is_active:true,repository_id:'r2'},{id:'foreign',owner_project_id:'elsewhere',is_active:true}],templates:[{id:'shared',name:'内网测试',revision:4,stages:[{name:'检查'}],is_active:true},{id:'disabled',is_active:false}]})
  const h=componentHarness('../src/components/ApplicationTemplateMarket.vue',{props,api:{
    get:async()=>({data:{workflow_presets:['blank','go-host','docker-compose','nodejs-kubernetes','docker-container','docker-kubernetes','python-host']
     .map(key=>({key,name:key,steps:[{name:'镜像构建'}]}))}}),
@@ -14,9 +14,11 @@ function market(t,detect,repository=true){
  t.after(h.stop)
  return {...h,props,auth}
 }
-test('快速发布识别仓库，按匹配顺序展示且只在操作者确认时创建草稿',async t=>{
+test('模板市场按需识别仓库，只在操作者确认时创建草稿',async t=>{
  const h=market(t,()=>({data:{markers:['go.mod','Dockerfile'],compose_path:'docker-compose.yml'}}))
  await settle()
+ assert.equal(h.requests.some(req=>req.path.endsWith('/delivery-profile')),false)
+ await h.state.detect()
  assert.deepEqual(h.state.allowedApps.value.map(item=>item.id),['one','two'])
  assert.deepEqual(h.state.builtinOptions.value.map(item=>[item.name,item.icon]),[['Docker','docker'],['Docker Compose','docker'],['K8s','kubernetes']])
  assert.equal(h.state.recommendedID.value,'docker-compose')
@@ -30,6 +32,7 @@ test('快速发布识别仓库，按匹配顺序展示且只在操作者确认�
 })
 test('没有仓库查看权限仍可选项目模板，过期版本与停用模板不能提交',async t=>{
  const h=market(t,()=>{throw Error('不应调仓库')},false); await settle()
+ await h.state.detect()
  h.state.group.value='project'
  assert.equal(h.state.builtinOptions.value.length,0)
  assert.deepEqual(h.state.projectOptions.value.map(v=>v.id),['shared'])
@@ -46,8 +49,10 @@ test('切换应用废弃迟到识别结果，撤权关闭市场',async t=>{
  const first=new Promise(resolve=>finish=resolve)
  const h=market(t,path=>path.includes('/one/')?first:{data:{markers:['go.mod']}})
  await settle()
+ const pending=h.state.detect()
  h.state.app.value='two';await settle()
- finish({data:{markers:['Dockerfile']}});await settle()
+ await h.state.detect()
+ finish({data:{markers:['Dockerfile']}});await pending
  assert.equal(h.state.recommendedID.value,'')
  assert.equal(h.state.detectedFiles.value,'')
  h.auth.user.permissions=[];await settle()
@@ -60,6 +65,7 @@ test('切换应用废弃迟到识别结果，撤权关闭市场',async t=>{
 test('搜索支持 K8s 全称和任务名，筛选隐藏的选项不允许提交',async t=>{
  const h=market(t,()=>({data:{markers:['package.json','Dockerfile']}}))
  await settle()
+ await h.state.detect()
  assert.equal(h.state.recommendedID.value,'docker-container')
  h.state.group.value='preset'
  assert.equal(h.state.projectOptions.value.length,0)

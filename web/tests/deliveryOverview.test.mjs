@@ -55,13 +55,42 @@ test('首页各区块独立加载并按项目和权限隔离，延迟返回不�
   assert.equal(pending.length, 2)
 })
 
-test('首页快速发布只允许具备应用及流水线草稿权限的用户进入', async t => {
-  const h = componentHarness('../src/views/OverviewView.vue', {
-    codes: ['application.read', 'workflow.read', 'workflow.create'],
-    modules: { vue: { ...vue, onMounted() {}, onBeforeUnmount() {} }, '@/stores/system': { useSystemStore: () => ({}) } },
+function openLegacyRelease(t, permissions) {
+  const h = componentHarness('../src/views/DevOpsView.vue', {
+    props: { section: 'applications' },
+    query: { delivery_kind: 'quick', application: 'app' },
+    ...permissions,
+    modules: {
+      '@/api/delivery': loadFrontend('../src/api/delivery.ts'),
+      '@/utils/deploymentInstances': loadFrontend('../src/utils/deploymentInstances.ts'),
+    },
+    globals: { document: { hidden: true } },
   })
   t.after(h.stop)
-  assert.equal(h.state.canConfigureDelivery.value, true)
-  await h.state.quickRelease()
-  assert.deepEqual(h.replacements.at(-1), { path: '/applications', query: { delivery_kind: 'quick' } })
+  h.state.consumeDeliveryRequest()
+  return h
+}
+
+test('旧快速发布链接不打开抽屉，工作负载关联与项目模板仍分别校验权限', async t => {
+  const h = openLegacyRelease(t, { codes: ['application.read', 'workflow.read', 'workflow.create'] })
+  assert.equal(h.state.templateMarketOpen.value, false)
+  assert.equal(h.state.deliveryOpen.value, false)
+  h.route.query.delivery_kind = 'kubernetes'
+  await vue.nextTick()
+  assert.equal(h.state.deliveryOpen.value, false)
+  h.route.query.delivery_kind = 'templates'
+  await vue.nextTick()
+  assert.equal(h.state.templateMarketOpen.value, true)
+  assert.equal(h.state.deliveryApplicationID.value, 'app')
+  assert.deepEqual(h.replacements.at(-1), { query: { application: 'app' } })
+})
+
+test('有交付权限的用户打开旧链接不会误入 Docker 配置，仍能关联 Kubernetes 工作负载', async t => {
+  const h = openLegacyRelease(t, { superuser: true })
+  assert.equal(h.state.deliveryOpen.value, false)
+  assert.equal(h.state.templateMarketOpen.value, false)
+  h.route.query.delivery_kind = 'kubernetes'
+  await vue.nextTick()
+  assert.equal(h.state.deliveryOpen.value, true)
+  assert.equal(h.state.deliveryApplicationID.value, 'app')
 })

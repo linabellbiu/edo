@@ -21,7 +21,7 @@ import WorkloadScalePanel from '@/components/WorkloadScalePanel.vue'
 import ApplicationWorkloadResources from '@/components/ApplicationWorkloadResources.vue'
 import { applicationPodLogPath, readApplicationPods, workloadIdentity, type ApplicationWorkload } from '@/utils/applicationWorkload'
 import { kubeErrorMessage, kubeSnapshotPending } from '@/api/kubernetes'
-import type {DeliveryKind} from '@/api/delivery'
+import {deliveryKinds, type DeliveryKind} from '@/api/delivery'
 import type {WorkflowResponse} from '@/types/pipeline'
 import BuildPlanWorkspace from '@/components/BuildPlanWorkspace.vue'
 import ResourceDetailDrawer from '@/components/ResourceDetailDrawer.vue'
@@ -75,26 +75,25 @@ const {t,locale}=useI18n()
 const {t:rollbackT}=useI18n({messages:{'zh-CN':{rollback:deploymentRollbackZh},'en-US':{rollback:deploymentRollbackEn}}})
 const deliveryOpen=ref(false), deliveryApplicationID=ref(''), deliveryWorkflowName=ref('')
 const canConfigureDelivery=computed(()=>['application.read','application.update','workflow.read','workflow.create','deployment_plan.create','deployment_plan.read','build_plan.read','cluster.read','deployment.read'].every(permission=>auth.canAny([permission])))
-const templateMarket=ref<'quick'|'templates'>()
+const templateMarketOpen=ref(false)
 const canUseMarket=computed(()=>['application.read','workflow.read','workflow.create'].every(permission=>auth.canAny([permission])))
-function showMarket(mode:'quick'|'templates',applicationID=''){
- if(!canUseMarket.value)return
- deliveryApplicationID.value=applicationID;templateMarket.value=mode
-}
 function configureDelivery(applicationID='',workflowName=''){
- templateMarket.value=undefined
+ templateMarketOpen.value=false
  deliveryApplicationID.value=applicationID
  deliveryWorkflowName.value=workflowName
  deliveryOpen.value=true
 }
-async function deliveryCreated(result:WorkflowResponse){templateMarket.value=undefined;await refresh();await router.push({path:'/pipeline-plans/editor',query:{application:result.workflow.application_id,workflow:result.workflow.id}})}
+async function deliveryCreated(result:WorkflowResponse){templateMarketOpen.value=false;await refresh();await router.push({path:'/pipeline-plans/editor',query:{application:result.workflow.application_id,workflow:result.workflow.id}})}
 function consumeDeliveryRequest(){
  if(props.section!=='applications')return
  const kind=route.query.delivery_kind,app=typeof route.query.application==='string'?route.query.application:''
- if(kind==='quick'||kind==='templates'){
-  showMarket(kind,app)
+ if(kind==='templates'){
+  if(canUseMarket.value){
+   deliveryApplicationID.value=app
+   templateMarketOpen.value=true
+  }
   const query={...route.query};delete query.delivery_kind;void router.replace({query})
- }else if(kind&&canConfigureDelivery.value)configureDelivery(app)
+ }else if(typeof kind==='string'&&deliveryKinds.some(value=>value===kind)&&canConfigureDelivery.value)configureDelivery(app)
 }
 
 interface Repository extends ResourceRecord{id:string;name:string;provider:string;clone_url:string;default_branch:string;is_active:boolean;auth_type:string;username?:string;allow_insecure_http:boolean;has_credential?:boolean;credential_id?:string;api_credential_id?:string}
@@ -2870,7 +2869,6 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
       <a-select v-model:value="applicationFilter" :options="applicationFilterOptions" :aria-label="t('applicationWorkspace.filterLabel')" class="apps-status-filter" @change="persistApplicationBrowsingPreferences"/>
     </template>
     <RefreshControl :model-value="applicationRefreshMode" :refreshing="applicationManualRefreshing" :refresh-disabled="loading" :errors="resourceStatusErrors" :pending="resourceStatusPending" :labels="resourceLabels" @update:model-value="setApplicationRefreshMode" @refresh="manuallyRefreshApplications" @retry="retryResourceReads"/>
-    <a-button v-if="canUseMarket" @click="showMarket('quick')">快速发布</a-button>
     <a-button v-if="canCreate" type="primary" @click="create"><Plus :size="15"/>{{ t('applicationWorkspace.create') }}</a-button>
   </PageToolbar>
   <a-table v-if="visibleApplicationCards.length" class="apps-table resource-list-table" size="small" table-layout="fixed"
@@ -2909,11 +2907,10 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
         <button v-if="canReadApplicationConfiguration" type="button" :class="{'is-selected':applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='environment'}" :aria-label="t('applicationWorkspace.environmentConfiguration')+'：'+card.application.name" :aria-expanded="applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='environment'" :aria-controls="applicationDetailsOpen(card.application.id)?`application-details-${card.application.id}`:undefined" @click="toggleApplicationDetails(card,'environment')"><Settings2 :size="14" aria-hidden="true"/>{{ t('applicationWorkspace.environmentVariables') }}</button>
         <button v-if="canManageDomain(card.application)" type="button" :aria-label="t('applicationDomain.title')+' · '+card.application.name" @click="openApplicationDomain(card.application)"><Globe2 :size="14" aria-hidden="true"/>{{ t('applicationDomain.title') }}</button>
       </div>
-      <ResourceRowActions v-else-if="column.key==='actions'" :more="canReadVersions||canUpdate||canDeleteApplication(card.application)||canAssignApplication(card.application)||(canUseMarket&&ownsApplication(card.application)&&card.application.is_active)" :loading="resourceMutationID===card.application.id">
+      <ResourceRowActions v-else-if="column.key==='actions'" :more="canReadVersions||canUpdate||canDeleteApplication(card.application)||canAssignApplication(card.application)" :loading="resourceMutationID===card.application.id">
         <a-button v-if="canExecute" size="small" :loading="checkingApplicationIDs[card.application.id]" :disabled="card.sync.live" @click="checkApplicationUpdates(card.application)">{{ t('applicationCard.checkUpdates') }}</a-button>
         <template #more>
           <a-menu-item v-if="canReadVersions" @click="toggleApplicationDetails(card,'versions')">发布版本</a-menu-item>
-          <a-menu-item v-if="canUseMarket&&ownsApplication(card.application)&&card.application.is_active" @click="showMarket('quick',card.application.id)">快速发布</a-menu-item>
           <a-menu-item v-if="canUpdate" @click="edit(card.application)">{{ t('applicationCard.modify') }}</a-menu-item>
           <a-menu-item v-if="canUpdate" :disabled="Boolean(resourceMutationID)" @click="confirmResourceStatus(card.application)"><Power :size="14" aria-hidden="true"/>{{ t(card.application.is_active?'delivery.disable':'delivery.enable') }}</a-menu-item>
           <a-menu-item v-if="canAssignApplication(card.application)" :disabled="Boolean(resourceMutationID)" @click="openApplicationAssignment(card.application)"><FolderInput :size="14" aria-hidden="true"/>{{ t('applicationAssignment.title') }}</a-menu-item>
@@ -3397,7 +3394,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 </template>
 </a-form><template #footer><div class="drawer-actions"><a-button :disabled="saving||testing" @click="closeForm">{{ creatingApplicationRepository?t('applicationForm.backToApplication'):'取消' }}</a-button><a-button v-if="formSection==='repositories'&&auth.canAny(['repository.execute'])" :loading="testing" :disabled="saving" @click="testRepository">测试连接</a-button><a-button v-if="props.section==='image-registries'&&auth.canAny([`${sectionPermission}.execute`])" :loading="testing" @click="testRegistry">测试登录</a-button><a-button v-if="canSaveCurrent" type="primary" :loading="saving" :disabled="testing||(props.section==='image-registries'&&!registryTested)" @click="save">保存</a-button></div></template></a-drawer>
 <GitCredentialDrawer v-model:open="credentialCreation.open" :provider="credentialCreation.provider" :auth-type="credentialCreation.authType" :project-id="applicationOwnerEditing&&creatingApplicationRepository?applicationOwnerProjectID:undefined" lock-context @saved="repositoryCredentialSaved"/>
-<ApplicationTemplateMarket v-if="templateMarket&&canUseMarket&&section==='applications'" :mode="templateMarket" :application-id="deliveryApplicationID" :applications="applications" :templates="workflowTemplates" :templates-pending="resourcePending['workflow-templates']" :templates-error="resourceErrors['workflow-templates']" :can-configure="canConfigureDelivery" @retry="retryResourceReads(['workflow-templates'])" @close="templateMarket=undefined" @configure="configureDelivery" @created="deliveryCreated"/>
+<ApplicationTemplateMarket v-if="templateMarketOpen&&canUseMarket&&section==='applications'" :application-id="deliveryApplicationID" :applications="applications" :templates="workflowTemplates" :templates-pending="resourcePending['workflow-templates']" :templates-error="resourceErrors['workflow-templates']" :can-configure="canConfigureDelivery" @retry="retryResourceReads(['workflow-templates'])" @close="templateMarketOpen=false" @configure="configureDelivery" @created="deliveryCreated"/>
 <DeliveryWorkflowDrawer v-model:open="deliveryOpen" :application-id="deliveryApplicationID" :application-name="applications.find(item=>item.id===deliveryApplicationID)?.name" :initial-name="deliveryWorkflowName" :initial-kind="typeof route.query.delivery_kind==='string'?route.query.delivery_kind as DeliveryKind:undefined" :initial-cluster="typeof route.query.cluster==='string'?route.query.cluster:undefined" :initial-namespace="typeof route.query.namespace==='string'?route.query.namespace:undefined" :initial-workload="typeof route.query.workload==='string'?route.query.workload:undefined" :initial-container="typeof route.query.container==='string'?route.query.container:undefined" @created="deliveryCreated"/>
 <DeploymentRollbackModal v-model:open="rollbackDialog.open" :sourceID="rollbackDialog.sourceID" :records="deployments" :canExecute="canReadDeployments&&canControlDeployments" @accepted="acceptRollbackRecord" @completed="completeRollbackRecord"/>
 <a-modal v-model:open="manualPicker.open" :title="t('manualRun.title')" :confirm-loading="saving" :ok-button-props="{disabled:!manualPicker.applicationID||!manualPicker.workflowID}" :ok-text="t('manualRun.chooseVersion')" @ok="continueManualPicker" @cancel="resetManualFlow">

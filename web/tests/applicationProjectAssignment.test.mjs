@@ -177,7 +177,7 @@ test('界面使用分配语义与多选项目，不保留迁移资源选择、�
   assert.match(modal, /type="checkbox"/); assert.match(modal, /<template #footer>/)
   assert.doesNotMatch(modal, /project-resource-transfers|include_dependencies|history_count|previewAction/)
   for (const source of [devops, projects]) { assert.match(source, /ApplicationProjectAssignmentModal/); assert.doesNotMatch(source, /ProjectResourceTransferModal|projectTransfer\.title|applicationMoved/) }
-  assert.ok(devops.includes(':more="canReadVersions||canUpdate||canDeleteApplication(card.application)||canAssignApplication(card.application)||(canUseMarket&&ownsApplication(card.application)&&card.application.is_active)"'))
+  assert.ok(devops.includes(':more="canReadVersions||canUpdate||canDeleteApplication(card.application)||canAssignApplication(card.application)"'))
   assert.match(devops, /v-if="canAssignApplication\(card.application\)" :disabled="Boolean\(resourceMutationID\)" @click="openApplicationAssignment\(card.application\)"/)
   assert.match(devops, /v-if="canReadVersions" @click="toggleApplicationDetails\(card,'versions'\)"/)
   assert.match(projects, /application\.assign/)

@@ -5,16 +5,10 @@ import { RefreshCw } from 'lucide-vue-next'
 
 import PageToolbar from '@/components/PageToolbar.vue'
 import ProjectDeliveryOverview from '@/components/ProjectDeliveryOverview.vue'
-import { useAuthStore } from '@/stores/auth'
-import { useRouter } from 'vue-router'
 import { useSystemStore } from '@/stores/system'
 
 const system = useSystemStore()
-const auth = useAuthStore()
-const router = useRouter()
 const overview = ref<InstanceType<typeof ProjectDeliveryOverview>>()
-const canConfigureDelivery = computed(() => ['application.read', 'workflow.read', 'workflow.create'].every(permission => auth.canAny([permission])))
-const quickRelease = () => router.push({ path: '/applications', query: { delivery_kind: 'quick' } })
 const { t } = useI18n()
 const manualRefreshing = ref(false)
 const history = ref<Array<number | null>>([])
@@ -82,7 +76,6 @@ onBeforeUnmount(() => { disposed = true; window.clearInterval(timer) })
       <template #filters><span class="overview-sync-status">基础服务上次同步 {{ system.updatedAt?.toLocaleTimeString('zh-CN', { hour12: false }) || '—' }}</span></template>
       <div class="overview-refresh">
         <span class="overview-sync-status" role="status">{{ system.failed ? t(system.ready ? 'dashboard.syncFailedStale' : 'dashboard.syncFailed') : '' }}</span>
-        <a-button v-if="canConfigureDelivery" type="primary" @click="quickRelease">快速发布</a-button>
         <a-button :loading="manualRefreshing" @click="refresh(true)"><RefreshCw :size="15" />{{ t('common.refresh') }}</a-button>
       </div>
     </PageToolbar>
