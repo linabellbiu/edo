@@ -94,6 +94,8 @@ test('应用列表使用共用工具栏：下拉筛选居左，刷新菜单与�
   assert.ok(refresh,'右侧使用带更新间隔菜单的刷新控件')
   assert.ok(toolbar.children.indexOf(refresh)>toolbar.children.indexOf(filters),'视觉及键盘顺序沿用模板声明')
   assert.ok(toolbar.loc.source.includes("applicationWorkspace.create"),'创建应用操作仍保留')
+  assert.equal(toolbar.children.filter(node=>node.tag==='a-button'&&node.loc.source.includes('快速发布')).length,1,'工具栏保留一个快速发布入口')
+  assert.doesNotMatch(toolbar.loc.source, /应用模板市场|showMarket\('templates'\)/,'模板选择收在快速发布中')
   assert.doesNotMatch(toolbar.loc.source, /ResourceLoadStatus|applicationCard\.autoRefresh|edo-segmented-tabs/,'删除独立同步状态、自动更新标记及旧分段筛选')
 })
 test('凭据、环境、登录方式、部署方案列表同样把操作栏放进卡片顶部', () => {

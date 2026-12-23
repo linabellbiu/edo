@@ -2870,7 +2870,6 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
       <a-select v-model:value="applicationFilter" :options="applicationFilterOptions" :aria-label="t('applicationWorkspace.filterLabel')" class="apps-status-filter" @change="persistApplicationBrowsingPreferences"/>
     </template>
     <RefreshControl :model-value="applicationRefreshMode" :refreshing="applicationManualRefreshing" :refresh-disabled="loading" :errors="resourceStatusErrors" :pending="resourceStatusPending" :labels="resourceLabels" @update:model-value="setApplicationRefreshMode" @refresh="manuallyRefreshApplications" @retry="retryResourceReads"/>
-    <a-button v-if="canUseMarket" @click="showMarket('templates')">应用模板市场</a-button>
     <a-button v-if="canUseMarket" @click="showMarket('quick')">快速发布</a-button>
     <a-button v-if="canCreate" type="primary" @click="create"><Plus :size="15"/>{{ t('applicationWorkspace.create') }}</a-button>
   </PageToolbar>
