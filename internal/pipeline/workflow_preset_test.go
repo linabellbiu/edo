@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -81,6 +82,79 @@ func TestCreateDockerWorkflowTemplateDoesNotRequireLanguageRuntime(t *testing.T)
 	build := stages[0].Tasks[0].Config
 	if build.RuntimeImage != "" || build.ToolchainLanguage != "" || build.ToolchainVersion != "" {
 		t.Fatalf("通用 Docker 模板不应绑定语言工具链: %+v", build)
+	}
+	plan := stages[1].Tasks[0].Config.InlineDeploymentPlan
+	if plan == nil || plan.Kind != model.DeploymentPlanDocker || plan.DeploymentTarget == nil || plan.DeploymentTarget.Platform != model.DeploymentDocker || plan.Script != "" {
+		t.Fatalf("Docker 容器模板应使用原生容器部署: %+v", plan)
+	}
+}
+
+func TestDockerPresetApplicationDrafts(t *testing.T) {
+	service, db, _, repoID := newPipelineTestService(t)
+	ctx := deliveryTestContext()
+	app, err := service.CreateApplication(ctx, "admin", ApplicationInput{Name: "preset_drafts", RepositoryID: repoID, EmptyWorkflow: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		key      string
+		name     string
+		kind     model.DeploymentPlanKind
+		platform model.DeploymentPlatform
+	}{
+		{"docker-container", "Docker", model.DeploymentPlanDocker, model.DeploymentDocker},
+		{"docker-compose", "Docker Compose", model.DeploymentPlanComposeStack, model.DeploymentSSH},
+		{"docker-kubernetes", "K8s", model.DeploymentPlanKubernetes, model.DeploymentKubernetes},
+	} {
+		t.Run(test.key, func(t *testing.T) {
+			result, err := service.CreateApplicationWorkflow(ctx, app.ID, "admin", WorkflowCreateInput{PresetKey: test.key, Draft: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var draft model.ReleaseWorkflow
+			if err := db.First(&draft, "uuid = ?", result.Workflow.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if draft.Name != test.name {
+				t.Fatalf("应用草稿默认名称为 %q，期望 %q", draft.Name, test.name)
+			}
+			tasks := workflowTasks(draft.Stages)
+			if draft.IsActive || len(draft.Stages) != 2 || len(tasks) != 2 || tasks[0].Type != model.WorkflowNodeBuild || tasks[1].Type != model.WorkflowNodeDeploy {
+				t.Fatal("应用发布草稿应停用并依次包含镜像构建和部署")
+			}
+			build := tasks[0].Config
+			if build.InlineBuild == nil || build.InlineBuild.Kind != model.BuildPlanDockerfile || build.InlineBuild.DockerfilePath != "Dockerfile" ||
+				build.InlineBuild.RuntimeImage != "" || build.RuntimeImage != "" || build.ToolchainLanguage != "" || build.ToolchainVersion != "" {
+				t.Fatalf("通用镜像构建应使用 Dockerfile 且不绑定语言工具链: %+v", build)
+			}
+			deploy := tasks[1].Config
+			plan := deploy.InlineDeploymentPlan
+			if deploy.DeploymentSource != "inline" || plan == nil || plan.Kind != test.kind || plan.DeploymentTarget == nil || plan.DeploymentTarget.Platform != test.platform || plan.Script != "" {
+				t.Fatalf("部署任务应使用 %s 方式和 %s 平台: %+v", test.kind, test.platform, plan)
+			}
+			want := &model.DeploymentExecutionConfig{DeploymentInputVersion: 1}
+			var source *model.WorkflowComposeSource
+			switch test.kind {
+			case model.DeploymentPlanComposeStack:
+				source = &model.WorkflowComposeSource{Kind: "repository", Path: "compose.yaml"}
+				want.Compose = &model.ComposeDeploymentSettings{TagVariable: "${EDO_IMAGE_TAG}"}
+			case model.DeploymentPlanKubernetes:
+				want.Kubernetes = model.DefaultKubernetesDeploymentSettings()
+			}
+			if !reflect.DeepEqual(plan.ExecutionConfig, want) || !reflect.DeepEqual(deploy.ComposeSource, source) {
+				t.Fatalf("草稿应保留对应部署默认值且不预绑定镜像: config=%+v source=%+v", plan.ExecutionConfig, deploy.ComposeSource)
+			}
+
+			customName := test.name + " 发布"
+			custom, err := service.CreateApplicationWorkflow(ctx, app.ID, "admin", WorkflowCreateInput{PresetKey: test.key, Draft: true, Name: customName})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if custom.Workflow.Name != customName {
+				t.Fatalf("用户填写的流水线名称被改为 %q", custom.Workflow.Name)
+			}
+		})
 	}
 }
 

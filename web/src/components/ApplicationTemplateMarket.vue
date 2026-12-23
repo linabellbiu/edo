@@ -1,13 +1,20 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
+import { Check } from 'lucide-vue-next'
 import client from '@/api/client'
 import { apiErrorMessage } from '@/api/resources'
+import RuntimeBrandIcon from '@/components/RuntimeBrandIcon.vue'
 import { useAuthStore } from '@/stores/auth'
 import type { Workflow, WorkflowResponse } from '@/types/pipeline'
 
 interface ApplicationOption { id:string; name:string; is_active:boolean; repository_id:string; project_id?:string; owner_project_id?:string; access_project_id?:string }
-interface Preset { key:string; name:string; category:string; steps:Array<{name:string}> }
+interface Preset { key:string; steps:Array<{name:string}> }
+const deploymentOptions = [
+ { id:'docker-container', name:'Docker', icon:'docker' },
+ { id:'docker-compose', name:'Docker Compose', icon:'docker' },
+ { id:'docker-kubernetes', name:'K8s', icon:'kubernetes' },
+] as const
 interface Profile { ref:string; commit_sha:string; markers:string[]; compose_path?:string }
 const props=defineProps<{
   mode:'quick'|'templates'
@@ -39,30 +46,28 @@ const options=(signal:AbortSignal)=>({signal,headers:{'X-EDO-Project-ID':project
 watch(scope,()=>{if(!current())emit('close')},{flush:'sync'})
 onBeforeUnmount(()=>{lookup?.abort();lifetime.abort()})
 
-const recommendations=computed(()=>{
- const result=new Set<string>(), detected=profile.value
- if(!detected)return result
- if(detected.compose_path)result.add('docker-compose')
- if(detected.markers.includes('Dockerfile'))result.add('docker-container')
- const language:Record<string,string>={'go.mod':'go','package.json':'nodejs','pyproject.toml':'python','requirements.txt':'python','setup.py':'python'}
- for(const file of detected.markers){
-  const key=language[file]
-  if(key)result.add(key+(detected.markers.includes('Dockerfile')?'-kubernetes':'-host'))
- }
- return result
+const hasDockerfile=computed(()=>profile.value?.markers.includes('Dockerfile'))
+const detectedFiles=computed(()=>[hasDockerfile.value && 'Dockerfile',profile.value?.compose_path].filter(Boolean).join('、'))
+const recommendedID=computed(()=>profile.value?.compose_path?'docker-compose':hasDockerfile.value?'docker-container':'')
+function matches(...terms:string[]){
+ return terms.join(' ').toLowerCase().includes(query.value.trim().toLowerCase())
+}
+const builtinOptions=computed(()=>{
+ if(group.value==='project')return []
+ return deploymentOptions.flatMap(option=>{
+  const preset=presets.value.find(item=>item.key===option.id)
+  if(!preset||!matches(option.name,option.icon,...preset.steps.map(step=>step.name)))return []
+  return [{...option,kind:'preset' as const,key:'preset:'+option.id}]
+ })
 })
-const entries=computed(()=>{
- const builtin=presets.value.map(item=>({
-  key:'preset:'+item.key, id:item.key, kind:'preset', name:item.name, steps:item.steps.map(step=>step.name), revision:0, recommended:recommendations.value.has(item.key),
+const projectOptions=computed(()=>group.value==='preset'?[]:props.templates
+ .filter(item=>item.is_active)
+ .map(item=>({
+  key:'project:'+item.id+':'+item.revision, id:item.id, kind:'project' as const, name:item.name,
+  steps:(item.stages||[]).map(stage=>stage.name), revision:item.revision,
  }))
- const templates=props.templates.filter(item=>item.is_active).map(item=>({
-  key:'project:'+item.id+':'+item.revision, id:item.id, kind:'project', name:item.name, steps:(item.stages||[]).map(stage=>stage.name), revision:item.revision, recommended:false,
- }))
- const order=[...recommendations.value]
- return [...builtin,...templates].sort((a,b)=>Number(b.recommended)-Number(a.recommended)||(a.recommended?order.indexOf(a.id)-order.indexOf(b.id):0))
-})
-const visible=computed(()=>entries.value.filter(item=>(group.value==='all'||group.value===item.kind)&&[item.name,...item.steps].join(' ').toLowerCase().includes(query.value.trim().toLowerCase())))
-const choice=computed(()=>visible.value.find(item=>item.key===selected.value))
+ .filter(item=>matches(item.name,...item.steps)))
+const choice=computed(()=>[...builtinOptions.value,...projectOptions.value].find(item=>item.key===selected.value))
 async function loadPresets(){
  if(!current()||loading.value)return
  loading.value=true;loadingError.value=''
@@ -122,7 +127,7 @@ async function create(){
    </div>
    <div v-if="selectedApp && canDetect" class="market-detection">
     <a-button size="small" :disabled="saving" :loading="detecting" @click="detect">{{ profile||detectError?'重新识别':'识别仓库' }}</a-button>
-    <span v-if="profile">{{ profile.ref }} · {{ profile.commit_sha.slice(0,8) }} · {{ [...profile.markers,profile.compose_path].filter(Boolean).join('、') || '未识别出常用构建文件' }}</span>
+    <span v-if="profile">{{ profile.ref }} · {{ profile.commit_sha.slice(0,8) }} · {{ detectedFiles || '未识别到 Dockerfile 或 Compose 文件' }}</span>
     <span v-else-if="detectError" role="alert">{{ detectError }}</span>
    </div>
    <div class="market-filters">
@@ -134,15 +139,22 @@ async function create(){
    <div v-if="loadingError||templatesError" class="market-detection" role="alert">
     <span>{{ loadingError||templatesError }}</span><a-button size="small" @click="loadingError?loadPresets():emit('retry')">重试</a-button>
    </div>
-   <div v-if="visible.length" class="market-grid" role="group" aria-label="应用模板">
-    <button v-for="item in visible" :key="item.key" type="button" class="market-option" :aria-pressed="selected===item.key" :disabled="saving" @click="selected=item.key">
-     <span v-if="item.recommended" class="market-pick">仓库匹配</span>
-     <span v-else-if="item.kind==='project'">项目模板 · v{{ item.revision }}</span>
+   <div v-if="builtinOptions.length" class="market-platforms" role="group" aria-label="内置示例">
+    <button v-for="item in builtinOptions" :key="item.key" type="button" class="market-option market-platform" :aria-pressed="selected===item.key" :disabled="saving" @click="selected=item.key">
+     <RuntimeBrandIcon :kind="item.icon" :class="['platform-logo',item.icon]" />
+     <strong>{{ item.name }}</strong>
+     <span v-if="item.id===recommendedID" class="market-pick">仓库匹配</span>
+     <Check v-if="selected===item.key" class="market-check" :size="16" aria-hidden="true"/>
+    </button>
+   </div>
+   <div v-if="projectOptions.length" class="market-grid" role="group" aria-label="项目模板">
+    <button v-for="item in projectOptions" :key="item.key" type="button" class="market-option" :aria-pressed="selected===item.key" :disabled="saving" @click="selected=item.key">
+     <span>项目模板 · v{{ item.revision }}</span>
      <strong>{{ item.name }}</strong>
      <span>{{ item.steps.join(' → ') || '仅代码源' }}</span>
     </button>
    </div>
-   <a-empty v-else :description="loading||templatesPending?'正在读取模板':'没有匹配的模板'"/>
+   <a-empty v-if="!builtinOptions.length&&!projectOptions.length" :description="loading||templatesPending?'正在读取模板':'没有匹配的模板'"/>
   </a-form>
   <template #footer>
    <div class="edo-drawer-actions">
@@ -161,9 +173,24 @@ async function create(){
 .market-filters .ant-input-affix-wrapper {max-width:220px}
 .market-option {display:grid;gap:4px;padding:12px;border:1px solid var(--edo-border);border-radius:8px;text-align:start;background:var(--edo-surface);color:inherit;cursor:pointer;overflow-wrap:anywhere}
 .market-option span {font-size:12px;color:var(--edo-muted)}
-.market-option:hover,.market-option[aria-pressed=true] {border-color:var(--edo-primary)}
-.market-option[aria-pressed=true] {background:color-mix(in srgb,var(--edo-primary) 9%,var(--edo-surface))}
+.market-option:not(:disabled):hover {background:var(--edo-surface-soft)}
+.market-option[aria-pressed=true],.market-option[aria-pressed=true]:hover {background:var(--edo-primary-soft);color:var(--edo-nav-selected-color)}
+.market-option:disabled {cursor:not-allowed;opacity:.65}
 .market-option:focus-visible {outline:2px solid var(--edo-primary);outline-offset:2px}
-.market-option .market-pick {color:var(--edo-nav-selected-color)}
+.market-platforms {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.market-platforms + .market-grid {margin-top:16px}
+.market-platform {position:relative;justify-items:center;align-content:center;min-height:100px;gap:6px}
+.platform-logo {font-size:34px;color:#1685df}
+.platform-logo.kubernetes {font-size:30px;color:#3971d9}
+.market-check,.market-pick {position:absolute;top:8px}
+.market-check {right:8px}
+.market-option .market-pick {left:8px;color:var(--edo-nav-selected-color);font-size:11px}
 @media(max-width:620px){.market-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:560px){
+ .market-platforms {grid-template-columns:minmax(0,1fr)}
+ .market-platform {display:flex;align-items:center;min-height:54px;gap:10px;padding:8px 12px}
+ .platform-logo {width:30px;height:30px}
+ .market-pick,.market-check {position:static}
+ .market-check {margin-left:auto}
+}
 </style>

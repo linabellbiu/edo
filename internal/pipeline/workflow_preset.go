@@ -85,7 +85,7 @@ var workflowPresetDefinitions = []workflowPresetDefinition{
 
 func newDockerPreset(key, name string, compose, kubernetes bool) workflowPresetDefinition {
 	deployName := "Docker 容器部署"
-	description := "使用 Dockerfile 构建 OCI 镜像并部署到 Docker 容器；创建后直接配置镜像仓库、Dockerfile 和自定义部署脚本。"
+	description := "使用 Dockerfile 构建 OCI 镜像并部署到 Docker 容器。创建后配置镜像仓库、Dockerfile 和容器参数。"
 	if compose {
 		deployName = "Docker Compose 部署"
 		description = "使用 Dockerfile 构建 OCI 镜像并部署到 Compose 服务；创建后直接配置镜像仓库及 compose.yaml。"
@@ -201,7 +201,16 @@ func applyWorkflowPreset(workflow *model.ReleaseWorkflow, key string) error {
 	if !ok || preset.Key == workflowPresetBlank {
 		return ErrInvalidWorkflow
 	}
-	workflow.Name = preset.Name
+	switch preset.Key {
+	case "docker-container":
+		workflow.Name = "Docker"
+	case "docker-compose":
+		workflow.Name = "Docker Compose"
+	case "docker-kubernetes":
+		workflow.Name = "K8s"
+	default:
+		workflow.Name = preset.Name
+	}
 	workflow.Stages = buildWorkflowPresetStages(preset, defaultWorkflowRuntime(preset.language))
 	return nil
 }
@@ -295,12 +304,13 @@ func buildWorkflowPresetStages(preset workflowPresetDefinition, runtime Workflow
 			}
 			if node.Type == model.WorkflowNodeDeploy {
 				kind, platform := model.DeploymentPlanScript, model.DeploymentSSH
-				if preset.compose {
+				switch {
+				case preset.kubernetes:
+					kind, platform = model.DeploymentPlanKubernetes, model.DeploymentKubernetes
+				case preset.compose:
 					kind = model.DeploymentPlanComposeStack
-				}
-				if preset.kubernetes {
-					kind = model.DeploymentPlanKubernetes
-					platform = model.DeploymentKubernetes
+				case preset.docker:
+					kind, platform = model.DeploymentPlanDocker, model.DeploymentDocker
 				}
 				node.Config.DeploymentSource = "inline"
 				node.Config.InlineDeploymentPlan = &model.WorkflowDeploymentPlan{Name: node.Name, Kind: kind, TimeoutSeconds: 600, DeploymentTarget: &model.DeploymentTarget{Platform: platform}}
