@@ -322,6 +322,7 @@ test('仓库新建、编辑及应用内建表单共用的抽屉宽度不得超�
   assert.equal(directive(save, 'if'), 'canSaveCurrent')
   assert.equal(directive(save, 'bind', 'loading'), 'saving')
   assert.match(directive(save, 'bind', 'disabled'), /testing/)
+  assert.doesNotMatch(directive(save, 'bind', 'disabled'), /registryTested|canExecute/)
 })
 
 

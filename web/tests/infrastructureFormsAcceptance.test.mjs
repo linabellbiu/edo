@@ -143,22 +143,48 @@ test('主机组保存等待响应期间不重复提交',async t=>{
   assert.equal(h.state.groupSaving.value,false);assert.equal(h.state.groupDrawerOpen.value,false)
 })
 
-test('镜像仓库必须先真实测试，DockerHub地址固定且不允许HTTP，字段变更清除测试结果',async t=>{
+function registryDrawer(t,codes){
   const deployments=loadFrontend('../src/utils/deploymentInstances.ts')
-  const codes=['image_registry.read','image_registry.create','image_registry.execute']
-  const auth=vue.reactive({user:{id:'operator',department_id:'department-a',project_id:'project-a',permissions:codes},canAny(required){return required.some(code=>this.user.permissions.includes(code))}})
+  const auth=vue.reactive({authorizationReady:true,user:{id:'operator',department_id:'department-a',project_id:'project-a',permissions:codes},canAny(required){return required.some(code=>this.user.permissions.includes(code))}})
   const h=harness(t,'../src/views/DevOpsView.vue',{props:{section:'image-registries'},codes,modules:{'@/stores/auth':{useAuthStore:()=>auth},'@/utils/deploymentInstances':deployments},globals:{document:{hidden:true},localStorage:{getItem:()=> 'project-a'}}})
-  h.state.create();Object.assign(h.state.registryForm,{name:'镜像仓库',provider:'docker_hub',endpoint:'https://not-used.example',namespace:'team',username:'test-user',credential:'synthetic-registry-token',allow_insecure_http:true})
+  h.state.create()
+  return h
+}
+
+test('只有查看和创建权限可直接保存镜像仓库，不调用登录测试',async t=>{
+  const h=registryDrawer(t,['image_registry.read','image_registry.create'])
+  Object.assign(h.state.registryForm,{name:'镜像仓库',endpoint:'https://registry.example',namespace:'team'})
+  assert.equal(h.state.canSaveCurrent.value,true)
+  assert.equal(h.state.canExecute.value,false)
+  await h.state.testRegistry()
+  assert.equal(writes(h).length,0)
+  await h.state.save()
+  assert.deepEqual(writes(h).map(r=>[r.method,r.path,r.options.headers['X-EDO-Project-ID']]),[['post','/image-registries','project-a']])
+  assert.equal(h.state.formOpen.value,false)
+  assert.deepEqual(h.notifications.map(n=>n.kind),['success'])
+})
+
+test('镜像仓库执行权限不能替代创建权限',async t=>{
+  const h=registryDrawer(t,['image_registry.read','image_registry.execute'])
+  assert.equal(h.state.formOpen.value,false)
+  assert.equal(h.state.canSaveCurrent.value,false)
+  await h.state.save()
+  assert.equal(writes(h).length,0)
+})
+
+test('Docker Hub 登录测试可选，地址固定且不允许 HTTP，修改字段清除测试结果后仍可保存',async t=>{
+  const h=registryDrawer(t,['image_registry.read','image_registry.create','image_registry.execute'])
+  Object.assign(h.state.registryForm,{name:'镜像仓库',provider:'docker_hub',endpoint:'https://not-used.example',namespace:'team',username:'test-user',credential:'synthetic-registry-token',allow_insecure_http:true})
   await vue.nextTick()
-  await h.state.save();assert.equal(writes(h).length,0)
   const payload=h.state.registryRequestPayload()
   assert.equal(payload.endpoint,'');assert.equal(payload.allow_insecure_http,false)
   await h.state.testRegistry()
   assert.equal(writes(h)[0].path,'/image-registries/test');assert.equal(h.state.registryTested.value,true)
-  await h.state.save()
-  assert.equal(writes(h)[1].path,'/image-registries')
   h.state.registryForm.namespace='changed-team';await vue.nextTick()
   assert.equal(h.state.registryTested.value,false)
+  await h.state.save()
+  assert.deepEqual(writes(h).map(r=>r.path),['/image-registries/test','/image-registries'])
+  assert.equal(writes(h)[1].body.namespace,'changed-team')
 })
 
 test('总览只按实际健康检查计算可用性，保留最多24次页面采样',async t=>{

@@ -1820,7 +1820,6 @@ async function save(){
    method=editingID.value?'put':'post'
   }
   if(props.section==='image-registries'){
-   if(!registryTested.value){message.error('请先测试镜像仓库登录');return}
    endpoint='/image-registries';payload=registryRequestPayload()
   }
   const creatingDeliveryApplication=section==='applications'&&!editingID.value&&!appForm.workflow_template_id
@@ -3462,7 +3461,16 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
  </div>
  <a-alert v-if="registryTested" type="success" show-icon message="镜像仓库登录测试成功"/>
 </template>
-</a-form><template #footer><div class="drawer-actions"><a-button :disabled="saving||testing" @click="closeForm">{{ creatingApplicationRepository?t('applicationForm.backToApplication'):'取消' }}</a-button><a-button v-if="formSection==='repositories'&&auth.canAny(['repository.execute'])" :loading="testing" :disabled="saving||!!repositoryAuthError" @click="testRepository">测试连接</a-button><a-button v-if="props.section==='image-registries'&&auth.canAny([`${sectionPermission}.execute`])" :loading="testing" @click="testRegistry">测试登录</a-button><a-button v-if="canSaveCurrent" type="primary" :loading="saving" :disabled="testing||(formSection==='repositories'&&!!repositoryAuthError)||(props.section==='image-registries'&&!registryTested)" @click="save">保存</a-button></div></template></a-drawer>
+</a-form>
+<template #footer>
+ <div class="drawer-actions">
+  <a-button :disabled="saving||testing" @click="closeForm">{{ creatingApplicationRepository?t('applicationForm.backToApplication'):'取消' }}</a-button>
+  <a-button v-if="formSection==='repositories'&&auth.canAny(['repository.execute'])" :loading="testing" :disabled="saving||!!repositoryAuthError" @click="testRepository">测试连接</a-button>
+  <a-button v-if="formSection==='image-registries'&&canExecute" :loading="testing" :disabled="saving" @click="testRegistry">测试登录</a-button>
+  <a-button v-if="canSaveCurrent" type="primary" :loading="saving" :disabled="testing||(formSection==='repositories'&&!!repositoryAuthError)" @click="save">保存</a-button>
+ </div>
+</template>
+</a-drawer>
 <GitCredentialDrawer v-model:open="credentialCreation.open" :provider="credentialCreation.provider" :auth-type="credentialCreation.authType" :project-id="applicationOwnerEditing&&creatingApplicationRepository?applicationOwnerProjectID:undefined" lock-context @saved="repositoryCredentialSaved"/>
 <ApplicationTemplateMarket v-if="templateMarketOpen&&canUseMarket&&section==='applications'" :application-id="deliveryApplicationID" :applications="applications" :templates="workflowTemplates" :templates-pending="resourcePending['workflow-templates']" :templates-error="resourceErrors['workflow-templates']" :can-configure="canConfigureDelivery" @retry="retryResourceReads(['workflow-templates'])" @close="templateMarketOpen=false" @configure="configureDelivery" @created="deliveryCreated"/>
 <DeliveryWorkflowDrawer v-model:open="deliveryOpen" :application-id="deliveryApplicationID" :application-name="applications.find(item=>item.id===deliveryApplicationID)?.name" :initial-name="deliveryWorkflowName" :initial-kind="typeof route.query.delivery_kind==='string'?route.query.delivery_kind as DeliveryKind:undefined" :initial-cluster="typeof route.query.cluster==='string'?route.query.cluster:undefined" :initial-namespace="typeof route.query.namespace==='string'?route.query.namespace:undefined" :initial-workload="typeof route.query.workload==='string'?route.query.workload:undefined" :initial-container="typeof route.query.container==='string'?route.query.container:undefined" @created="deliveryCreated"/>
