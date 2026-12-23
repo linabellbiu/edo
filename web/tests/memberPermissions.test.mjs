@@ -107,25 +107,98 @@ test('个人设置不能授予超出委派范围的权限，保存及权限复�
   assert.deepEqual(events, [{name:'effect', args:['user.read','deny']}, {name:'effect', args:['user.read','inherit']}])
 })
 
-test('按资源、范围及来源筛选，查看变更时展示全部修改和高风险授权', async t => {
+function memberCatalog(t, {state, props}) {
+  const h = componentHarness('../src/components/PermissionCatalog.vue', {props: {
+    get rows() { return props.rows },
+    get disabled() { return state.locked.value },
+    canDelegate: props.canDelegate,
+    matches: state.matches,
+  }})
+  t.after(h.stop)
+  state.catalog.value = {resetFilters:h.state.resetFilters}
+  const visible = () => h.state.visibleGroups.value.flatMap(group =>
+    group.resources.flatMap(resource => resource.items.map(row => row.item.code)))
+  return {...h, visible}
+}
+
+test('共用目录按勾选、资源、范围及来源筛选，查看变更展示全部修改和高风险授权', t => {
   const rows = permissionRows(catalog, roles, ['dev'], {'repo.delete':'allow'}, {
     role_ids:['dev'], permission_overrides:{allow:[],deny:['repo.read']},
   })
-  const {state} = drawer(t, {rows})
-  assert.equal(state.groups.value.allowed.length, 2)
-  assert.equal(state.groups.value.unavailable.length, 2)
-  assert.equal(state.groups.value.personal.length, 1)
+  const member = drawer(t, {rows})
+  const {state} = member
+  const {state:browser, visible} = memberCatalog(t, member)
+  assert.equal(state.selectedCount.value, 2)
+  assert.equal(state.personalCount.value, 1)
+  browser.filter.value = 'checked'
+  assert.deepEqual(visible(), ['repo.read', 'repo.delete'])
+  browser.filter.value = 'unchecked'
+  assert.deepEqual(visible(), ['repo.write', 'user.read'])
+  state.selectView('personal')
+  assert.deepEqual(visible(), ['repo.delete'])
+  assert.equal(browser.details.value, true)
+  state.selectView('personal')
   assert.equal(state.newRisks.value[0].item.code, 'repo.delete')
   assert.equal(state.liftedDenials.value[0].item.code, 'repo.read')
   state.scope.value = 'platform'
-  assert.deepEqual(state.visible.value.map(r => r.item.code), ['user.read'])
-  state.resource.value = 'repository'
-  assert.equal(state.visible.value.length, 0)
+  assert.deepEqual(visible(), ['user.read'])
+  browser.resourceKey.value = 'repository'
+  assert.equal(visible().length, 0)
   state.scope.value = 'project'
-  state.query.value = '开发'
-  assert.deepEqual(state.visible.value.map(r => r.item.code), ['repo.read'])
-  await state.showPreview(1, true)
-  assert.deepEqual(state.visible.value.map(r => r.item.code), ['repo.read','repo.delete'])
+  browser.query.value = '开发'
+  assert.deepEqual(visible(), ['repo.read'])
+  state.selectView('changed')
+  assert.deepEqual(visible(), ['repo.read','repo.delete'])
+  assert.equal(browser.details.value, true)
+})
+
+test('成员勾选只提交与角色不同的规则，勾回原状态保留原有个人设置', t => {
+  const original = {role_ids:['dev'], permission_overrides:{allow:['repo.read'],deny:['repo.delete']}}
+  const effects = {'repo.read':'allow', 'repo.delete':'deny'}
+  const rows = () => permissionRows(catalog, roles, ['dev'], effects, original)
+  const member = drawer(t, {rows:rows()})
+  const {state, props, events} = member
+  const toggle = (code, checked, expected) => {
+    state.togglePermissions([code],checked)
+    assert.deepEqual(events.splice(0), [{name:'effect',args:[code,expected]}])
+    effects[code] = expected
+    props.rows = rows()
+  }
+  toggle('repo.read',false,'deny')
+  toggle('repo.read',true,'allow')
+  toggle('repo.delete',true,'allow')
+  toggle('repo.delete',false,'deny')
+  toggle('repo.write',true,'allow')
+  toggle('repo.write',false,'inherit')
+  assert.equal(state.hasChanges.value,false)
+})
+
+test('成员批量选择不固定角色授权，不改筛选外、未知或不可委派权限，撤权后拒绝迟到事件', t => {
+  const items = catalog.map(item=>({...item,group:'交付',resource:'repo'}))
+  const rows = permissionRows(items,roles,['dev'],{'old.deny':'deny'},{role_ids:['dev']})
+  const member = drawer(t,{rows})
+  const browser = memberCatalog(t,member)
+  const {state,props,events} = member
+  browser.state.query.value = '仓库'
+  const current = browser.state.visibleGroups.value[0].resources[0]
+  assert.ok(current.partial)
+  browser.state.toggle(current.items,true)
+  assert.deepEqual(browser.events,[{name:'toggle',args:[['repo.write','repo.delete'],true]}])
+  state.togglePermissions(...browser.events[0].args)
+  assert.deepEqual(events.splice(0),[
+    {name:'effect',args:['repo.write','allow']}, {name:'effect',args:['repo.delete','allow']},
+  ])
+  state.togglePermissions(['user.read','old.deny','unknown'],true)
+  props.disabled = true
+  state.togglePermissions(['repo.read'],false)
+  assert.deepEqual(events,[])
+  props.disabled = false
+  state.togglePermissions(['repo.read'],false)
+  assert.deepEqual(events,[{name:'effect',args:['repo.read','deny']}])
+  props.rows = permissionRows(items,roles,['dev'],{'repo.read':'deny'},{role_ids:['dev']})
+  assert.deepEqual(state.newDenials.value.map(row=>row.item.code),['repo.read'])
+  state.togglePermissions(['repo.read'],true)
+  assert.deepEqual(events.at(-1),{name:'effect',args:['repo.read','inherit']})
 })
 
 test('只调整项目也能核对变化，移出项目先确认，复核权限时作废确认', async t => {

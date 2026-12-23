@@ -91,76 +91,99 @@ test('角色保存被拒绝时保留抽屉及当前输入，不显示成功消�
   assert.deepEqual(h.notifications,[{kind:'error',value:'权限已变化'}])
 })
 
+// 同步实际目录组件的选择事件到角色表单，验证筛选后的保存内容。
+function roleCatalog(t, page) {
+  const child = componentHarness('../src/components/PermissionCatalog.vue', {props:{
+    get rows() { return page.roleRows.value },
+    get disabled() { return page.saving.value },
+    canDelegate:page.canDelegatePermission,
+  }})
+  t.after(child.stop)
+  const s = child.state
+  const toggle = (rows, checked) => {
+    s.toggle(rows, checked)
+    for (const event of child.events.splice(0)) {
+      assert.equal(event.name, 'toggle')
+      page.toggleRolePermissions(...event.args)
+    }
+  }
+  return { ...s, toggle }
+}
+
 test('权限分组批量勾选只改变可委派项，半选状态正确且不修改原角色',t=>{
-  const h=access(t,{codes:['role.update','user.read']})
-  const resource={key:'user',name:'用户',items:catalog.filter(item=>item.resource==='user')}
-  h.state.roleForm.permissions=[]
-  assert.equal(h.state.roleResourceChecked(resource),false)
-  h.state.toggleRoleResource(resource,true)
-  assert.deepEqual(h.state.roleForm.permissions,['user.read'])
-  assert.equal(h.state.roleResourceChecked(resource),true)
-  assert.equal(h.state.roleResourceIndeterminate(resource),false)
-  h.state.toggleRoleResource(resource,false)
-  assert.deepEqual(h.state.roleForm.permissions,[])
-  // 角色与项目解耦后，项目权限在角色编辑时不再被平台权限过滤；能否在项目中生效由成员资格控制。
-  const projectResource={key:'application',name:'应用',items:catalog.filter(item=>item.resource==='application')}
-  assert.equal(h.state.roleResourceChecked(projectResource),false)
-  h.state.toggleRoleResource(projectResource,true)
-  assert.deepEqual(h.state.roleForm.permissions,['application.read','application.create'])
+  const {state:page}=access(t,{codes:['role.update','user.read']})
+  const s=roleCatalog(t,page)
+  const resource=()=>s.visibleGroups.value[1].resources[0]
+  assert.equal(resource().checked,false)
+  s.toggle(resource().items,true)
+  assert.deepEqual(page.roleForm.permissions,['user.read'])
+  assert.equal(resource().checked,true)
+  assert.equal(resource().partial,false)
+  s.toggle(resource().items,false)
+  assert.deepEqual(page.roleForm.permissions,[])
+  const project=()=>s.visibleGroups.value[0].resources[0]
+  assert.equal(project().checked,false)
+  s.toggle([project().items[0]],true)
+  assert.equal(project().partial,true)
+  s.toggle(project().items,true)
+  assert.deepEqual(page.roleForm.permissions,['application.read','application.create'])
 })
 
 test('角色权限目录、勾选状态和搜索取交集，重新创建或编辑时重置筛选',t=>{
-  const {state:s}=access(t)
-  const visible=()=>s.visibleRolePermissionGroups.value.flatMap(group=>
-    group.resources.flatMap(resource=>resource.items.map(item=>item.code)))
+  const {state:page}=access(t)
+  let s=roleCatalog(t,page)
+  const visible=()=>s.visibleGroups.value.flatMap(group=>
+    group.resources.flatMap(resource=>resource.items.map(row=>row.item.code)))
   const item=role('reviewer',['application.read','user.read','role.update'])
-  s.editRolePermissions(item)
-  s.rolePermissionFilter.value='checked'
+  page.editRolePermissions(item)
+  s.filter.value='checked'
   assert.deepEqual(visible(),item.permissions)
-  s.rolePermissionQuery.value='  READ  '
+  s.query.value='  READ  '
   assert.deepEqual(visible(),['application.read','user.read'])
-  s.rolePermissionGroup.value='安全'
+  s.groupName.value='安全'
   assert.deepEqual(visible(),['user.read'])
-  s.rolePermissionFilter.value='unchecked'
-  assert.deepEqual(s.visibleRolePermissionGroups.value,[])
-  s.rolePermissionQuery.value='用户'
+  s.filter.value='unchecked'
+  assert.deepEqual(s.visibleGroups.value,[])
+  s.query.value='用户'
   assert.deepEqual(visible(),['user.delete'])
-  s.rolePermissionGroup.value='发布'
-  s.rolePermissionQuery.value='项目应用'
+  s.groupName.value='发布'
+  s.query.value='项目应用'
   assert.deepEqual(visible(),['application.create'])
-  s.toggleRolePermission('application.create',true)
+  s.toggle(page.roleRows.value.filter(row=>row.item.code==='application.create'),true)
   assert.deepEqual(visible(),[])
-  s.rolePermissionFilter.value='checked'
+  s.filter.value='checked'
   assert.deepEqual(visible(),['application.read','application.create'])
-  s.toggleRolePermission('application.read',false)
+  s.toggle(page.roleRows.value.filter(row=>row.item.code==='application.read'),false)
   assert.deepEqual(visible(),['application.create'])
 
-  for (const open of [()=>s.createRole(),()=>s.editRolePermissions(item)]) {
-    s.rolePermissionGroup.value='安全'
-    s.rolePermissionResource.value='user'
-    s.rolePermissionFilter.value='checked'
-    s.rolePermissionQuery.value='用户'
+  for (const open of [()=>page.createRole(),()=>page.editRolePermissions(item)]) {
+    s.groupName.value='安全'
+    s.resourceKey.value='user'
+    s.filter.value='checked'
+    s.query.value='用户'
     open()
-    assert.equal(s.rolePermissionGroup.value,'')
-    assert.equal(s.rolePermissionResource.value,'')
-    assert.equal(s.rolePermissionFilter.value,'all')
-    assert.equal(s.rolePermissionQuery.value,'')
+    s=roleCatalog(t,page)
+    assert.equal(s.groupName.value,'')
+    assert.equal(s.resourceKey.value,'')
+    assert.equal(s.filter.value,'all')
+    assert.equal(s.query.value,'')
     assert.deepEqual(visible(),catalog.map(permission=>permission.code))
   }
 })
 
 test('权限目录按组展开资源，筛选无匹配项仍保留导航，返回上级或全部时清除资源范围',t=>{
-  const {state:s}=access(t)
-  const directory=()=>s.rolePermissionDirectory.value.map(entry=>[entry.group,entry.resource])
+  const {state:page}=access(t)
+  const s=roleCatalog(t,page)
+  const directory=()=>s.directory.value.map(entry=>[entry.group,entry.resource])
   const select=(group,resource='')=>{
-    const index=s.rolePermissionDirectory.value.findIndex(entry=>entry.group===group && entry.resource===resource)
+    const index=s.directory.value.findIndex(entry=>entry.group===group && entry.resource===resource)
     assert.notEqual(index,-1)
-    s.selectRoleDirectory(index)
-    assert.equal(s.rolePermissionGroup.value,group)
-    assert.equal(s.rolePermissionResource.value,resource)
+    s.selectDirectory(index)
+    assert.equal(s.groupName.value,group)
+    assert.equal(s.resourceKey.value,resource)
   }
-  const resources=()=>s.visibleRolePermissionGroups.value.flatMap(group=>group.resources.map(entry=>entry.key))
-  s.editRolePermissions(role('operator',['application.read','role.update']))
+  const resources=()=>s.visibleGroups.value.flatMap(group=>group.resources.map(entry=>entry.key))
+  page.editRolePermissions(role('operator',['application.read','role.update']))
   const top=[['',''],['发布',''],['安全','']]
   assert.deepEqual(directory(),top)
   select('安全')
@@ -169,13 +192,13 @@ test('权限目录按组展开资源，筛选无匹配项仍保留导航，返�
   select('安全','user')
   assert.deepEqual(directory(),expanded)
   assert.deepEqual(resources(),['user'])
-  s.rolePermissionFilter.value='checked'
+  s.filter.value='checked'
   assert.deepEqual(resources(),[])
   assert.deepEqual(directory(),expanded)
-  assert.deepEqual(s.rolePermissionDirectory.value.map(entry=>entry.count),[2,1,1,0,1])
+  assert.deepEqual(s.directory.value.map(entry=>entry.count),[2,1,1,0,1])
   select('安全')
   assert.deepEqual(resources(),['role'])
-  s.rolePermissionFilter.value='all'
+  s.filter.value='all'
   select('安全','user')
   select('发布')
   assert.deepEqual(directory(),top)
@@ -184,47 +207,49 @@ test('权限目录按组展开资源，筛选无匹配项仍保留导航，返�
   select('安全','user')
   select('')
   assert.deepEqual(resources(),['application','user','role'])
-  assert.deepEqual(s.roleForm.permissions,['application.read','role.update'])
+  assert.deepEqual(page.roleForm.permissions,['application.read','role.update'])
 })
 
 test('筛选后按资源勾选或取消只改变当前匹配项，切换目录并保存保留隐藏权限',async t=>{
-  const h=access(t),s=h.state
+  const h=access(t),page=h.state,s=roleCatalog(t,page)
   const item=role('editor',['application.read','application.create','user.read'])
-  s.editRolePermissions(item)
-  s.rolePermissionGroup.value='发布'
-  s.rolePermissionFilter.value='checked'
-  s.rolePermissionQuery.value='查看'
-  s.toggleRoleResource(s.visibleRolePermissionGroups.value[0].resources[0],false)
-  assert.deepEqual(s.visibleRolePermissionGroups.value,[])
-  assert.deepEqual(s.roleForm.permissions,['application.create','user.read'])
-  s.rolePermissionGroup.value='安全'
-  s.rolePermissionQuery.value='用户'
-  s.rolePermissionFilter.value='unchecked'
-  const users=s.visibleRolePermissionGroups.value[0].resources[0]
-  assert.deepEqual(users.items.map(permission=>permission.code),['user.delete'])
-  s.toggleRoleResource(users,true)
-  assert.deepEqual(s.visibleRolePermissionGroups.value,[])
+  page.editRolePermissions(item)
+  s.groupName.value='发布'
+  s.filter.value='checked'
+  s.query.value='查看'
+  s.toggle(s.visibleGroups.value[0].resources[0].items,false)
+  assert.deepEqual(s.visibleGroups.value,[])
+  assert.deepEqual(page.roleForm.permissions,['application.create','user.read'])
+  s.groupName.value='安全'
+  s.query.value='用户'
+  s.filter.value='unchecked'
+  const users=s.visibleGroups.value[0].resources[0]
+  assert.deepEqual(users.items.map(row=>row.item.code),['user.delete'])
+  s.toggle(users.items,true)
+  assert.deepEqual(s.visibleGroups.value,[])
   assert.deepEqual(item.permissions,['application.read','application.create','user.read'])
   assert.deepEqual(writes(h),[])
-  await s.saveRole()
+  await page.saveRole()
   assert.deepEqual(writes(h),[{method:'put',path:'/roles/editor/permissions',
     body:{permissions:['application.create','user.read','user.delete']},options:undefined}])
 })
 
 test('未勾选权限中单项和批量操作都遵守委派范围',t=>{
-  const {state:s}=access(t,{codes:['role.create','user.read']})
-  s.createRole()
-  s.rolePermissionGroup.value='安全'
-  s.rolePermissionFilter.value='unchecked'
-  s.rolePermissionQuery.value='用户'
-  s.toggleRolePermission('user.delete',true)
-  assert.deepEqual(s.roleForm.permissions,[])
-  s.toggleRoleResource(s.visibleRolePermissionGroups.value[0].resources[0],true)
-  assert.deepEqual(s.roleForm.permissions,['user.read'])
-  const remaining=s.visibleRolePermissionGroups.value[0].resources[0]
-  assert.deepEqual(remaining.items.map(item=>item.code),['user.delete'])
-  assert.equal(s.roleResourceChecked(remaining),false)
-  assert.equal(s.roleResourceIndeterminate(remaining),false)
+  const {state:page}=access(t,{codes:['role.create','user.read']})
+  const s=roleCatalog(t,page)
+  page.createRole()
+  s.groupName.value='安全'
+  s.filter.value='unchecked'
+  s.query.value='用户'
+  s.toggle(page.roleRows.value.filter(row=>row.item.code==='user.delete'),true)
+  assert.deepEqual(page.roleForm.permissions,[])
+  s.toggle(s.visibleGroups.value[0].resources[0].items,true)
+  assert.deepEqual(page.roleForm.permissions,['user.read'])
+  const remaining=s.visibleGroups.value[0].resources[0]
+  assert.deepEqual(remaining.items.map(row=>row.item.code),['user.delete'])
+  assert.equal(remaining.disabled,true)
+  assert.equal(remaining.checked,false)
+  assert.equal(remaining.partial,false)
 })
 
 test('角色选项保留项目权限角色并排除超出可委派范围的平台角色，自身访问不可提升',t=>{

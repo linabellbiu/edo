@@ -6,7 +6,7 @@ import { Modal, message } from 'ant-design-vue'
 import { isAxiosError } from 'axios'
 import { v4 as uuidv4 } from 'uuid'
 import {
-  Building2, ChevronRight, Plus, RefreshCw, Search, Shield, UserRound, UsersRound,
+  Building2, Plus, RefreshCw, Search, Shield, UserRound, UsersRound,
 } from 'lucide-vue-next'
 
 import client from '@/api/client'
@@ -15,6 +15,7 @@ import PageToolbar from '@/components/PageToolbar.vue'
 import ResourceTable from '@/components/ResourceTable.vue'
 import ClusterRbacDrawer from '@/components/ClusterRbacDrawer.vue'
 import { useAuthStore } from '@/stores/auth'
+import PermissionCatalog from '@/components/PermissionCatalog.vue'
 import MemberAccessDrawer from '@/components/MemberAccessDrawer.vue'
 import { permissionRows } from '@/utils/memberPermissions'
 import { directProjectChange, explicitProjectIDs, isUserProjectsConflict, projectSelectOptions, type ProjectOptionSource } from '@/utils/projectOptions'
@@ -31,17 +32,6 @@ interface Permission {
   name: string
   description: string
   dangerous: boolean
-}
-
-interface PermissionResource {
-  key: string
-  name: string
-  items: Permission[]
-}
-
-interface PermissionGroup {
-  name: string
-  resources: PermissionResource[]
 }
 
 interface Role extends ResourceRecord {
@@ -129,13 +119,6 @@ function mutationError(error: unknown, current: () => boolean) {
 const loading = ref(false)
 const saving = ref(false)
 const roleQuery = ref('')
-const rolePermissionQuery = ref('')
-const rolePermissionFilter = ref<'all' | 'checked' | 'unchecked'>('all')
-const rolePermissionGroup = ref('')
-const rolePermissionResource = ref('')
-const rolePermissionDetails = ref(false)
-const rolePermissionList = ref<HTMLElement>()
-const rolePermissionFilters = ['all', 'checked', 'unchecked'] as const
 
 const roleFormOpen = ref(false)
 const accessOpen = ref(false)
@@ -297,87 +280,20 @@ const accessRows = computed(() => permissionRows(
   permissions.value, roles.value, accessForm.role_ids, accessForm.effects, editingUser.value || {},
 ))
 
-const permissionGroups = computed<PermissionGroup[]>(() => {
-  const groups = new Map<string, Map<string, PermissionResource>>()
-  for (const permission of permissions.value) {
-    const groupName = permission.group || t('roleEditor.other')
-    const resourceKey = permission.resource || permission.code.split('.')[0] || 'other'
-    const group = groups.get(groupName) ?? new Map<string, PermissionResource>()
-    const resource = group.get(resourceKey) ?? {
-      key: resourceKey,
-      name: permission.resource_name || resourceKey,
-      items: [],
-    }
-    resource.items.push(permission)
-    group.set(resourceKey, resource)
-    groups.set(groupName, group)
-  }
-  return Array.from(groups, ([name, resources]) => ({
-    name,
-    resources: Array.from(resources.values()),
-  }))
-})
-
 const selectedRolePermissions = computed(() => new Set(roleForm.permissions))
-// 先按勾选状态和搜索过滤，保留空目录的位置。切换目录只改变展示范围。
-const matchedRoleGroups = computed(() => {
-  const keyword = rolePermissionQuery.value.trim().toLocaleLowerCase()
-  const filter = rolePermissionFilter.value
-  return permissionGroups.value.map(group => {
-    const resources = group.resources.map(resource => ({
-      ...resource,
-      items: resource.items.filter(item => {
-        if (filter !== 'all' && selectedRolePermissions.value.has(item.code) !== (filter === 'checked')) return false
-        return !keyword || [group.name, resource.name, permissionTitle(item), item.description, item.code, item.action_name]
-          .some(value => value?.toLocaleLowerCase().includes(keyword))
-      }),
-    }))
-    return { name: group.name, resources, count: resources.reduce((sum, resource) => sum + resource.items.length, 0) }
-  })
-})
+const roleRows = computed(() => permissions.value.map(item => ({
+  item, allowed: selectedRolePermissions.value.has(item.code),
+})))
 
-const rolePermissionDirectory = computed(() => {
-  const groups = matchedRoleGroups.value
-  const entries = [{ group: '', resource: '', label: t('roleEditor.allGroups'), count: groups.reduce((sum, group) => sum + group.count, 0), expandable: false }]
-  for (const group of groups) {
-    const expandable = group.resources.length > 1
-    entries.push({ group: group.name, resource: '', label: group.name, count: group.count, expandable })
-    if (group.name === rolePermissionGroup.value && expandable) {
-      for (const resource of group.resources) {
-        entries.push({ group: group.name, resource: resource.key, label: resource.name, count: resource.items.length, expandable: false })
-      }
-    }
+function toggleRolePermissions(codes: string[], checked: boolean) {
+  if (!authorizationReady.value || saving.value) return
+  const selected = new Set(roleForm.permissions)
+  for (const code of codes) {
+    if (!canDelegatePermission(code)) continue
+    if (checked) selected.add(code)
+    else selected.delete(code)
   }
-  return entries.map((entry, value) => ({ ...entry, value }))
-})
-const activeRoleDirectory = computed(() => rolePermissionDirectory.value.find(entry =>
-  entry.group === rolePermissionGroup.value && entry.resource === rolePermissionResource.value))
-
-function selectRoleDirectory(index: number) {
-  const entry = rolePermissionDirectory.value[index]
-  if (!entry) return
-  rolePermissionGroup.value = entry.group
-  rolePermissionResource.value = entry.resource
-}
-
-const visibleRolePermissionGroups = computed(() => matchedRoleGroups.value
-  .filter(group => !rolePermissionGroup.value || group.name === rolePermissionGroup.value)
-  .map(group => ({
-    name: group.name,
-    resources: group.resources.filter(resource => resource.items.length &&
-      (!rolePermissionResource.value || resource.key === rolePermissionResource.value)),
-  }))
-  .filter(group => group.resources.length))
-
-watch([rolePermissionQuery, rolePermissionFilter, rolePermissionGroup, rolePermissionResource], () => {
-  if (rolePermissionList.value) rolePermissionList.value.scrollTop = 0
-})
-
-function resetRolePermissionFilters() {
-  rolePermissionQuery.value = ''
-  rolePermissionFilter.value = 'all'
-  rolePermissionGroup.value = ''
-  rolePermissionResource.value = ''
+  roleForm.permissions = [...selected]
 }
 
 const roleColumns = [
@@ -587,8 +503,6 @@ function createRole() {
   resetRole()
   roleForm.name = generateRoleName()
   roleEditorMode.value = 'create'
-  rolePermissionDetails.value = false
-  resetRolePermissionFilters()
   roleFormOpen.value = true
 }
 
@@ -601,8 +515,6 @@ function editRoleBasic(item: Role) {
 function editRolePermissions(item: Role) {
   loadRoleForm(item)
   roleEditorMode.value = 'permissions'
-  rolePermissionDetails.value = false
-  resetRolePermissionFilters()
   roleFormOpen.value = true
 }
 
@@ -724,36 +636,6 @@ async function saveAccess() {
   } finally {
     saving.value = false
   }
-}
-
-function roleResourceChecked(resource: PermissionResource) {
-  const delegable = resource.items.filter((item) => canDelegatePermission(item.code))
-  return delegable.length > 0 && delegable.every((item) => selectedRolePermissions.value.has(item.code))
-}
-
-function roleResourceIndeterminate(resource: PermissionResource) {
-  const delegable = resource.items.filter((item) => canDelegatePermission(item.code))
-  const count = delegable.filter((item) => selectedRolePermissions.value.has(item.code)).length
-  return count > 0 && count < delegable.length
-}
-
-function toggleRoleResource(resource: PermissionResource, checked: boolean) {
-  const selected = new Set(roleForm.permissions)
-  resource.items.filter((item) => canDelegatePermission(item.code))
-    .forEach((item) => checked ? selected.add(item.code) : selected.delete(item.code))
-  roleForm.permissions = Array.from(selected)
-}
-
-function toggleRolePermission(code: string, checked: boolean) {
-  if (!canDelegatePermission(code)) return
-  const selected = new Set(roleForm.permissions)
-  if (checked) selected.add(code)
-  else selected.delete(code)
-  roleForm.permissions = Array.from(selected)
-}
-
-function permissionTitle(permission: Permission) {
-  return permission.name || `${permission.action_name || permission.action}${permission.resource_name || permission.resource}`
 }
 
 watch(
@@ -945,82 +827,9 @@ onMounted(() => {
           </a-form-item>
         </section>
 
-        <section v-if="roleEditorMode !== 'basic'" class="permission-editor">
-          <div class="permission-editor-toolbar">
-            <a-input v-model:value="rolePermissionQuery" allow-clear :placeholder="t('roleEditor.search')" :aria-label="t('roleEditor.search')">
-              <template #prefix><Search :size="15" /></template>
-            </a-input>
-            <div class="edo-segmented-tabs" role="group" :aria-label="t('roleEditor.filter')">
-              <button
-                v-for="filter in rolePermissionFilters" :key="filter" type="button" class="edo-tab-item"
-                :aria-pressed="rolePermissionFilter === filter" @click="rolePermissionFilter = filter"
-              >{{ t('roleEditor.' + filter) }}</button>
-            </div>
-            <a-button type="link" :aria-expanded="rolePermissionDetails" @click="rolePermissionDetails = !rolePermissionDetails">
-              {{ t(rolePermissionDetails ? 'roleEditor.collapse' : 'roleEditor.expand') }}
-            </a-button>
-          </div>
-          <div class="permission-browser">
-            <nav class="permission-directory" :aria-label="t('roleEditor.directory')">
-              <button
-                v-for="entry in rolePermissionDirectory" :key="JSON.stringify([entry.group, entry.resource])"
-                type="button" :aria-pressed="activeRoleDirectory === entry"
-                :aria-expanded="entry.expandable ? entry.group === rolePermissionGroup : undefined"
-                :class="{ 'directory-child': entry.resource }"
-                @click="selectRoleDirectory(entry.expandable && activeRoleDirectory === entry ? 0 : entry.value)"
-              >
-                <span>{{ entry.label }}</span>
-                <ChevronRight v-if="entry.expandable" :size="13" aria-hidden="true" />
-                <small>{{ entry.count }}</small>
-              </button>
-            </nav>
-            <a-select
-              class="permission-directory-select" :aria-label="t('roleEditor.directory')"
-              :value="activeRoleDirectory?.value" :options="rolePermissionDirectory"
-              @change="selectRoleDirectory"
-            >
-              <template #option="{ label, count, resource }">{{ resource ? '↳ ' : '' }}{{ label }} ({{ count }})</template>
-            </a-select>
-            <div ref="rolePermissionList" class="permission-list">
-              <a-empty v-if="!visibleRolePermissionGroups.length" :description="t('memberAccess.noResults')">
-                <a-button v-if="rolePermissionQuery || rolePermissionGroup || rolePermissionFilter !== 'all'" type="link" @click="resetRolePermissionFilters">
-                  {{ t('memberAccess.clear') }}
-                </a-button>
-              </a-empty>
-              <template v-for="group in visibleRolePermissionGroups" :key="group.name">
-                <section v-for="resource in group.resources" :key="resource.key" class="permission-resource">
-                  <header>
-                    <a-checkbox
-                      :checked="roleResourceChecked(resource)"
-                      :indeterminate="roleResourceIndeterminate(resource)"
-                      :disabled="saving || !resource.items.some(item => canDelegatePermission(item.code))"
-                      @change="toggleRoleResource(resource, Boolean($event.target.checked))"
-                    >{{ resource.name }}</a-checkbox>
-                    <a-tag>{{ t(resource.items[0]?.scope === 'project' ? 'workspace.projectScope' : 'workspace.platformScope') }}</a-tag>
-                    <small>{{ resource.items.filter(item => selectedRolePermissions.has(item.code)).length }} / {{ resource.items.length }}</small>
-                  </header>
-                  <div class="permission-options">
-                    <a-checkbox
-                      v-for="item in resource.items"
-                      :key="item.code"
-                      :checked="selectedRolePermissions.has(item.code)"
-                      :disabled="saving || !canDelegatePermission(item.code)"
-                      :title="canDelegatePermission(item.code) ? item.description : t('memberAccess.limited')"
-                      @change="toggleRolePermission(item.code, Boolean($event.target.checked))"
-                    >
-                      <span>{{ permissionTitle(item) }}</span>
-                      <a-tag v-if="item.dangerous" color="error">{{ t('memberAccess.risk') }}</a-tag>
-                      <template v-if="rolePermissionDetails">
-                        <small v-if="item.description && item.description !== permissionTitle(item)">{{ item.description }}</small>
-                        <code>{{ item.code }}</code>
-                      </template>
-                    </a-checkbox>
-                  </div>
-                </section>
-              </template>
-            </div>
-          </div>
-        </section>
+        <PermissionCatalog v-if="roleEditorMode !== 'basic'" :key="editingRoleID || roleEditorMode"
+          :rows="roleRows" :can-delegate="canDelegatePermission" :disabled="!authorizationReady || saving"
+          @toggle="toggleRolePermissions" />
       </a-form>
       <template #footer>
         <div class="edo-drawer-actions role-editor-actions">
@@ -1155,189 +964,6 @@ onMounted(() => {
   grid-column: 1 / -1;
 }
 
-.permission-editor {
-  flex: 1;
-  min-height: 220px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.permission-editor-toolbar {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: 10px;
-}
-
-.permission-editor-toolbar :deep(.ant-btn) {
-  padding-inline: 2px;
-  font-size: 13px;
-}
-
-.permission-browser {
-  display: grid;
-  grid-template-columns: 158px minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr);
-  flex: 1;
-  min-height: 0;
-  border: 1px solid var(--edo-border);
-  border-radius: 8px;
-  overflow: hidden;
-}
-
-.permission-directory,
-.permission-list {
-  min-width: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-}
-
-.permission-directory {
-  padding: 6px;
-  border-right: 1px solid var(--edo-border);
-  background: var(--edo-surface-soft);
-}
-
-.permission-directory button {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  width: 100%;
-  min-height: 34px;
-  margin-bottom: 2px;
-  padding: 5px 9px;
-  border: 0;
-  border-radius: 6px;
-  color: var(--edo-text);
-  background: transparent;
-  text-align: left;
-  font: inherit;
-  font-size: 13px;
-  overflow-wrap: anywhere;
-  cursor: pointer;
-}
-
-.permission-directory small, .permission-resource header small {
-  margin-left: auto;
-  flex-shrink: 0;
-  font-size: 12px;
-  color: var(--edo-muted);
-  font-variant-numeric: tabular-nums;
-  font-weight: 400;
-}
-
-.permission-directory .directory-child {
-  padding-left: 21px;
-  min-height: 29px;
-  font-size: 12px;
-  color: var(--edo-muted);
-}
-
-.permission-directory button[aria-expanded="true"] {
-  font-weight: 600;
-}
-
-.permission-directory button[aria-expanded="true"] svg {
-  transform: rotate(90deg);
-}
-
-.permission-directory button:hover {
-  background: var(--edo-nav-hover-bg);
-}
-
-.permission-directory button[aria-pressed="true"] {
-  color: var(--edo-nav-selected-color);
-  background: var(--edo-nav-selected-bg);
-  font-weight: 600;
-}
-
-.permission-directory button[aria-pressed="true"] small {
-  color: inherit;
-}
-
-.permission-directory button:focus-visible {
-  outline: 2px solid var(--edo-tabs-focus-ring);
-  outline-offset: -2px;
-}
-
-.permission-directory-select.ant-select {
-  display: none;
-}
-
-.permission-list {
-  padding: 8px;
-}
-
-.permission-resource + .permission-resource {
-  margin-top: 5px;
-}
-
-.permission-resource > header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 34px;
-  padding: 4px 10px;
-  background: var(--edo-surface-soft);
-  border-radius: 5px;
-  font-weight: 600;
-}
-
-.permission-resource :deep(.ant-checkbox-wrapper) {
-  font-size: 13px;
-  overflow-wrap: anywhere;
-}
-
-.permission-resource :deep(.ant-tag) {
-  margin: 0;
-  font-weight: 400;
-  font-size: 11px;
-  line-height: 17px;
-  padding-inline: 5px;
-}
-
-.permission-options {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 2px 6px;
-  padding: 4px 0;
-}
-
-.permission-options :deep(.ant-checkbox-wrapper) {
-  min-width: 0;
-  margin-inline-start: 0;
-  min-height: 32px;
-  padding: 5px 8px 5px 10px;
-  border-radius: 5px;
-}
-
-.permission-options :deep(.ant-checkbox-wrapper:not(.ant-checkbox-wrapper-disabled):hover) {
-  background: var(--edo-tabs-hover-bg);
-}
-
-.permission-options :deep(.ant-checkbox-wrapper-checked) {
-  background: var(--edo-primary-soft);
-}
-
-.permission-options :deep(.ant-tag) {
-  margin-inline-start: 5px;
-}
-
-.permission-options small,
-.permission-options code {
-  display: block;
-  margin-top: 2px;
-  color: var(--edo-muted);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.permission-options code {
-  font-size: 11px;
-}
-
 .permission-summary {
   flex: 1;
   display: flex;
@@ -1421,38 +1047,6 @@ h3 {
     text-align: left;
   }
 
-  .permission-editor-toolbar {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 6px;
-  }
-
-  .permission-editor-toolbar > :first-child {
-    grid-column: 1 / -1;
-  }
-
-  .permission-directory {
-    display: none;
-  }
-
-  .permission-browser {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-  }
-
-  .permission-directory-select.ant-select {
-    display: block;
-    margin: 8px 8px 0;
-  }
-
-  .permission-editor {
-    min-height: 290px;
-    gap: 6px;
-  }
-
-  .permission-options :deep(.ant-checkbox-wrapper) {
-    min-height: 36px;
-  }
-
   .member-list article {
     grid-template-columns: 34px minmax(0, 1fr) auto;
   }
@@ -1464,8 +1058,6 @@ h3 {
 }
 
 @media (max-width: 520px) {
-  .permission-options { grid-template-columns: minmax(0, 1fr); }
   .permission-summary:has(> :nth-child(2)) { flex-basis: 100%; }
-  .permission-editor-toolbar .edo-segmented-tabs > .edo-tab-item { padding-inline: 8px; }
 }
 </style>
