@@ -28,15 +28,18 @@ type ProjectDepartmentChoice struct {
 }
 
 type DepartmentProjectChoice struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	DepartmentName string `json:"department_name"`
-	IsActive       bool   `json:"is_active"`
-	Assigned       bool   `json:"assigned"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	DepartmentName  string   `json:"department_name"`
+	IsActive        bool     `json:"is_active"`
+	Assigned        bool     `json:"assigned"`
+	DirectUsernames []string `json:"direct_usernames" gorm:"-"`
 }
 
+const departmentProjectFields = "p.uuid AS id, p.name, d.name AS department_name, p.is_active, (pd.id IS NOT NULL) AS assigned"
+
 // 部门与项目两端使用同一组可管理项目。所属部门只限定管理范围，不自动赋予业务访问。
-func (s *Service) departmentProjects(tx *gorm.DB, actor *model.User, departmentID, projectID string) ([]DepartmentProjectChoice, error) {
+func (s *Service) departmentProjectQuery(tx *gorm.DB, actor *model.User, departmentID, projectID string) (*gorm.DB, error) {
 	current, err := s.projectMemberManager(tx, actor)
 	if err != nil {
 		return nil, err
@@ -52,7 +55,6 @@ func (s *Service) departmentProjects(tx *gorm.DB, actor *model.User, departmentI
 		return nil, err
 	}
 	query := tx.Table("projects p").
-		Select("p.uuid AS id, p.name, d.name AS department_name, p.is_active, (pd.id IS NOT NULL) AS assigned").
 		Joins("JOIN departments d ON d.uuid = p.department_id").
 		Joins("LEFT JOIN project_departments pd ON pd.project_id = p.uuid AND pd.department_id = ?", departmentID).
 		Where("p.is_default = FALSE")
@@ -68,19 +70,40 @@ func (s *Service) departmentProjects(tx *gorm.DB, actor *model.User, departmentI
 	if !department.IsActive {
 		query = query.Where("pd.id IS NOT NULL")
 	}
-	items := []DepartmentProjectChoice{}
-	if err := query.Order("p.name, d.name, p.uuid").Scan(&items).Error; err != nil {
-		return nil, err
-	}
-	return items, nil
+	return query, nil
 }
 
 func (s *Service) DepartmentProjects(ctx context.Context, actor *model.User, departmentID string) ([]DepartmentProjectChoice, error) {
-	items, err := s.departmentProjects(s.db.WithContext(allDepartmentsContext(ctx, actor.ID)), actor, departmentID, "")
+	tx := s.db.WithContext(allDepartmentsContext(ctx, actor.ID))
+	query, err := s.departmentProjectQuery(tx, actor, departmentID, "")
+	var rows []struct {
+		DepartmentProjectChoice
+		Username string
+	}
+	if err == nil {
+		// 在可管理项目内只列本部门直属账号，个人直授不改变部门勾选，也不参与部门写入。
+		direct := tx.Table("project_members pm").Select("pm.project_id, u.username").
+			Joins("JOIN users u ON u.uuid = pm.user_id").Where("u.department_id = ?", departmentID)
+		err = query.Select(departmentProjectFields+", personal.username").
+			Joins("LEFT JOIN (?) personal ON personal.project_id = p.uuid", direct).
+			Order("p.name, d.name, p.uuid, personal.username").Scan(&rows).Error
+	}
 	if err != nil {
 		s.logger.WarnContext(ctx, "读取部门项目失败", "operation", "department_projects", "user_id", actor.ID, "department_id", departmentID, "err", err)
+		return nil, err
 	}
-	return items, err
+	items := []DepartmentProjectChoice{}
+	for _, row := range rows {
+		if len(items) == 0 || items[len(items)-1].ID != row.ID {
+			row.DirectUsernames = []string{}
+			items = append(items, row.DepartmentProjectChoice)
+		}
+		if row.Username != "" {
+			item := &items[len(items)-1]
+			item.DirectUsernames = append(item.DirectUsernames, row.Username)
+		}
+	}
+	return items, nil
 }
 
 // 部门页按已读集合比较后批量保存。项目页只改变一个关联，避免覆盖其他项目的编辑。
@@ -136,8 +159,12 @@ func (s *Service) changeDepartmentProjects(ctx context.Context, actor *model.Use
 				return err
 			}
 		}
-		items, err := s.departmentProjects(tx, actor, departmentID, projectID)
+		query, err := s.departmentProjectQuery(tx, actor, departmentID, projectID)
 		if err != nil {
+			return err
+		}
+		var items []DepartmentProjectChoice
+		if err := query.Select(departmentProjectFields).Scan(&items).Error; err != nil {
 			return err
 		}
 		if projectID != "" && len(items) == 0 {

@@ -88,7 +88,15 @@ func TestProjectDepartmentMembershipAndConfigurationAccess(t *testing.T) {
 		projectGrantRequest(t, f, admin, http.MethodPut, base+"/departments/"+dept, nil, http.StatusNoContent, nil)
 	}
 	projectGrantRequest(t, f, admin, http.MethodPut, "/projects/"+other+"/departments/"+second, nil, http.StatusNoContent, nil)
-	lateID, late := createReader("late-reader", first)
+	var created struct{ User managedUserResponse }
+	projectGrantRequest(t, f, admin, http.MethodPost, "/users", map[string]any{
+		"username": "late-reader", "nickname": "late-reader", "password": "correct horse battery staple",
+		"department_id": first, "role_ids": []string{role},
+	}, http.StatusCreated, &created)
+	if created.User.ID == "" || len(created.User.ProjectIDs) != 0 || !slices.Equal(created.User.InheritedProjectIDs, []string{project}) {
+		t.Fatal("新成员的创建响应应直接列出部门继承项目，不产生个人直授")
+	}
+	lateID, late := created.User.ID, loginForDepartmentTest(t, f.router, "late-reader")
 	secondID, secondReader := createReader("second-reader", second)
 	for _, actor := range []*http.Cookie{existing, late} {
 		assertDepartmentMemberProjects(t, f, actor, project)
@@ -185,6 +193,47 @@ func TestProjectDepartmentMembershipAndConfigurationAccess(t *testing.T) {
 	assertDepartmentMemberProjects(t, f, moved, project)
 	config(moved, project, "scope: shared")
 	config(moved, other, "")
+}
+
+func TestDepartmentProjectSourcesFollowDirectMembers(t *testing.T) {
+	f := newStreamBoundaryFixture(t)
+	admin := loginForDepartmentTest(t, f.router, f.admin.Username)
+	dept := createDepartmentForHTTPTest(t, f.router, admin, "协作团队")
+	project := f.project.ID
+	other := createOrdinaryProjectForHTTPTest(t, f.router, admin, "团队自有项目", dept)
+	path := "/departments/" + dept + "/projects"
+	first := createUserForHTTPTest(t, f.router, admin, "alpha-direct", dept, nil)
+	second := createUserForHTTPTest(t, f.router, admin, "beta-direct", dept, nil)
+	createUserForHTTPTest(t, f.router, admin, "team-only", dept, nil)
+	reader := loginForDepartmentTest(t, f.router, "team-only")
+	check := func(assigned bool, want ...string) {
+		t.Helper()
+		var result struct {
+			Projects []access.DepartmentProjectChoice
+		}
+		projectGrantRequest(t, f, f.cookie, http.MethodGet, path, nil, http.StatusOK, &result)
+		if len(result.Projects) != 1 || result.Projects[0].ID != project ||
+			result.Projects[0].Assigned != assigned || !slices.Equal(result.Projects[0].DirectUsernames, want) {
+			t.Fatalf("部门授权与个人直授应独立显示，且仅限本部门和可管理项目：%+v", result.Projects)
+		}
+	}
+	grant := "/projects/" + project + "/departments/" + dept
+	projectGrantRequest(t, f, admin, http.MethodPut, "/projects/"+other+"/members/"+first, nil, http.StatusNoContent, nil)
+	for _, id := range []string{second, first} {
+		projectGrantRequest(t, f, admin, http.MethodPut, "/projects/"+project+"/members/"+id, nil, http.StatusNoContent, nil)
+	}
+	check(false, "alpha-direct", "beta-direct")
+	assertDepartmentMemberProjects(t, f, reader, database.GlobalDefaultProjectID())
+	projectGrantRequest(t, f, admin, http.MethodPut, grant, nil, http.StatusNoContent, nil)
+	check(true, "alpha-direct", "beta-direct")
+	assertDepartmentMemberProjects(t, f, reader, project)
+	projectGrantRequest(t, f, admin, http.MethodDelete, grant, nil, http.StatusNoContent, nil)
+	check(false, "alpha-direct", "beta-direct")
+	assertDepartmentMemberProjects(t, f, reader, database.GlobalDefaultProjectID())
+	projectGrantRequest(t, f, admin, http.MethodPut, "/users/"+second+"/department", map[string]string{"department_id": f.user.DepartmentID}, http.StatusNoContent, nil)
+	check(false, "alpha-direct")
+	projectGrantRequest(t, f, admin, http.MethodDelete, "/projects/"+project+"/members/"+first, nil, http.StatusNoContent, nil)
+	check(false)
 }
 
 func TestProjectDepartmentBatchScopeAndConflict(t *testing.T) {

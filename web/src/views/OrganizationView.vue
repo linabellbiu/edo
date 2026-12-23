@@ -9,7 +9,7 @@ import { useAuthStore } from '@/stores/auth'
 import MemberAccessDrawer from '@/components/MemberAccessDrawer.vue'
 import DepartmentProjectsModal from '@/components/projects/DepartmentProjectsModal.vue'
 import { permissionRows } from '@/utils/memberPermissions'
-import { explicitProjectIDs, projectSelectOptions, type ProjectOptionSource } from '@/utils/projectOptions'
+import { directProjectChange, explicitProjectIDs, isUserProjectsConflict, projectSelectOptions, type ProjectOptionSource } from '@/utils/projectOptions'
 
 interface Department extends ResourceRecord { id:string; parent_id:string; name:string; description:string; member_count:number; is_default:boolean; is_active?:boolean }
 interface DepartmentMember {
@@ -571,14 +571,21 @@ async function saveAccess(){
  const current=beginMutation()
  saving.value=true
  try{
-  await client.put(`/users/${encodeURIComponent(target.id)}/access`,{role_ids:[...accessForm.role_ids],project_ids:explicitProjectIDs(accessForm.project_ids,assignableProjects.value),allow,deny})
+  const projects=directProjectChange(target.project_ids,accessForm.project_ids,assignableProjects.value)
+  await client.put(`/users/${encodeURIComponent(target.id)}/access`,{role_ids:[...accessForm.role_ids],...projects,allow,deny})
   if(!current())return
   message.success(t('workspace.accessSaved'))
   accessOpen.value=false
   editingUser.value=null
   await load()
  }catch(error){
-  if(mutationError(error,current)&&current()){
+  if(current()&&isUserProjectsConflict(error)){
+   accessOpen.value=false
+   editingUser.value=null
+   projectsRevision++;projectsLoading.value=false;assignableProjects.value=[]
+   message.warning(t('memberAccess.projectsConflict'))
+   await load()
+  }else if(mutationError(error,current)&&current()){
    accessOpen.value=false
    editingUser.value=null
   }

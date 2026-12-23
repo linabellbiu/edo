@@ -741,7 +741,7 @@ func (s *Service) SetUserAccess(
 	roleIDs []string,
 	overrides UserPermissionOverrides,
 ) error {
-	return s.setUserAccess(ctx, nil, userID, roleIDs, nil, overrides)
+	return s.SetUserAccessAs(ctx, nil, userID, roleIDs, overrides)
 }
 
 func (s *Service) SetUserAccessAs(
@@ -751,7 +751,7 @@ func (s *Service) SetUserAccessAs(
 	roleIDs []string,
 	overrides UserPermissionOverrides,
 ) error {
-	return s.setUserAccess(ctx, actor, userID, roleIDs, nil, overrides)
+	return s.SetUserAccessAndProjectsAs(ctx, actor, userID, roleIDs, nil, overrides)
 }
 
 // SetUserAccessAndProjectsAs 在同一个事务中替换用户的角色、项目访问范围和个人权限例外。
@@ -764,17 +764,21 @@ func (s *Service) SetUserAccessAndProjectsAs(
 	projectIDs *[]string,
 	overrides UserPermissionOverrides,
 ) error {
-	return s.setUserAccess(ctx, actor, userID, roleIDs, projectIDs, overrides)
+	return s.SetUserAccessWithProjectSnapshotAs(ctx, actor, userID, roleIDs, nil, projectIDs, overrides)
 }
 
-func (s *Service) setUserAccess(
+// SetUserAccessWithProjectSnapshotAs 在更新角色、个人例外和项目的同一事务内核对已读的个人直授。
+func (s *Service) SetUserAccessWithProjectSnapshotAs(
 	ctx context.Context,
 	actor *model.User,
 	userID string,
 	roleIDs []string,
-	projectIDs *[]string,
+	previousProjectIDs, projectIDs *[]string,
 	overrides UserPermissionOverrides,
 ) error {
+	if previousProjectIDs != nil && projectIDs == nil {
+		return ErrUserProjectInvalid
+	}
 	roleIDs = uniqueSorted(roleIDs)
 	overrides, err := normalizeUserPermissionOverrides(overrides)
 	if err != nil {
@@ -838,9 +842,7 @@ func (s *Service) setUserAccess(
 			}
 		}
 		if projectIDs != nil {
-			if err := s.replaceUserProjects(tx, &user, *projectIDs); err != nil {
-				return err
-			}
+			return s.replaceUserProjectsIfCurrent(tx, &user, previousProjectIDs, *projectIDs)
 		}
 		return nil
 	}); err != nil {
@@ -908,7 +910,16 @@ func (s *Service) CreateUserInDepartment(
 	username, nickname, password, departmentID string,
 	roleIDs []string,
 ) (*model.User, error) {
-	return s.createUserInDepartment(ctx, nil, username, nickname, password, departmentID, roleIDs)
+	created, err := s.CreateUserInDepartmentAs(ctx, nil, username, nickname, password, departmentID, roleIDs)
+	if created == nil {
+		return nil, err
+	}
+	return created.User, err
+}
+
+type CreatedUser struct {
+	*model.User
+	InheritedProjectIDs []string
 }
 
 func (s *Service) CreateUserInDepartmentAs(
@@ -916,16 +927,7 @@ func (s *Service) CreateUserInDepartmentAs(
 	actor *model.User,
 	username, nickname, password, departmentID string,
 	roleIDs []string,
-) (*model.User, error) {
-	return s.createUserInDepartment(ctx, actor, username, nickname, password, departmentID, roleIDs)
-}
-
-func (s *Service) createUserInDepartment(
-	ctx context.Context,
-	actor *model.User,
-	username, nickname, password, departmentID string,
-	roleIDs []string,
-) (*model.User, error) {
+) (*CreatedUser, error) {
 	if strings.TrimSpace(departmentID) == "" {
 		if scope, ok := database.DepartmentScopeFromContext(ctx); ok {
 			departmentID = scope.DepartmentID
@@ -935,7 +937,7 @@ func (s *Service) createUserInDepartment(
 		departmentID = database.DefaultDepartmentID
 	}
 	roleIDs = uniqueSorted(roleIDs)
-	var user *model.User
+	result := &CreatedUser{InheritedProjectIDs: []string{}}
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockDefaultProjectMembership(tx); err != nil {
 			return err
@@ -951,16 +953,21 @@ func (s *Service) createUserInDepartment(
 		if err != nil {
 			return err
 		}
-		user = created
+		result.User = created
 		now := time.Now().UTC()
 		assignments := make([]model.UserRole, 0, len(roleIDs))
 		for _, roleID := range roleIDs {
-			assignments = append(assignments, model.UserRole{UserID: user.ID, RoleID: roleID, CreatedAt: now})
+			assignments = append(assignments, model.UserRole{UserID: result.ID, RoleID: roleID, CreatedAt: now})
 		}
 		if len(assignments) > 0 {
 			if err := tx.Create(&assignments).Error; err != nil {
 				return fmt.Errorf("保存用户角色失败: %w", err)
 			}
+		}
+		// 与成员列表同源，在创建事务中读取，不把部门继承或默认兜底写入直授。
+		if err := database.EffectiveProjectMembers(tx).Where("user_id = ? AND department_access", result.ID).
+			Order("project_id").Pluck("project_id", &result.InheritedProjectIDs).Error; err != nil {
+			return fmt.Errorf("读取新成员继承项目失败: %w", err)
 		}
 		return nil
 	})
@@ -968,10 +975,10 @@ func (s *Service) createUserInDepartment(
 		return nil, err
 	}
 	if err := s.reloadPolicy("user_create"); err != nil {
-		s.logger.Error("用户已创建但权限策略同步失败", "operation", "user_create", "user_id", user.ID, "err", err)
-		return user, ErrUserCreatedSyncPending
+		s.logger.Error("用户已创建但权限策略同步失败", "operation", "user_create", "user_id", result.ID, "err", err)
+		return result, ErrUserCreatedSyncPending
 	}
-	return user, nil
+	return result, nil
 }
 
 func (s *Service) UserRoleIDs(ctx context.Context, userID string) ([]string, error) {

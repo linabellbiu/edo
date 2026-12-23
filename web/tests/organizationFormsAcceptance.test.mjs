@@ -357,7 +357,7 @@ test('组织页完整承接用户管理：仅 user.read 只读列表不查部门
   assert.equal(permission('user.delete').allowed,true)
   assert.equal(permission('user.read').effect,'deny')
   await admin.state.saveAccess()
-  assert.deepEqual(writes(admin)[0],{method:'put',path:'/users/member-1/access',body:{role_ids:['r-read','r-admin'],project_ids:[],allow:[],deny:['user.read']},options:undefined})
+  assert.deepEqual(writes(admin)[0],{method:'put',path:'/users/member-1/access',body:{role_ids:['r-read','r-admin'],allow:[],deny:['user.read']},options:undefined})
   assert.equal(admin.state.accessOpen.value,false)
 
   admin.state.openUserDepartment(target)

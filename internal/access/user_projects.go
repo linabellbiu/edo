@@ -46,9 +46,12 @@ func (s *Service) AssignableProjects(ctx context.Context, user *model.User) ([]m
 	return result, nil
 }
 
-// replaceUserProjects 用给定集合替换用户的访问范围。
-// 项目只表达“能否访问”，不绑定角色且不限制所属部门；移除成员前确认项目不会失去唯一的管理者。
 func (s *Service) replaceUserProjects(tx *gorm.DB, user *model.User, projectIDs []string) error {
+	return s.replaceUserProjectsIfCurrent(tx, user, nil, projectIDs)
+}
+
+// 项目只表达“能否访问”，不绑定角色且不限制所属部门；移除成员前确认项目不会失去唯一的管理者。
+func (s *Service) replaceUserProjectsIfCurrent(tx *gorm.DB, user *model.User, previous *[]string, projectIDs []string) error {
 	allDeptTx := tx.WithContext(allDepartmentsContext(tx.Statement.Context, user.ID))
 	if err := lockDefaultProjectMembership(allDeptTx); err != nil {
 		return err
@@ -69,6 +72,13 @@ func (s *Service) replaceUserProjects(tx *gorm.DB, user *model.User, projectIDs 
 	current := make([]string, 0)
 	if err := allDeptTx.Model(&model.ProjectMember{}).Where("user_id = ? AND project_id IN (?)", user.ID, ordinaryProjects).Pluck("project_id", &current).Error; err != nil {
 		return fmt.Errorf("查询用户当前项目访问失败: %w", err)
+	}
+	// 所有成员变更已持有同一把锁。这里只核对直授，部门继承变化不影响个人编辑。
+	if previous != nil {
+		slices.Sort(current)
+		if !slices.Equal(current, uniqueSorted(*previous)) {
+			return ErrProjectAuthorizationConflict
+		}
 	}
 	lockedIDs := uniqueSorted(append(append([]string{}, current...), wanted...))
 	for _, id := range lockedIDs {

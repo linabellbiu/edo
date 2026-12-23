@@ -60,7 +60,7 @@ const memberColumns=computed(()=>[
  ...(!selected.value?.project.is_default?[{key:'grant',label:t('workspace.accessSource'),width:'196px'}]:[]),
 ])
 const filtered=computed(()=>rows.value.filter(item=>`${item.name} ${item.description}`.toLowerCase().includes(query.value.toLowerCase())))
-const columns=computed(()=>[{key:'name',label:t('workspace.name')},{key:'department_id',label:t('workspace.department'),width:'180px'},{key:'is_active',label:t('workspace.status'),width:'110px'},{key:'updated_at',label:t('workspace.updated'),width:'190px'}])
+const columns=computed(()=>[{key:'name',label:t('workspace.name')},{key:'department_id',label:t('workspace.projectOwnerDepartment'),width:'180px'},{key:'is_active',label:t('workspace.status'),width:'110px'},{key:'updated_at',label:t('workspace.updated'),width:'190px'}])
 const hasDetailPermission=(code:string)=>auth.user?.is_superuser||selected.value?.permissions.includes(code)||selected.value?.permissions.includes('*')
 const can=(code:string)=>auth.authorizationState !== 'checking' && auth.authorizationState !== 'unavailable' && (!selected.value||canManageProject(selected.value.project)) && hasDetailPermission(code)
 const hasDetailActions=computed(()=>canReadInfrastructureAuthorization.value||!!selected.value&&(can('project.update')||!selected.value.project.is_default&&can('project.delete')))
@@ -271,8 +271,12 @@ async function save(){
  refreshSavedDetail()
  await load()
 }
+function memberName(item:ResourceRecord){
+ const username=String(item.username||'')
+ return item.nickname&&item.nickname!==username?`${item.nickname}（${username}）`:username
+}
 function memberOptionLabel(item:{username:string;nickname:string;department_name?:string}){
- const name=item.nickname&&item.nickname!==item.username?`${item.nickname}（${item.username}）`:item.username
+ const name=memberName(item)
  return item.department_name?`${name} · ${item.department_name}`:name
 }
 function canChangeDepartment(id:string){
@@ -393,7 +397,7 @@ onMounted(load)
     </div>
     <div class="project-members" :class="{'has-grants':!selected.project.is_default}">
      <ResourceTable :rows="selected.members" row-key="user_id" :columns="memberColumns" :details="false">
-      <template #cell-nickname="{row}"><span class="member-name">{{row.nickname||row.username}}</span></template>
+      <template #cell-nickname="{row}"><span class="member-name">{{memberName(row)}}</span></template>
       <template #cell-grant="{row}">
        <a-tag v-if="row.department_access">{{t('workspace.departmentAccess')}}</a-tag>
        <a-tag v-if="row.direct_access" color="blue">{{t('workspace.directAccess')}}</a-tag>
@@ -476,7 +480,7 @@ onMounted(load)
     <a-button type="primary" :loading="authorizationSaving" :disabled="!authorizationSnapshot||!canManageAuthorization||authorizationLoading||authorizationSaving||authorizationConfirming||authorizationConflict" @click="saveAuthorization">{{t(authorizationSnapshot?.mode==='inherited'?'projectAuthorization.enable':'workspace.save')}}</a-button>
   </div></template>
 </a-drawer>
-<a-drawer v-model:open="formOpen" :title="editingID?t('workspace.edit'):t('workspace.create')" width="min(620px, 94vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving"><a-form layout="vertical" :disabled="!authorizationAvailable()||saving" @finish="save"><a-form-item :label="t('workspace.name')" required><a-input v-model:value="form.name" :maxlength="96"/></a-form-item><a-form-item :label="t('workspace.department')"><a-select v-if="auth.user?.is_superuser&&!editingID" v-model:value="form.department_id" :options="departments.map(item=>({value:item.id,label:item.name}))"/><a-input v-else :value="rows.find(item=>item.id===editingID)?.is_default?t('workspace.global'):departments.find(item=>item.id===form.department_id)?.name||rows.find(item=>item.department_id===form.department_id)?.department_name||auth.user?.department_name" disabled/></a-form-item><a-form-item :label="t('workspace.descriptionField')"><a-textarea v-model:value="form.description" :maxlength="255" :rows="3"/></a-form-item><a-form-item v-if="editingID" :label="t('workspace.status')"><a-switch v-model:checked="form.is_active" :disabled="selected?.project.is_default"/></a-form-item></a-form><template #footer><div class="drawer-actions"><a-button :disabled="saving" @click="formOpen=false">{{t('workspace.cancel')}}</a-button><a-button type="primary" :loading="saving" :disabled="!authorizationAvailable()" @click="save">{{t('workspace.save')}}</a-button></div></template></a-drawer></section></template>
+<a-drawer v-model:open="formOpen" :title="editingID?t('workspace.edit'):t('workspace.create')" width="min(620px, 94vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving"><a-form layout="vertical" :disabled="!authorizationAvailable()||saving" @finish="save"><a-form-item :label="t('workspace.name')" required><a-input v-model:value="form.name" :maxlength="96"/></a-form-item><a-form-item :label="t('workspace.projectOwnerDepartment')"><a-select v-if="auth.user?.is_superuser&&!editingID" v-model:value="form.department_id" :options="departments.map(item=>({value:item.id,label:item.name}))"/><a-input v-else :value="rows.find(item=>item.id===editingID)?.is_default?t('workspace.global'):departments.find(item=>item.id===form.department_id)?.name||rows.find(item=>item.department_id===form.department_id)?.department_name||auth.user?.department_name" disabled/></a-form-item><a-form-item :label="t('workspace.descriptionField')"><a-textarea v-model:value="form.description" :maxlength="255" :rows="3"/></a-form-item><a-form-item v-if="editingID" :label="t('workspace.status')"><a-switch v-model:checked="form.is_active" :disabled="selected?.project.is_default"/></a-form-item></a-form><template #footer><div class="drawer-actions"><a-button :disabled="saving" @click="formOpen=false">{{t('workspace.cancel')}}</a-button><a-button type="primary" :loading="saving" :disabled="!authorizationAvailable()" @click="save">{{t('workspace.save')}}</a-button></div></template></a-drawer></section></template>
 <style scoped>
 .member-add,.assigned-departments,.department-grant{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .member-add{margin:10px 0}

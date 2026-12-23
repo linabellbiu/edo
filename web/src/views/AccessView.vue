@@ -17,7 +17,7 @@ import ClusterRbacDrawer from '@/components/ClusterRbacDrawer.vue'
 import { useAuthStore } from '@/stores/auth'
 import MemberAccessDrawer from '@/components/MemberAccessDrawer.vue'
 import { permissionRows } from '@/utils/memberPermissions'
-import { explicitProjectIDs, projectSelectOptions, type ProjectOptionSource } from '@/utils/projectOptions'
+import { directProjectChange, explicitProjectIDs, isUserProjectsConflict, projectSelectOptions, type ProjectOptionSource } from '@/utils/projectOptions'
 
 const {t}=useI18n()
 interface Permission {
@@ -693,6 +693,7 @@ function editAccess(item: ManagedUser) {
 async function saveAccess() {
   if (!authorizationReady.value) return
   if (!editingUser.value || saving.value) return
+  const target = editingUser.value
   const current = beginMutation()
   saving.value = true
   try {
@@ -702,13 +703,24 @@ async function saveAccess() {
     const deny = Object.entries(accessForm.effects)
       .filter(([, effect]) => effect === 'deny')
       .map(([permission]) => permission)
-    await client.put(`/users/${editingUser.value.id}/access`, { role_ids: accessForm.role_ids, project_ids: explicitProjectIDs(accessForm.project_ids, projects.value), allow, deny })
+    const changes = directProjectChange(target.project_ids, accessForm.project_ids, projects.value)
+    await client.put(`/users/${encodeURIComponent(target.id)}/access`, { role_ids: [...accessForm.role_ids], ...changes, allow, deny })
     if (!current()) return
     message.success('用户权限已更新')
     accessOpen.value = false
+    editingUser.value = null
     await refresh()
   } catch (error) {
-    mutationError(error, current)
+    if (current() && isUserProjectsConflict(error)) {
+      accessOpen.value = false
+      editingUser.value = null
+      users.value = []
+      message.warning(t('memberAccess.projectsConflict'))
+      await refresh()
+    } else if (mutationError(error, current) && current()) {
+      accessOpen.value = false
+      editingUser.value = null
+    }
   } finally {
     saving.value = false
   }

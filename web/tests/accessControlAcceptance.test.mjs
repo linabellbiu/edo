@@ -255,7 +255,7 @@ test('用户级拒绝优先于角色允许，继承不产生额外规则，权�
   assert.equal(permission('user.delete').allowed,true)
   assert.equal(permission('user.read').effect,'deny')
   await h.state.saveAccess()
-  assert.deepEqual(writes(h)[0],{method:'put',path:'/users/member/access',body:{role_ids:['reader','manager'],project_ids:[],allow:[],deny:['user.read']},options:undefined})
+  assert.deepEqual(writes(h)[0],{method:'put',path:'/users/member/access',body:{role_ids:['reader','manager'],allow:[],deny:['user.read']},options:undefined})
   assert.equal(h.state.accessOpen.value,false)
 })
 

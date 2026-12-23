@@ -7,7 +7,7 @@ import client from '@/api/client'
 import { apiErrorMessage, isMutationAcknowledged } from '@/api/resources'
 import { projectSelectOptions, type ProjectOptionSource } from '@/utils/projectOptions'
 
-interface Project extends ProjectOptionSource { is_active: boolean; assigned: boolean }
+interface Project extends ProjectOptionSource { is_active: boolean; assigned: boolean; direct_usernames?: string[] }
 
 const props = defineProps<{department: {id:string; name:string; is_active?:boolean}; disabled:boolean}>()
 const emit = defineEmits<{close:[]; saved:[]}>()
@@ -21,7 +21,9 @@ const previous = computed(() => projects.value.filter(row => row.assigned).map(r
 const labels = computed(() => new Map(projectSelectOptions(projects.value).map(item => [item.value, item.label])))
 const visible = computed(() => {
   const keyword = query.value.trim().toLocaleLowerCase()
-  return projects.value.filter(row => !keyword || `${row.name} ${row.department_name || ''}`.toLocaleLowerCase().includes(keyword))
+  return projects.value.filter(row => !keyword ||
+    `${row.name} ${row.department_name || ''}`.toLocaleLowerCase().includes(keyword) ||
+    row.direct_usernames?.some(account => account.toLocaleLowerCase().includes(keyword)))
 })
 const added = computed(() => projects.value.filter(row => !row.assigned && selected.value.has(row.id)))
 const removed = computed(() => projects.value.filter(row => row.assigned && !selected.value.has(row.id)))
@@ -108,15 +110,23 @@ onBeforeUnmount(() => controller?.abort())
       <a-input v-model:value="query" allow-clear :aria-label="t('workspace.searchProject')" :placeholder="t('workspace.searchProject')">
         <template #prefix><Search :size="14" aria-hidden="true" /></template>
       </a-input>
-      <span aria-live="polite">{{ t('workspace.projectCount',{count:selected.size}) }}</span>
+      <span v-if="!loading && !failure" aria-live="polite">{{ t('workspace.projectCount',{count:selected.size}) }}</span>
     </div>
     <p v-if="loading" role="status">{{ t('workspace.loading') }}</p>
     <ul v-else-if="visible.length" class="project-list">
       <li v-for="row in visible" :key="row.id">
-        <a-checkbox :checked="selected.has(row.id)" :disabled="!selectable(row)" @change="toggle(row.id,$event.target.checked)">
+        <a-checkbox :checked="selected.has(row.id)" :disabled="!selectable(row)"
+          :aria-label="`${t('workspace.wholeDepartment')} · ${labels.get(row.id)}`" @change="toggle(row.id,$event.target.checked)">
           {{ labels.get(row.id) }}
         </a-checkbox>
         <a-tag v-if="!row.is_active">{{ t('workspace.disabled') }}</a-tag>
+        <span v-if="row.direct_usernames?.length === 1" class="direct-grant">
+          {{ t('workspace.directAccess') }} · <bdi>{{ row.direct_usernames[0] }}</bdi>
+        </span>
+        <details v-else-if="row.direct_usernames?.length" class="direct-grant">
+          <summary>{{ t('workspace.directMemberCount', {count:row.direct_usernames.length}) }}</summary>
+          <div class="direct-accounts"><bdi v-for="account in row.direct_usernames" :key="account">{{ account }}</bdi></div>
+        </details>
       </li>
     </ul>
     <a-empty v-else-if="!failure" :description="t(projects.length ? 'workspace.noProjectMatches' : 'workspace.noAssignableProjects')" />
@@ -152,6 +162,16 @@ onBeforeUnmount(() => controller?.abort())
 .project-list { max-height:min(380px,48dvh); overflow:auto; margin:12px 0 0; padding:0; }
 .project-list li + li { border-top:1px solid var(--edo-border); }
 .project-list .ant-checkbox-wrapper { flex:1; min-width:0; padding:9px 2px; overflow-wrap:anywhere; }
+.direct-grant { max-width:52%; padding:3px 8px; font-size:12px; color:var(--edo-muted); background:var(--edo-surface-soft); border-radius:6px; overflow-wrap:anywhere; }
+.direct-grant bdi { color:var(--edo-text); }
+.direct-grant summary { cursor:pointer; }
+.direct-accounts { display:flex; flex-wrap:wrap; gap:4px 10px; max-height:130px; overflow:auto; padding-top:4px; }
+@media (max-width:520px) {
+  .project-filter, .project-list li { flex-wrap:wrap; gap:4px; }
+  .project-filter > :first-child { flex-basis:100%; }
+  .direct-grant { margin:0 0 8px 26px; max-width:calc(100% - 26px); }
+  .project-list .ant-checkbox-wrapper { flex-basis:75%; }
+}
 .project-error { margin-top:10px; color:var(--edo-button-danger-text); }
 .project-error span { flex:1; }
 p { margin:8px 0 0; overflow-wrap:anywhere; }

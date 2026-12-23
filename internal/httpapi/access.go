@@ -51,10 +51,11 @@ type setUserPermissionsRequest struct {
 
 type setUserAccessRequest struct {
 	RoleIDs *[]string `json:"role_ids" binding:"required,max=100,dive,max=36"`
-	// ProjectIDs 为 nil 时保持现有项目访问不变；空数组表示清空项目访问。
-	ProjectIDs *[]string `json:"project_ids" binding:"omitempty,max=200,dive,max=36"`
-	Allow      *[]string `json:"allow" binding:"required,max=512,dive,max=96"`
-	Deny       *[]string `json:"deny" binding:"required,max=512,dive,max=96"`
+	// 省略项目时保留个人直授，空数组仅清空个人直授。旧快照须与本次选择一起提交。
+	ProjectIDs         *[]string `json:"project_ids" binding:"required_with=PreviousProjectIDs,omitempty,max=200,dive,max=36"`
+	PreviousProjectIDs *[]string `json:"previous_project_ids" binding:"omitempty,max=200,dive,required,max=36"`
+	Allow              *[]string `json:"allow" binding:"required,max=512,dive,max=96"`
+	Deny               *[]string `json:"deny" binding:"required,max=512,dive,max=96"`
 }
 
 type roleRequest struct {
@@ -206,7 +207,7 @@ func (h accessHandler) createUser(c *gin.Context) {
 		}
 		departmentName = departmentView.Name
 	}
-	user, err := h.access.CreateUserInDepartmentAs(c.Request.Context(), actor, request.Username, request.Nickname, request.Password, request.DepartmentID, request.RoleIDs)
+	created, err := h.access.CreateUserInDepartmentAs(c.Request.Context(), actor, request.Username, request.Nickname, request.Password, request.DepartmentID, request.RoleIDs)
 	syncPending := errors.Is(err, access.ErrUserCreatedSyncPending)
 	if err != nil && !syncPending {
 		h.logger.Warn("创建用户失败", "operation", "user_create", "request_id", requestIDFrom(c), "username", request.Username, "err", err)
@@ -226,17 +227,17 @@ func (h accessHandler) createUser(c *gin.Context) {
 		}
 		return
 	}
-	setAuditResourceID(c, user.ID)
+	setAuditResourceID(c, created.ID)
 	response := gin.H{"user": managedUserResponse{
 		userResponse: func() userResponse {
-			value := toUserResponse(user)
+			value := toUserResponse(created.User)
 			value.DepartmentName = departmentName
 			return value
-		}(), IsActive: user.IsActive, RoleIDs: request.RoleIDs, ProjectIDs: []string{},
+		}(), IsActive: created.IsActive, RoleIDs: request.RoleIDs, ProjectIDs: []string{}, InheritedProjectIDs: created.InheritedProjectIDs,
 		PermissionOverrides: access.UserPermissionOverrides{Allow: []string{}, Deny: []string{}}, EffectivePermissions: []string{},
 	}}
 	if syncPending {
-		h.logger.Warn("用户已创建但权限策略同步尚未完成", "operation", "user_create_sync_pending", "request_id", requestIDFrom(c), "user_id", user.ID, "err", err)
+		h.logger.Warn("用户已创建但权限策略同步尚未完成", "operation", "user_create_sync_pending", "request_id", requestIDFrom(c), "user_id", created.ID, "err", err)
 		response["warning"] = access.ErrUserCreatedSyncPending.Error()
 		response["warning_code"] = "user_created_sync_pending"
 	}
@@ -422,7 +423,7 @@ func (h accessHandler) setUserAccess(c *gin.Context) {
 		writeInternalError(c)
 		return
 	}
-	if err := h.access.SetUserAccessAndProjectsAs(c.Request.Context(), actor, c.Param("id"), *request.RoleIDs, request.ProjectIDs, access.UserPermissionOverrides{
+	if err := h.access.SetUserAccessWithProjectSnapshotAs(c.Request.Context(), actor, c.Param("id"), *request.RoleIDs, request.PreviousProjectIDs, request.ProjectIDs, access.UserPermissionOverrides{
 		Allow: *request.Allow, Deny: *request.Deny,
 	}); err != nil {
 		h.logger.Warn("配置用户访问权限失败", "operation", "user_access_update", "request_id", requestIDFrom(c), "actor_user_id", actor.ID, "user_id", c.Param("id"), "err", err)
@@ -448,6 +449,8 @@ func (h accessHandler) writeUserAccessError(c *gin.Context, err error) {
 		writeError(c, http.StatusBadRequest, "invalid_user_permissions", access.ErrInvalidUserPermissions.Error())
 	case errors.Is(err, access.ErrUserProjectInvalid):
 		writeError(c, http.StatusBadRequest, "invalid_user_projects", access.ErrUserProjectInvalid.Error())
+	case errors.Is(err, access.ErrProjectAuthorizationConflict):
+		writeError(c, http.StatusConflict, "user_projects_conflict", access.ErrProjectAuthorizationConflict.Error())
 	case errors.Is(err, access.ErrProjectLastOwner):
 		writeError(c, http.StatusConflict, "project_last_owner", access.ErrProjectLastOwner.Error())
 	case errors.Is(err, access.ErrUserAccessSyncDisabled):

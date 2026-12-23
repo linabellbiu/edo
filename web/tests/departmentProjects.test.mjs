@@ -83,6 +83,24 @@ test('取消最后一个部门项目可保存空集合，停用的已有授权�
   assert.deepEqual(writes(h)[0].body,{previous_project_ids:['a','d'],project_ids:[]})
 })
 
+test('按个人直授账号查找项目，直授名单不改变部门勾选或保存范围',async t=>{
+  const projects=[
+    {...project('direct'),direct_usernames:['reader']},
+    {...project('both',true),direct_usernames:['reader','writer']},
+    {...project('team',true),direct_usernames:[]},
+  ]
+  const h=await dialog(t,{get:async()=>({data:{projects}})})
+  assert.deepEqual([...h.state.selected.value],['both','team'])
+  h.state.query.value='READER'
+  assert.deepEqual(h.state.visible.value.map(row=>row.id),['direct','both'])
+  assert.equal(h.state.canSave.value,false)
+  h.state.toggle('both',false)
+  assert.deepEqual(h.state.visible.value[1].direct_usernames,['reader','writer'])
+  h.state.requestSave()
+  await h.state.save()
+  assert.deepEqual(writes(h).map(r=>r.body),[{previous_project_ids:['both','team'],project_ids:['team']}])
+})
+
 test('冲突时保留草稿，禁止重复提交，显式重读后以最新项目集合为准',async t=>{
   let projects=catalog
   const h=await dialog(t,{get:async()=>({data:{projects}}),put:async()=>{throw Object.assign(new Error('授权变化'),{response:{status:409}})}})
@@ -132,7 +150,8 @@ test('只继承部门项目时按需加载项目名称，保存账号权限不�
   assert.equal(h.requests.filter(item=>item.path==='/projects?scope=assignable').length,1)
   assert.deepEqual(h.state.accessForm.project_ids,[])
   await h.state.saveAccess()
-  assert.deepEqual(writes(h)[0].body.project_ids,[])
+  assert.equal('project_ids' in writes(h)[0].body,false)
+  assert.equal('previous_project_ids' in writes(h)[0].body,false)
   assert.equal('inherited_project_ids' in writes(h)[0].body,false)
 })
 

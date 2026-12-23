@@ -129,6 +129,7 @@ func TestAtomicUserAccessAPI(t *testing.T) {
 		"缺少 role_ids": {"allow": []string{}, "deny": []string{}},
 		"缺少 allow":    {"role_ids": []string{}, "deny": []string{}},
 		"缺少 deny":     {"role_ids": []string{}, "allow": []string{}},
+		"仅提供旧项目":      {"role_ids": []string{}, "allow": []string{}, "deny": []string{}, "previous_project_ids": []string{}},
 	} {
 		response = performJSONRequest(t, router, http.MethodPut, "/api/v1/users/"+userID+"/access", body, adminCookie)
 		if response.Code != http.StatusBadRequest || !bytes.Contains(response.Body.Bytes(), []byte(`"code":"invalid_request"`)) {
@@ -206,6 +207,57 @@ func TestAtomicUserAccessAPI(t *testing.T) {
 		t.Fatalf("显式空数组不能清空用户访问配置: status=%d body=%s", response.Code, response.Body.String())
 	}
 	assertUserAccess([]string{}, []string{}, []string{})
+}
+
+func TestUserAccessRejectsStaleDirectProjects(t *testing.T) {
+	router, closeTest := newAuthTestRouter(t)
+	defer closeTest()
+	admin := loginForDepartmentTest(t, router, "admin")
+	team := createDepartmentForHTTPTest(t, router, admin, "授权测试部门")
+	inherited := createOrdinaryProjectForHTTPTest(t, router, admin, "部门项目", team)
+	direct := createOrdinaryProjectForHTTPTest(t, router, admin, "个人项目", team)
+	role := createRoleForHTTPTest(t, router, admin, "grant-reader", []string{access.PermissionUserRead})
+	member := createUserForHTTPTest(t, router, admin, "grant-reader", team, []string{role})
+	path := "/api/v1/users/" + member + "/access"
+	res := performJSONRequest(t, router, http.MethodPut, "/api/v1/projects/"+inherited+"/departments/"+team, nil, admin)
+	if res.Code != http.StatusNoContent {
+		t.Fatalf("分配部门项目失败 HTTP %d", res.Code)
+	}
+	// 部门继承不进入个人直授快照，首次提交空快照应成功。
+	res = performJSONRequest(t, router, http.MethodPut, path, map[string][]string{
+		"role_ids": {role}, "allow": {}, "deny": {},
+		"previous_project_ids": {}, "project_ids": {direct},
+	}, admin)
+	if res.Code != http.StatusNoContent {
+		t.Fatalf("添加个人直授失败 HTTP %d", res.Code)
+	}
+	res = performJSONRequest(t, router, http.MethodDelete, "/api/v1/projects/"+direct+"/members/"+member, nil, admin)
+	if res.Code != http.StatusNoContent {
+		t.Fatalf("从项目页撤销个人直授失败 HTTP %d", res.Code)
+	}
+	// 旧的成员弹窗不能恢复已撤销的项目，拟同时修改的角色和例外也不应落库。
+	res = performJSONRequest(t, router, http.MethodPut, path, map[string][]string{
+		"role_ids": {}, "allow": {access.PermissionAuditRead}, "deny": {},
+		"previous_project_ids": {direct}, "project_ids": {direct, inherited},
+	}, admin)
+	if res.Code != http.StatusConflict || !bytes.Contains(res.Body.Bytes(), []byte(`"code":"user_projects_conflict"`)) {
+		t.Fatalf("未拒绝旧项目集合 HTTP %d: %s", res.Code, res.Body.String())
+	}
+	res = performJSONRequest(t, router, http.MethodGet, "/api/v1/users", nil, admin)
+	var data struct{ Users []managedUserResponse }
+	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &data) != nil {
+		t.Fatalf("读取用户访问配置失败 HTTP %d", res.Code)
+	}
+	for _, u := range data.Users {
+		if u.ID == member {
+			if len(u.ProjectIDs) != 0 || !slices.Equal(u.InheritedProjectIDs, []string{inherited}) ||
+				!slices.Equal(u.RoleIDs, []string{role}) || len(u.PermissionOverrides.Allow) != 0 {
+				t.Fatal("冲突后个人项目、继承项目、角色或权限例外被旧表单覆盖")
+			}
+			return
+		}
+	}
+	t.Fatal("未找到测试用户")
 }
 
 func TestAtomicUserAccessAPIHonorsDepartmentScope(t *testing.T) {
