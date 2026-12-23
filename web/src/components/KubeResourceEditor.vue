@@ -46,7 +46,10 @@ let classRevision = 0
 const classOptions = computed(() => [
   { value: '', label: t('k8s.storageClassDefault') },
   { value: '__none__', label: t('k8s.storageClassNone') },
-  ...storageClasses.value.map(item => ({ value: item.metadata.name, label: `${item.metadata.name}${item.metadata.annotations?.['storageclass.kubernetes.io/is-default-class'] === 'true' ? ` · ${t('k8s.storageClassDefaultTag')}` : ''}` })),
+  ...storageClasses.value.map(item => {
+    const isDefault = item.metadata.annotations?.['storageclass.kubernetes.io/is-default-class'] === 'true'
+    return { value: item.metadata.name, label: item.metadata.name, isDefault }
+  }),
 ])
 const workloadOptions=reactive(workloadSettings({},props.type.kind))
 const restartPolicy=ref('Always'), nodeSelector=computed<KeyValue[]>({get:()=>workloadOptions.nodeSelector,set:value=>{workloadOptions.nodeSelector=value}})
@@ -72,13 +75,13 @@ const resourceRows = [
   { key: 'memory', fields: ['memoryRequest', 'memoryLimit'] },
 ] as const
 function amountLabel(key:'cpu'|'memory',index:number) {
-  return `${key==='cpu'?'CPU':t('k8s.nodeMemory')} · ${t(index===0?'k8s.resourceRequests':'k8s.resourceLimits')}`
+  return `${key==='cpu'?'CPU':t('k8s.nodeMemory')} ${t(index===0?'k8s.resourceRequests':'k8s.resourceLimits')}`
 }
 function resourceSummary(container: ContainerForm) {
   return ['resourceRequests','resourceLimits'].map((label,index)=>{
     const cpu = index===0 ? container.cpuRequest : container.cpuLimit
     const memory = index===0 ? container.memoryRequest : container.memoryLimit
-    return `${t('k8s.'+label)} · CPU ${cpu || '—'} / ${t('k8s.nodeMemory')} ${memory || '—'}`
+    return { label:t('k8s.'+label), cpu:cpu || '—', memory:memory || '—' }
   })
 }
 function selectContainer(group:'containers'|'initContainers',index:number){activeContainerGroup.value=group;activeContainerIndex.value=index}
@@ -287,7 +290,7 @@ async function save() {
     }
     const target = [props.clusterName, props.type.kind, namespace || t('k8s.clusterScope')].filter(Boolean).join(' / ')
     const content=resourceContainer.value
-      ? h('div',[h('p',`${target} / ${resourceContainer.value.name}`),...resourceSummary(resourceContainer.value).map(line=>h('p',line)),h('p',t('k8s.appPodImpact'))])
+      ? h('div',[h('p',`${target} / ${resourceContainer.value.name}`),...resourceSummary(resourceContainer.value).map(line=>h('p',{class:'edo-meta'},[line.label,h('span',{class:'edo-tag'},'CPU '+line.cpu),h('span',{class:'edo-tag'},t('k8s.nodeMemory')+' '+line.memory)])),h('p',t('k8s.appPodImpact'))])
       : h('div',[h('p',target),h('p',t(props.type.kind==='Node'?'k8s.editNodeHint':'k8s.confirmHint'))])
     const dialog=Modal.confirm({title:t('k8s.confirmTitle',{action:t('k8s.save'),name:form.name}),content,okText:t('k8s.save'),cancelText:t('k8s.cancel'),maskClosable:false,closable:false,keyboard:true,onCancel:closed,afterClose:closed,async onOk(){
       if(!active||saving.value||!matches())return
@@ -367,9 +370,9 @@ async function submit(url:string,namespace:string,method:string,object:KubeObjec
       </template>
       <template v-if="resourceTarget">
         <section v-if="resourceContainer" class="resource-fields">
-          <h4>{{ t('k8s.container') }} · {{ resourceContainer.name }}</h4>
+          <h4 class="edo-meta">{{ t('k8s.container') }}<span class="edo-tag">{{ resourceContainer.name }}</span></h4>
           <template v-if="resourceReadonly">
-            <p v-for="line in resourceSummary(resourceContainer)" :key="line">{{ line }}</p>
+            <p v-for="line in resourceSummary(resourceContainer)" :key="line.label"><span class="edo-meta">{{ line.label }}<span class="edo-tag">CPU {{ line.cpu }}</span><span class="edo-tag">{{ t('k8s.nodeMemory') }} {{ line.memory }}</span></span></p>
           </template>
           <template v-else>
             <div v-for="row in resourceRows" :key="row.key" class="form-grid">
@@ -429,9 +432,9 @@ async function submit(url:string,namespace:string,method:string,object:KubeObjec
                 <section v-for="group in ['containers','initContainers'] as const" :key="group">
                   <div class="container-navigation-heading">
                     <strong>{{ t(`k8s.${group}`) }} <span class="container-count">{{ form[group].length }}</span></strong>
-                    <a-button type="text" class="container-add" size="small" html-type="button" :disabled="saving||confirming" :aria-label="`${t('k8s.addEntry')} · ${t(`k8s.${group}`)}`" @click="addContainer(group)">+ {{ t('k8s.addEntry') }}</a-button>
+                    <a-button type="text" class="container-add" size="small" html-type="button" :disabled="saving||confirming" :aria-label="`${t('k8s.addEntry')} ${t(`k8s.${group}`)}`" @click="addContainer(group)">+ {{ t('k8s.addEntry') }}</a-button>
                   </div>
-                  <a-button v-for="(container,index) in form[group]" :key="index" html-type="button" class="container-navigation-item" :title="[container.name, container.image].filter(Boolean).join(' · ')" :class="{active:activeContainerGroup===group&&activeContainerIndex===index}" :aria-pressed="activeContainerGroup===group&&activeContainerIndex===index" @click="selectContainer(group,index)">
+                  <a-button v-for="(container,index) in form[group]" :key="index" html-type="button" class="container-navigation-item" :title="[container.name, container.image].filter(Boolean).join('\n')" :class="{active:activeContainerGroup===group&&activeContainerIndex===index}" :aria-pressed="activeContainerGroup===group&&activeContainerIndex===index" @click="selectContainer(group,index)">
                     <span>{{ container.name || `${t('k8s.container')} ${index+1}` }}</span>
                     <small>{{ containerImageLabel(container.image) }}</small>
                   </a-button>
@@ -479,7 +482,7 @@ async function submit(url:string,namespace:string,method:string,object:KubeObjec
       </template>
       <template v-if="type.kind==='PersistentVolumeClaim'">
         <h3 class="editor-band">{{ t('k8s.storageSettings') }}</h3>
-        <div class="form-grid storage-fields"><a-form-item :label="t('k8s.capacity')" required><a-input :aria-label="t('k8s.capacity')" v-model:value="form.storage" placeholder="1Gi" /></a-form-item><a-form-item :label="t('k8s.storageClass')"><a-input :aria-label="t('k8s.storageClass')" v-if="editing" :value="form.storageClass || '—'" disabled /><a-select :active="editorActive" :aria-label="t('k8s.storageClass')" v-else v-model:value="form.storageClass" :loading="classesLoading" :options="classOptions" show-search option-filter-prop="label" /></a-form-item></div>
+        <div class="form-grid storage-fields"><a-form-item :label="t('k8s.capacity')" required><a-input :aria-label="t('k8s.capacity')" v-model:value="form.storage" placeholder="1Gi" /></a-form-item><a-form-item :label="t('k8s.storageClass')"><a-input :aria-label="t('k8s.storageClass')" v-if="editing" :value="form.storageClass || '—'" disabled /><a-select :active="editorActive" :aria-label="t('k8s.storageClass')" v-else v-model:value="form.storageClass" :loading="classesLoading" :options="classOptions" show-search option-filter-prop="label"><template #option="{ label, isDefault }"><span class="edo-meta">{{ label }}<span v-if="isDefault" class="edo-tag">{{ t('k8s.storageClassDefaultTag') }}</span></span></template></a-select></a-form-item></div>
         <a-alert v-if="classesError" class="editor-alert" type="warning" :message="classesError"><template #action><a-button size="small" :loading="classesLoading" @click="loadStorageClasses">{{ t('k8s.storageClassRetry') }}</a-button></template></a-alert>
         <div class="form-grid access-fields"><a-form-item :label="t('k8s.accessMode')" required><a-select :active="editorActive" :aria-label="t('k8s.accessMode')" v-model:value="form.accessModes" mode="multiple" :disabled="editing" :options="['ReadWriteOnce','ReadOnlyMany','ReadWriteMany','ReadWriteOncePod'].map(value=>({value}))" /></a-form-item><a-form-item :label="t('k8s.volumeMode')"><a-select :active="editorActive" :aria-label="t('k8s.volumeMode')" v-model:value="form.volumeMode" :disabled="editing" :options="['Filesystem','Block'].map(value=>({value}))" /></a-form-item></div>
         <a-alert v-if="editing" type="warning" :message="t('k8s.expandHint')" />

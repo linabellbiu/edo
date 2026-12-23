@@ -14,7 +14,7 @@ const pages = [{ key: 'clusters', label: '集群', icon: Boxes }, { key: 'overvi
 <template>
   <a-config-provider :theme="{ algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#5269ff', borderRadius: 6, fontSize: 14 } }">
     <main class="kubernetes-preview">
-      <header class="preview-bar"><strong>EDO Kubernetes</strong><span>本地预览 · 测试数据 · 不连接集群</span><a href="./workload-reference.html">工作负载详情</a></header>
+      <header class="preview-bar"><strong>EDO Kubernetes</strong><span class="edo-meta"><span class="edo-tag">本地预览</span>使用测试数据，不连接集群</span><a href="./workload-reference.html">工作负载详情</a></header>
       <nav class="preview-nav" aria-label="Kubernetes 预览页面"><button v-for="page in pages" :key="page.key" type="button" :aria-current="route.query.view === page.key ? 'page' : undefined" :class="{ selected: route.query.view === page.key }" @click="router.push({ path: page.key === 'clusters' ? '/hosts' : '/kubernetes', query: { ...route.query, view: page.key, resource: undefined, from: undefined, ...(page.key === 'clusters' ? { cluster: undefined } : {}) } })"><component :is="page.icon" :size="16" aria-hidden="true" />{{ page.label }}</button></nav>
       <router-view />
     </main>

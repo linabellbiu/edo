@@ -41,7 +41,7 @@ test('快速发布省略连接开关时读取现有快照，显式禁用后清�
   assert.deepEqual(h.calls[0].options.params, { ids: 'active,other' })
   assert.equal(h.calls[0].options.headers['X-EDO-Project-ID'], 'project-a')
   assert.equal(state.selectedConnection.value.status, 'connected')
-  assert.deepEqual(state.options.value.map(option => option.label), ['active · 已连接', 'other · 访问受限'])
+  assert.deepEqual(state.options.value.map(option => option.label), ['active (已连接)', 'other (访问受限)'])
   props.readConnectionStatus = false
   await settle()
   assert.equal(state.selectedConnection.value, undefined)
@@ -106,9 +106,9 @@ test('集群选择保留失联值且允许保存配置，失联与权限受限�
   const props = vue.reactive({ clusters: [cluster('offline'), cluster('restricted'), cluster('disabled', false)], value: 'offline' })
   const h = componentHarness('../src/components/KubernetesClusterSelect.vue', { props, modules: { '@/utils/clusterConnection': { ...helpers, useClusterConnections: () => ({ statuses, error: vue.ref(''), pending: vue.ref(false), refresh() {} }) } } })
   t.after(h.stop)
-  assert.equal(h.state.options.value.find(option => option.value === 'offline').label, 'offline · 未连接')
+  assert.equal(h.state.options.value.find(option => option.value === 'offline').label, 'offline (未连接)')
   assert.equal(h.state.options.value.find(option => option.value === 'offline').disabled, false)
-  assert.equal(h.state.options.value.find(option => option.value === 'restricted').label, 'restricted · 访问受限')
+  assert.equal(h.state.options.value.find(option => option.value === 'restricted').label, 'restricted (访问受限)')
   assert.equal(h.state.selectedConnection.value.message, 'EDO 无法连接集群，请检查网络')
   assert.deepEqual(h.events, [], '状态不能修改草稿或上报阻止保存的字段异常')
   props.value = 'disabled'

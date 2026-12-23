@@ -54,6 +54,6 @@ auth.authorizationState = 'ready'
 const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/pipeline-plans/editor', component: PipelineEditorView }] })
 await router.push({ path: '/pipeline-plans/editor', query: { template: saved.id } })
 createApp({ render: () => h(ConfigProvider, null, { default: () => [
-  h('p', { style: 'margin:0;padding:10px 16px;background:var(--edo-surface);color:var(--edo-muted);font-size:13px' }, '本地预览 · 测试数据 · 不连接服务器'),
+  h('p', { style: 'margin:0;padding:10px 16px;background:var(--edo-surface);color:var(--edo-muted);font-size:13px' }, '本地预览使用测试数据，不连接服务器'),
   h(RouterView),
 ] }) }).use(pinia).use(i18n).use(router).mount('#root')

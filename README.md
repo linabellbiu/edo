@@ -1,5 +1,5 @@
 <!-- readme-skill:begin hero -->
-<h1 align="center">EDO · EasyDevOps</h1>
+<h1 align="center">EDO <sub>EasyDevOps</sub></h1>
 
 <p align="center">自托管的 CI/CD 平台。从 Git 仓库构建镜像，审批发布，管理主机、Kubernetes 和域名证书。</p>
 
@@ -94,7 +94,7 @@ cd edo
 - **8080 被占用怎么办？** 在单机或控制面的 `edo` 目录中，将 `EDO_HTTP_PORT=18080` 写入或更新到 `.env`，再执行对应的启动命令。访问和登记时都使用新端口。
 - **升级时要保留什么？** 保留原目录、`data/`（含 `data/bootstrap/`）、已有的 `.env` 和 Docker 数据卷。分开部署时，等在途任务完成后先升级控制面，再逐台升级构建机。
 
-[脚本命令速查](docs/deployment.md#脚本命令速查) · [构建机重新登记](docs/build-agents.md#保存和更换令牌) · [备份与恢复](docs/deployment.md#备份与恢复)
+[脚本命令速查](docs/deployment.md#脚本命令速查)　[构建机重新登记](docs/build-agents.md#保存和更换令牌)　[备份与恢复](docs/deployment.md#备份与恢复)
 <!-- readme-skill:end operations -->
 
 <!-- readme-skill:begin architecture -->
@@ -133,12 +133,12 @@ flowchart LR
 
 | 分类 | 文档 |
 | --- | --- |
-| 安装与运维 | [部署说明](docs/deployment.md) · [运行配置](docs/runtime-configuration.md) · [独立构建机](docs/build-agents.md) |
-| 构建与交付 | [应用与交付](docs/unified-delivery.md) · [流水线检查](docs/delivery-checks.md) · [交付操作](docs/delivery-workbench.md) · [版本与回退](docs/application-versions.md) |
-| 域名与证书 | [自动注册](docs/application-domains.md) · [应用期限](docs/application-lifetime.md) · [证书同步](docs/domain-gateways.md) · [域名代理](docs/ingress-proxy.md) |
-| 基础设施 | [Kubernetes](docs/kubernetes.md) · [K3s 安装](docs/k3s-provisioning.md) · [终端工作区](docs/terminal-workspace.md) |
-| 团队与辅助 | [访问控制](docs/access-control.md) · [对话助手（实验功能）](docs/assistant.md) · [架构说明](docs/refactor.md) |
-| 参与开发 | [本地开发](docs/development.md) · [测试说明](docs/testing.md) · [安全问题反馈](SECURITY.md) |
+| 安装与运维 | [部署说明](docs/deployment.md)　[运行配置](docs/runtime-configuration.md)　[独立构建机](docs/build-agents.md) |
+| 构建与交付 | [应用与交付](docs/unified-delivery.md)　[流水线检查](docs/delivery-checks.md)　[交付操作](docs/delivery-workbench.md)　[版本与回退](docs/application-versions.md) |
+| 域名与证书 | [自动注册](docs/application-domains.md)　[应用期限](docs/application-lifetime.md)　[证书同步](docs/domain-gateways.md)　[域名代理](docs/ingress-proxy.md) |
+| 基础设施 | [Kubernetes](docs/kubernetes.md)　[K3s 安装](docs/k3s-provisioning.md)　[终端工作区](docs/terminal-workspace.md) |
+| 团队与辅助 | [访问控制](docs/access-control.md)　[对话助手（实验功能）](docs/assistant.md)　[架构说明](docs/refactor.md) |
+| 参与开发 | [本地开发](docs/development.md)　[测试说明](docs/testing.md)　[安全问题反馈](SECURITY.md) |
 <!-- readme-skill:end docs -->
 
 <!-- readme-skill:begin license -->

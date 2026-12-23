@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { PipelineExecutionStage } from '@/types/pipeline'
-import { stageDurationLabel } from '@/utils/pipelineStageTiming'
+import { stageDurationParts } from '@/utils/pipelineStageTiming'
 
 const props = withDefaults(
   defineProps<{ stages?: PipelineExecutionStage[]; showName?: boolean }>(),
@@ -37,7 +37,7 @@ const rows = computed(() =>
     id: stage.id,
     name: stage.name,
     state: stage.timing?.state,
-    label: stageDurationLabel(stage.timing, elapsed.value),
+    ...stageDurationParts(stage.timing, elapsed.value),
   })),
 )
 </script>
@@ -53,6 +53,7 @@ const rows = computed(() =>
     >
       <span v-if="showName" class="stage-duration-name">{{ row.name }}</span>
       <span class="stage-duration-value">{{ row.label }}</span>
+      <span v-if="row.status" class="edo-tag" :data-tone="row.state==='failed' ? 'danger' : row.state==='running' ? 'info' : row.state==='canceled' ? undefined : 'warning'">{{ row.status }}</span>
     </div>
   </div>
 </template>
@@ -67,8 +68,8 @@ const rows = computed(() =>
 .stage-duration {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 8px;
+  align-items: center;
+  gap: 3px 6px;
   overflow-wrap: anywhere;
 }
 .stage-duration-name {

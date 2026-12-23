@@ -88,7 +88,7 @@ router.beforeEach(async (to) => {
 
 router.afterEach((to) => {
   const title = typeof to.meta.title === 'string' ? i18n.global.t(to.meta.title) : ''
-  document.title = title ? `EDO · ${title}` : 'EDO'
+  document.title = title ? `EDO — ${title}` : 'EDO'
 })
 
 export default router

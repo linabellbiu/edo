@@ -51,7 +51,7 @@ function refresh(manual = false) {
   if (!manual) clusters.value = clusters.value.map(cluster => ({ ...cluster, updated_at: new Date().toISOString() }))
 }
 createApp({ setup: () => () => h('main', { style: 'padding:24px;max-width:1440px;margin:auto' }, [
-  h('h2', '集群连接状态 · 隔离验收'),
+  h('h2', '集群连接状态隔离验收'),
   h(Space, { style: 'margin-bottom:20px' }, { default: () => [
     h(Button, { onClick: () => { failure.value = !failure.value; refresh() } }, () => failure.value ? '恢复状态接口' : '模拟状态读取失败'),
     h(Button, { onClick: () => { recovered.value = !recovered.value; refresh() } }, () => recovered.value ? '模拟内网断开' : '模拟内网恢复'),

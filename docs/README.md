@@ -31,7 +31,10 @@
 
 ## 专题设计
 
-- [迁移说明](migration.md) · [性能说明](performance.md) · [前端框架迁移](frontend-vben-migration.md) · [分段标签与按钮规范](segmented-tabs-ui.md)
+- [迁移说明](migration.md)
+- [性能说明](performance.md)
+- [前端框架迁移](frontend-vben-migration.md)
+- [分段标签与按钮规范](segmented-tabs-ui.md)
 
 ## 历史验收
 

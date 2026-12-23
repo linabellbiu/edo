@@ -91,15 +91,18 @@ test('首屏分开展示服务器内存与 EDO RSS，不把整机用量当成进
   assert.equal(state.currentValue(summary('memory')), '4.0 GiB')
   assert.equal(state.currentValue(summary('rss')), '128.0 MiB')
   assert.equal(summary('rss').definitions[0].read(state.metrics.value), 128 * 1024 ** 2)
-  assert.equal(state.summaryDescription('rss'), 'systemMonitor.memory.processHeap:{"heap":"32.0 MiB"}')
-  assert.equal(state.summaryDescription('memory'), 'systemMonitor.memory.hostTotal:{"total":"32.0 GiB"}')
+  assert.deepEqual(state.summaryDetails('rss'), ['systemMonitor.memory.processHeap:{"heap":"32.0 MiB"}'])
+  assert.deepEqual(state.summaryDetails('memory'), ['systemMonitor.memory.hostTotal:{"total":"32.0 GiB"}'])
+  assert.deepEqual(state.summaryDetails('cpu'), ['4 个逻辑核心', 'EDO 0.5%'])
+  assert.deepEqual(state.summaryDetails('worker'), ['1 个实例', '累计 0 次'])
+  assert.deepEqual(state.summaryDetails('pending'), ['待投递 0', '待确认 0'])
   assert.equal(state.panels.value.find(panel => panel.subtitle === 'Go Runtime').definitions[0].name, summary('rss').name)
 
   state.metrics.value = { ...state.metrics.value, unavailable: ['process_memory', 'runtime', 'host_memory'] }
   assert.equal(state.currentValue(summary('rss')), '—')
   assert.equal(state.currentValue(summary('memory')), '—')
-  assert.equal(state.summaryDescription('rss'), 'systemMonitor.memory.processHeap:{"heap":"—"}')
-  assert.equal(state.summaryDescription('memory'), 'systemMonitor.memory.hostTotal:{"total":"—"}')
+  assert.deepEqual(state.summaryDetails('rss'), ['systemMonitor.memory.processHeap:{"heap":"—"}'])
+  assert.deepEqual(state.summaryDetails('memory'), ['systemMonitor.memory.hostTotal:{"total":"—"}'])
 })
 
 test('首次读取完整历史，后续使用采样游标；时间范围失败后仍重新读取完整窗口', async t => {

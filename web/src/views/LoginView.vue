@@ -118,7 +118,7 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
         <a-button type="primary" html-type="submit" size="large" block :loading="loading">{{ t('loginAuth.login') }}</a-button>
         <template v-if="oauthProviders.length"><a-divider>{{ t('loginAuth.other') }}</a-divider><div class="oauth-list"><a-button v-for="item in oauthProviders" :key="item.id" @click="externalLogin(item)">{{ item.display_name }}</a-button></div></template>
       </form>
-      <p class="login-copyright">EDO · 安全、清晰、可追踪</p>
+      <p class="login-copyright"><span class="edo-meta"><strong>EDO</strong>安全、清晰、可追踪</span></p>
     </section>
   </main>
 </template>

@@ -1,5 +1,5 @@
 export const roleEditorZh = {
-  create: '创建角色', edit: '编辑角色 · {name}', configure: '权限配置 · {name}',
+  create: '创建角色', edit: '编辑角色', configure: '权限配置',
   id: '角色标识', regenerate: '重新生成角色标识', name: '角色名称', description: '说明',
   idExample: 'release_manager', nameExample: '发布管理员', noteExample: '负责应用构建和发布',
   directory: '权限目录', allGroups: '全部目录', other: '其他', search: '搜索权限名称、说明或代码',
@@ -9,7 +9,7 @@ export const roleEditorZh = {
 }
 
 export const roleEditorEn: Record<keyof typeof roleEditorZh, string> = {
-  create: 'Create role', edit: 'Edit role · {name}', configure: 'Permissions · {name}',
+  create: 'Create role', edit: 'Edit role', configure: 'Permissions',
   id: 'Role ID', regenerate: 'Generate a new role ID', name: 'Role name', description: 'Description',
   idExample: 'e.g. release_manager', nameExample: 'e.g. Release manager', noteExample: 'e.g. Manages builds and releases',
   directory: 'Permission categories', allGroups: 'All categories', other: 'Other', search: 'Search names, descriptions or codes',

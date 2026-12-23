@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { Modal, message } from 'ant-design-vue'
-import { Plus, RefreshCw, Building2, FolderClosed, UserRound, UserPlus, MoreHorizontal, ChevronRight } from 'lucide-vue-next'
+import { Ban, CircleCheck, Plus, RefreshCw, Building2, FolderClosed, UserRound, UserPlus, MoreHorizontal, ChevronRight } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import client from '@/api/client'
 import { apiErrorMessage, isMutationAcknowledged, type ResourceRecord } from '@/api/resources'
@@ -153,7 +153,7 @@ const movableUserOptions=computed(()=>candidateUsers.value
  .map(user=>{
   const deptName=departmentNames.value.get(user.department_id)||user.department_name||t('workspace.parentUnavailable')
   const display=user.nickname?`${user.nickname} (${user.username})`:user.username
-  return {value:user.id,label:`${display} · ${deptName}`}
+  return {value:user.id,label:`${display} ${deptName}`,display,deptName}
  }))
 const delegableRoleOptions=computed(()=>roles.value.map(item=>{
  const disabled=!item.permissions.every(code=>canDelegatePermission(code))
@@ -235,11 +235,8 @@ const accessRows = computed(() => permissionRows(
   permissions.value, roles.value, accessForm.role_ids, accessForm.effects, editingUser.value || {},
 ))
 
-function personalSummary(item:DepartmentMember){
- if(item.is_superuser)return t('workspace.allPermissions')
- if(!item.permission_overrides)return '—'
- const allow=item.permission_overrides.allow?.length||0,deny=item.permission_overrides.deny?.length||0
- return allow||deny?t('memberAccess.summary',{allow,deny}):t('memberAccess.follow')
+function targetTitle(action:string, name:string){
+ return h('span',{class:'edo-meta'},[action,h('span',{class:'edo-tag'},name)])
 }
 function formatLastLogin(value?:string){
  if(!value)return t('workspace.neverLoggedIn')
@@ -596,7 +593,7 @@ function toggleUser(item:DepartmentMember){
  const nextActive=!item.is_active
  const current=beginMutation()
  Modal.confirm({
-  title:`${nextActive?t('workspace.enableUser'):t('workspace.disableUser')} · ${item.nickname||item.username}`,
+  title:targetTitle(nextActive?t('workspace.enableUser'):t('workspace.disableUser'),item.nickname||item.username),
   content:nextActive?t('workspace.enableUserHint'):t('workspace.disableUserHint'),
   okType:nextActive?'primary':'danger',
   async onOk(){
@@ -616,7 +613,7 @@ function removeUser(item:DepartmentMember){
  if(!canRemoveUser(item))return
  const current=beginMutation()
  Modal.confirm({
-  title:`${t('workspace.deleteUserTitle')} · ${item.nickname||item.username}`,
+  title:targetTitle(t('workspace.deleteUserTitle'),item.nickname||item.username),
   content:t('workspace.deleteUserHint'),
   okType:'danger',
   async onOk(){
@@ -645,7 +642,7 @@ async function saveDepartment(){
  try{const response=form.id?await client.put(`/departments/${form.id}`,form):await client.post('/departments',form);if(!current())return;const savedID=response.data.department?.id||form.id;departmentOpen.value=false;message.success(t('workspace.saved'));await load();if(current()&&savedID)selected.value=rows.value.find(row=>row.id===savedID)||null}
  catch(error){mutationError(error,current)}finally{saving.value=false}
 }
-function remove(row:Department){const current=beginMutation();Modal.confirm({title:`${t('workspace.remove')} · ${row.name}`,content:t('workspace.departmentDeleteHint'),okType:'danger',async onOk(){
+function remove(row:Department){const current=beginMutation();Modal.confirm({title:targetTitle(t('workspace.remove'),row.name),content:t('workspace.departmentDeleteHint'),okType:'danger',async onOk(){
  if(!current()||!authorizationAvailable())return
  try{await client.delete(`/departments/${row.id}`);if(!current())return;if(selected.value?.id===row.id)selected.value=null;await load()}
  catch(error){if(!mutationError(error,current))throw error}
@@ -738,7 +735,21 @@ onMounted(load)
      <a-tag v-for="role in (userRoleLabels.get(record.id)||[])" :key="role.id">{{role.name}}</a-tag>
      <span v-if="!record.is_superuser&&!(userRoleLabels.get(record.id)||[]).length" class="directory-muted">—</span>
     </div>
-    <span v-else-if="column.key==='personal'" class="directory-perm-count">{{personalSummary(record)}}</span>
+    <template v-else-if="column.key==='personal'">
+     <span v-if="record.is_superuser" class="edo-tag" data-tone="info">{{ t('workspace.allPermissions') }}</span>
+     <span v-else-if="!record.permission_overrides" class="directory-muted">—</span>
+     <span v-else-if="record.permission_overrides.allow?.length || record.permission_overrides.deny?.length" class="edo-meta directory-perm-count">
+      <a-tooltip v-for="effect in (['allow','deny'] as const)" :key="effect" :trigger="['hover','focus']"
+        :title="t('memberAccess.'+effect+'Count',{count:record.permission_overrides[effect]?.length || 0})">
+       <span class="edo-tag" :data-tone="effect==='allow'?'success':'danger'" role="img" tabindex="0"
+         :aria-label="t('memberAccess.'+effect+'Count',{count:record.permission_overrides[effect]?.length || 0})">
+        <CircleCheck v-if="effect==='allow'" :size="14" aria-hidden="true"/><Ban v-else :size="14" aria-hidden="true"/>
+        {{ record.permission_overrides[effect]?.length || 0 }}
+       </span>
+      </a-tooltip>
+     </span>
+     <span v-else class="edo-tag">{{t('memberAccess.follow')}}</span>
+    </template>
     <span v-else-if="column.key==='status'" class="directory-member-status" :class="{'is-active':record.is_active===true,'is-disabled':record.is_active===false}"><i v-if="typeof record.is_active==='boolean'" aria-hidden="true"/>{{record.is_active===true?t('workspace.enabled'):record.is_active===false?t('workspace.disabled'):'—'}}</span>
     <span v-else-if="column.key==='last_login_at'" class="directory-muted directory-time">{{formatLastLogin(record.last_login_at)}}</span>
     <div v-else-if="column.key==='actions'" class="directory-row-actions">
@@ -769,7 +780,9 @@ onMounted(load)
  <a-alert v-if="candidatesError" type="error" show-icon :message="candidatesError" class="drawer-alert"/>
  <a-form layout="vertical" :disabled="saving">
   <a-form-item :label="t('workspace.department')" required><a-select v-model:value="addUserForm.department_id" show-search option-filter-prop="label" :placeholder="t('workspace.selectDepartment')" :options="departmentOptions"/></a-form-item>
-  <a-form-item :label="t('workspace.selectUsers')" required><a-select v-model:value="addUserForm.user_ids" mode="multiple" show-search option-filter-prop="label" :loading="candidatesLoading" :placeholder="t('workspace.selectUsersPlaceholder')" :not-found-content="t('workspace.noMovableUsers')" :options="movableUserOptions"/></a-form-item>
+  <a-form-item :label="t('workspace.selectUsers')" required><a-select v-model:value="addUserForm.user_ids" mode="multiple" show-search option-filter-prop="label" :loading="candidatesLoading" :placeholder="t('workspace.selectUsersPlaceholder')" :not-found-content="t('workspace.noMovableUsers')" :options="movableUserOptions">
+    <template #option="{display,deptName}"><span class="edo-meta">{{display}}<span class="edo-tag"><Building2 :size="13" aria-hidden="true"/>{{deptName}}</span></span></template>
+  </a-select></a-form-item>
  </a-form>
  <template #footer><div class="drawer-actions"><a-button :disabled="saving" @click="closeAddUser">{{t('workspace.cancel')}}</a-button><a-button type="primary" :loading="saving" :disabled="!addUserForm.department_id||!addUserForm.user_ids.length" @click="submitAddUsers">{{t('workspace.addUser')}}</a-button></div></template>
 </a-drawer>
@@ -797,7 +810,8 @@ onMounted(load)
   </a-form-item>
  </a-form>
 </a-modal>
-<a-drawer :open="userDepartmentOpen" :title="`${t('workspace.changeDepartment')} · ${editingUser?.nickname||editingUser?.username||''}`" width="min(520px,94vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving" @close="closeUserDepartment">
+<a-drawer :open="userDepartmentOpen" width="min(520px,94vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving" @close="closeUserDepartment">
+  <template #title><span class="edo-meta">{{t('workspace.changeDepartment')}}<span v-if="editingUser" class="edo-tag"><UserRound :size="13" aria-hidden="true"/>{{editingUser.nickname||editingUser.username}}</span></span></template>
  <a-alert type="warning" show-icon :message="t('workspace.departmentTransferImpact')" class="drawer-alert"/>
  <a-form layout="vertical" :disabled="saving||!authorizationAvailable()">
   <a-form-item :label="t('workspace.department')" required><a-select v-model:value="userDepartmentForm.department_id" show-search option-filter-prop="label" :placeholder="t('workspace.selectDepartment')" :options="departmentOptions"/></a-form-item>
@@ -869,7 +883,7 @@ onMounted(load)
 .directory-department-link:hover{text-decoration:underline}
 .directory-role-tags{display:flex;flex-wrap:wrap;gap:4px}
 .directory-role-tags :deep(.ant-tag){margin-inline-end:0}
-.directory-perm-count{font-size:12px;font-variant-numeric:tabular-nums;color:var(--edo-text)}
+.directory-perm-count .edo-tag{cursor:help;min-width:40px}
 .directory-time{font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .directory-row-actions{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
 .directory-row-actions :deep(.ant-btn-link){padding-inline:4px}

@@ -17,10 +17,10 @@ const {t}=useI18n()
  <a-collapse ghost class="container-options">
   <a-collapse-panel key="resources" :header="t('k8s.resourceRequestsLimits')">
   <div class="form-grid resource-amounts">
-    <a-form-item :label="`${t('k8s.resourceRequests')} · CPU`"><a-input v-model:value="container.cpuRequest" :aria-label="`${t('k8s.resourceRequests')} · CPU`" placeholder="100m" /></a-form-item>
-    <a-form-item :label="`${t('k8s.nodeDeclaredLimits')} · CPU`"><a-input v-model:value="container.cpuLimit" :aria-label="`${t('k8s.nodeDeclaredLimits')} · CPU`" placeholder="1" /></a-form-item>
-    <a-form-item :label="`${t('k8s.resourceRequests')} · ${t('k8s.nodeMemory')}`"><a-input v-model:value="container.memoryRequest" :aria-label="`${t('k8s.resourceRequests')} · ${t('k8s.nodeMemory')}`" placeholder="128Mi" /></a-form-item>
-    <a-form-item :label="`${t('k8s.nodeDeclaredLimits')} · ${t('k8s.nodeMemory')}`"><a-input v-model:value="container.memoryLimit" :aria-label="`${t('k8s.nodeDeclaredLimits')} · ${t('k8s.nodeMemory')}`" placeholder="1Gi" /></a-form-item></div>
+    <a-form-item :label="`CPU ${t('k8s.resourceRequests')}`"><a-input v-model:value="container.cpuRequest" :aria-label="`CPU ${t('k8s.resourceRequests')}`" placeholder="100m" /></a-form-item>
+    <a-form-item :label="`CPU ${t('k8s.nodeDeclaredLimits')}`"><a-input v-model:value="container.cpuLimit" :aria-label="`CPU ${t('k8s.nodeDeclaredLimits')}`" placeholder="1" /></a-form-item>
+    <a-form-item :label="`${t('k8s.nodeMemory')} ${t('k8s.resourceRequests')}`"><a-input v-model:value="container.memoryRequest" :aria-label="`${t('k8s.nodeMemory')} ${t('k8s.resourceRequests')}`" placeholder="128Mi" /></a-form-item>
+    <a-form-item :label="`${t('k8s.nodeMemory')} ${t('k8s.nodeDeclaredLimits')}`"><a-input v-model:value="container.memoryLimit" :aria-label="`${t('k8s.nodeMemory')} ${t('k8s.nodeDeclaredLimits')}`" placeholder="1Gi" /></a-form-item></div>
  </a-collapse-panel>
  <a-collapse-panel key="startup" :header="t('k8s.startupAndEnv')">
   <template v-if="container.env.length" #extra><span class="option-count">{{ t('k8s.env') }} {{ container.env.length }}</span></template>

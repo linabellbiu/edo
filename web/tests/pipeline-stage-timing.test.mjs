@@ -4,7 +4,8 @@ import * as vue from 'vue'
 import { loadFrontend } from './acceptanceHarness.mjs'
 
 const timingModule = loadFrontend('../src/utils/pipelineStageTiming.ts')
-const { stageDurationLabel } = timingModule
+const { stageDurationParts } = timingModule
+const stageDurationLabel = (...args) => stageDurationParts(...args).label
 const completed = { state: 'succeeded', duration_ms: 65000, running: false }
 
 test('阶段耗时保留毫秒并正确显示分钟、小时，完成后不继续累计', () => {
@@ -17,13 +18,13 @@ test('阶段耗时保留毫秒并正确显示分钟、小时，完成后不继�
     stageDurationLabel({ ...completed, duration_ms: 3723000 }),
     '1 小时 2 分 3 秒',
   )
-  assert.equal(
-    stageDurationLabel({ ...completed, state: 'failed' }),
-    '1 分 5 秒 · 失败',
+  assert.deepEqual(
+    stageDurationParts({ ...completed, state: 'failed' }),
+    { label: '1 分 5 秒', status: '失败' },
   )
-  assert.equal(
-    stageDurationLabel({ ...completed, state: 'canceled' }),
-    '1 分 5 秒 · 已停止',
+  assert.deepEqual(
+    stageDurationParts({ ...completed, state: 'canceled' }),
+    { label: '1 分 5 秒', status: '已停止' },
   )
 })
 
@@ -42,12 +43,12 @@ test('跳过、未开始、未执行和缺失时间分别显示，不能显示�
   for (const duration_ms of [null, -1, NaN, Infinity])
     assert.equal(stageDurationLabel({ ...completed, duration_ms }), '耗时未知')
   assert.equal(stageDurationLabel(), '耗时未知')
-  assert.equal(
-    stageDurationLabel(
+  assert.deepEqual(
+    stageDurationParts(
       { ...completed, state: 'awaiting_approval', running: true },
       1000,
     ),
-    '1 分 6 秒 · 等待审核',
+    { label: '1 分 6 秒', status: '等待审核' },
   )
 })
 
@@ -87,15 +88,18 @@ test('运行中使用单调时钟增量，刷新换样本并在完成、清空�
   ).default
   const scope = vue.effectScope()
   const state = scope.run(() => component.setup(props, { expose() {} }))
-  assert.equal(state.rows.value[0].label, '1 分 5 秒 · 进行中')
+  assert.equal(state.rows.value[0].label, '1 分 5 秒')
+  assert.equal(state.rows.value[0].status, '进行中')
   now = 2000
   callback()
-  assert.equal(state.rows.value[0].label, '1 分 7 秒 · 进行中')
+  assert.equal(state.rows.value[0].label, '1 分 7 秒')
+  assert.equal(state.rows.value[0].status, '进行中')
   props.stages = [
     { ...props.stages[0], timing: { ...completed, duration_ms: 70000 } },
   ]
   await vue.nextTick()
   assert.equal(state.rows.value[0].label, '1 分 10 秒')
+  assert.equal(state.rows.value[0].status, undefined)
   assert.ok(cleared.includes(1))
   props.stages = [
     {

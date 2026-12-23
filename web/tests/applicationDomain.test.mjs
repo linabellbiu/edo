@@ -154,6 +154,16 @@ test('停用时只能释放准确确认过的域名，不能申请或重试',asy
   await s.release()
   assert.deepEqual(writes(),[{method:'delete',path:'/applications/app-a/domain',body:{id:binding.id}}])
 })
+test('域名来源和通知渠道分别提供标签字段，名称内的标点保留原文',async t=>{
+  const application={id:'app-a',name:'web',is_active:true,workflows:[{id:'flow',name:'发布 (测试)',stages:[{tasks:[{id:'task',name:'注册/更新'}]}]}]}
+  const {state:s}=await drawer(t,{props:{application}})
+  assert.deepEqual(s.source({...binding,workflow_id:'flow',node_id:'task'}),['发布 (测试)','注册/更新'])
+  assert.deepEqual(s.source({...binding,workflow_id:'flow',node_id:'missing'}),['发布 (测试)'])
+  assert.deepEqual(s.source({...binding,workflow_id:'gone'}),['applicationDomain.pipelineBinding'])
+  assert.deepEqual(s.source(binding),['applicationDomain.legacyBinding'])
+  assert.equal(s.channelOptions.value[0].name,'测试群')
+  assert.equal(s.channelOptions.value[0].channelType,'wecom')
+})
 test('默认长期，设置短期须选择有效渠道，自动更新域名进度保留期限草稿与版本',async t=>{
   const {state:s,writes}=await drawer(t)
   assert.equal(s.term.value,'permanent')

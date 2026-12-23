@@ -47,7 +47,7 @@ test('发布计划与运行记录使用精确 query 的导航标题，页签、�
     assert.equal(h.tabs.tabs.value.find(tab => tab.key === '/release-plans')?.path, path, path)
     assert.equal(h.tabs.history.value.at(-1)?.title, title, path)
     assert.equal(h.navigation.navigationTrail(path).at(-1)?.label, title, path)
-    assert.equal(h.document.title, `EDO · 翻译:${title}`, path)
+    assert.equal(h.document.title, `EDO — 翻译:${title}`, path)
   }
   assert.equal(h.tabs.tabs.value.filter(tab => tab.key === '/release-plans').length, 1)
   assert.deepEqual(h.tabs.history.value.map(item => [item.path, item.title]), visits)
@@ -58,13 +58,13 @@ test('同一路径的角色与审计页分别回填当前导航标题，旧用�
   const redirected = await h.visit('/access?view=users')
   assert.equal(redirected.path, '/organization')
   assert.equal(redirected.meta.title, 'workspace.organization')
-  assert.equal(h.document.title, 'EDO · 翻译:workspace.organization')
+  assert.equal(h.document.title, 'EDO — 翻译:workspace.organization')
   for (const [view, title] of [['roles', 'nav.roles'], ['audit', 'nav.audit'], ['roles', 'nav.roles']]) {
     const route = await h.visit(`/access?view=${view}`)
     assert.equal(route.meta.title, title, view)
     assert.equal(h.tabs.tabs.value.find(tab => tab.key === '/access')?.title, title, view)
     assert.equal(h.tabs.history.value.at(-1)?.title, title, view)
-    assert.equal(h.document.title, `EDO · 翻译:${title}`, view)
+    assert.equal(h.document.title, `EDO — 翻译:${title}`, view)
   }
 })
 
@@ -88,7 +88,7 @@ test('已有主机与 Kubernetes 的分类标题继续按准确导航匹配', as
     ['/kubernetes?view=overview', 'k8s.overview'],
   ]) {
     assert.equal((await h.visit(path)).meta.title, title, path)
-    assert.equal(h.document.title, `EDO · 翻译:${title}`, path)
+    assert.equal(h.document.title, `EDO — 翻译:${title}`, path)
   }
 })
 
@@ -101,6 +101,6 @@ test('配置和秘钥合并为单一导航入口，旧配置路径重定向并�
   assert.equal(redirected.path, '/delivery-variables')
   assert.equal(redirected.query.category, 'config')
   assert.equal(redirected.meta.title, 'nav.deliveryVariables')
-  assert.equal(h.document.title, 'EDO · 翻译:nav.deliveryVariables')
+  assert.equal(h.document.title, 'EDO — 翻译:nav.deliveryVariables')
   assert.equal(h.navigation.navigationTrail('/delivery-variables?category=config').at(-1)?.label, 'nav.deliveryVariables')
 })

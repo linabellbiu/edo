@@ -27,7 +27,8 @@ const duration = computed(() => {
     <span class="run-progress-duration" :aria-label="`总耗时：${duration}`">{{ duration }}</span>
     <span v-if="!durationOnly" class="run-progress-stage" :title="progress.stageName">
       <i class="run-progress-dot" :class="{ 'is-breathing': progress.breathing }" aria-hidden="true" />
-      <span>{{ progress.stageName }}{{ progress.stageName ? ' · ' : '' }}{{ progress.label }}</span>
+      <span v-if="progress.stageName" class="edo-tag">{{ progress.stageName }}</span>
+      <span>{{ progress.label }}</span>
     </span>
   </div>
 </template>
@@ -35,7 +36,7 @@ const duration = computed(() => {
 <style scoped>
 .run-progress{display:grid;gap:4px;font-size:12px;line-height:1.6;--progress-text:var(--edo-muted);--progress-dot:var(--edo-muted)}
 .run-progress-duration{color:var(--edo-text);font-size:13px;font-variant-numeric:tabular-nums}
-.run-progress-stage{display:flex;align-items:center;gap:7px;min-width:0;color:var(--progress-text);overflow-wrap:anywhere}
+.run-progress-stage{display:flex;align-items:center;gap:4px 6px;flex-wrap:wrap;min-width:0;color:var(--progress-text);overflow-wrap:anywhere}
 .run-progress-dot{width:8px;height:8px;flex:0 0 8px;border-radius:50%;background:var(--progress-dot)}
 .run-progress[data-state='running'],.run-progress[data-state='waiting']{--progress-text:#946200;--progress-dot:#e5aa17}
 .run-progress[data-state='failed']{--progress-text:#d74354;--progress-dot:#d74354}

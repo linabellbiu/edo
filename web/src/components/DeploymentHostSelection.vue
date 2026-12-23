@@ -97,7 +97,7 @@ watch(error,value=>emit('validation-change',value),{immediate:true})
  <a-form-item label="执行主机组" required :validate-status="error?'error':undefined" :help="error||undefined">
   <div class="host-target-control">
    <a-tree-select :value="treeValue" :tree-data="treeData" :disabled="disabled||!ready" :tree-checkable="!groupOnly" :tree-check-strictly="!groupOnly" :multiple="!groupOnly" :max-tag-count="0" :max-tag-placeholder="()=>summary" placeholder="选择主机组及执行主机" :tree-expanded-keys="expandedKeys" tree-node-filter-prop="search" show-search allow-clear :dropdown-style="{maxHeight:'300px',overflow:'auto'}" popup-class-name="deployment-host-tree-dropdown" aria-label="执行主机组" @treeExpand="expandedKeys=$event.map(String)" @change="choose">
-    <template #title="node"><span class="host-tree-title" :title="[node.title,node.address,node.unavailableReason].filter(Boolean).join(' · ')"><span>{{node.title}}</span><small v-if="node.address">{{node.address}}</small><small v-if="node.unavailableReason">{{node.unavailableReason}}</small></span></template>
+    <template #title="node"><span class="host-tree-title" :title="[node.title,node.address,node.unavailableReason].filter(Boolean).join('\n')"><span>{{node.title}}</span><small v-if="node.address">{{node.address}}</small><small v-if="node.unavailableReason">{{node.unavailableReason}}</small></span></template>
    </a-tree-select>
    <slot name="extra"/>
   </div>

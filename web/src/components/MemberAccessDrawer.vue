@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { ChevronRight, Search } from 'lucide-vue-next'
+import { ChevronRight, Search, UserRound } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import PageToolbar from '@/components/PageToolbar.vue'
 import { matchesPermission, type Effect, type PermissionRow } from '@/utils/memberPermissions'
@@ -178,8 +178,13 @@ function confirmRemoval() {
 </script>
 
 <template>
-  <a-drawer :open="true" :title="`${t('workspace.configureAccess')} · ${member.nickname || member.username}`"
+  <a-drawer :open="true"
     width="min(960px, 100vw)" :closable="!saving" :mask-closable="!saving && !hasChanges" :keyboard="!saving && !hasChanges" @close="emit('close')">
+    <template #title>
+      <span class="edo-meta">{{ t('workspace.configureAccess') }}
+        <span class="edo-tag"><UserRound :size="13" aria-hidden="true" />{{ member.nickname || member.username }}</span>
+      </span>
+    </template>
     <div class="assignments" @keydown.capture="closeMenu">
       <div>
         <label for="member-roles">{{ t('memberAccess.roles') }}</label>
@@ -264,19 +269,23 @@ function confirmRemoval() {
               @update:value="setEffect(row, $event)">
               <template #option="{value, label}">
                 {{ value === 'inherit' ? t('memberAccess.reset', {result:outcome(!!row.roles.length, 'inherit')}) : label }}
-                <small v-if="value === 'allow' && !canDelegate(row.item.code)"> · {{ t('memberAccess.limited') }}</small>
+                <small v-if="value === 'allow' && !canDelegate(row.item.code)" class="edo-tag" data-tone="warning">{{ t('memberAccess.limited') }}</small>
               </template>
             </a-select>
           </div>
           <div v-if="row.changed && row.beforeEffect === row.effect && row.beforeAllowed === row.allowed" class="comparison">
             {{ roleChange(row) }}
-            <span v-if="row.effect !== 'inherit'"> · {{ t('memberAccess.personalFirst') }}</span>
+            <span v-if="row.effect !== 'inherit'" class="edo-tag">{{ t('memberAccess.personalFirst') }}</span>
           </div>
           <div v-else-if="row.changed" class="comparison">
-            <b>{{ t('memberAccess.before') }}</b> {{ outcome(row.beforeAllowed, row.beforeEffect) }} · {{ source(row.beforeRoles, row.beforeEffect) }}
+            <b>{{ t('memberAccess.before') }}</b>
+            <span class="edo-tag" :data-tone="row.beforeAllowed ? 'success' : row.beforeEffect === 'deny' ? 'danger' : undefined">{{ outcome(row.beforeAllowed, row.beforeEffect) }}</span>
+            {{ source(row.beforeRoles, row.beforeEffect) }}
             <span v-if="row.beforeEffect !== 'inherit' && row.beforeRoles.length">（{{ row.beforeRoles.join('、') }}）</span>
             <ChevronRight :size="12" aria-hidden="true" />
-            <b>{{ t('memberAccess.after') }}</b> {{ outcome(row.allowed, row.effect) }} · {{ source(row.roles, row.effect) }}
+            <b>{{ t('memberAccess.after') }}</b>
+            <span class="edo-tag" :data-tone="row.allowed ? 'success' : row.effect === 'deny' ? 'danger' : undefined">{{ outcome(row.allowed, row.effect) }}</span>
+            {{ source(row.roles, row.effect) }}
           </div>
           <div v-if="expanded === row.item.code" class="detail">
             {{ row.item.description }} <code>{{ row.item.code }}</code>
@@ -300,7 +309,7 @@ function confirmRemoval() {
       :cancel-text="t('workspace.cancel')" :ok-button-props="{danger:true, disabled:locked}" @ok="confirmRemoval">
       <p>{{ assignments.removedProjects }}</p>
       {{ t('memberAccess.removal') }}
-      <p v-if="assignments.retainedProjects">{{ t('memberAccess.retainedProjects') }} · {{ assignments.retainedProjects }}</p>
+      <p v-if="assignments.retainedProjects" class="edo-meta">{{ t('memberAccess.retainedProjects') }}<span class="edo-tag">{{ assignments.retainedProjects }}</span></p>
     </a-modal>
   </a-drawer>
 </template>
@@ -340,7 +349,7 @@ small, .preview-heading, .detail, .comparison, .changes { color: var(--edo-muted
 .granted { color: var(--edo-button-soft-green-text); font-weight: 500; }
 .warning { color: var(--edo-button-danger-text); }
 .comparison, .detail { padding: 0 12px 8px 32px; overflow-wrap: anywhere; }
-.comparison svg { vertical-align: middle; }
+.comparison { display: flex; align-items: center; gap: 4px 6px; flex-wrap: wrap; }
 .detail code { margin-left: 4px; user-select: all; }
 .review { margin-right: auto; padding-inline: 0; }
 .ant-pagination { text-align: right; }

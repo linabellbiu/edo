@@ -313,8 +313,11 @@ test('Git 和平台 API 选择器区分同名个人与项目令牌，隔离跨�
   ]
   for (const options of [state.cloneCredentialOptions, state.apiCredentialOptions]) {
     assert.deepEqual(options.value.map(item => item.value), ['personal', 'project'])
-    assert.match(options.value[0].label, /gitCredential.personal/)
-    assert.match(options.value[1].label, /gitCredential.project/)
+    assert.deepEqual(options.value.map(item => item.label), ['same', 'same'])
+    assert.match(options.value[0].scope, /gitCredential.personal/)
+    assert.match(options.value[1].scope, /gitCredential.project/)
+    assert.match(options.value[0].search, /same .*gitCredential.personal/)
+    assert.match(options.value[1].search, /same .*gitCredential.project/)
   }
   state.createRepositoryCredential('git')
   state.repositoryCredentialSaved(other)

@@ -64,7 +64,9 @@ watch(()=>[props.reportValidation,validationIssues.value] as const,([report,issu
     <a-collapse class="deployment-advanced-options"><a-collapse-panel key="advanced" header="高级选项">
       <a-form-item v-if="plan.kind==='compose_stack'" label="健康检查地址"><a-input aria-label="健康检查地址" :value="modelValue.compose?.health_url || ''" :disabled="!canEdit" @update:value="updateHealthURL(String($event||''))"/></a-form-item>
     <a-form-item label="引用共享变量与密钥">
-      <a-select aria-label="引用共享变量与密钥" mode="tags" :value="modelValue.variable_names || []" :disabled="!canEdit" :options="variables.map(item=>({value:item.name,label:item.name+(item.is_secret?' · 密钥':'')}))" placeholder="选择或输入当前项目的变量名称" @update:value="change({variable_names:$event as string[]})" />
+      <a-select aria-label="引用共享变量与密钥" mode="tags" :value="modelValue.variable_names || []" :disabled="!canEdit" :options="variables.map(item=>({value:item.name,label:item.name,secret:item.is_secret}))" placeholder="选择或输入当前项目的变量名称" @update:value="change({variable_names:$event as string[]})">
+        <template #option="{label,secret,value}"><span class="edo-meta">{{ label || value }}<span v-if="secret" class="edo-tag" data-tone="warning">密钥</span></span></template>
+      </a-select>
     </a-form-item>
       <a-form-item label="超时（秒）"><a-input-number aria-label="超时（秒）" :value="plan.timeout_seconds" :disabled="!canEdit" :min="timeoutMin||30" :max="3600" @update:value="updateTimeout(Number($event))"/></a-form-item>
     </a-collapse-panel></a-collapse>

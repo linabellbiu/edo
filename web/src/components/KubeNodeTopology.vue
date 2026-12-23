@@ -78,7 +78,7 @@ function metricHint(meter: TopologyMeter) {
 function roleName(value: NodeRole) { return t(value === 'control-plane' ? 'nodeRoles.controlPlane' : 'nodeRoles.worker') }
 function version(entry: NodeTopologyEntry) { return String(entry.node.status?.nodeInfo?.kubeletVersion || '—') }
 function nodeDescription(entry: NodeTopologyEntry) {
-  return [t('k8sTopology.openNode', { name: entry.node.metadata?.name }), ...topologyRoles(entry).map(roleName), topologyReady(entry), ...topologyAddresses(entry), ...meters(entry).map(meter => `${metricName(meter.key)} ${topologyAmount(meter.used, meter.key)} / ${topologyAmount(meter.total, meter.key)} (${topologyPercent(meter)})`)].join(' · ')
+  return [t('k8sTopology.openNode', { name: entry.node.metadata?.name }), ...topologyRoles(entry).map(roleName), topologyReady(entry), ...topologyAddresses(entry), ...meters(entry).map(meter => `${metricName(meter.key)} ${topologyAmount(meter.used, meter.key)} / ${topologyAmount(meter.total, meter.key)} (${topologyPercent(meter)})`)].join(', ')
 }
 </script>
 

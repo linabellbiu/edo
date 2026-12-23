@@ -27,10 +27,25 @@ function defaultSlotChildren(node) {
   return (node.children ?? []).filter(child => {
     if (child.type === 2) return child.content.trim() !== ''
     if (child.type === 3) return false
-    if (child.type === 1 && child.tag === 'template') return child.props?.some(prop => prop.type === 6 && prop.name === 'slot' ? prop.value?.content === 'default' : prop.name === 'v-slot' && !prop.arg)
+    if (child.type === 1 && child.tag === 'template') {
+      const slot = child.props.find(prop => prop.type === 7 && prop.name === 'slot')
+      return !slot?.arg?.isStatic || slot.arg.content === 'default'
+    }
     return true
   })
 }
+
+test('区分默认输入、无名内容与仅定制下拉候选的具名插槽', () => {
+  for (const [content, expected] of [
+    ['<template #default="{ value }">{{ value }}</template>', 1],
+    ['<template v-slot>{{ value }}</template>', 1],
+    ['<span>自定义输入</span>', 1],
+    ['<template #option="{ label }">{{ label }}</template>', 0],
+  ]) {
+    const [field] = baseParse(`<a-auto-complete>${content}</a-auto-complete>`).children
+    assert.equal(defaultSlotChildren(field).length, expected, content)
+  }
+})
 
 test('a-auto-complete 不使用默认插槽作为输入元素', () => {
   const violations = []
@@ -51,10 +66,16 @@ test('a-auto-complete 不使用默认插槽作为输入元素', () => {
 
 test('部署镜像字段保留上游构建产物选项且不包默认插槽', () => {
   const source = readFileSync(new URL('../src/components/DeploymentConfigurationFields.vue', import.meta.url), 'utf8')
-  const field = source.match(/<a-auto-complete aria-label="部署镜像" [^>]*\/>/)
-  assert.ok(field, '部署镜像必须是自闭合的 a-auto-complete')
-  assert.match(field[0], /:options="kubeImageOptions"/)
-  assert.match(field[0], /placeholder="选择上游构建产物"/)
+  const fields = []
+  walk(baseParse(parse(source).descriptor.template.content), node => {
+    if (node.tag === 'a-auto-complete' && node.props.some(prop => prop.name === 'aria-label' && prop.value?.content === '部署镜像')) fields.push(node)
+  })
+  assert.equal(fields.length, 1)
+  const [field] = fields
+  assert.deepEqual(defaultSlotChildren(field), [], '部署镜像不能替换原生输入框')
+  assert.match(field.loc.source, /:options="kubeImageOptions"/)
+  assert.match(field.loc.source, /placeholder="选择上游构建产物"/)
+  assert.match(field.loc.source, /<template #option=[\s\S]*class="edo-tag"[^>]*>\{\{ source \}\}/)
   assert.doesNotMatch(source, /<a-auto-complete aria-label="部署镜像"[\s\S]{0,400}?<template #default/)
   assert.doesNotMatch(source, /<template #default="\{value\}">\{\{ value \}\}<\/template>/)
 })

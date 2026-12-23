@@ -21,13 +21,13 @@ watchEffect(() => {
 <template>
   <main class="metric-unit-preview">
     <header>
-      <div><h1>EDO 监控单位 · 本地视觉夹具</h1><p>固定公开样本 · 不请求 API · 不代表真实三天监控验收</p></div>
+      <div><h1>EDO 监控单位本地预览</h1><p>固定公开样本，无 API 请求。实际三天监控需另行验证。</p></div>
       <label>语言 / Language<select v-model="locale" aria-label="语言 / Language"><option value="zh-CN">中文</option><option value="en-US">English</option></select></label>
       <label>主题 / Theme<select v-model="theme" aria-label="主题 / Theme"><option value="light">浅色 / Light</option><option value="dark">深色 / Dark</option></select></label>
     </header>
     <div class="preview-columns">
       <section v-for="width in [150, 320]" :key="width" class="preview-column" :style="{ width: width + 'px' }" :aria-label="width + ' px 图表列'">
-        <h2>{{ width }} px · {{ width === 150 ? '窄列 / Narrow' : '常规 / Regular' }}</h2>
+        <h2>{{ width }} px <span class="edo-tag">{{ width === 150 ? '窄列 / Narrow' : '常规 / Regular' }}</span></h2>
         <article v-for="definition in definitions" :key="definition.key"><h3>{{ definition.name }}</h3><MetricTrend :history="history" :definitions="[definition]" :height="78" show-time /></article>
       </section>
     </div>

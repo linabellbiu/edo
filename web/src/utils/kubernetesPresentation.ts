@@ -13,9 +13,9 @@ export interface KubePortMapping {
   needsResolution: boolean
   nodePort?: number
 }
-export interface KubeCell { text:string; portMappings?:KubePortMapping[]; secondary?:string; raw?:string; reference?:KubeReference; progress?:number; badge?:'success'|'warning'|'danger'|'neutral'; sortValue?:number }
+export interface KubeCell { text:string; tags?:string[]; portMappings?:KubePortMapping[]; secondary?:string; raw?:string; reference?:KubeReference; progress?:number; badge?:'success'|'warning'|'danger'|'neutral'; sortValue?:number }
 export interface KubeStatus { key:string; text:string; tone:string; reason?:string }
-const joined = (values:unknown[]) => values.filter(value=>value!==undefined&&value!==null&&value!=='').join(' · ') || '—'
+const joined = (values:unknown[]) => values.filter(value=>value!==undefined&&value!==null&&value!=='').join(', ') || '—'
 const entries = (value:Record<string,unknown>={}) => Object.entries(value).map(([key,value])=>`${key}=${value}`)
 const count = (value:unknown) => typeof value==='number'&&Number.isFinite(value) ? String(value) : '—'
 const validServicePort = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 65535
@@ -131,6 +131,7 @@ export function resourceColumns(type:KubeType,t:Translate) {
 export function resourceCells(object:KubeObject,t:Translate):Record<string,KubeCell> {
   const spec=object.spec??{},status=object.status??{},kind=object.kind,ns=object.metadata?.namespace
   const cell=(text:unknown,secondary?:string,reference?:KubeReference):KubeCell=>({text:text===undefined||text===null||text===''?'—':String(text),secondary,reference})
+  const tagged=(tags:string[],secondary?:string):KubeCell=>({...cell(tags.join(' '),secondary),tags})
   const ref=(resource:string,name:string|undefined,namespace?:string):KubeReference|undefined=>name?{resource,name,namespace}:undefined
   const containers=podSpec(object).containers??[],all=t('k8s.allPods')
   const labels=entries(object.metadata?.labels)
@@ -151,7 +152,7 @@ export function resourceCells(object:KubeObject,t:Translate):Record<string,KubeC
   })
   const servicePorts = portMappings.map(({mapping, nodePort}) => formatPortLine(mapping, nodePort))
   const cells:Record<string,KubeCell>={
-    labels:cell(joined(labels)),images:cell(joined(containers.map((item:KubeObject)=>item.image)),containers.length?t('k8s.containerCount',{count:containers.length}):undefined),
+    labels:tagged(labels),images:cell(joined(containers.map((item:KubeObject)=>item.image)),containers.length?t('k8s.containerCount',{count:containers.length}):undefined),
     selector:cell(selectorText(kind==='Service'?spec.selector&&Object.keys(spec.selector).length?{matchLabels:spec.selector}:undefined:kind==='NetworkPolicy'?spec.podSelector:spec.selector,all)),
     service:cell(spec.serviceName,undefined,ref('services',spec.serviceName,ns)),
     restarts:cell(Array.isArray(status.containerStatuses)||Array.isArray(status.initContainerStatuses)?[...(status.containerStatuses??[]),...(status.initContainerStatuses??[])].reduce((sum:number,item:KubeObject)=>sum+(item.restartCount??0),0):undefined),
@@ -160,7 +161,7 @@ export function resourceCells(object:KubeObject,t:Translate):Record<string,KubeC
     jobTiming:cell(status.startTime,status.completionTime),schedule:cell(spec.schedule,spec.timeZone),activeJobs:cell(spec.active?.length??status.active?.length??0),lastSchedule:cell(status.lastScheduleTime),
     secretType:cell(object.type),dataKeys:cell(t('k8s.keyCount',{count:kind==='Secret'?(object.keys??[]).length:Object.keys(object.data??{}).length+Object.keys(object.binaryData??{}).length}),joined(kind==='Secret'?object.keys??[]:[...Object.keys(object.data??{}),...Object.keys(object.binaryData??{})])),
     capacity:cell(formatKubeQuantity('storage',kind==='PersistentVolumeClaim'?spec.resources?.requests?.storage:spec.capacity?.storage),kind==='PersistentVolumeClaim'?`${t('k8s.allocated')}: ${formatKubeQuantity('storage',status.capacity?.storage)}`:spec.volumeMode??'Filesystem'),
-    accessModes:cell(joined(spec.accessModes??[])),storageClass:cell(spec.storageClassName,undefined,ref('storageclasses',spec.storageClassName)),
+    accessModes:tagged(spec.accessModes??[]),storageClass:cell(spec.storageClassName,undefined,ref('storageclasses',spec.storageClassName)),
     volume:cell(spec.volumeName,undefined,ref('persistentvolumes',spec.volumeName)),
     claim:cell(spec.claimRef?.name,spec.claimRef?.namespace, spec.claimRef?.name?{resource:'persistentvolumeclaims',name:spec.claimRef.name,namespace:spec.claimRef.namespace,uid:spec.claimRef.uid}:undefined),
     reclaim:cell(object.reclaimPolicy??spec.persistentVolumeReclaimPolicy??(kind==='StorageClass'?'Delete':undefined)),
@@ -170,7 +171,7 @@ export function resourceCells(object:KubeObject,t:Translate):Record<string,KubeC
     hosts:cell(joined((spec.rules??[]).map((rule:KubeObject)=>rule.host??'*'))),ingressClass:cell(spec.ingressClassName??object.metadata?.annotations?.['kubernetes.io/ingress.class']),
     routes:cell(joined(ingressRoutes(object).map(route=>`${route.path} → ${route.service??route.resource??'—'}:${route.port??'—'}`))),
     tls:cell(t(spec.tls?.length?'k8s.configured':'k8s.notConfigured')),
-    directions:cell(joined(policyDirections(object))),
+    directions:tagged(policyDirections(object)),
     ingressRules:cell(policyDirections(object).includes('Ingress')?t(spec.ingress?.length?'k8s.ruleCount':'k8s.denyAll',{count:spec.ingress?.length??0}):t('k8s.notRestricted')),
     egressRules:cell(policyDirections(object).includes('Egress')?t(spec.egress?.length?'k8s.ruleCount':'k8s.denyAll',{count:spec.egress?.length??0}):t('k8s.notRestricted')),
   }
@@ -194,12 +195,12 @@ export function resourceCells(object:KubeObject,t:Translate):Record<string,KubeC
   else if(kind==='ResourceQuota') {
     const quota = quotaRows(object)
     const changes = quota.filter(row => row.configured !== undefined && row.configured !== row.effective)
-    cells.quotaUsage = cell(
-      joined(quota.map(row => `${row.name} ${row.used ?? '—'} / ${row.effective ?? '—'}`)),
+    cells.quotaUsage = tagged(
+      quota.map(row => `${row.name} ${row.used ?? '—'} / ${row.effective ?? '—'}`),
       changes.length ? `${t('k8s.quotaHard')} ${joined(changes.map(row => `${row.name} ${row.configured}`))}` : undefined,
     )
   } else if(kind==='LimitRange') {
-    cells.limitRules = cell(joined(limitRules(object).map(rule => `${rule.type} · ${rule.resources.map(item => item.name).join(', ')}`)))
+    cells.limitRules = tagged(limitRules(object).map(rule => `${rule.type} (${rule.resources.map(item => item.name).join(', ')})`))
   } else if(kind==='ServiceAccount') {
     cells.automount = cell(t(`k8s.automount_${serviceAccountAutomount(object)}`))
     cells.pullSecrets = cell(joined((object.imagePullSecrets ?? []).map((item: KubeObject) => item.name)))

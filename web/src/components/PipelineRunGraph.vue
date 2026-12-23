@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Tooltip } from 'ant-design-vue'
-import { Check, ChevronRight, CircleDot, Clock3, GitBranch, Globe2, Hand, Package, Rocket, ShieldCheck, TerminalSquare, X } from 'lucide-vue-next'
+import { Check, ChevronRight, CircleDot, Clock3, GitBranch, Globe2, Hand, Package, Rocket, Server, ShieldCheck, TerminalSquare, X } from 'lucide-vue-next'
 
 import type { PipelineExecutionGraph, PipelineExecutionStage, PipelineRunGraphNode, WorkflowNodeType } from '@/types/pipeline'
 import PipelineStageDurations from './PipelineStageDurations.vue'
@@ -73,7 +73,7 @@ function nodeDisplayName(node: PipelineRunGraphNode) {
 }
 function nodeDescription(node: PipelineRunGraphNode) {
   return node.execution_host_name
-    ? `${nodeDisplayName(node)} · 执行主机：${node.execution_host_name}`
+    ? `${nodeDisplayName(node)}（执行主机：${node.execution_host_name}）`
     : node.name
 }
 function openTaskLogs(node: PipelineRunGraphNode) {
@@ -144,7 +144,7 @@ watch(() => [props.currentNodeId, nodes.value.length], async () => {
                   <span class="node-copy">
                     <small>{{ nodeMeta[node.type]?.label }}<template v-if="node.environment">，环境：{{ node.environment }}</template></small>
                     <strong :class="{ 'frozen-name': !node.execution_task_name }">{{ nodeDisplayName(node) }}</strong>
-                    <span v-if="node.execution_host_name" class="execution-host">主机：{{ node.execution_host_name }}</span>
+                    <span v-if="node.execution_host_name" class="edo-tag execution-host"><Server :size="12" aria-hidden="true"/><span>{{ node.execution_host_name }}</span></span>
                   </span>
                   <span v-if="nodeState(node)" class="node-state" :title="nodeState(node)?.label">
                     <i v-if="nodeState(node)?.key === 'running'" class="node-breathing-light" aria-hidden="true" />
@@ -177,7 +177,7 @@ watch(() => [props.currentNodeId, nodes.value.length], async () => {
 .run-node{--state-color:var(--edo-primary);display:grid;width:194px;height:68px;align-items:center;grid-template-columns:36px minmax(0,1fr) 20px;gap:9px;padding:9px 10px;border:1px solid color-mix(in srgb,var(--edo-border) 90%,transparent);border-radius:10px;color:var(--edo-text);background:var(--edo-surface);box-shadow:0 1px 2px rgb(28 36 55 / 4%),0 6px 17px rgb(28 36 55 / 6%)}.run-node.source{width:184px}.node-icon{display:grid;width:36px;height:36px;place-items:center;border:1px solid color-mix(in srgb,var(--node-color) 13%,transparent);border-radius:9px;color:var(--node-color);background:color-mix(in srgb,var(--node-color) 12%,var(--edo-surface))}.node-copy{min-width:0}.node-copy small,.node-copy strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.node-copy small{color:var(--edo-muted);font-size:10px}.node-copy strong{margin-top:3px;font-size:12.5px}.node-state{display:grid;width:20px;height:20px;place-items:center;border:1px solid color-mix(in srgb,var(--state-color) 16%,transparent);border-radius:50%;color:var(--state-color);background:color-mix(in srgb,var(--state-color) 12%,var(--edo-surface))}.node-breathing-light{width:7px;height:7px;border-radius:50%;background:currentColor;animation:state-light-breathe 1.9s ease-in-out infinite}
 .run-node.current{border-color:color-mix(in srgb,var(--state-color) 84%,var(--edo-border));box-shadow:0 0 0 3px color-mix(in srgb,var(--state-color) 7%,transparent),0 10px 24px rgb(30 45 75 / 11%)}.run-node.current.running{--state-color:#4f7df3;animation:running-border-breathe 2.2s ease-in-out infinite;will-change:border-color,box-shadow}.run-node.current.waiting{--state-color:#d99a2b}.run-node.current.succeeded{--state-color:#28aa70}.run-node.current.failed{--state-color:#e65361}.run-node.current.canceled,.run-node.current.pending{--state-color:#8e96a3}
 .task-log-button{font:inherit;text-align:left;cursor:pointer}.task-log-button:hover{background:var(--edo-primary-soft)}.task-log-button:focus-visible{outline:2px solid var(--edo-primary);outline-offset:4px}
-.task-log-button{height:auto;min-height:78px}.node-copy .frozen-name{white-space:normal;overflow-wrap:anywhere;line-height:1.5}.execution-host{display:block;margin-top:3px;overflow:hidden;color:var(--edo-muted);font-size:12px;line-height:1.5;text-overflow:ellipsis;white-space:nowrap}
+.task-log-button{height:auto;min-height:78px}.node-copy .frozen-name{white-space:normal;overflow-wrap:anywhere;line-height:1.5}.execution-host{margin-top:3px}
 .graph-empty{display:flex;min-height:128px;align-items:center;justify-content:center;gap:8px;color:var(--edo-muted);font-size:12px}
 .is-compact>header{min-height:42px;padding:6px 10px}.is-compact .topology-viewport{padding:10px}.is-compact .run-stage{padding:7px 8px 9px}.is-compact .run-stage>header{margin-bottom:6px}
 .is-compact .run-node{width:172px;height:56px;grid-template-columns:28px minmax(0,1fr) 18px;gap:7px;padding:7px 8px;border-radius:8px}.is-compact .run-node.source{width:162px}.is-compact .node-icon{width:28px;height:28px;border-radius:7px}.is-compact .node-copy strong{font-size:12px}.is-compact .stage-arrow{margin:0 6px}.is-compact .graph-empty{min-height:90px}

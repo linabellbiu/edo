@@ -102,7 +102,7 @@ test('Pod 指标无采样时可访问描述仍保留各容器申请与限制，�
 })
 test('生命周期按真实时间排序并区分当前与上次退出，不补造就绪时间',()=>{
  const pod={metadata:{creationTimestamp:'2026-01-01T00:00:00Z'},spec:{containers:[{name:'app'}]},status:{conditions:[{type:'Ready',status:'False',lastTransitionTime:'2026-01-01T00:02:00Z',reason:'ContainersNotReady'},{type:'Unknown'}],containerStatuses:[{name:'app',state:{waiting:{reason:'CrashLoopBackOff'}},lastState:{terminated:{exitCode:137,reason:'OOMKilled',startedAt:'2026-01-01T00:00:30Z',finishedAt:'2026-01-01T00:01:00Z'}}}]}}
- const points=diagnostics.podLifecycle(pod);assert.equal(points.length,4);assert.equal(points[0].key,'created');assert.equal(points.at(-1).key,'Ready');assert.match(points[2].reason,/OOMKilled.*137/);assert.equal(points.at(-1).status,'False')
+ const points=diagnostics.podLifecycle(pod);assert.equal(points.length,4);assert.equal(points[0].key,'created');assert.equal(points.at(-1).key,'Ready');assert.equal(points[2].reason,'OOMKilled');assert.equal(points[2].exitCode,137);assert.equal(points.at(-1).status,'False')
 })
 test('诊断关闭或切换对象后丢弃迟到响应；只允许同命名空间且有权限的 Pod 跳转',async()=>{
  let unmount,requests=[]

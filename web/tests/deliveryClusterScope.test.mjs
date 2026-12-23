@@ -82,15 +82,15 @@ test('快速发布保留已授权、已配置却暂时不可用的主机，按�
     for (const kind of ['docker','compose']) {
       s.form.kind=kind
       assert.deepEqual(s.hostOptions.value,[
-        {value:'a',label:'a · '+reason,disabled:true},
+        {value:'a',label:'a',reason,disabled:true},
         {value:'b',label:'b'},
-        {value:'c',label:'c · '+reason,disabled:true},
+        {value:'c',label:'c',reason,disabled:true},
       ])
       assert.equal(s.form.host,'')
     }
     s.form.kind='compose_existing'
-    const awaiting={value:'b',label:'b · '+(zh?'SSH 待检测':'SSH awaiting check'),disabled:true}
-    assert.deepEqual(s.hostOptions.value,[{value:'a',label:'a · '+reason,disabled:true},awaiting])
+    const awaiting={value:'b',label:'b',reason:(zh?'SSH 待检测':'SSH awaiting check'),disabled:true}
+    assert.deepEqual(s.hostOptions.value,[{value:'a',label:'a',reason,disabled:true},awaiting])
     s.form.kind='script'
     assert.deepEqual(s.hostOptions.value,[{value:'a',label:'a'},awaiting,{value:'d',label:'d'}])
     s.form.kind='docker'

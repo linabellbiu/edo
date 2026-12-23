@@ -18,7 +18,7 @@ if (options.has('failure')) {
 }
 const image = 'uhub.service.ucloud.cn/zrt-application/edo-demo-web:release-v0.0.8-complete-image-name'
 createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm } }, () => h('main', { style: 'padding:32px;color:var(--edo-text);max-width:700px' }, [
-  h('h3', '完整文本复制 · 隔离验收'),
+  h('h3', '完整文本复制隔离验收'),
   h('p', '双击镜像名称后，在下方粘贴核对；不会连接服务器。'),
   h('section', { style: 'padding:16px;border:1px solid var(--edo-border);margin:24px 0;width:330px;background:var(--edo-surface)' }, h(KubeResourceCell, { cell: { text: image, secondary: '1 个容器' } })),
   h('label', { for: 'paste-result' }, '粘贴核对'),

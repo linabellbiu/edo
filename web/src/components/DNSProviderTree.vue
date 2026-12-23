@@ -22,11 +22,7 @@ const catalog = computed(() => {
   return rows
 })
 const all = computed(() => props.selected.includes('*'))
-const selectionLabel = computed(() => {
-  if (!props.provider) return '全部厂商'
-  const name = catalog.value.find(item => item.code === props.provider)?.name || props.provider
-  return `${name} · ${all.value ? '全部账号' : `已选 ${props.selected.length} 个账号`}`
-})
+const selectionLabel = computed(() => catalog.value.find(item => item.code === props.provider)?.name || props.provider || '全部厂商')
 const branches = computed(() => {
   const needle = search.value.trim().toLowerCase()
   return catalog.value.flatMap(provider => {
@@ -87,7 +83,11 @@ function manageAccount(id: string, action: 'edit' | 'toggle' | 'remove') {
 <template>
   <aside class="dns-provider-tree" aria-label="DNS 厂商与账号">
     <div class="dns-tree-heading"><h3>域名厂商</h3><button v-if="canCreate" class="dns-tree-add" type="button" :disabled="loading || !providers.length" aria-label="添加域名厂商" @click="emit('add')"><Plus :size="14" />添加</button></div>
-    <button v-if="catalog.length" class="dns-tree-toggle" type="button" :aria-expanded="mobileOpen" aria-controls="dns-provider-options" @click="mobileOpen = !mobileOpen"><span>{{ selectionLabel }}</span><ChevronDown :size="14" /></button>
+    <button v-if="catalog.length" class="dns-tree-toggle" type="button" :aria-expanded="mobileOpen" aria-controls="dns-provider-options" @click="mobileOpen = !mobileOpen">
+      <span :title="selectionLabel">{{ selectionLabel }}</span>
+      <span v-if="provider" class="edo-tag">{{ all ? '全部账号' : `已选 ${selected.length} 个账号` }}</span>
+      <ChevronDown :size="14" />
+    </button>
     <div id="dns-provider-options" class="dns-tree-options" :class="{ 'is-open': mobileOpen || !catalog.length }">
       <a-input v-if="catalog.length" v-model:value="search" allow-clear placeholder="搜索厂商或账号" aria-label="搜索厂商或账号"><template #prefix><Search :size="14" /></template></a-input>
       <a-spin :spinning="Boolean(loading)">
@@ -107,5 +107,5 @@ function manageAccount(id: string, action: 'edit' | 'toggle' | 'remove') {
 .dns-provider-tree :deep(.ant-tree){background:transparent;color:var(--edo-text);font-size:13px}.dns-provider-tree :deep(.ant-tree .ant-tree-treenode){width:100%;padding:3px 0}.dns-provider-tree :deep(.ant-tree-node-content-wrapper){min-width:0;flex:1}.dns-provider-tree :deep(.ant-tree-node-selected){background:var(--edo-primary-soft)!important}.dns-provider-tree :deep(.ant-tree-title){display:block}.dns-provider-tree :deep(.ant-tree-indent-unit){width:18px}
 .dns-tree-title{display:flex;align-items:center;gap:7px;min-width:0}.dns-tree-title>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}.dns-tree-title small,.dns-tree-count{font-size:12px;color:var(--edo-muted);flex-shrink:0}.dns-tree-count{min-width:18px;text-align:center;border-radius:4px;background:var(--edo-surface-soft)}.dns-tree-empty{margin:0;color:var(--edo-muted);font-size:13px}.dns-tree-toggle{display:none}
 .dns-tree-manage{display:flex;align-items:center;justify-content:center;flex-shrink:0;width:22px;height:22px;padding:0;border:0;border-radius:4px;background:none;color:var(--edo-muted);cursor:pointer}.dns-tree-manage:hover{color:var(--edo-primary);background:var(--edo-primary-soft)}.dns-tree-manage:focus-visible{outline:2px solid var(--edo-primary);outline-offset:1px}.dns-tree-manage:disabled{cursor:not-allowed;opacity:.5}
-@media(max-width:1000px){.dns-provider-tree{position:static;max-height:320px;padding:12px}.dns-tree-heading{flex-wrap:wrap}.dns-tree-toggle{display:flex;align-items:center;justify-content:space-between;flex:1;min-width:160px;gap:8px;padding:0;border:0;background:none;color:var(--edo-text);font:inherit;font-size:13px;text-align:right;cursor:pointer}.dns-tree-toggle>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dns-tree-toggle>svg{flex-shrink:0}.dns-tree-options:not(.is-open){display:none}}
+@media(max-width:1000px){.dns-provider-tree{position:static;max-height:320px;padding:12px}.dns-tree-heading{flex-wrap:wrap}.dns-tree-toggle{display:flex;align-items:center;justify-content:space-between;flex:1;min-width:160px;gap:8px;padding:0;border:0;background:none;color:var(--edo-text);font:inherit;font-size:13px;text-align:right;cursor:pointer}.dns-tree-toggle>.edo-tag{flex:none}.dns-tree-toggle>span:first-child{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dns-tree-toggle>svg{flex-shrink:0}.dns-tree-options:not(.is-open){display:none}}
 </style>

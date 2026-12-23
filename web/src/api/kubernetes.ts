@@ -182,7 +182,7 @@ export function kubeSummary(object: KubeObject): {status: string; tone: string; 
       const ready = status.conditions?.find((item: KubeObject) => item.type === 'Ready')?.status === 'True'
       summary.status = ready ? 'Ready' : 'NotReady'; summary.tone = ready ? 'success' : 'error'
       summary.primary = (status.addresses ?? []).filter((item: KubeObject) => item.type === 'InternalIP').map((item: KubeObject) => item.address).join(', ')
-      summary.secondary = `${status.nodeInfo?.kubeletVersion ?? '—'} · ${status.nodeInfo?.architecture ?? '—'} · ${formatKubeQuantity('cpu',status.allocatable?.cpu)} / RAM ${formatKubeQuantity('memory',status.allocatable?.memory)}`
+      summary.secondary = `${status.nodeInfo?.kubeletVersion ?? '—'} (${status.nodeInfo?.architecture ?? '—'}), CPU ${formatKubeQuantity('cpu',status.allocatable?.cpu)}, RAM ${formatKubeQuantity('memory',status.allocatable?.memory)}`
       break
     }
     case 'Deployment': case 'StatefulSet': case 'DaemonSet': {
@@ -196,13 +196,13 @@ export function kubeSummary(object: KubeObject): {status: string; tone: string; 
     case 'Pod':
       summary.status = status.containerStatuses?.find((item: KubeObject) => item.state?.waiting)?.state?.waiting?.reason ?? status.phase ?? 'Unknown'
       summary.tone = status.phase === 'Running' && status.containerStatuses?.every((item: KubeObject) => item.ready) ? 'success' : status.phase === 'Failed' ? 'error' : 'processing'
-      summary.primary = spec.nodeName ?? '—'; summary.secondary = `${status.podIP ?? '—'} · ${containers.map((item: KubeObject) => item.image).join(', ')}`; break
+      summary.primary = spec.nodeName ?? '—'; summary.secondary = `${status.podIP ?? '—'} (${containers.map((item: KubeObject) => item.image).join(', ') || '—'})`; break
     case 'Job': summary.status = status.succeeded ? 'Complete' : status.failed ? 'Failed' : 'Running'; summary.tone = status.failed ? 'error' : status.succeeded ? 'success' : 'processing'; summary.primary = containers.map((item: KubeObject) => item.image).join(', '); summary.secondary = `${status.succeeded ?? 0} / ${spec.completions ?? 1}`; break
     case 'CronJob': summary.status = spec.suspend ? 'Suspended' : 'Active'; summary.tone = spec.suspend ? 'default' : 'success'; summary.primary = spec.schedule ?? ''; summary.secondary = status.lastScheduleTime ?? '—'; break
     case 'ConfigMap': summary.status = `${Object.keys(object.data ?? {}).length + Object.keys(object.binaryData ?? {}).length} keys`; summary.primary = Object.keys(object.data ?? {}).join(', '); break
     case 'Secret': summary.status = `${object.keys?.length ?? 0} keys`; summary.primary = object.type ?? 'Opaque'; summary.secondary = (object.keys ?? []).join(', '); break
-    case 'PersistentVolumeClaim': summary.status = status.phase ?? 'Pending'; summary.tone = status.phase === 'Bound' ? 'success' : 'processing'; summary.primary = `${formatKubeQuantity('storage',status.capacity?.storage ?? spec.resources?.requests?.storage)} · ${spec.storageClassName ?? 'default'}`; summary.secondary = spec.volumeName ?? '—'; break
-    case 'PersistentVolume': summary.status = status.phase ?? '—'; summary.tone = status.phase === 'Bound' ? 'success' : 'default'; summary.primary = `${formatKubeQuantity('storage',spec.capacity?.storage)} · ${spec.storageClassName ?? '—'}`; summary.secondary = `${spec.persistentVolumeReclaimPolicy ?? '—'} · ${spec.claimRef?.namespace ?? ''}/${spec.claimRef?.name ?? ''}`; break
+    case 'PersistentVolumeClaim': summary.status = status.phase ?? 'Pending'; summary.tone = status.phase === 'Bound' ? 'success' : 'processing'; summary.primary = `${formatKubeQuantity('storage',status.capacity?.storage ?? spec.resources?.requests?.storage)} (${spec.storageClassName ?? 'default'})`; summary.secondary = spec.volumeName ?? '—'; break
+    case 'PersistentVolume': summary.status = status.phase ?? '—'; summary.tone = status.phase === 'Bound' ? 'success' : 'default'; summary.primary = `${formatKubeQuantity('storage',spec.capacity?.storage)} (${spec.storageClassName ?? '—'})`; summary.secondary = `${spec.persistentVolumeReclaimPolicy ?? '—'} (${spec.claimRef?.namespace ?? ''}/${spec.claimRef?.name ?? ''})`; break
     case 'StorageClass': summary.status = object.reclaimPolicy ?? 'Delete'; summary.primary = object.provisioner ?? ''; summary.secondary = object.volumeBindingMode ?? 'Immediate'; break
     case 'Service': summary.status = spec.type ?? 'ClusterIP'; summary.primary = spec.clusterIP ?? '—'; summary.secondary = (spec.ports ?? []).map((item: KubeObject) => `${item.port} → ${item.targetPort} / ${item.protocol ?? 'TCP'}${item.nodePort ? ` :${item.nodePort}` : ''}`).join(', '); break
     case 'Ingress': summary.status = spec.ingressClassName ?? 'default'; summary.primary = (spec.rules ?? []).map((item: KubeObject) => item.host || '*').join(', '); summary.secondary = (status.loadBalancer?.ingress ?? []).map((item: KubeObject) => item.ip ?? item.hostname).join(', '); break

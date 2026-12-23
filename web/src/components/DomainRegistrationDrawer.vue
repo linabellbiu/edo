@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import client from '@/api/client'
+import { vCopyFullText } from '@/directives/copyFullText'
 import KubeEditorSelect from '@/components/KubeEditorSelect.vue'
 import { canWriteGatewayHost, useDomainDrawer } from '@/composables/useDomainDrawer'
 import { useAuthStore } from '@/stores/auth'
@@ -90,8 +91,9 @@ onBeforeUnmount(() => { adminKey.value = '' })
 </script>
 
 <template>
-  <a-drawer :open="true" :title="t('applicationDomain.policy')+' · '+domain.name" width="min(580px, 100vw)"
+  <a-drawer :open="true" width="min(580px, 100vw)"
     :closable="!saving" :mask-closable="false" :keyboard="!saving" @close="!saving && emit('close')">
+    <template #title><span class="edo-meta">{{ t('applicationDomain.policy') }}<span class="edo-tag" :title="domain.name"><span v-copy-full-text tabindex="0">{{ domain.name }}</span></span></span></template>
     <a-form v-if="form" layout="vertical" :disabled="busy || stale || !writable" @finish="submit">
       <div class="policy-toggle">
         <a-switch v-model:checked="form.enabled" :aria-label="t('applicationDomain.enable')" />
@@ -100,7 +102,7 @@ onBeforeUnmount(() => { adminKey.value = '' })
       <p class="policy-note">{{ t('applicationDomain.retained') }}</p>
       <p v-if="legacy" class="policy-note">{{ t('applicationDomain.certificate.legacy') }}</p>
       <div v-if="bindings.length" class="managed">
-        <h3 class="edo-drawer-section-heading">{{ t('applicationDomain.managed') }} · {{ bindings.length }}</h3>
+        <h3 class="edo-drawer-section-heading"><span class="edo-meta">{{ t('applicationDomain.managed') }}<span class="edo-tag">{{ bindings.length }}</span></span></h3>
         <ul>
           <li v-for="item in bindings" :key="item.id">
             <span>{{ item.name }}</span>

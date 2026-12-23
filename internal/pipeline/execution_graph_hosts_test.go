@@ -42,12 +42,10 @@ func TestDeploymentHostDisplayMetadataPreservesLongAndDelimitedNames(t *testing.
 		if task.ID != model.DeploymentHostNodeID(compose.ID, host.ID) || task.Config.ExecutionHostID != host.ID || task.Config.ExecutionTaskName != taskName || task.Config.ExecutionHostName != host.Name {
 			t.Fatalf("展开任务没有冻结准确的独立名称和主机身份: %+v", task)
 		}
-		legacyName := []rune(taskName + " · " + host.Name)
-		if len(legacyName) > 128 {
-			legacyName = legacyName[:128]
-		}
-		if task.Name != string(legacyName) {
-			t.Fatalf("已有执行名称或长度边界被改变: %q", task.Name)
+		if len([]rune(task.Name)) != 128 || !strings.HasPrefix(task.Name, "docker-compose · ") ||
+			!strings.Contains(task.Name, "…（") || !strings.HasSuffix(task.Name, "）") ||
+			(index == 0 && !strings.HasSuffix(task.Name, "甲…）")) || (index == 1 && !strings.HasSuffix(task.Name, "（"+host.Name+"）")) {
+			t.Fatalf("主机执行名称或长度边界错误: %q", task.Name)
 		}
 	}
 	if tasks[2].ID != kubernetes.ID || tasks[2].Config.ExecutionTaskName != "" || tasks[2].Config.ExecutionHostName != "" || tasks[2].Config.ExecutionHostID != "" {

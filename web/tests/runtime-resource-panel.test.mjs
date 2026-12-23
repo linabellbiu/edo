@@ -97,6 +97,9 @@ test('单运行时 overview 直接显示资源，多运行时 overview 不批量
   const h = harness({ hostId: '', node: 'overview' }); t.after(h.stop); await h.mount()
   assert.deepEqual(h.requests.map(request => request.path), ['/docker/endpoints', '/kubernetes/clusters'])
   assert.equal(h.state.visibleRuntimeOptions.value.length, 2); assert.equal(h.state.resourceLoaded.value, false)
+  assert.deepEqual(h.state.runtimeGroups.value.map(group => [group.kind, group.options.map(item => [item.key,item.name])]), [
+    ['docker', [['docker:d1','Docker one']]], ['kubernetes', [['kubernetes:k1','Cluster']]],
+  ])
   h.state.choose('kubernetes:k1'); await settle()
   assert.equal(h.state.namespace.value, 'team'); assert.match(h.requests.at(-1).path, /kubernetes\/clusters\/k1\/pods\?namespace=team$/)
   assert.equal(h.requests.filter(request => request.path.includes('/containers?')).length, 0)

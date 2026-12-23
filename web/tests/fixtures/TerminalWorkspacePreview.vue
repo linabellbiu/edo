@@ -11,7 +11,7 @@ function toggleTheme(){const url=new URL(location.href);url.searchParams.set('th
 </script>
 <template>
   <a-config-provider :theme="{algorithm:dark?theme.darkAlgorithm:theme.defaultAlgorithm,token:{colorPrimary:'#4f6ef7',borderRadius:6}}">
-    <div class="terminal-preview vben-content"><header class="terminal-preview-header"><div><strong>EDO 终端工作区</strong><span>本地隔离预览 · 模拟终端与内存文件，不连接服务器</span></div><a-button @click="container=true">Docker 终端</a-button><a-button @click="pod=true">Pod 终端</a-button><a-button @click="toggleTheme">{{dark?'浅色主题':'深色主题'}}</a-button></header><router-view /></div>
+    <div class="terminal-preview vben-content"><header class="terminal-preview-header"><div><strong>EDO 终端工作区</strong><span>本地预览使用模拟终端与内存文件，不连接服务器</span></div><a-button @click="container=true">Docker 终端</a-button><a-button @click="pod=true">Pod 终端</a-button><a-button @click="toggleTheme">{{dark?'浅色主题':'深色主题'}}</a-button></header><router-view /></div>
     <TerminalDock /><TerminalDrawer v-model:open="container" title="容器终端：preview-web" path="/api/v1/terminals/docker/preview-docker-local/containers/preview-container-web/ws" /><TerminalDrawer v-model:open="pod" title="Pod 终端：preview-web / web" path="/api/v1/terminals/kubernetes/preview-k3s/namespaces/preview/pods/preview-web/containers/web/ws?pod_uid=preview-pod" />
   </a-config-provider>
 </template>

@@ -243,7 +243,7 @@ test('403或卸载中止所有编辑请求，不保留受限图/脚本/内联输
 
 test('任务引用只保留当前项目名称，不在内存中保留变量内容',async t=>{
   const h=await harness({task:true});t.after(h.stop)
-  assert.deepEqual(h.state.variables.value,[{name:'KEY_project-a',is_secret:true}]);assert.equal(h.state.variableOptions.value[0].label,'KEY_project-a · 密钥')
+  assert.deepEqual(h.state.variables.value,[{name:'KEY_project-a',is_secret:true}]);assert.deepEqual(h.state.variableOptions.value[0],{value:'KEY_project-a',label:'KEY_project-a',secret:true,format:undefined})
   assert.ok(h.requests.every(request=>request.options.headers['X-EDO-Project-ID']==='project-a'))
 })
 

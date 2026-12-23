@@ -73,20 +73,20 @@ const savedRegistry = computed(()=>props.config.deployment_registry_id || (prima
 // 上游构建产物名称优先，其次才是仓库里已有的镜像；已保存的旧值也要能继续显示。
 const upstreamImageNames = computed(()=>(props.buildImages||[]).filter(item=>item.image_name))
 const kubeImageOptions = computed(()=>{
- const options:Array<{value:string;label:string}>=[]
+ const options:Array<{value:string;label:string;source?:string}>=[]
  const seen=new Set<string>()
- for(const item of upstreamImageNames.value){if(seen.has(item.image_name))continue;seen.add(item.image_name);options.push({value:item.image_name,label:item.node_name?item.image_name+' · '+item.node_name:item.image_name})}
+ for(const item of upstreamImageNames.value){if(seen.has(item.image_name))continue;seen.add(item.image_name);options.push({value:item.image_name,label:item.image_name,source:item.node_name})}
  for(const value of (optionsByRow.value[primaryRegistryIndex.value]?.images||[])){if(seen.has(value))continue;seen.add(value);options.push({value,label:value})}
  const current=(primaryRegistryInput.value?.image||'').trim()
- if(current&&!seen.has(current))options.push({value:current,label:current+' · 已保存'})
+ if(current&&!seen.has(current))options.push({value:current,label:current,source:'已保存'})
  return options
 })
 // 自定义构建的命名产物：部署任务只能引用这些变量名。
 const upstreamArtifacts = computed(()=>workflowBuildArtifactNames((props.buildNodes||[]) as Array<{id:string;name:string;config:{build_outputs?:Array<{name?:string}>}}>))
 const upstreamArtifactOptions = computed(()=>{
- const options=upstreamArtifacts.value.map(item=>({value:'${'+item.name+'}',label:item.node_name?item.name+' · '+item.node_name:item.name}))
+ const options=upstreamArtifacts.value.map(item=>({value:'${'+item.name+'}',label:item.name,source:item.node_name||''}))
  const current=(props.config.deployment_inputs||[]).map(input=>input.artifact_reference||(input.artifact_name?'${'+input.artifact_name+'}':'')).filter(Boolean)
- for(const value of current){if(value.includes('${')&&!options.some(item=>item.value===value))options.push({value,label:value+' · 已保存'})}
+ for(const value of current){if(value.includes('${')&&!options.some(item=>item.value===value))options.push({value,label:value,source:'已保存'})}
  return options
 })
 function upstreamNotFromBuild(value:string){return Boolean(value)&&upstreamArtifacts.value.length>0&&!upstreamArtifacts.value.some(item=>'${'+item.name+'}'===value||item.name===value)}
@@ -134,7 +134,7 @@ async function addRegistryImage(){
 function upstreamReference(input:DeploymentInput){return input.artifact_reference || (input.artifact_name?'${'+input.artifact_name+'}':'')}
 function chooseUpstream(index:number,value:string){update(index,{artifact_reference:value,artifact_build_plan_id:undefined,artifact_node_id:undefined,artifact_name:undefined})}
 function invalidUpstreamReference(value:string){return Boolean(value)&&(!/^\$\{[A-Za-z_][A-Za-z0-9_]{0,31}\}$/.test(value)||value.startsWith('${EDO_'))}
-function configurationOptions(index: number) { return configurations.value.filter(item => !selected.value.some((reference, i) => i !== index && reference.configuration_id === item.id)).map(item => ({ value: item.id, label: `${item.name} · ${item.kind.slice(7).toUpperCase()} · v${item.version}` })) }
+function configurationOptions(index: number) { return configurations.value.filter(item => !selected.value.some((reference, i) => i !== index && reference.configuration_id === item.id)).map(item => ({ value: item.id, label: item.name, format:item.kind.slice(7).toUpperCase(), version:item.version })) }
 async function chooseRegistry(index: number, registry: string) { if(!canReadRegistry.value)return;optionRequests.get(index)?.abort(); delete optionsByRow.value[index]; if(managesRegistry.value&&index===primaryRegistryIndex.value)change({deployment_registry_id:registry,deployment_inputs:selected.value.map((item,i)=>i===index?{...item,registry_id:registry,image:'',tag:''}:item)});else update(index,{registry_id:registry,image:'',tag:''}); await nextTick(); await registryOptions(index,false) }
 async function chooseImage(index: number, image: string) { if(!canReadRegistry.value)return;if(kubernetesImage.value&&index<0&&deploymentRegistry.value){change({deployment_registry_id:deploymentRegistry.value,deployment_inputs:[{kind:'registry',registry_id:deploymentRegistry.value,image,tag:'${EDO_IMAGE_TAG}'}]});return} optionRequests.get(index)?.abort(); if (optionsByRow.value[index]) optionsByRow.value[index]!.tags = []; update(index,{image,tag:kubernetesImage.value?(selected.value[index]?.tag||'${EDO_IMAGE_TAG}'):''}) }
 async function registryOptions(index: number, tags: boolean) {
@@ -181,7 +181,9 @@ watch(()=>[props.reportValidation,validationIssues.value] as const,([report,issu
    </div>
   </a-form-item>
   <div v-if="kubernetesImage&&!kubernetesRegistryOnly" class="source-fields kubernetes-image-fields">
-   <a-form-item label="镜像产物" required :validate-status="kubeImageNotFromBuild?'warning':undefined" :help="kubeImageNotFromBuild?`请从上游构建产物中选择：${upstreamImageNames.map(item=>item.image_name).join('、')}`:undefined"><a-auto-complete aria-label="部署镜像" :value="primaryRegistryInput?.image" :disabled="!canEdit||!canReadRegistry||!deploymentRegistry" :options="kubeImageOptions" placeholder="选择上游构建产物" @focus="registryOptions(primaryRegistryIndex,false)" @update:value="chooseImage(primaryRegistryIndex,String($event))"/></a-form-item>
+   <a-form-item label="镜像产物" required :validate-status="kubeImageNotFromBuild?'warning':undefined" :help="kubeImageNotFromBuild?`请从上游构建产物中选择：${upstreamImageNames.map(item=>item.image_name).join('、')}`:undefined"><a-auto-complete aria-label="部署镜像" :value="primaryRegistryInput?.image" :disabled="!canEdit||!canReadRegistry||!deploymentRegistry" :options="kubeImageOptions" placeholder="选择上游构建产物" @focus="registryOptions(primaryRegistryIndex,false)" @update:value="chooseImage(primaryRegistryIndex,String($event))">
+      <template #option="{ label, source }"><span class="edo-meta">{{ label }}<span v-if="source" class="edo-tag">{{ source }}</span></span></template>
+    </a-auto-complete></a-form-item>
    <a-form-item label="镜像 Tag" required><a-auto-complete aria-label="部署镜像 Tag" :value="primaryRegistryInput?.tag" :disabled="!canEdit||!canReadRegistry||!primaryRegistryInput?.image" :options="(optionsByRow[primaryRegistryIndex]?.tags||[]).map(value=>({value}))" placeholder="例如 v1.0.0 或 ${EDO_IMAGE_TAG}" @focus="registryOptions(primaryRegistryIndex,true)" @update:value="update(primaryRegistryIndex,{tag:String($event)})"/></a-form-item>
   </div>
   <p v-if="kubernetesImage&&(error||optionsByRow[primaryRegistryIndex]?.error)" class="registry-error" role="status">{{error||optionsByRow[primaryRegistryIndex]?.error}}</p>
@@ -201,8 +203,14 @@ watch(()=>[props.reportValidation,validationIssues.value] as const,([report,issu
     <p v-if="optionsByRow[index]?.error" role="status">{{ optionsByRow[index]?.error }}</p>
    </template>
    <template v-else>
-    <a-form-item v-if="input.kind==='configuration'" label="配置" :validate-status="input.configuration_id&&!configurations.some(item=>item.id===input.configuration_id)&&!loading?'error':undefined" :help="!canRead?'没有查看配置的权限':input.configuration_id&&!configurations.some(item=>item.id===input.configuration_id)&&!loading?'原配置不可用，请检查适用范围或使用权限':undefined"><a-select :value="input.configuration_id||undefined" :loading="loading" :disabled="!canEdit||!canRead||loadedIdentity!==identity()" :options="configurationOptions(index)" placeholder="选择配置文件" :aria-label="`配置文件 ${index+1}`" @update:value="chooseConfiguration(index,String($event))" /></a-form-item>
-    <a-form-item v-else label="上游构建产物" required :validate-status="invalidUpstreamReference(upstreamReference(input))?'error':upstreamNotFromBuild(upstreamReference(input))?'warning':undefined" :help="invalidUpstreamReference(upstreamReference(input))?'请使用变量引用，例如 ${BUILD_ARTIFACT}':upstreamNotFromBuild(upstreamReference(input))?`请从前序构建的命名产物中选择：${upstreamArtifacts.map(item=>item.name).join('、')}`:undefined"><template #label><span>上游构建产物<DeploymentFieldHelp text="前序自定义构建里配置的暂存构建物名称；运行后按变量下载对应文件。" label="上游构建产物说明" /></span></template><a-auto-complete :value="upstreamReference(input)" :disabled="!canEdit" :options="upstreamArtifactOptions" placeholder="选择上游构建产物，例如 ${BUILD_ARTIFACT}" :aria-label="`上游构建产物 ${index+1}`" @update:value="chooseUpstream(index,String($event||''))"/></a-form-item>
+    <a-form-item v-if="input.kind==='configuration'" label="配置" :validate-status="input.configuration_id&&!configurations.some(item=>item.id===input.configuration_id)&&!loading?'error':undefined" :help="!canRead?'没有查看配置的权限':input.configuration_id&&!configurations.some(item=>item.id===input.configuration_id)&&!loading?'原配置不可用，请检查适用范围或使用权限':undefined"><a-select :value="input.configuration_id||undefined" :loading="loading" :disabled="!canEdit||!canRead||loadedIdentity!==identity()" :options="configurationOptions(index)" placeholder="选择配置文件" :aria-label="`配置文件 ${index+1}`" @update:value="chooseConfiguration(index,String($event))">
+      <template v-for="slot in ['option','optionLabel']" #[slot]="item">
+        <span class="edo-meta"><span>{{ item?.label || input.configuration_id }}</span><span v-if="item?.format" class="edo-tag">{{ item.format }}</span><span v-if="item?.version != null" class="edo-tag">v{{ item.version }}</span></span>
+      </template>
+    </a-select></a-form-item>
+    <a-form-item v-else label="上游构建产物" required :validate-status="invalidUpstreamReference(upstreamReference(input))?'error':upstreamNotFromBuild(upstreamReference(input))?'warning':undefined" :help="invalidUpstreamReference(upstreamReference(input))?'请使用变量引用，例如 ${BUILD_ARTIFACT}':upstreamNotFromBuild(upstreamReference(input))?`请从前序构建的命名产物中选择：${upstreamArtifacts.map(item=>item.name).join('、')}`:undefined"><template #label><span>上游构建产物<DeploymentFieldHelp text="前序自定义构建里配置的暂存构建物名称；运行后按变量下载对应文件。" label="上游构建产物说明" /></span></template><a-auto-complete :value="upstreamReference(input)" :disabled="!canEdit" :options="upstreamArtifactOptions" placeholder="选择上游构建产物，例如 ${BUILD_ARTIFACT}" :aria-label="`上游构建产物 ${index+1}`" @update:value="chooseUpstream(index,String($event||''))">
+      <template #option="{ label, source }"><span class="edo-meta">{{ label }}<span v-if="source" class="edo-tag">{{ source }}</span></span></template>
+    </a-auto-complete></a-form-item>
     <a-form-item label="配置文件路径" :validate-status="input.path&&!validConfigurationPath(input.path)?'error':undefined" :help="input.path&&!validConfigurationPath(input.path)?'只填写相对路径，不能使用绝对路径、~/、.. 或保留目录 .edo':undefined"><a-input :value="input.path" :disabled="!canEdit" addon-before="${EDO_APP_CONFIG_PATH}/" placeholder="例如 settings/app.yaml 或 output.tar.gz" :aria-label="`配置文件路径 ${index+1}`" @update:value="update(index,{path:String($event||'')})" /></a-form-item>
    </template>
      </div>

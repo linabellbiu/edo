@@ -177,7 +177,16 @@ html:has(dialog[open]) { overflow: hidden; }
 .instructions .tabs button { font-size: 16px; min-height: 44px; }
 .mode { margin-top: 18px; }
 .mode p { font-size: 14px; overflow-wrap: anywhere; }
-.mode .requirements { margin-bottom: 9px; color: var(--quiet); }
+.mode .requirements { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 9px; }
+.mode .requirements span, .status-code {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 5px;
+  color: var(--body);
+  background: var(--wash);
+  font-size: 13px;
+  font-weight: 500;
+}
 .mode a { color: var(--accent); }
 .shell { background: #10182c; color: #edf1ff; border-radius: 16px; padding: 14px 22px 22px; margin: 12px 0 14px; }
 .copy { display: flex; align-items: center; margin-left: auto; min-height: 34px; color: #cdd7f4; font-size: 14px; gap: 7px; }

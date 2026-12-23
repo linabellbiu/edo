@@ -17,7 +17,7 @@ function toggleTheme() { const url = new URL(location.href); url.searchParams.se
 <template>
   <a-config-provider :theme="{ algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#5269ff', borderRadius: 6, fontSize: 14 } }">
     <main class="hosts-preview">
-      <header class="preview-bar"><div><strong>EDO 主机</strong><span>本地预览 · 测试数据 · 不连接服务器</span></div><label>验收场景<select :value="scenario" @change="selectScenario"><option v-for="value in hostPreviewScenarios" :key="value" :value="value">{{ labels[value] }}</option></select></label><button type="button" @click="toggleTheme">{{ dark ? '浅色主题' : '深色主题' }}</button></header>
+      <header class="preview-bar"><div><strong>EDO 主机</strong><span>本地预览使用测试数据，不连接服务器</span></div><label>验收场景<select :value="scenario" @change="selectScenario"><option v-for="value in hostPreviewScenarios" :key="value" :value="value">{{ labels[value] }}</option></select></label><button type="button" @click="toggleTheme">{{ dark ? '浅色主题' : '深色主题' }}</button></header>
       <router-view />
     </main>
   </a-config-provider>

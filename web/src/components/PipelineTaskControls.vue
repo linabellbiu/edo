@@ -39,7 +39,10 @@ onMounted(()=>{window.addEventListener('storage',projectChanged);window.addEvent
 onBeforeUnmount(()=>{disposed=true;revision++;controller?.abort();projectVariables.value=[];projectDatabases.value=[];projectEnvironments.value=[];window.removeEventListener('storage',projectChanged);window.removeEventListener('edo:projects-changed',projectChanged)})
 const variableOptions=computed(()=>{
  const available=variables.value.filter(item=>!item.kind?.startsWith('config_')&&(!item.usage||item.usage===(props.node.type==='deploy'?'deploy':'build'))&&(props.node.type!=='deploy'||!item.auto_deploy||props.node.config.variable_names?.includes(item.name)))
- return Array.from(new Set(available.map(v=>v.name))).map(name=>({value:name,label:name+(available.some(v=>v.name===name&&v.kind==='env_file')?' · env_file':available.some(v=>v.name===name&&v.kind==='env_text')?' · environment':'')+(available.some(v=>v.name===name&&v.is_secret)?' · 密钥':'')}))
+ return available.map(item=>({
+  value:item.name,label:item.name,secret:item.is_secret,
+  format:item.kind==='env_file'?'env_file':item.kind==='env_text'?'environment':undefined,
+ }))
 })
 const tool=computed(()=>props.node.config.migration?'migration':props.node.config.check?.tool||'script')
 function chooseTool(value:string){
@@ -69,7 +72,14 @@ function updateCache(update:Record<string,unknown>){change({cache:{key:'dependen
    <a-form-item v-if="tool!=='script'" label="超时（秒）"><a-input-number :value="node.config.timeout_seconds||600" :min="30" :max="7200" :disabled="!canEdit" @update:value="change({timeout_seconds:Number($event||600)})"/></a-form-item>
   </template>
   <a-form-item v-if="['shell','deploy'].includes(node.type)&&!node.config.migration" :label="node.type==='deploy'?'额外引用共享变量与密钥':'引用当前项目变量与密钥'" :extra="node.type==='deploy'?'应用环境配置自动使用，无需在此重复选择。':undefined">
-   <a-select mode="tags" :value="node.config.variable_names||[]" :disabled="!canEdit" :options="variableOptions" placeholder="选择或输入变量名称" @update:value="change({variable_names:$event as string[]})"/>
+   <a-select mode="tags" :value="node.config.variable_names||[]" :disabled="!canEdit" :options="variableOptions" placeholder="选择或输入变量名称" @update:value="change({variable_names:$event as string[]})">
+    <template #option="{label,value,format,secret}">
+     <span class="edo-meta">{{ label || value }}
+      <span v-if="format" class="edo-tag">{{ format }}</span>
+      <span v-if="secret" class="edo-tag" data-tone="warning">密钥</span>
+     </span>
+    </template>
+   </a-select>
   </a-form-item>
   <a-form-item v-if="node.type==='shell'&&!node.config.migration" label="变量适用主机组"><a-select allow-clear :value="node.config.variable_environment_id||undefined" :disabled="!canEdit" :options="environments.map(v=>({value:v.id,label:v.name}))" @update:value="change({variable_environment_id:String($event||'')})"/></a-form-item>
   <ComposeTaskFields v-if="node.type==='deploy'" :node="node" :applicationID="applicationID" :applicationName="applicationName" :build-nodes="buildNodes" :disabled="!canEdit" @change="change"/>

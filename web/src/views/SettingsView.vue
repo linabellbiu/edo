@@ -510,29 +510,49 @@ onMounted(() => {
         <div class="cleanup-actions">
           <div>
             <div class="directory-meta">
-              <strong>仓库工作区</strong><code>{{ runtimeDirectories.workspace_usage.path }}</code>
-              <p>{{ runtimeDirectories.workspace_usage.files }} 个文件 · {{ formatBytes(runtimeDirectories.workspace_usage.bytes) }}；存放按仓库和 Commit 隔离的检出代码。</p>
+              <div class="edo-meta">
+                <strong>仓库工作区</strong>
+                <span class="edo-tag">{{ runtimeDirectories.workspace_usage.files }} 个文件</span>
+                <span class="edo-tag">{{ formatBytes(runtimeDirectories.workspace_usage.bytes) }}</span>
+              </div>
+              <code>{{ runtimeDirectories.workspace_usage.path }}</code>
+              <p>存放按仓库和 Commit 隔离的检出代码。</p>
             </div>
             <a-button danger :disabled="!canExecute" :loading="saving === 'cleanup-workspaces'" @click="cleanupDirectory('workspaces')">清除工作区</a-button>
           </div>
           <div>
             <div class="directory-meta">
-              <strong>构建目录</strong><code>{{ runtimeDirectories.build_usage.path }}</code>
-              <p>{{ runtimeDirectories.build_usage.files }} 个文件 · {{ formatBytes(runtimeDirectories.build_usage.bytes) }}；存放脚本构建中间输出，任务结束后会自动回收。</p>
+              <div class="edo-meta">
+                <strong>构建目录</strong>
+                <span class="edo-tag">{{ runtimeDirectories.build_usage.files }} 个文件</span>
+                <span class="edo-tag">{{ formatBytes(runtimeDirectories.build_usage.bytes) }}</span>
+              </div>
+              <code>{{ runtimeDirectories.build_usage.path }}</code>
+              <p>存放脚本构建中间输出，任务结束后会自动回收。</p>
             </div>
             <a-button danger :disabled="!canExecute" :loading="saving === 'cleanup-builds'" @click="cleanupDirectory('builds')">清除构建</a-button>
           </div>
           <div>
             <div class="directory-meta">
-              <strong>Git 缓存</strong><code>{{ runtimeDirectories.cache_usage.path }}</code>
-              <p>{{ runtimeDirectories.cache_usage.files }} 个文件 · {{ formatBytes(runtimeDirectories.cache_usage.bytes) }}；清理后后续构建会重新从远端拉取。</p>
+              <div class="edo-meta">
+                <strong>Git 缓存</strong>
+                <span class="edo-tag">{{ runtimeDirectories.cache_usage.files }} 个文件</span>
+                <span class="edo-tag">{{ formatBytes(runtimeDirectories.cache_usage.bytes) }}</span>
+              </div>
+              <code>{{ runtimeDirectories.cache_usage.path }}</code>
+              <p>清理后，下一次构建将重新从远端拉取。</p>
             </div>
             <a-button danger :disabled="!canExecute" :loading="saving === 'cleanup-cache'" @click="cleanupDirectory('cache')">清除缓存</a-button>
           </div>
           <div>
             <div class="directory-meta">
-              <strong>本地产物</strong><code>{{ runtimeDirectories.artifact_usage.path }}</code>
-              <p>{{ runtimeDirectories.artifact_usage.files }} 个文件 · {{ formatBytes(runtimeDirectories.artifact_usage.bytes) }}；构建和手工上传的本地文件产物。</p>
+              <div class="edo-meta">
+                <strong>本地产物</strong>
+                <span class="edo-tag">{{ runtimeDirectories.artifact_usage.files }} 个文件</span>
+                <span class="edo-tag">{{ formatBytes(runtimeDirectories.artifact_usage.bytes) }}</span>
+              </div>
+              <code>{{ runtimeDirectories.artifact_usage.path }}</code>
+              <p>构建和手工上传的本地文件产物。</p>
             </div>
             <div class="cleanup-buttons"><a-button @click="viewArtifacts">查看产物</a-button><a-button danger :disabled="!canExecute" :loading="saving === 'cleanup-artifacts'" @click="cleanupDirectory('artifacts')">清除产物</a-button></div>
           </div>

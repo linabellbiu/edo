@@ -84,8 +84,8 @@ onBeforeUnmount(()=>{disposed=true;refreshRequest++;recordsRequest++;accountForm
     <template #cell-description="{value}"><a-tooltip :title="String(value||'')" :mouse-enter-delay="0.1"><span class="domain-description">{{ value||'—' }}</span></a-tooltip></template>
     <template #actions="{row}"><ResourceRowActions :more="auth.canAny(['dns.update','dns.delete'])" :loading="testingID===row.id">
       <a-button size="small" @click="openDetails(row as Domain)">详情</a-button>
-      <a-button v-if="auth.canAny(['dns.read'])" size="small" :aria-label="$t('applicationDomain.certificate.title')+' · '+row.name" @click="certificateDomain=row as Domain">{{ $t('applicationDomain.certificate.title') }}</a-button>
-      <a-button v-if="auth.canAny(['dns.read'])" size="small" :aria-label="$t('applicationDomain.policy')+' · '+row.name" @click="registrationDomain=row as Domain"><a-badge v-if="row.registration_enabled" status="success" />{{ $t('applicationDomain.policy') }}</a-button>
+      <a-button v-if="auth.canAny(['dns.read'])" size="small" :aria-label="$t('applicationDomain.certificate.title')+' '+row.name" @click="certificateDomain=row as Domain">{{ $t('applicationDomain.certificate.title') }}</a-button>
+      <a-button v-if="auth.canAny(['dns.read'])" size="small" :aria-label="$t('applicationDomain.policy')+' '+row.name" @click="registrationDomain=row as Domain"><a-badge v-if="row.registration_enabled" status="success" />{{ $t('applicationDomain.policy') }}</a-button>
       <a-button v-if="auth.canAny(['dns.execute'])" size="small" :loading="testingID===row.id" :disabled="Boolean(testingID)&&testingID!==row.id" @click="testDomain(row as Domain)">测试连接</a-button>
       <template #more><a-menu-item v-if="auth.canAny(['dns.update'])" @click="editDomain(row as Domain)">编辑域名</a-menu-item><a-menu-item v-if="auth.canAny(['dns.update'])" @click="toggle('domain',row as Domain)">{{ row.is_active?'停用':'启用' }}</a-menu-item><a-menu-item v-if="auth.canAny(['dns.delete'])" danger @click="remove('domain',row as Domain)">移除域名</a-menu-item></template>
     </ResourceRowActions></template>

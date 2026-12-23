@@ -1,6 +1,7 @@
 @import './buttons.css';
 @import './feedback.css';
 @import './drawers.css';
+@import './metadata.css';
 
 :root {
   color-scheme: light;

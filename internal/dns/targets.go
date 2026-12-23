@@ -206,7 +206,7 @@ func (s *Service) deploymentTargets(db *gorm.DB, project, app string, selected *
 				continue
 			}
 			seen[id] = true
-			name := fmt.Sprintf("%s · %s · %s:%d", r.TargetName, h.Name, p.service, p.published)
+			name := fmt.Sprintf("%s（%s 上的 %s:%d）", r.TargetName, h.Name, p.service, p.published)
 			out = append(out, target{Option: Option{ID: id, Name: name}, planID: r.DeploymentPlanID, targetID: r.TargetID, hostID: h.ID, service: p.service, environmentID: r.EnvironmentID, upstream: "http://" + net.JoinHostPort(h.Address, strconv.Itoa(p.published)), local: local, port: p.published})
 		}
 	}

@@ -180,7 +180,10 @@ onBeforeUnmount(() => {
     <PageToolbar>
       <template #filters>
         <span>项目构建机</span>
-        <span v-if="state" class="agent-note">{{ state.nodes.length }} 台 · 排队 {{ state.queued }} 个任务</span>
+        <span v-if="state" class="edo-meta">
+          <span class="edo-tag">{{ state.nodes.length }} 台</span>
+          <span class="edo-tag" :data-tone="state.queued ? 'warning' : undefined">排队 {{ state.queued }} 个任务</span>
+        </span>
         <span v-if="conflict || error" role="alert">{{ conflict ? "设置已变更，请刷新后重试" : error }}</span>
       </template>
       <a-button :loading="loading" :disabled="saving || editing" @click="load()"><RefreshCw :size="14" />{{ dirty ? "放弃更改并刷新" : "刷新" }}</a-button>

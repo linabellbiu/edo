@@ -49,7 +49,7 @@ client.defaults.adapter=async config=>{
 <template>
   <a-config-provider :theme="{algorithm:dark?theme.darkAlgorithm:theme.defaultAlgorithm,token:{colorPrimary:'#5269ff',borderRadius:6,fontSize:14}}">
     <main class="editor-focus-preview">
-      <h1>EDO Kubernetes 编辑器</h1><p>本地交互夹具 · 内存数据 · 不连接集群</p>
+      <h1>EDO Kubernetes 编辑器</h1><p><span class="edo-tag">本地交互夹具</span> 使用内存数据，不连接集群</p>
       <div class="fixture-actions"><a-button @click="edit('configmaps')">编辑配置项</a-button><a-button @click="edit('deployments')">编辑工作负载</a-button><a-button @click="edit('services')">编辑服务</a-button></div>
       <table v-if="query.get('scenario')==='service-ports'"><thead><tr><th>名称</th><th>命名空间</th><th>端口映射</th></tr></thead><tbody><tr><td>kube-dns</td><td><span class="kube-namespace-badge">kube-system</span></td><td><KubeResourceCell :cell="portCell" /></td></tr></tbody></table>
       <table v-else><thead><tr><th>名称</th><th>状态</th><th>操作</th></tr></thead><tbody><tr v-for="n in 8" :key="n"><td>demo-resource-{{ n }}</td><td>就绪</td><td><button type="button" @click="edit('configmaps')">编辑 demo-resource-{{ n }}</button></td></tr></tbody></table>

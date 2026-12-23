@@ -94,7 +94,7 @@ const created = (value: string) => new Date(value).toLocaleString('zh-CN', { tim
     <section v-if="canDeployments()" class="vben-card delivery-panel main">
       <header>
         <strong>今日交付</strong>
-        <span>当前项目 · 北京时间</span>
+        <span class="edo-tag">北京时间</span>
         <a-button v-if="deployments.error.value" size="small" :title="deployments.error.value" @click="deployments.load">{{ today ? '更新失败' : '读取失败' }}，重试</a-button>
       </header>
       <div class="numbers">
@@ -125,7 +125,7 @@ const created = (value: string) => new Date(value).toLocaleString('zh-CN', { tim
       </div>
       <div v-else-if="totals" class="trend-empty" role="status">近 {{ range }} 天暂无发布记录</div>
       <div v-if="selected && totals?.total" class="summary">
-        <b>{{ selected.date.slice(5) }} · {{ selected.total }} 次</b>
+        <b class="edo-meta"><time :datetime="selected.date">{{ selected.date.slice(5) }}</time><span class="edo-tag">{{ selected.total }} 次</span></b>
         <span><i class="good" />成功 {{ selected.succeeded }}</span>
         <span><i class="bad" />失败 {{ selected.failed }}</span>
         <span><i class="other" />其他 {{ selected.total - selected.succeeded - selected.failed }}</span>
@@ -167,7 +167,7 @@ const created = (value: string) => new Date(value).toLocaleString('zh-CN', { tim
       </section>
     </aside>
     <section v-if="canDeployments()" class="vben-card delivery-panel full">
-      <header><strong>最近发布</strong><span>最近 6 条 · 北京时间</span></header>
+      <header><strong>最近发布</strong><span class="edo-meta">最近 6 条<span class="edo-tag">北京时间</span></span></header>
       <div class="records">
         <table>
           <thead><tr><th>时间</th><th v-if="canApplications()">应用</th><th>镜像或版本</th><th>目标</th><th>发起人</th><th>操作</th><th>结果</th></tr></thead>

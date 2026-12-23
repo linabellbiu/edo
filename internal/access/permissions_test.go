@@ -112,7 +112,7 @@ func TestPermissionCatalogAlignsWithNavigationFeatures(t *testing.T) {
 	expectations := map[string]struct{ group, name string }{
 		PermissionSystemRead:     {"概览", "查看概览"},
 		PermissionConfigRead:     {"系统与安全", "查看系统设置"},
-		PermissionIdentityRead:   {"系统与安全", "查看系统设置 · 登录方式"},
+		PermissionIdentityRead:   {"系统与安全", "查看登录方式"},
 		PermissionMonitorRead:    {"系统与安全", "查看系统监控"},
 		PermissionRoleRead:       {"系统与安全", "查看角色与权限"},
 		PermissionAuditRead:      {"系统与安全", "查看审计日志"},

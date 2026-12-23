@@ -231,7 +231,7 @@ const nodeView = computed(() => route.query.node_view === 'topology' ? 'topology
 const showNodeTopology = computed(() => group.value === 'nodes' && activeType.value?.resource === 'nodes' && nodeView.value === 'topology')
 const topologies=ref<Record<string,{data:NodeTopologyData|null;loading:boolean;error:string}>>({}),topologyLoading=ref(false)
 const topologyRefreshing = ref(false)
-function staleSnapshotMessage(collectedAt?:string){return collectedAt?`${t('k8s.snapshotStale')} · ${formatDateTime(collectedAt)}`:t('k8s.snapshotStale')}
+function staleSnapshotMessage(collectedAt?:string){return collectedAt?`${t('k8s.snapshotStale')} (${formatDateTime(collectedAt)})`:t('k8s.snapshotStale')}
 const panelSyncError=computed(()=>{
   if(showNodeTopology.value)return ''
   if(group.value==='overview')return overview.value?overviewError.value:''
@@ -1065,7 +1065,10 @@ onBeforeUnmount(()=>{mounted=false;watchMounted=false;stopKubeWatch();watchDirty
           <div v-if="column.key==='name'" class="resource-identity">
             <button class="resource-name" :title="row.metadata.name" :class="{deleting:row.metadata.deletionTimestamp}" @click="openDetails(row)">{{ row.metadata.name }}</button>
             <KubeResourceCell v-if="compactResourceList&&!hasLabelsColumn&&row.cells.labels?.text!=='—'" class="resource-label-summary" :cell="row.cells.labels" />
-            <a-tooltip v-if="!compactResourceList" :mouse-enter-delay="0.1" :title="Object.entries(row.metadata.labels??{}).map(([key,value])=>`${key}=${value}`).join(', ')"><span class="secondary">{{ Object.entries(row.metadata.labels??{}).slice(0,2).map(([key,value])=>`${key}=${value}`).join(' · ') || row.kind }}</span></a-tooltip>
+            <template v-if="!compactResourceList">
+              <KubeResourceCell v-if="row.cells.labels?.tags?.length" class="resource-label-summary" :cell="row.cells.labels" />
+              <span v-else class="edo-tag">{{ row.kind }}</span>
+            </template>
           </div>
           <span v-else-if="column.key==='cluster'" v-copy-full-text class="cluster-value" :title="clusterName(clusterOf(row))">{{ clusterName(clusterOf(row)) }}</span>
           <div v-else-if="column.key==='status'" class="status-cell"><a-tag :color="row.state.tone">{{ row.state.text }}</a-tag><span v-if="row.state.reason" class="secondary status-reason">{{ row.state.reason }}</span><span v-if="row.spec?.unschedulable" class="secondary">{{ t('k8s.schedulingDisabled') }}</span></div>
@@ -1156,14 +1159,15 @@ onBeforeUnmount(()=>{mounted=false;watchMounted=false;stopKubeWatch();watchDirty
         </section></a-tab-pane>
         <a-tab-pane v-if="detail.kind==='Node'" key="images" :tab="t('k8s.nodeImages')"><section class="resource-detail-section"><p class="secondary">{{ t('k8s.nodeImagesHint') }}</p><ResourceTable class="kube-resource-table" :rows="(detail.status?.images??[]).map((image:KubeObject,index:number)=>({...image,id:index}))" :columns="[{key:'names',label:t('k8s.image')},{key:'sizeBytes',label:t('k8s.nodeImageSize')}]" :details="false" :empty-text="t('k8s.emptyData')"><template #cell-names="{row}"><div v-for="name in row.names" :key="name" class="annotation-row"><code>{{ name }}</code></div></template><template #cell-sizeBytes="{row}"><span :title="typeof row.sizeBytes==='number'?`${row.sizeBytes} B`:undefined">{{ formatKubeMemory(row.sizeBytes) }}</span></template></ResourceTable></section></a-tab-pane>
         <a-tab-pane key="metadata" :tab="t('k8s.metadata')"><section class="resource-detail-section"><dl class="resource-facts"><div v-for="fact in facts" :key="fact.label"><dt>{{ fact.label }}</dt><dd>{{ fact.value||'—' }}</dd></div></dl></section><section class="resource-detail-section"><h4>{{ t('k8s.labels') }}</h4><div class="detail-labels"><a-tag v-for="(value,key) in detail.metadata.labels??{}" :key="key">{{ key }}={{ value }}</a-tag><span v-if="!Object.keys(detail.metadata.labels??{}).length" class="secondary">—</span></div></section><section v-if="annotations.length" class="resource-detail-section"><h4>{{ t('k8s.annotations') }}</h4><div v-for="[key,value] in annotations" :key="key" class="annotation-row"><code>{{ key }}</code><span>{{ value }}</span></div></section></a-tab-pane>
-        <a-tab-pane v-if="detail.kind!=='Secret'" key="events" :tab="t('k8s.events')"><section class="resource-detail-section"><a-alert v-if="eventsError" type="warning" :message="t('k8s.eventsUnavailable')" /><a-empty v-else-if="!events.length" :description="t('k8s.noEvents')" /><div v-for="event in events" :key="event.metadata.uid" class="event-row"><a-tag :color="event.type==='Warning'?'warning':'default'">{{ event.reason }}</a-tag><span>{{ event.message }}</span><span class="secondary">×{{ event.count??1 }} · {{ formatDateTime(event.lastTimestamp??event.eventTime??event.metadata.creationTimestamp) }}</span></div></section></a-tab-pane>
+        <a-tab-pane v-if="detail.kind!=='Secret'" key="events" :tab="t('k8s.events')"><section class="resource-detail-section"><a-alert v-if="eventsError" type="warning" :message="t('k8s.eventsUnavailable')" /><a-empty v-else-if="!events.length" :description="t('k8s.noEvents')" /><div v-for="event in events" :key="event.metadata.uid" class="event-row"><a-tag :color="event.type==='Warning'?'warning':'default'">{{ event.reason }}</a-tag><span>{{ event.message }}</span><span class="secondary"><span class="edo-meta"><span class="edo-tag">×{{ event.count??1 }}</span>{{ formatDateTime(event.lastTimestamp??event.eventTime??event.metadata.creationTimestamp) }}</span></span></div></section></a-tab-pane>
         <a-tab-pane v-if="!workloadDetail" key="manifest" :tab="t('yamlEditor.title')"><section class="resource-detail-section"><KubeYamlManifest v-if="detailTab==='manifest'" :object="detail" :editable="Boolean(detailType?.update&&detail.kind!=='Secret'&&can(`${detailType.permission}.update`))" @edit="editYaml" /></section></a-tab-pane>
       </KubeDetailTabs></a-spin>
     </ResourceDetailDrawer>
     <KubeResourceEditor v-if="editorContext" ref="editorRef" :return-to-details="detailOpen" v-model:open="editorOpen" :cluster="editorContext.cluster" :namespace="editorContext.namespace" :type="editorContext.type" :object="editorContext.object"
       :cluster-name="editorContext.type.group==='namespaces'?clusterName(editorContext.cluster):undefined" :namespace-options="namespaceCatalogs[editorContext.cluster]?.names" @saved="saved" />
     <KubeWorkloadImages v-if="imageEdit" ref="imageEditor" v-bind="imageEdit" :cluster-name="detailClusterInfo?.name" :allowed="canEditWorkloadImage" @saved="saved" @close="imageEdit=undefined" />
-    <a-modal v-if="manifestObject" open :title="'YAML · '+manifestObject.metadata.name" width="min(1000px, 94vw)" :footer="null" @cancel="manifestObject=undefined">
+    <a-modal v-if="manifestObject" open width="min(1000px, 94vw)" :footer="null" @cancel="manifestObject=undefined">
+      <template #title><span class="edo-meta">YAML<span class="edo-tag">{{ manifestObject.metadata.name }}</span></span></template>
       <KubeYamlManifest :object="manifestObject" compact :editable="Boolean(manifestObject.metadata.uid===detail?.metadata.uid&&detailType?.update&&can('kubernetes.workload.update'))" @edit="editWorkloadManifest" />
     </a-modal>
     <KubeYamlDrawer v-if="yamlContext" ref="yamlRef" v-model:open="yamlOpen" :cluster="yamlContext.cluster" :type="yamlContext.type" :object="yamlContext.object" :allowed="can(`${yamlContext.type.permission}.update`)" @saved="saved" />

@@ -10,6 +10,20 @@ import (
 	"gorm.io/gorm"
 )
 
+// 执行名称限 128 字符。为括号留两位，任务和主机任一较短时让出剩余空间。
+func deploymentHostLabel(task, host string) string {
+	const available = 128 - 2
+	taskRunes, hostRunes := []rune(task), []rune(host)
+	taskLimit := min(len(taskRunes), max(available/2, available-len(hostRunes)))
+	shorten := func(text []rune, limit int) string {
+		if len(text) > limit {
+			return string(text[:limit-1]) + "…"
+		}
+		return string(text)
+	}
+	return shorten(taskRunes, taskLimit) + "（" + shorten(hostRunes, available-taskLimit) + "）"
+}
+
 // expandDeploymentHosts 在创建不可变运行快照时展开勾选主机，复用现有逐任务状态、幂等和权限检查。
 // 不改写流水线定义；每台主机保留独立任务、日志、发布记录及实例身份。
 func (s *Service) expandDeploymentHosts(ctx context.Context, db *gorm.DB, workflow *model.ReleaseWorkflow) error {
@@ -142,11 +156,8 @@ func (s *Service) expandDeploymentHostsForRun(ctx context.Context, db *gorm.DB, 
 				if !exists {
 					suffix = "主机不可用"
 				}
-				name := []rune(node.Name + " · " + suffix)
-				if len(name) > 128 {
-					name = name[:128]
-				}
-				copy.Name = string(name)
+				// 纯文本名称供日志等场景使用，界面分别读取任务名和主机名。
+				copy.Name = deploymentHostLabel(node.Name, suffix)
 				copy.Config.ExecutionHostID = hostID
 				copy.Config.ExecutionTaskName = node.Name
 				copy.Config.ExecutionHostName = suffix

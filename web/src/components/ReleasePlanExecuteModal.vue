@@ -78,6 +78,7 @@ interface ItemStatus {
 const props = defineProps<{
   open: boolean
   planTitle: string
+  selectedApplication?: string
   groups: ReleasePlanExecutionGroup[]
 }>()
 
@@ -208,7 +209,10 @@ function updateArtifact(membershipID: string, value: unknown) {
         <span class="overview-mark"><ListChecks :size="22" /></span>
         <div>
           <small>{{ t('releasePlanExecution.eyebrow') }}</small>
-          <strong :title="planTitle">{{ planTitle || t('releasePlanExecution.untitled') }}</strong>
+          <span class="edo-meta">
+            <strong :title="planTitle">{{ planTitle || t('releasePlanExecution.untitled') }}</strong>
+            <span v-if="selectedApplication" class="edo-tag">{{ selectedApplication }}</span>
+          </span>
           <p>{{ t('releasePlanExecution.description') }}</p>
         </div>
       </section>

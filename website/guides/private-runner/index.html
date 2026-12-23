@@ -98,7 +98,7 @@
       <div class="byline"><a href="/">EDO 官网</a> / 内网构建机</div>
       <h1>内网 CI/CD 怎样接入独立构建机？</h1>
       <p class="summary">EDO 构建机通过长轮询主动向控制面领取任务，无需为构建机开放公网入站端口。首先确认构建机能访问控制面、代码仓库和镜像仓库，再根据控制面地址选择令牌。</p>
-      <p class="date">EDO (Easy DevOps) · 更新于 <time datetime="2026-12-18">2026 年 12 月 18 日</time></p>
+      <p class="date">更新于 <time datetime="2026-12-18">2026 年 12 月 18 日</time></p>
       <h2 id="network"><a href="#network">控制面和构建机各自需要访问什么？</a></h2>
       <p>例如，团队把 Git 服务和构建机留在办公网。使用 EDO 的仓库轮询触发时，控制面需要能检查 Git 仓库的变化。执行任务的构建机也要能检出指定提交、拉取构建镜像并推送制品。先分别确认这两条路径，避免把「构建机在线」误当成「仓库已经接通」。</p>
       <p>两端使用同一版本的 EDO，安装 Docker 与 Compose v2.24.4 或更高版本。新建独立控制面时，在控制面主机的部署目录运行 <code>./edo.sh control start</code>。已有控制面可直接添加构建机。</p>

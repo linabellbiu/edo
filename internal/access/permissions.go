@@ -235,9 +235,9 @@ var catalog = append([]Permission{
 	permission(PermissionConfigUpdate, "系统与安全", "config", "系统设置", "update", "修改", "修改「系统设置」中的安全与接入、界面设置、AI 助手、日志与存储配置", true),
 	permission(PermissionConfigExecute, "系统与安全", "config", "系统设置维护", "execute", "执行", "在「系统设置」中执行日志、工作区、缓存或本地制品清理", true),
 
-	permission(PermissionIdentityRead, "系统与安全", "identity", "系统设置 · 登录方式", "read", "查看", "查看「系统设置 → 登录方式」中的外部认证配置", false),
-	permission(PermissionIdentityCreate, "系统与安全", "identity", "系统设置 · 登录方式", "create", "创建", "创建登录方式及上游认证信任；默认角色不能超过当前有效权限", true),
-	permission(PermissionIdentityUpdate, "系统与安全", "identity", "系统设置 · 登录方式", "update", "修改", "修改或启停登录方式及上游认证信任，可影响已有绑定账户的登录", true),
+	permission(PermissionIdentityRead, "系统与安全", "identity", "登录方式", "read", "查看", "查看「系统设置 → 登录方式」中的外部认证配置", false),
+	permission(PermissionIdentityCreate, "系统与安全", "identity", "登录方式", "create", "创建", "创建登录方式及上游认证信任；默认角色不能超过当前有效权限", true),
+	permission(PermissionIdentityUpdate, "系统与安全", "identity", "登录方式", "update", "修改", "修改或启停登录方式及上游认证信任，可影响已有绑定账户的登录", true),
 
 	permission(PermissionMonitorRead, "系统与安全", "monitor", "系统监控", "read", "查看", "查看「系统监控」中的系统性能、运行日志、监控规则和事件", false),
 	permission(PermissionMonitorCreate, "系统与安全", "monitor", "系统监控规则", "create", "创建", "创建系统监控规则", false),

@@ -16,7 +16,7 @@ const now = new Date().toISOString()
 const at = minutes => new Date(Date.now() - minutes * 60000).toISOString()
 const flow = { id: 'flow', name: '构建并部署', is_active: true, source: { id: 'source', type: 'trigger', config: { events: ['push'], branch: 'main' } }, stages: [] }
 const repository = { id: 'repo', name: 'edo-demo', default_branch: 'main', is_active: true, provider: 'github' }
-const app = { id: 'app', name: 'demo-web', description: '示例业务应用 · 构建后部署到预览环境', repository_id: 'repo', repository, is_active: true, workflows: [flow], poll_interval_seconds: 60, sync_status: 'synced', last_checked_at: at(3), created_at: now, updated_at: now }
+const app = { id: 'app', name: 'demo-web', description: '示例业务应用构建后部署到预览环境', repository_id: 'repo', repository, is_active: true, workflows: [flow], poll_interval_seconds: 60, sync_status: 'synced', last_checked_at: at(3), created_at: now, updated_at: now }
 const apps = [
   app,
   { ...app, id: 'api', name: 'demo-api', description: '后端 API 服务', workflows: [], sync_status: 'failed', sync_message: '仓库暂时不可访问', last_checked_at: at(42) },

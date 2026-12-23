@@ -167,7 +167,7 @@ func TestCreateWorkflowTemplateFromPresetCreatesEditableDraft(t *testing.T) {
 		t.Fatalf("从 Go Kubernetes 模板创建方案失败: %v", err)
 	}
 	created := first.WorkflowTemplate
-	if created.IsActive || created.Name != "Go · 测试、镜像构建并部署到 Kubernetes" {
+	if created.IsActive || created.Name != "Go 测试、镜像构建并部署到 Kubernetes" {
 		t.Fatalf("模板应创建同名未启用草稿: %+v", created)
 	}
 	if len(created.Stages) != 3 || len(created.Stages[0].Tasks) != 1 {

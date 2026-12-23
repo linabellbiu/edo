@@ -6,7 +6,7 @@ import { Modal, message } from 'ant-design-vue'
 import { isAxiosError } from 'axios'
 import { v4 as uuidv4 } from 'uuid'
 import {
-  ChevronRight, Plus, RefreshCw, Search, UserRound, UsersRound,
+  Building2, ChevronRight, Plus, RefreshCw, Search, Shield, UserRound, UsersRound,
 } from 'lucide-vue-next'
 
 import client from '@/api/client'
@@ -902,7 +902,7 @@ onMounted(() => {
           </ResourceTable>
         </div>
         <div class="audit-pagination" aria-label="审计日志分页">
-          <span>第 {{ auditPage }} 页 · 本页 {{ audits.length }} 条（每页 {{ auditPageSize }} 条）</span>
+          <span class="edo-meta"><span class="edo-tag">第 {{ auditPage }} 页</span>本页 {{ audits.length }} 条（每页 {{ auditPageSize }} 条）</span>
           <a-space>
             <a-button :disabled="!authorizationReady || auditLoading || auditPage <= 1" @click="previousAuditPage">上一页</a-button>
             <a-button :disabled="!authorizationReady || auditLoading || !auditHasMore" @click="nextAuditPage">下一页</a-button>
@@ -913,10 +913,15 @@ onMounted(() => {
 
     <a-drawer
       v-model:open="roleFormOpen"
-      :title="roleEditorMode === 'create' ? t('roleEditor.create') : t(roleEditorMode === 'basic' ? 'roleEditor.edit' : 'roleEditor.configure', { name: roleForm.display_name })"
       width="min(760px, 100vw)"
       destroy-on-close
     >
+      <template #title>
+        <span class="edo-meta">
+          {{ roleEditorMode === 'create' ? t('roleEditor.create') : t(roleEditorMode === 'basic' ? 'roleEditor.edit' : 'roleEditor.configure') }}
+          <span v-if="roleEditorMode !== 'create' && roleForm.display_name" class="edo-tag"><Shield :size="13" aria-hidden="true" />{{ roleForm.display_name }}</span>
+        </span>
+      </template>
       <a-form class="role-editor" layout="vertical" :disabled="!authorizationReady || saving">
         <section v-if="roleEditorMode !== 'permissions'" class="role-basic-form">
           <a-form-item :label="t('roleEditor.id')" for="role-id" required>
@@ -1040,7 +1045,8 @@ onMounted(() => {
       @retry="refresh" @close="accessOpen = false" @save="saveAccess" />
 
     <ClusterRbacDrawer v-model:open="clusterRbacOpen" :role-id="clusterRbacRoleID" />
-    <a-drawer v-model:open="memberDrawerOpen" :title="`${memberContext.name} · 关联成员`" width="620">
+    <a-drawer v-model:open="memberDrawerOpen" width="620">
+      <template #title><span class="edo-meta">关联成员<span class="edo-tag"><Shield :size="13" aria-hidden="true" />{{ memberContext.name }}</span></span></template>
       <div class="member-drawer-heading">
         <span><UsersRound :size="18" /></span>
         <div><strong>{{ associatedUsers.length }} 名用户</strong><small>正在使用此角色</small></div>
@@ -1051,7 +1057,7 @@ onMounted(() => {
           <span class="member-avatar"><UserRound :size="17" /></span>
           <div>
             <strong>{{ item.nickname || item.username }}</strong>
-            <small>{{ item.username }} · {{ item.department_name || '未分配部门' }}</small>
+            <small><span class="edo-meta">{{ item.username }}<span class="edo-tag"><Building2 :size="13" aria-hidden="true" />{{ item.department_name || '未分配部门' }}</span></span></small>
           </div>
           <a-tag :color="item.is_active ? 'success' : 'default'">{{ item.is_active ? '启用' : '停用' }}</a-tag>
           <a-button

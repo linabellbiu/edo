@@ -413,7 +413,7 @@ export const messages = {
         isolation: 'The version is stored in EDO\'s isolated Docker build runtime and never installs or replaces the host toolchain.',
       },
     },
-    dashboard: { title: 'Analytics', healthy: 'Healthy', checking: 'Checking', updated: 'Updated', noData: 'No data', stale: 'Last known status', syncFailed: 'Status unavailable', syncFailedStale: 'Sync failed · last status', degraded: 'Builder unavailable', failed: 'Dependency unavailable' },
+    dashboard: { title: 'Analytics', healthy: 'Healthy', checking: 'Checking', updated: 'Updated', noData: 'No data', stale: 'Last known status', syncFailed: 'Status unavailable', syncFailedStale: 'Sync failed, showing last status', degraded: 'Builder unavailable', failed: 'Dependency unavailable' },
     systemMonitor: {
       memory: { hostCPU: 'Server CPU', hostUsed: 'Server memory used', processRSS: 'EDO process memory (RSS)', processHeap: 'Go heap {heap}', hostTotal: 'Server total memory {total}' },
       history: { range: 'History range', minutes15: '15 min', hour1: '1 hour', hours6: '6 hours', hours24: '24 hours', days3: '3 days', empty: 'Waiting for samples', chartLabel: '{name} history chart; use arrow keys to inspect', unitHint: 'Unit: {unit}', count: 'count', sampling: 'Sample: {seconds}s', error: 'History could not be loaded. The last result is retained.', refresh: 'Refresh now', noData: 'Waiting for the background metrics sample', retry: 'Retry', updating: 'Syncing', unavailable: 'Some metrics are unavailable: {items}' },
@@ -502,7 +502,7 @@ export const messages = {
       usageMemory: 'Memory',
       usagePending: 'Waiting for samples',
       usageUnavailable: 'Usage unavailable',
-      usageStale: 'Last known usage · stale',
+      usageStale: 'Last known usage (stale)',
       usageExpand: 'Expand resource usage',
       usageCollapse: 'Collapse resource usage',
       usagePartial: 'Older usage history is temporarily unavailable',

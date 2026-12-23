@@ -98,7 +98,7 @@ func TestWorkflowPresetCatalogAndCreationAPI(t *testing.T) {
 	if created.Code != http.StatusCreated || json.Unmarshal(created.Body.Bytes(), &payload) != nil || payload.WorkflowTemplate.ID == "" {
 		t.Fatalf("从模板创建流水线方案失败: status=%d body=%s", created.Code, created.Body.String())
 	}
-	if payload.WorkflowTemplate.IsActive || payload.WorkflowTemplate.Name != "Node.js · 测试、构建并部署到自有主机" ||
+	if payload.WorkflowTemplate.IsActive || payload.WorkflowTemplate.Name != "Node.js 测试、构建并部署到自有主机" ||
 		len(payload.WorkflowTemplate.Stages) != 3 || payload.WorkflowTemplate.Stages[0].Tasks[0].Type != "shell" ||
 		payload.WorkflowTemplate.Stages[0].Tasks[0].Config.ToolchainVersion != "24" {
 		t.Fatalf("模板接口没有生成预期草稿: body=%s", created.Body.String())
@@ -107,7 +107,7 @@ func TestWorkflowPresetCatalogAndCreationAPI(t *testing.T) {
 	dockerCreated := performJSONRequest(t, router, http.MethodPost, "/api/v1/workflow-templates/from-preset", map[string]string{
 		"preset_key": "docker-container",
 	}, adminCookie)
-	if dockerCreated.Code != http.StatusCreated || !strings.Contains(dockerCreated.Body.String(), `"name":"Docker · 镜像构建并部署到容器"`) ||
+	if dockerCreated.Code != http.StatusCreated || !strings.Contains(dockerCreated.Body.String(), `"name":"Docker 镜像构建并部署到容器"`) ||
 		!strings.Contains(dockerCreated.Body.String(), `"name":"Docker 容器部署"`) {
 		t.Fatalf("Docker 流水线模板接口不正确: status=%d body=%s", dockerCreated.Code, dockerCreated.Body.String())
 	}

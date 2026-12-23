@@ -99,7 +99,7 @@
       <div class="byline"><a href="/">EDO 官网</a> / Kubernetes 应用发布</div>
       <h1>把已有 Kubernetes 工作负载接入 EDO</h1>
       <p class="summary">接管已有服务时，可以先在 EDO 关联 Kubernetes Deployment，再单独配置并启用发布流程。建立关联只记录工作负载与应用的对应关系，不修改集群资源。</p>
-      <p class="date">EDO (Easy DevOps) · 更新于 <time datetime="2026-12-18">2026 年 12 月 18 日</time></p>
+      <p class="date">更新于 <time datetime="2026-12-18">2026 年 12 月 18 日</time></p>
       <h2 id="cluster"><a href="#cluster">接入已有集群还是新建 K3s？</a></h2>
       <p>已有 Kubernetes 集群时，在「基础设施 → 主机与集群 → 集群」导入项目专用的 kubeconfig。建议使用仅具备所需权限的 ServiceAccount。配置应包含可用的证书数据，不依赖本机证书文件或外部登录插件。</p>
       <p>需要新环境时，可以在主机上安装原生 K3s，也可以用 k3d 在单机容器中创建集群。两种方式的节点管理和端口发布方式不同，具体选择见 <a href="https://github.com/linabellbiu/edo/blob/main/docs/k3s-provisioning.md">K3s 集群创建说明</a>。</p>

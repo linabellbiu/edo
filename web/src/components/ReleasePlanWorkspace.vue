@@ -350,7 +350,10 @@ function sourceMeta(item: ReleaseGroupApplication) {
             <span v-for="item in planApplications(plan).slice(0, 2)" :key="item.id">{{ applicationName(item) }}</span>
             <small v-if="applicationCount(plan) > 2">{{ t('planList.applicationOverflow', { count: applicationCount(plan) - 2 }) }}</small>
           </div>
-          <small>{{ t('releasePlan.applicationCount', { count: applicationCount(plan) }) }} · {{ t('planList.manualCount', { count: manualApplicationCount(plan) }) }}</small>
+          <small class="edo-meta">
+            <span class="edo-tag">{{ t('releasePlan.applicationCount', { count: applicationCount(plan) }) }}</span>
+            <span class="edo-tag">{{ t('planList.manualCount', { count: manualApplicationCount(plan) }) }}</span>
+          </small>
         </div>
         <div v-else-if="column.key === 'mode'" class="plan-cell">
           <strong>{{ groupMode(primaryGroup(plan)?.mode || 'parallel') }}</strong>
@@ -384,7 +387,10 @@ function sourceMeta(item: ReleaseGroupApplication) {
     <template #actions>
       <a-button v-if="detailPlan && canExecute && canExecutePlan(detailPlan)" size="small" type="primary" @click="emit('execute', detailPlan.id)"><Play :size="14" />{{ t('releasePlan.execute') }}</a-button>
       <a-button v-if="detailPlan && canUpdate && !planMutationBlocked(detailPlan)" size="small" :disabled="mutatingPlanID === detailPlan.id" @click="editPlan(detailPlan?.id || '')">{{ t('releasePlan.actions.edit') }}</a-button>
-      <span v-if="detailPlan" class="resource-secondary">{{ groupMode(primaryGroup(detailPlan)?.mode || 'parallel') }} · {{ failurePolicy(primaryGroup(detailPlan)?.failure_policy || 'stop') }}</span>
+      <span v-if="detailPlan" class="edo-meta">
+        <span class="edo-tag">{{ groupMode(primaryGroup(detailPlan)?.mode || 'parallel') }}</span>
+        <span class="edo-tag">{{ failurePolicy(primaryGroup(detailPlan)?.failure_policy || 'stop') }}</span>
+      </span>
     </template>
     <section v-for="plan in detailPlan ? [detailPlan] : []" :key="plan.id" :id="`release-plan-${plan.id}`" :aria-label="planTitle(plan)" class="resource-detail-section" :class="{ 'is-current': selectedPlanID === plan.id }">
           <section class="plan-groups">

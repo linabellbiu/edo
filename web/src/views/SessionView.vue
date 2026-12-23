@@ -72,7 +72,7 @@ watch([allowed, identity, () => route.fullPath], () => {
   if (terminalStarted) terminalInterrupted.value = true
   void verify()
 }, { immediate: true, flush: 'sync' })
-watch(title, value => { document.title = `EDO · ${value}` }, { immediate: true })
+watch(title, value => { document.title = `EDO — ${value}` }, { immediate: true })
 onMounted(() => {
   stopSync = auth.startPermissionSync()
   syncStarted.value = true

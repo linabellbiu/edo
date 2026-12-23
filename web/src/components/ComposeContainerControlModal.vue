@@ -58,7 +58,7 @@ onBeforeUnmount(() => { disposed = true; controller?.abort() })
         <p v-else-if="effectiveAction === 'recreate'">将使用 <code>--force-recreate</code> 重建 Compose 服务 <strong>{{ preview.service }}</strong> 的全部 {{ preview.containers.length }} 个副本。容器可写层会被替换，挂载的数据卷保留；依赖服务保持不变。</p>
         <p v-else>将{{ action === 'stop' ? '停止' : '重启' }}以下容器，当前连接会中断。</p>
         <a-alert v-if="preview.run_to_completion && action !== 'stop'" type="warning" show-icon message="这是一次性任务，继续操作将再次执行任务。" />
-        <ul v-if="preview.configuration_files?.length" aria-label="本次配置版本"><li v-for="file in preview.configuration_files" :key="file.path"><code>{{file.path}}</code> · v{{file.version}}</li></ul>
+        <ul v-if="preview.configuration_files?.length" aria-label="本次配置版本"><li v-for="file in preview.configuration_files" :key="file.path"><span class="edo-meta"><code>{{file.path}}</code><span class="edo-tag">v{{file.version}}</span></span></li></ul>
         <ul class="affected-containers" aria-label="受影响容器"><li v-for="container in preview.containers" :key="container.id"><strong>{{ container.name || container.id }}</strong><code>{{ container.id }}</code><span>{{ container.image || '—' }}</span></li></ul>
       </template>
       <a-button v-else-if="!loading && !submitting" @click="loadPreview">重新检查</a-button>

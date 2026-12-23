@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { Plus, RefreshCw, Trash2 } from 'lucide-vue-next'
 import client from '@/api/client'
+import { vCopyFullText } from '@/directives/copyFullText'
 import KubeEditorSelect from '@/components/KubeEditorSelect.vue'
 import { canWriteGatewayHost, useDomainDrawer } from '@/composables/useDomainDrawer'
 import { useAuthStore } from '@/stores/auth'
@@ -131,9 +132,8 @@ function remove() {
   return save(options => client.delete(path+'/'+encodeURIComponent(item.id),{...options,data:{version:item.version}}), () => complete('removed'))
 }
 function targetName(target: CertificateTarget) {
-  const name = target.kind==='apisix' ? target.admin_url : target.kind === 'kubernetes'
+  return target.kind==='apisix' ? target.admin_url : target.kind === 'kubernetes'
     ? clusterOptions.value.find(option=>option.value===target.cluster_id)?.label : hostOptions.value.find(option=>option.value===target.host_id)?.label
-  return [copy('kinds.' + target.kind),name,target.namespace,target.secret_name,target.cert_path].filter(Boolean).join(' · ')
 }
 let timer: number | undefined
 onMounted(() => {
@@ -148,8 +148,9 @@ onBeforeUnmount(() => { window.clearInterval(timer); form.value = undefined })
 </script>
 
 <template>
-  <a-drawer :open="true" :title="copy('title')+' · '+domain.name" width="min(610px,100vw)"
+  <a-drawer :open="true" width="min(610px,100vw)"
     :closable="!saving" :mask-closable="false" :keyboard="!saving && !removing" @close="!saving && emit('close')">
+    <template #title><span class="edo-meta">{{ copy('title') }}<span class="edo-tag" :title="domain.name"><span v-copy-full-text tabindex="0">{{ domain.name }}</span></span></span></template>
     <template v-if="!form">
       <div class="certificate-toolbar">
         <a-button type="text" size="small" :disabled="busy" :aria-label="t('applicationDomain.refresh')" @click="load()"><RefreshCw :size="15"/></a-button>
@@ -166,12 +167,17 @@ onBeforeUnmount(() => { window.clearInterval(timer); form.value = undefined })
         <p v-if="item.message" :role="item.status==='failed'?'alert':'status'" class="note">{{ item.message }}</p>
         <div class="details">
           <span>{{ item.email }}</span>
-          <span v-if="item.expires_at">{{ t('applicationDomain.certExpires') }} · {{ formatDateTime(item.expires_at,locale) }}</span>
-          <span v-if="item.renew_at">{{ copy('renew') }} · {{ formatDateTime(item.renew_at,locale) }}</span>
+          <span v-if="item.expires_at" class="edo-meta">{{ t('applicationDomain.certExpires') }}<time class="edo-tag" :datetime="item.expires_at">{{ formatDateTime(item.expires_at,locale) }}</time></span>
+          <span v-if="item.renew_at" class="edo-meta">{{ copy('renew') }}<time class="edo-tag" :datetime="item.renew_at">{{ formatDateTime(item.renew_at,locale) }}</time></span>
         </div>
         <ul v-if="item.targets?.length" class="destinations">
           <li v-for="target in item.targets" :key="target.id">
-            <span>{{ targetName(target) }}</span>
+            <span class="edo-meta">
+              <span class="edo-tag">{{ copy('kinds.' + target.kind) }}</span>
+              {{ targetName(target) }}
+              <code v-if="target.namespace || target.secret_name">{{ [target.namespace,target.secret_name].filter(Boolean).join('/') }}</code>
+              <code v-if="target.cert_path">{{ target.cert_path }}</code>
+            </span>
             <span v-if="target.status==='pending'" class="note">{{ copy('syncing') }}</span>
             <span v-if="target.synced_at" class="note">{{ t('applicationDomain.certificate.synced',{date:formatDateTime(target.synced_at,locale)}) }}</span>
             <span v-if="target.message" :role="target.status==='failed'?'alert':'status'">{{ target.message }}</span>
@@ -204,7 +210,7 @@ onBeforeUnmount(() => { window.clearInterval(timer); form.value = undefined })
       <p class="note">{{ copy('automatic') }}</p>
       <div class="sync-block">
         <h3 class="edo-drawer-section-heading topline">
-          <span>{{ copy('sync') }} · {{ form.targets.length }}</span>
+          <span class="edo-meta">{{ copy('sync') }}<span class="edo-tag">{{ form.targets.length }}</span></span>
           <a-button size="small" :disabled="form.targets.length>=maxTargets || busy || stale" @click="addTarget"><Plus :size="14"/>{{ copy('addTarget') }}</a-button>
         </h3>
         <p v-if="form.targets.length>=maxTargets" class="note">{{ t('applicationDomain.certificate.limit',{max:maxTargets}) }}</p>
@@ -269,7 +275,7 @@ onBeforeUnmount(() => { window.clearInterval(timer); form.value = undefined })
 .certificate-toolbar,.topline,.actions,.details{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .certificate-toolbar,.actions{justify-content:flex-end}
 .certificate-toolbar{margin-bottom:12px}
-.topline strong,.sync-block h3 span{margin-inline-end:auto;overflow-wrap:anywhere}
+.topline strong,.sync-block h3>span{margin-inline-end:auto;overflow-wrap:anywhere}
 .topline :deep(.ant-tag){margin-inline-end:0}
 .topline :deep(.ant-select){width:145px}
 .certificate,.destination{border:1px solid var(--edo-border);border-radius:8px;padding:12px;margin-top:10px;overflow-wrap:anywhere}

@@ -138,7 +138,7 @@ function control(containerID: string, action: ContainerControlAction) { if (cont
         <div><dt>健康检查</dt><dd>{{ ({ healthy: '健康', unhealthy: '不健康', starting: '启动中' } as Record<string,string>)[selectedContainer.health || ''] || '—' }}</dd></div>
         <div v-if="['exited','completed','failed','dead'].includes(selectedContainer.state)"><dt>退出码</dt><dd>{{ selectedContainer.exit_code ?? '—' }}<span v-if="selectedContainer.oom_killed">（内存不足被终止）</span></dd></div>
         <div><dt>端口</dt><dd><ul v-if="selectedContainer.ports?.length"><li v-for="(port, index) in selectedContainer.ports" :key="index" class="mono">{{ composePortLabel(port) }}</li></ul><span v-else>—</span></dd></div>
-        <div><dt>网络</dt><dd><ul v-if="selectedContainer.networks?.length"><li v-for="network in selectedContainer.networks" :key="network.name">{{ network.name }}<span v-if="network.ip_address" class="mono"> · {{ network.ip_address }}</span></li></ul><span v-else>—</span></dd></div>
+        <div><dt>网络</dt><dd><ul v-if="selectedContainer.networks?.length"><li v-for="network in selectedContainer.networks" :key="network.name"><span class="edo-meta">{{ network.name }}<span v-if="network.ip_address" class="mono edo-tag">{{ network.ip_address }}</span></span></li></ul><span v-else>—</span></dd></div>
       </dl>
     </section>
   </ResourceDetailDrawer>

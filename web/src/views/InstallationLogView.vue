@@ -76,7 +76,7 @@ onBeforeUnmount(() => {
 <template>
   <section class="installation-log-view" :aria-label="`${actionLabel}日志`">
     <header class="installation-log-toolbar">
-      <strong>{{ installation?.name || 'K3s' }} · {{ actionLabel }}日志</strong>
+      <strong class="edo-meta">{{ actionLabel }}日志<span class="edo-tag">{{ installation?.name || 'K3s' }}</span></strong>
       <a-tag v-if="installation" :color="statusColor">{{ k3sInstallationLabel(installation.status, installation.action) }}</a-tag>
       <span class="toolbar-spacer" />
       <a-button size="small" :disabled="!readable" @click="showLatest">查看最新</a-button>

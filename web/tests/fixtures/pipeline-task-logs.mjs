@@ -28,10 +28,10 @@ const deploy = {
   tasks: [{ id: 'compose', name: '更新应用', type: 'deploy' }],
 }
 if (multiHost) {
-  deploy.name = '两项部署配置 · 三个执行项'
+  deploy.name = '两项部署配置展开为三个执行项'
   deploy.tasks = [
     ...['ci穿透', '内网'].map((host, index) => ({
-      id: `compose-host-${index + 1}`, type: 'deploy', name: `docker-compose 部署 · ${host}`,
+      id: `compose-host-${index + 1}`, type: 'deploy', name: `docker-compose 部署（${host}）`,
       execution_host_id: `host-${index + 1}`,
       ...(!legacy && { execution_task_name: 'docker-compose 部署', execution_host_name: host }),
     })),
@@ -156,7 +156,7 @@ createApp({
         h(
           'p',
           { style: 'padding:12px;color:var(--edo-muted)' },
-          '隔离合成数据 · 运行查看权限 · 不连接服务器',
+          '仅授予运行查看权限，使用隔离合成数据，不连接服务器',
         ),
         h('main', { style: 'padding:16px' }, h(RouterView)),
       ],

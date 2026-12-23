@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
-import { RefreshCw } from 'lucide-vue-next'
+import { GitBranch, RefreshCw } from 'lucide-vue-next'
 import { useRouter } from 'vue-router'
 import client from '@/api/client'
 import { apiErrorMessage } from '@/api/resources'
@@ -177,7 +177,11 @@ void load()
         </div>
         <div class="version-data">
           <strong v-copy-full-text tabindex="0" :title="location(row)">{{ location(row) }}</strong>
-          <span v-copy-full-text tabindex="0">{{ row.workflow_name }} · {{ row.ref || '—' }} {{ row.commit_sha }}</span>
+          <div class="edo-meta version-source">
+            <span v-copy-full-text tabindex="0" :title="row.workflow_name">{{ row.workflow_name }}</span>
+            <span class="edo-tag"><GitBranch :size="13" aria-hidden="true"/><span v-copy-full-text tabindex="0" :title="row.ref">{{ row.ref || '—' }}</span></span>
+            <code v-if="row.commit_sha" v-copy-full-text tabindex="0" :title="row.commit_sha">{{ row.commit_sha }}</code>
+          </div>
           <span v-if="row.deployment_plan_kind==='compose_stack'" class="version-stack">Compose 项目不支持按单个制品晋级。回退前将逐项核对服务与镜像摘要。</span>
           <code v-if="row.artifact_name || row.image" v-copy-full-text tabindex="0">{{ row.artifact_name || row.image }}</code>
           <code v-if="row.digest" v-copy-full-text tabindex="0">{{ row.digest }}</code>
@@ -200,7 +204,7 @@ void load()
     </a-modal>
     <a-modal :open="!!source&&canPromote" title="制品晋级" ok-text="确认晋级" cancel-text="取消" :ok-button-props="{disabled:!preview||checking||submitting}" :confirm-loading="submitting" :closable="!submitting" :mask-closable="false" :keyboard="!submitting" @ok="promote" @cancel="closePromotion">
       <div v-if="source" class="version-confirm">
-        <strong>#{{ source.number }} · {{ location(source) }}</strong>
+        <strong class="edo-meta"><span class="edo-tag">#{{ source.number }}</span>{{ location(source) }}</strong>
         <span>{{ source.artifact_name }}</span><code>{{ source.digest }}</code>
         <a-select :value="workflowID" :disabled="submitting" aria-label="目标流水线" placeholder="选择目标流水线" :options="workflows" @change="checkTarget"/>
         <span v-if="checking" role="status">正在核对制品与部署位置…</span>
@@ -210,7 +214,7 @@ void load()
           <div v-for="(target,index) in preview.targets" :key="index">
             {{ [target.task_name,target.name,target.host || target.runtime_id,target.namespace,target.workload_name,target.container_name,target.compose_service].filter(Boolean).join(' / ') }}
           </div>
-          <span v-if="preview.gates.length">审核与放行 · {{ preview.gates.join('、') }}</span>
+          <span v-if="preview.gates.length" class="edo-meta">审核与放行<span v-for="(gate,index) in preview.gates" :key="index" class="edo-tag">{{ gate }}</span></span>
           <span>沿用此制品，跳过构建，执行目标流水线的其他任务。</span>
         </template>
         <span v-if="promotionError" class="version-error" role="alert">{{ promotionError }}</span>
@@ -227,9 +231,10 @@ void load()
 .version-row { display:grid; grid-template-columns:minmax(138px,auto) minmax(0,1fr) auto; align-items:center; gap:10px; padding:12px 2px; border-bottom:1px solid var(--edo-border); font-size:12px; }
 .version-head, .version-actions { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
 .version-head { max-width:166px; }
-.version-head time, .version-data span, .version-data code { color:var(--edo-muted); }
+.version-head time, .version-data > span, .version-data code, .version-source { color:var(--edo-muted); }
 .version-data { gap:3px; }
-.version-data > * { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.version-data > :not(.version-source), .version-source > :not(.edo-tag) { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.version-source > code { max-width:12ch; }
 .version-data > .version-stack { white-space:normal; }
 .version-error { color:var(--edo-danger,#c63858); }
 .version-comparison { width:100%; border-collapse:collapse; table-layout:fixed; font-size:13px; }

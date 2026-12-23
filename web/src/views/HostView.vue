@@ -870,7 +870,10 @@ onBeforeUnmount(() => {
                       <button type="button" class="host-status-indicator" :class="hostRuntimeState(record).className" :aria-label="`${record.name}：${hostRuntimeState(record).label}`"><span aria-hidden="true" /></button>
                     </a-tooltip>
                   </div>
-                  <small>{{ record.is_builtin ? '本地主机' : 'SSH 主机' }}<span v-if="record.architecture"> · {{ record.architecture.toUpperCase() }}</span></small>
+                  <small class="edo-meta">
+                    <span class="edo-tag">{{ record.is_builtin ? '本地' : 'SSH' }}</span>
+                    <span v-if="record.architecture">{{ record.architecture.toUpperCase() }}</span>
+                  </small>
                 </div>
               </div>
             </template>
@@ -1109,7 +1112,7 @@ onBeforeUnmount(() => {
 .host-identity{display:flex;min-width:0;align-items:center;gap:8px}
 .host-identity-copy{min-width:0;flex:1}
 .host-name-line{display:flex;min-width:0;align-items:center}
-.host-identity-copy>small{display:block;overflow:hidden;margin-top:2px;color:var(--edo-muted);font-size:12px;line-height:20px;text-overflow:ellipsis;white-space:nowrap}
+.host-identity-copy>small{margin-top:2px;color:var(--edo-muted);font-size:12px;line-height:20px}
 .host-table .host-name{max-width:calc(100% - 24px);font:inherit}
 .host-status-indicator{display:grid;width:24px;height:24px;flex:0 0 24px;place-items:center;margin:-2px 0;padding:0;border:0;border-radius:4px;background:transparent;color:var(--edo-muted);cursor:help}
 .host-status-indicator>span{width:8px;height:8px;border-radius:50%;background:currentColor}

@@ -45,7 +45,16 @@ watch(()=>[props.runId,props.updatedAt,props.status],(value,previous)=>{
 },{immediate:true})
 onBeforeUnmount(()=>{disposed=true;cancel()})
 function findings(report:Report):Finding[]{try{return JSON.parse(report.findings)}catch{return []}}
-function summary(report:Report){try{const v=JSON.parse(report.summary);return [v.tests?`${v.tests} 个用例，${v.failed||0} 个失败`:null,typeof v.coverage==='number'?`覆盖率 ${v.coverage.toFixed(2)}%`:null,`${v.issues||0} 个问题`].filter(Boolean).join(' · ')}catch{return '报告无法读取'}}
+function summary(report:Report){
+ try{
+  const v=JSON.parse(report.summary)
+  return [
+   ...(typeof v.tests==='number'?[{label:`${v.tests} 个用例`},{label:`${v.failed||0} 个失败`,tone:v.failed?'danger':undefined}]:[]),
+   ...(typeof v.coverage==='number'?[{label:`覆盖率 ${v.coverage.toFixed(2)}%`}]:[]),
+   {label:`${v.issues||0} 个问题`,tone:v.issues?'warning':undefined},
+  ]
+ }catch{return [{label:'报告无法读取',tone:'warning'}]}
+}
 function label(status:string){return ({running:'执行中',succeeded:'成功',failed:'失败',skipped:'已跳过',canceled:'已停止',blocked:'等待放行',awaiting_approval:'等待审核',passed:'通过',invalid:'报告无效'} as Record<string,string>)[status]||status}
 function stageLabel(stage:string){return ({queued:'排队中',checkout:'准备代码',shell:'执行脚本',build:'构建',deploy:'部署',register_domain:'注册域名',database_migration:'数据库变更',completed:'完成',failed:'失败',canceled:'已停止',manual:'等待放行',approval:'等待审核',retrying:'等待重试'} as Record<string,string>)[stage]||'—'}
 function color(status:string){return ({succeeded:'green',passed:'green',failed:'red',invalid:'red',running:'blue',awaiting_approval:'gold',blocked:'gold'} as Record<string,string>)[status]||'default'}
@@ -62,7 +71,14 @@ function color(status:string){return ({succeeded:'green',passed:'green',failed:'
   <span v-if="loading.reports&&!reports.length" class="task-history-loading" role="status">正在读取检查报告…</span>
   <a-collapse v-if="reports.length">
    <a-collapse-panel v-for="report in reports" :key="report.id">
-    <template #header><a-tag :color="color(report.status)">{{label(report.status)}}</a-tag>{{report.kind}} · {{report.name}} · {{summary(report)}}</template>
+    <template #header>
+      <span class="edo-meta">
+        <a-tag :color="color(report.status)">{{label(report.status)}}</a-tag>
+        <span class="edo-tag">{{report.kind}}</span>
+        {{report.name}}
+        <span v-for="metric in summary(report)" :key="metric.label" class="edo-tag" :data-tone="metric.tone">{{metric.label}}</span>
+      </span>
+    </template>
     <a-list size="small" :data-source="findings(report)" :pagination="findings(report).length>10?{pageSize:10}:false">
      <template #renderItem="{item}"><a-list-item><div><a-tag>{{item.severity}}</a-tag><strong>{{item.file}}{{item.line?`:${item.line}`:''}}</strong><code> {{item.rule}}</code><p class="finding-message">{{item.message}}</p></div></a-list-item></template>
     </a-list>

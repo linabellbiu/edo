@@ -234,7 +234,7 @@
     <div class="intro">
       <section class="wrap hero" aria-labelledby="headline">
         <div class="intro-text">
-          <p class="eyebrow" lang="en">EDO · Easy DevOps</p>
+          <p class="eyebrow" lang="en"><strong>EDO</strong> Easy DevOps</p>
           <h1 id="headline">从代码提交，<br><span>到应用上线。</span></h1>
           <p class="lead">EDO 是开源自托管的 CI/CD 平台。<br>从 Git 构建镜像，审批后发布到 Docker Compose 或 Kubernetes。</p>
           <div class="hero-actions">
@@ -484,7 +484,7 @@
             </div>
             <div id="standalone" class="mode" role="tabpanel" aria-labelledby="start-standalone">
               <h3>单机部署</h3>
-              <p class="requirements">Linux / macOS · Docker · Compose v2.24.0+</p>
+              <p class="requirements"><span>Linux / macOS</span> <span>Docker</span> <span>Compose v2.24.0+</span></p>
               <div class="shell">
                 <button class="copy" aria-label="复制单机部署命令"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span aria-live="polite">复制</span></button>
                 <pre tabindex="0"><code><span>git clone --branch main https://github.com/linabellbiu/edo.git</span>
@@ -495,7 +495,7 @@
             </div>
             <div id="control" class="mode" role="tabpanel" aria-labelledby="start-control">
               <h3>控制面</h3>
-              <p class="requirements">Linux / macOS · Docker · Compose v2.24.4+</p>
+              <p class="requirements"><span>Linux / macOS</span> <span>Docker</span> <span>Compose v2.24.4+</span></p>
               <div class="shell">
                 <button class="copy" aria-label="复制控制面命令"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span aria-live="polite">复制</span></button>
                 <pre tabindex="0"><code><span>git clone --branch main https://github.com/linabellbiu/edo.git</span>
@@ -506,7 +506,7 @@
             </div>
             <div id="agent" class="mode" role="tabpanel" aria-labelledby="start-agent">
               <h3>内网构建机</h3>
-              <p class="requirements">Linux / macOS · Docker · Compose v2.24.4+</p>
+              <p class="requirements"><span>Linux / macOS</span> <span>Docker</span> <span>Compose v2.24.4+</span></p>
               <p>在同版本 EDO 目录运行命令，先输入控制面地址，再粘贴对应的令牌。后续启动自动复用登记信息。</p>
               <div class="shell">
                 <button class="copy" aria-label="复制内网构建机命令"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span aria-live="polite">复制</span></button>
@@ -548,13 +548,13 @@
                 <!-- Web -->
                 <rect x="20" y="110" width="174" height="88" rx="16" fill="rgba(59,130,246,0.16)" stroke="rgba(96,165,250,0.45)"/>
                 <text x="107" y="146" text-anchor="middle" fill="#FFFFFF" font-size="14.5" font-weight="700">Web 控制台</text>
-                <text x="107" y="168" text-anchor="middle" fill="#BFDBFE" font-size="11.5">Vue 3 · NGINX :8080</text>
+                <text x="107" y="168" text-anchor="middle" fill="#BFDBFE" font-size="11.5">Vue 3<tspan dx="9">NGINX :8080</tspan></text>
 
                 <!-- Go API -->
                 <rect x="274" y="102" width="210" height="104" rx="16" fill="rgba(16,185,129,0.16)" stroke="rgba(52,211,153,0.5)"/>
                 <text x="379" y="142" text-anchor="middle" fill="#FFFFFF" font-size="14.5" font-weight="700">Go API 与调度</text>
                 <text x="379" y="164" text-anchor="middle" fill="#A7F3D0" font-size="11.5">edo server 单进程</text>
-                <text x="379" y="184" text-anchor="middle" fill="#6EE7B7" font-size="11">RBAC · 调度 · 主动查 Git</text>
+                <text x="379" y="184" text-anchor="middle" fill="#6EE7B7" font-size="11">RBAC<tspan dx="9">调度</tspan><tspan dx="9">主动查 Git</tspan></text>
 
                 <!-- Data Layer -->
                 <rect x="556" y="54" width="174" height="54" rx="13" fill="rgba(139,92,246,0.16)" stroke="rgba(167,139,250,0.42)"/>
@@ -563,11 +563,11 @@
 
                 <rect x="556" y="126" width="174" height="54" rx="13" fill="rgba(139,92,246,0.16)" stroke="rgba(167,139,250,0.42)"/>
                 <text x="643" y="150" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">Redis 7</text>
-                <text x="643" y="168" text-anchor="middle" fill="#DDD6FE" font-size="11">会话 · 锁 · 监控</text>
+                <text x="643" y="168" text-anchor="middle" fill="#DDD6FE" font-size="11">会话<tspan dx="9">锁</tspan><tspan dx="9">监控</tspan></text>
 
                 <rect x="556" y="198" width="174" height="54" rx="13" fill="rgba(6,182,212,0.18)" stroke="rgba(34,211,238,0.42)"/>
                 <text x="643" y="222" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">NATS JetStream</text>
-                <text x="643" y="240" text-anchor="middle" fill="#CFFAFE" font-size="11">任务队列 · 死信</text>
+                <text x="643" y="240" text-anchor="middle" fill="#CFFAFE" font-size="11">任务队列<tspan dx="9">死信</tspan></text>
 
                 <!-- Builders -->
                 <rect x="274" y="238" width="210" height="52" rx="13" fill="rgba(16,185,129,0.15)" stroke="rgba(52,211,153,0.4)"/>
@@ -581,15 +581,15 @@
                 <!-- Targets -->
                 <rect x="816" y="60" width="204" height="58" rx="13" fill="rgba(245,158,11,0.15)" stroke="rgba(251,191,36,0.42)"/>
                 <text x="918" y="85" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">SSH 主机 &amp; Docker</text>
-                <text x="918" y="104" text-anchor="middle" fill="#FDE68A" font-size="11">单容器 · Compose · 终端</text>
+                <text x="918" y="104" text-anchor="middle" fill="#FDE68A" font-size="11">单容器<tspan dx="9">Compose</tspan><tspan dx="9">终端</tspan></text>
 
                 <rect x="816" y="138" width="204" height="58" rx="13" fill="rgba(245,158,11,0.15)" stroke="rgba(251,191,36,0.42)"/>
                 <text x="918" y="163" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">Kubernetes / K3s</text>
-                <text x="918" y="182" text-anchor="middle" fill="#FDE68A" font-size="11">多集群 · Watch · TLS</text>
+                <text x="918" y="182" text-anchor="middle" fill="#FDE68A" font-size="11">多集群<tspan dx="9">Watch</tspan><tspan dx="9">TLS</tspan></text>
 
                 <rect x="816" y="216" width="204" height="58" rx="13" fill="rgba(245,158,11,0.15)" stroke="rgba(251,191,36,0.42)"/>
                 <text x="918" y="241" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">DNS &amp; 网关</text>
-                <text x="918" y="260" text-anchor="middle" fill="#FDE68A" font-size="11">ACME · Nginx · APISIX</text>
+                <text x="918" y="260" text-anchor="middle" fill="#FDE68A" font-size="11">ACME<tspan dx="9">Nginx</tspan><tspan dx="9">APISIX</tspan></text>
 
                 <!-- Edges -->
                 <line x1="194" y1="154" x2="270" y2="154" stroke="#60A5FA" stroke-width="1.6" marker-end="url(#ar-blue)"/>
@@ -771,7 +771,7 @@
         </div>
       </div>
       <div class="legal">
-        <span>EDO · Easy DevOps</span>
+        <span><strong>EDO</strong> Easy DevOps</span>
         <a href="https://github.com/linabellbiu/edo/blob/main/LICENSE">AGPL-3.0</a>
         <a href="https://github.com/linabellbiu/edo/releases">发行版</a>
         <a href="https://github.com/linabellbiu/edo/blob/main/SECURITY.md">安全策略</a>

@@ -26,9 +26,9 @@ const usage = {
   })).filter((_, i) => i < 40 || i > 47)],
 }
 const instances = [
-  { name: 'edo-demo-web', location: '测试集群 · demo', kind: 'Kubernetes', status: '运行中', tone: 'success', time: '2026/11/17 22:52:19', namespace: 'demo', workload: 'edo-demo-web', replicas: '1 / 1 就绪', replicaTone: 'is-ready', image: 'uhub.service.ucloud.cn/zrt-application/edo-demo-web:v0.0.8' },
+  { name: 'edo-demo-web', location: '测试集群（demo）', kind: 'Kubernetes', status: '运行中', tone: 'success', time: '2026/11/17 22:52:19', namespace: 'demo', workload: 'edo-demo-web', replicas: '1 / 1 就绪', replicaTone: 'is-ready', image: 'uhub.service.ucloud.cn/zrt-application/edo-demo-web:v0.0.8' },
   { name: 'docker-compose 部署', location: '本机 Docker', kind: 'Docker Compose', status: '部署成功', tone: 'success', time: '2026/11/17 22:52:34', project: 'edo-demo', image: 'registry.local/edo-demo:latest' },
-  { name: 'admin-web', location: '测试集群 · demo', kind: 'Kubernetes', status: '已停止', tone: 'warning', time: '2026/11/17 17:25:30', namespace: 'demo', workload: 'admin-web', replicas: '0 / 0 就绪', replicaTone: 'is-idle', image: 'uhub.service.ucloud.cn/zrt-application/admin-web:v0.0.3' },
+  { name: 'admin-web', location: '测试集群（demo）', kind: 'Kubernetes', status: '已停止', tone: 'warning', time: '2026/11/17 17:25:30', namespace: 'demo', workload: 'admin-web', replicas: '0 / 0 就绪', replicaTone: 'is-idle', image: 'uhub.service.ucloud.cn/zrt-application/admin-web:v0.0.3' },
 ]
 </script>
 

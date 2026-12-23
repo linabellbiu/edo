@@ -1,6 +1,6 @@
 export const memberAccessZh = {
   personal: '个人设置', follow: '按角色', allow: '单独允许', deny: '单独禁止',
-  summary: '允许 {allow} · 禁止 {deny}', roles: '账号角色', projects: '个人直授项目',
+  allowCount: '单独允许 {count} 项', denyCount: '单独禁止 {count} 项', roles: '账号角色', projects: '个人直授项目',
   inherited: '部门继承', unavailableProject: '项目不可用', retainedProjects: '取消直授，保留部门访问',
   projectsConflict: '个人直授项目已变更，本次未保存。请重新打开「配置权限」核对。',
   roleHint: '多个角色的权限合并，个人设置优先。', noProjects: '未加入普通项目时，自动进入默认项目。',
@@ -24,7 +24,7 @@ export const memberAccessZh = {
 }
 export const memberAccessEn: Record<keyof typeof memberAccessZh, string> = {
   personal: 'Personal rules', follow: 'Use roles', allow: 'Allow', deny: 'Deny',
-  summary: 'Allow {allow} · Deny {deny}', roles: 'Account roles', projects: 'Direct project grants',
+  allowCount: 'Allowed individually: {count}', denyCount: 'Denied individually: {count}', roles: 'Account roles', projects: 'Direct project grants',
   inherited: 'From department', unavailableProject: 'Unavailable project', retainedProjects: 'Direct grants removed, department access retained',
   projectsConflict: 'Direct grants changed. Nothing was saved. Reopen access settings to review the latest grants.',
   roleHint: 'Roles combine. Personal rules take priority.', noProjects: 'With no ordinary projects, the member joins the default project.',

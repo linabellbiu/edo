@@ -94,7 +94,7 @@ onBeforeUnmount(()=>{disposed=true;revision++;request?.abort();if(timer)clearInt
   <p v-else-if="snapshotPending" class="secondary" role="status">{{ t('k8s.snapshotPending') }}</p>
   <a-alert v-else-if="!loading&&!current" type="info" show-icon :message="t(latest?'k8s.nodeSampleStale':'k8s.nodeWaitingSamples')" />
   <a-alert v-else-if="current&&current.metrics_state!=='ok'" type="warning" show-icon :message="t(current.metrics_state==='forbidden'?'k8s.nodeMetricsForbidden':'k8s.metricsMissing')" />
-  <p v-if="snapshot.stale" class="secondary" role="status">{{ t('k8s.snapshotStale') }}<template v-if="snapshot.collectedAt"> · {{ formatDateTime(snapshot.collectedAt) }}</template></p>
+  <p v-if="snapshot.stale" class="secondary" role="status"><span class="edo-meta">{{ t('k8s.snapshotStale') }}<time v-if="snapshot.collectedAt" class="edo-tag" :datetime="snapshot.collectedAt">{{ formatDateTime(snapshot.collectedAt) }}</time></span></p>
   <a-alert v-if="!workloads||current&&current.pods_state!=='ok'" type="info" show-icon :message="t(!workloads?'k8s.nodePodsNoPermission':'k8s.nodePodsUnavailable')" />
   <div class="monitor-grid">
    <article v-for="card in cards" :key="card.key" class="monitor-card">

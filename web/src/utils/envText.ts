@@ -15,4 +15,4 @@ export function envTextError(source: string): string {
   return keys.size ? '' : '请至少输入一行 KEY=value'
 }
 
-export const variableKindLabel = (kind: DeliveryVariableKind) => kind.startsWith('config_') ? `${kind.slice(7).toUpperCase()} 配置文件` : ({ env: '逐条变量', file: '构建文件', env_text: 'env 文本 · environment', env_file: 'env 文本 · env_file' })[kind as 'env' | 'file' | 'env_text' | 'env_file']
+export const variableKindLabel = (kind: DeliveryVariableKind) => kind.startsWith('config_') ? kind.slice(7).toUpperCase() : ({ env: '逐条变量', file: '构建文件', env_text: 'environment', env_file: 'env_file' })[kind as 'env' | 'file' | 'env_text' | 'env_file']

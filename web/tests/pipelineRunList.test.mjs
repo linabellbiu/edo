@@ -29,7 +29,7 @@ test('作用域列表只请求该流水线的运行，查看全部记录回到�
   await state.loadRunPage()
   const request=requests.find(item=>item.path==='/pipeline-runs')
   assert.equal(request.params.application_id,'app-1');assert.equal(request.params.workflow_id,'flow-1')
-  assert.equal(state.runScopeActive.value,true);assert.equal(state.runScopeLabel.value,'所选应用 · 所选流水线')
+  assert.equal(state.runScopeActive.value,true);assert.equal(state.runScopeApplicationName.value,'所选应用');assert.equal(state.runScopeWorkflowName.value,'所选流水线')
   state.changeRunFilters({status:'failed'})
   assert.equal(route.query.application,'app-1');assert.equal(route.query.workflow,'flow-1');assert.equal(route.query.status,'failed')
   state.clearRunScope()

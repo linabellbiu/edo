@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
-import { Search } from 'lucide-vue-next'
+import { Building2, Search, UserRound } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import client from '@/api/client'
 import { apiErrorMessage, isMutationAcknowledged } from '@/api/resources'
@@ -104,8 +104,14 @@ onBeforeUnmount(() => controller?.abort())
 </script>
 
 <template>
-  <a-modal :open="true" :title="`${t('workspace.assignProjects')} · ${department.name}`" :width="560"
+  <a-modal :open="true" :width="560"
     :mask-closable="false" :closable="!saving" :keyboard="!saving" @cancel="!saving && emit('close')">
+    <template #title>
+      <span class="edo-meta">
+        {{ t('workspace.assignProjects') }}
+        <span class="edo-tag"><Building2 :size="13" aria-hidden="true" />{{ department.name }}</span>
+      </span>
+    </template>
     <div class="project-filter">
       <a-input v-model:value="query" allow-clear :aria-label="t('workspace.searchProject')" :placeholder="t('workspace.searchProject')">
         <template #prefix><Search :size="14" aria-hidden="true" /></template>
@@ -116,16 +122,23 @@ onBeforeUnmount(() => controller?.abort())
     <ul v-else-if="visible.length" class="project-list">
       <li v-for="row in visible" :key="row.id">
         <a-checkbox :checked="selected.has(row.id)" :disabled="!selectable(row)"
-          :aria-label="`${t('workspace.wholeDepartment')} · ${labels.get(row.id)}`" @change="toggle(row.id,$event.target.checked)">
+          :aria-label="`${t('workspace.wholeDepartment')} ${labels.get(row.id)}`" @change="toggle(row.id,$event.target.checked)">
           {{ labels.get(row.id) }}
         </a-checkbox>
         <a-tag v-if="!row.is_active">{{ t('workspace.disabled') }}</a-tag>
-        <span v-if="row.direct_usernames?.length === 1" class="direct-grant">
-          {{ t('workspace.directAccess') }} · <bdi>{{ row.direct_usernames[0] }}</bdi>
-        </span>
+        <a-tooltip v-if="row.direct_usernames?.length === 1" :title="t('workspace.directAccess')" :trigger="['hover','focus']">
+          <span class="direct-grant edo-tag" tabindex="0">
+            <UserRound :size="13" role="img" :aria-label="t('workspace.directAccess')" />
+            <bdi>{{ row.direct_usernames[0] }}</bdi>
+          </span>
+        </a-tooltip>
         <details v-else-if="row.direct_usernames?.length" class="direct-grant">
-          <summary>{{ t('workspace.directMemberCount', {count:row.direct_usernames.length}) }}</summary>
-          <div class="direct-accounts"><bdi v-for="account in row.direct_usernames" :key="account">{{ account }}</bdi></div>
+          <a-tooltip :title="t('workspace.directMemberCount', {count:row.direct_usernames.length})" :trigger="['hover','focus']">
+            <summary :aria-label="t('workspace.directMemberCount', {count:row.direct_usernames.length})">
+              <span class="edo-tag"><UserRound :size="13" aria-hidden="true" />{{ row.direct_usernames.length }}</span>
+            </summary>
+          </a-tooltip>
+          <div class="direct-accounts"><bdi class="edo-tag" v-for="account in row.direct_usernames" :key="account">{{ account }}</bdi></div>
         </details>
       </li>
     </ul>
@@ -143,13 +156,17 @@ onBeforeUnmount(() => controller?.abort())
       :cancel-text="t('workspace.cancel')" :confirm-loading="saving" :ok-button-props="{disabled:!canSave}"
       :mask-closable="false" :closable="!saving" :keyboard="!saving" :cancel-button-props="{disabled:saving}"
       @cancel="confirming=false" @ok="save">
-      <strong>{{ department.name }}</strong>
+      <span class="edo-tag"><Building2 :size="13" aria-hidden="true" />{{ department.name }}</span>
       <template v-if="added.length">
-        <p>{{ t('workspace.addedProjects') }} · {{ added.map(row=>labels.get(row.id)).join('、') }}</p>
+        <p class="edo-meta">{{ t('workspace.addedProjects') }}
+          <span v-for="row in added" :key="row.id" class="edo-tag" data-tone="success">{{ labels.get(row.id) }}</span>
+        </p>
         <p>{{ t('workspace.departmentGrantImpact') }}</p>
       </template>
       <template v-if="removed.length">
-        <p>{{ t('workspace.revokedProjects') }} · {{ removed.map(row=>labels.get(row.id)).join('、') }}</p>
+        <p class="edo-meta">{{ t('workspace.revokedProjects') }}
+          <span v-for="row in removed" :key="row.id" class="edo-tag" data-tone="danger">{{ labels.get(row.id) }}</span>
+        </p>
         <p>{{ t('workspace.departmentRevokeImpact') }}</p>
       </template>
     </a-modal>
@@ -162,7 +179,8 @@ onBeforeUnmount(() => controller?.abort())
 .project-list { max-height:min(380px,48dvh); overflow:auto; margin:12px 0 0; padding:0; }
 .project-list li + li { border-top:1px solid var(--edo-border); }
 .project-list .ant-checkbox-wrapper { flex:1; min-width:0; padding:9px 2px; overflow-wrap:anywhere; }
-.direct-grant { max-width:52%; padding:3px 8px; font-size:12px; color:var(--edo-muted); background:var(--edo-surface-soft); border-radius:6px; overflow-wrap:anywhere; }
+.direct-grant { max-width:52%; font-size:12px; color:var(--edo-muted); overflow-wrap:anywhere; }
+.direct-grant:focus-visible { outline:2px solid var(--edo-button-focus); outline-offset:2px; }
 .direct-grant bdi { color:var(--edo-text); }
 .direct-grant summary { cursor:pointer; }
 .direct-accounts { display:flex; flex-wrap:wrap; gap:4px 10px; max-height:130px; overflow:auto; padding-top:4px; }

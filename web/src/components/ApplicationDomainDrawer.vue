@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { Plus, RefreshCw } from 'lucide-vue-next'
 import client from '@/api/client'
+import { vCopyFullText } from '@/directives/copyFullText'
 import ApplicationDomainSummary from '@/components/ApplicationDomainSummary.vue'
 import KubeEditorSelect from '@/components/KubeEditorSelect.vue'
 import { useDomainDrawer } from '@/composables/useDomainDrawer'
@@ -38,10 +39,11 @@ function missingTarget(binding: ApplicationBinding) {
   return needsTarget(binding) && !targetOptions.value.some(item => item.value === legacyTargets.value[binding.id])
 }
 function source(item: ApplicationBinding) {
-  if (!item.workflow_id) return t('applicationDomain.legacyBinding')
+  if (!item.workflow_id) return [t('applicationDomain.legacyBinding')]
   const workflow = props.application.workflows?.find(row => row.id === item.workflow_id)
   const node = workflow?.stages?.flatMap(stage => stage.tasks).find(task => task.id === item.node_id)
-  return [workflow?.name, node?.name].filter(Boolean).join(' · ') || t('applicationDomain.pipelineBinding')
+  const names = [workflow?.name, node?.name].filter(Boolean)
+  return names.length ? names : [t('applicationDomain.pipelineBinding')]
 }
 const lifetime = computed(() => data.value?.lifetime)
 const { load, save, busy, saving, loading, error, stale, current } = useDomainDrawer<ApplicationDomain>(
@@ -75,7 +77,8 @@ const validLifetime = computed(() => {
 })
 const channelOptions = computed(() => [
   ...channels.value.map(item => ({
-    value: item.id, label: item.name + ' · ' + t('applicationDomain.channelType.' + item.type),
+    value: item.id, label: item.name + ' (' + t('applicationDomain.channelType.' + item.type) + ')',
+    name: item.name, channelType: item.type,
     disabled: channelIDs.value.length >= 10 && !channelIDs.value.includes(item.id),
   })),
   ...missing.value.map(value => ({ value, label: t('applicationDomain.missingChannel') })),
@@ -143,8 +146,9 @@ onBeforeUnmount(() => { window.clearInterval(timer); channel.value = undefined }
 </script>
 
 <template>
-  <a-drawer :open="true" :title="t('applicationDomain.title')+' · '+application.name" width="min(540px,100vw)"
+  <a-drawer :open="true" width="min(540px,100vw)"
     :mask-closable="false" :closable="!saving" :keyboard="!saving && !releaseID && !channel" @close="!saving && emit('close')">
+    <template #title><span class="edo-meta">{{ t('applicationDomain.title') }}<span class="edo-tag" :title="application.name"><span v-copy-full-text tabindex="0">{{ application.name }}</span></span></span></template>
     <div class="domain-tabs">
       <a-radio-group v-model:value="tab" option-type="button" button-style="solid" :disabled="saving"
         :options="[{value:'domain',label:t('applicationDomain.access')},{value:'lifetime',label:t('applicationDomain.term')}]"/>
@@ -156,12 +160,12 @@ onBeforeUnmount(() => { window.clearInterval(timer); channel.value = undefined }
       <article v-for="binding in bindings" :key="binding.id" class="domain-row">
         <ApplicationDomainSummary :summary="{bindings:[binding]}" detail/>
         <p v-if="binding.message" :role="binding.status==='failed'?'alert':'status'" class="note">{{ binding.message }}</p>
-        <p v-if="binding.certificate_expires_at" class="note">{{ t('applicationDomain.certExpires') }} · {{ formatDateTime(binding.certificate_expires_at,locale) }}</p>
+        <p v-if="binding.certificate_expires_at" class="note edo-meta">{{ t('applicationDomain.certExpires') }}<time class="edo-tag" :datetime="binding.certificate_expires_at">{{ formatDateTime(binding.certificate_expires_at,locale) }}</time></p>
         <KubeEditorSelect v-if="canRetry(binding) && needsTarget(binding)" v-model:value="legacyTargets[binding.id]"
           :aria-label="t('applicationDomain.target')" :placeholder="t('applicationDomain.target')" :active="!busy && !stale"
           :options="targetOptions" show-search option-filter-prop="label" />
         <div class="notice-row">
-          <span class="note">{{ source(binding) }}</span>
+          <span class="note edo-meta"><span v-for="(name,index) in source(binding)" :key="index" :class="{ 'edo-tag': index === 1 }">{{ name }}</span></span>
           <div class="domain-actions">
             <a-button v-if="canRetry(binding)" size="small" :disabled="busy || stale || missingTarget(binding)" @click="retryDomain(binding.id)">{{ t('applicationDomain.retry') }}</a-button>
             <a-button v-if="binding.status!=='releasing'" size="small" danger :disabled="busy || stale" @click="releaseID=binding.id">{{ t('applicationDomain.release') }}</a-button>
@@ -187,7 +191,12 @@ onBeforeUnmount(() => { window.clearInterval(timer); channel.value = undefined }
         </a-form-item>
         <a-form-item v-if="short" required :label="t('applicationDomain.reminder')">
           <KubeEditorSelect v-model:value="channelIDs" :aria-label="t('applicationDomain.reminder')" mode="multiple" :active="!busy && !stale && !channel" :options="channelOptions"
-            show-search option-filter-prop="label" :placeholder="t('applicationDomain.channels')"/>
+            show-search option-filter-prop="label" :placeholder="t('applicationDomain.channels')">
+            <template #option="{ name, channelType, label }">
+              <span v-if="channelType" class="edo-meta">{{ name }}<span class="edo-tag">{{ t('applicationDomain.channelType.' + channelType) }}</span></span>
+              <span v-else>{{ label }}</span>
+            </template>
+          </KubeEditorSelect>
           <div class="notice-row">
             <span class="note">{{ t('applicationDomain.notice',{hours:term==='1d'?6:24}) }}</span>
             <a-button v-if="canCreateChannel" size="small" :disabled="busy || stale || channelIDs.length>=10" @click="openChannel"><Plus :size="14"/>{{ t('applicationDomain.createChannel') }}</a-button>

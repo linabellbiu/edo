@@ -137,7 +137,7 @@ createApp({
         h(
           'p',
           { style: 'padding:12px;color:var(--edo-muted)' },
-          '隔离合成数据 · 运行查看权限 · 不连接服务器',
+          '仅授予运行查看权限，使用隔离合成数据，不连接服务器',
         ),
         h('main', { style: 'padding:16px' }, h(RouterView)),
       ],

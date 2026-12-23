@@ -50,7 +50,7 @@ const buildHint=computed(()=>{
  if(!imageDelivery.value)return t('delivery.scriptBuild')
  if(!selectedBuild.value)return form.kind==='kubernetes'?t('delivery.kubeBuild'):undefined
  const source=buildRegistry.value?.label||(!selectedBuild.value.image_registry_id?t('delivery.localBuild'):undefined)
- return [source,selectedBuild.value.platform].filter(Boolean).join(' · ')
+ return source
 })
 // 多服务 Compose 仅保存本次明确选择的部署仓库，不从上游构建或部署方案推断。
 const deploymentRegistry=computed({
@@ -89,7 +89,7 @@ const registryIssue=computed(()=>{
 const composeRegistryHint=computed(()=>existingCompose.value&&!deploymentRegistry.value?t('delivery.composeRegistryHint'):'')
 const environmentHosts=computed(()=>hosts.value.filter(host=>host.is_active&&(!form.environment||environmentIDsOf(host).includes(form.environment))))
 const hostOptions=computed(()=>{
- const options:Array<{value:string;label:string;disabled?:boolean}>=[]
+ const options:Array<{value:string;label:string;disabled?:boolean;reason?:string}>=[]
  if(form.kind==='kubernetes')return options
  for(const host of environmentHosts.value){
   if(existingCompose.value&&host.mode!=='ssh')continue
@@ -102,7 +102,7 @@ const hostOptions=computed(()=>{
   if(!issue){options.push({value:host.id,label:host.name});continue}
   const capability=issue.kind==='local_exec'?t('delivery.localExec'):issue.kind==='ssh'?'SSH':'Docker'
   const reason=t(issue.status==='unchecked'?'delivery.hostUnchecked':'delivery.hostUnreachable',{capability})
-  options.push({value:host.id,label:`${host.name} · ${reason}`,disabled:true})
+  options.push({value:host.id,label:host.name,reason,disabled:true})
  }
  return options
 })
@@ -207,7 +207,12 @@ watch(()=>props.open,value=>{if(value)composeForm.value=newComposeDeliveryForm()
 <a-form-item :label="t('delivery.name')"><a-input :aria-label="t('delivery.name')" v-model:value="form.name" :maxlength="128"/></a-form-item>
 <a-form-item v-if="!existingCompose" :label="t('delivery.workflow')"><a-select :aria-label="t('delivery.workflow')" v-model:value="form.workflow" :options="workflowOptions"/></a-form-item>
 <a-form-item v-if="!existingCompose" :label="t('delivery.deployment')"><a-select :aria-label="t('delivery.deployment')" v-model:value="form.plan" :options="planOptions"/></a-form-item>
-<a-form-item v-if="!existingCompose" :class="{wide:!imageDelivery}" :label="t('delivery.build')" :help="buildHint" required><a-select :aria-label="t('delivery.build')" v-model:value="form.build" :options="buildOptions"/></a-form-item>
+<a-form-item v-if="!existingCompose" :class="{wide:!imageDelivery}" :label="t('delivery.build')" required>
+ <a-select :aria-label="t('delivery.build')" v-model:value="form.build" :options="buildOptions"/>
+ <template v-if="buildHint || (imageDelivery && selectedBuild?.platform)" #help>
+  <span class="edo-meta">{{buildHint}}<span v-if="imageDelivery && selectedBuild?.platform" class="edo-tag">{{ selectedBuild.platform }}</span></span>
+ </template>
+</a-form-item>
 <a-form-item v-if="showRegistry" :class="{wide:existingCompose}" :label="t('delivery.registry')" :required="imageDelivery" :validate-status="registryIssue?'error':undefined">
  <a-select v-model:value="deploymentRegistry" :aria-label="t('delivery.registry')" :placeholder="t('delivery.selectRegistry')" :options="registryOptions" :loading="registryLoading" :allow-clear="existingCompose" :disabled="!canUseRegistry||registryLoading||(!existingCompose&&form.kind!=='kubernetes'&&!!planImage)" show-search option-filter-prop="label"/>
  <template v-if="registryIssue||composeRegistryHint" #help>{{ registryIssue }} <a-button v-if="registryError" type="link" size="small" @click="loadRegistries">{{ t('delivery.retry') }}</a-button>{{ composeRegistryHint }}</template>
@@ -220,7 +225,9 @@ watch(()=>props.open,value=>{if(value)composeForm.value=newComposeDeliveryForm()
 <h3 class="edo-drawer-section-heading">{{ t('drawerSection.target') }}</h3>
 <a-form-item v-if="form.kind!=='kubernetes'&&environments.some(item=>item.is_active)" :label="t('delivery.hostGroup')"><a-select allow-clear :aria-label="t('delivery.hostGroup')" v-model:value="form.environment" :options="environments.filter(item=>item.is_active).map(item=>({value:item.id,label:item.name}))" @change="()=>{form.host='';form.cluster=''}"/></a-form-item>
 <a-form-item v-if="form.kind==='kubernetes'" :label="t('delivery.cluster')" required><KubernetesClusterSelect :aria-label="t('delivery.cluster')" v-model:value="form.cluster" :clusters="clusters" :options="clusterOptions"/></a-form-item>
-<a-form-item v-else :label="t('delivery.host')" required><a-select :aria-label="t('delivery.host')" v-model:value="form.host" :options="hostOptions"/></a-form-item>
+<a-form-item v-else :label="t('delivery.host')" required><a-select :aria-label="t('delivery.host')" v-model:value="form.host" :options="hostOptions">
+ <template #option="{label,reason}"><span class="edo-meta">{{label}}<span v-if="reason" class="edo-tag" data-tone="warning">{{ reason }}</span></span></template>
+</a-select></a-form-item>
 <template v-if="form.kind==='kubernetes'">
 <a-form-item :label="t('delivery.namespace')" required :validate-status="namespaceDenied||namespaceError?'error':undefined" :help="namespaceDenied?t('delivery.namespaceDenied'):namespaceError||undefined">
 <a-select v-if="namespaceOptions" show-search :aria-label="t('delivery.namespace')" v-model:value="form.namespace" :options="namespaceOptions"/>

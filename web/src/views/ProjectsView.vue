@@ -52,7 +52,7 @@ const departmentChoices=computed(()=>selected.value?.departments?.filter(item=>!
 const activeUsers=computed(()=>new Set(selected.value?.users.map(item=>item.id)))
 const memberChoices=computed(()=>{
  const existing=new Set(selected.value?.members.map(item=>item.user_id))
- return selected.value?.users.filter(item=>!existing.has(item.id)&&canChangeMember(item.id)).map(item=>({value:item.id,label:memberOptionLabel(item)}))??[]
+ return selected.value?.users.filter(item=>!existing.has(item.id)&&canChangeMember(item.id)).map(item=>({value:item.id,label:memberOptionLabel(item),name:memberName(item),department:item.department_name}))??[]
 })
 const memberColumns=computed(()=>[
  {key:'nickname',label:t('workspace.user')},
@@ -86,12 +86,12 @@ let authorizationReloadPending=false
 const canManageAuthorization=computed(()=>auth.authorizationState==='ready'&&!!selected.value&&!!can('project.member.update'))
 const authorizationDirty=computed(()=>!!authorizationSnapshot.value&&JSON.stringify(authorizationDraft.value)!==JSON.stringify(authorizationSnapshot.value.members))
 const authorizationRoleOptions=computed(()=>authorizationSnapshot.value?.roles.map(role=>({value:role.id,label:role.display_name||role.name}))??[])
-const authorizationPermissionOptions=computed(()=>authorizationSnapshot.value?.catalog.map(item=>({value:item.code,label:`${item.resource_name} · ${item.action_name}`}))??[])
+const authorizationPermissionOptions=computed(()=>authorizationSnapshot.value?.catalog.map(item=>({value:item.code,label:`${item.resource_name} ${item.action_name}`,resource:item.resource_name,action:item.action_name}))??[])
 let authorizationEpoch=0,authorizationSession=0,authorizationController:AbortController|undefined,authorizationConfirmation:ReturnType<typeof Modal.confirm>|undefined
 const diagnosticOpen=ref(false),diagnosticUser=ref(''),diagnosticPermission=ref('')
 const diagnosticResult=ref<PermissionDiagnosis>(),diagnosticError=ref(''),diagnosticBusy=ref(false)
 const diagnosticMembers=computed(()=>authorizationSnapshot.value?.members.map(item=>({value:item.user_id,label:authorizationMemberLabel(item.user_id)}))??[])
-const diagnosticRoles=computed(()=>authorizationRoleOptions.value.filter(item=>diagnosticResult.value?.role_ids.includes(item.value)).map(item=>item.label).join('、'))
+const diagnosticRoles=computed(()=>authorizationRoleOptions.value.filter(item=>diagnosticResult.value?.role_ids.includes(item.value)))
 let diagnosticController:AbortController|undefined
 function clearDiagnosis(){
  diagnosticController?.abort()
@@ -277,7 +277,7 @@ function memberName(item:ResourceRecord){
 }
 function memberOptionLabel(item:{username:string;nickname:string;department_name?:string}){
  const name=memberName(item)
- return item.department_name?`${name} · ${item.department_name}`:name
+ return item.department_name?`${name} ${item.department_name}`:name
 }
 function canChangeDepartment(id:string){
  return Boolean(auth.user?.is_superuser||auth.user?.department_id&&auth.user.department_id!==id)
@@ -290,7 +290,8 @@ function confirmGrant(project:Project,kind:'members'|'departments',id:string,nam
  const current=beginMutation(),actor=identity(),projectID=project.id
  const path=`/projects/${encodeURIComponent(projectID)}/${kind}/${encodeURIComponent(id)}`
  Modal.confirm({centered:true,title:t(title),content:h('div',[
-  h('p',`${t('workspace.name')} · ${project.name}`),h('p',`${t(kind==='members'?'workspace.user':'workspace.departmentName')} · ${name}`),
+  h('p',[t('workspace.name'), ' ', h('span',{class:'edo-tag'},project.name)]),
+  h('p',[t(kind==='members'?'workspace.user':'workspace.departmentName'), ' ', h('span',{class:'edo-tag'},name)]),
   impact?h('p',t(impact)):null,
  ]),okText:t(action),cancelText:t('workspace.cancel'),okType:add?'primary':'danger',async onOk(){
   if(!current()||identity()!==actor||!authorizationAvailable()||saving.value)return
@@ -378,7 +379,7 @@ onMounted(load)
      <span>{{department.name}}</span>
      <a-tag v-if="!department.is_active">{{t('workspace.disabled')}}</a-tag>
      <a-button v-if="canChangeDepartment(department.id)" type="link" size="small" danger :disabled="saving||!authorizationAvailable()"
-      :aria-label="`${t('workspace.revokeDepartment')} · ${department.name}`" @click="changeDepartment(department.id,false)">{{t('workspace.revokeDepartment')}}</a-button>
+      :aria-label="`${t('workspace.revokeDepartment')} ${department.name}`" @click="changeDepartment(department.id,false)">{{t('workspace.revokeDepartment')}}</a-button>
     </div>
    </div>
    <span v-else-if="!selected.project.is_active">—</span>
@@ -392,7 +393,9 @@ onMounted(load)
     <p v-if="selected.project.is_default" class="project-authorization-hint">{{t('workspace.defaultHint')}}</p>
     <div v-else class="member-add">
      <a-select :disabled="!authorizationAvailable()||saving" :value="member.user_id||undefined" @update:value="member.user_id=String($event||'')"
-      :aria-label="t('workspace.user')" show-search option-filter-prop="label" :placeholder="t('workspace.user')" :options="memberChoices"/>
+      :aria-label="t('workspace.user')" show-search option-filter-prop="label" :placeholder="t('workspace.user')" :options="memberChoices">
+      <template #option="{name,department}"><span class="edo-meta">{{name}}<span v-if="department" class="edo-tag">{{department}}</span></span></template>
+     </a-select>
      <a-button type="primary" :disabled="!authorizationAvailable()||!member.user_id||saving" @click="addMember()">{{t('workspace.addMember')}}</a-button>
     </div>
     <div class="project-members" :class="{'has-grants':!selected.project.is_default}">
@@ -435,12 +438,16 @@ onMounted(load)
       <a-button size="small" :aria-expanded="diagnosticOpen" :disabled="authorizationSaving||authorizationConfirming" @click="diagnosticOpen=!diagnosticOpen">{{t('projectAuthorization.diagnosis')}}</a-button>
       <div v-if="diagnosticOpen" class="permission-diagnosis">
         <a-select :value="diagnosticUser||undefined" @update:value="diagnosticUser=$event" show-search option-filter-prop="label" :aria-label="t('projectAuthorization.member')" :placeholder="t('projectAuthorization.member')" :options="diagnosticMembers"/>
-        <a-select :value="diagnosticPermission||undefined" @update:value="diagnosticPermission=$event" show-search option-filter-prop="label" :aria-label="t('projectAuthorization.action')" :placeholder="t('projectAuthorization.action')" :options="authorizationPermissionOptions"/>
+        <a-select :value="diagnosticPermission||undefined" @update:value="diagnosticPermission=$event" show-search option-filter-prop="label" :aria-label="t('projectAuthorization.action')" :placeholder="t('projectAuthorization.action')" :options="authorizationPermissionOptions">
+          <template #option="{resource,action}"><span class="edo-meta">{{resource}}<span class="edo-tag">{{action}}</span></span></template>
+        </a-select>
         <a-button type="primary" :loading="diagnosticBusy" :disabled="!diagnosticUser||!diagnosticPermission||diagnosticBusy" @click="checkPermission">{{t('projectAuthorization.check')}}</a-button>
         <div v-if="diagnosticResult" role="status">
           <a-tag :color="diagnosticResult.allowed?'success':'error'">{{t(diagnosticResult.allowed?'projectAuthorization.granted':'projectAuthorization.denied')}}</a-tag>
-          {{t('projectAuthorization.'+diagnosticResult.mode)}} · {{t('projectAuthorization.'+diagnosticResult.reason)}}
-          <div v-if="diagnosticRoles">{{t('projectAuthorization.roles')}} · {{diagnosticRoles}}</div>
+          <span class="edo-meta"><span class="edo-tag">{{t('projectAuthorization.'+diagnosticResult.mode)}}</span>{{t('projectAuthorization.'+diagnosticResult.reason)}}</span>
+          <div v-if="diagnosticRoles.length"><span class="edo-meta">{{t('projectAuthorization.roles')}}
+            <span v-for="role in diagnosticRoles" :key="role.value" class="edo-tag">{{role.label}}</span>
+          </span></div>
           <p class="project-authorization-hint">{{t('projectAuthorization.scope')}}</p>
         </div>
         <a-alert v-if="diagnosticError" type="error" :message="diagnosticError"/>
@@ -460,15 +467,19 @@ onMounted(load)
       <section v-for="item in authorizationDraft" :key="item.user_id" class="project-authorization-member">
         <h4 class="edo-drawer-section-heading">{{authorizationMemberLabel(item.user_id)}}</h4>
         <a-form-item :label="t('projectAuthorization.roles')">
-          <a-select v-model:value="item.role_ids" mode="multiple" show-search option-filter-prop="label" :aria-label="`${authorizationMemberLabel(item.user_id)} · ${t('projectAuthorization.roles')}`" :placeholder="t('projectAuthorization.noRoles')" :options="authorizationRoleOptions"/>
+          <a-select v-model:value="item.role_ids" mode="multiple" show-search option-filter-prop="label" :aria-label="`${authorizationMemberLabel(item.user_id)} ${t('projectAuthorization.roles')}`" :placeholder="t('projectAuthorization.noRoles')" :options="authorizationRoleOptions"/>
         </a-form-item>
         <a-collapse :bordered="false">
           <a-collapse-panel key="overrides" :header="t('projectAuthorization.overrides')">
             <a-form-item :label="t('projectAuthorization.allow')">
-              <a-select v-model:value="item.allow" mode="multiple" show-search option-filter-prop="label" :aria-label="`${authorizationMemberLabel(item.user_id)} · ${t('projectAuthorization.allow')}`" :options="authorizationPermissionOptions.map(option=>({...option,disabled:item.deny.includes(option.value)}))"/>
+              <a-select v-model:value="item.allow" mode="multiple" show-search option-filter-prop="label" :aria-label="`${authorizationMemberLabel(item.user_id)} ${t('projectAuthorization.allow')}`" :options="authorizationPermissionOptions.map(option=>({...option,disabled:item.deny.includes(option.value)}))">
+                <template #option="{resource,action}"><span class="edo-meta">{{resource}}<span class="edo-tag">{{action}}</span></span></template>
+              </a-select>
             </a-form-item>
             <a-form-item :label="t('projectAuthorization.deny')">
-              <a-select v-model:value="item.deny" mode="multiple" show-search option-filter-prop="label" :aria-label="`${authorizationMemberLabel(item.user_id)} · ${t('projectAuthorization.deny')}`" :options="authorizationPermissionOptions.map(option=>({...option,disabled:item.allow.includes(option.value)}))"/>
+              <a-select v-model:value="item.deny" mode="multiple" show-search option-filter-prop="label" :aria-label="`${authorizationMemberLabel(item.user_id)} ${t('projectAuthorization.deny')}`" :options="authorizationPermissionOptions.map(option=>({...option,disabled:item.allow.includes(option.value)}))">
+                <template #option="{resource,action}"><span class="edo-meta">{{resource}}<span class="edo-tag">{{action}}</span></span></template>
+              </a-select>
             </a-form-item>
           </a-collapse-panel>
         </a-collapse>

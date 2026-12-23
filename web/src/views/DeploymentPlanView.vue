@@ -296,10 +296,11 @@ const kindOptions: Array<{ value: PlanKind; label: string; hint: string }> = [
 const kindNames: Record<PlanKind, string> = { ...Object.fromEntries(kindOptions.map(item => [item.value, item.label])), compose: 'Docker Compose' } as Record<PlanKind, string>
 function planIcon(kind: PlanKind) { return kind === 'compose_stack' ? 'docker' : planPlatform(kind) }
 function kindName(plan: DeploymentPlan) { return kindNames[plan.kind] }
-function composeSourceLabel(source?: DeploymentExecutionConfig['compose_source']) {
-  if (source?.kind === 'repository') return `代码仓库 · ${source.path}`
-  if (source?.kind === 'upstream') return `上游构建产物 · ${source.artifact_reference}/${source.path}`
-  return '配置文件'
+function composeSourceKind(source: NonNullable<DeploymentExecutionConfig['compose_source']>) {
+  return source.kind === 'repository' ? '代码仓库' : source.kind === 'upstream' ? '上游构建产物' : '配置文件'
+}
+function composeSourcePath(source: NonNullable<DeploymentExecutionConfig['compose_source']>) {
+  return source.kind === 'upstream' ? `${source.artifact_reference}/${source.path}` : source.path
 }
 const canCreate = computed(() => auth.canAny([props.inline?'workflow.update':'deployment_plan.create']))
 const canUpdate = computed(() => auth.canAny([props.inline?'workflow.update':'deployment_plan.update']))
@@ -1172,7 +1173,10 @@ onBeforeUnmount(() => { disposed = true; resetMutation(); reset(); window.remove
       <section v-if="detailPlan && (detailPlan.script || detailPlan.compose_yaml || detailPlan.execution_config?.compose_source)" class="resource-detail-section">
         <h4>{{ t('deploymentList.configuration') }}</h4>
         <YamlCodeEditor v-if="detailPlan.compose_yaml" :model-value="detailPlan.compose_yaml" readonly fullscreen collapsible default-collapsed label="compose.yaml"/>
-        <p v-else-if="detailPlan.execution_config?.compose_source">{{ composeSourceLabel(detailPlan.execution_config.compose_source) }}</p>
+        <p v-else-if="detailPlan.execution_config?.compose_source" class="edo-meta">
+          <span class="edo-tag">{{ composeSourceKind(detailPlan.execution_config.compose_source) }}</span>
+          <code>{{ composeSourcePath(detailPlan.execution_config.compose_source) }}</code>
+        </p>
         <pre v-else class="resource-code">{{ detailPlan.script }}</pre>
       </section>
       <a-form v-if="detailPlan?.execution_config" layout="vertical"><KubernetesDeploymentTemplateFields v-if="detailPlan.kind==='kubernetes'" :model-value="detailPlan.execution_config.kubernetes" disabled/><DeploymentExecutionFields registry-only :model-value="detailPlan.execution_config" :plan="detailPlan" disabled :hide-script="detailPlan.kind==='script' && !detailPlan.execution_config.deployment_script" /></a-form>
@@ -1340,7 +1344,7 @@ onBeforeUnmount(() => { disposed = true; resetMutation(); reset(); window.remove
           <template v-if="form.kind === 'compose' || form.kind === 'compose_stack'">
 
             <a-form-item v-if="form.execution_config?.compose_source" label="Compose 文件来源">
-              <a-input :value="composeSourceLabel(form.execution_config.compose_source)" readonly />
+              <a-input :value="composeSourcePath(form.execution_config.compose_source)" :addon-before="composeSourceKind(form.execution_config.compose_source)" readonly />
             </a-form-item>
             <a-form-item v-else required>
               <YamlCodeEditor v-model="form.compose_yaml" fullscreen collapsible default-collapsed label="compose.yaml" @format="formatCompose"><template #toolbar>

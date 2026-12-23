@@ -139,7 +139,7 @@ createApp({
             style:
               'margin:0;padding:10px 16px;color:var(--edo-muted);font-size:13px',
           },
-          `本地隔离页面 · 合成测试数据 · ${readOnly ? '只读角色' : '可编辑角色'} · 无应用查看权限`,
+          `本地合成数据，${readOnly ? '只读角色' : '可编辑角色'}，无应用查看权限`,
         ),
         h('main', { style: 'padding:16px' }, h(RouterView)),
       ],

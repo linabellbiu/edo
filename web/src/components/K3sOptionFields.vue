@@ -26,7 +26,7 @@ const stringList = (value: unknown) => Array.isArray(value) ? value.join('\n') :
 
 <template>
   <div class="k3s-option-fields">
-    <div class="option-search"><a-input v-model:value="query" allow-clear placeholder="搜索参数名称、用途或分类" aria-label="搜索 K3s 安装选项"><template #prefix><Search :size="15" /></template></a-input><span>{{ options.length }} 项 · 已设置 {{ selectedCount }} 项</span></div>
+    <div class="option-search"><a-input v-model:value="query" allow-clear placeholder="搜索参数名称、用途或分类" aria-label="搜索 K3s 安装选项"><template #prefix><Search :size="15" /></template></a-input><span class="edo-meta">{{ options.length }} 项<span class="edo-tag">已设置 {{ selectedCount }} 项</span></span></div>
     <p class="option-help">勾选需要修改的参数，未勾选的参数使用 K3s 默认值。</p>
     <a-empty v-if="!groups.length" description="没有匹配的参数" />
     <details v-for="(group,index) in groups" :key="group.name" class="option-group" :open="Boolean(query) || index === 0">

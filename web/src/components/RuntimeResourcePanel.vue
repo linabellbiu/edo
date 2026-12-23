@@ -70,7 +70,9 @@ const selectedNode = computed(() => (props.node || 'overview') === 'overview' &&
 const selectedRuntime = computed(() => visibleRuntimeOptions.value.find(option => option.key === selectedNode.value))
 const selectedDocker = computed(() => selectedRuntime.value?.kind === 'docker')
 const selectedCluster = computed(() => selectedRuntime.value?.kind === 'kubernetes' ? kubernetesClusters.value.find(item => item.id === selectedRuntime.value!.id) : undefined)
-const runtimeOptions = computed(() => [{ value: 'overview', label: t('runtimeResources.allRuntimes') }, ...visibleRuntimeOptions.value.map(item => ({ value: item.key, label: `${item.name} · ${item.kind === 'docker' ? 'Docker' : 'Kubernetes'}` }))])
+const runtimeGroups = computed(() => (['docker', 'kubernetes'] as const).map(kind => ({
+  kind, options: visibleRuntimeOptions.value.filter(item => item.kind === kind),
+})).filter(group => group.options.length))
 function resourceContext() { return JSON.stringify([identity(), props.hostId, hostEnabled.value, selectedRuntime.value?.key, selectedCluster.value ? namespace.value.trim() : '']) }
 const filteredContainers = computed(() => filterRuntimeContainers(containers.value, search.value, containerFilter.value))
 const filteredPods = computed(() => pods.value.filter(row => runtimeMatches(row, search.value)))
@@ -251,7 +253,16 @@ onBeforeUnmount(() => { disposed = true; mounted = false; metadataRequest++; met
     <a-alert v-else-if="!hostEnabled" type="warning" show-icon :message="t('runtimeResources.hostDisabled')" />
     <template v-else>
       <div class="runtime-toolbar">
-        <label v-if="visibleRuntimeOptions.length > 1" class="runtime-choice"><span>{{ t('runtimeResources.runtime') }}</span><select :value="selectedNode" :aria-label="t('runtimeResources.runtime')" @change="choose(($event.target as HTMLSelectElement).value)"><option v-for="option in runtimeOptions" :key="option.value" :value="option.value">{{ option.label }}</option></select></label>
+        <label v-if="visibleRuntimeOptions.length > 1" class="runtime-choice">
+          <span>{{ t('runtimeResources.runtime') }}</span>
+          <RuntimeBrandIcon v-if="selectedRuntime" :kind="selectedRuntime.kind" width="18" height="18" />
+          <select :value="selectedNode" :aria-label="t('runtimeResources.runtime')" @change="choose(($event.target as HTMLSelectElement).value)">
+            <option value="overview">{{ t('runtimeResources.allRuntimes') }}</option>
+            <optgroup v-for="group in runtimeGroups" :key="group.kind" :label="t('runtimeResources.' + group.kind)">
+              <option v-for="option in group.options" :key="option.key" :value="option.key">{{ option.name }}</option>
+            </optgroup>
+          </select>
+        </label>
         <div v-else-if="selectedRuntime" class="runtime-kind"><RuntimeBrandIcon :kind="selectedRuntime.kind" /><span>{{ t(`runtimeResources.${selectedRuntime.kind}`) }}</span></div>
         <a-tag v-if="selectedRuntime" :color="connectionState(selectedRuntime).color">{{ connectionState(selectedRuntime).label }}</a-tag>
         <span class="toolbar-spacer" />
@@ -270,7 +281,10 @@ onBeforeUnmount(() => { disposed = true; mounted = false; metadataRequest++; met
           <label class="runtime-search"><span>{{ t('runtimeResources.search') }}</span><a-input v-model:value="search" allow-clear :aria-label="t('runtimeResources.search')" :placeholder="t(selectedDocker ? 'runtimeResources.searchDocker' : 'runtimeResources.searchPods')"><template #prefix><Search :size="14" aria-hidden="true" /></template></a-input></label>
         </div>
         <a-alert v-if="resourceError" class="resource-error" type="warning" show-icon :message="resourceLoaded ? t('runtimeResources.previous') : resourceError" :description="resourceLoaded ? resourceError : undefined" />
-        <div class="runtime-list-meta" role="status"><span v-if="snapshot?.state==='stale'" :title="snapshot.collected_at || undefined">{{ t('runtimeResources.stale') }} · </span>{{ t('runtimeResources.count', { visible: resourceLoaded ? selectedDocker ? filteredContainers.length : filteredPods.length : '—', total: resourceLoaded ? selectedDocker ? containers.length : pods.length : '—', kind: t(selectedDocker ? 'runtimeResources.containers' : 'runtimeResources.pods') }) }}</div>
+        <div class="runtime-list-meta edo-meta" role="status">
+          <span v-if="snapshot?.state==='stale'" class="edo-tag" data-tone="warning" :title="snapshot.collected_at || undefined">{{ t('runtimeResources.stale') }}</span>
+          {{ t('runtimeResources.count', { visible: resourceLoaded ? selectedDocker ? filteredContainers.length : filteredPods.length : '—', total: resourceLoaded ? selectedDocker ? containers.length : pods.length : '—', kind: t(selectedDocker ? 'runtimeResources.containers' : 'runtimeResources.pods') }) }}
+        </div>
         <div v-if="selectedDocker" class="runtime-resource-table">
         <ResourceTable :key="selectedNode" :rows="filteredContainers" :columns="dockerColumns" :loading="resourceLoading" :details="false" keep-header :empty-text="snapshot?.state==='pending' ? t('runtimeResources.pending') : resourceError || snapshot?.state==='unavailable' ? t('runtimeResources.unavailable') : emptyText">
           <template #cell-names="{ row }"><div class="container-identity"><strong>{{ runtimeContainerName(row) }}</strong><code>{{ String(row.id ?? '').slice(0, 12) }}</code></div></template>

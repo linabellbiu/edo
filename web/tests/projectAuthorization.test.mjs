@@ -118,7 +118,7 @@ test('唯一项目权限入口受成员管理权限保护，预览不写入且�
   assert.deepEqual(h.requests.map(item => [item.method, item.path]), [['get', '/projects/project%2Fa/authorization']])
   assert.equal(h.state.authorizationSnapshot.value.mode, 'inherited')
   await h.render()
-  const roleSelect = h.selects.find(item => item.ariaLabel === '成员甲（member_a） · 项目角色')
+  const roleSelect = h.selects.find(item => item.ariaLabel === '成员甲（member_a） 项目角色')
   assert.deepEqual(roleSelect.options.map(item => item.label), ['只读角色', '编辑角色'])
   assert.deepEqual(h.state.authorizationPermissionOptions.value.map(item => item.value), ['application.read', 'application.update', 'application.delete'])
   h.state.authorizationDraft.value[0].role_ids.push('editor')

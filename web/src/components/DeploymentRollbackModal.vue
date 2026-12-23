@@ -177,7 +177,7 @@ watch(() => props.records, records => {
             </div>
           </dl>
           <section v-for="item in comparisons" :key="item.service" class="rollback-service">
-            <strong v-if="item.service">{{ item.service }} · {{ t('rollback.replicas', { count: item.replicas }) }}</strong>
+            <strong v-if="item.service" class="edo-meta">{{ item.service }}<span class="edo-tag">{{ t('rollback.replicas', { count: item.replicas }) }}</span></strong>
             <div class="rollback-compare">
               <template v-for="version in item.versions" :key="version.side">
                 <ArrowRight v-if="version.side === 'target'" :size="16" class="rollback-arrow" aria-hidden="true" />

@@ -12,7 +12,7 @@ const props = defineProps<{
   applicationID: string
   workflowID: string
   node: WorkflowNode
-  deployments: DomainDeploymentChoice[]
+  deployments: Array<DomainDeploymentChoice & { stageName?: string }>
   hosts: DomainOption[]
   disabled: boolean
 }>()
@@ -24,14 +24,17 @@ const { load, error, busy, current } = useDomainDrawer<WorkflowDomains>(path,
   () => { workspace.value = undefined }, result => { workspace.value = result })
 const config = computed(() => props.node.config.domain ?? {domain_id:'', deploy_node_id:'', label:''})
 const deployment = computed(() => props.deployments.find(item => item.id === config.value.deploy_node_id))
-const deploymentOptions = computed(() => props.deployments.map(item => ({ value:item.id, label:item.name })))
+const deploymentOptions = computed(() => props.deployments.map(item => ({
+  value:item.id, label:item.name, stageName:item.stageName, search:[item.stageName,item.name].join(' '),
+})))
 const hostOptions = computed(() => (deployment.value?.hostIDs ?? []).map(id => ({
   value:id, label:props.hosts.find(host => host.id === id)?.name || id,
 })))
 const zones = computed(() => workspace.value?.domains ?? [])
 const zone = computed(() => zones.value.find(item => item.id === config.value.domain_id))
 const zoneOptions = computed(() => zones.value.map(item => ({
-  value:item.id, label:item.name + ' · ' + (item.gateway === 'apisix' ? 'APISIX' : 'Nginx') + (item.tls ? ' · HTTPS' : ' · HTTP'),
+  value:item.id, label:item.name, gateway:item.gateway === 'apisix' ? 'APISIX' : 'Nginx', protocol:item.tls ? 'HTTPS' : 'HTTP',
+  search:[item.name,item.gateway,item.tls?'HTTPS':'HTTP'].join(' '),
 })))
 const bindings = computed(() => (workspace.value?.bindings ?? []).filter(item =>
   item.workflow_id === props.workflowID && item.node_id === props.node.id))
@@ -52,8 +55,12 @@ onMounted(() => { void load() })
     <ApplicationDomainSummary v-if="bindings.length" :summary="{bindings}" detail />
     <a-form-item :label="t('applicationDomain.deployment')" required>
       <KubeEditorSelect :value="deployment?.id" :aria-label="t('applicationDomain.deployment')" :active="!disabled"
-        :options="deploymentOptions" show-search option-filter-prop="label" :placeholder="t('applicationDomain.chooseDeployment')"
-        @update:value="change({deploy_node_id:$event})"/>
+        :options="deploymentOptions" show-search option-filter-prop="search" :placeholder="t('applicationDomain.chooseDeployment')"
+        @update:value="change({deploy_node_id:$event})">
+        <template v-for="slot in ['option','optionLabel']" #[slot]="item">
+          <span class="edo-meta"><span v-if="item?.stageName" class="edo-tag">{{ item.stageName }}</span><span>{{ item?.label }}</span></span>
+        </template>
+      </KubeEditorSelect>
       <p v-if="!deployment && (config.deploy_node_id || !deployments.length)" role="alert">{{ t('applicationDomain.missingDeployment') }}</p>
     </a-form-item>
     <a-form-item required>
@@ -62,7 +69,11 @@ onMounted(() => { void load() })
         <a-button type="text" size="small" :aria-label="t('applicationDomain.refresh')" :disabled="busy" @click="load()"><RefreshCw :size="14"/></a-button>
       </template>
       <KubeEditorSelect :value="zone?.id" :aria-label="t('applicationDomain.zone')" :active="!disabled && !busy && !error"
-        :options="zoneOptions" show-search option-filter-prop="label" :placeholder="t('applicationDomain.chooseZone')" @update:value="change({domain_id:$event})"/>
+        :options="zoneOptions" show-search option-filter-prop="search" :placeholder="t('applicationDomain.chooseZone')" @update:value="change({domain_id:$event})">
+        <template v-for="slot in ['option','optionLabel']" #[slot]="item">
+          <span v-if="item" class="edo-meta"><span>{{ item.label }}</span><span class="edo-tag">{{item.gateway}}</span><span class="edo-tag">{{item.protocol}}</span></span>
+        </template>
+      </KubeEditorSelect>
       <p v-if="error" role="alert">{{ error }}</p>
       <p v-else-if="workspace && config.domain_id && !zone">{{ t('applicationDomain.missingZone') }}</p>
       <p v-else-if="workspace && !zones.length">{{ t('applicationDomain.noZone') }}</p>

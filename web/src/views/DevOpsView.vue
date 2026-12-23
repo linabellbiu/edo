@@ -165,7 +165,7 @@ const runDeploymentRecords=ref<Record<string,DeploymentRecord[]>>({}),runDeploym
 const runDeploymentRequests=new Map<string,AbortController>()
 let releasePlanResourcesController:AbortController|null=null
 const buildImageDestination=ref<'local'|'registry'>('local'),buildSaveArtifact=ref(false),buildArgsText=ref(''),buildEnvironmentText=ref(''),selectedBuildPlanID=ref(''),buildPlanView=ref<'overview'|'artifacts'>(route.query.view==='artifacts'?'artifacts':'overview'),artifactApplicationID=ref(''),artifactLoading=ref(false),artifactUploading=ref(false),artifactDownloadingID=ref('')
-const planExecutionOpen=ref(false),planExecutionPlanID=ref(''),planExecutionTitle=ref(''),planExecutionExpectedUpdatedAt=ref(''),planExecutionRequestID=ref(''),planExecutionGroups=ref<PlanExecutionGroup[]>([])
+const planExecutionOpen=ref(false),planExecutionPlanID=ref(''),planExecutionTitle=ref(''),planExecutionApplication=ref(''),planExecutionExpectedUpdatedAt=ref(''),planExecutionRequestID=ref(''),planExecutionGroups=ref<PlanExecutionGroup[]>([])
 const executingReleasePlanIDs=ref<string[]>([])
 const retryOpen=ref(false),retryLoading=ref(false),retrySubmitting=ref(false),retryRunID=ref(''),retryOptions=ref<RetryRunOptions|null>(null),retryMode=ref<'rebuild'|'artifact'>('rebuild'),retryArtifactChoices=ref<Record<string,string>>({})
 let retryRequestRevision=0
@@ -342,13 +342,8 @@ const runPagination=computed(()=>({current:runFilters.value.page,pageSize:runFil
 const runScopeActive=computed(()=>Boolean(runFilters.value.application||runFilters.value.workflow))
 const runScopeApplication=computed(()=>runFilters.value.application?applications.value.find(item=>item.id===runFilters.value.application):undefined)
 const runScopeWorkflow=computed(()=>runFilters.value.workflow?runScopeApplication.value?.workflows?.find(item=>item.id===runFilters.value.workflow):undefined)
-const runScopeLabel=computed(()=>{
- if(!runScopeActive.value)return ''
- const application=runScopeApplication.value,workflow=runScopeWorkflow.value
- const names=[runFilters.value.application?application?.name||'所选应用':'']
- if(runFilters.value.workflow)names.push(workflow?workflowDisplayName(workflow):'所选流水线')
- return names.filter(Boolean).join(' · ')
-})
+const runScopeApplicationName=computed(()=>runFilters.value.application ? runScopeApplication.value?.name||'所选应用' : '')
+const runScopeWorkflowName=computed(()=>runFilters.value.workflow ? (runScopeWorkflow.value?workflowDisplayName(runScopeWorkflow.value):'所选流水线') : '')
 function clearRunScope(){
  if(!runScopeActive.value)return
  void router.push({query:pipelineRunRouteQuery(route.query,{...runFilters.value,application:'',workflow:'',page:1})})
@@ -537,7 +532,7 @@ const repositoryOptions=computed(()=>{
 })
 function credentialOption(item:Credential){
  const scope=t(item.scope==='project'?'gitCredential.project':'gitCredential.personal')
- return {value:item.id,label:`${item.name} · ${scope}`,details:item.secret_hint?[`${t('gitCredential.hint')} ${item.secret_hint}`]:[]}
+ return {value:item.id,label:item.name,scope,search:[item.name,scope].join(' '),details:item.secret_hint?[`${t('gitCredential.hint')} ${item.secret_hint}`]:[]}
 }
 const cloneCredentialOptions=computed(()=>repositoryCredentials.value
  .filter(item=>item.auth_type===repoForm.auth_type&&(item.provider===repoForm.provider||item.provider==='generic'||repoForm.provider==='generic'))
@@ -809,14 +804,16 @@ function deploymentKind(record:DeploymentRecord){
 function deploymentKindLabel(record:DeploymentRecord){return record.deployment_plan_kind==='compose_stack'?'Docker Compose':t(`applicationCard.deploymentKind.${deploymentKind(record)}`)}
 function usesProjectDocker(record:DeploymentRecord){return !record.shared_read_only&&deploymentKind(record)==='docker'}
 function deploymentInstanceName(record:DeploymentRecord){return record.container_name||record.compose_service||record.workload_name||record.target_name||t('applicationCard.unknownInstance')}
-function locationTitle(target:NonNullable<InstancePlan['deployment_target']>,resource?:string,hostName?:string){
- if(target.platform==='kubernetes')return [clustersByID.value.get(target.runtime_id||'')||target.runtime_id,target.namespace,target.workload_name].filter(Boolean).join(' / ')
- const host=hostsByID.value.get(target.host_id||'')||hostName||target.host_id||target.runtime_id
- return [host,resource].filter(Boolean).join(' · ')
+function locationParts(target:NonNullable<InstancePlan['deployment_target']>,resource?:string,hostName?:string,fallback=''){
+ const parts=target.platform==='kubernetes'
+  ? [clustersByID.value.get(target.runtime_id||'')||target.runtime_id,target.namespace,target.workload_name]
+  : [hostsByID.value.get(target.host_id||'')||hostName||target.host_id||target.runtime_id,resource]
+ const visible=parts.filter((value):value is string=>Boolean(value))
+ return visible.length?visible:[fallback]
 }
 function recordLocation(record:DeploymentRecord){
  const name=record.compose_project||(record.deployment_plan_kind==='compose_stack'?deploymentRuntimeStates.value[record.id]?.name:record.compose_service||record.workload_name)
- return locationTitle(record,name,record.host_name)||deploymentInstanceName(record)
+ return locationParts(record,name,record.host_name,deploymentInstanceName(record))
 }
 function recordSource(card:ApplicationCard,record:DeploymentRecord){
  const workflow=record.workflow_name||card.workflowSummaries.find(item=>item.workflow.id===record.workflow_id)?.workflow.name||record.workflow_id
@@ -2420,6 +2417,7 @@ function resetPlanExecution(){
  planExecutionOpen.value=false
  planExecutionPlanID.value=''
  planExecutionTitle.value=''
+ planExecutionApplication.value=''
  planExecutionExpectedUpdatedAt.value=''
  planExecutionRequestID.value=''
  planExecutionGroups.value=[]
@@ -2554,11 +2552,11 @@ function openReleasePlan(planID:string,membershipID=''){
   const selected=groups.flatMap(group=>group.items).find(item=>item.membershipID===membershipID)
   if(!selected)return
   planExecutionGroups.value=groups.map(group=>({...group,items:group.items.filter(item=>item.membershipID===membershipID)})).filter(group=>group.items.length)
-  planExecutionTitle.value=`${releasePlanTitle(plan)} · ${selected.applicationName}`
+  planExecutionApplication.value=selected.applicationName
  }else{
   planExecutionGroups.value=groups
-  planExecutionTitle.value=releasePlanTitle(plan)
  }
+ planExecutionTitle.value=releasePlanTitle(plan)
  planExecutionOpen.value=true
  planExecutionController=new AbortController()
  const loadable=planExecutionItems().filter(item=>item.loadState==='idle'&&item.workflowID).map(item=>item.membershipID)
@@ -2905,7 +2903,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
         <button type="button" :class="{'is-selected':applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='workflows'}" :aria-label="t('applicationCard.linkedWorkflows')+'：'+card.application.name" :aria-expanded="applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='workflows'" :aria-controls="applicationDetailsOpen(card.application.id)?`application-details-${card.application.id}`:undefined" @click="toggleApplicationDetails(card,'workflows')"><Workflow :size="14"/>{{ t('applicationCard.pipeline') }}<span class="apps-count">{{ card.workflowSummaries.length }}</span></button>
         <button type="button" :class="{'is-selected':applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='deployments'}" :aria-label="t('applicationCard.deploymentInstances')+'：'+card.application.name" :aria-expanded="applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='deployments'" :aria-controls="applicationDetailsOpen(card.application.id)?`application-details-${card.application.id}`:undefined" @click="toggleApplicationDetails(card,'deployments')"><Boxes :size="14"/>{{ t('applicationWorkspace.instances') }}<span v-if="canReadDeployments" class="apps-count">{{ card.countReady?card.deploymentInstances.length:'—' }}</span></button>
         <button v-if="canReadApplicationConfiguration" type="button" :class="{'is-selected':applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='environment'}" :aria-label="t('applicationWorkspace.environmentConfiguration')+'：'+card.application.name" :aria-expanded="applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='environment'" :aria-controls="applicationDetailsOpen(card.application.id)?`application-details-${card.application.id}`:undefined" @click="toggleApplicationDetails(card,'environment')"><Settings2 :size="14" aria-hidden="true"/>{{ t('applicationWorkspace.environmentVariables') }}</button>
-        <button v-if="canManageDomain(card.application)" type="button" :aria-label="t('applicationDomain.title')+' · '+card.application.name" @click="openApplicationDomain(card.application)"><Globe2 :size="14" aria-hidden="true"/>{{ t('applicationDomain.title') }}</button>
+        <button v-if="canManageDomain(card.application)" type="button" :aria-label="t('applicationDomain.title')+' '+card.application.name" @click="openApplicationDomain(card.application)"><Globe2 :size="14" aria-hidden="true"/>{{ t('applicationDomain.title') }}</button>
       </div>
       <ResourceRowActions v-else-if="column.key==='actions'" :more="canReadVersions||canUpdate||canDeleteApplication(card.application)||canAssignApplication(card.application)" :loading="resourceMutationID===card.application.id">
         <a-button v-if="canExecute" size="small" :loading="checkingApplicationIDs[card.application.id]" :disabled="card.sync.live" @click="checkApplicationUpdates(card.application)">{{ t('applicationCard.checkUpdates') }}</a-button>
@@ -2930,7 +2928,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
     </template>
     <template v-for="card in applicationDrawerCard ? [applicationDrawerCard] : []" :key="card.application.id">
 
-      <section v-if="applicationDetailsOpen(card.application.id)" :id="`application-details-${card.application.id}`" class="apps-details-content resource-detail-section" :class="{'apps-instance-section':applicationDetailTab(card.application.id)==='deployments'}" :aria-label="card.application.name+' · '+(applicationDetailTab(card.application.id)==='environment'?t('applicationWorkspace.environmentConfiguration'):applicationDetailTab(card.application.id)==='versions'?'发布版本':applicationDetailTab(card.application.id)==='workflows'?t('applicationCard.linkedWorkflows'):t('applicationCard.deploymentInstances'))">
+      <section v-if="applicationDetailsOpen(card.application.id)" :id="`application-details-${card.application.id}`" class="apps-details-content resource-detail-section" :class="{'apps-instance-section':applicationDetailTab(card.application.id)==='deployments'}" :aria-label="card.application.name+' '+(applicationDetailTab(card.application.id)==='environment'?t('applicationWorkspace.environmentConfiguration'):applicationDetailTab(card.application.id)==='versions'?'发布版本':applicationDetailTab(card.application.id)==='workflows'?t('applicationCard.linkedWorkflows'):t('applicationCard.deploymentInstances'))">
         <template v-if="applicationDetailTab(card.application.id)==='workflows'">
           <a-table v-if="card.workflowSummaries.length" class="apps-workflow-table" size="small" table-layout="fixed"
             :columns="applicationWorkflowColumns" :data-source="card.workflowSummaries" :row-key="(item:ApplicationCard['workflowSummaries'][number])=>item.workflow.id" :pagination="false" :scroll="{x:compactWorkflows?'100%':1080}" :expanded-row-keys="card.workflowSummaries.map(item=>item.workflow.id)" :show-expand-column="false">
@@ -2940,7 +2938,19 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
             </template>
             <template #bodyCell="{column:workflowColumn,record:item}">
               <template v-if="workflowColumn.key==='name'"><a-tooltip :title="workflowDisplayName(item.workflow)" :mouse-enter-delay="0.1"><button type="button" class="apps-workflow-name" @click="openApplicationWorkflow(card.application.id,item.workflow.id)"><Workflow :size="15"/><span>{{ workflowDisplayName(item.workflow) }}</span></button></a-tooltip><span v-if="auth.canAny(['pipeline_run.read'])" class="apps-workflow-latest"><span class="apps-status" :class="[`tone-${item.state.tone}`,{'is-live':item.state.live}]"><i/>{{ item.state.label }}</span><time>{{ formatApplicationTime(item.latestRun?.created_at) }}</time></span><span v-else class="apps-workflow-latest">无权查看运行记录</span>
-                <details v-if="compactWorkflows" class="apps-workflow-facts-mobile"><summary>流水线信息</summary><p>{{ item.workflow.is_active?t('applicationCard.active'):t('applicationCard.inactive') }} · {{ item.workflow.workflow_template?.name||t('applicationCard.customWorkflow') }}</p><p>{{ item.source }}</p><p>{{ t('applicationCard.taskCount',{count:item.taskCount}) }} · {{ t('applicationCard.buildCount',{count:item.buildCount}) }} · {{ t('applicationCard.deployCount',{count:item.deployCount}) }}</p></details>
+                <details v-if="compactWorkflows" class="apps-workflow-facts-mobile">
+                  <summary>流水线信息</summary>
+                  <p><span class="edo-meta">
+                    <span class="edo-tag" :data-tone="item.workflow.is_active?'success':undefined">{{ item.workflow.is_active?t('applicationCard.active'):t('applicationCard.inactive') }}</span>
+                    {{ item.workflow.workflow_template?.name||t('applicationCard.customWorkflow') }}
+                  </span></p>
+                  <p>{{ item.source }}</p>
+                  <p><span class="edo-meta">
+                    <span class="edo-tag">{{ t('applicationCard.taskCount',{count:item.taskCount}) }}</span>
+                    <span class="edo-tag">{{ t('applicationCard.buildCount',{count:item.buildCount}) }}</span>
+                    <span class="edo-tag">{{ t('applicationCard.deployCount',{count:item.deployCount}) }}</span>
+                  </span></p>
+                </details>
               </template>
               <span v-else-if="workflowColumn.key==='enabled'" class="apps-enabled" :class="{'is-inactive':!item.workflow.is_active}">{{ item.workflow.is_active?t('applicationCard.active'):t('applicationCard.inactive') }}</span>
               <a-tooltip v-else-if="workflowColumn.key==='source'" :title="item.source" :mouse-enter-delay="0.1"><span class="apps-cell-ellipsis">{{ item.source }}</span></a-tooltip>
@@ -2978,7 +2988,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
               <span class="application-deployment-identity">
                 <span class="application-instance-icon" aria-hidden="true"><Box v-if="deploymentKind(record)==='docker'||deploymentKind(record)==='compose'"/><Layers3 v-else-if="deploymentKind(record)==='kubernetes'"/><Server v-else/></span>
                 <span class="application-instance-name">
-                  <strong>{{ recordLocation(record) }}</strong>
+                  <strong class="edo-meta"><span v-for="(place,index) in recordLocation(record)" :key="index" :class="{'edo-tag':index>0}">{{ place }}</span></strong>
                   <span v-if="recordSource(card,record)">{{ recordSource(card,record) }}</span>
                 </span>
               </span>
@@ -2988,7 +2998,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
               <ChevronDown v-if="deploymentDetailsAvailable(record)" :class="{expanded:deploymentDetailsOpen(record)}" aria-hidden="true"/>
             </component>
               <ApplicationInstanceUsage
-                :key="resourceScopeKey()+record.id" :instance="recordLocation(record)"
+                :key="resourceScopeKey()+record.id" :instance="recordLocation(record).join(' / ')"
                 :user-id="auth.user?.id" :project-id="planExecutionSelectedProject"
                 :usage="deploymentRuntimeStates[record.id]?.usage"
                 :snapshot="deploymentRuntimeSnapshots[record.id]"
@@ -3044,7 +3054,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
         <p v-else-if="!card.locations.waiting.length&&!card.locations.history.length" class="apps-empty-inline">{{ card.countReady?t('applicationCard.noDeployments'):resourceErrors.deployments||resourceErrors['deployment-plans']?'部署位置暂不可用':resourcePending.deployments||resourcePending['deployment-plans']?'正在读取部署位置…':'暂无可查看的部署位置' }}</p>
         <template v-if="canReadDeployments&&resourceReady.deployments">
           <article v-for="item in card.locations.waiting" :key="item.key" class="application-pending-target">
-            <header><strong>{{ locationTitle(item.plan.deployment_target!,item.plan.service_name||item.plan.deployment_target?.workload_name)||item.plan.taskName }}</strong>
+            <header><strong class="edo-meta"><span v-for="(place,index) in locationParts(item.plan.deployment_target!,item.plan.service_name||item.plan.deployment_target?.workload_name,undefined,item.plan.taskName)" :key="index" :class="{'edo-tag':index>0}">{{ place }}</span></strong>
              <span class="apps-status" :class="`tone-${waitingStatus(item.attempt).tone}`"><i aria-hidden="true"/>{{ waitingStatus(item.attempt).label }}</span></header>
             <small>{{ item.attempt&&item.attempt.status!=='succeeded'?recordSource(card,item.attempt):item.sources.join('、') }}</small>
             <template v-if="item.attempt?.status==='failed'">
@@ -3061,7 +3071,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
         <section v-if="canReadDeployments&&card.failed.length" class="application-failed-deployments" :aria-label="rollbackT('rollback.recentFailure')">
           <h4>{{ rollbackT('rollback.recentFailure') }}</h4>
           <article v-for="record in card.failed" :key="record.id">
-            <strong>{{ recordLocation(record) }}</strong>
+            <strong class="edo-meta"><span v-for="(place,index) in recordLocation(record)" :key="index" :class="{'edo-tag':index>0}">{{ place }}</span></strong>
             <p>{{ recordSource(card,record) }}</p>
             <p class="resource-secondary">{{ record.error_message || rollbackT('rollback.failureFallback') }}</p>
             <a-button v-if="canControlDeployments&&supportsImageRollback(record)" size="small" @click="openDeploymentRollback(record)"><RotateCw :size="13"/>{{ deploymentRollbackTitle(record) }}</a-button>
@@ -3140,7 +3150,13 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 </div>
 <div v-else-if="releaseView==='runs'" ref="runWorkspace" class="run-workspace vben-card">
   <PageToolbar><ResourceLoadStatus :errors="resourceStatusErrors" :pending="resourceStatusPending" :labels="resourceLabels" @retry="retryResourceReads" /><a-button :loading="loading" @click="refresh"><RefreshCw :size="15"/>刷新</a-button><a-button v-if="props.section==='release-plans'&&releaseView==='runs'&&auth.canAny(['pipeline_run.execute'])&&auth.canAny(['application.read'])" type="primary" :disabled="saving" @click="openManualPicker">{{ t('manualRun.execute') }}</a-button></PageToolbar>
-  <div v-if="runScopeActive" class="run-scope-bar"><span>仅显示：<strong>{{ runScopeLabel }}</strong></span><a-button type="link" size="small" @click="clearRunScope">查看全部记录</a-button></div>
+  <div v-if="runScopeActive" class="run-scope-bar">
+    <span class="edo-meta" role="group" aria-label="仅显示所选范围">
+      <span v-if="runScopeApplicationName" class="edo-tag"><Boxes :size="13" role="img" aria-label="应用"/>{{ runScopeApplicationName }}</span>
+      <span v-if="runScopeWorkflowName" class="edo-tag"><Workflow :size="13" role="img" aria-label="流水线"/>{{ runScopeWorkflowName }}</span>
+    </span>
+    <a-button type="link" size="small" @click="clearRunScope">查看全部记录</a-button>
+  </div>
   <div class="run-filter-toolbar">
     <label>状态<a-select :value="runFilters.status" aria-label="运行状态" :options="[{value:'',label:'全部状态'},{value:'succeeded',label:'成功'},{value:'failed',label:'失败'}]" @change="(value: unknown)=>changeRunFilters({status:value as PipelineRunFilters['status']})" /></label>
     <label>时间<a-range-picker :value="runDateRange" value-format="YYYY-MM-DD" :placeholder="['开始日期','结束日期']" aria-label="运行时间范围" @change="changeRunDates" /></label>
@@ -3240,7 +3256,10 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
               <a-button v-if="runHasDeployments(run.id)" @click="openReleasePlanApplicationResources('',run.application_id,run.id)">{{ rollbackT('rollback.recordsAndRollback') }}</a-button>
               <span v-else-if="canReadDeployments&&runDeploymentLoading[run.id]" class="resource-secondary">{{ rollbackT('rollback.recordsLoading') }}</span>
               <div v-if="run.status==='awaiting_approval'" class="resource-secondary" role="status">
-                <span v-if="currentRunApproval(run)">已审核 {{ currentRunApproval(run)!.approved_count }} / {{ currentRunApproval(run)!.required_approvals }} 人<span v-if="currentRunApproval(run)!.reason"> · {{ currentRunApproval(run)!.reason }}</span></span>
+                <span v-if="currentRunApproval(run)" class="edo-meta">
+                  <span class="edo-tag">已审核 {{ currentRunApproval(run)!.approved_count }} / {{ currentRunApproval(run)!.required_approvals }} 人</span>
+                  <span v-if="currentRunApproval(run)!.reason">{{ currentRunApproval(run)!.reason }}</span>
+                </span>
                 <span v-else-if="runApprovalLoading[run.id]">正在检查审核状态</span>
                 <span v-else>{{ runApprovalErrors[run.id] || '等待最新审核状态' }} <a-button size="small" type="link" @click="loadRunApproval(run.id)">重新检查</a-button></span>
               </div>
@@ -3354,8 +3373,16 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
   <a-form-item :label="t('repositoryForm.gitAuthentication')"><a-select v-model:value="repoForm.auth_type" :options="[{value:'none',label:'无需认证'},{value:'token',label:'访问令牌'},{value:'ssh_key',label:'SSH 私钥'}]"/></a-form-item>
   <a-form-item v-if="repoForm.auth_type!=='none'" class="span2" :label="t('repositoryForm.gitCredential')">
    <div class="resource-picker">
-    <a-select v-model:value="repoForm.credential_id" show-search option-filter-prop="label" :options="cloneCredentialOptions">
-     <template #option="{label,details}"><span class="resource-option"><strong>{{ label }}</strong><small v-for="detail in details" :key="detail">{{ detail }}</small></span></template>
+    <a-select v-model:value="repoForm.credential_id" show-search option-filter-prop="search" :options="cloneCredentialOptions">
+     <template #option="{label,scope,details}">
+      <span class="resource-option">
+       <span class="edo-meta"><strong>{{ label }}</strong><span class="edo-tag">{{ scope }}</span></span>
+       <small v-for="detail in details" :key="detail">{{ detail }}</small>
+      </span>
+     </template>
+     <template #optionLabel="item">
+      <span class="edo-meta">{{ item?.label || repoForm.credential_id }}<span v-if="item?.scope" class="edo-tag">{{item.scope}}</span></span>
+     </template>
     </a-select>
     <a-button v-if="auth.canAny(['credential.create'])" class="resource-create" :aria-label="t('gitCredential.create')" :title="t('gitCredential.create')" @click="createRepositoryCredential('git')"><Plus :size="16"/></a-button>
    </div>
@@ -3363,8 +3390,16 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
   </a-form-item>
   <a-form-item v-if="repoForm.provider!=='generic'" class="span2" :label="t('repositoryForm.apiToken')">
    <div class="resource-picker">
-    <a-select v-model:value="repoForm.api_credential_id" allow-clear show-search option-filter-prop="label" :placeholder="t(repoForm.auth_type==='token'?'repositoryForm.apiReusePlaceholder':'repositoryForm.apiTokenPlaceholder')" :options="apiCredentialOptions">
-     <template #option="{label,details}"><span class="resource-option"><strong>{{ label }}</strong><small v-for="detail in details" :key="detail">{{ detail }}</small></span></template>
+    <a-select v-model:value="repoForm.api_credential_id" allow-clear show-search option-filter-prop="search" :placeholder="t(repoForm.auth_type==='token'?'repositoryForm.apiReusePlaceholder':'repositoryForm.apiTokenPlaceholder')" :options="apiCredentialOptions">
+     <template #option="{label,scope,details}">
+      <span class="resource-option">
+       <span class="edo-meta"><strong>{{ label }}</strong><span class="edo-tag">{{ scope }}</span></span>
+       <small v-for="detail in details" :key="detail">{{ detail }}</small>
+      </span>
+     </template>
+     <template #optionLabel="item">
+      <span class="edo-meta">{{ item?.label || repoForm.api_credential_id }}<span v-if="item?.scope" class="edo-tag">{{item.scope}}</span></span>
+     </template>
     </a-select>
     <a-button v-if="auth.canAny(['credential.create'])" class="resource-create" :aria-label="t('repositoryForm.createApiToken')" :title="t('repositoryForm.createApiToken')" @click="createRepositoryCredential('api')"><Plus :size="16"/></a-button>
    </div>
@@ -3470,6 +3505,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 <ReleasePlanExecuteModal
  :open="planExecutionOpen"
  :plan-title="planExecutionTitle"
+ :selected-application="planExecutionApplication"
  :groups="planExecutionGroups"
  @cancel="resetPlanExecution"
  @submit="executeReleasePlan"
@@ -3568,7 +3604,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 
 <style scoped>
 .run-scope-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 16px 9px;border-bottom:1px solid var(--edo-border);color:var(--edo-muted);font-size:12px}
-.run-scope-bar span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.run-scope-bar strong{color:var(--edo-text);font-weight:600}
+.run-scope-bar .ant-btn{flex:none}
 .run-filter-toolbar{display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px;padding:16px;border-bottom:1px solid var(--edo-border)}.run-filter-toolbar label{display:flex;align-items:center;gap:8px;color:var(--edo-muted);font-size:13px}.run-filter-toolbar :deep(.ant-select){min-width:140px}@media(max-width:640px){.run-filter-toolbar label{width:100%;justify-content:space-between}.run-filter-toolbar :deep(.ant-select),.run-filter-toolbar :deep(.ant-picker){flex:1;min-width:0}}
 
 .application-failed-deployments{margin-top:14px}.application-failed-deployments h4{margin:0 0 8px;color:var(--edo-text)}.application-failed-deployments article{padding:12px;border:1px solid var(--edo-border);border-radius:8px}.application-failed-deployments article+article{margin-top:8px}.application-failed-deployments p{margin:6px 0;overflow-wrap:anywhere}.application-failed-deployments .ant-btn{margin:4px 6px 0 0}

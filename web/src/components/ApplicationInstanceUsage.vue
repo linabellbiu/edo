@@ -67,7 +67,7 @@ onBeforeUnmount(() => { if (expanded.value) emit('range-change', 0) })
         <div><span>{{ line.name }}</span><strong>{{ line.format(line.values.at(-1)!) }}</strong></div>
         <MetricTrend v-if="!expanded" :height="28" :line="line" />
       </div>
-      <button type="button" class="usage-toggle" :title="toggleLabel" :aria-label="[toggleLabel, instance].filter(Boolean).join(' · ')"
+      <button type="button" class="usage-toggle" :title="toggleLabel" :aria-label="[toggleLabel, instance].filter(Boolean).join(' ')"
         :aria-expanded="expanded" :aria-controls="expanded ? panelID : undefined" @click.stop="toggle">
         <ChevronDown :size="16" aria-hidden="true" />
       </button>
@@ -75,7 +75,7 @@ onBeforeUnmount(() => { if (expanded.value) emit('range-change', 0) })
     </template>
     <span v-else class="usage-status">{{ data.state === 'pending' ? t('applicationCard.usagePending') : data.state === 'unavailable' ? t('applicationCard.usageUnavailable') : '—' }}</span>
   </div>
-  <section v-if="expanded && available" :id="panelID" class="usage-detail" :aria-label="[instance, t('applicationCard.usageTitle')].filter(Boolean).join(' · ')">
+  <section v-if="expanded && available" :id="panelID" class="usage-detail" :aria-label="[instance, t('applicationCard.usageTitle')].filter(Boolean).join(' ')">
     <div class="usage-toolbar">
       <span v-if="waiting" role="status">{{ t('applicationCard.usageLoading') }}</span>
       <span v-else-if="usage?.history_partial && minutes > 60" role="status">{{ t('applicationCard.usagePartial') }}</span>

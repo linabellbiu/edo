@@ -8,6 +8,28 @@ const views = new URL('../src/views/', import.meta.url)
 const files = readdirSync(views).filter(name => name.endsWith('.vue'))
 const source = name => readFileSync(join(views.pathname, name), 'utf8')
 
+test('界面和翻译不再用中点拼接对象、属性或统计', () => {
+  const root = new URL('../src/', import.meta.url)
+  const offenders = []
+  for (const file of readdirSync(root, { recursive: true })) {
+    if (!/\.(vue|ts|css)$/.test(file)) continue
+    const content = readFileSync(new URL(file, root), 'utf8')
+    if (/[·∙‧]|&(?:middot|#0*183|#x0*b7);|\\(?:u00b7|xb7)/i.test(content)) offenders.push(file)
+  }
+  assert.deepEqual(offenders, [], '用独立元素展示属性，保留用户输入的原文')
+})
+
+test('分配项目区分操作与部门，个人授权的两组数字有独立图标与可访问说明', () => {
+  const modal = readFileSync(new URL('../src/components/projects/DepartmentProjectsModal.vue', import.meta.url), 'utf8')
+  const title = modal.match(/<template #title>([\s\S]*?)<\/template>/)?.[1]
+  assert.match(title, /workspace\.assignProjects[\s\S]*edo-tag[\s\S]*Building2[\s\S]*department\.name/)
+  const cell = source('OrganizationView.vue').match(/column.key==='personal'([\s\S]*?)<\/template>/)?.[1]
+  assert.match(cell, /CircleCheck[\s\S]*Ban/)
+  assert.match(cell, /:trigger="\['hover','focus'\]"/)
+  assert.match(cell, /tabindex="0"[\s\S]*:aria-label=/)
+  assert.match(cell, /record\.permission_overrides\[effect\]\?\.length \|\| 0/)
+})
+
 test('页面操作栏只保留操作与真实摘要，不再重复页面标题和用途说明', () => {
   for (const name of files) {
     const content = source(name)

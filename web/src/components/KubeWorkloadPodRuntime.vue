@@ -220,7 +220,7 @@ onBeforeUnmount(() => { disposed = true; revision++; controller?.abort(); downlo
         </article>
       </div>
       <div class="runtime-conditions" aria-label="Pod 健康状态">
-        <div v-for="condition in pod.status?.conditions ?? []" :key="condition.type" :class="['runtime-condition',`condition-${workloadConditionTone(condition)}`]" :title="[condition.reason,condition.message].filter(Boolean).join(' · ')">
+        <div v-for="condition in pod.status?.conditions ?? []" :key="condition.type" :class="['runtime-condition',`condition-${workloadConditionTone(condition)}`]" :title="[condition.reason,condition.message].filter(Boolean).join(': ')">
           <CheckCircle2 :size="13" v-if="workloadConditionTone(condition)==='success'" /><span v-else class="condition-dot" />
           <strong>{{ conditionLabel(condition.type) }}</strong><span>{{ condition.status === 'True' ? '' : condition.status || 'Unknown' }}</span><time>{{ formatDateTime(condition.lastTransitionTime) }}</time>
         </div>

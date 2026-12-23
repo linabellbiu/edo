@@ -53,14 +53,14 @@ function currentValue(item: MetricDefinition) {
   if (item.key === 'connections') return value + ' / ' + metrics.value.database.max_open_connections
   return formatMetric(value, item.unit, locale.value)
 }
-function summaryDescription(key: string) {
+function summaryDetails(key: string) {
   const data = metrics.value
-  if (!data) return ''
-  if (key === 'cpu') return data.host.logical_cpus + ' 个逻辑核心 · EDO ' + formatMetric(metricValue(data, definition('processCPU')), 'percent')
-  if (key === 'rss') return t('systemMonitor.memory.processHeap', { heap: formatMetric(metricValue(data, definition('heap')), 'bytes', locale.value) })
-  if (key === 'memory') return t('systemMonitor.memory.hostTotal', { total: formatMetric(data.unavailable?.includes('host_memory') ? null : data.host.memory_total_bytes, 'bytes', locale.value) })
-  if (key === 'worker') return data.worker.instances + ' 个实例 · 累计 ' + data.worker.executed + ' 次'
-  return data.queue.pending_messages + ' 待投递 · ' + data.queue.ack_pending + ' 待确认'
+  if (!data) return []
+  if (key === 'cpu') return [`${data.host.logical_cpus} 个逻辑核心`, `EDO ${formatMetric(metricValue(data, definition('processCPU')), 'percent')}`]
+  if (key === 'rss') return [t('systemMonitor.memory.processHeap', { heap: formatMetric(metricValue(data, definition('heap')), 'bytes', locale.value) })]
+  if (key === 'memory') return [t('systemMonitor.memory.hostTotal', { total: formatMetric(data.unavailable?.includes('host_memory') ? null : data.host.memory_total_bytes, 'bytes', locale.value) })]
+  if (key === 'worker') return [`${data.worker.instances} 个实例`, `累计 ${data.worker.executed} 次`]
+  return [`待投递 ${data.queue.pending_messages}`, `待确认 ${data.queue.ack_pending}`]
 }
 
 async function refresh(manual = false, reset = false) {
@@ -149,7 +149,8 @@ onBeforeUnmount(() => {
         <div class="metric-cards">
           <article v-for="item in summaries" :key="item.key" class="metric-card vben-card">
             <header><component :is="item.icon" /><span>{{ item.name }}</span></header>
-            <strong>{{ currentValue(item) }}</strong><p>{{ summaryDescription(item.key) }}</p>
+            <strong>{{ currentValue(item) }}</strong>
+            <p class="edo-meta"><span v-for="detail in summaryDetails(item.key)" :key="detail" class="edo-tag">{{ detail }}</span></p>
             <MetricTrend :history="history" :definitions="item.definitions" :height="78" show-time />
           </article>
         </div>

@@ -163,7 +163,7 @@ onBeforeUnmount(()=>{mounted=false;cancelRequests();window.removeEventListener('
       <header v-if="host" class="uninstall-host"><strong>{{ host.name }}</strong><code>{{ host.address }}:{{ host.ssh_port }}</code></header>
       <a-alert v-if="!canOperate" type="warning" show-icon message="需要集群查看与 K3s 卸载权限，并使用已启用的远程 SSH 主机。" />
       <div v-if="error" ref="errorRegion" tabindex="-1"><a-alert type="error" show-icon :message="error" /></div>
-      <a-alert v-if="hostLocked&&!uncertain" type="warning" show-icon message="卸载结果未确认" :description="uncertainMessage"><template v-if="installation" #action><SessionAction v-if="uncertainInstallation" kind="installation-log" :installationID="uncertainInstallation.id" :title="`${host?.name || 'K3s'} · 卸载日志`" :disabled="!canOperate" ><a-button size="small" @click="viewUncertainInstallation">查看日志</a-button></SessionAction></template></a-alert>
+      <a-alert v-if="hostLocked&&!uncertain" type="warning" show-icon message="卸载结果未确认" :description="uncertainMessage"><template v-if="installation" #action><SessionAction v-if="uncertainInstallation" kind="installation-log" :installationID="uncertainInstallation.id" :title="`${host?.name || 'K3s'} 卸载日志`" :disabled="!canOperate" ><a-button size="small" @click="viewUncertainInstallation">查看日志</a-button></SessionAction></template></a-alert>
       <template v-if="!installation&&!hostLocked">
         <a-alert v-if="!plan" type="warning" show-icon :message="uninstallWarning" :description="uninstallImpact" />
         <a class="uninstall-docs" href="https://docs.k3s.io/zh/installation/uninstall" target="_blank" rel="noopener noreferrer">官方卸载说明</a>

@@ -26,7 +26,7 @@ const help = computed(() => [
     <template #label><span>运行镜像<DeploymentFieldHelp label="运行镜像说明" :text="help" /></span></template>
     <a-auto-complete
       :value="value ?? (cleared ? '' : inheritedImage ?? DEFAULT_RUNTIME_IMAGE)" :options="runtimeImageOptions"
-      :placeholder="inheritedImage ? '沿用方案 · ' + inheritedImage : DEFAULT_RUNTIME_IMAGE"
+      :placeholder="inheritedImage ? '沿用方案中的 ' + inheritedImage : DEFAULT_RUNTIME_IMAGE"
       :disabled="disabled" allow-clear aria-label="运行镜像"
       @keydown.esc.stop.prevent @blur="cleared = false" @update:value="change"
     />

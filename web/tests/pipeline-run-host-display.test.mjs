@@ -23,11 +23,11 @@ test('同一配置的两台主机保留独立执行项、状态与日志目标�
   assert.equal(h.state.nodeState(tasks[1]).key, 'failed')
   assert.equal(h.state.nodeState(tasks[2]), null)
   assert.equal(h.state.nodeDisplayName(tasks[0]), 'Compose')
-  assert.equal(h.state.nodeDescription(tasks[0]), 'Compose · 执行主机：主机 A')
-  assert.equal(h.state.nodeDescription(tasks[1]), 'Compose · 执行主机：主机 B')
+  assert.equal(h.state.nodeDescription(tasks[0]), 'Compose（执行主机：主机 A）')
+  assert.equal(h.state.nodeDescription(tasks[1]), 'Compose（执行主机：主机 B）')
   h.state.openTaskLogs(tasks[1])
   assert.equal(h.events[0].args[0].id, 'compose-b')
-  assert.equal(h.events[0].args[0].name, 'Compose · 执行主机：主机 B')
+  assert.equal(h.events[0].args[0].name, 'Compose（执行主机：主机 B）')
   assert.equal(tasks[1].name, 'Compose · 主机 B')
 })
 
@@ -39,5 +39,5 @@ test('历史名称和包含分隔符的新名称保持冻结原文，不猜测�
   assert.equal(h.state.nodeDescription(historical), historical.name)
   const frozen = { name: '已截断的旧组合名', execution_task_name: '自定义 · Compose', execution_host_name: '主机 · A' }
   assert.equal(h.state.nodeDisplayName(frozen), '自定义 · Compose')
-  assert.equal(h.state.nodeDescription(frozen), '自定义 · Compose · 执行主机：主机 · A')
+  assert.equal(h.state.nodeDescription(frozen), '自定义 · Compose（执行主机：主机 · A）')
 })

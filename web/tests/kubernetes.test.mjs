@@ -42,9 +42,9 @@ test('Pod 与工作负载详情统一请求和限制，并展示 GPU、大页内
  const before=JSON.stringify(object)
  const component=load('../src/components/KubeResourceDetails.vue',{vue,'vue-i18n':{useI18n:()=>({t:key=>key})},'@/api/kubernetes':api,'@/utils/kubernetesPresentation':presentation,'@/utils/kubernetesDetails':details}).default
  const state=component.setup({object,type:api.kubeTypes.find(item=>item.kind==='Pod'),canFollow:()=>false},{expose(){},emit(){}})
- assert.equal(state.resources(state.containers.value[0].container,'requests'),'cpu: 100 m · memory: 128 MiB · ephemeral-storage: 953.67 MiB · nvidia.com/gpu: 2')
- assert.equal(state.resources(state.containers.value[0].container,'limits'),'memory: 1.5 GiB · hugepages-2Mi: 80 MiB')
- assert.equal(state.resources({},'requests'),'—');assert.match(state.rawResources(state.containers.value[0].container,'limits'),/1.5Gi/)
+ assert.deepEqual(state.resources(state.containers.value[0].container,'requests'),['cpu: 100 m','memory: 128 MiB','ephemeral-storage: 953.67 MiB','nvidia.com/gpu: 2'])
+ assert.deepEqual(state.resources(state.containers.value[0].container,'limits'),['memory: 1.5 GiB','hugepages-2Mi: 80 MiB'])
+ assert.deepEqual(state.resources({},'requests'),[]);assert.match(state.rawResources(state.containers.value[0].container,'limits'),/1.5Gi/)
  assert.equal(JSON.stringify(object),before)
  const pvc={kind:'PersistentVolumeClaim',metadata:{},spec:{resources:{requests:{storage:'1536Mi'}}},status:{capacity:{storage:'2Gi'}}}
  assert.equal(presentation.resourceCells(pvc,key=>key).capacity.text,'1.5 GiB');assert.match(presentation.resourceCells(pvc,key=>key).capacity.secondary,/2 GiB/)

@@ -24,7 +24,7 @@ const options = computed(() => {
     const found = props.clusters.find(cluster => cluster.id === option.value)
     const cluster = found || { id: option.value, name: option.label, is_active: false }
     const connection: ClusterConnection | undefined = found ? statuses.value[cluster.id] : { cluster_id: option.value, status: 'unknown', reason: 'missing', message: '原集群不可用，请重新选择' }
-    return { ...option, label: `${option.label} · ${clusterConnectionLabel(cluster, connection)}`, name: option.label, cluster, connection, disabled: option.disabled || !cluster.is_active }
+    return { ...option, label: `${option.label} (${clusterConnectionLabel(cluster, connection)})`, name: option.label, cluster, connection, disabled: option.disabled || !cluster.is_active }
   })
   if (props.value && !values.some(option => option.value === props.value)) values.push({ value: props.value, label: '原集群不可用', name: '原集群不可用', cluster: { id: props.value, name: '原集群不可用', is_active: false }, connection: { cluster_id: props.value, status: 'unknown', reason: 'missing', message: '原集群不可用，请重新选择' }, disabled: true })
   return values

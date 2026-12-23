@@ -10,7 +10,7 @@ const catalog=ref<K3dImageCatalog>(),loading=ref(false),error=ref('')
 let request:AbortController|undefined,generation=0
 const source=computed(()=>props.value.image_source??'domestic')
 const versions=computed(()=>k3dImagesForArchitecture(catalog.value,props.architecture))
-const options=computed(()=>versions.value.map(item=>({value:item.image,label:`${item.tag} · ${item.platforms.join('、')}`})))
+const options=computed(()=>versions.value.map(item=>({value:item.image,tag:item.tag,platforms:item.platforms,label:[item.tag,...item.platforms].join(' ')})))
 const valid=computed(()=>source.value==='custom'?validK3dImage(props.value.image):!loading.value&&!error.value&&catalog.value?.source===source.value&&versions.value.some(item=>item.image===props.value.image))
 watch(valid,value=>emit('valid',value),{immediate:true})
 function updateImage(image:string|undefined) {
@@ -53,7 +53,7 @@ onBeforeUnmount(()=>{generation++;request?.abort()})
         <a-input :value="value.image" aria-label="Docker K3s 镜像地址" :disabled="disabled" :maxlength="512" placeholder="registry.example.com/rancher/k3s:v1.37.1-k3s1" @update:value="updateImage" />
       </a-form-item>
       <a-form-item v-else label="可安装版本" required>
-        <div class="image-version-controls"><a-select :value="value.image||undefined" aria-label="K3s 可安装版本" :disabled="disabled||loading" :loading="loading" :options="options" show-search option-filter-prop="label" placeholder="选择 K3s 镜像版本" @update:value="updateImage" /><a-button aria-label="重新读取 K3s 镜像版本" title="重新读取版本" :disabled="disabled||loading" :class="{'is-busy':loading}" :aria-busy="loading" @click="load"><RefreshCw :size="14" /></a-button></div>
+        <div class="image-version-controls"><a-select :value="value.image||undefined" aria-label="K3s 可安装版本" :disabled="disabled||loading" :loading="loading" :options="options" show-search option-filter-prop="label" placeholder="选择 K3s 镜像版本" @update:value="updateImage"><template #option="{ tag, platforms }"><span class="edo-meta">{{ tag }}<span v-for="platform in platforms" :key="platform" class="edo-tag">{{ platform }}</span></span></template></a-select><a-button aria-label="重新读取 K3s 镜像版本" title="重新读取版本" :disabled="disabled||loading" :class="{'is-busy':loading}" :aria-busy="loading" @click="load"><RefreshCw :size="14" /></a-button></div>
         <p v-if="loading" class="image-status" role="status">正在读取{{ source==='domestic'?'国内源':'Docker Hub' }}版本…</p>
         <p v-else-if="error" class="image-error" role="alert">{{ error }}</p>
         <p v-else-if="!versions.length" class="image-status" role="status">{{ architecture?`当前来源没有适用于 linux/${architecture} 的版本`:'当前来源暂无可安装版本' }}，可切换来源或手动填写。</p>

@@ -5,7 +5,7 @@ import { apiErrorMessage } from '@/api/resources'
 import { composeRuntimeStatus } from '@/utils/composeRuntime'
 import { formatDateTime } from '@/utils/time'
 
-interface HistoryRow { id:string; location:string; source:string; deployedAt:string; removedAt?:string }
+interface HistoryRow { id:string; location:string[]; source:string; deployedAt:string; removedAt?:string }
 interface Observation { collected_at:string|null; state?:string; running:boolean }
 const props=defineProps<{rows:HistoryRow[];scopeKey:string}>()
 const open=ref(false), revision=ref(0)
@@ -42,11 +42,11 @@ function observedLabel(value:Observation){
   <summary>历史部署位置 <span>{{ rows.length }}</span></summary>
   <ul v-if="open">
    <li v-for="row in rows" :key="row.id">
-    <div><strong>{{ row.location }}</strong><span v-if="row.source">{{ row.source }}</span></div>
+    <div><strong class="edo-meta"><span v-for="(place,index) in row.location" :key="index" :class="{'edo-tag':index>0}">{{ place }}</span></strong><span v-if="row.source">{{ row.source }}</span></div>
     <div><span>最后部署 <time :datetime="row.deployedAt">{{ formatDateTime(row.deployedAt) }}</time></span>
      <span v-if="row.removedAt">实例已移除</span>
      <span v-if="errors[row.id]">{{ errors[row.id] }} <button type="button" @click="revision++">重试</button></span>
-     <span v-else-if="observations[row.id]?.collected_at">上次同步为{{ observedLabel(observations[row.id]) }} · <time :datetime="observations[row.id].collected_at!">{{ formatDateTime(observations[row.id].collected_at!) }}</time></span>
+     <span v-else-if="observations[row.id]?.collected_at" class="edo-meta">上次同步<span class="edo-tag">{{ observedLabel(observations[row.id]) }}</span><time :datetime="observations[row.id].collected_at!">{{ formatDateTime(observations[row.id].collected_at!) }}</time></span>
      <span v-else>{{ observations[row.id]?'暂无同步记录':'正在读取同步记录…' }}</span>
     </div>
    </li>

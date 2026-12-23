@@ -48,7 +48,7 @@ test('原生KubeSelect精确转发候选原类型，拒绝未知选项、禁用�
  choose('20');assert.deepEqual(events,[{name:'update:value',args:[20]}]);assert.equal(typeof events[0].args[0],'number')
  choose('50');choose('999');assert.equal(events.length,1)
  props.disabled=true;choose('10');assert.equal(events.length,1)
- props.disabled=false;props.options=[{value:'app',label:'app · 容器'},{value:'init',label:'init · Init 容器'},{value:'10',label:'字符串编号'},{value:'',label:'全部状态'}]
+ props.disabled=false;props.options=[{value:'app',label:'app (容器)'},{value:'init',label:'init (Init 容器)'},{value:'10',label:'字符串编号'},{value:'',label:'全部状态'}]
  choose('init');assert.deepEqual(events.at(-1),{name:'update:value',args:['init']})
  choose('10');assert.equal(events.at(-1).args[0],'10');assert.equal(typeof events.at(-1).args[0],'string')
  choose('');assert.deepEqual(events.at(-1),{name:'update:value',args:['']})

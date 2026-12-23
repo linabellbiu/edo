@@ -1,0 +1,49 @@
+/* 目标名称和属性各自成组，窄屏按完整标签换行。 */
+.edo-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px var(--edo-tabs-item-gap, 6px);
+  max-width: 100%;
+  min-width: 0;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+
+.edo-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: color-mix(in srgb, var(--edo-text) 76%, var(--edo-muted));
+  background: color-mix(in srgb, var(--edo-muted) 10%, var(--edo-surface));
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  vertical-align: middle;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.edo-tag > svg { flex: none; }
+.edo-tag > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.edo-tag:focus-visible { outline: 2px solid var(--edo-button-focus); outline-offset: 2px; }
+.edo-tag[data-tone="info"] { color: var(--edo-button-soft-blue-text); background: var(--edo-button-soft-blue-bg); }
+.edo-tag[data-tone="success"] { color: var(--edo-button-soft-green-text); background: var(--edo-button-soft-green-bg); }
+.edo-tag[data-tone="warning"] { color: var(--edo-button-soft-amber-text); background: var(--edo-button-soft-amber-bg); }
+.edo-tag[data-tone="danger"] {
+  color: color-mix(in srgb, var(--edo-button-danger-text) 82%, var(--edo-text));
+  background: color-mix(in srgb, var(--edo-button-danger-bg) 10%, var(--edo-surface));
+}
+
+.ant-select-selection-item .edo-meta { flex-wrap: nowrap; white-space: nowrap; }
+.ant-select-selection-item .edo-meta > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ant-select-selection-item .edo-meta > .edo-tag { flex: none; max-width: 45%; }
+
+.ant-modal-title:has(.edo-meta) { padding-inline-end: 24px; }
+.ant-drawer-title:has(.edo-meta) { min-width: 0; }

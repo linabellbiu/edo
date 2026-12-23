@@ -40,7 +40,8 @@ test('分配目录固定应用与所属项目，回显全部原分配，不允�
   const h = await harness(t)
   assert.equal(h.requests[0].path, '/applications/app-a/project-assignments')
   assert.equal(h.requests[0].options.headers['X-EDO-Project-ID'], 'project-a')
-  assert.equal(h.state.ownerName.value, '所属项目 · 工程部门')
+  assert.equal(h.state.owner.value.name, '所属项目')
+  assert.equal(h.state.departmentLabel(h.state.owner.value), '工程部门')
   assert.deepEqual(h.state.selectedProjectIDs.value, ['missing', 'project-b', 'retained'])
   assert.equal(h.state.projectRows.value.some(item => item.id === 'project-a'), false)
   assert.equal(h.state.projectRows.value.find(item => item.id === 'missing').unavailable, true)
@@ -100,7 +101,7 @@ test('Projects 入口只选择当前所属项目的应用，共享可读应用�
 test('系统超管在分配项目中管理原应用分配，保持访问项目、所属项目与版本各自准确', async t => {
   const ownerSnapshot = () => ({ ...snapshot(), application: { ...snapshot().application, owner_project: { id: 'owner-project', name: '原所属项目' } } })
   const h = await harness(t, { superuser: true, permissions: [], get: async () => ({ data: ownerSnapshot() }), put: async (_path, body) => ({ data: { ...ownerSnapshot(), assigned_project_ids: body.project_ids, revision: 'revision-2' } }) })
-  assert.equal(h.state.ownerName.value, '原所属项目')
+  assert.equal(h.state.owner.value.name, '原所属项目')
   h.state.toggleProject('project-c', true)
   assert.equal(h.state.canSave.value, true)
   await h.state.save()
@@ -167,7 +168,8 @@ test('等价身份刷新保留分配草稿，项目名称与部门仅用于展�
   const h = await harness(t); h.state.toggleProject('project-c', true); const before = h.requests.length
   h.auth.user = { ...h.auth.user, permissions: [...h.auth.user.permissions] }; await settle()
   assert.equal(h.props.open, true); assert.equal(h.state.canSave.value, true); assert.equal(h.requests.length, before)
-  assert.equal(h.state.projectLabel({ id: 'id', name: '项目', department_name: '部门' }), '项目 · 部门')
+  assert.equal(h.state.projectLabel({ id: 'id', name: '项目', department_name: '部门' }), '项目 部门')
+  assert.equal(h.state.departmentLabel({ id: 'default', name: '项目', is_default: true }), 'workspace.global')
 })
 
 test('界面使用分配语义与多选项目，不保留迁移资源选择、依赖检测或删行行为', () => {

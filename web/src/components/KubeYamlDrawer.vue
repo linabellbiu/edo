@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, h, onBeforeUnmount, ref, watch } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import client from '@/api/client'
@@ -71,7 +71,7 @@ function save() {
     }
     confirming.value=false;confirmation=undefined
   }
-  dialog=Modal.confirm({title:t('yamlEditor.confirm'),content:t('yamlEditor.confirmHint',{kind:props.type.kind,name:props.object.metadata.name}),okText:t('yamlEditor.save'),cancelText:t('yamlEditor.cancel'),...interactive,onCancel:cancel,afterClose:cancel,onOk:async()=>{
+  dialog=Modal.confirm({title:t('yamlEditor.confirm'),content:h('div', [h('span',{class:'edo-meta'},[h('span',{class:'edo-tag'},props.type.kind),props.object.metadata.name]),h('p',t('yamlEditor.confirmHint'))]),okText:t('yamlEditor.save'),cancelText:t('yamlEditor.cancel'),...interactive,onCancel:cancel,afterClose:cancel,onOk:async()=>{
     if(!isCurrent()||pending)return
     pending=true
     dialog.update?.({cancelButtonProps:{disabled:true},keyboard:false,maskClosable:false,closable:false})
@@ -86,12 +86,12 @@ function save() {
 </script>
 
 <template>
-  <a-drawer :open="open" :title="`${t('yamlEditor.edit')} · ${object.metadata.name}`" width="min(1120px, 96vw)" :closable="!locked" :mask-closable="!locked" :keyboard="!locked" :body-style="{padding:'16px'}" @close="close">
+  <a-drawer :open="open" :title="t('yamlEditor.edit')" width="min(1120px, 96vw)" :closable="!locked" :mask-closable="!locked" :keyboard="!locked" :body-style="{padding:'16px'}" @close="close">
     <div class="yaml-edit-context"><a-tag>{{ type.kind }}</a-tag><span>{{ object.metadata.namespace ?? '—' }} / {{ object.metadata.name }}</span></div>
     <p class="yaml-hint">{{ t('yamlEditor.editHint') }}</p>
     <div class="yaml-toolbar"><a-button size="small" :disabled="locked" @click="format">{{ t('yamlEditor.format') }}</a-button><a-button size="small" :loading="checking" :disabled="!allowed||working||confirming||Boolean(result.issues.length)" @click="checkCluster()">{{ t('yamlEditor.clusterCheck') }}</a-button><span role="status" :class="['yaml-check-state',{invalid:result.issues.length}]">{{ t(result.issues.length?'yamlEditor.errors':'yamlEditor.syntaxOK',{count:result.issues.length}) }}</span></div>
     <YamlCodeEditor v-if="open" ref="editor" :model-value="source" :issues="result.issues" :readonly="locked" @update:model-value="source=$event" @format="format" />
-    <ul v-if="result.issues.length" class="yaml-errors" aria-live="polite"><li v-for="(issue,index) in result.issues" :key="index"><button @click="editor?.focusIssue(issue)">{{ t('yamlEditor.line',{line:issue.line,column:issue.column}) }} · {{ t(`yamlEditor.error.${issue.code}`) }}</button></li></ul>
+    <ul v-if="result.issues.length" class="yaml-errors" aria-live="polite"><li v-for="(issue,index) in result.issues" :key="index"><button class="edo-meta" @click="editor?.focusIssue(issue)"><span class="edo-tag" data-tone="danger">{{ t('yamlEditor.line',{line:issue.line,column:issue.column}) }}</span>{{ t(`yamlEditor.error.${issue.code}`) }}</button></li></ul>
     <a-alert v-if="checkStatus" type="success" show-icon :message="checkStatus" class="yaml-alert" /><a-alert v-if="error" type="error" show-icon :message="error" class="yaml-alert" />
     <p class="yaml-hint">{{ t('yamlEditor.checkHint') }}</p>
     <template #footer><div class="yaml-footer"><a-button :disabled="locked" @click="close">{{ t('yamlEditor.cancel') }}</a-button><a-button type="primary" :loading="working" :disabled="!allowed||locked||Boolean(result.issues.length)||source===initial" @click="save">{{ t('yamlEditor.save') }}</a-button></div></template>

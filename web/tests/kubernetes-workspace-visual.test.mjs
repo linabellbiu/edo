@@ -188,7 +188,13 @@ test('资源配额分别呈现配置、生效和实际用量，更新上限时�
   spec: { hard: { pods: '8', 'requests.cpu': '2' }, scopes: ['NotBestEffort'] },
   status: { hard: { pods: '5' }, used: { pods: '0' } } }
  const cell = presentation.resourceCells(object, translate).quotaUsage
- assert.equal(cell.text, 'pods 0 / 5 · requests.cpu — / —')
+ assert.equal(cell.text, 'pods 0 / 5 requests.cpu — / —')
+ assert.deepEqual(cell.tags, ['pods 0 / 5', 'requests.cpu — / —'])
+ const usage = await renderComponent('KubeResourceCell', {cell})
+ assert.equal(usage.match(/class="edo-tag"/g)?.length, 2)
+ assert.match(usage, /<span>pods 0 \/ 5<\/span>/)
+ assert.match(usage, /<span>requests\.cpu — \/ —<\/span>/)
+ assert.doesNotMatch(usage, /\u00b7/)
  assert.match(cell.secondary, /pods 8/)
  const html = await renderComponent('KubeResourceDetails', { object, type: api.kubeTypes.find(item => item.kind === 'ResourceQuota'), canFollow: () => false })
  assert.match(html, /<th scope="row">pods<\/th><td>0<\/td><td>5<\/td><td>8<\/td>/)

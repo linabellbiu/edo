@@ -50,7 +50,7 @@ const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '
 await router.push('/kubernetes?view=workloads&resource=pods')
 createApp({ render: () => h(ConfigProvider, null, () => [
   h('header', { style: 'padding:12px;display:flex;align-items:center;gap:16px' }, [
-    h('span', '隔离数据 · 多集群范围与同名资源'),
+    h('span', '使用隔离数据验证多集群范围与同名资源'),
     h('button',{type:'button',onClick:()=>router.push({query:{...router.currentRoute.value.query,view:'overview',resource:undefined}})},'查看总览'),
     h('button', { type: 'button', onClick: () => router.push({query:{...router.currentRoute.value.query,view:'nodes',resource:'nodes'}}) }, '查看节点'),
     h('button', { type: 'button', onClick: () => router.push({query:{...router.currentRoute.value.query,view:'workloads',resource:'pods'}}) }, '返回工作负载'),

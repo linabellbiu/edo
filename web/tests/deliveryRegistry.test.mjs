@@ -52,7 +52,8 @@ test('Docker 与 Compose 仅预填已授权的构建仓库，提交时明确保�
     const { state: s, requests, posts } = await delivery(t, { kind })
     assert.deepEqual(s.registryOptions.value.map(option => option.value), ['push', 'pull'])
     assert.equal(s.deploymentRegistry.value, 'push')
-    assert.equal(s.buildHint.value, '构建仓库 · linux/amd64')
+    assert.equal(s.buildHint.value, '构建仓库')
+    assert.equal(s.selectedBuild.value.platform, 'linux/amd64')
     s.form.plan = 'removed'
     assert.equal(s.deploymentRegistry.value, undefined)
     s.form.plan = 'saved'

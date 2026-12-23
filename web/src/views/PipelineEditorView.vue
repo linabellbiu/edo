@@ -780,7 +780,7 @@ function payload(activate: boolean, taskID = '') {
 
 const domainTaskAllowed = computed(() => Boolean(applicationID.value && workflow.value?.id && auth.canAny(['application.read']) &&
   (auth.user?.is_superuser || !operationResources.restricts())))
-function domainDeployments(stageID: string): DomainDeploymentChoice[] {
+function domainDeployments(stageID: string): Array<DomainDeploymentChoice & { stageName: string }> {
   const index = stages.value.findIndex(stage => stage.id === stageID)
   if (index <= 0) return []
   return stages.value.slice(0,index).flatMap(stage => stage.tasks.flatMap(node => {
@@ -789,7 +789,7 @@ function domainDeployments(stageID: string): DomainDeploymentChoice[] {
     if (!plan || !['docker','compose','compose_stack'].includes(plan.kind)) return []
     const target = plan.deployment_target
     const hostIDs = [...new Set(target?.host_ids?.length ? target.host_ids : target?.host_id ? [target.host_id] : [])]
-    return [{id:node.id, name:stage.name+' · '+node.name, hostIDs, kind:plan.kind}]
+    return [{id:node.id, name:node.name, stageName:stage.name, hostIDs, kind:plan.kind}]
   }))
 }
 const libraryDeployments = computed(() => domainDeployments(libraryStageID.value))
@@ -1452,14 +1452,14 @@ function priorBuildTaskLabels(taskID:string){
  const labels:Record<string,string>={}
  for(const [stageIndex,stage] of stages.value.entries()){
   if(stage.tasks.some(node=>node.id===taskID))break
-  stage.tasks.forEach((node,index)=>{if(node.type==='build')labels[node.id]=`${node.name} · 阶段 ${stageIndex+1} ${stage.name} / 任务 ${index+1}`})
+  stage.tasks.forEach((node,index)=>{if(node.type==='build')labels[node.id]=`${node.name}（阶段 ${stageIndex+1} ${stage.name}，任务 ${index+1}）`})
  }
  return labels
 }
 function taskSummary(node: WorkflowNode) {
   if (node.type === 'build') {
     const plan = node.config.inline_build || buildPlans.value.find(item => item.id === node.config.build_plan_id)
-    if(node.config.inline_build)return plan?.kind==='dockerfile'?`镜像构建：${plan.dockerfile_path||'Dockerfile'} · ${plan.context_path||'.'}`:'自定义构建'
+    if(node.config.inline_build)return plan?.kind==='dockerfile'?`使用 ${plan.dockerfile_path||'Dockerfile'} 构建，上下文为 ${plan.context_path||'.'}`:'自定义构建'
     const summary = `构建方案：${plan?.name || (node.config.build_plan_id ? resourceReferenceLabel('buildPlans', '原方案不可用') : '未选择')}`
     if (!node.config.toolchain_language || !node.config.toolchain_version) return summary
     return `${summary}；版本：${toolchainName(node.config.toolchain_language)} ${node.config.toolchain_version}`
@@ -1472,7 +1472,9 @@ function taskSummary(node: WorkflowNode) {
   }
   if (node.type === 'register_domain') {
     const deployment = allNodes.value.find(item => item.id === node.config.domain?.deploy_node_id)
-    return [deployment?.name, node.config.domain?.label].filter(Boolean).join(' · ') || taskMeta.register_domain.hint
+    const prefix = node.config.domain?.label
+    if (deployment?.name && prefix) return `为 ${deployment.name} 注册子域 ${prefix}`
+    return prefix || deployment?.name || taskMeta.register_domain.hint
   }
   if (node.type === 'deploy') {
     if(node.config.inline_deployment_plan)return deploymentKindNames[node.config.inline_deployment_plan.kind]
@@ -1492,11 +1494,11 @@ function deploymentPlanOptions(taskID: string) {
   const options=items.map(item => ({
     value: item.id,
     label: item.id===currentID?currentNode?.config.deployment_override?.plan_snapshot?.name||item.name:item.name,
-    detail: !item.deployment_target_id && !item.deployment_target && item.kind !== 'kubernetes'
-      ? `${deploymentKindNames[item.kind]} · 套用后选择执行目标` : `部署方式：${deploymentKindNames[item.kind]}`,
+    platform: deploymentKindNames[item.kind],
+    detail: !item.deployment_target_id && !item.deployment_target && item.kind !== 'kubernetes' ? '套用后选择执行目标' : '',
     disabled: !selectableIDs.has(item.id)||!canSelectApplicationPlan('deployment_plans',item.id),
   }))
-  if(currentID&&!current)options.unshift({value:currentID,label:canReadDeploymentPlan.value?resourceReferenceLabel('deploymentPlans','原部署方案不可用'):'无权查看原部署方案',detail:'',disabled:true})
+  if(currentID&&!current)options.unshift({value:currentID,label:canReadDeploymentPlan.value?resourceReferenceLabel('deploymentPlans','原部署方案不可用'):'无权查看原部署方案',platform:'',detail:'',disabled:true})
   return options
 }
 
@@ -2219,7 +2221,14 @@ onBeforeRouteLeave(async () => {
             <template v-else-if="selectedNode.type === 'deploy'">
               <h3 class="task-section-heading"><Layers3 :size="15" aria-hidden="true" />任务信息</h3>
               <a-form-item label="配置来源"><a-radio-group :value="deploymentSource(selectedNode)" :disabled="!canEdit" :options="[{value:'inline',label:'自定义方案'},{value:'plan',label:'选择部署方案'}]" @update:value="changeDeploymentSource($event)"/></a-form-item>
-              <a-form-item v-if="deploymentSource(selectedNode)==='plan'"><template #label><span class="linked-deployment-label">部署方案<a-button v-if="selectedNode.config.deployment_plan_id" type="link" size="small" :disabled="!canEdit||!canReadDeploymentPlan" @click="unlockDeploymentPlanSelection">更换方案</a-button><a-button v-if="canCreateDeploymentPlan" type="link" size="small" :disabled="!canEdit" @click="createDeploymentPlan">新建方案</a-button><a v-if="canModifyDeploymentPlan" :href="'/deployment-plans?plan='+encodeURIComponent(selectedLibraryDeploymentPlan?.id||'')+'&amp;edit=1'" aria-label="修改通用部署方案" @click.prevent="modifyLinkedDeploymentPlan">修改方案</a></span></template><a-select :value="selectedNode.config.deployment_plan_id||undefined" :options="deploymentPlanOptions(selectedNode.id)" :loading="resourceStates.deploymentPlans.loading" show-search option-filter-prop="label" :disabled="!canEdit||!canReadDeploymentPlan||!resourceChoicesReady('deploymentPlans')||Boolean(selectedNode.config.deployment_plan_id&&changingDeploymentPlanNodeID!==selectedNode.id)" placeholder="选择通用部署方案" @update:value="changeLibraryDeploymentPlan(String($event))"/></a-form-item>
+              <a-form-item v-if="deploymentSource(selectedNode)==='plan'"><template #label><span class="linked-deployment-label">部署方案<a-button v-if="selectedNode.config.deployment_plan_id" type="link" size="small" :disabled="!canEdit||!canReadDeploymentPlan" @click="unlockDeploymentPlanSelection">更换方案</a-button><a-button v-if="canCreateDeploymentPlan" type="link" size="small" :disabled="!canEdit" @click="createDeploymentPlan">新建方案</a-button><a v-if="canModifyDeploymentPlan" :href="'/deployment-plans?plan='+encodeURIComponent(selectedLibraryDeploymentPlan?.id||'')+'&amp;edit=1'" aria-label="修改通用部署方案" @click.prevent="modifyLinkedDeploymentPlan">修改方案</a></span></template><a-select :value="selectedNode.config.deployment_plan_id||undefined" :options="deploymentPlanOptions(selectedNode.id)" :loading="resourceStates.deploymentPlans.loading" show-search option-filter-prop="label" :disabled="!canEdit||!canReadDeploymentPlan||!resourceChoicesReady('deploymentPlans')||Boolean(selectedNode.config.deployment_plan_id&&changingDeploymentPlanNodeID!==selectedNode.id)" placeholder="选择通用部署方案" @update:value="changeLibraryDeploymentPlan(String($event))">
+                <template #option="{label,platform,detail}">
+                  <span class="named-option">
+                    <span class="edo-meta"><strong>{{label}}</strong><span v-if="platform" class="edo-tag">{{platform}}</span></span>
+                    <small v-if="detail">{{detail}}</small>
+                  </span>
+                </template>
+              </a-select></a-form-item>
 
               <PipelineDeployFields @invalid="deploymentFieldError" @validation-change="deploymentValidationChanged" v-if="selectedNode.config.inline_deployment_plan&&['script','compose_stack','kubernetes'].includes(selectedNode.config.inline_deployment_plan.kind)" :key="selectedNode.id" :node="selectedNode" :disabled="!canUpdate" :applicationID="applicationID" :applicationName="editorApplication?.name" :branch="sources[0]?.config.branch" :build-nodes="priorBuildTasks(selectedNode.id)" :build-task-labels="priorBuildTaskLabels(selectedNode.id)" :build-plans="buildPlans" :basic-info-target="deploymentBasicInfo" @change="updateSelectedNode({},$event)"/>
               <template v-else-if="selectedNode.config.inline_deployment_plan">

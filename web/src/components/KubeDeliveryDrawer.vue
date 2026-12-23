@@ -138,7 +138,9 @@ async function change(action:Action,confirm=false){
    <p class="delivery-note">{{ helm?'读取 Flux HelmRelease v2，可为同命名空间的 HelmRepository 切换 Chart 版本。':'读取 Argo Rollouts v1alpha1，沿用现有蓝绿或金丝雀策略。' }}</p>
    <div role="status" class="delivery-state">{{ error||(stale?'最近同步失败，当前快照已过期':pending&&!results.length?'正在读取发布快照':namespace&&!results.length?'没有匹配的发布资源':'') }}</div>
    <a-form-item :label="helm?'HelmRelease':'Rollout'">
-    <KubeEditorSelect active show-search v-model:value="selectedUID" option-filter-prop="label" :disabled="locked||!namespace" :options="results.map(row=>({value:row.metadata.uid,label:row.metadata.name+' · '+describe(row)}))" placeholder="选择发布资源"/>
+    <KubeEditorSelect active show-search v-model:value="selectedUID" option-filter-prop="label" :disabled="locked||!namespace" :options="results.map(row=>({value:row.metadata.uid,label:row.metadata.name+' '+describe(row),resource:row}))" placeholder="选择发布资源">
+     <template #option="{resource: row}"><span class="edo-meta">{{ row.metadata.name }}<span class="edo-tag">{{ describe(row) }}</span></span></template>
+    </KubeEditorSelect>
    </a-form-item>
    <template v-if="selected">
     <dl class="delivery-summary">
@@ -147,7 +149,7 @@ async function change(action:Action,confirm=false){
       <dt>Chart</dt><dd>{{ selected.repository||'—' }} / {{ selected.chart||'—' }}</dd>
       <dt>目标版本</dt><dd>{{ selected.version||'仓库默认' }}</dd>
       <dt>最近尝试</dt><dd>{{ selected.attempted||'—' }}</dd>
-      <dt>发布历史</dt><dd>{{ selected.history?.map(row=>row.version+' · '+row.status).join('，')||'—' }}</dd>
+      <dt>发布历史</dt><dd><template v-if="selected.history?.length"><div v-for="(row,index) in selected.history" :key="index"><span class="edo-meta">{{ row.version }}<span class="edo-tag">{{ row.status }}</span></span></div></template><template v-else>—</template></dd>
      </template>
      <template v-else>
       <dt>发布策略</dt><dd>{{ selected.strategy==='blueGreen'?'蓝绿':selected.strategy==='canary'?'金丝雀':'未知' }}</dd>
@@ -160,7 +162,7 @@ async function change(action:Action,confirm=false){
        <dt>当前步骤</dt><dd>{{ selected.steps?Math.min((selected.step??0)+1,selected.steps)+' / '+selected.steps:'—' }}</dd>
        <template v-if="selected.weight!==undefined"><dt>控制器权重</dt><dd>{{ selected.weight }}%</dd></template>
       </template>
-      <dt>容器镜像</dt><dd><div v-for="row in selected.containers" :key="row.name">{{ row.name }} · {{ row.image }}</div></dd>
+      <dt>容器镜像</dt><dd><div v-for="row in selected.containers" :key="row.name"><span class="edo-meta"><span class="edo-tag">{{ row.name }}</span>{{ row.image }}</span></div></dd>
      </template>
     </dl>
     <template v-if="canUpdate&&selected.canChange">
@@ -173,7 +175,9 @@ async function change(action:Action,confirm=false){
     </template>
    </template>
   </a-form>
-  <a-alert v-if="preview" type="warning" show-icon :message="actions[preview.body.action]+' · '+clusterName+' / '+namespace+' / '+preview.name" :description="preview.body.action==='abort'?'控制器将停止推进并恢复稳定版本流量，目标镜像配置仍会保留。':preview.body.action==='promote'?'将结束当前暂停点，继续执行已配置的发布策略。':'已通过集群预检，确认后将发布 '+preview.body.version"/>
+  <a-alert v-if="preview" type="warning" show-icon :description="preview.body.action==='abort'?'控制器将停止推进并恢复稳定版本流量，目标镜像配置仍会保留。':preview.body.action==='promote'?'将结束当前暂停点，继续执行已配置的发布策略。':'已通过集群预检，确认后将发布 '+preview.body.version">
+   <template #message><span class="edo-meta">{{ actions[preview.body.action] }}<span class="edo-tag">{{ clusterName }}</span><span class="edo-tag">{{ namespace }}</span>{{ preview.name }}</span></template>
+  </a-alert>
   <template #footer>
    <div class="edo-drawer-actions">
     <template v-if="preview">

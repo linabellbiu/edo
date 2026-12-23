@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
-import { Check } from 'lucide-vue-next'
+import { Check, GitBranch, GitCommitHorizontal } from 'lucide-vue-next'
 import client from '@/api/client'
 import { apiErrorMessage } from '@/api/resources'
 import RuntimeBrandIcon from '@/components/RuntimeBrandIcon.vue'
@@ -125,7 +125,11 @@ async function create(){
    </div>
    <div v-if="selectedApp && canDetect" class="market-detection">
     <a-button size="small" :disabled="saving" :loading="detecting" @click="detect">{{ profile||detectError?'重新识别':'识别仓库' }}</a-button>
-    <span v-if="profile">{{ profile.ref }} · {{ profile.commit_sha.slice(0,8) }} · {{ detectedFiles || '未识别到 Dockerfile 或 Compose 文件' }}</span>
+    <span v-if="profile" class="edo-meta">
+     <span class="edo-tag"><GitBranch :size="13" aria-hidden="true"/>{{ profile.ref }}</span>
+     <code class="edo-tag" :title="profile.commit_sha"><GitCommitHorizontal :size="14" aria-hidden="true"/>{{ profile.commit_sha.slice(0,8) }}</code>
+     <span>{{ detectedFiles || '未识别到 Dockerfile 或 Compose 文件' }}</span>
+    </span>
     <span v-else-if="detectError" role="alert">{{ detectError }}</span>
    </div>
    <div class="market-filters">
@@ -147,7 +151,7 @@ async function create(){
    </div>
    <div v-if="projectOptions.length" class="market-grid" role="group" aria-label="项目模板">
     <button v-for="item in projectOptions" :key="item.key" type="button" class="market-option" :aria-pressed="selected===item.key" :disabled="saving" @click="selected=item.key">
-     <span>项目模板 · v{{ item.revision }}</span>
+     <span class="edo-meta">项目模板<span class="edo-tag">v{{ item.revision }}</span></span>
      <strong>{{ item.name }}</strong>
      <span>{{ item.steps.join(' → ') || '仅代码源' }}</span>
     </button>

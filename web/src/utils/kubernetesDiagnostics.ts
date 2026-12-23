@@ -3,12 +3,12 @@ export function podRuntimeContainers(pod:KubeObject){
  return [['containers','containerStatuses','app'],['initContainers','initContainerStatuses','init'],['ephemeralContainers','ephemeralContainerStatuses','ephemeral']].flatMap(([spec,status,kind])=>(pod.spec?.[spec!]??[]).map((c:KubeObject)=>({...c,containerKind:kind,runtime:(pod.status?.[status!]??[]).find((s:KubeObject)=>s.name===c.name)})))
 }
 export function podLifecycle(pod:KubeObject){
- const points:Array<{key:string;at:string;reason:string;status?:string}>=[]
+ const points:Array<{key:string;at:string;reason:string;exitCode?:number|string;status?:string}>=[]
  if(pod.metadata?.creationTimestamp)points.push({key:'created',at:pod.metadata.creationTimestamp,reason:'',status:'True'})
  for(const c of pod.status?.conditions??[])if(c.lastTransitionTime)points.push({key:c.type,at:c.lastTransitionTime,reason:c.reason??'',status:c.status})
  for(const c of podRuntimeContainers(pod))for(const [key,state] of [['current',c.runtime?.state],['previous',c.runtime?.lastState]] as const){
   if(state?.running?.startedAt)points.push({key:`${c.name} / ${key} / started`,at:state.running.startedAt,reason:'',status:'True'})
-  if(state?.terminated){const exit=state.terminated;for(const field of ['startedAt','finishedAt'])if(exit[field])points.push({key:`${c.name} / ${key} / ${field}`,at:exit[field],reason:`${exit.reason??''} · exit ${exit.exitCode??'—'}`,status:exit.exitCode===0?'True':'False'})}
+  if(state?.terminated){const exit=state.terminated;for(const field of ['startedAt','finishedAt'])if(exit[field])points.push({key:`${c.name} / ${key} / ${field}`,at:exit[field],reason:exit.reason??'',exitCode:exit.exitCode??'—',status:exit.exitCode===0?'True':'False'})}
  }
  if(pod.metadata?.deletionTimestamp)points.push({key:'deleting',at:pod.metadata.deletionTimestamp,reason:'',status:'False'})
  return points.filter(p=>Number.isFinite(Date.parse(p.at))).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at))

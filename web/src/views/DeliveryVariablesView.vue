@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, getCurrentInstance, onBeforeUnmount, onMounted, reactive, ref, watch, useId } from 'vue'
 import { Modal, message } from 'ant-design-vue'
-import { Plus, RefreshCw } from 'lucide-vue-next'
+import { Boxes, EyeOff, Plus, RefreshCw, Server } from 'lucide-vue-next'
 import client from '@/api/client'
 import { apiErrorMessage, type ResourceRecord } from '@/api/resources'
 import { useAuthStore } from '@/stores/auth'
@@ -376,9 +376,18 @@ onBeforeUnmount(() => { disposed = true; generation++; revision++; listControlle
     </div>
     <ResourceTable :rows="filtered" :details="false" :columns="columns" :loading="loading">
       <template #cell-name="{ row }"><strong>{{ embedded && row.kind === 'env_text' ? '环境变量（文本）' : row.name }}</strong><small v-if="row.description" class="variable-description">{{ row.description }}</small></template>
-      <template #cell-usage="{ row }">{{ isConfigKind(row.kind as string) ? '配置文件' : row.usage === 'build' ? '构建与检查' : '运行与部署' }}<small class="variable-description">{{ variableKindLabel(row.kind as DeliveryVariableKind) }}</small></template>
-      <template #cell-scope="{ row }">{{ row.application_id ? (applicationNames[row.application_id as string] || '指定应用') : '当前项目共享' }} · {{ row.environment_id ? (environmentNames[row.environment_id as string] || '指定主机组') : '全部主机组' }}</template>
-      <template #cell-is_secret="{ row }"><a-tag :color="row.is_secret ? 'gold' : 'default'">{{ row.is_secret ? '密钥 · 已隐藏' : isConfigKind(row.kind as string) ? '普通配置' : '普通变量' }}</a-tag><small v-if="!row.is_secret && row.kind === 'env'" class="variable-description">{{ row.value || '空值' }}</small></template>
+      <template #cell-usage="{ row }">
+        <span class="edo-meta">{{ isConfigKind(row.kind as string) ? '配置文件' : row.usage === 'build' ? '构建与检查' : '运行与部署' }}
+          <span class="edo-tag">{{ variableKindLabel(row.kind as DeliveryVariableKind) }}</span>
+        </span>
+      </template>
+      <template #cell-scope="{ row }">
+        <span class="edo-meta">
+          <span class="edo-tag"><Boxes :size="12" role="img" aria-label="应用"/>{{ row.application_id ? (applicationNames[row.application_id as string] || '指定应用') : '当前项目共享' }}</span>
+          <span class="edo-tag"><Server :size="12" role="img" aria-label="主机组"/>{{ row.environment_id ? (environmentNames[row.environment_id as string] || '指定主机组') : '全部主机组' }}</span>
+        </span>
+      </template>
+      <template #cell-is_secret="{ row }"><span v-if="row.is_secret" class="edo-tag" data-tone="warning" title="已隐藏"><EyeOff :size="12" role="img" aria-label="已隐藏"/>密钥</span><span v-else class="edo-tag">{{ isConfigKind(row.kind as string) ? '普通配置' : '普通变量' }}</span><small v-if="!row.is_secret && row.kind === 'env'" class="variable-description">{{ row.value || '空值' }}</small></template>
       <template #cell-is_active="{ row }"><a-tag :color="row.is_active ? 'green' : 'default'">{{ row.is_active ? '已启用' : '已停用' }}</a-tag><small v-if="isConfigKind(row.kind as string)" class="variable-description">部署按需选择</small><small v-else-if="row.usage === 'deploy'" class="variable-description">{{ row.auto_deploy ? '部署自动使用' : '任务显式引用' }}</small></template>
       <template #actions="{ row }"><a-button v-if="isConfigKind(row.kind as string)" type="link" @click="showHistory(row as Variable)">历史版本</a-button><a-button v-if="can('update')" type="link" @click="edit(row as Variable)">编辑</a-button><a-button v-if="can('delete')" type="link" danger @click="remove(row as Variable)">删除</a-button></template>
     </ResourceTable></div>

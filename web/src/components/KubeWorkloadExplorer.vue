@@ -302,7 +302,7 @@ onBeforeUnmount(() => { disposed = true; revision++; request?.abort(); eventRequ
       <header><h4>历史版本</h4><span class="history-limit" title="最大历史版本数">保留上限 {{ object.spec?.revisionHistoryLimit ?? '—' }}</span><span class="column-header-action"><a-button size="small" type="text" :disabled="disabled || !readable" :aria-busy="historyLoading" :class="{ 'is-busy': historyLoading }" aria-label="刷新历史版本" @click="loadHistory"><RefreshCw :size="13" /></a-button></span></header>
       <a-alert v-if="historyError" class="column-alert" type="error" show-icon :message="historyError"><template #action><a-button size="small" :disabled="disabled" @click="loadHistory">重试</a-button></template></a-alert>
       <a-alert v-else-if="historyState==='partial' || historyState==='pods_unavailable'" class="column-alert" type="warning" show-icon :message="historyState==='partial'?'历史版本数据尚未完整加载':'暂时无法读取历史版本关联的 Pod，请核对关联 Pod 列表'" />
-      <p v-if="historySnapshot.stale" class="column-note" role="status">{{ t('k8s.snapshotStale') }}<template v-if="historySnapshot.collectedAt"> · {{ formatDateTime(historySnapshot.collectedAt) }}</template></p>
+      <p v-if="historySnapshot.stale" class="column-note" role="status"><span class="edo-meta">{{ t('k8s.snapshotStale') }}<time v-if="historySnapshot.collectedAt" class="edo-tag" :datetime="historySnapshot.collectedAt">{{ formatDateTime(historySnapshot.collectedAt) }}</time></span></p>
       <a-spin :spinning="historyLoading && historyState!=='pending'">
         <div v-if="revisions.length" class="revision-list" role="list" aria-label="ReplicaSet 历史版本">
           <div v-for="item in revisions" :key="item.uid" class="revision-entry" role="listitem" :class="{ selected: item.uid === revisionUID, current: item.current }">

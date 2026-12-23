@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import client from '@/api/client'
+import { vCopyFullText } from '@/directives/copyFullText'
 import { apiErrorMessage } from '@/api/resources'
 import { useAuthStore } from '@/stores/auth'
 import { subscribeDeliveryEvents } from '@/utils/deliveryEvents'
@@ -196,9 +197,10 @@ onBeforeUnmount(() => {
     <button v-if="active.length > inlineLimit" type="button" class="workflow-run-toggle" :aria-expanded="activeExpanded" @click="activeExpanded=!activeExpanded">{{ activeExpanded ? '收起' : `还有 ${active.length-inlineLimit} 次执行` }}</button>
   </section>
 
-  <a-drawer v-model:open="historyExpanded" :title="`${workflowName || '流水线'} · ${selectedRun ? '执行详情' : '历史记录'}`"
+  <a-drawer v-model:open="historyExpanded"
     width="min(960px, 94vw)" class="workflow-history-drawer" :body-style="{ padding: 0, overflow: 'hidden' }"
     destroy-on-close @after-open-change="historyVisibilityChanged">
+    <template #title><span class="edo-meta">{{ selectedRun ? '执行详情' : '历史记录' }}<span class="edo-tag" :title="workflowName"><span v-copy-full-text tabindex="0">{{ workflowName || '流水线' }}</span></span></span></template>
     <template #extra>
       <a-button v-if="selectedRun" size="small" @click="backToHistory">返回历史记录</a-button>
       <a-button v-else size="small" :loading="historyLoading" :disabled="!allowed" @click="load('finished')">刷新</a-button>

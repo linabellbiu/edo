@@ -64,7 +64,7 @@ const safetyMessage=computed(()=>{
       <ul class="preflight-checks"><li v-for="check in group.checks" :key="check.id"><a-tag color="red">不满足</a-tag><div><strong>{{ check.name }}</strong><p>{{ check.message }}</p></div></li></ul>
     </section>
     <details v-for="host in report.hosts.filter(host=>host.logs)" :key="`logs-${host.host_id}`" class="preflight-terminal">
-      <summary>{{ report.hosts.length>1?`${host.host_name} · `:'' }}执行日志 <SessionPopoutLink v-if="channels[host.host_id]" kind="preflight-log" :channel="channels[host.host_id]" :title="`${host.host_name} · 检测执行日志`" /></summary>
+      <summary><span class="edo-meta">执行日志<span v-if="report.hosts.length>1" class="edo-tag">{{ host.host_name }}</span></span> <SessionPopoutLink v-if="channels[host.host_id]" kind="preflight-log" :channel="channels[host.host_id]" :title="`${host.host_name} 检测执行日志`" /></summary>
       <pre tabindex="0" role="log" :aria-label="`${host.host_name} 检测执行日志`">{{ host.logs }}</pre>
     </details>
     <a class="preflight-docs" href="https://docs.k3s.io/zh/installation/configuration" target="_blank" rel="noopener noreferrer">官方安装说明</a>

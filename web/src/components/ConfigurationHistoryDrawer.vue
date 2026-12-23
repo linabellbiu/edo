@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { EyeOff } from 'lucide-vue-next'
 import client from '@/api/client'
+import { vCopyFullText } from '@/directives/copyFullText'
 import { apiErrorMessage } from '@/api/resources'
 import { useAuthStore } from '@/stores/auth'
 import { configurationFormat } from '@/utils/configText'
@@ -63,14 +65,26 @@ onBeforeUnmount(()=>{disposed=true;generation++;clear()})
 </script>
 
 <template>
-  <a-drawer :open="open" :title="`${target?.name||'配置'} · 历史版本`" width="min(1080px, 96vw)" destroy-on-close @close="close">
+  <a-drawer :open="open" width="min(1080px, 96vw)" destroy-on-close @close="close">
+    <template #title><span class="edo-meta">历史版本<span class="edo-tag" :title="target?.name"><span v-copy-full-text tabindex="0">{{ target?.name || '配置' }}</span></span></span></template>
     <section class="configuration-history" aria-label="配置历史版本">
       <a-alert v-if="!canRead()" type="warning" show-icon message="没有查看当前项目配置的权限"/>
       <template v-else>
         <a-alert v-if="error" type="error" show-icon :message="error"/>
         <a-spin :spinning="loading">
           <div class="revision-list" tabindex="0" aria-label="版本记录">
-            <table><thead><tr><th>版本</th><th>修改时间</th><th>修改人</th><th>内容</th></tr></thead><tbody><tr v-for="row in revisions" :key="row.version"><td>v{{row.version}}<a-tag v-if="row.version===currentVersion" color="blue">当前</a-tag></td><td>{{formatDate(row.created_at)}}</td><td>{{row.created_by_name||'未知用户'}}</td><td>{{row.is_secret?'密钥 · 已隐藏':'普通配置'}}</td></tr></tbody></table>
+            <table>
+              <thead><tr><th>版本</th><th>修改时间</th><th>修改人</th><th>内容</th></tr></thead>
+              <tbody><tr v-for="row in revisions" :key="row.version">
+                <td>v{{row.version}}<a-tag v-if="row.version===currentVersion" color="blue">当前</a-tag></td>
+                <td>{{formatDate(row.created_at)}}</td>
+                <td>{{row.created_by_name||'未知用户'}}</td>
+                <td>
+                  <span v-if="row.is_secret" class="edo-tag" title="密钥已隐藏" aria-label="密钥已隐藏"><EyeOff :size="13" aria-hidden="true"/>密钥</span>
+                  <span v-else class="edo-tag">普通配置</span>
+                </td>
+              </tr></tbody>
+            </table>
           </div>
           <a-empty v-if="!loading&&!revisions.length" description="暂无历史版本"/>
         </a-spin>

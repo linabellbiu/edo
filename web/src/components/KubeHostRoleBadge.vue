@@ -21,7 +21,7 @@ const description = computed(() => {
   if (association.value?.state === 'unmatched') return t('k8sTopology.hostUnmatched')
   if (!roles.value.length) return t('k8sTopology.rolesUnavailable')
   const names = data.value?.nodes.filter(item => association.value?.node_uids.includes(item.node.metadata.uid)).map(item => item.node.metadata.name).join(', ')
-  return `${kubernetesRolesText(roles.value,t)}${names ? ` · ${names}` : ''}`
+  return `${kubernetesRolesText(roles.value,t)}${names ? ` (${names})` : ''}`
 })
 let revision = 0, mounted = true, timer: ReturnType<typeof setInterval> | undefined
 async function load() {
