@@ -29,7 +29,7 @@ const columns = computed(() => [
   { key: 'provider', label: t('gitCredential.provider') },
   { key: 'auth_type', label: t('gitCredential.type') },
   { key: 'username', label: t('gitCredential.username') },
-  { key: 'secret_hint', label: t('gitCredential.secret') },
+  { key: 'secret_hint', label: t('gitCredential.secret'), width: '1%' },
   { key: 'updated_at', label: t('gitCredential.updated') },
 ])
 const providerNames: Record<string,string> = { github:'GitHub', gitlab:'GitLab', gitea:'Gitea', gitee:'Gitee', generic:'Git' }
@@ -166,8 +166,8 @@ onBeforeUnmount(clearContext)
 </template>
 
 <style scoped>
-.secret-cell { display: flex; width: clamp(220px, 26vw, 360px); align-items: center; gap: 6px; }
-.secret-cell code { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; user-select: text; }
+.secret-cell { display: flex; width: max-content; max-width: clamp(220px, 26vw, 360px); align-items: center; gap: 6px; }
+.secret-cell code { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; user-select: text; }
 .secret-cell .ant-btn { flex: none; }
 .secret-key { max-height: 9em; overflow: auto; }
 @media (max-width: 760px) {

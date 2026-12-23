@@ -147,12 +147,14 @@ test('没有项目上下文时不可创建项目令牌', async t => {
   assert.equal(h.requests.length, 0)
 })
 
-test('令牌列表仅在展开时提供完整原文复制，长凭据允许换行且不省略', () => {
+test('凭据列按内容收紧，展开后可复制完整原文，长令牌换行且不省略', () => {
   const { descriptor: view } = parse(readFileSync(new URL('../src/views/CredentialView.vue', import.meta.url), 'utf8'))
   const cell = view.template.content.match(/<template #cell-secret_hint[^>]*>([\s\S]*?)<\/template>/)[1]
   assert.match(cell, /<code v-if="revealed\[row\.id\]" v-copy-full-text[^>]*>{{ revealed\[row\.id\] }}<\/code>/)
   assert.match(cell, /<code v-else>{{ row\.secret_hint }}<\/code>/)
   const css = view.styles[0].content
+  assert.match(css, /\.secret-cell\s*\{[^}]*\bwidth:\s*max-content;[^}]*max-width:/)
+  assert.doesNotMatch(css, /\.secret-cell code\s*\{[^}]*flex(?:-grow)?:\s*1/)
   assert.match(css, /\.secret-cell code\s*\{[^}]*white-space:\s*pre-wrap/)
   assert.match(css, /\.secret-cell code\s*\{[^}]*overflow-wrap:\s*anywhere/)
   assert.doesNotMatch(css, /text-overflow:\s*ellipsis|white-space:\s*nowrap/)
