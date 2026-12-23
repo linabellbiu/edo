@@ -548,7 +548,7 @@ func normalizeBuildPlanInput(input BuildPlanInput) (BuildPlanInput, error) {
 		input.TimeoutSeconds = 1800
 	}
 	if input.Pull == nil {
-		input.Pull = boolPointer(true)
+		input.Pull = boolPointer(false)
 	}
 	if input.CacheEnabled == nil {
 		input.CacheEnabled = boolPointer(true)

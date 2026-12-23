@@ -64,7 +64,7 @@ func TestCreateBuildPlanMockCommitAndDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.ID == "" || plan.Name != "业务构建" || !plan.IsActive || !plan.Pull || !plan.CacheEnabled || plan.ConfigVersion != 1 {
+	if plan.ID == "" || plan.Name != "业务构建" || !plan.IsActive || plan.Pull || !plan.CacheEnabled || plan.ConfigVersion != 1 {
 		t.Fatalf("构建方案默认值不正确: %+v", plan)
 	}
 }

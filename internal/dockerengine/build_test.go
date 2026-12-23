@@ -249,7 +249,7 @@ func TestDockerBuildxPushArgumentsCreateMultiPlatformManifest(t *testing.T) {
 		"Dockerfile", "registry.example.com/team/app:commit", "default", "/tmp/metadata.json",
 		BuildOptions{Pull: true, CacheEnabled: true, Platform: "linux/amd64,linux/arm64"},
 	)
-	for _, expected := range []string{"--push", "--metadata-file", "/tmp/metadata.json", "--platform", "linux/amd64,linux/arm64"} {
+	for _, expected := range []string{"--pull", "--push", "--metadata-file", "/tmp/metadata.json", "--platform", "linux/amd64,linux/arm64"} {
 		if !slices.Contains(arguments, expected) {
 			t.Fatalf("多架构 Buildx 参数缺少 %q: %v", expected, arguments)
 		}
@@ -327,12 +327,12 @@ func TestDockerBuildxArgumentsDefaultToLocalCacheOnly(t *testing.T) {
 		"registry.example.com/team/app:commit",
 		"",
 	)
-	for _, expected := range []string{"--pull", "--tag", "registry.example.com/team/app:commit"} {
+	for _, expected := range []string{"--tag", "registry.example.com/team/app:commit"} {
 		if !slices.Contains(arguments, expected) {
 			t.Fatalf("默认构建行为缺少 %q: %v", expected, arguments)
 		}
 	}
-	for _, unexpected := range []string{"--no-cache", "--cache-from", "BUILDKIT_INLINE_CACHE=1", "edo-cache"} {
+	for _, unexpected := range []string{"--pull", "--no-cache", "--cache-from", "BUILDKIT_INLINE_CACHE=1", "edo-cache"} {
 		if slices.Contains(arguments, unexpected) {
 			t.Fatalf("默认本地缓存构建不应包含 %q: %v", unexpected, arguments)
 		}

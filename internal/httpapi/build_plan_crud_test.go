@@ -32,14 +32,14 @@ func TestBuildPlanManagementEndpoints(t *testing.T) {
 	}
 	if created.Code != http.StatusCreated || json.Unmarshal(created.Body.Bytes(), &createdPayload) != nil ||
 		createdPayload.BuildPlan.DockerfilePath != "Dockerfile" || createdPayload.BuildPlan.ContextPath != "." ||
-		createdPayload.BuildPlan.TargetStage != "runtime" || createdPayload.BuildPlan.Platform != "linux/amd64" || !createdPayload.BuildPlan.Pull || !createdPayload.BuildPlan.CacheEnabled {
+		createdPayload.BuildPlan.TargetStage != "runtime" || createdPayload.BuildPlan.Platform != "linux/amd64" || createdPayload.BuildPlan.Pull || !createdPayload.BuildPlan.CacheEnabled {
 		t.Fatalf("创建构建方案失败: status=%d body=%s", created.Code, created.Body.String())
 	}
 
 	updated := performJSONRequest(t, router, http.MethodPut, "/api/v1/build-plans/"+createdPayload.BuildPlan.ID, map[string]any{
 		"name": "正式构建", "kind": "dockerfile", "description": "构建服务镜像",
 		"dockerfile_path": "deploy/Dockerfile", "context_path": "service",
-		"timeout_seconds": 900, "target_stage": "builder", "platform": "linux/arm64",
+		"timeout_seconds": 900, "target_stage": "builder", "platform": "linux/arm64", "pull": true,
 	}, adminCookie)
 	var updatedPayload struct {
 		BuildPlan struct {

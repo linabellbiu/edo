@@ -751,6 +751,8 @@ test('镜像任务由后台生成版本，库方案与内联切换保留已有�
   const h = harness(t, { active: true, permissions: ['workflow.read', 'workflow.update', 'build_plan.read'] })
   h.state.projectBuildPlans.value = [{ id: 'image-plan', name: '镜像方案', kind: 'dockerfile', is_active: true }]
   const image = h.state.createTaskNode('build', h.state.taskDefinitions.find(item => item.id === 'image-build'))
+  assert.equal(image.config.inline_build.pull, false)
+  assert.equal(image.config.inline_build.cache_enabled, true)
   assert.equal(image.config.image_tag, undefined)
   assert.equal(h.state.createTaskNode('build').config.image_tag, undefined)
   h.state.stages.value[0].tasks = [{ id: 'build', type: 'build', name: '镜像', config: { build_plan_id: 'image-plan', image_name: 'custom/api' } }]
@@ -760,6 +762,8 @@ test('镜像任务由后台生成版本，库方案与内联切换保留已有�
   assert.equal(h.state.dirty.value, false)
   h.state.updateSelectedNode({}, { image_tag: 'release-v9' })
   h.state.changeBuildSource('inline')
+  assert.equal(h.state.selectedNode.value.config.inline_build.pull, false)
+  assert.equal(h.state.selectedNode.value.config.inline_build.cache_enabled, true)
   h.state.changeBuildSource('plan')
   h.state.selectNode('build')
   assert.equal(h.state.selectedNode.value.config.image_tag, 'release-v9')

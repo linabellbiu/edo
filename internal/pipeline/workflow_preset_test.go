@@ -128,6 +128,9 @@ func TestDockerPresetApplicationDrafts(t *testing.T) {
 				build.InlineBuild.RuntimeImage != "" || build.RuntimeImage != "" || build.ToolchainLanguage != "" || build.ToolchainVersion != "" {
 				t.Fatalf("通用镜像构建应使用 Dockerfile 且不绑定语言工具链: %+v", build)
 			}
+			if build.InlineBuild.Pull || !build.InlineBuild.CacheEnabled {
+				t.Fatal("镜像构建模板应默认关闭总是拉取基础镜像并启用构建缓存")
+			}
 			deploy := tasks[1].Config
 			plan := deploy.InlineDeploymentPlan
 			if deploy.DeploymentSource != "inline" || plan == nil || plan.Kind != test.kind || plan.DeploymentTarget == nil || plan.DeploymentTarget.Platform != test.platform || plan.Script != "" {

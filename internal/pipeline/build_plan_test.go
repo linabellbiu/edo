@@ -27,7 +27,7 @@ func TestBuildPlanCanBeUpdatedDisabledAndSoftDeleted(t *testing.T) {
 		t.Fatalf("更新构建方案失败: %v", err)
 	}
 	if plan.Name != "服务镜像" || plan.DockerfilePath != "deploy/Dockerfile" ||
-		plan.ContextPath != "services/api" || !plan.Pull || !plan.CacheEnabled || plan.TimeoutSeconds != 900 {
+		plan.ContextPath != "services/api" || plan.Pull || !plan.CacheEnabled || plan.TimeoutSeconds != 900 {
 		t.Fatalf("构建方案更新内容不完整: %+v", plan)
 	}
 

@@ -293,7 +293,7 @@ func buildWorkflowPresetStages(preset workflowPresetDefinition, runtime Workflow
 				case workflowPresetPython:
 					script = "set -eu\npython -m pip wheel . -w output\n"
 				}
-				node.Config.InlineBuild = &model.BuildPlan{Name: node.Name, Kind: kind, ConfigVersion: 1, Script: script, DockerfilePath: "Dockerfile", ContextPath: ".", WorkingDirectory: ".", RuntimeImage: runtime.Image, TimeoutSeconds: 1800, CacheEnabled: true, Pull: true, IsActive: true}
+				node.Config.InlineBuild = &model.BuildPlan{Name: node.Name, Kind: kind, ConfigVersion: 1, Script: script, DockerfilePath: "Dockerfile", ContextPath: ".", WorkingDirectory: ".", RuntimeImage: runtime.Image, TimeoutSeconds: 1800, CacheEnabled: true, IsActive: true}
 				if kind == model.BuildPlanScript {
 					node.Config.BuildOutputs = []model.WorkflowBuildOutput{{Name: "BUILD_ARTIFACT", Paths: []string{output}}}
 				} else {

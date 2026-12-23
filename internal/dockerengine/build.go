@@ -655,7 +655,7 @@ func dockerBuildxPushArgumentsWithOptions(
 }
 
 func defaultBuildOptions() BuildOptions {
-	return BuildOptions{Pull: true, CacheEnabled: true}
+	return BuildOptions{CacheEnabled: true}
 }
 
 func appendSortedBuildValues(arguments []string, flag string, values map[string]string) []string {

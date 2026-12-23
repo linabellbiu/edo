@@ -18,6 +18,23 @@ function harness(t, { editing = false, api = {}, codes = ['build_plan.read', 'bu
 }
 const writes = h => h.requests.filter(item => item.method !== 'get')
 
+test('新建镜像方案默认按需拉取并使用构建缓存，编辑时保留显式选择', async t => {
+  const h = harness(t)
+  const { buildForm, edit, save, create } = h.state
+  assert.equal(buildForm.pull, false)
+  assert.equal(buildForm.cache_enabled, true)
+  await save()
+  assert.equal(writes(h)[0].body.pull, false)
+  edit({ id: 'plan-a', name: '构建方案', kind: 'dockerfile', pull: true, cache_enabled: false })
+  assert.equal(buildForm.pull, true)
+  assert.equal(buildForm.cache_enabled, false)
+  await save()
+  assert.equal(writes(h)[1].body.pull, true)
+  create()
+  assert.equal(buildForm.pull, false)
+  assert.equal(buildForm.cache_enabled, true)
+})
+
 test('新建及编辑构建方案名称按服务端的字符范围和长度提示，修改后可直接保存', async t => {
   for (const editing of [false,true]) {
     const h = harness(t, { editing })

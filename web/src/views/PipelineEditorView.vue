@@ -410,7 +410,7 @@ function createSourceNode(): WorkflowNode {
 
 function createTaskNode(type: TaskNodeType, definition?: TaskDefinition): WorkflowNode {
   const config: WorkflowNodeConfig = {}
-  if (type === 'build') config.inline_build = {id:'',name:definition?.label||'自定义构建',kind:definition?.id==='image-build'?'dockerfile':'script',script:'set -eu\n# 在这里填写构建命令\n',dockerfile_path:'Dockerfile',context_path:'.',working_directory:'.',runtime_image:definition?.id==='image-build'?undefined:DEFAULT_RUNTIME_IMAGE,cache_enabled:true,pull:true,timeout_seconds:1800,is_active:true}
+  if (type === 'build') config.inline_build = {id:'',name:definition?.label||'自定义构建',kind:definition?.id==='image-build'?'dockerfile':'script',script:'set -eu\n# 在这里填写构建命令\n',dockerfile_path:'Dockerfile',context_path:'.',working_directory:'.',runtime_image:definition?.id==='image-build'?undefined:DEFAULT_RUNTIME_IMAGE,cache_enabled:true,pull:false,timeout_seconds:1800,is_active:true}
   if (type === 'shell') {
     config.script = definition?.presetScript || 'set -eu\n'
     config.runtime_image = DEFAULT_RUNTIME_IMAGE
@@ -1597,7 +1597,7 @@ function changeBuildSource(value:'inline'|'plan'){
  if(build_plan_id)libraryBuildDrafts.set(node.id,{build_plan_id,...runtime})
  buildSourceDrafts.set(node.id,value);changingBuildPlanNodeID.value='';delete buildFieldErrors[node.id]
  const kind=selectedBuildPlan.value?.kind||'dockerfile'
- const draft=inlineBuildDrafts.get(node.id)||{inline_build:{id:'',name:node.name,kind,script:kind==='script'?'set -eu\n# 在这里填写构建命令\n':undefined,runtime_image:kind==='script'?DEFAULT_RUNTIME_IMAGE:undefined,dockerfile_path:'Dockerfile',context_path:'.',pull:true,cache_enabled:true,timeout_seconds:1800,is_active:true}}
+ const draft=inlineBuildDrafts.get(node.id)||{inline_build:{id:'',name:node.name,kind,script:kind==='script'?'set -eu\n# 在这里填写构建命令\n':undefined,runtime_image:kind==='script'?DEFAULT_RUNTIME_IMAGE:undefined,dockerfile_path:'Dockerfile',context_path:'.',pull:false,cache_enabled:true,timeout_seconds:1800,is_active:true}}
  updateSelectedNode({},{inline_build:undefined,build_outputs:undefined,cache:undefined,build_plan_id:undefined,runtime_image:undefined,toolchain_language:undefined,toolchain_version:undefined,...(value==='inline'?draft:libraryBuildDrafts.get(node.id))})
 }
 function changeLibraryBuildPlan(value:string){
