@@ -9,6 +9,7 @@ import { apiErrorMessage } from '@/api/resources'
 import GitCredentialDrawer from '@/components/GitCredentialDrawer.vue'
 import PageToolbar from '@/components/PageToolbar.vue'
 import ResourceTable from '@/components/ResourceTable.vue'
+import { vCopyFullText } from '@/directives/copyFullText'
 import { useAuthStore } from '@/stores/auth'
 import type { GitCredential, GitCredentialScope } from '@/types/credential'
 
@@ -147,7 +148,8 @@ onBeforeUnmount(clearContext)
         <template #cell-auth_type="{ value }">{{ t(value === 'ssh_key' ? 'gitCredential.sshKey' : 'gitCredential.token') }}</template>
         <template #cell-secret_hint="{ row }">
           <span class="secret-cell">
-            <code>{{ revealed[row.id] || row.secret_hint }}</code>
+            <code v-if="revealed[row.id]" v-copy-full-text :class="{ 'secret-key': row.auth_type === 'ssh_key' }">{{ revealed[row.id] }}</code>
+            <code v-else>{{ row.secret_hint }}</code>
             <a-button v-if="canReveal" type="text" size="small" :aria-label="t(revealed[row.id] ? 'gitCredential.hide' : 'gitCredential.reveal')" @click="reveal(row)">
               <EyeOff v-if="revealed[row.id]" :size="15" /><Eye v-else :size="15" />
             </a-button>
@@ -164,6 +166,12 @@ onBeforeUnmount(clearContext)
 </template>
 
 <style scoped>
-.secret-cell{display:flex;max-width:280px;align-items:center;gap:6px}
-.secret-cell code{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.secret-cell { display: flex; width: clamp(220px, 26vw, 360px); align-items: center; gap: 6px; }
+.secret-cell code { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; user-select: text; }
+.secret-cell .ant-btn { flex: none; }
+.secret-key { max-height: 9em; overflow: auto; }
+@media (max-width: 760px) {
+  .credentials-card :deep(.table-actions),
+  .credentials-card :deep(.table-action-heading) { position: static; box-shadow: none; }
+}
 </style>
