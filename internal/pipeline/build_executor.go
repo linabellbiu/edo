@@ -118,13 +118,8 @@ func (s *Service) executeBuildTask(ctx context.Context, payload BuildTaskPayload
 		return s.finishBuildTaskFailure(ctx, runningState, false, "构建机任务已下发，结果尚未确认，请核对构建机后手动重试", buildagent.ErrUnavailable)
 	}
 	prepared.agent = s.agents.Enabled(prepared.run.ProjectID) && prepared.node.Config.Migration == nil
-	if prepared.agent && prepared.node.Type == model.WorkflowNodeBuild {
-		switch {
-		case prepared.plan.Kind == model.BuildPlanDockerfile && prepared.plan.ImageRegistryID == "":
-			return s.finishBuildTaskFailure(ctx, runningState, false, "请先为独立构建机的镜像构建选择镜像仓库", buildagent.ErrInvalid)
-		case strings.Contains(prepared.plan.Platform, ","):
-			return s.finishBuildTaskFailure(ctx, runningState, false, "独立构建机每次支持一个目标架构，请拆分多架构任务", buildagent.ErrInvalid)
-		}
+	if prepared.agent && prepared.node.Type == model.WorkflowNodeBuild && strings.Contains(prepared.plan.Platform, ",") {
+		return s.finishBuildTaskFailure(ctx, runningState, false, "独立构建机每次支持一个目标架构，请拆分多架构任务", buildagent.ErrInvalid)
 	}
 	var workspace string
 	if !prepared.agent {
@@ -628,25 +623,6 @@ func (s *Service) executePipelineBuild(ctx context.Context, prepared *buildExecu
 			s.appendRunLog(ctx, prepared.run.ID, "build", "info", "本次镜像构建平台："+options.Platform)
 		}
 		timeout := time.Duration(prepared.plan.TimeoutSeconds) * time.Second
-		if prepared.plan.ImageRegistryID == "" {
-			output := s.newBuildLogWriter(ctx, prepared.run.ID, "build", append(sensitiveVariableValues(buildArgs), variableRedactions...)...)
-			defer output.Close()
-			if err := s.updateExecutionPhase(ctx, &prepared.run, "build", "正在构建本地 OCI 镜像 "+image); err != nil {
-				return nil, err
-			}
-			if err := s.requirePipelineExecutionPermission(ctx, prepared.run, prepared.snapshot); err != nil {
-				return nil, err
-			}
-			builtImage, err := s.docker.BuildLocalArtifactWithOptions(ctx, contextDirectory, dockerfile, image, options, timeout, output)
-			if err != nil {
-				return nil, err
-			}
-			return s.artifacts.CreateImage(ctx, artifact.ImageInput{
-				BuildMetadata: metadata, Name: image, StorageKind: model.ArtifactStorageKindDockerDaemon,
-				Digest: builtImage.ImageID, ImageRef: image, RuntimeID: dockerengine.LocalEndpointID,
-				LocalImageID: builtImage.ImageID, SizeBytes: builtImage.SizeBytes,
-			})
-		}
 		redactions := append(sensitiveVariableValues(buildArgs), variableRedactions...)
 		if builder != nil {
 			redactions = append(redactions, builder.ConnectionRedactions()...)
@@ -656,22 +632,33 @@ func (s *Service) executePipelineBuild(ctx context.Context, prepared *buildExecu
 		}
 		output := s.newBuildLogWriter(ctx, prepared.run.ID, "build", redactions...)
 		defer output.Close()
-		if err := s.updateExecutionPhase(ctx, &prepared.run, "build", "正在构建并推送 OCI 镜像 "+image); err != nil {
+		local := prepared.plan.ImageRegistryID == ""
+		phase := "正在构建并推送 OCI 镜像 " + image
+		if local {
+			phase = "正在构建本地 OCI 镜像 " + image
+		}
+		if err := s.updateExecutionPhase(ctx, &prepared.run, "build", phase); err != nil {
 			return nil, err
 		}
 		if err := s.requirePipelineExecutionPermission(ctx, prepared.run, prepared.snapshot); err != nil {
 			return nil, err
 		}
 		var builtImage dockerengine.BuiltImage
+		runtimeID := dockerengine.LocalEndpointID
 		if prepared.agent {
+			definition := buildagent.Definition{
+				ContextPath: contextDirectory, Dockerfile: dockerfile, Options: options, Timeout: timeout,
+			}
+			if local {
+				definition.LocalImage = image
+			} else {
+				definition.Image, definition.Registry = image, auth
+			}
 			var res buildagent.Result
-			res, err = s.executeOnAgent(ctx, prepared, buildagent.Work{
-				Out: output, Definition: buildagent.Definition{
-					ContextPath: contextDirectory,
-					Image:       image, Dockerfile: dockerfile, Registry: auth, Options: options, Timeout: timeout,
-				},
-			})
-			builtImage = res.Image
+			res, err = s.executeOnAgent(ctx, prepared, buildagent.Work{Out: output, Definition: definition})
+			builtImage, runtimeID = res.Image, res.AgentID
+		} else if local {
+			builtImage, err = s.docker.BuildLocalArtifactWithOptions(ctx, contextDirectory, dockerfile, image, options, timeout, output)
 		} else {
 			build := s.docker.BuildAndPushArtifactWithOptions
 			if builder != nil {
@@ -687,6 +674,14 @@ func (s *Service) executePipelineBuild(ctx context.Context, prepared *buildExecu
 		}
 		if err != nil {
 			return nil, err
+		}
+		if local {
+			s.appendRunLog(ctx, prepared.run.ID, "build", "info", "镜像已保留在构建机上，未推送到仓库："+image+"（"+builtImage.ImageID+"）")
+			return s.artifacts.CreateImage(ctx, artifact.ImageInput{
+				BuildMetadata: metadata, Name: image, StorageKind: model.ArtifactStorageKindDockerDaemon,
+				Digest: builtImage.ImageID, ImageRef: image, RuntimeID: runtimeID,
+				LocalImageID: builtImage.ImageID, SizeBytes: builtImage.SizeBytes,
+			})
 		}
 		return s.artifacts.CreateImage(ctx, artifact.ImageInput{
 			BuildMetadata: metadata, Name: image, StorageKind: model.ArtifactStorageKindRegistry,
@@ -926,7 +921,11 @@ func (s *Service) executePipelineShell(
 }
 
 func (s *Service) executeOnAgent(ctx context.Context, p *buildExecutionContext, w buildagent.Work) (buildagent.Result, error) {
-	if err := s.updateExecutionPhase(ctx, &p.run, "agent_waiting", "正在等待项目内可用的构建机"); err != nil {
+	waiting := "正在等待项目内可用的构建机"
+	if w.LocalImage != "" {
+		waiting = "正在等待支持本地镜像的构建机，旧版 Agent 需升级"
+	}
+	if err := s.updateExecutionPhase(ctx, &p.run, "agent_waiting", waiting); err != nil {
 		return buildagent.Result{}, err
 	}
 	w.Start = func(name string) error {

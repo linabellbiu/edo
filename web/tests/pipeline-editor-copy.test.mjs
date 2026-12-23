@@ -148,7 +148,7 @@ test('构建高级配置不重复展示 Tag 或项目变量选择，检查任务
 
 
 test('共享构建参数表单将 target 收进高级配置，继续保留 Dockerfile 和 Context',async()=>{
- const html=await render(buildPlanFieldsTemplate,{plan:{kind:'dockerfile',dockerfile_path:'Dockerfile',context_path:'.',timeout_seconds:1800},disabled:false,hideKind:false,registries:[],imageDestination:'registry',saveArtifact:false,buildArgsText:'',environmentText:'',editPermission:'workflow.update',emit(){}})
+ const html=await render(buildPlanFieldsTemplate,{plan:{kind:'dockerfile',dockerfile_path:'Dockerfile',context_path:'.',timeout_seconds:1800},disabled:false,hideKind:false,registries:[],saveArtifact:false,buildArgsText:'',environmentText:'',editPermission:'workflow.update',emit(){}})
  assert.match(html,/Dockerfile 路径/)
  assert.match(html,/Context/)
  assert.match(html,/header="高级配置"/)
@@ -156,17 +156,41 @@ test('共享构建参数表单将 target 收进高级配置，继续保留 Docke
  assert.doesNotMatch(html,/例如 web,api/)
 })
 
+test('构建方案和流水线共用可选的推送仓库，清空后明确移除仓库 ID', async () => {
+ const changes = []
+ let select
+ const state = {
+  plan: {kind:'dockerfile', dockerfile_path:'Dockerfile', context_path:'.', timeout_seconds:1800},
+  hideKind:true, hideAdvanced:true, disabled:false, registries:[{id:'reg',name:'发布仓库'}],
+  buildArgsText:'', emit:(...args)=>changes.push(args),
+ }
+ const components = {'a-select': {setup(_, {attrs}) {
+  if (attrs['aria-label']==='推送的镜像仓库') select=attrs
+  return () => null
+ }}}
+ const html = await render(buildPlanFieldsTemplate, state, components)
+ assert.match(html,/推送的镜像仓库/)
+ assert.doesNotMatch(html.split('推送的镜像仓库')[0], /required|validate-status="error"/)
+ assert.doesNotMatch(html, /请选择镜像仓库/)
+ assert.equal(select.value, undefined)
+ assert.match(select.placeholder, /不推送/)
+ assert.ok(Object.hasOwn(select, 'allow-clear'))
+ select['onUpdate:value']('reg')
+ select['onUpdate:value'](undefined)
+ assert.deepEqual(changes, [['change',{image_registry_id:'reg'}],['change',{image_registry_id:''}]])
+})
+
 test('流水线隐藏重复构建方式，独立方案编辑保留类型选择及对应参数',async()=>{
  for(const kind of ['dockerfile','script'])for(const hideKind of [false,true])for(const disabled of [false,true]){
-  const html=await render(buildPlanFieldsTemplate,{plan:{kind,dockerfile_path:'Dockerfile',context_path:'.',script:'echo ok',timeout_seconds:1800,image_registry_id:'registry'},disabled,hideKind,registries:[],imageDestination:'registry',saveArtifact:false,buildArgsText:'',environmentText:'',editPermission:'workflow.update',emit(){}})
+  const html=await render(buildPlanFieldsTemplate,{plan:{kind,dockerfile_path:'Dockerfile',context_path:'.',script:'echo ok',timeout_seconds:1800,image_registry_id:'registry'},disabled,hideKind,registries:[],saveArtifact:false,buildArgsText:'',environmentText:'',editPermission:'workflow.update',emit(){}})
   assert.equal(html.includes('label="构建方式"'),!hideKind)
   if(kind==='dockerfile'){
    assert.match(html,/Dockerfile 路径/)
    assert.match(html,/Context/)
-   assert.match(html,/关联镜像仓库/)
+   assert.match(html,/推送的镜像仓库/)
   }else{
    assert.match(html,/构建脚本/)
-   assert.doesNotMatch(html,/Dockerfile 路径|关联镜像仓库/)
+   assert.doesNotMatch(html,/Dockerfile 路径|推送的镜像仓库/)
   }
  }
 })

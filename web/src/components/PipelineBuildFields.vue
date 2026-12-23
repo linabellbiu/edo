@@ -13,8 +13,8 @@ const auth=useAuthStore(),projectRegistries=ref<Array<{id:string;name:string}>>(
 const operationResources=useApplicationOperationResources()
 const registries=computed(()=>mergeApplicationResourceOptions(projectRegistries.value,operationResources?.rows('image_registries').filter(item=>item.is_active),operationResources?.restricts()))
 const plan=computed(()=>props.buildPlan||props.node.config.inline_build)
-const buildArgsText=ref(''),environmentText=ref(''),textErrors=reactive({dockerfile:'',script:''}),imageDestination=ref<'local'|'registry'>('registry'),saveArtifact=ref(false)
-watch(()=>props.buildPlan||props.node.id,()=>{buildArgsText.value=formatVariables(plan.value?.build_args);environmentText.value=formatVariables(plan.value?.environment_variables);imageDestination.value=plan.value?.image_registry_id?'registry':props.buildPlan?'local':'registry';saveArtifact.value=!!plan.value?.artifact_path;textErrors.dockerfile='';textErrors.script='';emit('invalid','')},{immediate:true})
+const buildArgsText=ref(''),environmentText=ref(''),textErrors=reactive({dockerfile:'',script:''}),saveArtifact=ref(false)
+watch(()=>props.buildPlan||props.node.id,()=>{buildArgsText.value=formatVariables(plan.value?.build_args);environmentText.value=formatVariables(plan.value?.environment_variables);saveArtifact.value=!!plan.value?.artifact_path;textErrors.dockerfile='';textErrors.script='';emit('invalid','')},{immediate:true})
 const fieldError=computed(()=>plan.value?.kind==='script'?textErrors.script:textErrors.dockerfile)
 watch(fieldError,error=>emit('invalid',error))
 function formatVariables(values?:Record<string,string>){return Object.entries(values||{}).map(([k,v])=>`${k}=${v}`).join('\n')}
@@ -33,7 +33,6 @@ function variableText(value:string,environment=false){
  textErrors[environment?'script':'dockerfile']=error;emit('invalid',fieldError.value)
  if(!error)update(environment?{environment_variables:values}:{build_args:values})
 }
-function destination(value:'local'|'registry'){if(props.disabled||props.buildPlan)return;imageDestination.value=value;if(value==='local')update({image_registry_id:''})}
 function artifact(value:boolean){if(props.disabled||props.buildPlan)return;saveArtifact.value=value;if(!value)update({artifact_path:''})}
 const outputs=computed(()=>props.node.config.build_outputs||[])
 let controller:AbortController|undefined
@@ -49,7 +48,7 @@ function cache(patch:Record<string,unknown>){change({cache:{key:'dependencies',l
  <section v-if="plan" class="pipeline-build-fields">
   <a-alert v-if="error" type="error" show-icon :message="error"/>
   <a-alert v-if="fieldError" type="error" show-icon :message="fieldError"/>
-  <BuildPlanFields :plan="plan" hide-kind hide-advanced :require-registry="!buildPlan" :named-outputs="outputs.length>0" :disabled="disabled||!!buildPlan" :registries="registries" :image-destination="imageDestination" :save-artifact="saveArtifact" :build-args-text="buildArgsText" :environment-text="environmentText" edit-permission="workflow.update" @change="update" @update:image-destination="destination" @update:save-artifact="artifact" @update:build-args-text="variableText($event)" @update:environment-text="variableText($event,true)"/>
+  <BuildPlanFields :plan="plan" hide-kind hide-advanced :named-outputs="outputs.length>0" :disabled="disabled||!!buildPlan" :registries="registries" :save-artifact="saveArtifact" :build-args-text="buildArgsText" :environment-text="environmentText" edit-permission="workflow.update" @change="update" @update:save-artifact="artifact" @update:build-args-text="variableText($event)" @update:environment-text="variableText($event,true)"/>
   <template v-if="plan.kind==='script'&&!buildPlan">
    <section class="build-outputs">
     <header><strong>暂存构建物</strong><a-button type="link" :disabled="disabled||outputs.length>=16" @click="change({build_outputs:[...outputs,{name:outputs.length?`BUILD_ARTIFACT_${outputs.length+1}`:'BUILD_ARTIFACT',paths:['./output']}]})"><PlusCircle :size="15"/>添加</a-button></header>

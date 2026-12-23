@@ -164,7 +164,7 @@ const releasePlanResources=reactive({open:false,loading:false,planID:'',applicat
 const runDeploymentRecords=ref<Record<string,DeploymentRecord[]>>({}),runDeploymentLoading=ref<Record<string,boolean>>({}),runDeploymentErrors=ref<Record<string,string>>({})
 const runDeploymentRequests=new Map<string,AbortController>()
 let releasePlanResourcesController:AbortController|null=null
-const buildImageDestination=ref<'local'|'registry'>('local'),buildSaveArtifact=ref(false),buildArgsText=ref(''),buildEnvironmentText=ref(''),selectedBuildPlanID=ref(''),buildPlanView=ref<'overview'|'artifacts'>(route.query.view==='artifacts'?'artifacts':'overview'),artifactApplicationID=ref(''),artifactLoading=ref(false),artifactUploading=ref(false),artifactDownloadingID=ref('')
+const buildSaveArtifact=ref(false),buildArgsText=ref(''),buildEnvironmentText=ref(''),selectedBuildPlanID=ref(''),buildPlanView=ref<'overview'|'artifacts'>(route.query.view==='artifacts'?'artifacts':'overview'),artifactApplicationID=ref(''),artifactLoading=ref(false),artifactUploading=ref(false),artifactDownloadingID=ref('')
 const planExecutionOpen=ref(false),planExecutionPlanID=ref(''),planExecutionTitle=ref(''),planExecutionApplication=ref(''),planExecutionExpectedUpdatedAt=ref(''),planExecutionRequestID=ref(''),planExecutionGroups=ref<PlanExecutionGroup[]>([])
 const executingReleasePlanIDs=ref<string[]>([])
 const retryOpen=ref(false),retryLoading=ref(false),retrySubmitting=ref(false),retryRunID=ref(''),retryOptions=ref<RetryRunOptions|null>(null),retryMode=ref<'rebuild'|'artifact'>('rebuild'),retryArtifactChoices=ref<Record<string,string>>({})
@@ -261,13 +261,6 @@ const buildPlanNameError=computed(()=>{
  return /[^A-Za-z0-9\p{Script=Han}_. -]/u.test(name)?t('buildPlanName.invalidCharacter'):''
 })
 const dockerHubRegistry=computed(()=>registryForm.provider==='docker_hub')
-const selectedBuildRegistry=computed(()=>registries.value.find(item=>item.id===buildForm.image_registry_id))
-const buildImagePathPreview=computed(()=>{
- const registry=selectedBuildRegistry.value
- const endpoint=(registry?.provider==='docker_hub'?'docker.io':registry?.endpoint||'[镜像仓库地址]').replace(/^https?:\/\//i,'').replace(/\/+$/,'')
- const namespace=(registry?.namespace||'[命名空间]').replace(/^\/+|\/+$/g,'')
- return `${endpoint}/${namespace}/[应用名]:[版本标签]`
-})
 const releaseView=computed(()=>route.query.view==='runs'?'runs':'plans')
 const requestedRunID=computed(()=>typeof route.query.run==='string'?route.query.run:'')
 const sectionPermission=computed(()=>props.section==='build-plans'?'build_plan':props.section==='image-registries'?'image_registry':props.section==='release-plans'?(route.query.view==='runs'?'pipeline_run':'release_plan'):'application')
@@ -1694,7 +1687,7 @@ function resetForms(){
  initialRepositoryForm=undefined
 	 credentialCreation.open=false
 	 creatingApplicationRepository.value=false
-	 editingID.value='';selectedWorkflowTemplateID.value='';workflowPickerOpen.value=false;workflowRemovalID.value='';registryTested.value=false;buildImageDestination.value='local';buildSaveArtifact.value=false;buildArgsText.value='';buildEnvironmentText.value=''
+	 editingID.value='';selectedWorkflowTemplateID.value='';workflowPickerOpen.value=false;workflowRemovalID.value='';registryTested.value=false;buildSaveArtifact.value=false;buildArgsText.value='';buildEnvironmentText.value=''
  Object.assign(appForm,{name:'',description:'',repository_id:'',workflow_template_id:'',poll_interval_seconds:DEFAULT_APPLICATION_POLL_INTERVAL})
 	 Object.assign(repoForm,{name:'',provider:'github',clone_url:'',default_branch:'main',auth_type:'none',username:'',credential_id:'',api_credential_id:'',allow_insecure_http:false})
 	 Object.assign(buildForm,{name:'',kind:'dockerfile',description:'',script:'',dockerfile_path:'Dockerfile',context_path:'.',working_directory:'.',artifact_path:'',runtime_image:DEFAULT_RUNTIME_IMAGE,image_registry_id:'',target_stage:'',platform:'linux/amd64',pull:false,cache_enabled:true,timeout_seconds:1800})
@@ -1770,7 +1763,6 @@ function edit(row:ResourceRecord){
   const item=row as BuildPlan
 	  Object.assign(buildForm,{name:item.name,kind:item.kind,description:item.description||'',script:item.script||'',dockerfile_path:item.dockerfile_path||'Dockerfile',context_path:item.context_path||'.',working_directory:item.working_directory||'.',artifact_path:item.artifact_path||'',runtime_image:item.runtime_image||DEFAULT_RUNTIME_IMAGE,image_registry_id:item.image_registry_id||'',target_stage:item.target_stage||'',platform:item.platform||'linux/amd64',pull:item.pull===true,cache_enabled:item.cache_enabled!==false,timeout_seconds:item.timeout_seconds||1800})
 	  buildSaveArtifact.value=item.kind==='script'&&Boolean(item.artifact_path)
-  buildImageDestination.value=item.image_registry_id?'registry':'local'
   buildArgsText.value=formatVariableText(item.build_args)
   buildEnvironmentText.value=formatVariableText(item.environment_variables)
  }
@@ -1803,7 +1795,6 @@ async function save(){
   if(props.section==='build-plans'){
    if(buildPlanNameError.value){message.error(buildPlanNameError.value);return}
    if(buildForm.kind==='dockerfile'&&(!buildForm.dockerfile_path.trim()||!buildForm.context_path.trim())){message.error('请填写 Dockerfile 路径和构建上下文');return}
-   if(buildForm.kind==='dockerfile'&&buildImageDestination.value==='registry'&&!buildForm.image_registry_id){message.error('请选择镜像仓库');return}
 	   if(buildForm.kind==='script'&&!buildForm.script.trim()){message.error('请填写构建脚本');return}
 	   if(buildForm.kind==='script'&&buildSaveArtifact.value&&!buildForm.artifact_path.trim()){message.error('开启保存产物后，请填写产物路径');return}
    const runtimeImageError=buildForm.kind==='script'?buildRuntimeImageError(buildForm.runtime_image):''
@@ -1822,7 +1813,7 @@ async function save(){
     runtime_image:buildForm.kind==='script'?(buildForm.runtime_image.trim()||DEFAULT_RUNTIME_IMAGE):'',
     target_stage:buildForm.kind==='dockerfile'?buildForm.target_stage.trim():'',
     platform:buildForm.kind==='dockerfile'?(buildForm.platform||'linux/amd64'):'',
-    image_registry_id:buildForm.kind==='dockerfile'&&buildImageDestination.value==='registry'?buildForm.image_registry_id:'',
+    image_registry_id:buildForm.kind==='dockerfile'?buildForm.image_registry_id:'',
     build_args:buildForm.kind==='dockerfile'?buildArgs.values:{},
     environment_variables:buildForm.kind==='script'?environmentVariables.values:{},
    }
@@ -3455,7 +3446,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
  <a-form-item label="名称" required :validate-status="buildForm.name&&buildPlanNameError?'error':undefined" :help="buildForm.name&&buildPlanNameError||undefined">
   <a-input v-model:value="buildForm.name" placeholder="例如 API 服务构建" :aria-invalid="Boolean(buildForm.name&&buildPlanNameError)"/>
  </a-form-item>
- <BuildPlanFields :plan="buildForm as PipelineBuildPlan" :disabled="saving" :registries="registries.filter(item=>item.is_active)" v-model:image-destination="buildImageDestination" v-model:save-artifact="buildSaveArtifact" v-model:build-args-text="buildArgsText" v-model:environment-text="buildEnvironmentText" :edit-permission="editingID?'build_plan.update':'build_plan.create'" @change="Object.assign(buildForm,$event)"/>
+ <BuildPlanFields :plan="buildForm as PipelineBuildPlan" :disabled="saving" :registries="registries.filter(item=>item.is_active)" v-model:save-artifact="buildSaveArtifact" v-model:build-args-text="buildArgsText" v-model:environment-text="buildEnvironmentText" :edit-permission="editingID?'build_plan.update':'build_plan.create'" @change="Object.assign(buildForm,$event)"/>
  <a-form-item label="说明"><a-input v-model:value="buildForm.description" placeholder="说明适用应用或制品用途"/></a-form-item>
 </template>
 <template v-if="props.section==='image-registries'">

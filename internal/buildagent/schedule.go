@@ -29,6 +29,7 @@ type heartbeatReply struct {
 type heartbeat struct {
 	Metrics
 	LocalCheckout bool     `json:"local_checkout"`
+	LocalImages   bool     `json:"local_images,omitempty"`
 	Tasks         []string `json:"tasks"`
 }
 
@@ -49,6 +50,7 @@ type machine struct {
 	polling       bool
 	removing      bool
 	localCheckout bool
+	localImages   bool
 }
 
 func (m *machine) busy() int { return m.active + m.untracked + len(m.stopping) }
@@ -83,6 +85,7 @@ func (h *Hub) beat(id string, b heartbeat) (heartbeatReply, error) {
 	m.last = h.now()
 	m.Metrics = b.Metrics
 	m.localCheckout = b.LocalCheckout
+	m.localImages = b.LocalImages
 	// 取消指令生效前，控制面已结束但机器仍在执行的任务也占用并发。
 	m.untracked = max(0, b.Running-len(b.Tasks))
 	reply := heartbeatReply{Timing: h.cfg.Timing}
@@ -142,19 +145,19 @@ func (h *Hub) reconcileTasks(id string, b heartbeat, now time.Time) {
 }
 
 // 最忙的资源决定负载。相同压力下先比较容量占用，再轮转。预占也计入并发。
-func (h *Hub) best(project, platform string, now time.Time, localCheckout bool) string {
+func (h *Hub) best(j *task, platform string, now time.Time) string {
 	var best string
 	var load, occupancy float64
 	var order uint64
 	for _, n := range h.cfg.Nodes {
-		if !n.Enabled || n.Project != project {
+		if !n.Enabled || n.Project != j.project {
 			continue
 		}
 		m := h.runtime[n.ID]
 		if m.removing || !m.online(now, h.cfg.Timing) || !m.Ready || (!m.polling && now.Sub(m.lastPoll) >= time.Duration(h.cfg.Offline)*time.Second) {
 			continue
 		}
-		if platform != "" && platform != m.Platform || localCheckout && !m.localCheckout {
+		if platform != "" && platform != m.Platform || !j.supportedBy(m) {
 			continue
 		}
 		busy := m.busy()
@@ -173,15 +176,19 @@ func (h *Hub) best(project, platform string, now time.Time, localCheckout bool) 
 // 心跳平台是 Docker daemon 的原生架构，Dockerfile 的平台是 Buildx 的产出目标。
 // 先找可用的原生构建机；跨架构时仍原样传递 --platform，不按构建机改写目标。
 func (h *Hub) bestForTask(j *task, now time.Time) string {
-	id := h.best(j.project, j.platform, now, j.Checkout != nil)
+	id := h.best(j, j.platform, now)
 	if id != "" || !j.crossBuild() {
 		return id
 	}
-	return h.best(j.project, "", now, j.Checkout != nil)
+	return h.best(j, "", now)
+}
+
+func (j *task) supportedBy(m *machine) bool {
+	return (j.Checkout == nil || m.localCheckout) && (j.LocalImage == "" || m.localImages)
 }
 
 func (j *task) crossBuild() bool {
-	return j.Script == nil && j.Dockerfile != "" && j.Image != "" && j.platform != "" && j.Options.Platform == j.platform
+	return j.Script == nil && j.Dockerfile != "" && (j.Image != "" || j.LocalImage != "") && j.platform != "" && j.Options.Platform == j.platform
 }
 
 type offer struct {
@@ -259,11 +266,18 @@ type Definition struct {
 	Cache       *model.WorkflowCacheConfig `json:",omitempty"`
 	ContextPath string                     `json:",omitempty"`
 	Image       string
-	Dockerfile  string
-	Registry    dockerengine.RegistryAuth
-	Options     dockerengine.BuildOptions
-	Script      *dockerengine.ScriptContainerInput
-	Timeout     time.Duration
+	// 本地目标与推送目标互斥，不给旧构建机下发可被误推送的镜像名。
+	LocalImage string `json:",omitempty"`
+	Dockerfile string
+	Registry   dockerengine.RegistryAuth
+	Options    dockerengine.BuildOptions
+	Script     *dockerengine.ScriptContainerInput
+	Timeout    time.Duration
+}
+
+func (d Definition) validImageDestination() bool {
+	return d.LocalImage == "" || (d.Script == nil && d.Dockerfile != "" && d.Image == "" &&
+		d.Registry == (dockerengine.RegistryAuth{}) && dockerengine.IsEDOLocalImage(d.LocalImage))
 }
 
 type Work struct {
@@ -277,9 +291,10 @@ type Work struct {
 }
 
 type Result struct {
-	Image  dockerengine.BuiltImage
-	Script dockerengine.ScriptContainerResult
-	Failed bool
+	AgentID string `json:"-"`
+	Image   dockerengine.BuiltImage
+	Script  dockerengine.ScriptContainerResult
+	Failed  bool
 }
 type task struct {
 	Work
@@ -294,7 +309,7 @@ type task struct {
 }
 
 func (h *Hub) Execute(ctx context.Context, project string, w Work) (Result, error) {
-	if w.Timeout <= 0 || w.Start == nil || w.Source != nil {
+	if w.Timeout <= 0 || w.Start == nil || w.Source != nil || !w.validImageDestination() {
 		return Result{}, ErrInvalid
 	}
 	ctx, cancel := context.WithTimeout(ctx, w.Timeout)
@@ -392,7 +407,7 @@ func (h *Hub) assigned(id, key string, begin bool) (*task, string, error) {
 				return nil, "", ErrUnavailable
 			}
 			m := h.runtime[id]
-			if m.busy() > m.limit(n.Node) || j.Checkout != nil && !m.localCheckout ||
+			if m.busy() > m.limit(n.Node) || !j.supportedBy(m) ||
 				j.platform != "" && j.platform != m.Platform && !j.crossBuild() {
 				// 分配与下载之间可能发生降载或缩容，未开始的任务退回队列。
 				m.active--

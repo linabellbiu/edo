@@ -277,6 +277,8 @@ func (h *Hub) handle(w http.ResponseWriter, r *http.Request, action, id string) 
 			finish(Result{Failed: true})
 			return err
 		}
+		// 本地镜像的运行时身份只取自通过认证并领取本次任务的构建机。
+		result.AgentID = id
 		finish(result)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -294,7 +296,11 @@ func (j *task) readResult(body io.Reader) (Result, error) {
 		return r, nil
 	}
 	if j.Script == nil {
-		if !dockerengine.MatchesAgentImage(j.Image, r.Image) {
+		if j.LocalImage != "" {
+			if r.Image.ImageRef != j.LocalImage || !dockerengine.IsValidImageID(r.Image.ImageID) || r.Image.SizeBytes < 0 {
+				return Result{}, ErrInvalid
+			}
+		} else if !dockerengine.MatchesAgentImage(j.Image, r.Image) {
 			return Result{}, ErrInvalid
 		}
 		return r, nil

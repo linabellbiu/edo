@@ -202,7 +202,7 @@ func (a *agent) heartbeats(ctx context.Context, ready chan<- struct{}) {
 	interval := time.Duration(DefaultTiming().Heartbeat) * time.Second
 	for ctx.Err() == nil {
 		start := time.Now()
-		b := heartbeat{LocalCheckout: a.git != nil, Metrics: Metrics{Platform: "linux/" + runtime.GOARCH}}
+		b := heartbeat{LocalCheckout: a.git != nil, LocalImages: true, Metrics: Metrics{Platform: "linux/" + runtime.GOARCH}}
 		probe, stop := context.WithTimeout(ctx, min(interval/2, 2*time.Second))
 		arch, err := a.engine.BuilderArchitecture(probe)
 		if err == nil {
@@ -308,7 +308,9 @@ func (a *agent) execute(parent context.Context, key string) error {
 	defer cancel()
 	direct := d.Source != nil && d.Source.CloneURL != ""
 	source := filepath.Join(dir, "src")
-	if !direct {
+	if !d.validImageDestination() {
+		err = ErrInvalid
+	} else if !direct {
 		source, err = readArchive(body, dir, true)
 	}
 	body.Close()
@@ -328,7 +330,9 @@ func (a *agent) execute(parent context.Context, key string) error {
 		} else if err == nil {
 			var dockerfile string
 			source, dockerfile, err = cicd.BuildPaths(source, d.ContextPath, d.Dockerfile)
-			if err == nil {
+			if err == nil && d.LocalImage != "" {
+				result.Image, err = a.engine.BuildLocalArtifactWithOptions(ctx, source, dockerfile, d.LocalImage, d.Options, d.Timeout, logWriter{logs, false})
+			} else if err == nil {
 				result.Image, err = a.engine.BuildAndPushArtifactWithOptions(ctx, source, dockerfile, d.Image, d.Registry, d.Options, d.Timeout, logWriter{logs, false})
 			}
 		}

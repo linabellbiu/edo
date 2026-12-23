@@ -2555,7 +2555,12 @@ onBeforeRouteLeave(async () => {
 .pipeline-side-panel > header small, .pipeline-side-panel > header strong { display: block; }
 .pipeline-side-panel > header small { margin-bottom: 2px; color: var(--edo-muted); font-size: 10px; }
 .panel-header-actions { display: flex; align-items: center; }
-.task-library-entry { margin-right: 6px; }
+.task-library-entry { margin-inline: 12px 6px; }
+@media (max-width: 430px) {
+  .pipeline-side-panel > header:has(.task-enabled-control) { padding-inline: 12px; flex-wrap: wrap; }
+  .task-enabled-control > span { display: none; }
+  .panel-header-actions:has(.task-enabled-control) .ant-btn-text { padding-inline: 8px; }
+}
 .pipeline-side-panel > :deep(.ant-input-affix-wrapper) { width: calc(100% - 32px); margin: 0 16px; }
 .task-category-tabs { max-width: calc(100% - 32px); margin: 12px 16px 2px; overflow-x: auto; scrollbar-width: none; }
 .task-library { margin-top: 14px; padding: 0 16px; }

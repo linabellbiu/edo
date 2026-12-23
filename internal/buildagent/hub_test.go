@@ -199,14 +199,14 @@ func TestRemoveEnabledAgentProtectsWorkAndRestoresSchedulingOnFailure(t *testing
 		checked = true
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		if h.best(project, "", h.now(), false) != "" {
+		if h.bestForTask(&task{project: project}, h.now()) != "" {
 			t.Error("配置保存期间不能接单")
 		}
 		tx.AddError(errors.New("模拟配置保存失败"))
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := remove(t.Context()); err == nil || !checked || h.best(project, "", h.now(), false) != id || h.authenticate(token) != id {
+	if err := remove(t.Context()); err == nil || !checked || h.bestForTask(&task{project: project}, h.now()) != id || h.authenticate(token) != id {
 		t.Fatal("保存失败后构建机应可继续接单")
 	}
 	modify(t, h, "remove", id, Update{})
@@ -229,14 +229,14 @@ func TestLoadPlacementHeartbeatAndClaim(t *testing.T) {
 		}
 		h.runtime[id].lastPoll = clock
 	}
-	if h.best(project, "", clock, false) != low || h.best(project, "linux/arm64", clock, false) != "" || h.best("other", "", clock, false) != "" {
+	if h.bestForTask(&task{project: project}, clock) != low || h.bestForTask(&task{project: project, platform: "linux/arm64"}, clock) != "" || h.bestForTask(&task{project: "other"}, clock) != "" {
 		t.Fatal("未按资源和负载选机")
 	}
 	j := &task{ctx: t.Context(), project: project, id: "one"}
 	h.jobs[j.id] = j
 	h.queue = []*task{j}
 	offer, err := h.poll(t.Context(), low)
-	if err != nil || offer.ID != j.id || h.best(project, "", clock, false) != high {
+	if err != nil || offer.ID != j.id || h.bestForTask(&task{project: project}, clock) != high {
 		t.Fatal("预留容量异常", err)
 	}
 	if _, _, err := h.assigned(high, j.id, true); !errors.Is(err, ErrUnavailable) {
@@ -253,7 +253,7 @@ func TestLoadPlacementHeartbeatAndClaim(t *testing.T) {
 		t.Fatal("提前离线")
 	}
 	clock = clock.Add(time.Nanosecond)
-	if h.View(project).Nodes[1].Online || h.best(project, "", clock, false) != "" {
+	if h.View(project).Nodes[1].Online || h.bestForTask(&task{project: project}, clock) != "" {
 		t.Fatal("离线时间异常")
 	}
 	if _, err := h.beat(high, heartbeat{Metrics: h.runtime[high].Metrics}); err != nil {
@@ -306,6 +306,74 @@ func TestDockerfilePlacementPrefersNativeAndKeepsScriptPlatform(t *testing.T) {
 	j.Script = &dockerengine.ScriptContainerInput{Platform: j.platform}
 	if h.bestForTask(j, now) != "" {
 		t.Fatal("脚本执行环境必须匹配指定架构")
+	}
+}
+
+func TestLocalImageRequiresCapableAgentUntilStart(t *testing.T) {
+	h := newTestHub(t)
+	id := h.authenticate(modify(t, h, "add", "", Update{Name: "builder", Capacity: 1}))
+	beat := heartbeat{Metrics: Metrics{Ready: true, Platform: "linux/arm64"}}
+	if _, err := h.beat(id, beat); err != nil {
+		t.Fatal(err)
+	}
+	h.runtime[id].lastPoll = h.now()
+	j := &task{id: "image", ctx: t.Context(), project: project, platform: "linux/amd64", Work: Work{
+		Definition: Definition{LocalImage: "edo.local/app:v1", Dockerfile: "Dockerfile", Options: dockerengine.BuildOptions{Platform: "linux/amd64"}},
+	}}
+	if h.bestForTask(j, h.now()) != "" {
+		t.Fatal("未声明本地镜像能力的构建机不能领取任务")
+	}
+	beat.LocalImages = true
+	if _, err := h.beat(id, beat); err != nil {
+		t.Fatal(err)
+	}
+	h.jobs[j.id], h.queue = j, []*task{j}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if next, err := h.poll(ctx, id); err != nil || next.ID != j.id {
+		t.Fatal("可用构建机应能跨架构构建本地镜像", next.ID, err)
+	}
+	h.runtime[id].localImages = false
+	if _, _, err := h.assigned(id, j.id, true); !errors.Is(err, ErrUnavailable) || j.owner != "" || len(h.queue) != 1 {
+		t.Fatal("开始前失去本地镜像能力应重新排队", err)
+	}
+}
+
+func TestLocalImageDefinitionAndResultAreBoundToTask(t *testing.T) {
+	const ref = "edo.local/app:v1"
+	d := Definition{LocalImage: ref, Dockerfile: "Dockerfile"}
+	if !d.validImageDestination() {
+		t.Fatal("本地镜像目标应可用")
+	}
+	j := &task{Work: Work{Definition: d}}
+	d.Registry.Host = "registry.example.org"
+	if d.validImageDestination() {
+		t.Fatal("本地镜像构建不能携带仓库认证")
+	}
+	d.Registry, d.Image = dockerengine.RegistryAuth{}, "registry.example.org/app:v1"
+	if d.validImageDestination() {
+		t.Fatal("本地和推送目标不能同时存在")
+	}
+	check := func(image dockerengine.BuiltImage) error {
+		t.Helper()
+		var frame bytes.Buffer
+		if err := writeFrame(&frame, Result{Image: image}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := j.readResult(&frame)
+		return err
+	}
+	image := dockerengine.BuiltImage{ImageRef: ref, ImageID: "sha256:" + strings.Repeat("a", 64)}
+	if err := check(image); err != nil {
+		t.Fatal(err)
+	}
+	image.ImageRef = "edo.local/other:v1"
+	if !errors.Is(check(image), ErrInvalid) {
+		t.Fatal("不能登记其他镜像")
+	}
+	image.ImageRef, image.ImageID = ref, ""
+	if !errors.Is(check(image), ErrInvalid) {
+		t.Fatal("缺少实际 Image ID 不得登记制品")
 	}
 }
 
@@ -419,13 +487,6 @@ func TestAgentDirectCheckoutOnlySendsMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.runtime[id].lastPoll = h.now()
-	if h.best(project, "", h.now(), true) != "" {
-		t.Fatal("旧版构建机不能领取直连任务")
-	}
-	beat.LocalCheckout = true
-	if _, err := h.beat(id, beat); err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	var started, prepared atomic.Bool
@@ -439,6 +500,13 @@ func TestAgentDirectCheckoutOnlySendsMetadata(t *testing.T) {
 			return &repository.AgentSource{ProjectID: project, RepositoryID: "repo", CloneURL: "https://git.example.org/team/app", CommitSHA: strings.Repeat("a", 40)}, nil, nil
 		},
 	}}
+	if h.bestForTask(j, h.now()) != "" {
+		t.Fatal("旧版构建机不能领取直连任务")
+	}
+	beat.LocalCheckout = true
+	if _, err := h.beat(id, beat); err != nil {
+		t.Fatal(err)
+	}
 	h.jobs[j.id] = j
 	h.queue = []*task{j}
 	next, err := h.poll(ctx, id)

@@ -1044,9 +1044,6 @@ func (s *Service) validateWorkflowWithMode(
 					plan.ArtifactPath = ".edo-build-outputs"
 				}
 				activeBuildPlans[plan.ID] = plan
-				if plan.Kind == model.BuildPlanDockerfile && plan.ImageRegistryID == "" {
-					issues = append(issues, WorkflowIssue{Code: "missing_image_registry", Message: "镜像构建必须关联镜像仓库", NodeID: node.ID})
-				}
 				if err := s.validateBuildPlanRegistry(ctx, plan.ImageRegistryID); err != nil {
 					s.logger.Warn("校验流水线镜像仓库失败", "operation", "workflow_inline_build_registry", "node_id", node.ID, "err", err)
 					issues = append(issues, WorkflowIssue{Code: "invalid_build_registry", Message: "镜像仓库不可用，请重新选择", NodeID: node.ID})
@@ -1816,10 +1813,6 @@ func (s *Service) newStageResolvedWorkflowRunWithDatabase(
 						current.Config.BuildPlanID = plan.ID
 						if len(current.Config.BuildOutputs) > 0 {
 							plan.ArtifactPath = ".edo-build-outputs"
-						}
-						if plan.Kind == model.BuildPlanDockerfile && plan.ImageRegistryID == "" {
-							resource = "构建镜像仓库"
-							return ErrInvalidWorkflow
 						}
 						resource = "构建镜像仓库"
 						if err := s.validateBuildPlanRegistry(ctx, plan.ImageRegistryID); err != nil {

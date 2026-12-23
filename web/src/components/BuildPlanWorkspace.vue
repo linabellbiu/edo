@@ -224,7 +224,8 @@ function buildPlanArtifact(plan: BuildPlan) {
 
 function buildPlanRegistry(plan: BuildPlan) {
 	if (plan.kind === 'script') return plan.artifact_path ? 'EDO 文件制品存储' : '不使用制品存储'
-  return plan.image_registry?.name || props.registries.find(item => item.id === plan.image_registry_id)?.name || '构建运行时本地镜像'
+  if (!plan.image_registry_id) return '构建机本地镜像'
+  return plan.image_registry?.name || props.registries.find(item => item.id === plan.image_registry_id)?.name || '已配置推送仓库'
 }
 
 function artifactKindLabel(kind: Artifact['kind']) {
@@ -236,7 +237,7 @@ function artifactStatusLabel(status: Artifact['status']) {
 }
 
 function artifactStorageLabel(kind: Artifact['storage_kind']) {
-  return ({ local_file: 'EDO 制品存储', registry: '镜像仓库', docker_daemon: '构建运行时' } as const)[kind] || kind
+  return ({ local_file: 'EDO 制品存储', registry: '镜像仓库', docker_daemon: '构建机本地镜像' } as const)[kind] || kind
 }
 
 function formatFileSize(value: number) {

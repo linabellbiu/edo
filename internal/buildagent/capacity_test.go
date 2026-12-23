@@ -152,7 +152,7 @@ func TestMachineEffectiveCapacity(t *testing.T) {
 		}
 		for i := 0; i <= 4; i++ {
 			h.runtime[id].active = i
-			if (h.best(project, "", h.now(), false) == id) != (i < tc.want) {
+			if (h.bestForTask(&task{project: project}, h.now()) == id) != (i < tc.want) {
 				t.Fatalf("负载 %+v，已占用 %d 时调度错误", tc, i)
 			}
 		}
@@ -212,7 +212,7 @@ func TestStopKeepsSlotUntilAgentExit(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if h.best(project, "", h.now(), false) != "" || h.View(project).Nodes[0].Active != 1 {
+	if h.bestForTask(&task{project: project}, h.now()) != "" || h.View(project).Nodes[0].Active != 1 {
 		t.Fatal("取消后立即释放了名额")
 	}
 	// 延迟的旧心跳不应清除已开始任务。
@@ -233,7 +233,7 @@ func TestStopKeepsSlotUntilAgentExit(t *testing.T) {
 	if _, err = h.beat(id, heartbeat{Metrics: metrics}); err != nil {
 		t.Fatal(err)
 	}
-	if err = <-result; !errors.Is(err, context.Canceled) || h.View(project).Nodes[0].Active != 0 || h.best(project, "", h.now(), false) != id {
+	if err = <-result; !errors.Is(err, context.Canceled) || h.View(project).Nodes[0].Active != 0 || h.bestForTask(&task{project: project}, h.now()) != id {
 		t.Fatal("退出后未恢复", err)
 	}
 }

@@ -189,8 +189,8 @@ func TestCreateWorkflowTemplateFromPresetCreatesEditableDraft(t *testing.T) {
 		deployTask.Type != model.WorkflowNodeDeploy || deployTask.Name != "Kubernetes 部署" || deployTask.Config.DeploymentPlanID != "" {
 		t.Fatalf("模板不应绑定具体资源且任务名称应说明用途: build=%+v deploy=%+v", buildTask, deployTask)
 	}
-	if first.Valid || !hasWorkflowIssue(first.Issues, "missing_image_registry") || !hasWorkflowIssue(first.Issues, "invalid_inline_deployment") {
-		t.Fatalf("未完成资源绑定的模板草稿应返回待配置项: valid=%t issues=%+v", first.Valid, first.Issues)
+	if first.Valid || hasWorkflowIssue(first.Issues, "missing_image_registry") || !hasWorkflowIssue(first.Issues, "invalid_inline_deployment") {
+		t.Fatalf("模板草稿可保留本地镜像，部署仍应提示未配置: valid=%t issues=%+v", first.Valid, first.Issues)
 	}
 	if config := deployTask.Config.InlineDeploymentPlan.ExecutionConfig; config == nil || config.DeploymentInputVersion != 1 || config.Kubernetes == nil || config.DeploymentRegistryID != "" || len(config.DeploymentInputs) != 0 || config.ArtifactNodeID != "" {
 		t.Fatal("新 Kubernetes 模板应等待用户配置仓库镜像，不自动绑定构建", config)

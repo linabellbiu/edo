@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-func TestInlineImageBuildRequiresRegistryAndRepositoryPaths(t *testing.T) {
+func TestInlineImageBuildRequiresRepositoryPathsAndSingleConfigSource(t *testing.T) {
 	makeNode := func() model.WorkflowNode {
 		return model.WorkflowNode{ID: "image", Name: "镜像构建", Type: model.WorkflowNodeBuild, Config: model.WorkflowNodeConfig{InlineBuild: &model.BuildPlan{Kind: model.BuildPlanDockerfile, DockerfilePath: "docker/Dockerfile", ContextPath: ".", ImageRegistryID: "registry", TimeoutSeconds: 1800, CacheEnabled: true}}}
 	}
@@ -33,6 +33,48 @@ func TestInlineImageBuildRequiresRegistryAndRepositoryPaths(t *testing.T) {
 		t.Fatal("复制流水线后不能共用构建身份")
 	}
 }
+
+func TestInlineImageBuildWithoutRegistryActivatesAndFreezesLocalOutput(t *testing.T) {
+	s, _, _, repositoryID := newPipelineTestService(t)
+	ctx := t.Context()
+	app, err := s.CreateApplication(ctx, "admin", ApplicationInput{Name: "local_image", RepositoryID: repositoryID, PollIntervalSeconds: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := inlineDockerfileBuild("image", "镜像构建", "custom-api", "")
+	plan := node.Config.InlineBuild
+	plan.DockerfilePath, plan.ContextPath, plan.TimeoutSeconds = "Dockerfile", ".", 120
+	source := model.WorkflowNode{ID: "source", Type: model.WorkflowNodeTrigger, Name: "代码源", Config: model.WorkflowNodeConfig{Events: []string{"manual"}}}
+	saved, err := s.SaveApplicationWorkflow(ctx, app.ID, app.Workflow.ID, "admin", WorkflowInput{
+		SchemaVersion: model.WorkflowSchemaVersion, Name: "本地镜像", Revision: app.Workflow.Revision, Activate: true,
+		Source: source, Stages: workflowBuildProductTestStages(node),
+	})
+	if err != nil || !saved.Valid {
+		t.Fatal("未选仓库的镜像构建应能保存启用", err, saved)
+	}
+	run, err := s.newResolvedWorkflowRun(ctx, app, saved.Workflow, source, "manual", "refs/heads/main", strings.Repeat("a", 40), "admin", "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := parseWorkflowSnapshot(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frozen := snapshot.BuildPlans[node.ID]
+	if len(snapshot.TaskFailures) != 0 || frozen.Kind != model.BuildPlanDockerfile || frozen.ImageRegistryID != "" || frozen.DockerfilePath != "Dockerfile" {
+		t.Fatalf("未按本地镜像生成运行快照: %+v %v", frozen, snapshot.TaskFailures)
+	}
+}
+
+func TestInlineImageBuildDoesNotFallBackForInvalidRegistry(t *testing.T) {
+	s, _, _, _ := newPipelineTestService(t)
+	source := model.WorkflowNode{ID: "source", Type: model.WorkflowNodeTrigger, Name: "代码源", Config: model.WorkflowNodeConfig{Events: []string{"manual"}}}
+	stages := workflowBuildProductTestStages(inlineDockerfileBuild("image", "镜像构建", "demo", "missing"))
+	if issues := s.validateWorkflow(t.Context(), nil, model.WorkflowSchemaVersion, source, stages); !hasWorkflowIssue(issues, "invalid_build_registry") {
+		t.Fatalf("已配置但不可用的仓库不能静默切换成本地镜像: %+v", issues)
+	}
+}
+
 func TestNamedBuildOutputsRejectCollisionsAndUnsafeNames(t *testing.T) {
 	makeNode := func() model.WorkflowNode {
 		return model.WorkflowNode{ID: "build", Name: "自定义构建", Type: model.WorkflowNodeBuild, Config: model.WorkflowNodeConfig{InlineBuild: &model.BuildPlan{Kind: model.BuildPlanScript, Script: "printf built", RuntimeImage: model.DefaultRuntimeImage, TimeoutSeconds: 120}, BuildOutputs: []model.WorkflowBuildOutput{{Name: "BUILD_ARTIFACT", Paths: []string{"./output", "settings/app.yaml"}}}}}
