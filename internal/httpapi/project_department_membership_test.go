@@ -47,6 +47,45 @@ func assertDepartmentMemberProjects(t *testing.T, f *streamBoundaryFixture, acto
 	}
 }
 
+func TestProjectSelectorAccessSources(t *testing.T) {
+	f := newStreamBoundaryFixture(t)
+	admin := loginForDepartmentTest(t, f.router, f.admin.Username)
+	department := createDepartmentForHTTPTest(t, f.router, admin, "测试")
+	project := createOrdinaryProjectForHTTPTest(t, f.router, admin, "测试", department)
+	id := createUserForHTTPTest(t, f.router, admin, "project-selector", department, nil)
+	reader := loginForDepartmentTest(t, f.router, "project-selector")
+	check := func(projectID string, direct, inherited bool) {
+		t.Helper()
+		var result struct {
+			Projects []struct {
+				ID         string `json:"id"`
+				Owner      string `json:"department_name"`
+				Direct     bool   `json:"direct_access"`
+				Department bool   `json:"department_access"`
+			}
+		}
+		projectGrantRequest(t, f, reader, http.MethodGet, "/projects", nil, http.StatusOK, &result)
+		if len(result.Projects) != 1 {
+			t.Fatalf("项目列表应只包含当前用户可进入的一个项目，实际 %+v", result.Projects)
+		}
+		got := result.Projects[0]
+		if got.ID != projectID || got.Direct != direct || got.Department != inherited || (projectID == project && got.Owner != "测试") {
+			t.Fatalf("项目 %s 预期个人直授 %t、部门继承 %t，实际 %+v", projectID, direct, inherited, got)
+		}
+	}
+	member := "/projects/" + project + "/members/" + id
+	group := "/projects/" + project + "/departments/" + department
+	check(database.GlobalDefaultProjectID(), false, false)
+	projectGrantRequest(t, f, admin, http.MethodPut, member, nil, http.StatusNoContent, nil)
+	check(project, true, false)
+	projectGrantRequest(t, f, admin, http.MethodPut, group, nil, http.StatusNoContent, nil)
+	check(project, true, true)
+	projectGrantRequest(t, f, admin, http.MethodDelete, member, nil, http.StatusNoContent, nil)
+	check(project, false, true)
+	projectGrantRequest(t, f, admin, http.MethodDelete, group, nil, http.StatusNoContent, nil)
+	check(database.GlobalDefaultProjectID(), false, false)
+}
+
 func TestProjectDepartmentMembershipAndConfigurationAccess(t *testing.T) {
 	f := newDeliveryVariableProjectFixture(t)
 	admin := loginForDepartmentTest(t, f.router, f.admin.Username)

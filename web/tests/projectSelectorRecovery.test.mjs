@@ -26,6 +26,45 @@ function harness(t, {authorization = 'ready', project = 'project-a', user = prof
   return {state, auth, requests, notifications, locations, storage, listeners, stop, mount: () => mounts.forEach(callback => callback()), event: (name, value) => listeners.get(name)?.(value), refreshes: () => refreshes}
 }
 
+test('项目选择器分开显示所属部门和当前账号的授权来源，授权变化后原位更新', async t => {
+  const h = harness(t)
+  const project = {...active(), name: '测试', department_name: '测试', department_id: h.auth.user.department_id}
+  h.mount()
+  h.requests[0].resolve([{...project, direct_access: true, department_access: false}])
+  await settle()
+  const option = () => h.state.options.value[0]
+  assert.equal(option().label, '测试')
+  assert.equal(option().owner, 'workspace.projectOwnerDepartment 测试')
+  assert.deepEqual(option().sources, ['workspace.directAccess'])
+  h.event('edo:projects-changed')
+  h.requests[1].resolve([{...project, direct_access: true, department_access: true}])
+  await settle()
+  assert.deepEqual(option().sources, ['workspace.directAccess', 'workspace.departmentAccess'])
+  assert.equal(option()['aria-label'], '测试 workspace.projectOwnerDepartment 测试 workspace.directAccess workspace.departmentAccess')
+  h.event('edo:projects-changed')
+  h.requests[2].resolve([{...project, direct_access: false, department_access: true}])
+  await settle()
+  assert.deepEqual(option().sources, ['workspace.departmentAccess'])
+  assert.equal(h.state.selected.value, project.id)
+  assert.deepEqual(h.locations, [])
+  assert.deepEqual(h.requests.map(row => row.path), ['/projects', '/projects', '/projects'])
+})
+
+test('默认项目显示自动加入，超管显示身份，不把项目归属或管理权限当作成员授权', async t => {
+  const h = harness(t)
+  const fallback = {...active(), is_default: true, department_name: '系统部门'}
+  h.mount()
+  h.requests[0].resolve([fallback])
+  await settle()
+  assert.equal(h.state.options.value[0].owner, 'workspace.global')
+  assert.deepEqual(h.state.options.value[0].sources, ['workspace.autoAccess'])
+  h.auth.user.is_superuser = true
+  assert.equal(h.state.options.value.length, 0)
+  h.requests[1].resolve([fallback, active('another')])
+  await settle()
+  assert.deepEqual(h.state.options.value.map(item => item.sources), [['workspace.superuser'], ['workspace.superuser']])
+})
+
 test('首次checking不发项目请求，ready后只读取一次，同范围profile对象更新不形成循环', async t => {
   const h = harness(t, {authorization: 'checking', refreshProfile: true})
   h.mount(); await settle(); assert.equal(h.requests.length, 0)

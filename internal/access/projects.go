@@ -29,19 +29,28 @@ func allDepartmentsContext(ctx context.Context, userID string) context.Context {
 	return database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: userID, AllDepartments: true})
 }
 
-func (s *Service) Projects(ctx context.Context, user *model.User) ([]model.Project, error) {
-	// 普通用户显示个人和部门授予的项目，无普通成员关系时仅兜底到全局默认。
-	queryCtx := allDepartmentsContext(ctx, user.ID)
-	query := s.db.WithContext(queryCtx).Model(&model.Project{})
-	if !user.IsSuperuser {
-		query = query.Where("uuid IN (?)", database.EffectiveProjectMembers(s.db.WithContext(queryCtx)).Select("project_id").Where("user_id = ?", user.ID))
+// AccessibleProject 的所属部门用于区分同名项目，授权来源只描述当前用户。
+type AccessibleProject struct {
+	model.Project
+	DepartmentName   string `json:"department_name"`
+	DirectAccess     bool   `json:"direct_access"`
+	DepartmentAccess bool   `json:"department_access"`
+}
+
+func (s *Service) Projects(ctx context.Context, user *model.User) ([]AccessibleProject, error) {
+	db := s.db.WithContext(allDepartmentsContext(ctx, user.ID))
+	query := db.Model(&model.Project{}).Joins("LEFT JOIN departments d ON d.uuid = projects.department_id")
+	if user.IsSuperuser {
+		query = query.Select("projects.*, d.name AS department_name")
+	} else {
+		// 用同一条有效成员记录确定可见范围和授权来源，默认项目兜底时两项均为否。
+		members := database.EffectiveProjectMembers(db).Select("project_id, direct_access, department_access").Where("user_id = ?", user.ID)
+		query = query.Joins("JOIN (?) AS m ON m.project_id = projects.uuid", members).
+			Select("projects.*, d.name AS department_name, m.direct_access, m.department_access")
 	}
-	var result []model.Project
-	if err := query.Order("is_default DESC, name ASC").Find(&result).Error; err != nil {
+	var result []AccessibleProject
+	if err := query.Order("projects.is_default DESC, projects.name ASC, projects.uuid ASC").Find(&result).Error; err != nil {
 		return nil, fmt.Errorf("查询项目空间失败: %w", err)
-	}
-	if err := s.fillProjectDepartmentNames(queryCtx, result); err != nil {
-		return nil, err
 	}
 	return result, nil
 }

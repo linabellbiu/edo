@@ -1,13 +1,36 @@
 <script setup lang="ts">
-import { onMounted, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import client from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
 import { apiErrorMessage } from '@/api/resources'
+import type { ProjectOptionSource } from '@/utils/projectOptions'
+
+interface Project extends ProjectOptionSource {
+  is_active: boolean
+  direct_access: boolean
+  department_access: boolean
+}
+
 const { t } = useI18n(), auth = useAuthStore()
 const selectID = `edo-project-${useId()}`
-const items = ref<Array<{id:string;name:string;department_name?:string;is_active:boolean;is_default?:boolean}>>([]), selected = ref(''), loading = ref(false)
+const items = ref<Project[]>([]), selected = ref(''), loading = ref(false)
+const options = computed(() => items.value.map(item => {
+  const owner = item.is_default ? t('workspace.global')
+    : item.department_name ? `${t('workspace.projectOwnerDepartment')} ${item.department_name}` : ''
+  const sources: string[] = []
+  if (auth.user?.is_superuser) sources.push(t('workspace.superuser'))
+  else if (item.is_default) sources.push(t('workspace.autoAccess'))
+  else {
+    if (item.direct_access) sources.push(t('workspace.directAccess'))
+    if (item.department_access) sources.push(t('workspace.departmentAccess'))
+  }
+  return {
+    value: item.id, label: item.name, owner, sources,
+    'aria-label': [item.name, owner, ...sources].filter(Boolean).join(' '),
+  }
+}))
 let revision=0,disposed=false,mounted=false,projectContext:string|undefined,controller:AbortController|undefined
 const ready=()=>auth.authorizationState==='ready'
 const subject=()=>JSON.stringify([auth.user?.id,auth.user?.department_id,auth.user?.project_id,auth.user?.is_superuser])
@@ -105,5 +128,38 @@ onMounted(()=>{mounted=true;void reload();window.addEventListener('edo:projects-
 onBeforeUnmount(()=>{disposed=true;mounted=false;reset();window.removeEventListener('edo:projects-changed',projectChanged);window.removeEventListener('storage',externalProjectChanged)})
 function change(id: string) { if (disposed||!ready()||id === selected.value||!items.value.some(item=>item.id===id)) return; localStorage.setItem('edo.project',id);projectContext=id;selected.value=id;cancelPending();window.location.assign(switchTarget(id)) }
 </script>
-<template><label :for="selectID" class="project-selector-label">{{t('workspace.chooseProject')}}</label><a-select :id="selectID" class="project-selector" :value="selected || undefined" :options="items.map(item=>({value:item.id,label:item.name,department:item.is_default?t('workspace.global'):item.department_name}))" :loading="loading" :disabled="!ready()" show-search option-filter-prop="label" :placeholder="t('workspace.chooseProject')" :aria-label="t('workspace.chooseProject')" @change="(value:unknown)=>change(String(value))"><template #option="{label,department}"><span class="project-option"><strong>{{label}}</strong><small v-if="department">{{department}}</small></span></template></a-select></template>
-<style scoped>.project-selector-label{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}.project-selector{width:176px;flex-shrink:0}@media(max-width:760px){.project-selector{width:132px}}.project-option{display:flex;flex-direction:column;line-height:1.5}.project-option strong{font-weight:500}.project-option small{color:var(--edo-muted);font-size:12px}</style>
+<template>
+  <label :for="selectID" class="project-selector-label">{{ t('workspace.chooseProject') }}</label>
+  <a-select :id="selectID" class="project-selector" :value="selected || undefined" :options="options"
+    :loading="loading" :disabled="!ready()" show-search option-filter-prop="label"
+    :dropdown-match-select-width="272" :dropdown-style="{maxWidth:'calc(100vw - 16px)'}"
+    :placeholder="t('workspace.chooseProject')" :aria-label="t('workspace.chooseProject')"
+    @change="(value:unknown)=>change(String(value))">
+    <template #option="{ label, owner, sources }">
+      <span class="project-option">
+        <strong>{{ label }}</strong>
+        <small v-if="owner" :title="owner">{{ owner }}</small>
+        <span v-if="sources.length" class="edo-meta">
+          <span v-for="source in sources" :key="source" class="edo-tag">{{ source }}</span>
+        </span>
+      </span>
+    </template>
+  </a-select>
+</template>
+
+<style scoped>
+.project-selector-label{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.project-selector{width:176px;flex-shrink:0}
+@media(max-width:760px){.project-selector{width:132px}}
+.project-option {
+  display:grid;
+  grid-template-columns:minmax(0, 1fr) auto;
+  align-items:center;
+  gap:2px 8px;
+  line-height:1.5;
+}
+.project-option strong, .project-option small { grid-column:1; overflow:hidden; text-overflow:ellipsis; }
+.project-option strong { font-weight:500; }
+.project-option small { color:var(--edo-muted); font-size:12px; font-weight:400; }
+.project-option .edo-meta { grid-column:2; grid-row:1 / span 2; display:grid; justify-items:end; row-gap:2px; }
+</style>
