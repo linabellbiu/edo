@@ -667,6 +667,16 @@ const applicationDrawerTab=computed(()=>applicationDetailTab(applicationDrawerID
 // 仅保留同一抽屉的主机组选择。切走时卸载配置编辑器，返回时按当前权限重新读取。
 const applicationConfigGroup=ref('')
 const applicationDrawerCard=computed(()=>applicationCards.value.find(card=>!card.assigned&&card.application.id===applicationDrawerID.value))
+const canCreateFirstWorkflow=computed(()=>{
+ const card=applicationDrawerCard.value
+ return Boolean(card?.application.is_active&&!card.workflowSummaries.length&&canUseMarket.value&&
+  resourceFormIdentityReady()&&resourceReady.value.applications&&!resourceErrors.value.applications)
+})
+function openFirstWorkflow(){
+ if(!canCreateFirstWorkflow.value||resourceLoadedScope!==resourceScopeKey())return
+ deliveryApplicationID.value=applicationDrawerID.value
+ templateMarketOpen.value=true
+}
 const applicationDrawerOpen=computed({get:()=>Boolean(applicationDrawerCard.value&&applicationDrawerID.value),set:(value:boolean)=>{if(!value)closeApplicationDetails()}})
 const applicationPageState=reactive({current:1,pageSize:10})
 const applicationPagination=computed(()=>({...applicationPageState,showSizeChanger:true,pageSizeOptions:['10','20','50','100'],showTotal:(count:number)=>t('planList.total',{count})}))
@@ -3003,7 +3013,12 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
               </ResourceRowActions>
             </template>
           </a-table>
-          <div v-else class="apps-empty-inline"><Workflow :size="20"/><span>{{ t('applicationCard.noWorkflows') }}</span></div>
+          <div v-else class="apps-empty-inline">
+            <span class="edo-meta"><Workflow :size="20" aria-hidden="true"/>{{ t('applicationCard.noWorkflows') }}</span>
+            <a-button v-if="canCreateFirstWorkflow" type="primary" size="small" @click="openFirstWorkflow">
+              <Plus :size="14" aria-hidden="true"/>{{ t('applicationCard.createWorkflow') }}
+            </a-button>
+          </div>
         </template>
         <template v-else-if="applicationDetailTab(card.application.id)==='versions'">
           <ApplicationVersions v-if="canReadVersions" :key="resourceScopeKey()+card.application.id" :application-i-d="card.application.id" :current-i-ds="card.deploymentInstances.map(item=>item.id)" :workflows="card.application.workflows||[]" :can-promote="canPromoteVersions&&card.application.is_active" :can-rollback="canControlDeployments" @rollback="rollbackApplicationVersion" @promoted="queueDeliveryRefresh"/>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ownsProjectApplication } from '@/utils/applicationProject'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { Check, GitBranch, GitCommitHorizontal } from 'lucide-vue-next'
 import client from '@/api/client'
@@ -27,6 +28,7 @@ const props=defineProps<{
 }>()
 const emit=defineEmits<{close:[]; created:[WorkflowResponse]; configure:[applicationId:string,workflowName:string]; retry:[]}>()
 const auth=useAuthStore()
+const {t}=useI18n()
 const scope=()=>JSON.stringify([auth.user?.id,auth.user?.project_id,auth.user?.department_id,auth.user?.is_superuser,[...(auth.user?.permissions||[])].sort(),localStorage.getItem('edo.project')])
 const initial=scope(), project=auth.user?.project_id
 const canCreate=computed(()=>['application.read','workflow.read','workflow.create'].every(code=>auth.canAny([code])))
@@ -116,7 +118,7 @@ async function create(){
 </script>
 
 <template>
- <a-drawer open title="应用模板市场" width="min(780px, 100vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving" @close="!saving&&emit('close')">
+ <a-drawer open :title="t('applicationCard.createWorkflow')" width="min(780px, 100vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving" @close="!saving&&emit('close')">
   <a-form layout="vertical">
    <div class="market-grid">
     <a-form-item label="应用" required>

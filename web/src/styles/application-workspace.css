@@ -228,7 +228,7 @@
 .scale-error { color: var(--apps-danger, #d74354); }
 .scale-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 @media (max-width: 720px) { .scale-dialog { grid-template-columns: 1fr; } }
-.apps-empty-inline { display: flex; min-height: 72px; align-items: center; justify-content: center; gap: 10px; margin: 0; color: var(--edo-muted); background: var(--edo-surface); font-size: 13px; }
+.apps-empty-inline { display: flex; flex-wrap: wrap; min-height: 72px; align-items: center; justify-content: center; gap: 10px; margin: 0; color: var(--edo-muted); background: var(--edo-surface); font-size: 13px; }
 .apps-empty, .apps-loading { padding: 44px 24px; border: 1px solid var(--edo-border); border-radius: 10px; background: var(--edo-surface); }
 .apps-empty { display: flex; align-items: center; flex-direction: column; gap: 12px; color: var(--edo-muted); text-align: center; }
 .apps-empty > svg { margin-bottom: 2px; color: var(--edo-primary); }

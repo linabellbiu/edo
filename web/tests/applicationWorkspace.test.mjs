@@ -481,6 +481,45 @@ test('应用详情始终绑定当前抽屉，切换资源与后台同步保留�
   assert.ok(!state.applicationTableRowClass(second).includes('is-expanded'))
 })
 
+test('应用详情的空列表可为当前应用创建流水线，确认前不写入，创建后进入该草稿', async () => {
+  const { state, auth, submissions, navigation } = harness()
+  auth.user = { id: 'operator', project_id: 'project-a' }
+  auth.canAny = codes => codes.some(code => ['application.read', 'workflow.read', 'workflow.create'].includes(code))
+  state.applications.value.push(application('target', { workflows: [] }))
+  await state.refresh()
+  state.toggleApplicationDetails(state.applicationCards.value.at(-1))
+  assert.equal(state.canCreateFirstWorkflow.value, true)
+  state.openFirstWorkflow()
+  assert.equal(state.templateMarketOpen.value, true)
+  assert.equal(state.deliveryApplicationID.value, 'target')
+  assert.deepEqual(submissions, [])
+  assert.deepEqual(navigation, [])
+  await state.deliveryCreated({ workflow: { application_id: 'target', id: 'draft' } })
+  assert.equal(state.templateMarketOpen.value, false)
+  assert.deepEqual(navigation, [{ path: '/pipeline-plans/editor', query: { application: 'target', workflow: 'draft' } }])
+})
+
+test('已有流水线、停用应用、撤销创建权限和项目切换均不能打开空列表创建入口', async () => {
+  const { state, auth } = harness()
+  auth.user = { id: 'operator', project_id: 'project-a' }
+  state.applications.value[1].workflows = []
+  await state.refresh()
+  state.toggleApplicationDetails(state.applicationCards.value[0])
+  assert.equal(state.canCreateFirstWorkflow.value, false)
+  state.toggleApplicationDetails(state.applicationCards.value[1])
+  assert.equal(state.canCreateFirstWorkflow.value, false)
+  state.applications.value[1].is_active = true
+  assert.equal(state.canCreateFirstWorkflow.value, true)
+  auth.canAny = codes => !codes.includes('workflow.create')
+  assert.equal(state.canCreateFirstWorkflow.value, false)
+  state.openFirstWorkflow()
+  assert.equal(state.templateMarketOpen.value, false)
+  auth.canAny = () => true
+  auth.user.project_id = 'project-b'
+  state.openFirstWorkflow()
+  assert.equal(state.templateMarketOpen.value, false)
+})
+
 test('应用内流水线只保留名称跳转，摘要和整行没有重复编辑器入口', () => {
   const template = parse(source).descriptor.template.ast
   const elements = []
