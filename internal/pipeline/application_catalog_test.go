@@ -102,6 +102,73 @@ func (f *applicationCatalogFixture) put(t *testing.T, rows ...any) {
 	}
 }
 
+func TestApplicationOperationHostCapabilitiesFollowClusterAccess(t *testing.T) {
+	f := newApplicationCatalogOwnerFixture(t, true)
+	member := projectReferenceOrdinaryOwner(t, f)
+	host := model.Host{ID: uuid.NewString(), Name: "关联主机", Mode: model.HostModeSSH, IsActive: true}
+	group := model.Environment{ID: uuid.NewString(), Name: "关联主机组", IsActive: true}
+	cluster := model.KubernetesCluster{ID: uuid.NewString(), Name: "主机关联集群", IsActive: true}
+	f.put(t, &host, &group, &cluster,
+		&model.EnvironmentHost{HostID: host.ID, EnvironmentID: group.ID},
+		&model.HostCapability{HostID: host.ID, Kind: model.HostCapabilitySSH, Status: model.HostCapabilityReady},
+		&model.HostCapability{HostID: host.ID, Kind: model.HostCapabilityKubernetes, RuntimeID: cluster.ID, Status: model.HostCapabilityReady, Version: "private-k8s-version"},
+		&model.ProjectInfrastructureAuthorization{ID: uuid.NewString(), ProjectID: f.app.ProjectID, Revision: 1},
+		&model.ProjectInfrastructureHostGrant{ID: uuid.NewString(), ProjectID: f.app.ProjectID, HostID: host.ID},
+	)
+	f.workflow.Stages = []model.WorkflowStage{{ID: "deploy", Tasks: []model.WorkflowNode{
+		{ID: "ssh", Type: model.WorkflowNodeDeploy, Config: model.WorkflowNodeConfig{InlineDeploymentPlan: &model.WorkflowDeploymentPlan{
+			Kind: model.DeploymentPlanScript, DeploymentTarget: &model.DeploymentTarget{Platform: model.DeploymentSSH, EnvironmentID: group.ID, HostIDs: []string{host.ID}},
+		}}},
+		{ID: "cluster", Type: model.WorkflowNodeDeploy, Config: model.WorkflowNodeConfig{InlineDeploymentPlan: &model.WorkflowDeploymentPlan{
+			Kind: model.DeploymentPlanKubernetes, DeploymentTarget: &model.DeploymentTarget{Platform: model.DeploymentKubernetes, RuntimeID: cluster.ID},
+		}}},
+	}}}
+	if err := f.db.WithContext(f.owner).Model(&model.ReleaseWorkflow{}).Where("uuid = ?", f.workflow.ID).Select("stages").Updates(f.workflow).Error; err != nil {
+		t.Fatal(err)
+	}
+	check := func(visible bool) {
+		t.Helper()
+		result, err := f.service.ListApplicationOperationResources(member, f.app.ID)
+		if err != nil || len(result.Hosts) != 1 || result.Hosts[0]["id"] != host.ID || len(result.Environments) != 1 {
+			t.Fatalf("主机候选不完整: %+v %v", result, err)
+		}
+		for _, hosts := range []any{result.Hosts, result.Environments[0]["hosts"]} {
+			data, err := json.Marshal(hosts)
+			if err != nil || !strings.Contains(string(data), `"kind":"ssh"`) || strings.Contains(string(data), cluster.ID) != visible ||
+				strings.Contains(string(data), "private-k8s-version") != visible || (len(result.Clusters) > 0) != visible {
+				t.Fatalf("主机能力与集群授权不一致: %s %+v %v", data, result.Clusters, err)
+			}
+		}
+	}
+	check(false)
+	f.put(t, &model.ProjectInfrastructureClusterGrant{ID: uuid.NewString(), ProjectID: f.app.ProjectID, ClusterID: cluster.ID, AllNamespaces: true, Namespaces: []string{}})
+	check(true)
+	if err := f.db.Where("role_id = ? AND permission = ?", f.role, "cluster.read").Delete(&model.RolePermission{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+}
+
+func TestApplicationOperationSuperuserHostDoesNotExpandClusterScope(t *testing.T) {
+	f := newApplicationCatalogOwnerFixture(t, true)
+	ctx, resource := applicationSuperuserTestAccess(t, f)
+	host := model.Host{ID: uuid.NewString(), DepartmentID: uuid.NewString(), Name: "其他部门主机", Mode: model.HostModeSSH, IsActive: true}
+	cluster := model.KubernetesCluster{ID: uuid.NewString(), DepartmentID: host.DepartmentID, Name: "其他部门集群", IsActive: true}
+	for _, row := range []any{&host, &cluster, &model.HostCapability{HostID: host.ID, Kind: model.HostCapabilityKubernetes, RuntimeID: cluster.ID, Status: model.HostCapabilityReady}} {
+		if err := f.db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := f.service.ListApplicationOperationResources(resource.DataContext(ctx), f.app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(result)
+	if err != nil || !strings.Contains(string(data), host.ID) || strings.Contains(string(data), cluster.ID) {
+		t.Fatalf("跨部门主机候选不应连带其他集群: %s %v", data, err)
+	}
+}
+
 func TestApplicationOperationCatalogUsesExactReferencesAndSafeFields(t *testing.T) {
 	f := newApplicationCatalogOwnerFixture(t, true)
 	member := projectReferenceOrdinaryOwner(t, f)

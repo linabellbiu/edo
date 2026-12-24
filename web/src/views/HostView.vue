@@ -21,6 +21,8 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 
 import client from '@/api/client'
+import HostRuntimeDot from '@/components/HostRuntimeDot.vue'
+import { hostRuntimeState } from '@/utils/hostRuntime'
 import { hostGroupDescendants, hostGroupOptions, hostGroupTree } from '@/utils/hostGroups'
 import {
   capabilityOf,
@@ -726,21 +728,6 @@ function capabilityDescription(host: InfrastructureHost, kind: HostCapabilityKin
   return kind === 'kubernetes' ? '已识别节点，尚未关联集群' : '尚未建立运行时'
 }
 
-function hostRuntimeState(host: InfrastructureHost) {
-  if (!host.is_active) return { className: 'inactive', label: '已停用', color: 'default' }
-  const runtimes = host.capabilities.filter(capability =>
-    (capability.kind === 'docker' || capability.kind === 'kubernetes') && capability.runtime_id,
-  )
-  if (runtimes.some(capability => capability.status === 'unreachable')) {
-    return { className: 'unavailable', label: '运行时不可达', color: 'error' }
-  }
-  if (runtimes.some(capability => capability.status !== 'ready')) {
-    return { className: 'unchecked', label: '等待后台检测', color: 'warning' }
-  }
-  if (runtimes.length > 0) return { className: 'ready', label: '运行时已连接', color: 'success' }
-  return { className: 'neutral', label: '未关联运行时', color: 'default' }
-}
-
 function formatTime(value?: string) {
   return formatDateTime(value, 'zh-CN')
 }
@@ -866,9 +853,7 @@ onBeforeUnmount(() => {
                 <div class="host-identity-copy">
                   <div class="host-name-line">
                     <button type="button" class="host-name" :title="record.name" @click="openDetails(record)"><strong>{{ record.name }}</strong></button>
-                    <a-tooltip :title="hostRuntimeState(record).label" :trigger="['hover','focus','click']">
-                      <button type="button" class="host-status-indicator" :class="hostRuntimeState(record).className" :aria-label="`${record.name}：${hostRuntimeState(record).label}`"><span aria-hidden="true" /></button>
-                    </a-tooltip>
+                    <HostRuntimeDot :host="record" :name="record.name" interactive />
                   </div>
                   <small class="edo-meta">
                     <span class="edo-tag">{{ record.is_builtin ? '本地' : 'SSH' }}</span>
@@ -1061,8 +1046,8 @@ onBeforeUnmount(() => {
 <style scoped>
 .host-workflows{display:grid;gap:4px;min-width:0}.host-workflows>a{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.host-workflows>.ant-btn{padding:0;width:fit-content;height:auto}.host-workflow-popover{display:grid;gap:8px;max-width:min(420px,80vw);max-height:280px;overflow:auto;overflow-wrap:anywhere}
 .host-cluster-cell{display:flex;align-items:flex-start;flex-direction:column;gap:2px}
-.host-page{--host-link:#3859cc;--host-ready:#167645}
-:global([data-theme="dark"] .host-page){--host-link:#a5b7ff;--host-ready:#6cdaa5}
+.host-page{--host-link:#3859cc}
+:global([data-theme="dark"] .host-page){--host-link:#a5b7ff}
 .host-page .host-cluster-link{color:var(--host-link)}
 .host-page :deep(.host-node-roles .ant-tag-processing){color:var(--host-link)}
 .host-group-filter{display:flex;min-width:150px;max-width:100%;align-items:center}
@@ -1114,12 +1099,6 @@ onBeforeUnmount(() => {
 .host-name-line{display:flex;min-width:0;align-items:center}
 .host-identity-copy>small{margin-top:2px;color:var(--edo-muted);font-size:12px;line-height:20px}
 .host-table .host-name{max-width:calc(100% - 24px);font:inherit}
-.host-status-indicator{display:grid;width:24px;height:24px;flex:0 0 24px;place-items:center;margin:-2px 0;padding:0;border:0;border-radius:4px;background:transparent;color:var(--edo-muted);cursor:help}
-.host-status-indicator>span{width:8px;height:8px;border-radius:50%;background:currentColor}
-.host-status-indicator.ready{color:var(--edo-success,var(--host-ready))}
-.host-status-indicator.unavailable{color:var(--edo-error,#ef5656)}
-.host-status-indicator.unchecked{color:var(--edo-warning,#b67813)}
-.host-status-indicator:focus-visible{outline:2px solid var(--edo-primary);outline-offset:1px}
 .host-table .host-name strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;overflow-wrap:normal}
 .host-table .host-name:focus-visible{outline:2px solid var(--edo-primary);outline-offset:3px;border-radius:3px}
 .host-table .two-line-cell strong{font-weight:500}

@@ -190,8 +190,66 @@ func TestInfrastructureRejectsFalseIDsCrossDepartmentAndMalformedNamespaces(t *t
 		}
 	}
 }
-func TestInfrastructureBusinessRoleCannotManageOrObtainTerminalAndCredential(t *testing.T) {
+func TestInfrastructureDeploymentHostsFollowCurrentSuperuserScope(t *testing.T) {
 	f := newFixture(t)
+	department := model.Department{ID: uuid.NewString(), Name: "其他部门", IsActive: true}
+	host := model.Host{ID: uuid.NewString(), DepartmentID: department.ID, Name: "跨部门主机", Mode: model.HostModeSSH, IsActive: true}
+	group := model.Environment{ID: uuid.NewString(), DepartmentID: department.ID, Name: "跨部门主机组", IsActive: true}
+	endpoint := model.DockerEndpoint{ID: uuid.NewString(), DepartmentID: department.ID, Name: "跨部门端点", HostID: host.ID, IsActive: true}
+	cluster := model.KubernetesCluster{ID: uuid.NewString(), DepartmentID: department.ID, Name: "其他部门集群", IsActive: true}
+	for _, row := range []any{
+		&department, &host, &group, &endpoint, &cluster,
+		&model.EnvironmentHost{EnvironmentID: group.ID, HostID: host.ID},
+		&model.HostCapability{HostID: host.ID, Kind: model.HostCapabilitySSH, Status: model.HostCapabilityUnreachable},
+		&model.HostCapability{HostID: host.ID, Kind: model.HostCapabilityDocker, Status: model.HostCapabilityReady, RuntimeID: endpoint.ID},
+		&model.HostCapability{HostID: host.ID, Kind: model.HostCapabilityKubernetes, Status: model.HostCapabilityReady, RuntimeID: cluster.ID},
+	} {
+		if err := f.db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	memberCtx := f.deploymentMember(t)
+	member, err := f.service.Candidates(memberCtx, &f.member)
+	if err != nil || len(member.Hosts) != 2 || member.Hosts[0].ID != model.BuiltinLocalHostID || member.Hosts[1].ID != f.host.ID || len(member.Environments) != 0 || len(member.Endpoints) != 0 {
+		t.Fatalf("普通成员的继承模式跨部门返回候选: %+v %v", member, err)
+	}
+	f.save(t, []string{f.host.ID}, nil)
+	result, err := f.service.Candidates(f.ctx, &f.actor)
+	hosts := map[string]HostOption{}
+	for _, candidate := range result.Hosts {
+		hosts[candidate.ID] = candidate
+	}
+	if err != nil || len(hosts) != 3 || !hosts[model.BuiltinLocalHostID].IsBuiltin || hosts[f.host.ID].ID != f.host.ID ||
+		len(hosts[host.ID].EnvironmentIDs) != 1 || hosts[host.ID].EnvironmentIDs[0] != group.ID ||
+		len(result.Environments) != 1 || result.Environments[0].ID != group.ID ||
+		len(result.Environments[0].Hosts) != 1 || result.Environments[0].Hosts[0].ID != host.ID ||
+		len(result.Endpoints) != 1 || result.Endpoints[0].ID != endpoint.ID || result.Endpoints[0].HostID != host.ID {
+		t.Fatalf("超管的主机、主机组或端点候选不完整: %+v %v", result, err)
+	}
+	caps := result.Environments[0].Hosts[0].Capabilities
+	if len(result.Clusters) != 1 || result.Clusters[0].ID != f.cluster.ID || len(caps) != 2 {
+		t.Fatalf("主机候选扩大了集群范围: %+v", result)
+	}
+	for _, c := range caps {
+		if !(c.Kind == model.HostCapabilitySSH && c.Status == model.HostCapabilityUnreachable ||
+			c.Kind == model.HostCapabilityDocker && c.RuntimeID == endpoint.ID && c.Status == model.HostCapabilityReady) {
+			t.Fatalf("主机能力越界或错误: %+v", c)
+		}
+	}
+	member, err = f.service.Candidates(memberCtx, &f.member)
+	if err != nil || len(member.Hosts) != 1 || member.Hosts[0].ID != f.host.ID || len(member.Environments)+len(member.Endpoints)+len(member.Clusters) != 0 {
+		t.Fatalf("普通成员的独立模式超出授权: %+v %v", member, err)
+	}
+	if err := f.db.Model(&model.User{}).Where("uuid = ?", f.actor.ID).Update("is_superuser", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.Candidates(f.ctx, &f.actor); err == nil {
+		t.Fatal("降权后仍能使用旧超管身份")
+	}
+}
+
+func (f *fixture) deploymentMember(t *testing.T) context.Context {
+	t.Helper()
 	role := model.Role{ID: uuid.NewString(), Name: "deploy_only", DisplayName: "仅部署"}
 	for _, v := range []any{&role, &model.UserRole{UserID: f.member.ID, RoleID: role.ID}, &model.RolePermission{RoleID: role.ID, Permission: "deployment.read"}, &model.RolePermission{RoleID: role.ID, Permission: "deployment.execute"}} {
 		if e := f.db.Create(v).Error; e != nil {
@@ -202,8 +260,13 @@ func TestInfrastructureBusinessRoleCannotManageOrObtainTerminalAndCredential(t *
 	if e != nil {
 		t.Fatal(e)
 	}
-	f.service = New(f.db, permissions, nil)
-	ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{UserID: f.member.ID, ProjectID: f.project, DepartmentID: f.actor.DepartmentID})
+	f.service = New(f.db, permissions, nil, "test-preview-signing-key")
+	return database.WithDepartmentScope(t.Context(), database.DepartmentScope{UserID: f.member.ID, ProjectID: f.project, DepartmentID: f.actor.DepartmentID})
+}
+
+func TestInfrastructureBusinessRoleCannotManageOrObtainTerminalAndCredential(t *testing.T) {
+	f := newFixture(t)
+	ctx := f.deploymentMember(t)
 	if _, e := f.service.Get(ctx, f.project, &f.member); !errors.Is(e, ErrForbidden) {
 		t.Fatalf("业务角色可见部门授权池: %v", e)
 	}

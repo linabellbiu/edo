@@ -69,7 +69,20 @@ func (p UsePolicy) ClusterCandidate(c model.KubernetesCluster) (ClusterOption, b
 	return ClusterOption{c.ID, c.Name, c.IsActive, c.DefaultNamespace, all, names}, true
 }
 
-// Candidates 按当前项目的真实归属取部门资源，独立模式再取显式授权的交集。
+// ClusterCandidates 同时生成主机能力可引用的集群集合，避免通过运行时暴露不可选集群。
+func (p UsePolicy) ClusterCandidates(clusters []model.KubernetesCluster) ([]ClusterOption, map[string]bool) {
+	options := make([]ClusterOption, 0, len(clusters))
+	visible := make(map[string]bool, len(clusters))
+	for _, c := range clusters {
+		if candidate, ok := p.ClusterCandidate(c); ok {
+			options = append(options, candidate)
+			visible[c.ID] = true
+		}
+	}
+	return options, visible
+}
+
+// Candidates 按部署执行权限读取主机，集群仍按项目原有部门范围和独立授权过滤。
 // 仅返回选择目标所需元数据，不能从中获取终端、凭据或管理权限。
 func (s *Service) Candidates(ctx context.Context, actor *model.User) (result Candidates, err error) {
 	scope, _ := database.DepartmentScopeFromContext(ctx)
@@ -119,9 +132,15 @@ func (s *Service) Candidates(ctx context.Context, actor *model.User) (result Can
 	if project.IsDefault {
 		departmentID = current.User.DepartmentID
 	}
-	allDepartments := project.IsDefault && current.User.IsSuperuser
+	allClusterDepartments := project.IsDefault && current.User.IsSuperuser
+	var clusters []model.KubernetesCluster
+	if e = q.Select("uuid", "name", "department_id", "is_active", "default_namespace").Where("(department_id = ? OR ?) AND is_active = ?", departmentID, allClusterDepartments, true).Find(&clusters).Error; e != nil {
+		return result, e
+	}
+	var visibleClusters map[string]bool
+	result.Clusters, visibleClusters = policy.ClusterCandidates(clusters)
 	var hosts []model.Host
-	if e = q.Select("uuid", "name", "department_id", "mode", "is_builtin", "is_active", "architecture").Where("(department_id = ? OR ?) AND is_active = ?", departmentID, allDepartments, true).Find(&hosts).Error; e != nil {
+	if e = q.Select("uuid", "name", "department_id", "mode", "is_builtin", "is_active", "architecture").Where("(department_id = ? OR ?) AND is_active = ?", departmentID, current.User.IsSuperuser, true).Order("is_builtin DESC, name, uuid").Find(&hosts).Error; e != nil {
 		return result, e
 	}
 	ids := []string{}
@@ -142,10 +161,8 @@ func (s *Service) Candidates(ctx context.Context, actor *model.User) (result Can
 		}
 	}
 	for _, c := range caps {
-		if c.Kind == model.HostCapabilityKubernetes && policy.Independent && !policy.Superuser {
-			if _, ok := policy.Clusters[c.RuntimeID]; !ok {
-				continue
-			}
+		if c.Kind == model.HostCapabilityKubernetes && !visibleClusters[c.RuntimeID] {
+			continue
 		}
 		i := byID[c.HostID]
 		result.Hosts[i].Capabilities = append(result.Hosts[i].Capabilities, CapabilityOption{c.Kind, c.RuntimeID, c.Status, c.Version, c.UseSudo})
@@ -171,7 +188,7 @@ func (s *Service) Candidates(ctx context.Context, actor *model.User) (result Can
 	}
 	var groups []model.Environment
 	if len(groupIDs) > 0 {
-		if e = q.Where("uuid IN ? AND (department_id = ? OR ?) AND is_active = ?", groupIDs, departmentID, allDepartments, true).Find(&groups).Error; e != nil {
+		if e = q.Where("uuid IN ? AND (department_id = ? OR ?) AND is_active = ?", groupIDs, departmentID, current.User.IsSuperuser, true).Find(&groups).Error; e != nil {
 			return result, e
 		}
 	}
@@ -182,18 +199,9 @@ func (s *Service) Candidates(ctx context.Context, actor *model.User) (result Can
 		}
 		result.Environments = append(result.Environments, item)
 	}
-	var clusters []model.KubernetesCluster
-	if e = q.Select("uuid", "name", "department_id", "is_active", "default_namespace").Where("(department_id = ? OR ?) AND is_active = ?", departmentID, allDepartments, true).Find(&clusters).Error; e != nil {
-		return result, e
-	}
-	for _, c := range clusters {
-		if candidate, ok := policy.ClusterCandidate(c); ok {
-			result.Clusters = append(result.Clusters, candidate)
-		}
-	}
 	var endpoints []model.DockerEndpoint
 	if len(ids) > 0 {
-		if e = q.Select("uuid", "name", "host_id", "is_active").Where("host_id IN ? AND (department_id = ? OR ?) AND is_active = ?", ids, departmentID, allDepartments, true).Find(&endpoints).Error; e != nil {
+		if e = q.Select("uuid", "name", "host_id", "is_active").Where("host_id IN ? AND (department_id = ? OR ?) AND is_active = ?", ids, departmentID, current.User.IsSuperuser, true).Find(&endpoints).Error; e != nil {
 			return result, e
 		}
 	}

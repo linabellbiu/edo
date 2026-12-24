@@ -18,6 +18,57 @@ import (
 	"testing"
 )
 
+func TestProjectHostCandidatesAndPlanUseSameSuperuserScope(t *testing.T) {
+	f := &streamBoundaryFixture{}
+	router, cleanup := newAuthTestRouter(t, func(deps *Dependencies, db *gorm.DB) {
+		deps.ProjectInfrastructure = infrastructure.New(db, deps.Access, deps.Logger, "http-test-signature")
+		f.deps, f.db = *deps, db
+	})
+	defer cleanup()
+	f.router = router
+	admin := loginForDepartmentTest(t, router, "admin")
+	department := model.Department{ID: uuid.NewString(), Name: "项目所在部门", IsActive: true}
+	project := model.Project{ID: uuid.NewString(), Name: "普通部署项目", DepartmentID: department.ID, IsActive: true}
+	for _, row := range []any{&department, &project} {
+		if err := f.db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 夹具中的 SSH 主机和主机组位于默认部门，项目位于其他部门。
+	response := deliveryVariableProjectRequest(t, f, admin, http.MethodGet, "/deployment-plans/infrastructure-options", project.ID, nil)
+	var options infrastructure.Candidates
+	if err := json.Unmarshal(response.Body.Bytes(), &options); err != nil || response.Code != http.StatusOK {
+		t.Fatalf("读取部署主机失败: %d %v", response.Code, err)
+	}
+	var hostID, groupID string
+	for _, group := range options.Environments {
+		for _, host := range group.Hosts {
+			if host.ID == "httpapi-deployment-host" {
+				hostID, groupID = host.ID, group.ID
+			}
+		}
+	}
+	if hostID == "" || groupID != "httpapi-deployment-environment" {
+		t.Fatal("超管无法在普通项目中选择可用的跨部门主机和所在组")
+	}
+	payload := map[string]any{
+		"name": "跨部门主机方案", "kind": "script", "script": "printf ok", "timeout_seconds": 120,
+		"deployment_target": map[string]any{"name": "执行主机", "platform": "ssh", "environment_id": groupID, "host_ids": []string{hostID}},
+	}
+	saved := deliveryVariableProjectRequest(t, f, admin, http.MethodPost, "/deployment-plans", project.ID, payload)
+	if saved.Code != http.StatusCreated {
+		t.Fatalf("候选中的执行主机无法保存: %d %s", saved.Code, saved.Body.String())
+	}
+	var plan model.DeploymentPlan
+	if err := f.db.First(&plan, "uuid = ?", operationsID(t, saved, "deployment_plan")).Error; err != nil || plan.ProjectID != project.ID || plan.DepartmentID != department.ID {
+		t.Fatalf("部署方案未保留当前项目和部门: %v", err)
+	}
+	var target model.DeploymentTarget
+	if err := f.db.First(&target, "uuid = ?", plan.DeploymentTargetID).Error; err != nil || len(target.HostIDs) != 1 || target.HostIDs[0] != hostID {
+		t.Fatalf("部署主机选择不一致: %v", err)
+	}
+}
+
 func TestProjectInfrastructureAuthorizationHTTPAuditAndConflict(t *testing.T) {
 	f := &streamBoundaryFixture{}
 	router, cleanup := newAuthTestRouter(t, func(deps *Dependencies, db *gorm.DB) {

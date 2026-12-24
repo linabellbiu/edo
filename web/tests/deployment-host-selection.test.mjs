@@ -8,6 +8,39 @@ const selectionEvents=h=>h.events.filter(event=>event.name!=='validation-change'
 const defaults={groupID:'group',groups:[{id:'group',name:'主机组'}]}
 const hosts=[{id:'a',name:'主机 A'},{id:'b',name:'主机 B'}]
 
+test('主机树与已选主机按同一份后台快照显示状态，SSH 可用不覆盖 Docker 不可达',async t=>{
+ const {hostRuntimeState}=loadFrontend('../src/utils/hostRuntime.ts')
+ const host={id:'alpha',name:'应用主机',is_active:true,capabilities:[
+  {kind:'ssh',status:'ready'},{kind:'docker',runtime_id:'engine',status:'unreachable'},
+ ]}
+ const props=vue.reactive({...defaults,ready:true,hosts:[host],allHosts:[host],modelValue:[host.id]})
+ const h=component(props);t.after(h.stop)
+ const node=()=>h.state.treeData.value[0].children[0]
+ const selected=()=>h.state.selectedHosts.value[0]
+ assert.equal(h.state.treeData.value[0].host,undefined)
+ assert.equal(node().host,selected().host)
+ assert.equal(hostRuntimeState(node().host).className,'unavailable')
+ assert.equal(hostRuntimeState(selected().host).label,'运行时不可达')
+ props.hosts[0].capabilities[1].status='ready'
+ await vue.nextTick()
+ assert.equal(hostRuntimeState(node().host).className,'ready')
+ assert.equal(hostRuntimeState(selected().host).label,'运行时已连接')
+ assert.deepEqual(selectionEvents(h),[])
+})
+
+test('未分组主机保留等待检测和未关联运行时，失效的原选择不显示其他主机的状态',t=>{
+ const {hostRuntimeState}=loadFrontend('../src/utils/hostRuntime.ts')
+ const pending={id:'pending',name:'待检测',is_active:true,capabilities:[{kind:'kubernetes',runtime_id:'k8s',status:'unchecked'}]}
+ const ssh={id:'ssh',name:'执行机',is_active:true,capabilities:[{kind:'ssh',status:'ready'}]}
+ const h=component({groups:[],ready:true,hosts:[],allHosts:[pending,ssh],modelValue:['gone']});t.after(h.stop)
+ const [first,second,missing]=h.state.treeData.value
+ assert.equal(hostRuntimeState(first.host).className,'unchecked')
+ assert.equal(hostRuntimeState(second.host).className,'neutral')
+ assert.equal(missing.host,undefined)
+ assert.equal(h.state.selectedHosts.value[0].host,undefined)
+ assert.deepEqual(selectionEvents(h),[])
+})
+
 test('主机连接异常向上汇报，恢复后清除提示，不改写当前选择',async t=>{
  const props=vue.reactive({...defaults,hosts,allHosts:hosts,ready:false,modelValue:['b'],hostIssues:{b:'Docker 连接未就绪'},disabled:true})
  const h=component(props);t.after(h.stop)

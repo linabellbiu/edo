@@ -33,6 +33,7 @@ function setup(path, initialProps, extra = {}, initialPermissions = ['cluster.re
     '@/api/resources': { apiErrorMessage: error => error?.response?.data?.message || '连接失败' },
     '@/stores/auth': { useAuthStore: () => auth },
     '@/utils/infrastructureRelations': relations,
+    '@/utils/hostRuntime': load('../src/utils/hostRuntime.ts'),
     '@/utils/resourceList': list,
     ...extra,
   }

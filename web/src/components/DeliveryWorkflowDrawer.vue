@@ -11,6 +11,7 @@ import {capabilityOf,environmentIDsOf,type InfrastructureHost,type Infrastructur
 import type {PipelineBuildPlan,WorkflowResponse} from '@/types/pipeline'
 import {kubernetesResourceName,kubernetesDeploymentTargetNameError} from '@/utils/kubernetesDeployment'
 import ComposeDeliveryFields from '@/components/ComposeDeliveryFields.vue'
+import HostRuntimeDot from '@/components/HostRuntimeDot.vue'
 import KubernetesClusterSelect from '@/components/KubernetesClusterSelect.vue'
 import {newComposeDeliveryForm} from '@/utils/composeDelivery'
 import {useAuthStore} from '@/stores/auth'
@@ -89,6 +90,7 @@ const registryIssue=computed(()=>{
 })
 const composeRegistryHint=computed(()=>existingCompose.value&&!deploymentRegistry.value?t('delivery.composeRegistryHint'):'')
 const environmentHosts=computed(()=>hosts.value.filter(host=>host.is_active&&(!form.environment||environmentIDsOf(host).includes(form.environment))))
+const hostByID=computed(()=>new Map(environmentHosts.value.map(host=>[host.id,host])))
 const hostOptions=computed(()=>{
  const options:Array<{value:string;label:string;disabled?:boolean;reason?:string}>=[]
  if(form.kind==='kubernetes')return options
@@ -227,7 +229,7 @@ watch(()=>props.open,value=>{if(value)composeForm.value=newComposeDeliveryForm()
 <a-form-item v-if="form.kind!=='kubernetes'&&environments.some(item=>item.is_active)" :label="t('delivery.hostGroup')"><a-select allow-clear :aria-label="t('delivery.hostGroup')" v-model:value="form.environment" :options="environments.filter(item=>item.is_active).map(item=>({value:item.id,label:item.name}))" @change="()=>{form.host='';form.cluster=''}"/></a-form-item>
 <a-form-item v-if="form.kind==='kubernetes'" :label="t('delivery.cluster')" required><KubernetesClusterSelect :aria-label="t('delivery.cluster')" v-model:value="form.cluster" :clusters="clusters" :options="clusterOptions"/></a-form-item>
 <a-form-item v-else :label="t('delivery.host')" required><a-select :aria-label="t('delivery.host')" v-model:value="form.host" :options="hostOptions">
- <template #option="{label,reason}"><span class="edo-meta">{{label}}<span v-if="reason" class="edo-tag" data-tone="warning">{{ reason }}</span></span></template>
+ <template #option="{value,label,reason}"><span class="edo-meta">{{label}}<HostRuntimeDot v-if="hostByID.has(value)" :host="hostByID.get(value)!" /><span v-if="reason" class="edo-tag" data-tone="warning">{{ reason }}</span></span></template>
 </a-select></a-form-item>
 <template v-if="form.kind==='kubernetes'">
 <a-form-item :label="t('delivery.namespace')" required :validate-status="namespaceDenied||namespaceError?'error':undefined" :help="namespaceDenied?t('delivery.namespaceDenied'):namespaceError||undefined">

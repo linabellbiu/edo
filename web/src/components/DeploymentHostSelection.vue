@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import {computed,ref,watch} from 'vue'
+import HostRuntimeDot from '@/components/HostRuntimeDot.vue'
 import {hostGroupTree} from '@/utils/hostGroups'
 import type {InfrastructureHostOption} from '@/api/infrastructure'
 
 type Group={id:string;name:string;parent_id?:string}
 type Choice={groupID:string;hostIDs:string[]}
-type TreeNode={key:string;value:string;title:string;search:string;groupID:string;hostID?:string;address?:string;unavailableReason?:string;disabled?:boolean;missing?:boolean;checkable?:boolean;selectable?:boolean;children?:TreeNode[]}
+type TreeNode={key:string;value:string;title:string;search:string;groupID:string;hostID?:string;host?:InfrastructureHostOption;address?:string;unavailableReason?:string;disabled?:boolean;missing?:boolean;checkable?:boolean;selectable?:boolean;children?:TreeNode[]}
 const props=defineProps<{modelValue?:string[]|null;legacyHostID?:string;groupID?:string;groups?:Group[];hostOptions?:Record<string,InfrastructureHostOption[]>;allHosts?:InfrastructureHostOption[];hostIssues?:Record<string,string>;hosts:InfrastructureHostOption[];ready:boolean;disabled?:boolean;groupOnly?:boolean}>()
 const emit=defineEmits<{'update:modelValue':[value:string[]];change:[value:Choice];'validation-change':[error:string]}>()
 const selected=computed(()=>props.modelValue??(props.legacyHostID?[props.legacyHostID]:props.hosts.map(host=>host.id)))
@@ -14,10 +15,11 @@ const missing=computed(()=>selected.value.filter(id=>!available.value.some(host=
 const groupKey=(id:string)=>`group:${id}`
 const hostKey=(groupID:string,id:string)=>`host:${groupID}:${id}`
 const groupName=computed(()=>props.groups?.find(group=>group.id===props.groupID)?.name||'原主机组不可用')
-const summary=computed(()=>{
- const names=new Map(available.value.map(host=>[host.id,host.name]))
- return [...new Set(selected.value)].map(id=>names.get(id)||'原执行主机不可用').join('、')
+const selectedHosts=computed(()=>{
+ const byID=new Map(available.value.map(host=>[host.id,host]))
+ return [...new Set(selected.value)].map(id=>({id,host:byID.get(id)}))
 })
+const summary=computed(()=>selectedHosts.value.map(item=>item.host?.name||'原执行主机不可用').join('、'))
 const treeData=computed(()=>{
  const groups=(props.groups||[]).filter(group=>group.id!=='edo-local-environment')
  if(props.groupOnly&&props.groupID&&!groups.some(group=>group.id===props.groupID))groups.push({id:props.groupID,name:'原主机组不可用'})
@@ -26,7 +28,7 @@ const treeData=computed(()=>{
   listed.add(host.id)
   const address=host.mode==='local'?'EDO 本地运行环境':[host.address,host.ssh_port].filter(Boolean).join(':')
   const unavailableReason=props.hostIssues?.[host.id]
-  return {key:hostKey(groupID,host.id),value:hostKey(groupID,host.id),title:host.name,address,unavailableReason,disabled:Boolean(unavailableReason&&!selected.value.includes(host.id)),search:`${title} ${host.name} ${address}`,groupID,hostID:host.id}
+  return {key:hostKey(groupID,host.id),value:hostKey(groupID,host.id),title:host.name,host,address,unavailableReason,disabled:Boolean(unavailableReason&&!selected.value.includes(host.id)),search:`${title} ${host.name} ${address}`,groupID,hostID:host.id}
  }
  function nodes(items:ReturnType<typeof hostGroupTree>):TreeNode[]{return items.map(group=>{
   const hosts=props.groupOnly?[]:props.hostOptions?.[group.key]||(group.key===props.groupID?props.hosts:[])
@@ -96,14 +98,24 @@ watch(error,value=>emit('validation-change',value),{immediate:true})
 <template>
  <a-form-item label="执行主机组" required :validate-status="error?'error':undefined" :help="error||undefined">
   <div class="host-target-control">
-   <a-tree-select :value="treeValue" :tree-data="treeData" :disabled="disabled||!ready" :tree-checkable="!groupOnly" :tree-check-strictly="!groupOnly" :multiple="!groupOnly" :max-tag-count="0" :max-tag-placeholder="()=>summary" placeholder="选择主机组及执行主机" :tree-expanded-keys="expandedKeys" tree-node-filter-prop="search" show-search allow-clear :dropdown-style="{maxHeight:'300px',overflow:'auto'}" popup-class-name="deployment-host-tree-dropdown" aria-label="执行主机组" @treeExpand="expandedKeys=$event.map(String)" @change="choose">
-    <template #title="node"><span class="host-tree-title" :title="[node.title,node.address,node.unavailableReason].filter(Boolean).join('\n')"><span>{{node.title}}</span><small v-if="node.address">{{node.address}}</small><small v-if="node.unavailableReason">{{node.unavailableReason}}</small></span></template>
+   <a-tree-select :value="treeValue" :tree-data="treeData" :disabled="disabled||!ready" :tree-checkable="!groupOnly" :tree-check-strictly="!groupOnly" :multiple="!groupOnly" :max-tag-count="0" placeholder="选择主机组及执行主机" :tree-expanded-keys="expandedKeys" tree-node-filter-prop="search" show-search allow-clear :dropdown-style="{maxHeight:'300px',overflow:'auto'}" popup-class-name="deployment-host-tree-dropdown" aria-label="执行主机组" @treeExpand="expandedKeys=$event.map(String)" @change="choose">
+    <template #maxTagPlaceholder>
+     <span class="host-selection-summary" :title="summary"><template v-for="({id,host},index) in selectedHosts" :key="id">{{index?'、':''}}{{host?.name||'原执行主机不可用'}}<HostRuntimeDot v-if="host" :host="host" /></template></span>
+    </template>
+    <template #title="node">
+     <span class="host-tree-title" :title="[node.title,node.address,node.unavailableReason].filter(Boolean).join('\n')">
+      <span class="host-tree-name">{{node.title}}</span>
+      <HostRuntimeDot v-if="node.host" :host="node.host" />
+      <small v-if="node.address">{{node.address}}</small>
+      <small v-if="node.unavailableReason">{{node.unavailableReason}}</small>
+     </span>
+    </template>
    </a-tree-select>
    <slot name="extra"/>
   </div>
  </a-form-item>
 </template>
 <style scoped>
-.host-target-control{display:flex;align-items:center;gap:8px;min-width:0}.host-target-control>.ant-select{flex:1;min-width:0}.host-target-control :deep(.ant-select-selection-overflow-item-rest){min-width:0;max-width:calc(100% - 8px)}.host-target-control :deep(.ant-select-selection-item){max-width:100%}.host-target-control :deep(.ant-select-selection-item-content){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.host-tree-title{display:inline-flex;align-items:center;gap:8px;max-width:100%;min-width:0;vertical-align:middle}.host-tree-title>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.host-tree-title small{flex-shrink:0;color:var(--edo-muted);font-size:12px}
+.host-target-control{display:flex;align-items:center;gap:8px;min-width:0}.host-target-control>.ant-select{flex:1;min-width:0}.host-target-control :deep(.ant-select-selection-overflow-item-rest){min-width:0;max-width:calc(100% - 8px)}.host-target-control :deep(.ant-select-selection-item){max-width:100%}.host-target-control :deep(.ant-select-selection-item-content){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.host-tree-title{display:inline-flex;align-items:center;gap:8px;max-width:100%;min-width:0;vertical-align:middle}.host-selection-summary .host-runtime-dot{margin-inline-start:6px}.host-tree-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.host-tree-title small{flex-shrink:0;color:var(--edo-muted);font-size:12px}
 :global(.deployment-host-tree-dropdown .ant-select-tree-treenode){padding-block:2px}:global(.deployment-host-tree-dropdown .ant-select-tree-node-content-wrapper){min-width:0}:global(.deployment-host-tree-dropdown .ant-select-tree-title){display:block;min-width:0}@media(max-width:480px){.host-tree-title{display:flex;flex-wrap:wrap;gap:0 6px}.host-tree-title small{font-size:11px}}
 </style>

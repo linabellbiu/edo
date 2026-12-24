@@ -468,9 +468,16 @@ func (s *Service) applicationResourceSnapshot(ctx context.Context, appID string)
 	return d, nil
 }
 
-// 超管使用应用所属项目的完整候选；普通分配访问仍只读取应用已有关联。
+// 超管在应用所属项目读取完整候选，跨部门主机不扩大普通项目的集群范围。
 func (s *Service) applicationOwnerResourceSnapshot(ctx context.Context, d *applicationResourceSnapshot) (*applicationResourceSnapshot, error) {
 	db := s.db.WithContext(ctx)
+	clusters := db.Select("uuid,name,department_id,default_namespace,is_active")
+	if d.app.ProjectID != database.GlobalDefaultProjectID() {
+		clusters = clusters.Where("department_id = ?", d.app.DepartmentID)
+	}
+	if err := clusters.Order("name, uuid").Find(&d.clusters).Error; err != nil {
+		return nil, err
+	}
 	for _, item := range []struct {
 		dst     any
 		columns string
@@ -479,7 +486,6 @@ func (s *Service) applicationOwnerResourceSnapshot(ctx context.Context, d *appli
 		{&d.builds, "*"}, {&d.plans, "*"}, {&d.targets, "*"},
 		{&d.registries, "uuid,name,provider,endpoint,namespace,is_active,project_id"},
 		{&d.environments, "*"},
-		{&d.clusters, "uuid,name,department_id,default_namespace,is_active"},
 		{&d.hosts, "uuid,name,department_id,mode,is_builtin,is_active,architecture"},
 		{&d.channels, "uuid,name,type,is_active"},
 	} {
@@ -605,6 +611,14 @@ func (s *Service) ListApplicationOperationResources(ctx context.Context, appID s
 			result.DeploymentPlans = append(result.DeploymentPlans, item)
 		}
 	}
+	var visibleClusters map[string]bool
+	if canReadInfrastructure {
+		var candidates []infrastructure.ClusterOption
+		candidates, visibleClusters = infrastructurePolicy.ClusterCandidates(d.clusters)
+		for _, candidate := range candidates {
+			result.Clusters = append(result.Clusters, map[string]any{"id": candidate.ID, "name": candidate.Name, "default_namespace": candidate.DefaultNamespace, "is_active": candidate.IsActive, "all_namespaces": candidate.AllNamespaces, "namespaces": candidate.Namespaces})
+		}
+	}
 	hostItems := map[string]map[string]any{}
 	if canReadInfrastructure || p["deployment.read"] {
 		for _, r := range d.hosts {
@@ -619,9 +633,10 @@ func (s *Service) ListApplicationOperationResources(ctx context.Context, appID s
 			}
 			caps := []map[string]any{}
 			for _, cap := range d.capabilities {
-				if cap.HostID == r.ID {
-					caps = append(caps, map[string]any{"kind": cap.Kind, "status": cap.Status, "runtime_id": cap.RuntimeID, "version": cap.Version, "use_sudo": cap.UseSudo})
+				if cap.HostID != r.ID || cap.Kind == model.HostCapabilityKubernetes && !visibleClusters[cap.RuntimeID] {
+					continue
 				}
+				caps = append(caps, map[string]any{"kind": cap.Kind, "status": cap.Status, "runtime_id": cap.RuntimeID, "version": cap.Version, "use_sudo": cap.UseSudo})
 			}
 			item := map[string]any{"id": r.ID, "name": r.Name, "mode": r.Mode, "is_active": r.IsActive, "is_builtin": r.IsBuiltin, "architecture": r.Architecture, "environment_ids": envIDs, "capabilities": caps}
 			hostItems[r.ID] = item
@@ -647,13 +662,6 @@ func (s *Service) ListApplicationOperationResources(ctx context.Context, appID s
 				continue
 			}
 			result.DockerEndpoints = append(result.DockerEndpoints, map[string]any{"id": r.ID, "name": r.Name, "is_active": r.IsActive})
-		}
-		for _, r := range d.clusters {
-			candidate, ok := infrastructurePolicy.ClusterCandidate(r)
-			if !ok {
-				continue
-			}
-			result.Clusters = append(result.Clusters, map[string]any{"id": candidate.ID, "name": candidate.Name, "default_namespace": candidate.DefaultNamespace, "is_active": candidate.IsActive, "all_namespaces": candidate.AllNamespaces, "namespaces": candidate.Namespaces})
 		}
 	}
 	if p["delivery_variable.read"] {
