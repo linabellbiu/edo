@@ -9,6 +9,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"edo/internal/database"
 	"edo/internal/dockerengine"
 	"edo/internal/kube"
 	"edo/internal/model"
@@ -169,6 +170,7 @@ func (s *Service) validateDockerRollback(ctx context.Context, source *model.Depl
 	if s.docker == nil {
 		return "当前无法连接 Docker 发布能力", nil
 	}
+	ctx = database.WithDeploymentInfrastructure(ctx)
 	if compose {
 		return s.checkComposeRollback(ctx, source, plan, inspectCompose)
 	}

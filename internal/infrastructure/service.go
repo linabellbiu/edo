@@ -32,10 +32,12 @@ var (
 )
 
 type HostItem struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Selected  bool   `json:"selected"`
-	Available bool   `json:"available"`
+	ID                 string `json:"id"`
+	Name               string `json:"name"`
+	DepartmentName     string `json:"department_name,omitempty"`
+	sourceDepartmentID string
+	Selected           bool `json:"selected"`
+	Available          bool `json:"available"`
 }
 type ClusterItem struct {
 	ID            string   `json:"id"`
@@ -50,6 +52,7 @@ type Catalog struct {
 	Revision          string        `json:"revision"`
 	Mode              string        `json:"mode"`
 	Hosts             []HostItem    `json:"hosts"`
+	AdditionalHosts   []HostItem    `json:"additional_hosts,omitempty"`
 	Clusters          []ClusterItem `json:"clusters"`
 	CanAssignHosts    bool          `json:"can_assign_hosts"`
 	CanAssignClusters bool          `json:"can_assign_clusters"`
@@ -60,9 +63,10 @@ type ClusterInput struct {
 	Namespaces    []string `json:"namespaces"`
 }
 type Input struct {
-	Revision string         `json:"revision"`
-	Hosts    []string       `json:"hosts"`
-	Clusters []ClusterInput `json:"clusters"`
+	Revision     string         `json:"revision"`
+	Hosts        []string       `json:"hosts"`
+	AddedHostIDs []string       `json:"added_host_ids,omitempty"`
+	Clusters     []ClusterInput `json:"clusters"`
 }
 type Service struct {
 	db     *gorm.DB
@@ -193,19 +197,39 @@ func (s *Service) catalog(ctx context.Context, tx *gorm.DB, project model.Projec
 	if err = q.Where("project_id = ?", project.ID).Order("cluster_id").Find(&cg).Error; err != nil {
 		return result, err
 	}
-	hgrants := map[string]bool{}
+	hgrants := map[string]model.ProjectInfrastructureHostGrant{}
 	cgrants := map[string]model.ProjectInfrastructureClusterGrant{}
 	for _, g := range hg {
-		hgrants[g.HostID] = true
+		hgrants[g.HostID] = g
 	}
 	for _, g := range cg {
 		cgrants[g.ClusterID] = g
 	}
 	var hosts []model.Host
 	var clusters []model.KubernetesCluster
+	departments := map[string]string{}
+	canAddExternal := result.CanAssignHosts && current.User.IsSuperuser && !project.IsDefault
 	if ch {
-		if err = q.Select("uuid", "name", "department_id", "is_active", "updated_at").Where("department_id = ? OR ?", project.DepartmentID, project.IsDefault && current.User.IsSuperuser).Order("uuid").Find(&hosts).Error; err != nil {
+		hostQuery := q.Select("uuid", "name", "department_id", "is_active", "updated_at")
+		if !canAddExternal && !project.IsDefault {
+			// 部门管理员只能保留或移除已分配的其他部门主机。
+			var assigned []string
+			for _, grant := range hg {
+				if grant.TargetDepartmentID == project.DepartmentID && grant.SourceDepartmentID != "" {
+					assigned = append(assigned, grant.HostID)
+				}
+			}
+			hostQuery = hostQuery.Where("department_id = ? OR uuid IN ?", project.DepartmentID, assigned)
+		}
+		if err = hostQuery.Order("uuid").Find(&hosts).Error; err != nil {
 			return result, err
+		}
+		var rows []model.Department
+		if err = q.Select("uuid", "name").Where("is_active = ?", true).Order("uuid").Find(&rows).Error; err != nil {
+			return result, err
+		}
+		for _, d := range rows {
+			departments[d.ID] = d.Name
 		}
 	}
 	if cc {
@@ -214,14 +238,34 @@ func (s *Service) catalog(ctx context.Context, tx *gorm.DB, project model.Projec
 		}
 	}
 	for _, h := range hosts {
-		if !h.IsActive && !hgrants[h.ID] {
+		grant, granted := hgrants[h.ID]
+		if !h.IsActive && !granted {
 			continue
 		}
-		result.Hosts = append(result.Hosts, HostItem{h.ID, h.Name, hgrants[h.ID] || result.Mode == "inherited" && h.IsActive, h.IsActive})
+		item := HostItem{ID: h.ID, Name: h.Name, DepartmentName: departments[h.DepartmentID], Available: h.IsActive}
+		if !project.IsDefault && h.DepartmentID != project.DepartmentID {
+			if item.DepartmentName == "" {
+				continue
+			}
+			item.sourceDepartmentID = h.DepartmentID
+			if !granted {
+				if canAddExternal && h.IsActive {
+					result.AdditionalHosts = append(result.AdditionalHosts, item)
+				}
+				continue
+			}
+			if grant.SourceDepartmentID != h.DepartmentID || grant.TargetDepartmentID != project.DepartmentID {
+				continue
+			}
+		} else if granted && grant.SourceDepartmentID != "" {
+			continue
+		}
+		item.Selected = granted || result.Mode == "inherited" && h.IsActive
+		result.Hosts = append(result.Hosts, item)
 		delete(hgrants, h.ID)
 	}
 	for id := range hgrants {
-		result.Hosts = append(result.Hosts, HostItem{id, "已失效或无管理权限的主机", true, false})
+		result.Hosts = append(result.Hosts, HostItem{ID: id, Name: "已失效或无管理权限的主机", Selected: true})
 	}
 	for _, c := range clusters {
 		g, selected := cgrants[c.ID]
@@ -320,17 +364,18 @@ func (s *Service) catalog(ctx context.Context, tx *gorm.DB, project model.Projec
 	return result, nil
 }
 func normalize(input *Input) error {
-	if len(input.Revision) != 64 || len(input.Hosts) > 1000 || len(input.Clusters) > 1000 {
+	if len(input.Revision) != 64 || len(input.Hosts)+len(input.AddedHostIDs) > 1000 || len(input.Clusters) > 1000 {
 		return ErrInvalid
 	}
 	seen := map[string]bool{}
-	for _, id := range input.Hosts {
+	for _, id := range slices.Concat(input.Hosts, input.AddedHostIDs) {
 		if id == "" || len(id) > 36 || seen[id] {
 			return ErrInvalid
 		}
 		seen[id] = true
 	}
 	sort.Strings(input.Hosts)
+	sort.Strings(input.AddedHostIDs)
 	seen = map[string]bool{}
 	for i := range input.Clusters {
 		c := &input.Clusters[i]
@@ -404,15 +449,19 @@ func (s *Service) Put(ctx context.Context, projectID string, actor *model.User, 
 		if !hmac.Equal([]byte(before.Revision), []byte(input.Revision)) {
 			return ErrConflict
 		}
-		availableHosts := map[string]bool{}
+		availableHosts := map[string]HostItem{}
+		additionalHosts := map[string]HostItem{}
 		availableClusters := map[string]bool{}
 		previousHosts := []string{}
 		previousClusters := []ClusterInput{}
 		for _, h := range before.Hosts {
-			availableHosts[h.ID] = h.Available
+			availableHosts[h.ID] = h
 			if h.Selected {
 				previousHosts = append(previousHosts, h.ID)
 			}
+		}
+		for _, h := range before.AdditionalHosts {
+			additionalHosts[h.ID] = h
 		}
 		for _, c := range before.Clusters {
 			availableClusters[c.ID] = c.Available
@@ -420,7 +469,7 @@ func (s *Service) Put(ctx context.Context, projectID string, actor *model.User, 
 				previousClusters = append(previousClusters, ClusterInput{c.ID, c.AllNamespaces, c.Namespaces})
 			}
 		}
-		if !ch && !slices.Equal(previousHosts, input.Hosts) {
+		if !ch && !slices.Equal(previousHosts, input.Hosts) || len(input.AddedHostIDs) > 0 && (!ch || !current.User.IsSuperuser || project.IsDefault) {
 			return ErrForbidden
 		}
 		if !cc {
@@ -431,9 +480,15 @@ func (s *Service) Put(ctx context.Context, projectID string, actor *model.User, 
 			}
 		}
 		for _, id := range input.Hosts {
-			if ch && !availableHosts[id] {
+			if ch && !availableHosts[id].Available {
 				return ErrInvalid
 			}
+		}
+		for _, id := range input.AddedHostIDs {
+			if !additionalHosts[id].Available {
+				return ErrInvalid
+			}
+			availableHosts[id] = additionalHosts[id]
 		}
 		for _, c := range input.Clusters {
 			if cc && !availableClusters[c.ID] {
@@ -461,9 +516,14 @@ func (s *Service) Put(ctx context.Context, projectID string, actor *model.User, 
 		if e = tx.Where("project_id = ?", projectID).Delete(&model.ProjectInfrastructureClusterGrant{}).Error; e != nil {
 			return e
 		}
-		hosts := make([]model.ProjectInfrastructureHostGrant, 0, len(input.Hosts))
-		for _, id := range input.Hosts {
-			hosts = append(hosts, model.ProjectInfrastructureHostGrant{ID: uuid.NewString(), ProjectID: projectID, HostID: id})
+		hosts := make([]model.ProjectInfrastructureHostGrant, 0, len(input.Hosts)+len(input.AddedHostIDs))
+		for _, id := range slices.Concat(input.Hosts, input.AddedHostIDs) {
+			grant := model.ProjectInfrastructureHostGrant{ID: uuid.NewString(), ProjectID: projectID, HostID: id}
+			if source := availableHosts[id].sourceDepartmentID; source != "" {
+				grant.SourceDepartmentID = source
+				grant.TargetDepartmentID = project.DepartmentID
+			}
+			hosts = append(hosts, grant)
 		}
 		clusters := make([]model.ProjectInfrastructureClusterGrant, 0, len(input.Clusters))
 		for _, c := range input.Clusters {

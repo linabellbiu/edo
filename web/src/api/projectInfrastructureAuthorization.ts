@@ -1,15 +1,15 @@
 import client from '@/api/client'
 import type { InfrastructureHost, InfrastructureEnvironment, InfrastructureCluster } from '@/api/infrastructure'
 
-export interface InfrastructureHostGrant { id: string; name: string; selected: boolean; available: boolean }
+export interface InfrastructureHostGrant { id: string; name: string; department_name?: string; selected: boolean; available: boolean }
 export interface InfrastructureClusterGrant extends InfrastructureHostGrant { all_namespaces: boolean; namespaces: string[] }
 export interface InfrastructureAuthorization {
   project_id: string; revision: string; mode: 'inherited' | 'independent'
-  hosts: InfrastructureHostGrant[]; clusters: InfrastructureClusterGrant[]
+  hosts: InfrastructureHostGrant[]; additional_hosts?: InfrastructureHostGrant[]; clusters: InfrastructureClusterGrant[]
   can_assign_hosts: boolean; can_assign_clusters: boolean
 }
 export interface InfrastructureAuthorizationInput {
-  revision: string; hosts: string[]; clusters: Array<{ id: string; all_namespaces: boolean; namespaces: string[] }>
+  revision: string; hosts: string[]; added_host_ids?: string[]; clusters: Array<{ id: string; all_namespaces: boolean; namespaces: string[] }>
 }
 export const getInfrastructureAuthorization = async (project: string, signal: AbortSignal) => (await client.get<InfrastructureAuthorization>(`/projects/${encodeURIComponent(project)}/infrastructure-authorization`, { signal })).data
 export const saveInfrastructureAuthorization = async (project: string, value: InfrastructureAuthorizationInput, signal: AbortSignal) => client.put(`/projects/${encodeURIComponent(project)}/infrastructure-authorization`, value, { signal })

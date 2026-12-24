@@ -9,6 +9,7 @@ import (
 
 	"edo/internal/composeconfig"
 	"edo/internal/configfile"
+	"edo/internal/database"
 	"edo/internal/dockerengine"
 	"edo/internal/model"
 )
@@ -86,7 +87,7 @@ func (s *Service) composeRuntimeScope(ctx context.Context, record *model.Deploym
 		return "", dockerengine.ComposeProjectScope{}, invalid
 	}
 	var host model.Host
-	if err := s.db.WithContext(ctx).Where("uuid = ? AND is_active = ?", record.HostID, true).First(&host).Error; err != nil {
+	if err := s.db.WithContext(database.WithDeploymentInfrastructure(ctx)).Where("uuid = ? AND is_active = ?", record.HostID, true).First(&host).Error; err != nil {
 		return "", dockerengine.ComposeProjectScope{}, err
 	}
 	if !s.runtimeHostAllowed(ctx, record, &host) {

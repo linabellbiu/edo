@@ -58,6 +58,8 @@ func (h infrastructureAuthorizationHandler) put(c *gin.Context) {
 	}
 	actor, _ := currentUser(c)
 	err := h.service.Put(c.Request.Context(), c.Param("id"), actor, input, func(tx *gorm.DB, before infrastructure.Catalog, after infrastructure.Input) error {
+		// 其他部门的待选主机不属于该项目，不写入项目审计。
+		before.AdditionalHosts = nil
 		return audit.NewService(tx).Record(c.Request.Context(), audit.RecordInput{ActorUserID: actor.ID, Action: access.PermissionProjectResourceAssign, ResourceType: "project_infrastructure_authorization", ResourceID: c.Param("id"), Result: model.AuditSucceeded, RequestID: requestIDFrom(c), ClientIP: c.ClientIP(), UserAgent: truncateText(c.Request.UserAgent(), 512), Metadata: map[string]any{"project_id": c.Param("id"), "before": before, "after": after}})
 	})
 	if err != nil {

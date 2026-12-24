@@ -436,7 +436,7 @@ onMounted(load)
   <section class="resource-detail-section project-effective"><h4>{{t('workspace.effective')}}</h4><PermissionPreview :codes="selected.permissions" :catalog="selected.catalog"/></section>
  </template>
 </ResourceDetailDrawer>
-<ProjectInfrastructureAuthorizationDrawer v-if="infrastructureOpen&&infrastructureProjectID===selected?.project.id" v-model:open="infrastructureOpen" :project-id="infrastructureProjectID" @saved="infrastructureSavedHandler"/>
+<ProjectInfrastructureAuthorizationDrawer v-if="infrastructureOpen&&infrastructureProjectID===selected?.project.id" v-model:open="infrastructureOpen" :project-id="infrastructureProjectID" :project-name="selected?.project.name" @saved="infrastructureSavedHandler"/>
 <a-drawer :open="authorizationOpen" :title="t('projectAuthorization.title')" width="min(760px, 100vw)" :closable="!authorizationSaving" :mask-closable="!authorizationSaving" :keyboard="!authorizationSaving" :body-style="{overflow:'auto'}" @close="closeAuthorization">
   <div class="project-authorization-summary">
     <strong>{{authorizationProject?.name}}</strong>

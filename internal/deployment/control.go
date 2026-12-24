@@ -299,7 +299,7 @@ func (s *Service) RemoveRuntime(ctx context.Context, deploymentID, actorID strin
 	if timeout < 30*time.Second || timeout > time.Hour {
 		timeout = 5 * time.Minute
 	}
-	removeContext, cancel := context.WithTimeout(ctx, timeout)
+	removeContext, cancel := context.WithTimeout(database.WithDeploymentInfrastructure(ctx), timeout)
 	defer cancel()
 	if err := s.docker.RemoveContainer(removeContext, record.RuntimeID, record.WorkloadName); err != nil {
 		s.logger.Error("删除应用 Docker 容器实例失败", "operation", "deployment_runtime_remove",
@@ -336,6 +336,9 @@ func (s *Service) executeRuntimeControl(
 	actorID string,
 	input RuntimeControlInput,
 ) (*RuntimeState, error) {
+	if record.Platform != model.DeploymentKubernetes {
+		ctx = database.WithDeploymentInfrastructure(ctx)
+	}
 	hasConfiguration := false
 	if input.Action == "restart" && record.UsesDeliveryVariables && !isShellRuntime(record) {
 		var err error

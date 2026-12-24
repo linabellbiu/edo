@@ -41,7 +41,7 @@ func DepartmentScopeFromContext(ctx context.Context) (DepartmentScope, bool) {
 
 type deploymentInfrastructureKey struct{}
 
-// WithDeploymentInfrastructure 将部署主机、主机组和 Docker 端点限定在当前部门。
+// WithDeploymentInfrastructure 仅在部署读取中放行项目显式添加的主机及其端点，主机组仍限定在当前部门。
 // 集群沿用独立的管理员校验，不影响业务表、写操作或后续切换的身份。
 func WithDeploymentInfrastructure(ctx context.Context) context.Context {
 	scope, ok := DepartmentScopeFromContext(ctx)
@@ -49,6 +49,28 @@ func WithDeploymentInfrastructure(ctx context.Context) context.Context {
 		return ctx
 	}
 	return context.WithValue(ctx, deploymentInfrastructureKey{}, scope)
+}
+
+// 单独添加一台主机不开放其所在部门。项目或主机调部门、停用或撤销授权后，旧授权立即失效。
+func deploymentHostScope(scope DepartmentScope, table string) clause.Expression {
+	department := clause.Column{Table: clause.CurrentTable, Name: "department_id"}
+	local := clause.Eq{Column: department, Value: scope.DepartmentID}
+	if table == "environments" || scope.ProjectID == GlobalDefaultProjectID() {
+		return local
+	}
+	key := "uuid"
+	if table == "docker_endpoints" {
+		key = "host_id"
+	}
+	return clause.Or(local, clause.Expr{
+		SQL: `EXISTS (SELECT 1 FROM project_infrastructure_host_grants g
+			JOIN project_infrastructure_authorizations a ON a.project_id = g.project_id
+			JOIN projects p ON p.uuid = g.project_id AND p.department_id = g.target_department_id AND p.is_active = ?
+			JOIN departments d ON d.uuid = g.source_department_id AND d.is_active = ?
+			JOIN hosts h ON h.uuid = g.host_id AND h.department_id = g.source_department_id AND h.is_active = ?
+			WHERE g.project_id = ? AND g.target_department_id = ? AND g.source_department_id = ? AND g.host_id = ?)`,
+		Vars: []any{true, true, true, scope.ProjectID, scope.DepartmentID, department, clause.Column{Table: clause.CurrentTable, Name: key}},
+	})
 }
 
 func registerDepartmentScope(db *gorm.DB) error {
@@ -126,9 +148,7 @@ func registerDepartmentScope(db *gorm.DB) error {
 				bound, enabled := ctx.Value(deploymentInfrastructureKey{}).(DepartmentScope)
 				if scope, ok := DepartmentScopeFromContext(ctx); enabled && ok && bound == scope {
 					if tx.Statement.Table != "kubernetes_clusters" {
-						tx.Statement.AddClause(clause.Where{Exprs: []clause.Expression{clause.Eq{
-							Column: clause.Column{Table: clause.CurrentTable, Name: "department_id"}, Value: scope.DepartmentID,
-						}}})
+						tx.Statement.AddClause(clause.Where{Exprs: []clause.Expression{deploymentHostScope(scope, tx.Statement.Table)}})
 						return
 					}
 					tx.Statement.AddClause(clause.Where{Exprs: []clause.Expression{clause.Or(

@@ -37,6 +37,36 @@ test('空命名空间不能冒充全部，明确全部时只提交显式标记',
  h.state.preview.value.clusters[0].all_namespaces=true;h.state.requestSave();await h.state.save()
  assert.deepEqual(h.requests.find(row=>row.method==='put').body.clusters,[{id:'cluster-a',all_namespaces:true,namespaces:[]}])
 })
+test('添加已有主机支持跨筛选多选，保留已分配主机和集群，确认前不写入',async t=>{
+ const data=snapshot()
+ data.hosts.push({id:'host-b',name:'备用',department_name:'研发',selected:false,available:true})
+ data.additional_hosts=[{id:'host-c',name:'发布',department_name:'运维',selected:false,available:true}]
+ const {state,requests}=harness(t,{get:async()=>({data})});await settle()
+ state.pickerOpen.value=true
+ assert.equal(state.canSave.value,false)
+ state.hostSearch.value='研发';assert.deepEqual(Array.from(state.matchingHosts.value,h=>h.id),['host-b'])
+ state.toggleHost('host-b',true)
+ state.hostSearch.value='发布';assert.deepEqual(Array.from(state.matchingHosts.value,h=>h.id),['host-c'])
+ state.toggleHost('host-c',true);state.addHosts()
+ assert.equal(state.candidates.value.length,0)
+ assert.equal(state.selectedHosts.value.length,3)
+ state.requestSave();assert.equal(state.confirming.value,true)
+ assert.equal(requests.length,1)
+ await state.save()
+ assert.deepEqual(requests.at(-1).body,{revision:data.revision,hosts:['host-a','host-b'],added_host_ids:['host-c'],clusters:[{id:'cluster-a',all_namespaces:false,namespaces:['dev']}]})
+})
+test('取消选择、移除和切换项目不会写入或带走已有主机选择',async t=>{
+ const {state,props,requests}=harness(t);await settle()
+ state.selectedHosts.value[0].selected=false
+ state.pickerOpen.value=true;state.toggleHost('host-a',true);state.closePicker()
+ assert.equal(state.selectedHosts.value.length,0)
+ assert.equal(state.pendingHostIDs.value.length,0)
+ state.pickerOpen.value=true;state.toggleHost('host-a',true)
+ props.projectId='project-b';await settle()
+ assert.equal(state.pickerOpen.value,false)
+ assert.equal(state.pendingHostIDs.value.length,0)
+ assert.equal(requests.some(r=>r.method==='put'),false)
+})
 test('同身份短暂核验权限禁用保存并保留勾选和命名空间草稿',async t=>{
  const h=harness(t);await settle();h.state.preview.value.hosts[0].selected=false;h.state.namespaceText.value['cluster-a']='draft-namespace'
  const original=h.state.preview.value,reads=h.requests.length

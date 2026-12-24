@@ -7,7 +7,7 @@ import { useAuthStore } from '@/stores/auth'
 import { apiErrorMessage, isMutationAcknowledged } from '@/api/resources'
 import { getInfrastructureAuthorization, saveInfrastructureAuthorization, type InfrastructureAuthorization, type InfrastructureClusterGrant, type InfrastructureAuthorizationInput } from '@/api/projectInfrastructureAuthorization'
 
-const props = defineProps<{ open: boolean; projectId: string }>()
+const props = defineProps<{ open: boolean; projectId: string; projectName?: string }>()
 const emit = defineEmits<{ 'update:open': [value: boolean]; saved: [] }>()
 const { t } = useI18n()
 const text = (key: string) => t(`projectInfrastructureAuthorization.${key}`)
@@ -18,13 +18,42 @@ const selectedProject = () => { try { return localStorage.getItem('edo.project')
 let epoch = 0, disposed = false, reader: AbortController | undefined, writer: AbortController | undefined
 const identity = () => JSON.stringify([auth.user?.id, auth.user?.department_id, auth.user?.project_id, auth.user?.is_superuser, [...(auth.user?.permissions || [])].sort(), props.projectId])
 const ready = computed(() => props.open && !!props.projectId && auth.authorizationState === 'ready' && !disposed)
-const canSave = computed(() => ready.value && !!preview.value && !loading.value && !saving.value && !conflict.value && (preview.value.can_assign_hosts || preview.value.can_assign_clusters))
-function invalidate() { epoch++; reader?.abort(); writer?.abort(); reader = undefined; writer = undefined; loading.value = false; saving.value = false; preview.value = undefined; namespaceText.value = {}; error.value = ''; conflict.value = false; confirming.value = false }
+const pickerOpen = ref(false), hostSearch = ref(''), pendingHostIDs = ref<string[]>([])
+const allHosts = computed(() => [...(preview.value?.hosts ?? []), ...(preview.value?.additional_hosts ?? [])])
+const selectedHosts = computed(() => allHosts.value.filter(host => host.selected))
+const candidates = computed(() => allHosts.value.filter(host => !host.selected && host.available))
+const matchingHosts = computed(() => {
+  const term = hostSearch.value.trim().toLowerCase()
+  return candidates.value.filter(host => [host.name, host.department_name].some(value => value?.toLowerCase().includes(term)))
+})
+const editable = computed(() => ready.value && !loading.value && !saving.value && !conflict.value)
+const canEditHosts = computed(() => editable.value && preview.value?.can_assign_hosts)
+const canSave = computed(() => editable.value && !pickerOpen.value && !!preview.value && (preview.value.can_assign_hosts || preview.value.can_assign_clusters) && !selectedHosts.value.some(host => !host.available))
+function closePicker() {
+  pickerOpen.value = false
+  hostSearch.value = ''
+  pendingHostIDs.value = []
+}
+function toggleHost(id: string, checked: boolean) {
+  if (!canEditHosts.value || !pickerOpen.value) return
+  pendingHostIDs.value = pendingHostIDs.value.filter(value => value !== id)
+  if (checked) pendingHostIDs.value.push(id)
+}
+function addHosts() {
+  if (!canEditHosts.value || !pickerOpen.value) return
+  const ids = new Set(pendingHostIDs.value)
+  for (const host of candidates.value) {
+    if (ids.has(host.id)) host.selected = true
+  }
+  closePicker()
+}
+function invalidate() { closePicker(); epoch++; reader?.abort(); writer?.abort(); reader = undefined; writer = undefined; loading.value = false; saving.value = false; preview.value = undefined; namespaceText.value = {}; error.value = ''; conflict.value = false; confirming.value = false }
 function close() { if (!saving.value) { invalidate(); emit('update:open', false) } }
 function cancelConfirmation() { if (!saving.value) confirming.value = false }
 function current(version: number, key: string, controller: AbortController) { return ready.value && epoch === version && identity() === key && !controller.signal.aborted }
 async function load() {
   if (!ready.value || saving.value) return
+  closePicker()
   reader?.abort(); const controller = new AbortController(), version = ++epoch, key = identity(), project = props.projectId
   reader = controller; loading.value = true; error.value = ''
   try {
@@ -52,6 +81,8 @@ async function save() {
   if (!canSave.value || !preview.value) return
   const version = epoch, key = identity(), project = props.projectId, controller = new AbortController()
   const body: InfrastructureAuthorizationInput = { revision: preview.value.revision, hosts: preview.value.hosts.filter(host => host.selected).map(host => host.id), clusters: preview.value.clusters.filter(cluster => cluster.selected).map(cluster => ({ id: cluster.id, all_namespaces: cluster.all_namespaces, namespaces: cluster.all_namespaces ? [] : namespaces(cluster) })) }
+  const added = preview.value.additional_hosts?.filter(host => host.selected).map(host => host.id)
+  if (added?.length) body.added_host_ids = added
   writer = controller; saving.value = true; error.value = ''
   try {
     await saveInfrastructureAuthorization(project, body, controller.signal)
@@ -75,18 +106,24 @@ onBeforeUnmount(() => { disposed = true; invalidate(); if (typeof window !== 'un
 </script>
 
 <template>
-  <a-drawer :open="open" :title="text('title')" :width="'min(720px, 100vw)'" class="resource-detail-drawer infrastructure-authorization-drawer" :closable="!saving" :mask-closable="!saving" :keyboard="!saving" :body-style="{ padding: 0, overflowY: 'auto', background: 'var(--edo-bg)' }" @close="close">
+  <a-drawer :open="open" :width="'min(720px, 100vw)'" class="resource-detail-drawer infrastructure-authorization-drawer" :closable="!saving" :mask-closable="!saving" :keyboard="!saving && !pickerOpen && !confirming" :body-style="{ padding: 0, overflowY: 'auto', background: 'var(--edo-bg)' }" @close="close">
+    <template #title><div class="edo-meta">{{ text('title') }}<span v-if="projectName" class="edo-tag">{{ projectName }}</span></div></template>
     <div class="authorization-body" :aria-busy="loading || saving">
       <p v-if="preview?.mode === 'inherited'" class="authorization-mode">{{ text('inherited') }}</p>
       <p v-else-if="preview" class="authorization-mode">{{ text('independent') }}</p>
       <div class="authorization-feedback" aria-live="polite"><span v-if="error" role="alert">{{ error }}</span><span v-else-if="loading">{{ text('loading') }}</span><span v-else-if="!ready">{{ text('checking') }}</span></div>
       <template v-if="preview">
         <section class="authorization-section" aria-labelledby="infrastructure-hosts-title">
-          <h3 id="infrastructure-hosts-title">{{ text('hosts') }}</h3>
-          <p v-if="!preview.hosts.length" class="authorization-empty">{{ text('noHosts') }}</p>
-          <div v-for="host in preview.hosts" :key="host.id" class="authorization-row">
-            <a-checkbox v-model:checked="host.selected" :disabled="saving || loading || conflict || !ready || !preview.can_assign_hosts || !host.available && !host.selected">{{ host.name }}</a-checkbox>
-            <span v-if="!host.available" class="authorization-stale">{{ text('unavailable') }}</span>
+          <div class="host-actions">
+            <h3 id="infrastructure-hosts-title">{{ text('hosts') }} <span class="edo-tag">{{ selectedHosts.length }}</span></h3>
+            <a-button v-if="preview.can_assign_hosts" size="small" class="edo-button-soft" data-tone="add" :disabled="!canEditHosts" @click="pickerOpen = true">{{ text('addHosts') }}</a-button>
+          </div>
+          <p v-if="!selectedHosts.length" class="authorization-empty">{{ text('noHosts') }}</p>
+          <div v-for="host in selectedHosts" :key="host.id" class="authorization-row">
+            <span class="host-name">{{ host.name }}</span>
+            <span v-if="host.department_name" class="authorization-stale">{{ host.department_name }}</span>
+            <span v-if="!host.available" class="authorization-stale">{{ text('staleHost') }}</span>
+            <a-button v-if="preview.can_assign_hosts" type="link" size="small" :aria-label="text('remove') + ' ' + host.name" :disabled="!canEditHosts" @click="host.selected = false">{{ text('remove') }}</a-button>
           </div>
         </section>
         <section class="authorization-section" aria-labelledby="infrastructure-clusters-title">
@@ -109,6 +146,22 @@ onBeforeUnmount(() => { disposed = true; invalidate(); if (typeof window !== 'un
     </div>
     <template #footer><div class="authorization-footer"><a-button :disabled="saving" @click="close">{{ text('cancel') }}</a-button><a-button v-if="conflict || error" :disabled="saving || loading || !ready" @click="load">{{ text('reload') }}</a-button><a-button type="primary" :loading="saving" :disabled="!canSave" @click="requestSave">{{ text('save') }}</a-button></div></template>
   </a-drawer>
+  <a-modal :open="pickerOpen" :title="text('addHosts')" centered @cancel="closePicker">
+    <p class="host-impact">{{ text('hostImpact') }}</p>
+    <a-input v-if="candidates.length" v-model:value="hostSearch" allow-clear :placeholder="text('searchHosts')" :aria-label="text('searchHosts')" />
+    <div v-if="matchingHosts.length" class="host-picker" role="group" :aria-label="text('addHosts')">
+      <a-checkbox v-for="host in matchingHosts" :key="host.id" :checked="pendingHostIDs.includes(host.id)" :disabled="!canEditHosts" @change="toggleHost(host.id, $event.target.checked)">
+        <span class="host-name">{{ host.name }}</span><span class="host-department">{{ host.department_name }}</span>
+      </a-checkbox>
+    </div>
+    <a-empty v-else :description="text(candidates.length ? 'noMatches' : 'noCandidates')" />
+    <template #footer>
+      <div class="authorization-footer">
+        <a-button @click="closePicker">{{ text('cancel') }}</a-button>
+        <a-button type="primary" :disabled="!canEditHosts || !pendingHostIDs.length" @click="addHosts">{{ text('add') }}<span v-if="pendingHostIDs.length"> ({{ pendingHostIDs.length }})</span></a-button>
+      </div>
+    </template>
+  </a-modal>
   <a-modal :open="confirming" :title="text('enable')" centered :closable="!saving" :mask-closable="false" :keyboard="!saving" @cancel="cancelConfirmation">
     <p class="authorization-impact">{{ text('impact') }}</p>
     <p class="authorization-impact">{{ text('runningImpact') }}</p>
@@ -118,4 +171,15 @@ onBeforeUnmount(() => { disposed = true; invalidate(); if (typeof window !== 'un
 
 <style scoped>
 .authorization-body{padding:16px;color:var(--edo-text);font-size:13px}.authorization-mode{margin:0;line-height:1.7;color:var(--edo-muted)}.authorization-feedback{min-height:40px;display:flex;align-items:center;color:var(--edo-muted);overflow-wrap:anywhere}.authorization-feedback [role=alert],.authorization-field-error{color:var(--edo-button-danger-text)}.authorization-section{border-top:1px solid var(--edo-border);padding:16px 0}.authorization-section h3{margin:0 0 12px;font-size:13px;font-weight:600}.authorization-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 0}.authorization-row :deep(.ant-checkbox-wrapper),.authorization-cluster :deep(.ant-checkbox-wrapper){font-size:13px;color:var(--edo-text);overflow-wrap:anywhere}.authorization-stale,.authorization-empty{font-size:12px;color:var(--edo-muted)}.authorization-cluster{padding:12px 0;border-bottom:1px solid var(--edo-border)}.authorization-cluster:last-child{border-bottom:0}.authorization-namespace{display:grid;gap:8px;margin:12px 0 0 24px}.authorization-namespace label{font-size:12px;color:var(--edo-muted)}.authorization-field-error{min-height:20px;font-size:12px;line-height:1.6}.authorization-footer{display:flex;justify-content:flex-end;gap:8px}.authorization-impact{line-height:1.8;color:var(--edo-text)}@media(max-width:600px){.authorization-body{padding:12px}.authorization-namespace{margin-left:12px}}
+.authorization-feedback:empty{min-height:12px}
+.host-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.host-actions h3{display:flex;align-items:center;gap:6px;margin:0}
+.authorization-row{padding:8px 10px;background:var(--edo-surface);border-radius:6px;margin-bottom:4px}
+.authorization-row .ant-btn{margin-inline-start:auto}
+.host-name,.authorization-stale,.host-department,.edo-tag{overflow-wrap:anywhere;min-width:0}
+.host-impact,.host-department{font-size:12px;line-height:1.6;color:var(--edo-muted)}
+.host-picker{display:flex;flex-direction:column;gap:4px;margin-top:12px;max-height:min(360px,45vh);overflow-y:auto;width:100%}
+.host-picker :deep(.ant-checkbox-wrapper){display:flex;align-items:center;padding:9px 10px;margin:0;border-radius:6px;font-size:13px}
+.host-picker :deep(.ant-checkbox-wrapper:hover),.host-picker :deep(.ant-checkbox-wrapper-checked){background:var(--edo-bg)}
+.host-picker :deep(.ant-checkbox + span){flex:1;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;min-width:0}
 </style>

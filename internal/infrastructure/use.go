@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 
 	"edo/internal/database"
@@ -18,12 +19,13 @@ var (
 )
 
 type UsePolicy struct {
-	Independent      bool
-	Superuser        bool
-	DepartmentID     string
-	HostDepartmentID string
-	Hosts            map[string]bool
-	Clusters         map[string]model.ProjectInfrastructureClusterGrant
+	Independent         bool
+	Superuser           bool
+	DepartmentID        string
+	HostDepartmentID    string
+	Hosts               map[string]bool
+	AssignedDepartments map[string]string
+	Clusters            map[string]model.ProjectInfrastructureClusterGrant
 }
 
 // CanUseForeignTarget 仅用于已有跨归属保护的部署依赖。不能从任务快照或请求中的管理员标记推断权限。
@@ -43,7 +45,7 @@ func CanUseForeignTarget(db *gorm.DB, ctx context.Context, projectID string) boo
 }
 
 // LoadUsePolicy 每次从数据库读取，不复用页面或运行快照中的旧授权。
-// 部署主机受资源部门限制，独立授权与超管身份都不能扩大部门范围。
+// 部门外主机仅按项目显式分配关系使用，管理员也必须核验该关系。
 func LoadUsePolicy(db *gorm.DB, ctx context.Context, projectID, actorID string, loggers ...*slog.Logger) (policy UsePolicy, err error) {
 	defer func() {
 		if err != nil {
@@ -54,6 +56,7 @@ func LoadUsePolicy(db *gorm.DB, ctx context.Context, projectID, actorID string, 
 		}
 	}()
 	policy.Hosts = map[string]bool{}
+	policy.AssignedDepartments = map[string]string{}
 	policy.Clusters = map[string]model.ProjectInfrastructureClusterGrant{}
 	if projectID == "" {
 		return policy, nil
@@ -108,9 +111,6 @@ func LoadUsePolicy(db *gorm.DB, ctx context.Context, projectID, actorID string, 
 	policy.Independent = true
 	policy.Superuser = binding.Superuser
 	policy.DepartmentID = policy.HostDepartmentID
-	if policy.Superuser {
-		return policy, nil
-	}
 	if projectID == database.GlobalDefaultProjectID() {
 		// 默认项目内的集群沿用已核验的资源部门。
 		if scope, ok := database.DepartmentScopeFromContext(ctx); ok && scope.ProjectID == projectID && scope.DepartmentID != "" {
@@ -118,11 +118,20 @@ func LoadUsePolicy(db *gorm.DB, ctx context.Context, projectID, actorID string, 
 		}
 	}
 	var hosts []model.ProjectInfrastructureHostGrant
-	if err = query.Where("project_id = ?", projectID).Find(&hosts).Error; err != nil {
+	if err = query.Where("project_id = ?", projectID).
+		Where("source_department_id = '' OR source_department_id IN (SELECT uuid FROM departments WHERE is_active = ?)", true).
+		Find(&hosts).Error; err != nil {
 		return policy, err
 	}
 	for _, h := range hosts {
-		policy.Hosts[h.HostID] = true
+		if h.SourceDepartmentID == "" {
+			policy.Hosts[h.HostID] = true
+		} else if projectID != database.GlobalDefaultProjectID() && h.TargetDepartmentID == policy.HostDepartmentID {
+			policy.AssignedDepartments[h.HostID] = h.SourceDepartmentID
+		}
+	}
+	if policy.Superuser {
+		return policy, nil
 	}
 	var clusters []model.ProjectInfrastructureClusterGrant
 	if err = query.Where("project_id = ?", projectID).Find(&clusters).Error; err != nil {
@@ -133,9 +142,18 @@ func LoadUsePolicy(db *gorm.DB, ctx context.Context, projectID, actorID string, 
 	}
 	return policy, nil
 }
+
+// ScopeHosts 只读取本部门和明确添加的主机，随后仍用 AllowsHost 核对当前归属及授权。
+func (p UsePolicy) ScopeHosts(q *gorm.DB, departmentID string) *gorm.DB {
+	if departmentID != p.HostDepartmentID || len(p.AssignedDepartments) == 0 {
+		return q.Where("department_id = ?", departmentID)
+	}
+	return q.Where("department_id = ? OR uuid IN ?", departmentID, slices.Collect(maps.Keys(p.AssignedDepartments)))
+}
+
 func (p UsePolicy) AllowsHost(host model.Host) bool {
 	if p.HostDepartmentID != "" && host.DepartmentID != p.HostDepartmentID {
-		return false
+		return p.Independent && host.IsActive && host.DepartmentID != "" && p.AssignedDepartments[host.ID] == host.DepartmentID
 	}
 	return !p.Independent || p.Superuser || host.IsActive && p.Hosts[host.ID]
 }

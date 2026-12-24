@@ -1936,7 +1936,8 @@ func (s *Service) resolveEnvironmentTarget(
 	candidates := make([]candidate, 0, len(hosts))
 	scope, scoped := database.DepartmentScopeFromContext(ctx)
 	for i := range hosts {
-		if scoped && scope.ProjectID != "" && hosts[i].DepartmentID != scope.DepartmentID {
+		// 部署上下文已按主机授权过滤。无操作者的后台组解析仍只允许本部门。
+		if scoped && scope.ProjectID != "" && scope.UserID == "" && hosts[i].DepartmentID != scope.DepartmentID {
 			continue
 		}
 		if groupDepartmentID != "" && hosts[i].DepartmentID != groupDepartmentID {

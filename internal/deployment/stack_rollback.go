@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"go.yaml.in/yaml/v3"
 
+	"edo/internal/database"
 	"edo/internal/dockerengine"
 	"edo/internal/model"
 	"edo/internal/sshdeploy"
@@ -241,7 +242,7 @@ func (s *Service) buildStackRollback(ctx context.Context, source *model.Deployme
 	if maps.Equal(images, old) {
 		return nil, errStackNoChange
 	}
-	readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	readCtx, cancel := context.WithTimeout(database.WithDeploymentInfrastructure(ctx), 15*time.Second)
 	defer cancel()
 	var state dockerengine.RuntimeState
 	var ids map[string]string

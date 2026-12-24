@@ -22,6 +22,9 @@ type ProjectInfrastructureHostGrant struct {
 	ID        string `gorm:"column:uuid;type:varchar(36);not null;uniqueIndex"`
 	ProjectID string `gorm:"type:varchar(36);not null;uniqueIndex:ux_project_infrastructure_host"`
 	HostID    string `gorm:"type:varchar(36);not null;uniqueIndex:ux_project_infrastructure_host"`
+	// 仅显式添加其他部门的主机时固定双方归属。旧记录的空值不能扩大部门范围。
+	SourceDepartmentID string `gorm:"type:varchar(36);not null;default:''"`
+	TargetDepartmentID string `gorm:"type:varchar(36);not null;default:''"`
 }
 
 func (ProjectInfrastructureHostGrant) TableName() string { return "project_infrastructure_host_grants" }

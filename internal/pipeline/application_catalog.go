@@ -241,14 +241,14 @@ func (s *Service) AllowedApplicationResourceIDs(ctx context.Context, appID strin
 	return snapshot.allowed, nil
 }
 
-// 执行主机始终限定到项目部门。默认项目使用刚核验的账号部门，不能套用应用的历史部门。
+// 仅部署候选可读取项目显式添加的主机。默认项目始终使用刚核验的账号部门。
 func applicationHostContext(ctx context.Context, actorDepartmentID string) context.Context {
 	scope, _ := database.DepartmentScopeFromContext(ctx)
 	scope.AllDepartments = false
 	if scope.ProjectID == database.GlobalDefaultProjectID() {
 		scope.DepartmentID = actorDepartmentID
 	}
-	return database.WithDepartmentScope(ctx, scope)
+	return database.WithDeploymentInfrastructure(database.WithDepartmentScope(ctx, scope))
 }
 
 func (s *Service) applicationResourceSnapshot(ctx context.Context, appID, actorDepartmentID string) (*applicationResourceSnapshot, error) {

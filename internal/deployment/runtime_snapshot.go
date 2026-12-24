@@ -270,10 +270,21 @@ func (s *Service) LocationObservation(ctx context.Context, id string) (LocationO
 	return LocationObservation{CollectedAt: record.ObservedAt, State: record.ObservedState, Running: record.ObservedRunning}, nil
 }
 
-// 部门内基础设施可能由另一项目登记，管理员也不能跨部门复用主机或运行快照。
+// 运行快照仍绑定发布项目，调用方不能从主机的其他项目读取实例。
 func (s *Service) runtimeHostAllowed(ctx context.Context, record *model.DeploymentRecord, host *model.Host) bool {
-	return host.IsActive && host.DepartmentID == record.DepartmentID &&
-		(host.ProjectID == record.ProjectID || infrastructure.CanUseForeignTarget(s.db, ctx, record.ProjectID))
+	if !host.IsActive {
+		return false
+	}
+	if host.DepartmentID == record.DepartmentID && (host.ProjectID == record.ProjectID || infrastructure.CanUseForeignTarget(s.db, ctx, record.ProjectID)) {
+		return true
+	}
+	scope, ok := database.DepartmentScopeFromContext(ctx)
+	if !ok || scope.UserID == "" || scope.ProjectID != record.ProjectID || scope.DepartmentID != record.DepartmentID {
+		return false
+	}
+	policy, err := infrastructure.LoadUsePolicy(s.db, ctx, record.ProjectID, scope.UserID, s.logger)
+	return err == nil && policy.Independent && policy.HostDepartmentID == record.DepartmentID && policy.AllowsHost(*host) &&
+		(policy.Hosts[host.ID] || policy.AssignedDepartments[host.ID] != "")
 }
 
 func (s *Service) runtimeSnapshotKey(ctx context.Context, record *model.DeploymentRecord) (string, error) {

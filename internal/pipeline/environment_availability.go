@@ -68,7 +68,8 @@ func (s *Service) deploymentEnvironmentAvailable(
 	}
 	// 一次批量读取同时检查部门、启用状态和项目使用授权。
 	var hosts []model.Host
-	if err := query.Select("uuid", "department_id", "is_active").Where("uuid IN ? AND department_id = ? AND is_active = ?", hostIDs, target.DepartmentID, true).Find(&hosts).Error; err != nil {
+	query = policy.ScopeHosts(query.Where("uuid IN ?", hostIDs), target.DepartmentID)
+	if err := query.Select("uuid", "department_id", "is_active").Where("is_active = ?", true).Find(&hosts).Error; err != nil {
 		if s.logger != nil {
 			s.logger.ErrorContext(ctx, "校验执行主机失败", "operation", operation, "deployment_target_id", target.ID, "host_ids", hostIDs, "project_id", target.ProjectID, "department_id", target.DepartmentID, "err", err)
 		}

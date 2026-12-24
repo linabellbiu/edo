@@ -184,6 +184,42 @@ func TestApplicationOperationSuperuserHostsStayInProjectDepartment(t *testing.T)
 	}
 }
 
+func TestApplicationAndPipelineUseOnlyAssignedExternalHost(t *testing.T) {
+	f := newApplicationCatalogOwnerFixture(t, true)
+	ctx, resource := applicationSuperuserTestAccess(t, f)
+	ctx = resource.DataContext(ctx)
+	owner := model.Department{ID: uuid.NewString(), Name: "主机管理部门", IsActive: true}
+	host := model.Host{ID: uuid.NewString(), Name: "项目添加的主机", DepartmentID: owner.ID, Mode: model.HostModeSSH, IsActive: true}
+	group := model.Environment{ID: uuid.NewString(), Name: "原主机组", DepartmentID: owner.ID, IsActive: true}
+	grant := model.ProjectInfrastructureHostGrant{ID: uuid.NewString(), ProjectID: f.app.ProjectID, HostID: host.ID, SourceDepartmentID: owner.ID, TargetDepartmentID: f.app.DepartmentID}
+	for _, row := range []any{&owner, &host, &group, &model.EnvironmentHost{HostID: host.ID, EnvironmentID: group.ID},
+		&model.HostCapability{HostID: host.ID, Kind: model.HostCapabilitySSH, Status: model.HostCapabilityReady},
+		&model.ProjectInfrastructureAuthorization{ID: uuid.NewString(), ProjectID: f.app.ProjectID, Revision: 1}, &grant} {
+		if err := f.db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := f.service.ListApplicationOperationResources(ctx, f.app.ID)
+	data, encodeErr := json.Marshal(result)
+	if err != nil || encodeErr != nil || !strings.Contains(string(data), host.ID) || strings.Contains(string(data), group.ID) {
+		t.Fatalf("应用候选没有按单台主机授权: %v %v", err, encodeErr)
+	}
+	definition := &model.WorkflowDeploymentPlan{Name: "已有主机部署", Kind: model.DeploymentPlanScript, TimeoutSeconds: 120, DeploymentTarget: &model.DeploymentTarget{Platform: model.DeploymentSSH, HostIDs: []string{host.ID}}}
+	_, target, err := f.service.deployments.ResolveInlinePlan(ctx, definition, "workflow", "deploy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := f.service.deploymentEnvironmentAvailable(ctx, f.db, *target, "test_assigned_host"); err != nil || !ok {
+		t.Fatalf("流水线无法使用已分配的主机: %v", err)
+	}
+	if err := f.db.Delete(&grant).Error; err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := f.service.deploymentEnvironmentAvailable(ctx, f.db, *target, "test_removed_host"); err != nil || ok {
+		t.Fatalf("撤销后流水线目标应不可用: %v", err)
+	}
+}
+
 func TestApplicationDefaultProjectSuperuserHostsFollowAccountDepartment(t *testing.T) {
 	f := newApplicationCatalogFixture(t)
 	owner, _ := database.DepartmentScopeFromContext(f.owner)

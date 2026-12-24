@@ -11,7 +11,59 @@ import (
 
 	"edo/internal/database"
 	"edo/internal/model"
+	"github.com/google/uuid"
 )
+
+func TestAssignedHostRevokedBeforeExecution(t *testing.T) {
+	s, db, runtimeID := newDeploymentTestService(t)
+	projectID := uuid.NewString()
+	configureDeploymentAuthorizationTestActor(t, db, projectID, database.DefaultDepartmentID, "assigned-operator", "deployment.execute")
+	worker := deploymentExecutionTestContext(projectID)
+	scope, _ := database.DepartmentScopeFromContext(worker)
+	scope.UserID = "assigned-operator"
+	member := database.WithDepartmentScope(worker, scope)
+	owner := model.Department{ID: uuid.NewString(), Name: "主机来源部门", IsActive: true}
+	grant := model.ProjectInfrastructureHostGrant{ID: uuid.NewString(), ProjectID: projectID, HostID: dockerTestHostID, SourceDepartmentID: owner.ID, TargetDepartmentID: scope.DepartmentID}
+	for _, row := range []any{&owner, &model.ProjectInfrastructureAuthorization{ID: uuid.NewString(), ProjectID: projectID, Revision: 1}, &grant} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	var contacts atomic.Int32
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		contacts.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(engine.Close)
+	if err := db.Model(&model.Host{}).Where("uuid = ?", dockerTestHostID).Update("department_id", owner.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.DockerEndpoint{}).Where("uuid = ?", runtimeID).Updates(map[string]any{"department_id": owner.ID, "host": engine.URL}).Error; err != nil {
+		t.Fatal(err)
+	}
+	input := TargetInput{Name: "已添加的主机", Platform: model.DeploymentDocker, HostID: dockerTestHostID, RuntimeID: runtimeID, WorkloadName: "test-app"}
+	target, err := s.CreateTarget(member, scope.UserID, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := RequestInput{TargetID: target.ID, Image: "registry.example.com/team/app@sha256:" + strings.Repeat("f", 64)}
+	record, err := s.Request(member, scope.UserID, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.runtimeSnapshotKey(member, record); err != nil {
+		t.Fatalf("已分配的主机无法读取本项目实例: %v", err)
+	}
+	if err := db.Delete(&grant).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.runtimeSnapshotKey(member, record); err == nil {
+		t.Fatal("移除主机后仍可读取运行快照")
+	}
+	if err := s.Run(worker, record.ID); err == nil || contacts.Load() != 0 {
+		t.Fatalf("撤销后队列任务仍可访问主机: %v, %d", err, contacts.Load())
+	}
+}
 
 func TestSameDepartmentDockerTargetKeepsApplicationScope(t *testing.T) {
 	s, db, runtimeID := newDeploymentTestService(t)

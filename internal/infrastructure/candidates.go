@@ -2,6 +2,7 @@ package infrastructure
 
 import (
 	"context"
+
 	"edo/internal/access"
 	"edo/internal/database"
 	"edo/internal/dockerengine"
@@ -142,28 +143,34 @@ func (s *Service) Candidates(ctx context.Context, actor *model.User) (result Can
 	var visibleClusters map[string]bool
 	result.Clusters, visibleClusters = policy.ClusterCandidates(clusters)
 	var hosts []model.Host
-	if e = q.Select("uuid", "name", "department_id", "mode", "is_builtin", "is_active", "architecture").Where("department_id = ? AND is_active = ?", departmentID, true).Order("is_builtin DESC, name, uuid").Find(&hosts).Error; e != nil {
+	if e = policy.ScopeHosts(q, departmentID).Select("uuid", "name", "department_id", "mode", "is_builtin", "is_active", "architecture").
+		Where("is_active = ?", true).Order("is_builtin DESC, name, uuid").Find(&hosts).Error; e != nil {
 		return result, e
 	}
 	ids := []string{}
 	byID := map[string]int{}
+	owners := map[string]string{}
 	// 归属字段不进入响应，但仍参与判定。
 	for _, h := range hosts {
 		if !policy.AllowsHost(h) {
 			continue
 		}
 		byID[h.ID] = len(result.Hosts)
+		owners[h.ID] = h.DepartmentID
 		ids = append(ids, h.ID)
 		result.Hosts = append(result.Hosts, HostOption{ID: h.ID, Name: h.Name, Mode: h.Mode, IsBuiltin: h.IsBuiltin, IsActive: h.IsActive, Architecture: h.Architecture, EnvironmentIDs: []string{}, Capabilities: []CapabilityOption{}})
 	}
 	var endpoints []model.DockerEndpoint
 	if len(ids) > 0 {
-		if e = q.Select("uuid", "name", "host_id", "is_active").Where("host_id IN ? AND department_id = ? AND is_active = ?", ids, departmentID, true).Find(&endpoints).Error; e != nil {
+		if e = q.Select("uuid", "name", "host_id", "department_id", "is_active").Where("host_id IN ? AND is_active = ?", ids, true).Find(&endpoints).Error; e != nil {
 			return result, e
 		}
 	}
 	endpointHosts := make(map[string]string, len(endpoints))
 	for _, ep := range endpoints {
+		if ep.DepartmentID != owners[ep.HostID] {
+			continue
+		}
 		endpointHosts[ep.ID] = ep.HostID
 		result.Endpoints = append(result.Endpoints, DockerOption{ep.ID, ep.Name, ep.HostID, ep.IsActive})
 	}

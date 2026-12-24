@@ -466,6 +466,9 @@ var migrations = []migration{
 	{version: "202612190096", up: func(tx *gorm.DB) error {
 		return addColumns(tx, &model.DeploymentRecord{}, []string{"ComposeRollbackSnapshot"})
 	}},
+	{version: "202612220097", up: func(tx *gorm.DB) error {
+		return addColumns(tx, &model.ProjectInfrastructureHostGrant{}, []string{"SourceDepartmentID", "TargetDepartmentID"})
+	}},
 }
 
 func migrateDomainCertificates(tx *gorm.DB) error {

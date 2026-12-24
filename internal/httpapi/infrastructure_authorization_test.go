@@ -73,6 +73,38 @@ func TestProjectHostCandidatesAndPlanUseSameSuperuserScope(t *testing.T) {
 	if err := f.db.First(&target, "uuid = ?", plan.DeploymentTargetID).Error; err != nil || len(target.HostIDs) != 1 || target.HostIDs[0] != host.ID {
 		t.Fatalf("保存后未保留所选主机: %v", err)
 	}
+
+	// 从项目详情明确添加一台原有主机，再用同一身份保存部署方案。
+	path := "/projects/" + project.ID + "/infrastructure-authorization"
+	response = deliveryVariableProjectRequest(t, f, admin, http.MethodGet, path, project.ID, nil)
+	var preview infrastructure.Catalog
+	if err := json.Unmarshal(response.Body.Bytes(), &preview); err != nil || response.Code != http.StatusOK {
+		t.Fatalf("获取项目主机授权失败: %d %v", response.Code, err)
+	}
+	found := false
+	for _, option := range preview.AdditionalHosts {
+		if option.ID == hostID && !option.Selected && option.Available && option.DepartmentName != "" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("无法选择已登记的主机: %+v", preview.AdditionalHosts)
+	}
+	body := map[string]any{"revision": preview.Revision, "hosts": []string{host.ID}, "added_host_ids": []string{hostID}, "clusters": []any{}}
+	response = deliveryVariableProjectRequest(t, f, admin, http.MethodPut, path, project.ID, body)
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("添加已有主机失败: %d %s", response.Code, response.Body.String())
+	}
+	response = deliveryVariableProjectRequest(t, f, admin, http.MethodGet, "/deployment-plans/infrastructure-options", project.ID, nil)
+	if err := json.Unmarshal(response.Body.Bytes(), &options); err != nil || response.Code != http.StatusOK || len(options.Hosts) != 2 || len(options.Environments) != 0 {
+		t.Fatalf("添加主机后部署候选错误: %+v %v", options, err)
+	}
+	payload["name"] = "已授权的主机方案"
+	payload["deployment_target"] = map[string]any{"name": "已添加的执行主机", "platform": "ssh", "host_ids": []string{hostID}}
+	saved = deliveryVariableProjectRequest(t, f, admin, http.MethodPost, "/deployment-plans", project.ID, payload)
+	if saved.Code != http.StatusCreated {
+		t.Fatalf("明确分配后仍无法保存主机方案: %d %s", saved.Code, saved.Body.String())
+	}
 }
 
 func TestProjectInfrastructureAuthorizationHTTPAuditAndConflict(t *testing.T) {
