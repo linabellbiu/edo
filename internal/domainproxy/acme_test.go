@@ -228,7 +228,10 @@ func TestACMEWaitsForPublicationBeforeQuery(t *testing.T) {
 			return nil, &net.DNSError{Name: fqdn, IsNotFound: true}
 		}}
 		run := func(ctx context.Context) error {
-			return issuer.validateDNS(ctx, client, dns, demoSite().Name, "example.test.", "", &acme.Challenge{Token: "test"})
+			err := issuer.validateDNS(ctx, client, dns, demoSite().Name, "example.test.", "", &acme.Challenge{Token: "test"})
+			// 超时可能先于最后一次异步查询返回，等查询结束后再读取或重置首次查询时间。
+			synctest.Wait()
+			return err
 		}
 		if err := run(t.Context()); !errors.Is(err, ErrChallenge) || first.Sub(start) != 12*time.Second || time.Since(start) != 2*time.Minute {
 			t.Fatalf("首次查询或传播上限错误 %v %v %v", err, first.Sub(start), time.Since(start))
