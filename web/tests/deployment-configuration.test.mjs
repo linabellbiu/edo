@@ -245,3 +245,36 @@ test('Kubernetes方案仅保存默认仓库，阶段继承后再填写镜像与T
  await template.state.setDeploymentRegistry('other')
  assert.equal(template.props.config.deployment_registry_id,'other');assert.deepEqual(template.props.config.deployment_inputs,[])
 })
+
+test('空仓库选择框创建成功后自动选中，不覆盖原上游镜像与脚本',async t=>{
+ const h=await harness();t.after(h.stop)
+ h.props.deploymentPlan={kind:'docker'}
+ h.props.config={deployment_script:'echo draft',artifact_node_id:'upstream'}
+ await settle()
+ const item={id:'reg',name:'新仓库',project_id:'project',namespace:'demo',is_active:true}
+ h.state.registryCreated(item)
+ await settle()
+ assert.deepEqual(h.state.deploymentRegistryOptions.value,[{value:'reg',label:'新仓库'}])
+ assert.deepEqual(h.props.config,{deployment_script:'echo draft',artifact_node_id:'upstream',deployment_registry_id:'reg'})
+ assert.equal(h.requests.filter(row=>row.path==='/image-registries/reg/deployment-options').length,0)
+})
+
+test('额外镜像来源创建仓库只替换本行并清空旧镜像和 Tag',async t=>{
+ const h=await harness(path=>({data:path==='/image-registries'?{image_registries:[]}:path==='/delivery-variables'?{variables:[]}:{options:[]}}));t.after(h.stop)
+ const primary={kind:'registry',registry_id:'main',image:'main',tag:'v1'}
+ h.props.deploymentPlan={kind:'docker'}
+ h.props.config={deployment_registry_id:'main',deployment_input_version:1,deployment_inputs:[primary,{kind:'registry',registry_id:'old',image:'other',tag:'old'}]}
+ await settle()
+ h.state.registryCreated({id:'new',name:'额外仓库',project_id:'project',is_active:true},1)
+ await settle()
+ assert.equal(h.props.config.deployment_registry_id,'main')
+ assert.deepEqual(h.props.config.deployment_inputs,[primary,{kind:'registry',registry_id:'new',image:'',tag:''}])
+})
+
+test('创建配置文件后回填对应行的文件名和版本标识',async t=>{
+ const h=await harness();t.after(h.stop)
+ h.props.config={deployment_input_version:1,deployment_inputs:[{kind:'configuration',path:''}]}
+ h.state.configurationCreated({id:'file',name:'config.yaml',project_id:'project',is_active:true,kind:'config_yaml',version:1,application_id:'app'},0)
+ assert.deepEqual(h.props.config.deployment_inputs,[{kind:'configuration',configuration_id:'file',path:'config.yaml'}])
+ assert.ok(h.state.configurationOptions(0).some(option=>option.value==='file'&&option.version===1))
+})

@@ -1,10 +1,17 @@
 <script setup lang="ts">
+import ResourceCreateButton from '@/components/ResourceCreateButton.vue'
+import type { CreatedResource } from '@/types/resourceCreation'
 import DeploymentScriptEditor from '@/components/DeploymentScriptEditor.vue'
 import BuildPlanAdvancedFields from '@/components/BuildPlanAdvancedFields.vue'
 import BuildRuntimeImageField from '@/components/BuildRuntimeImageField.vue'
 import type {PipelineBuildPlan} from '@/types/pipeline'
-defineProps<{plan:PipelineBuildPlan;disabled:boolean;hideKind?:boolean;hideAdvanced?:boolean;namedOutputs?:boolean;registries:Array<{id:string;name:string}>;saveArtifact:boolean;buildArgsText:string;environmentText:string;editPermission:string}>()
-const emit=defineEmits<{change:[patch:Partial<PipelineBuildPlan>];'update:saveArtifact':[value:boolean];'update:buildArgsText':[value:string];'update:environmentText':[value:string]}>()
+const props=defineProps<{context?:string;plan:PipelineBuildPlan;disabled:boolean;hideKind?:boolean;hideAdvanced?:boolean;namedOutputs?:boolean;registries:Array<{id:string;name:string}>;saveArtifact:boolean;buildArgsText:string;environmentText:string;editPermission:string}>()
+const emit=defineEmits<{'registry-created':[item:CreatedResource];change:[patch:Partial<PipelineBuildPlan>];'update:saveArtifact':[value:boolean];'update:buildArgsText':[value:string];'update:environmentText':[value:string]}>()
+function registryCreated(item: CreatedResource) {
+ if(props.disabled || !item.is_active)return
+ emit('registry-created',item)
+ emit('change',{image_registry_id:item.id})
+}
 </script>
 <template>
  <section class="build-plan-fields">
@@ -12,7 +19,10 @@ const emit=defineEmits<{change:[patch:Partial<PipelineBuildPlan>];'update:saveAr
   <template v-if="plan.kind==='dockerfile'">
    <a-form-item>
     <template #label><span>推送的镜像仓库 <a-tooltip title="留空时，镜像保留在执行构建的 Docker 环境中，EDO 只记录镜像信息。需要从其他主机拉取时，请选择仓库。" :trigger="['hover','focus','click']"><button type="button" class="field-help" aria-label="推送的镜像仓库说明">?</button></a-tooltip></span></template>
+    <div class="edo-resource-picker">
     <a-select allow-clear show-search option-filter-prop="label" aria-label="推送的镜像仓库" :value="plan.image_registry_id||undefined" :disabled="disabled" :options="registries.map(v=>({value:v.id,label:v.name}))" placeholder="不推送，保留在构建机上" @update:value="emit('change',{image_registry_id:String($event||'')})"/>
+    <ResourceCreateButton resource="image-registries" :disabled="disabled" :context="context" @created="registryCreated"/>
+    </div>
    </a-form-item>
    <a-form-item required><template #label><span>Dockerfile 路径 <a-tooltip title="相对于本次运行固定 Commit 的仓库根目录，例如 docker/Dockerfile。" :trigger="['hover','focus','click']"><button type="button" class="field-help" aria-label="Dockerfile 路径说明">?</button></a-tooltip></span></template><a-input :value="plan.dockerfile_path" :disabled="disabled" placeholder="Dockerfile" @update:value="emit('change',{dockerfile_path:String($event)})"/></a-form-item>
    <a-form-item required><template #label><span>Context <a-tooltip title="Docker 构建上下文，相对于仓库根目录；点号表示整个仓库。" :trigger="['hover','focus','click']"><button type="button" class="field-help" aria-label="Context 说明">?</button></a-tooltip></span></template><a-input :value="plan.context_path" :disabled="disabled" placeholder="." @update:value="emit('change',{context_path:String($event)})"/></a-form-item>

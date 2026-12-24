@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ResourceCreateButton from '@/components/ResourceCreateButton.vue'
+import type { CreatedResource } from '@/types/resourceCreation'
 import { ownsProjectApplication, assignedToProject } from '@/utils/applicationProject'
 import { buildRuntimeImageError, DEFAULT_RUNTIME_IMAGE, dockerTargetError, dockerBuildPlatformError } from '@/utils/buildTarget'
 import BuildPlanFields from '@/components/BuildPlanFields.vue'
@@ -71,7 +73,8 @@ import { parsePipelineRunFilters, pipelineRunDateBounds, pipelineRunDateRange, p
 import { asyncConfirm } from '@/utils/asyncConfirm'
 
 type Section='applications'|'repositories'|'build-plans'|'image-registries'|'release-plans'
-const props=defineProps<{section:Section}>(),route=useRoute(),router=useRouter(),auth=useAuthStore()
+const emit=defineEmits<{created:[item:CreatedResource];close:[]}>()
+const props=defineProps<{section:Section;createOnly?:boolean;initialKind?:string}>(),route=useRoute(),router=useRouter(),auth=useAuthStore()
 const {t,locale}=useI18n()
 const {t:rollbackT}=useI18n({messages:{'zh-CN':{rollback:deploymentRollbackZh},'en-US':{rollback:deploymentRollbackEn}}})
 const deliveryOpen=ref(false), deliveryApplicationID=ref(''), deliveryWorkflowName=ref('')
@@ -314,7 +317,15 @@ function resourceFormIdentityReady(){
 }
 function canOpenResourceForm(editing:boolean){return resourceFormIdentityReady()&&(editing?canUpdate.value:canCreate.value)}
 function canUseResourceForm(){return resourceFormIdentityReady()&&canSaveCurrent.value&&(props.section!=='applications'||!editingID.value||Boolean(editingApplication.value&&ownsApplication(editingApplication.value)))}
+// 从创建回执直接补齐选项，避免列表尚未同步时显示仓库标识。
+const newBuildRegistries=ref<CreatedResource[]>([])
+const buildRegistryOptions=computed(()=>{
+ if(!auth.canAny(['image_registry.read']))return []
+ const active=registries.value.filter(item=>item.is_active)
+ return [...active,...newBuildRegistries.value.filter(item=>item.project_id===auth.user?.project_id&&!active.some(row=>row.id===item.id))]
+})
 function resetResourceForm(){
+ newBuildRegistries.value=[]
  resourceFormRevision++
  resourceFormRequest?.abort();resourceFormRequest=undefined;resourceFormRequiredPermission.value=''
  saving.value=false;testing.value=false;resetForms()
@@ -336,17 +347,26 @@ watch([resourceFormIdentity,()=>auth.canAny([resourceFormReadPermission.value]),
  ()=>!resourceFormRequiredPermission.value||auth.canAny([resourceFormRequiredPermission.value])],([identity], [previousIdentity])=>{
  if(formOpen.value&&(identity!==previousIdentity||!canUseResourceForm()||(resourceFormRequiredPermission.value&&!auth.canAny([resourceFormRequiredPermission.value]))))formOpen.value=false
 },{flush:'sync'})
-watch(formOpen,open=>{if(!open)resetResourceForm()},{flush:'sync'})
+watch(formOpen,open=>{if(!open){resetResourceForm();if(props.createOnly)emit('close')}},{flush:'sync'})
 const releasePlanAddApplicationTarget=computed(()=>{
  const plan=releasePlans.value.find(item=>item.id===releasePlanAddApplicationPlanID.value)
  const group=plan?.groups?.find(item=>item.id===releasePlanAddApplicationGroupID.value)
  return plan&&group?{plan,group}:null
 })
+const createdGroupApplications=ref<CreatedResource[]>([])
+function groupApplicationCreated(item:CreatedResource){
+ const target=releasePlanAddApplicationTarget.value
+ if(!releasePlanAddApplicationOpen.value||!target||releasePlanMutationBlocked(target.plan)||!ownsProjectApplication(item,planExecutionSelectedProject.value))return
+ createdGroupApplications.value.push(item)
+ releasePlanAddApplicationIDs.value=[...new Set([...releasePlanAddApplicationIDs.value,item.id])]
+ void resourceReaders.applications()
+}
 const releasePlanAddApplicationOptions=computed(()=>{
  const target=releasePlanAddApplicationTarget.value
  if(!target)return []
  const usedIDs=new Set((target.plan.groups||[]).flatMap(group=>group.applications.map(item=>item.application_id)))
- return applications.value.filter(item=>item.is_active&&!usedIDs.has(item.id)).map(item=>({value:item.id,label:item.name}))
+ const additions=createdGroupApplications.value.filter(item=>ownsProjectApplication(item,planExecutionSelectedProject.value)&&!applications.value.some(row=>row.id===item.id))
+ return [...applications.value,...additions].filter(item=>item.is_active&&!usedIDs.has(item.id)).map(item=>({value:item.id,label:item.name}))
 })
 interface RunExecutionGroup{id:string;executionGroup:true;release_plan_id:string;release_plan_execution_id:string;created_at:string;runs:Run[]}
 type RunListEntry=Run|RunExecutionGroup
@@ -1384,10 +1404,6 @@ function editApplicationWorkflow(applicationID:string,workflowID:string){
  }
  openApplicationWorkflow(applicationID,workflowID)
 }
-function createImageRegistry(){
- formOpen.value=false
- void router.push({path:'/image-registries',query:{create:'1',return_to:route.fullPath}})
-}
 function resourceViewHref(path:string,queryKey:string,id:string){return router.resolve({path,query:{[queryKey]:id}}).href}
 
 let requestedRunRequestID='',revealedRunID=''
@@ -1633,6 +1649,7 @@ async function refresh(){
  }finally{if(revision===resourceRefreshRevision){loading.value=false;resourceLoadingScope='';if(!primaryReadRequested)refreshAuthorizedResourceScope()}}
 }
 function refreshAuthorizedResourceScope(){
+ if(props.createOnly)return
  if(!['applications','repositories','build-plans','image-registries'].includes(props.section)||!auth.authorizationReady||!resourceFormIdentityReady())return
  const scope=resourceScopeKey()
  if(resourceLoadedScope!==scope&&resourceLoadingScope!==scope)void refresh()
@@ -1879,6 +1896,17 @@ async function save(){
    if(!request.current())return
   }
   const savedRepository=section==='repositories'?(response.data as {repository?:Repository}).repository:undefined
+  if(props.createOnly&&section===props.section){
+   const key=section==='image-registries'?'image_registry':section==='build-plans'?'build_plan':'application'
+   if(!draft||created)message.success('配置已保存')
+   const item=(response.data as Record<string,CreatedResource>)[key]
+   if(key==='build_plan'&&item){
+    const {id,name,kind,timeout_seconds,is_active,artifact_path,image_registry_id,platform}=response.data.build_plan as PipelineBuildPlan
+    emit('created',{id,name,kind,is_active,project_id:item.project_id,build:{id,name,kind,timeout_seconds,is_active,artifact_path,image_registry_id,platform}})
+   }else emit('created',item)
+   formOpen.value=false
+   return
+  }
   let completionRevision=resourceFormRevision
   if(creatingApplicationRepository.value&&savedRepository){
    repositories.value=[savedRepository,...repositories.value.filter(item=>item.id!==savedRepository.id)]
@@ -2467,6 +2495,7 @@ function openReleaseGroupApplicationPicker(planID:string,groupID:string){
  releasePlanAddApplicationOpen.value=true
 }
 function resetReleaseGroupApplicationPicker(){
+ createdGroupApplications.value=[]
  releasePlanAddApplicationOpen.value=false
  releasePlanAddApplicationPlanID.value=''
  releasePlanAddApplicationGroupID.value=''
@@ -2896,6 +2925,7 @@ function selectBuildPlan(id:string){
  buildPlanView.value='overview'
 }
 function consumeBuildEditRequest(){
+ if(props.createOnly)return
  if(props.section!=='build-plans'||route.query.edit!=='1'||typeof route.query.plan!=='string'||!canUpdate.value||formOpen.value)return
  const plan=buildPlans.value.find(item=>item.id===route.query.plan)
  if(!plan)return
@@ -2903,6 +2933,7 @@ function consumeBuildEditRequest(){
  const query={...route.query};delete query.edit;void router.replace({query})
 }
 function consumeBuildCreateRequest(){
+ if(props.createOnly)return
  if(!['applications','build-plans','image-registries'].includes(props.section)||route.query.create!=='1'||!canCreate.value)return
  create()
  const query={...route.query}
@@ -2952,6 +2983,18 @@ watch(()=>JSON.stringify([resourceScopeKey(),auth.authorizationState,application
 watch([planExecutionScopeIdentity,()=>auth.authorizationReady],refreshAuthorizedResourceScope,{flush:'post'})
 onMounted(()=>{
  window.addEventListener('edo:projects-changed',syncPlanExecutionProject)
+ if(props.createOnly){
+  create()
+  if(!formOpen.value){emit('close');return}
+  if(props.section==='build-plans'){
+   if(props.initialKind==='script')buildForm.kind='script'
+   void resourceReaders['image-registries']()
+  }
+  if(props.section==='applications'){
+   for(const key of ['repositories','git-credentials','workflow-templates'])void resourceReaders[key]()
+  }
+  return
+ }
  watch(planExecutionScopeIdentity,resetApplicationRefreshScope,{immediate:true})
  void refresh().then(()=>{lastDeliverySync=Date.now();syncBuildPlanSelection();consumeBuildEditRequest();consumeBuildCreateRequest();consumeDeliveryRequest();void revealActiveApplication()})
  releaseTimer=window.setInterval(refreshVisibleState,5000)
@@ -2963,7 +3006,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 </script>
 
 <template><section :class="{'applications-page':props.section==='applications'}">
-<div v-if="props.section==='applications'" class="apps-workspace">
+<div v-if="!createOnly&&props.section==='applications'" class="apps-workspace">
   <PageToolbar class="apps-filter-bar">
     <template #filters>
       <a-input v-model:value="applicationSearch" allow-clear :placeholder="t('applicationWorkspace.search')" :aria-label="t('applicationWorkspace.search')" class="apps-search"><template #prefix><Search :size="16"/></template></a-input>
@@ -3198,8 +3241,9 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
     <a-button v-if="applicationCards.length" @click="resetApplicationFilters(true)">{{ t('applicationWorkspace.clearFilters') }}</a-button>
   </div>
 </div>
+<template v-else-if="!createOnly">
 <BuildPlanWorkspace
- v-else-if="props.section==='build-plans'"
+ v-if="props.section==='build-plans'"
  :plans="buildPlans"
  :applications="applications"
  :artifacts="artifacts"
@@ -3412,7 +3456,8 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
  @open-application-resources="openReleasePlanApplicationResources"
 ><template #toolbar-status><ResourceLoadStatus :errors="resourceStatusErrors" :pending="resourceStatusPending" :labels="resourceLabels" @retry="retryResourceReads" /></template></ReleasePlanWorkspace>
 
-<a-drawer :open="formOpen" :title="creatingApplicationRepository?t('applicationForm.createRepository'):props.section==='applications'?(editingID?'编辑应用':'创建应用'):(editingID?'编辑配置':'新建配置')" width="min(700px, 100vw)" :closable="!saving&&!testing" :mask-closable="!saving&&!testing" :keyboard="!saving&&!testing" @close="closeForm"><a-form layout="vertical">
+</template>
+<a-drawer :open="formOpen" :title="creatingApplicationRepository?t('applicationForm.createRepository'):createOnly?t('resourceCreate.'+props.section):props.section==='applications'?(editingID?'编辑应用':'创建应用'):(editingID?'编辑配置':'新建配置')" width="min(700px, 100vw)" :closable="!saving&&!testing" :mask-closable="!saving&&!testing" :keyboard="!saving&&!testing" @close="closeForm"><a-form layout="vertical">
 <template v-if="formSection==='applications'">
  <section class="application-form-section">
   <header><strong>应用信息</strong></header>
@@ -3528,7 +3573,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
  <a-form-item label="名称" required :validate-status="buildForm.name&&buildPlanNameError?'error':undefined" :help="buildForm.name&&buildPlanNameError||undefined">
   <a-input v-model:value="buildForm.name" placeholder="例如 API 服务构建" :aria-invalid="Boolean(buildForm.name&&buildPlanNameError)"/>
  </a-form-item>
- <BuildPlanFields :plan="buildForm as PipelineBuildPlan" :disabled="saving" :registries="registries.filter(item=>item.is_active)" v-model:save-artifact="buildSaveArtifact" v-model:build-args-text="buildArgsText" v-model:environment-text="buildEnvironmentText" :edit-permission="editingID?'build_plan.update':'build_plan.create'" @change="Object.assign(buildForm,$event)"/>
+ <BuildPlanFields :plan="buildForm as PipelineBuildPlan" :disabled="saving" :registries="buildRegistryOptions" v-model:save-artifact="buildSaveArtifact" v-model:build-args-text="buildArgsText" v-model:environment-text="buildEnvironmentText" :edit-permission="editingID?'build_plan.update':'build_plan.create'" @change="Object.assign(buildForm,$event)" @registry-created="newBuildRegistries.push($event)"/>
  <a-form-item label="说明"><a-input v-model:value="buildForm.description" placeholder="说明适用应用或制品用途"/></a-form-item>
 </template>
 <template v-if="props.section==='image-registries'">
@@ -3557,7 +3602,8 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 <ApplicationTemplateMarket v-if="workflowDraftOpen&&canDraftWorkflow" for-application-form :applications="[]" :templates="[]" :can-configure="false"
  @close="workflowDraftOpen=false" @draft="stageApplicationWorkflow"/>
 <GitCredentialDrawer v-model:open="credentialCreation.open" :provider="credentialCreation.provider" :auth-type="credentialCreation.authType" lock-context @saved="repositoryCredentialSaved"/>
-<ApplicationTemplateMarket v-if="templateMarketOpen&&canUseMarket&&section==='applications'" :application-id="deliveryApplicationID" :applications="applications" :templates="workflowTemplates" :templates-pending="resourcePending['workflow-templates']" :templates-error="resourceErrors['workflow-templates']" :can-configure="canConfigureDelivery" @retry="retryResourceReads(['workflow-templates'])" @close="templateMarketOpen=false" @configure="configureDelivery" @created="deliveryCreated"/>
+<template v-if="!createOnly">
+<ApplicationTemplateMarket v-if="templateMarketOpen&&canUseMarket&&section==='applications'" :application-id="deliveryApplicationID" :applications="applications" :templates="workflowTemplates" :templates-pending="resourcePending['workflow-templates']" :templates-error="resourceErrors['workflow-templates']" :can-configure="canConfigureDelivery" @retry="retryResourceReads(['workflow-templates'])" @close="templateMarketOpen=false" @application-created="resourceReaders.applications()" @configure="configureDelivery" @created="deliveryCreated"/>
 <DeliveryWorkflowDrawer v-model:open="deliveryOpen" :application-id="deliveryApplicationID" :application-name="applications.find(item=>item.id===deliveryApplicationID)?.name" :initial-name="deliveryWorkflowName" :initial-kind="typeof route.query.delivery_kind==='string'?route.query.delivery_kind as DeliveryKind:undefined" :initial-cluster="typeof route.query.cluster==='string'?route.query.cluster:undefined" :initial-namespace="typeof route.query.namespace==='string'?route.query.namespace:undefined" :initial-workload="typeof route.query.workload==='string'?route.query.workload:undefined" :initial-container="typeof route.query.container==='string'?route.query.container:undefined" @created="deliveryCreated"/>
 <DeploymentRollbackModal v-model:open="rollbackDialog.open" :sourceID="rollbackDialog.sourceID" :records="deployments" :canExecute="canReadDeployments&&canControlDeployments" @accepted="acceptRollbackRecord" @completed="completeRollbackRecord"/>
 <a-modal v-model:open="manualPicker.open" :title="t('manualRun.title')" :confirm-loading="saving" :ok-button-props="{disabled:!manualPicker.applicationID||!manualPicker.workflowID}" :ok-text="t('manualRun.chooseVersion')" @ok="continueManualPicker" @cancel="resetManualFlow">
@@ -3615,6 +3661,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 >
  <a-form layout="vertical">
   <a-form-item :label="t('releasePlan.addApplicationDialog.field')" required>
+   <div class="edo-resource-picker">
    <a-select
     v-model:value="releasePlanAddApplicationIDs"
     mode="multiple"
@@ -3625,6 +3672,9 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
     :placeholder="t('releasePlan.addApplicationDialog.placeholder')"
     :options="releasePlanAddApplicationOptions"
    />
+   <ResourceCreateButton resource="applications" :context="releasePlanAddApplicationGroupID"
+    :disabled="!releasePlanAddApplicationOpen||!releasePlanAddApplicationTarget||releasePlanMutationBlocked(releasePlanAddApplicationTarget.plan)" @created="groupApplicationCreated"/>
+   </div>
    <small class="release-plan-add-hint">{{ t('releasePlan.addApplicationDialog.hint') }}</small>
   </a-form-item>
   <a-alert v-if="!releasePlanAddApplicationOptions.length" type="info" show-icon :message="t('releasePlan.addApplicationDialog.empty')" />
@@ -3647,6 +3697,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
  :plan="releasePlanEditorPlan"
  :applications="applications"
  :saving="saving"
+ @application-created="resourceReaders.applications()"
  @save="saveReleasePlanEditor"
 />
 <a-modal v-model:open="scaleDialog.open" title="扩缩容" centered :width="780" :footer="null" :closable="!scaleDialog.submitting" :keyboard="!scaleDialog.submitting" :mask-closable="!scaleDialog.submitting">
@@ -3728,6 +3779,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 <ApplicationDomainDrawer v-if="domainApp && canManageDomain(domainApp)" :key="resourceScopeKey()+domainApp.id" :application="domainApp" :initial-tab="domainTab"
   :can-create-channel="ownsApplication(domainApp)&&auth.canAny(['notification.create'])" @close="domainAppID=''" @changed="resourceReaders.applications()"/>
 <ApplicationProjectAssignmentModal v-if="applicationAssignmentOpen" v-model:open="applicationAssignmentOpen" :applicationID="applicationAssignmentID" @completed="applicationProjectsAssigned" />
+</template>
 </section></template>
 
 <style scoped>

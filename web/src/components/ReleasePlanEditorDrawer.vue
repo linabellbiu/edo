@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ResourceCreateButton from '@/components/ResourceCreateButton.vue'
+import type { CreatedResource } from '@/types/resourceCreation'
 import Sortable from 'sortablejs'
 import { onBeforeUnmount, reactive, watch, type ComponentPublicInstance } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -64,6 +66,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:open': [open: boolean]
+  'application-created': []
   save: [value: {
     id: string
     description: string
@@ -95,7 +98,15 @@ function nextKey(prefix: string) {
   return `${prefix}-${Date.now()}-${localKey}`
 }
 
+const newApps = reactive<ApplicationItem[]>([])
+function applicationCreated(group: EditableGroup, item: CreatedResource) {
+  if (!props.open || props.saving || !draft.groups.some(row => row.key === group.key)) return
+  newApps.push(item)
+  applicationSelection[group.key] = [...new Set([...(applicationSelection[group.key] || []), item.id])]
+  emit('application-created')
+}
 function initialize() {
+  newApps.length = 0
   destroySortables()
   draft.id = props.plan?.id || ''
   const legacyName = props.plan?.name?.trim() || ''
@@ -126,12 +137,12 @@ function initialize() {
 }
 
 function applicationName(applicationID: string) {
-  return props.applications.find((item) => item.id === applicationID)?.name || t('releasePlan.unknownApplication')
+  return [...props.applications, ...newApps].find((item) => item.id === applicationID)?.name || t('releasePlan.unknownApplication')
 }
 
 function availableApplications(group: EditableGroup) {
   const ownIDs = new Set(group.applications.map((item) => item.application_id))
-  return props.applications
+  return [...props.applications, ...newApps.filter(item => !props.applications.some(row => row.id === item.id))]
     .filter((item) => item.is_active !== false)
     .map((item) => ({ value: item.id, label: item.name, disabled: ownIDs.has(item.id) }))
 }
@@ -281,6 +292,7 @@ onBeforeUnmount(destroySortables)
           </div>
 
           <div class="plan-editor-add-application">
+            <div class="edo-resource-picker">
             <a-select
               v-model:value="applicationSelection[group.key]"
               mode="multiple"
@@ -290,8 +302,10 @@ onBeforeUnmount(destroySortables)
               :options="availableApplications(group)"
               :filter-option="(input: string, option: { label?: string }) => String(option.label || '').toLowerCase().includes(input.toLowerCase())"
             />
+            <ResourceCreateButton resource="applications" :disabled="saving||!open" :context="group.key" @created="applicationCreated(group,$event)"/>
+            </div>
             <a-button :disabled="!applicationSelection[group.key]?.length" @click="addApplication(group)">
-              <Plus :size="14" />{{ t('releasePlan.editor.addApplication') }}
+              {{ t('releasePlan.editor.addApplication') }}
             </a-button>
           </div>
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { CreatedResource } from '@/types/resourceCreation'
 import KubernetesDeploymentTemplateFields from '@/components/KubernetesDeploymentTemplateFields.vue'
 import {defaultKubernetesDeployment,kubernetesResourceName,kubernetesDeploymentRuntimeError} from '@/utils/kubernetesDeployment'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
@@ -35,10 +36,10 @@ import { deploymentTargetEn, deploymentTargetZh } from '@/locales/deploymentTarg
 import { asyncConfirm } from '@/utils/asyncConfirm'
 import '@/styles/plan-list.css'
 import type {WorkflowDeploymentPlan, DeploymentExecutionConfig, WorkflowNode} from '@/types/pipeline'
-const props=defineProps<{inline?:boolean;inlineOpen?:boolean;inlineValue?:WorkflowDeploymentPlan;inlineKinds?:string[];applicationID?:string;applicationName?:string;buildNodes?:WorkflowNode[]}>()
+const props=defineProps<{createOnly?:boolean;initialKind?:string;inline?:boolean;inlineOpen?:boolean;inlineValue?:WorkflowDeploymentPlan;inlineKinds?:string[];applicationID?:string;applicationName?:string;buildNodes?:WorkflowNode[]}>()
 const registryHost=ref<HTMLElement>()
 const legacySelectionID=ref('')
-const emit=defineEmits<{'save-inline':[value:WorkflowDeploymentPlan];'update:inlineOpen':[value:boolean]}>()
+const emit=defineEmits<{created:[item:CreatedResource];close:[];'save-inline':[value:WorkflowDeploymentPlan];'update:inlineOpen':[value:boolean]}>()
 
 type PlanKind = 'script' | 'docker' | 'compose' | 'compose_stack' | 'kubernetes'
 type Platform = 'ssh' | 'docker' | 'kubernetes'
@@ -255,7 +256,7 @@ function canUseForm() {
 watch([editorIdentity, () => auth.canAny(['deployment_plan.read']), canCreate, canUpdate], ([identity], [previousIdentity]) => {
   if (formOpen.value && (identity !== previousIdentity || !canUseForm())) formOpen.value = false
 }, { flush: 'sync' })
-watch(formOpen, open => { if (!open) { reset();if(props.inline&&props.inlineOpen)emit('update:inlineOpen',false) } }, { flush: 'sync' })
+watch(formOpen, open => { if (!open) { reset();if(props.createOnly)emit('close');if(props.inline&&props.inlineOpen)emit('update:inlineOpen',false) } }, { flush: 'sync' })
 const platform = computed<Platform>(() => planPlatform(form.kind))
 const canReadHosts = computed(() => auth.canAny(['cluster.read', 'deployment.read']))
 const canReadEnvironments = computed(() => auth.canAny(['deployment.read']))
@@ -458,7 +459,7 @@ async function refresh() {
   const current = () => !disposed && scope === scopeKey() && revision === refreshRevision
   loading.value = true
   for(const key of ['hosts','environments','docker','clusters'] as PlanResource[])void readPlanResource(key)
-  try{await readPlanResource('plans')}
+  try{if(!props.createOnly)await readPlanResource('plans')}
   finally{if(current())loading.value=false}
 }
 
@@ -841,6 +842,12 @@ async function save() {
       return
     }
     message.success(planID ? '部署方案已更新' : '部署方案已创建')
+    if(props.createOnly){
+      const {id,name,is_active,kind,project_id}=savedPlan
+      emit('created',{id,name,is_active,kind,project_id:String(project_id||'')})
+      formOpen.value=false
+      return
+    }
     formOpen.value = false
     const completionRevision = formRevision
     await refresh()
@@ -856,7 +863,7 @@ async function save() {
 let editLinkScope = scopeKey()
 watch(() => [route.query.plan, route.query.edit], () => { editLinkScope = scopeKey() }, { flush: 'sync' })
 watch(() => [route.query.plan, route.query.edit, loading.value, loadedPlanScope.value, planScope.value, plans.value] as const, ([id, requested]) => {
-  if (props.inline || disposed || requested !== '1' || typeof id !== 'string' || !id || loading.value || loadedPlanScope.value !== scopeKey() || editLinkScope !== scopeKey()) return
+  if (props.createOnly || props.inline || disposed || requested !== '1' || typeof id !== 'string' || !id || loading.value || loadedPlanScope.value !== scopeKey() || editLinkScope !== scopeKey()) return
   if (!selectedProject.value || auth.user?.project_id !== selectedProject.value || !auth.canAny(['deployment_plan.read']) || !canUpdate.value) return
   const plan = plans.value.find(item => item.id === id)
   if (plan) beginEdit(plan)
@@ -866,7 +873,7 @@ watch(() => [route.query.plan, route.query.edit, loading.value, loadedPlanScope.
 })
 
 watch([() => route.query.create, () => auth.loaded], ([value]) => {
-  if (props.inline || value !== '1' || !canCreate.value) return
+  if (props.createOnly || props.inline || value !== '1' || !canCreate.value) return
   create()
   const query = { ...route.query }
   delete query.create
@@ -886,14 +893,23 @@ watch(()=>[props.inlineOpen,props.inlineValue] as const,async([open])=>{
   }else{reset();form.name='自定义部署';form.reusable=false;formOpen.value=true}
   form.reusable=false
 },{immediate:true})
-onMounted(() => { window.addEventListener('edo:projects-changed', syncProject); if(!props.inline)void refresh() })
+onMounted(() => {
+  window.addEventListener('edo:projects-changed', syncProject)
+  if(!props.inline)void refresh()
+  if(props.createOnly){
+    create()
+    if(!formOpen.value){emit('close');return}
+    const kind=kindOptions.find(option=>option.value===props.initialKind)?.value
+    if(kind)changeKind(kind)
+  }
+})
 onBeforeUnmount(() => { disposed = true; resetMutation(); reset(); window.removeEventListener('edo:projects-changed', syncProject) })
 </script>
 
 <template>
   <section>
-    <template v-if="!inline&&!formOpen"><a-alert v-for="(error,key) in resourceErrors" :key="key" class="resource-load-error" type="error" show-icon :message="`${resourceLabels[key]}：${error}`"><template #action><a-button size="small" :loading="resourcePending[key]" @click="readPlanResource(key)">重试</a-button></template></a-alert></template>
-    <div v-if="!inline" class="expandable-plan-list deployment-plan-list vben-card">
+    <template v-if="!inline&&!createOnly&&!formOpen"><a-alert v-for="(error,key) in resourceErrors" :key="key" class="resource-load-error" type="error" show-icon :message="`${resourceLabels[key]}：${error}`"><template #action><a-button size="small" :loading="resourcePending[key]" @click="readPlanResource(key)">重试</a-button></template></a-alert></template>
+    <div v-if="!inline&&!createOnly" class="expandable-plan-list deployment-plan-list vben-card">
       <PageToolbar>
         <a-button v-if="canDefaults" @click="openDefaults()">{{ t('delivery.defaults') }}</a-button>
         <a-button :loading="loading" @click="refresh"><RefreshCw :size="15" />刷新</a-button>

@@ -474,3 +474,34 @@ test('合并模式新建可切换配置文件与变量秘钥，编辑时历史�
   h.state.showHistory(rows[0])
   assert.equal(h.state.historyTarget.value.id, 'cfg-secret')
 })
+
+test('从 Compose 选择器创建时保留非密钥 YAML 类型且只保存一次', async t => {
+  const h = await harness({
+    props: { createOnly:true, configurationFiles:true, composeOnly:true, applicationId:'app' },
+    post: ({body})=>({data:{variable:{...body,id:'created',project_id:'project-a',version:1}}}),
+  })
+  t.after(h.stop)
+  assert.equal(h.state.open.value,true)
+  Object.assign(h.state.form,{name:'compose.yaml',value:'services: {}'})
+  await settle()
+  await h.state.save()
+  assert.equal(writes(h).length,1)
+  const payload=writes(h)[0].body
+  assert.equal(payload.kind,'config_yaml')
+  assert.equal(payload.is_secret,false)
+  assert.equal(payload.auto_deploy,false)
+  assert.equal(payload.application_id,'app')
+  assert.equal(h.events.find(event=>event[0]==='created')[1].id,'created')
+})
+
+test('从构建任务添加共享变量时锁定构建用途，取消不提交', async t => {
+  const h=await harness({props:{createOnly:true,configurationFiles:false,initialUsage:'build'}})
+  t.after(h.stop)
+  assert.equal(h.state.form.usage,'build')
+  assert.equal(h.state.form.kind,'env')
+  assert.equal(h.state.form.auto_deploy,false)
+  h.state.closeEditor()
+  await settle()
+  assert.deepEqual(h.events,[['close']])
+  assert.deepEqual(h.requests,[])
+})

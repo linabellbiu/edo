@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ResourceCreateButton from '@/components/ResourceCreateButton.vue'
+import type { CreatedResource } from '@/types/resourceCreation'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import client from '@/api/client'
 import { useApplicationOperationResources, mergeApplicationResourceOptions } from '@/composables/useApplicationOperationResources'
@@ -33,6 +35,18 @@ async function load(){
   projectDatabases.value=d.data.databases.filter((item:{project_id:string})=>item.project_id===projectID);projectEnvironments.value=e.data.environments.filter((item:{project_id:string})=>item.project_id===projectID)
  }catch(cause){if(!disposed&&!signal.aborted&&request===revision&&identity===context())error.value=apiErrorMessage(cause)}
 }
+function variableCreated(item:CreatedResource){
+ const usage=props.node.type==='deploy'?'deploy':'build'
+ if(!canEdit.value||item.project_id!==project()||item.usage!==usage||!item.is_active||item.kind?.startsWith('config_'))return
+ projectVariables.value=[{name:item.name,is_secret:!!item.is_secret,usage,kind:item.kind},...projectVariables.value.filter(row=>row.name!==item.name)]
+ change({variable_names:[...new Set([...(props.node.config.variable_names||[]),item.name])]})
+}
+function databaseCreated(item:CreatedResource){
+ const migration=props.node.config.migration
+ if(!canEdit.value||item.project_id!==project()||!migration||!item.is_active||props.applicationID&&item.application_id!==props.applicationID)return
+ projectDatabases.value=[item,...projectDatabases.value.filter(row=>row.id!==item.id)]
+ change({migration:{...migration,database_id:item.id}})
+}
 function projectChanged(event:Event){if(event.type==='storage'&&(event as StorageEvent).key!==null&&(event as StorageEvent).key!=='edo.project')return;selectedProject.value=readSelectedProject();void load()}
 watch(context,()=>{selectedProject.value=readSelectedProject();void load()},{immediate:true,flush:'sync'})
 onMounted(()=>{window.addEventListener('storage',projectChanged);window.addEventListener('edo:projects-changed',projectChanged)})
@@ -65,13 +79,16 @@ function updateCache(update:Record<string,unknown>){change({cache:{key:'dependen
     <p>使用固定版本的检查工具。发现问题后会保存报告，未通过时停止后续阶段。</p>
    </template>
    <template v-if="node.config.migration">
-    <a-form-item label="应用数据库" required><a-select :value="node.config.migration.database_id" :options="databases.map(v=>({value:v.id,label:v.name}))" :disabled="!canEdit" @update:value="change({migration:{...node.config.migration,database_id:String($event)}})"/></a-form-item>
+    <a-form-item label="应用数据库" required><div class="edo-resource-picker"><a-select :value="node.config.migration.database_id" :options="databases.map(v=>({value:v.id,label:v.name}))" :disabled="!canEdit" @update:value="change({migration:{...node.config.migration,database_id:String($event)}})"/>
+      <ResourceCreateButton resource="database" :disabled="!canEdit" :application-id="applicationID" :context="node.id" @created="databaseCreated"/>
+    </div></a-form-item>
     <a-form-item label="迁移目录" required><a-input :value="node.config.migration.directory" :disabled="!canEdit" placeholder="migrations" @update:value="change({migration:{...node.config.migration,directory:String($event)}})"/></a-form-item>
     <a-alert type="info" show-icon message="使用 Goose SQL 迁移文件；执行前需要其他成员审核，已登记的脚本不能修改。"/>
    </template>
    <a-form-item v-if="tool!=='script'" label="超时（秒）"><a-input-number :value="node.config.timeout_seconds||600" :min="30" :max="7200" :disabled="!canEdit" @update:value="change({timeout_seconds:Number($event||600)})"/></a-form-item>
   </template>
   <a-form-item v-if="['shell','deploy'].includes(node.type)&&!node.config.migration" :label="node.type==='deploy'?'额外引用共享变量与密钥':'引用当前项目变量与密钥'" :extra="node.type==='deploy'?'应用环境配置自动使用，无需在此重复选择。':undefined">
+   <div class="edo-resource-picker">
    <a-select mode="tags" :value="node.config.variable_names||[]" :disabled="!canEdit" :options="variableOptions" placeholder="选择或输入变量名称" @update:value="change({variable_names:$event as string[]})">
     <template #option="{label,value,format,secret}">
      <span class="edo-meta">{{ label || value }}
@@ -80,6 +97,8 @@ function updateCache(update:Record<string,unknown>){change({cache:{key:'dependen
      </span>
     </template>
    </a-select>
+   <ResourceCreateButton resource="variable" :disabled="!canEdit" :context="node.id" :usage="node.type==='deploy'?'deploy':'build'" @created="variableCreated"/>
+   </div>
   </a-form-item>
   <a-form-item v-if="node.type==='shell'&&!node.config.migration" label="变量适用主机组"><a-select allow-clear :value="node.config.variable_environment_id||undefined" :disabled="!canEdit" :options="environments.map(v=>({value:v.id,label:v.name}))" @update:value="change({variable_environment_id:String($event||'')})"/></a-form-item>
   <ComposeTaskFields v-if="node.type==='deploy'" :node="node" :applicationID="applicationID" :applicationName="applicationName" :build-nodes="buildNodes" :disabled="!canEdit" @change="change"/>

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ResourceCreateButton from '@/components/ResourceCreateButton.vue'
+import type { CreatedResource } from '@/types/resourceCreation'
 import { ownsProjectApplication } from '@/utils/applicationProject'
 import {computed,onBeforeUnmount,onMounted,reactive,ref,watch} from 'vue'
 import {useI18n} from 'vue-i18n'
@@ -137,6 +139,41 @@ watch(applicationName,(name,previous)=>{
  if(!props.initialWorkload&&form.workload===kubernetesResourceName(previous))form.workload=kubernetesResourceName(name)
  if(!props.initialContainer&&form.container===kubernetesResourceName(previous))form.container=kubernetesResourceName(name)
 })
+function canSelectCreated(item: CreatedResource){
+ return current()&&ready.value&&!saving.value&&loadedProject.value===item.project_id&&item.is_active
+}
+function applicationCreated(item: CreatedResource){
+ if(!canSelectCreated(item)||props.applicationId)return
+ applications.value=[item,...applications.value.filter(row=>row.id!==item.id)]
+ form.application=item.id
+}
+function registryCreated(item: CreatedResource){
+ if(!canSelectCreated(item)||!canUseRegistry.value||!existingCompose.value&&form.kind!=='kubernetes'&&planImage.value)return
+ registries.value=[item,...registries.value.filter(row=>row.id!==item.id)]
+ deploymentRegistry.value=item.id
+}
+function buildCreated(item: CreatedResource,index?:number){
+ if(!canSelectCreated(item)||!item.build)return
+ builds.value=[item.build,...builds.value.filter(row=>row.id!==item.id)]
+ if(index!==undefined){
+  const binding=composeForm.value.services[index]
+  if(!binding||item.build.kind!=='dockerfile'||!item.build.image_registry_id){message.info(t('resourceCreate.unavailable'));return}
+  binding.build_plan_id=item.id
+ }else if(buildOptions.value.some(option=>option.value===item.id))form.build=item.id
+ else {message.info(t('resourceCreate.unavailable'));return}
+ if(item.build.image_registry_id&&showRegistry.value&&!registryOptions.value.some(option=>option.value===item.build?.image_registry_id))void loadRegistries()
+}
+async function planCreated(item: CreatedResource){
+ if(!canSelectCreated(item)||!controller)return
+ const request=epoch,kind=form.kind,signal=controller.signal
+ try{
+  const {data}=await client.get<{deployment_plans:DeliveryPlan[]}>('/deployment-plans',{headers:{'X-EDO-Project-ID':loadedProject.value},signal})
+  if(request!==epoch||signal.aborted||!canSelectCreated(item)||kind!==form.kind)return
+  plans.value=data.deployment_plans
+  if(planOptions.value.some(option=>option.value===item.id))form.plan=item.id
+  else message.info(t('resourceCreate.unavailable'))
+ }catch(cause){if(!signal.aborted&&current())message.error(apiErrorMessage(cause))}
+}
 async function load(){
  const project=auth.user?.project_id
  if(!project||typeof localStorage==='undefined'||localStorage.getItem('edo.project')!==project)return
@@ -204,27 +241,36 @@ watch(()=>props.open,value=>{if(value)composeForm.value=newComposeDeliveryForm()
 <a-spin :spinning="loading"><a-alert type="info" show-icon :message="t('delivery.independent')" class="hint"/>
 <a-alert v-if="currentDefault&&(!currentDefault.workflow_available||!currentDefault.deployment_available)" type="warning" :message="t('delivery.unavailable')" class="hint"/>
 <a-form layout="vertical"><div class="grid">
-<a-form-item v-if="!applicationId" class="wide" :label="t('delivery.application')" required><a-select :aria-label="t('delivery.application')" v-model:value="form.application" :options="applications.map(item=>({value:item.id,label:item.name}))"/></a-form-item>
+<a-form-item v-if="!applicationId" class="wide" :label="t('delivery.application')" required><div class="edo-resource-picker"><a-select :aria-label="t('delivery.application')" v-model:value="form.application" :options="applications.map(item=>({value:item.id,label:item.name}))"/>
+ <ResourceCreateButton resource="applications" :disabled="saving||!ready" @created="applicationCreated"/>
+</div></a-form-item>
 <h3 class="edo-drawer-section-heading">{{ t('drawerSection.basic') }}</h3>
 <a-form-item :label="t('delivery.kind')"><a-select :aria-label="t('delivery.kind')" v-model:value="form.kind" :options="[...deliveryKinds.map(value=>({value,label:t(`delivery.${value}`)})),{value:'compose_existing',label:'Docker Compose 与 Tag',disabled:!canCreateCompose}]" @change="selectKind"/></a-form-item>
 <a-form-item :label="t('delivery.name')"><a-input :aria-label="t('delivery.name')" v-model:value="form.name" :maxlength="128"/></a-form-item>
 <a-form-item v-if="!existingCompose" :label="t('delivery.workflow')"><a-select :aria-label="t('delivery.workflow')" v-model:value="form.workflow" :options="workflowOptions"/></a-form-item>
-<a-form-item v-if="!existingCompose" :label="t('delivery.deployment')"><a-select :aria-label="t('delivery.deployment')" v-model:value="form.plan" :options="planOptions"/></a-form-item>
+<a-form-item v-if="!existingCompose" :label="t('delivery.deployment')"><div class="edo-resource-picker"><a-select :aria-label="t('delivery.deployment')" v-model:value="form.plan" :options="planOptions"/>
+ <ResourceCreateButton resource="deployment-plans" :kind="form.kind" :disabled="saving||!ready||form.kind==='compose'" @created="planCreated"/>
+</div></a-form-item>
 <a-form-item v-if="!existingCompose" :class="{wide:!imageDelivery}" :label="t('delivery.build')" required>
- <a-select :aria-label="t('delivery.build')" v-model:value="form.build" :options="buildOptions"/>
+ <div class="edo-resource-picker"><a-select :aria-label="t('delivery.build')" v-model:value="form.build" :options="buildOptions"/>
+  <ResourceCreateButton resource="build-plans" :kind="form.kind==='script'?'script':'dockerfile'" :context="form.kind" :disabled="saving||!ready" @created="buildCreated"/>
+ </div>
  <template v-if="buildHint || (imageDelivery && selectedBuild?.platform)" #help>
   <span class="edo-meta">{{buildHint}}<span v-if="imageDelivery && selectedBuild?.platform" class="edo-tag">{{ selectedBuild.platform }}</span></span>
  </template>
 </a-form-item>
 <a-form-item v-if="showRegistry" :class="{wide:existingCompose}" :label="t('delivery.registry')" :required="imageDelivery" :validate-status="registryIssue?'error':undefined">
- <a-select v-model:value="deploymentRegistry" :aria-label="t('delivery.registry')" :placeholder="t('delivery.selectRegistry')" :options="registryOptions" :loading="registryLoading" :allow-clear="existingCompose" :disabled="!canUseRegistry||registryLoading||(!existingCompose&&form.kind!=='kubernetes'&&!!planImage)" show-search option-filter-prop="label"/>
+ <div class="edo-resource-picker"><a-select v-model:value="deploymentRegistry" :aria-label="t('delivery.registry')" :placeholder="t('delivery.selectRegistry')" :options="registryOptions" :loading="registryLoading" :allow-clear="existingCompose" :disabled="!canUseRegistry||registryLoading||(!existingCompose&&form.kind!=='kubernetes'&&!!planImage)" show-search option-filter-prop="label"/>
+  <ResourceCreateButton resource="image-registries" :context="form.kind" :busy="registryLoading"
+   :disabled="saving||!ready||!canUseRegistry||(!existingCompose&&form.kind!=='kubernetes'&&!!planImage)" @created="registryCreated"/>
+ </div>
  <template v-if="registryIssue||composeRegistryHint" #help>{{ registryIssue }} <a-button v-if="registryError" type="link" size="small" @click="loadRegistries">{{ t('delivery.retry') }}</a-button>{{ composeRegistryHint }}</template>
 </a-form-item>
 <template v-if="form.kind==='kubernetes'">
  <a-form-item :label="t('delivery.image')" required><a-input v-model:value="deploymentImage" :aria-label="t('delivery.image')" :maxlength="255"/></a-form-item>
  <a-form-item :label="t('delivery.tag')" required><a-input v-model:value="deploymentTag" :aria-label="t('delivery.tag')" :maxlength="128"/></a-form-item>
 </template>
-<ComposeDeliveryFields v-if="existingCompose" ref="composeFields" v-model="composeForm" :builds="builds" :disabled="saving||!ready"/>
+<ComposeDeliveryFields v-if="existingCompose" ref="composeFields" v-model="composeForm" @build-created="buildCreated" :builds="builds" :disabled="saving||!ready"/>
 <h3 class="edo-drawer-section-heading">{{ t('drawerSection.target') }}</h3>
 <a-form-item v-if="form.kind!=='kubernetes'&&environments.some(item=>item.is_active)" :label="t('delivery.hostGroup')"><a-select allow-clear :aria-label="t('delivery.hostGroup')" v-model:value="form.environment" :options="environments.filter(item=>item.is_active).map(item=>({value:item.id,label:item.name}))" @change="()=>{form.host='';form.cluster=''}"/></a-form-item>
 <a-form-item v-if="form.kind==='kubernetes'" :label="t('delivery.cluster')" required><KubernetesClusterSelect :aria-label="t('delivery.cluster')" v-model:value="form.cluster" :clusters="clusters" :options="clusterOptions"/></a-form-item>

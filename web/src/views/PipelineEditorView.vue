@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ResourceCreateButton from '@/components/ResourceCreateButton.vue'
+import type { CreatedResource } from '@/types/resourceCreation'
 import { ownsProjectApplication } from '@/utils/applicationProject'
 import Sortable from 'sortablejs'
 import {defaultKubernetesDeployment,kubernetesResourceName,kubernetesDeploymentRuntimeError,kubernetesDeploymentTargetNameError} from '@/utils/kubernetesDeployment'
@@ -1233,14 +1235,16 @@ function insertNotificationChannelVariable(variable: string) {
   notificationChannelForm[field] = `${current}${separator}${variable}`
 }
 
-function openNotificationChannelModal() {
+let notificationTarget: { taskID: string; ruleID: string } | undefined
+function openNotificationChannelModal(rule?: WorkflowNotificationRule) {
   if(!scopeCan('notification.create')||!scopeCan('workflow.update')||!canEdit.value)return
   notificationChannelForm.name = ''
   notificationChannelForm.endpoint = ''
   notificationChannelForm.token = ''
   notificationChannelForm.allow_http = false
-  notificationChannelForm.title = defaultNotificationTitle
-  notificationChannelForm.message = defaultNotificationMessage
+  notificationTarget = rule && selectedTask.value ? { taskID:selectedTask.value.id, ruleID:rule.id } : undefined
+  notificationChannelForm.title = rule?.title || defaultNotificationTitle
+  notificationChannelForm.message = rule?.message || defaultNotificationMessage
   notificationChannelTemplateTarget.value = 'message'
   notificationChannelModalOpen.value = true
 }
@@ -1269,7 +1273,13 @@ async function createNotificationChannel() {
     notificationChannelForm.token=''
     projectNotificationChannels.value = [...projectNotificationChannels.value, result.data.channel]
     notificationChannelModalOpen.value = false
-    if (selectedTask.value && selectedTask.value.id===taskID && canEdit.value && (selectedTask.value.config.notifications?.length || 0) < 10) {
+    if (notificationTarget) {
+      const { taskID: originalTask, ruleID } = notificationTarget
+      if (originalTask===taskID && selectedTask.value?.id===taskID && selectedTask.value?.config.notifications?.some(rule=>rule.id===ruleID)) {
+        updateNotificationRule(ruleID, {channel_id:result.data.channel.id, title, message:content})
+      }
+      message.success('通知渠道已创建。')
+    } else if (selectedTask.value && selectedTask.value.id===taskID && canEdit.value && (selectedTask.value.config.notifications?.length || 0) < 10) {
       appendNotificationRule(result.data.channel.id, { title, message: content })
       message.success('通知渠道已创建，通知模板已添加到当前任务。')
     } else {
@@ -1661,14 +1671,16 @@ function modifyLinkedBuildPlan(){if(canModifyBuildPlan.value)void router.push({p
 watch(()=>[selectedNodeID.value,scopeIdentity(),canEdit.value],()=>{changingBuildPlanNodeID.value=''})
 watch(scopeIdentity,()=>{inlineBuildDrafts.clear();libraryBuildDrafts.clear();buildSourceDrafts.clear();Object.keys(buildFieldErrors).forEach(key=>delete buildFieldErrors[key])})
 
-function createBuildPlan() {
-  if(!canCreateBuildPlan.value||!canEdit.value)return
-  void router.push({ path: '/build-plans', query: { create: '1', return_to: route.fullPath } })
-}
-
-function createDeploymentPlan() {
-  if(!canCreateDeploymentPlan.value||!canEdit.value)return
-  void router.push({ path: '/deployment-plans', query: { create: '1', return_to: route.fullPath } })
+async function selectCreatedPlan(key: 'buildPlans'|'deploymentPlans', item: CreatedResource) {
+  const scope = captureScope(), node = selectedNode.value
+  if (!node || !canEdit.value || item.project_id !== scope.projectID) return
+  const field = key === 'buildPlans' ? 'build_plan_id' : 'deployment_plan_id'
+  const previous = node.config[field]
+  await loadEditorResource(key, scope)
+  if (!currentScope(scope) || !canEdit.value || selectedNode.value?.id !== node.id || selectedNode.value.config[field] !== previous) return
+  if (key === 'buildPlans') changeLibraryBuildPlan(item.id)
+  else changeLibraryDeploymentPlan(item.id)
+  if (selectedNode.value?.config[field] !== item.id) message.info('方案已创建，当前任务无法选用，请检查方案类型和适用范围。')
 }
 
 function deploymentSource(node: WorkflowNode) {
@@ -2280,7 +2292,9 @@ onBeforeRouteLeave(async () => {
                   <div class="resource-picker"><a-select :value="selectedNode.config.build_plan_id" :loading="resourceStates.buildPlans.loading" :disabled="!canEdit||!canReadBuildPlan||!resourceChoicesReady('buildPlans')||!!selectedNode.config.build_plan_id&&changingBuildPlanNodeID!==selectedNode.id" :options="selectedBuildPlanOptions" placeholder="选择构建方案" @update:value="changeLibraryBuildPlan(String($event||''))"/>
                     <a-button v-if="selectedNode.config.build_plan_id&&canEdit&&canReadBuildPlan" type="link" @click="unlockBuildPlanSelection">更换</a-button>
                     <a-button v-if="canModifyBuildPlan" type="link" :href="resourceViewHref('/build-plans','plan',selectedLibraryBuildPlan!.id)+'&amp;edit=1'" aria-label="修改构建方案" @click.prevent="modifyLinkedBuildPlan">修改</a-button>
-                    <a-button v-if="canCreateBuildPlan" :disabled="!canEdit" class="resource-create" aria-label="创建构建方案" @click="createBuildPlan"><Plus :size="16"/></a-button>
+                    <ResourceCreateButton resource="build-plans" :context="selectedNode.id"
+                      :disabled="!canEdit||!canReadBuildPlan||!canCreateBuildPlan||!!selectedNode.config.build_plan_id&&changingBuildPlanNodeID!==selectedNode.id"
+                      :busy="resourceStates.buildPlans.loading" @created="selectCreatedPlan('buildPlans',$event)"/>
                   </div>
                 </a-form-item>
                 <a-alert v-if="!resourceStates.buildPlans.loading&&!resourceStates.buildPlans.error&&(!selectedLibraryBuildPlan||!selectedLibraryBuildPlan.is_active)" type="warning" show-icon :message="!canReadBuildPlan?'无权查看原构建方案，原关联继续保留':selectedLibraryBuildPlan?'原构建方案已停用，请修改或更换方案':'请选择可用构建方案；原有失效关联会继续保留'"/>
@@ -2316,14 +2330,18 @@ onBeforeRouteLeave(async () => {
               <h3 class="task-section-heading"><Layers3 :size="15" aria-hidden="true" />任务信息</h3>
               <a-form-item label="配置来源"><a-radio-group :value="deploymentSource(selectedNode)" :disabled="!canEdit" :options="[{value:'inline',label:'自定义方案'},{value:'plan',label:'选择部署方案'}]" @update:value="changeDeploymentSource($event)"/></a-form-item>
               <template v-if="deploymentSource(selectedNode) === 'plan'">
-                <a-form-item><template #label><span class="linked-deployment-label">部署方案<a-button v-if="selectedNode.config.deployment_plan_id" type="link" size="small" :disabled="!canEdit||!canReadDeploymentPlan" @click="unlockDeploymentPlanSelection">更换方案</a-button><a-button v-if="canCreateDeploymentPlan" type="link" size="small" :disabled="!canEdit" @click="createDeploymentPlan">新建方案</a-button><a v-if="canModifyDeploymentPlan" :href="'/deployment-plans?plan='+encodeURIComponent(selectedLibraryDeploymentPlan?.id||'')+'&amp;edit=1'" aria-label="修改通用部署方案" @click.prevent="modifyLinkedDeploymentPlan">修改方案</a></span></template><a-select :value="selectedNode.config.deployment_plan_id||undefined" :options="deploymentPlanOptions(selectedNode.id)" :loading="resourceStates.deploymentPlans.loading" show-search option-filter-prop="label" :disabled="!canEdit||!canReadDeploymentPlan||!resourceChoicesReady('deploymentPlans')||Boolean(selectedNode.config.deployment_plan_id&&changingDeploymentPlanNodeID!==selectedNode.id)" placeholder="选择通用部署方案" @update:value="changeLibraryDeploymentPlan(String($event))">
+                <a-form-item><template #label><span class="linked-deployment-label">部署方案<a-button v-if="selectedNode.config.deployment_plan_id" type="link" size="small" :disabled="!canEdit||!canReadDeploymentPlan" @click="unlockDeploymentPlanSelection">更换方案</a-button><a v-if="canModifyDeploymentPlan" :href="'/deployment-plans?plan='+encodeURIComponent(selectedLibraryDeploymentPlan?.id||'')+'&amp;edit=1'" aria-label="修改通用部署方案" @click.prevent="modifyLinkedDeploymentPlan">修改方案</a></span></template><div class="edo-resource-picker"><a-select :value="selectedNode.config.deployment_plan_id||undefined" :options="deploymentPlanOptions(selectedNode.id)" :loading="resourceStates.deploymentPlans.loading" show-search option-filter-prop="label" :disabled="!canEdit||!canReadDeploymentPlan||!resourceChoicesReady('deploymentPlans')||Boolean(selectedNode.config.deployment_plan_id&&changingDeploymentPlanNodeID!==selectedNode.id)" placeholder="选择通用部署方案" @update:value="changeLibraryDeploymentPlan(String($event))">
                   <template #option="{label,platform,detail}">
                     <span class="named-option">
                       <span class="edo-meta"><strong>{{label}}</strong><span v-if="platform" class="edo-tag">{{platform}}</span></span>
                       <small v-if="detail">{{detail}}</small>
                     </span>
                   </template>
-                </a-select></a-form-item>
+                </a-select>
+                <ResourceCreateButton resource="deployment-plans" :context="selectedNode.id"
+                  :disabled="!canEdit||!canReadDeploymentPlan||!canCreateDeploymentPlan||!!selectedNode.config.deployment_plan_id&&changingDeploymentPlanNodeID!==selectedNode.id"
+                  :busy="resourceStates.deploymentPlans.loading" @created="selectCreatedPlan('deploymentPlans',$event)"/>
+                </div></a-form-item>
                 <template v-if="selectedNode.config.deployment_plan_id">
                   <p v-if="!selectedLibraryDeploymentPlan" :class="resourceStates.deploymentPlans.ready && !resourceStates.deploymentPlans.error ? 'field-error' : 'panel-note'" role="status">{{ resourceReferenceLabel('deploymentPlans', '原部署方案不可用') }}</p>
                   <KubernetesPlanStageFields @invalid="deploymentFieldError" @validation-change="deploymentValidationChanged" v-if="selectedLibraryDeploymentPlan?.kind==='kubernetes' && !selectedNode.config.inline_deployment_plan" :key="selectedNode.id" :node="selectedNode" :plan="selectedLibraryDeploymentPlan" :disabled="!canUpdate" :applicationID="applicationID" :applicationName="editorApplication?.name" :branch="sources[0]?.config.branch" :build-nodes="priorBuildTasks(selectedNode.id)" :build-task-labels="priorBuildTaskLabels(selectedNode.id)" :build-plans="buildPlans" :basic-info-target="deploymentBasicInfo" @change="updateSelectedNode({},$event)"/>
@@ -2357,7 +2375,7 @@ onBeforeRouteLeave(async () => {
               <header class="node-notification-header">
                 <span><Bell :size="16" /><strong>通知</strong><small>任务结束后发送</small></span>
                 <span>
-                  <a-button v-if="canCreateNotificationChannels" type="link" size="small" @click="openNotificationChannelModal">新建渠道</a-button>
+                  <a-button v-if="canCreateNotificationChannels&&(!activeNotificationChannels.length||!selectedTask.config.notifications?.length)" type="link" size="small" @click="openNotificationChannelModal()"><Plus :size="14"/>新建渠道</a-button>
                   <a-button type="link" size="small" :disabled="!canEdit || !activeNotificationChannels.length || (selectedTask.config.notifications?.length || 0) >= 10" @click="addNotificationRule"><Plus :size="14" />添加</a-button>
                 </span>
               </header>
@@ -2373,6 +2391,7 @@ onBeforeRouteLeave(async () => {
               <div v-else-if="activeNotificationChannels.length && selectedTask.config.notifications?.length" class="node-notification-list">
                 <article v-for="rule in selectedTask.config.notifications" :key="rule.id" class="node-notification-rule">
                   <div class="node-notification-rule-head">
+                    <div class="edo-resource-picker">
                     <a-select
                       :value="rule.channel_id"
                       :disabled="!canEdit"
@@ -2380,6 +2399,8 @@ onBeforeRouteLeave(async () => {
                       placeholder="选择通知渠道"
                       @update:value="updateNotificationRule(rule.id, { channel_id: String($event || '') })"
                     />
+                    <a-button v-if="canEdit&&canCreateNotificationChannels" class="resource-create" html-type="button" title="新建通知渠道" aria-label="新建通知渠道" @click="openNotificationChannelModal(rule)"><Plus :size="16"/></a-button>
+                    </div>
                     <a-button v-if="canTestNotificationChannels" type="text" size="small" :disabled="!rule.channel_id" @click="testNotificationChannel(rule.channel_id)">测试</a-button>
                     <a-button type="text" size="small" danger :disabled="!canEdit" aria-label="删除通知规则" @click="removeNotificationRule(rule.id)"><Trash2 :size="14" /></a-button>
                   </div>

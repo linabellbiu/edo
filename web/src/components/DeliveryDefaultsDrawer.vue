@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ResourceCreateButton from '@/components/ResourceCreateButton.vue'
+import type { CreatedResource } from '@/types/resourceCreation'
 import {computed,onBeforeUnmount,onMounted,ref,watch} from 'vue'
 import {useI18n} from 'vue-i18n'
 import {message} from 'ant-design-vue'
@@ -37,6 +39,13 @@ function captureScope():DefaultScope|undefined{
 function currentScope(scope:DefaultScope){const current=captureScope();return Boolean(current&&current.identity===scope.identity&&current.projectID===scope.projectID&&current.epoch===scope.epoch)}
 function reset(){epoch++;loadController?.abort();saveController?.abort();loadedScope.value=undefined;ready.value=false;loading.value=false;saving.value=false;rows.value=[];plans.value=[];templates.value=[];workflow.value='';plan.value=''}
 function syncProject(){selectedProject.value=localStorage.getItem('edo.project')||''}
+function planCreated(item:CreatedResource){
+ const scope=loadedScope.value
+ if(!scope||!currentScope(scope)||scope.projectID!==item.project_id||saving.value)return
+ if(!item.is_active||item.kind!==kind.value){message.info(t('resourceCreate.unavailable'));return}
+ plans.value=[{...item,kind:kind.value},...plans.value.filter(row=>row.id!==item.id)]
+ plan.value=item.id
+}
 function selectKind(){workflow.value=row.value?.workflow_template_id||'';plan.value=row.value?.deployment_plan_id||''}
 async function load(){
  const scope=captureScope();if(!scope)return
@@ -69,7 +78,9 @@ onBeforeUnmount(()=>{disposed=true;reset();window.removeEventListener('edo:proje
 <a-form layout="vertical"><a-form-item :label="t('delivery.kind')"><a-select :aria-label="t('delivery.kind')" v-model:value="kind" :disabled="saving||!ready" :options="deliveryKinds.map(value=>({value,label:t(`delivery.${value}`)}))" @change="selectKind"/></a-form-item>
 <a-alert v-if="row&&(!row.workflow_available||!row.deployment_available)" type="warning" :message="t('delivery.unavailable')" style="margin-bottom:16px"/>
 <a-form-item :label="t('delivery.workflow')" :validate-status="workflowInvalid?'error':undefined" :help="workflowInvalid?t('delivery.workflowRequirement'):undefined"><a-select :aria-label="t('delivery.workflow')" v-model:value="workflow" :disabled="saving||!ready" :options="workflowOptions"/></a-form-item>
-<a-form-item :label="t('delivery.deployment')" :validate-status="planInvalid?'error':undefined" :help="planInvalid?t('delivery.planRequirement'):undefined"><a-select :aria-label="t('delivery.deployment')" v-model:value="plan" :disabled="saving||!ready" :options="planOptions"/></a-form-item>
+<a-form-item :label="t('delivery.deployment')" :validate-status="planInvalid?'error':undefined" :help="planInvalid?t('delivery.planRequirement'):undefined"><div class="edo-resource-picker"><a-select :aria-label="t('delivery.deployment')" v-model:value="plan" :disabled="saving||!ready" :options="planOptions"/>
+ <ResourceCreateButton resource="deployment-plans" :kind="kind" :disabled="saving||!ready||kind==='compose'||!auth.canAny(['workflow.update'])||!auth.canAny(['deployment_plan.update'])" @created="planCreated"/>
+</div></a-form-item>
 <p class="delivery-copy">{{ t('delivery.independent') }}</p>
 </a-form></a-spin>
   <template #footer><div class="edo-drawer-actions"><a-button :disabled="saving" @click="emit('update:open',false)">取消</a-button><a-button v-if="auth.canAny(['workflow.update'])&&auth.canAny(['deployment_plan.update'])" type="primary" :disabled="!canSave" :loading="saving" @click="save">{{ t('delivery.save') }}</a-button></div></template>

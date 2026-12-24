@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ResourceCreateButton from '@/components/ResourceCreateButton.vue'
+import type { CreatedResource } from '@/types/resourceCreation'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import client from '@/api/client'
 import { useApplicationOperationResources, mergeApplicationResourceOptions } from '@/composables/useApplicationOperationResources'
@@ -42,6 +44,16 @@ const sourceOptions = computed(() => [
   ...(props.modelValue.artifact_node_id ? [{value:`node:${props.modelValue.artifact_node_id}`,label:props.buildNodes?.find(item=>item.id===props.modelValue.artifact_node_id)?.name || '原流水线构建任务'}] : []),
 ])
 function change(patch: Partial<DeploymentExecutionConfig>) { if (canEdit.value && auth.user?.project_id === localStorage.getItem('edo.project') && auth.canAny([permission.value])) emit('update:modelValue', {...props.modelValue,...patch}) }
+function buildCreated(item: CreatedResource) {
+ if (!canEdit.value || !item.build?.is_active || item.project_id!==auth.user?.project_id) return
+ projectBuilds.value = [item.build,...projectBuilds.value.filter(row=>row.id!==item.id)]
+ selectSource('plan:'+item.id)
+}
+function variableCreated(item: CreatedResource) {
+ if (!canEdit.value || !item.is_active || item.project_id!==auth.user?.project_id || item.usage!=='deploy' || item.kind?.startsWith('config_')) return
+ projectVariables.value = [{name:item.name,is_secret:!!item.is_secret},...projectVariables.value.filter(row=>row.name!==item.name)]
+ change({variable_names:[...new Set([...(props.modelValue.variable_names||[]),item.name])]})
+}
 function selectSource(value: string) { change({artifact_build_plan_id:value.startsWith('plan:') ? value.slice(5) : undefined,artifact_node_id:value.startsWith('node:') ? value.slice(5) : undefined}) }
 function updateHealthURL(value:string) {
   change({compose:{...(props.modelValue.compose || {tag_variable:'${EDO_IMAGE_TAG}',use_sudo:false,adopt_existing:false}),health_url:value}})
@@ -58,15 +70,19 @@ watch(()=>[props.reportValidation,validationIssues.value] as const,([report,issu
 
     <ComposeTaskFields :report-validation="reportValidation" @validation-change="taskFieldIssues=$event" :registry-only="registryOnly" :node="node" :plan="commandPlan" :build-nodes="buildNodes || []" :build-plans="builds" :disabled="!canEdit" :edit-permission="permission" :applicationID="applicationID" :applicationName="applicationName" :hide-script="hideScript" :hide-compose-settings="hideComposeSettings" :registry-target="registryTarget" hide-advanced @change="change" />
     <a-form-item v-if="plan.kind!=='kubernetes' && plan.kind!=='compose_stack' && !modelValue.deployment_script && modelValue.deployment_input_version!==1" label="构建制品来源">
-      <a-select :value="modelValue.artifact_build_plan_id ? `plan:${modelValue.artifact_build_plan_id}` : modelValue.artifact_node_id ? `node:${modelValue.artifact_node_id}` : ''" :disabled="!canEdit" :options="sourceOptions" @update:value="selectSource(String($event || ''))" />
+      <div class="edo-resource-picker"><a-select :value="modelValue.artifact_build_plan_id ? `plan:${modelValue.artifact_build_plan_id}` : modelValue.artifact_node_id ? `node:${modelValue.artifact_node_id}` : ''" :disabled="!canEdit" :options="sourceOptions" @update:value="selectSource(String($event || ''))" />
+      <ResourceCreateButton resource="build-plans" :disabled="!canEdit" :context="plan.kind" :kind="plan.kind==='script'?'script':'dockerfile'" @created="buildCreated"/>
+      </div>
     </a-form-item>
     <slot name="before-advanced" />
     <a-collapse class="deployment-advanced-options"><a-collapse-panel key="advanced" header="高级选项">
       <a-form-item v-if="plan.kind==='compose_stack'" label="健康检查地址"><a-input aria-label="健康检查地址" :value="modelValue.compose?.health_url || ''" :disabled="!canEdit" @update:value="updateHealthURL(String($event||''))"/></a-form-item>
     <a-form-item label="引用共享变量与密钥">
-      <a-select aria-label="引用共享变量与密钥" mode="tags" :value="modelValue.variable_names || []" :disabled="!canEdit" :options="variables.map(item=>({value:item.name,label:item.name,secret:item.is_secret}))" placeholder="选择或输入当前项目的变量名称" @update:value="change({variable_names:$event as string[]})">
+      <div class="edo-resource-picker"><a-select aria-label="引用共享变量与密钥" mode="tags" :value="modelValue.variable_names || []" :disabled="!canEdit" :options="variables.map(item=>({value:item.name,label:item.name,secret:item.is_secret}))" placeholder="选择或输入当前项目的变量名称" @update:value="change({variable_names:$event as string[]})">
         <template #option="{label,secret,value}"><span class="edo-meta">{{ label || value }}<span v-if="secret" class="edo-tag" data-tone="warning">密钥</span></span></template>
       </a-select>
+      <ResourceCreateButton resource="variable" usage="deploy" :disabled="!canEdit" @created="variableCreated"/>
+      </div>
     </a-form-item>
       <a-form-item label="超时（秒）"><a-input-number aria-label="超时（秒）" :value="plan.timeout_seconds" :disabled="!canEdit" :min="timeoutMin||30" :max="3600" @update:value="updateTimeout(Number($event))"/></a-form-item>
     </a-collapse-panel></a-collapse>

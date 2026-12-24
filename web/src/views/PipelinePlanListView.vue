@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ResourceCreateButton from '@/components/ResourceCreateButton.vue'
+import type { CreatedResource } from '@/types/resourceCreation'
 import { ownsProjectApplication } from '@/utils/applicationProject'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -177,6 +179,12 @@ async function openLink(row: Row) {
   } finally {
     if (!signal.aborted && current(context)) linkLoading.value = false
   }
+}
+function applicationCreated(item: CreatedResource) {
+  const row = linking.value && currentRow(linking.value)
+  if (!row || !canLink(row) || linkBlock(row) || !ownsProjectApplication(item, row.project_id) || row.applications.has(item.id)) return
+  linkChoices.value = [item, ...linkChoices.value.filter(app => app.id !== item.id)]
+  linkTargets.value = [...new Set([...linkTargets.value, item.id])]
 }
 async function associate() {
   if (!linking.value || busyID.value || linkLoading.value || !linkTargets.value.length || linkTargets.value.length > 100) return
@@ -678,10 +686,13 @@ async function openCreatedTemplate(
       <template #title>
         <span class="edo-meta">关联应用<span class="edo-tag"><Link2 :size="14" />{{ linking?.name }}</span></span>
       </template>
+      <div class="edo-resource-picker">
       <a-select v-model:value="linkTargets" mode="multiple" option-filter-prop="label"
         aria-label="选择应用" placeholder="选择应用" :loading="linkLoading" :disabled="!!busyID || linkLoading"
         :options="linkChoices.map(app => ({ value: app.id, label: app.name }))"
         :not-found-content="linkLoading ? '加载中' : '暂无匹配的应用'" style="width:100%" />
+      <ResourceCreateButton resource="applications" :disabled="!linking||!canLink(linking)||!!busyID" :busy="linkLoading||linkTargets.length>=100" :context="linking?.id" @created="applicationCreated"/>
+      </div>
       <p v-if="linkError || linkTargets.length > 100" role="alert" class="pipeline-link-error">
         {{ linkTargets.length > 100 ? '每次最多关联 100 个应用' : linkError }}
       </p>

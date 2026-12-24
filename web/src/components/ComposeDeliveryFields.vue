@@ -1,8 +1,11 @@
 <script setup lang="ts">
+import ResourceCreateButton from '@/components/ResourceCreateButton.vue'
+import type { CreatedResource } from '@/types/resourceCreation'
 import {computed,nextTick,reactive,ref} from 'vue'
 import {composeDeliveryValidation,type ComposeDeliveryForm} from '@/utils/composeDelivery'
 import YamlCodeEditor from '@/components/YamlCodeEditor.vue'
 import {readKubeYaml} from '@/utils/kubernetesYaml'
+const emit=defineEmits<{'build-created':[item: CreatedResource,index:number]}>()
 const form=defineModel<ComposeDeliveryForm>({required:true})
 const props=defineProps<{builds:Array<{id:string;name:string;kind:string;is_active:boolean;image_registry_id?:string}>;disabled?:boolean}>()
 const touched=reactive<Record<string,boolean>>({}),submitted=ref(false),summary=ref<HTMLElement>()
@@ -47,7 +50,9 @@ defineExpose({validate})
   <p>每个服务关联构建方案和输出镜像名称。同一构建方案与镜像名称可供多个服务共用，只构建一次。</p>
   <div v-for="(binding,index) in form.services" :key="index" class="service-binding">
    <a-form-item :label="`服务 ${index+1}`" required :validate-status="error(`service_${index}`)?'error':undefined" :help="error(`service_${index}`)"><a-input v-model:value="binding.service" :disabled="disabled" :aria-label="`Docker Compose 服务 ${index+1}`" @blur="blur(`service_${index}`)"/></a-form-item>
-   <a-form-item :label="`构建方案 ${index+1}`" required :validate-status="error(`build_${index}`)?'error':undefined" :help="error(`build_${index}`)"><a-select v-model:value="binding.build_plan_id" :disabled="disabled" :options="options" show-search option-filter-prop="label" :aria-label="`镜像构建方案 ${index+1}`" @blur="blur(`build_${index}`)"/></a-form-item>
+   <a-form-item :label="`构建方案 ${index+1}`" required :validate-status="error(`build_${index}`)?'error':undefined" :help="error(`build_${index}`)"><div class="edo-resource-picker"><a-select v-model:value="binding.build_plan_id" :disabled="disabled" :options="options" show-search option-filter-prop="label" :aria-label="`镜像构建方案 ${index+1}`" @blur="blur(`build_${index}`)"/>
+    <ResourceCreateButton resource="build-plans" kind="dockerfile" :disabled="disabled" :context="String(index)" @created="emit('build-created',$event,index)"/>
+   </div></a-form-item>
    <a-form-item :label="`镜像名称 ${index+1}`" required :validate-status="error(`image_${index}`)?'error':undefined" :help="error(`image_${index}`)"><a-input v-model:value="binding.image_name" :disabled="disabled" :aria-label="`输出镜像名称 ${index+1}`" placeholder="相对镜像仓库命名空间" @blur="blur(`image_${index}`)"/></a-form-item>
    <a-button danger :disabled="disabled||form.services.length===1" :aria-label="`移除服务 ${index+1}`" @click="form.services.splice(index,1)">移除</a-button>
   </div>

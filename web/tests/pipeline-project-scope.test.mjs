@@ -598,3 +598,54 @@ test('目录仍在读取时，浏览历史切换直接读取目标流水线，�
   assert.equal(h.state.workflow.value.id, 'another-template')
   assert.deepEqual(writes(h), [])
 })
+
+test('在流水线里创建构建方案后选中新方案，保留任务草稿并且不跳转',async t=>{
+ const workflow=graph('project-a',{stages:[{id:'stage',name:'构建',tasks:[{id:'build',name:'构建',type:'build',config:{image_name:'draft-image',image_tag:'draft-tag'}}]}]})
+ const plan={id:'fresh',project_id:'project-a',name:'镜像构建',kind:'dockerfile',is_active:true}
+ const plans=[]
+ const h=await harness({codes:[...permissions,'build_plan.create'],get:r=>{
+  if(r.path==='/applications/app-project-a/workflows/flow-project-a')return {data:{workflow,issues:[]}}
+  if(r.path==='/build-plans')return {data:{build_plans:[...plans]}}
+ }})
+ t.after(h.stop)
+ h.state.selectNode('build')
+ h.state.changeBuildSource('plan')
+ assert.equal(h.state.activeBuildPlans.value.length,0)
+ plans.push(plan)
+ await h.state.selectCreatedPlan('buildPlans',plan)
+ assert.equal(h.state.selectedNode.value.config.build_plan_id,plan.id)
+ assert.equal(h.state.selectedNode.value.config.image_tag,'draft-tag')
+ assert.deepEqual(h.navigations,[])
+ assert.deepEqual(writes(h),[])
+})
+
+test('在已有通知规则旁创建渠道只回填原规则，保留通知时机与模板',async t=>{
+ const h=await harness({post:r=>r.path==='/notification-channels'?{data:{channel:{id:'new-channel',name:'发布通知',is_active:true}}}:undefined})
+ t.after(h.stop)
+ h.state.selectNode('shell')
+ const rule={id:'rule',channel_id:'channel-project-a',title:'原标题',message:'原正文',on_failure:true,on_success:false}
+ h.state.updateSelectedNode({},{notifications:[rule]})
+ h.state.openNotificationChannelModal(rule)
+ Object.assign(h.state.notificationChannelForm,{name:'发布通知',endpoint:'https://notify.example.test'})
+ await h.state.createNotificationChannel()
+ assert.deepEqual(h.state.selectedTask.value.config.notifications,[{...rule,channel_id:'new-channel'}])
+ assert.equal(writes(h).length,1)
+})
+
+test('脚本任务添加变量后保留手动输入的名称并回填新变量',async t=>{
+ const h=await harness({task:true,codes:[...permissions,'delivery_variable.create']})
+ t.after(h.stop)
+ h.props.node.config.variable_names=['EXISTING']
+ h.state.variableCreated({name:'CREATED',id:'new',project_id:'project-a',usage:'build',kind:'env',is_active:true,is_secret:true})
+ assert.deepEqual(h.events.at(-1),{event:'change',values:[{variable_names:['EXISTING','CREATED']}]})
+ assert.ok(h.state.variableOptions.value.some(row=>row.value==='CREATED'&&row.secret))
+})
+
+test('迁移任务新建数据库配置后只切换数据库，保留迁移目录',async t=>{
+ const h=await harness({task:true,codes:[...permissions,'application_database.create']})
+ t.after(h.stop)
+ h.props.node.config.migration={directory:'db/migrations'}
+ h.state.databaseCreated({id:'new-db',name:'测试库',project_id:'project-a',is_active:true})
+ assert.deepEqual(h.events.at(-1),{event:'change',values:[{migration:{directory:'db/migrations',database_id:'new-db'}}]})
+ assert.ok(h.state.databases.value.some(row=>row.id==='new-db'))
+})

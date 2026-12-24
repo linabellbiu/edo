@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ResourceCreateButton from '@/components/ResourceCreateButton.vue'
+import type { CreatedResource } from '@/types/resourceCreation'
 import {computed,nextTick,onBeforeUnmount,ref,toRaw,useId,watch} from 'vue'
 import {PlusCircle,MinusCircle} from 'lucide-vue-next'
 import client from '@/api/client'
@@ -187,6 +189,12 @@ watch(()=>JSON.stringify([props.node.id,props.applicationName,execution.value.ar
  if(container&&container!==(current.container_name||''))patch.container_name=container
  if(Object.keys(patch).length)target(patch)
 },{immediate:true})
+function composeConfigurationCreated(item:CreatedResource) {
+ if(props.disabled||!auth.canAny(['workflow.update'])||sourceKind.value!=='configuration'||item.project_id!==auth.user?.project_id||
+   !item.is_active||item.is_secret||item.kind!=='config_yaml'||item.application_id&&item.application_id!==props.applicationID)return
+ projectConfigs.value=[item,...projectConfigs.value.filter(row=>row.id!==item.id)]
+ change({compose_source:{kind:'configuration',configuration_id:item.id}})
+}
 function source(kind:string){services.value=[];serviceError.value='';change({compose_source:kind==='editor'?undefined:{kind:kind as 'repository',path:kind==='repository'?'':undefined}})}
 const repositoryDetecting=ref(false),repositoryDetectionMessage=ref('')
 let detectionController:AbortController|undefined,detectionRevision=0
@@ -270,7 +278,9 @@ function binding(index:number,patch:Partial<{name:string;restart_script:string;r
    <a-form-item label="compose.yaml 来源" required><a-radio-group :value="sourceKind" :disabled="disabled" :options="[{value:'repository',label:'仓库文件'},{value:'editor',label:'上传 / 编辑'},{value:'configuration',label:'配置文件'},{value:'upstream',label:'上游产物'}]" @update:value="source(String($event))"/></a-form-item>
    <a-form-item v-if="sourceKind==='repository'" required :help="repositoryDetecting?'正在检测仓库根目录…':repositoryDetectionMessage||undefined" :validate-status="repositoryDetectionMessage?'warning':undefined"><template #label><span>仓库内文件路径 <a-tooltip title="自动检测根目录中的 compose.yaml、compose.yml、docker-compose.yml 或 docker-compose.yaml；也可手动填写仓库相对路径。预览读取当前分支，实际部署读取本次运行固定 Commit。所有来源都要解析 services，读取或解析失败会阻断部署。" :trigger="['hover','focus','click']"><button type="button" class="field-help" aria-label="仓库 Compose 文件说明">?</button></a-tooltip></span></template><a-input :value="node.config.compose_source?.path" :disabled="disabled" placeholder="自动检测根目录，也可输入 deploy/compose.yaml" @update:value="repositoryPath(String($event))"/></a-form-item>
    <template v-else-if="sourceKind==='editor'"><a-form-item required><YamlCodeEditor :model-value="plan.compose_yaml||''" :readonly="disabled" label="compose.yaml" fullscreen collapsible default-collapsed @update:model-value="yaml($event)"><template #toolbar><a-upload :show-upload-list="false" accept=".yaml,.yml" :before-upload="upload" :disabled="disabled"><a-button :disabled="disabled">上传compose.yaml</a-button></a-upload></template></YamlCodeEditor></a-form-item></template>
-   <a-form-item v-else-if="sourceKind==='configuration'" required><template #label><span>配置文件 <a-tooltip title="选择 YAML 配置，EDO 只返回解析后的服务名。部署时固定所用版本；敏感值请放在单独的 ENV 配置或密钥变量中。" :trigger="['hover','focus','click']"><button type="button" class="field-help" aria-label="Compose 配置来源说明">?</button></a-tooltip></span></template><a-select :value="node.config.compose_source?.configuration_id||undefined" :disabled="disabled" :options="configs.map(v=>({value:v.id,label:v.name}))" placeholder="选择 YAML 配置，自动解析服务" @update:value="change({compose_source:{kind:'configuration',configuration_id:String($event)}})"/></a-form-item>
+   <a-form-item v-else-if="sourceKind==='configuration'" required><template #label><span>配置文件 <a-tooltip title="选择 YAML 配置，EDO 只返回解析后的服务名。部署时固定所用版本；敏感值请放在单独的 ENV 配置或密钥变量中。" :trigger="['hover','focus','click']"><button type="button" class="field-help" aria-label="Compose 配置来源说明">?</button></a-tooltip></span></template><div class="edo-resource-picker"><a-select :value="node.config.compose_source?.configuration_id||undefined" :disabled="disabled" :options="configs.map(v=>({value:v.id,label:v.name}))" placeholder="选择 YAML 配置，自动解析服务" @update:value="change({compose_source:{kind:'configuration',configuration_id:String($event)}})"/>
+    <ResourceCreateButton resource="configuration" compose :disabled="disabled||!auth.canAny(['workflow.update'])" :application-id="applicationID" :application-name="applicationName" :context="node.id" @created="composeConfigurationCreated"/>
+   </div></a-form-item>
    <template v-else><a-form-item label="上游构建产物" required><a-auto-complete :value="node.config.compose_source?.artifact_reference || (node.config.compose_source?.artifact_name?'${'+node.config.compose_source.artifact_name+'}':'')" :disabled="disabled" :options="buildArtifactOptions" placeholder="选择上游构建产物，例如 ${BUILD_ARTIFACT}" @update:value="change({compose_source:{kind:'upstream',artifact_reference:String($event),path:node.config.compose_source?.path||'compose.yaml'}})">
       <template #option="{ label, source }"><span class="edo-meta">{{ label }}<span v-if="source" class="edo-tag">{{ source }}</span></span></template>
     </a-auto-complete></a-form-item><a-form-item label="产物内文件路径" required><a-input :value="node.config.compose_source?.path" :disabled="disabled" placeholder="deploy/compose.yaml" @update:value="change({compose_source:{...node.config.compose_source!,path:String($event)}})"/></a-form-item></template>

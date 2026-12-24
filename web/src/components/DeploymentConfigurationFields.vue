@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ResourceCreateButton from '@/components/ResourceCreateButton.vue'
+import type { CreatedResource } from '@/types/resourceCreation'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { MinusCircle, PlusCircle } from 'lucide-vue-next'
 import client from '@/api/client'
@@ -102,6 +104,19 @@ const deploymentRegistryOptions = computed(() => {
  if(deploymentRegistry.value&&!options.some(item=>item.value===deploymentRegistry.value))options.push({value:deploymentRegistry.value,label:'已保存的镜像仓库'})
  return options
 })
+function registryCreated(item: CreatedResource, index?: number) {
+ if(!canEdit.value || !canReadRegistry.value || !item.is_active || item.project_id!==auth.user?.project_id || operationResources?.restricts(props.applicationID))return
+ projectRegistries.value=[{...item,namespace:item.namespace||''}, ...projectRegistries.value.filter(row=>row.id!==item.id)]
+ if(index===undefined)void setDeploymentRegistry(item.id)
+ else if(selected.value[index]?.kind==='registry')void chooseRegistry(index,item.id)
+}
+function configurationCreated(item: CreatedResource, index: number) {
+ if(!canEdit.value || !canRead.value || !item.is_active || item.project_id!==auth.user?.project_id || operationResources?.restricts(props.applicationID) ||
+    !item.kind?.startsWith('config_') || item.version==null || selected.value[index]?.kind!=='configuration' ||
+    (item.application_id && item.application_id!==props.applicationID) || (item.environment_id && props.environmentID && item.environment_id!==props.environmentID))return
+ projectConfigurations.value=[{...item,kind:item.kind,version:item.version},...projectConfigurations.value.filter(row=>row.id!==item.id)]
+ chooseConfiguration(index,item.id)
+}
 async function setDeploymentRegistry(id:string){
  if(!canEdit.value||!canReadRegistry.value||!registries.value.some(item=>item.id===id))return
  const index=primaryRegistryIndex.value
@@ -176,7 +191,8 @@ watch(()=>[props.reportValidation,validationIssues.value] as const,([report,issu
   <Teleport :to="registryTarget || 'body'" :disabled="!registryTarget">
   <a-form-item v-if="managesRegistry" :required="!kubernetesRegistryOnly" :validate-status="!kubernetesRegistryOnly&&!deploymentRegistry&&!loading?'error':undefined" :help="!kubernetesRegistryOnly&&!savedRegistry&&!canEdit?'尚未保存镜像仓库，请修改部署方案并保存。':undefined">
    <template #label><span>镜像仓库<DeploymentFieldHelp text="选择并保存部署使用的镜像仓库；镜像名称从上游构建产物中选择，Tag 由本次运行的构建结果决定。" label="部署镜像仓库说明" /></span></template>
-   <div class="registry-control"><a-select :value="deploymentRegistry" :loading="loading" :disabled="!canEdit||!canReadRegistry" :options="deploymentRegistryOptions" placeholder="选择镜像仓库" aria-label="部署镜像仓库" @update:value="setDeploymentRegistry(String($event))"/>
+   <div class="registry-control edo-resource-picker"><a-select :value="deploymentRegistry" :loading="loading" :disabled="!canEdit||!canReadRegistry" :options="deploymentRegistryOptions" placeholder="选择镜像仓库" aria-label="部署镜像仓库" @update:value="setDeploymentRegistry(String($event))"/>
+    <ResourceCreateButton resource="image-registries" :application-id="applicationID" :disabled="!canEdit||!canReadRegistry" :busy="loading" @created="registryCreated"/>
     <a-button v-if="!kubernetesImage&amp;&amp;primaryRegistryIndex&lt;0&amp;&amp;deploymentRegistry" type="link" size="small" :disabled="!canEdit||!canReadRegistry" @click="addRegistryImage">指定镜像与 Tag</a-button>
    </div>
   </a-form-item>
@@ -198,16 +214,20 @@ watch(()=>[props.reportValidation,validationIssues.value] as const,([report,issu
      <div class="input-source-row">
    <a-form-item label="文件来源"><a-radio-group :value="input.kind" :disabled="!canEdit" :options="[{value:'registry',label:'镜像仓库'},{value:'configuration',label:'配置文件'},{value:'upstream',label:'上游构建产出'}]" :aria-label="`文件来源 ${index+1}`" @update:value="chooseKind(index,$event as DeploymentInput['kind'])" /></a-form-item>
    <template v-if="input.kind==='registry'">
-    <a-form-item v-if="!managesRegistry || index!==primaryRegistryIndex" label="镜像仓库"><a-select :value="input.registry_id||undefined" :loading="loading" :disabled="!canEdit||!canReadRegistry" :options="registries.map(item=>({value:item.id,label:item.name}))" placeholder="选择镜像仓库" @update:value="chooseRegistry(index,String($event))" /></a-form-item>
+    <a-form-item v-if="!managesRegistry || index!==primaryRegistryIndex" label="镜像仓库"><div class="edo-resource-picker"><a-select :value="input.registry_id||undefined" :loading="loading" :disabled="!canEdit||!canReadRegistry" :options="registries.map(item=>({value:item.id,label:item.name}))" placeholder="选择镜像仓库" @update:value="chooseRegistry(index,String($event))" />
+     <ResourceCreateButton resource="image-registries" :application-id="applicationID" :context="String(index)" :disabled="!canEdit||!canReadRegistry" :busy="loading" @created="registryCreated($event,index)"/>
+    </div></a-form-item>
     <div class="source-fields"><a-form-item label="镜像"><a-auto-complete :value="input.image" :disabled="!canEdit||!input.registry_id" :options="(optionsByRow[index]?.images||[]).map(value=>({value}))" placeholder="选择或输入命名空间下的镜像" @update:value="chooseImage(index,String($event))" @blur="registryOptions(index,true)" /></a-form-item><a-form-item><template #label><span>实际 Tag<DeploymentFieldHelp :text="`本次运行固定 Digest，脚本用 \${EDO_INPUT_IMAGE_${index+1}} 引用该镜像。`" label="镜像来源说明" /></span></template><a-auto-complete :value="input.tag" :disabled="!canEdit||!input.image" :options="(optionsByRow[index]?.tags||[]).map(value=>({value}))" placeholder="选择或输入实际 Tag" @focus="registryOptions(index,true)" @update:value="update(index,{tag:String($event)})" /></a-form-item></div>
     <p v-if="optionsByRow[index]?.error" role="status">{{ optionsByRow[index]?.error }}</p>
    </template>
    <template v-else>
-    <a-form-item v-if="input.kind==='configuration'" label="配置" :validate-status="input.configuration_id&&!configurations.some(item=>item.id===input.configuration_id)&&!loading?'error':undefined" :help="!canRead?'没有查看配置的权限':input.configuration_id&&!configurations.some(item=>item.id===input.configuration_id)&&!loading?'原配置不可用，请检查适用范围或使用权限':undefined"><a-select :value="input.configuration_id||undefined" :loading="loading" :disabled="!canEdit||!canRead||loadedIdentity!==identity()" :options="configurationOptions(index)" placeholder="选择配置文件" :aria-label="`配置文件 ${index+1}`" @update:value="chooseConfiguration(index,String($event))">
+    <a-form-item v-if="input.kind==='configuration'" label="配置" :validate-status="input.configuration_id&&!configurations.some(item=>item.id===input.configuration_id)&&!loading?'error':undefined" :help="!canRead?'没有查看配置的权限':input.configuration_id&&!configurations.some(item=>item.id===input.configuration_id)&&!loading?'原配置不可用，请检查适用范围或使用权限':undefined"><div class="edo-resource-picker"><a-select :value="input.configuration_id||undefined" :loading="loading" :disabled="!canEdit||!canRead||loadedIdentity!==identity()" :options="configurationOptions(index)" placeholder="选择配置文件" :aria-label="`配置文件 ${index+1}`" @update:value="chooseConfiguration(index,String($event))">
       <template v-for="slot in ['option','optionLabel']" #[slot]="item">
         <span class="edo-meta"><span>{{ item?.label || input.configuration_id }}</span><span v-if="item?.format" class="edo-tag">{{ item.format }}</span><span v-if="item?.version != null" class="edo-tag">v{{ item.version }}</span></span>
       </template>
-    </a-select></a-form-item>
+    </a-select>
+    <ResourceCreateButton resource="configuration" :application-id="applicationID" :application-name="applicationName" :context="String(index)" :disabled="!canEdit||!canRead" :busy="loading||!!error||loadedIdentity!==identity()" @created="configurationCreated($event,index)"/>
+    </div></a-form-item>
     <a-form-item v-else label="上游构建产物" required :validate-status="invalidUpstreamReference(upstreamReference(input))?'error':upstreamNotFromBuild(upstreamReference(input))?'warning':undefined" :help="invalidUpstreamReference(upstreamReference(input))?'请使用变量引用，例如 ${BUILD_ARTIFACT}':upstreamNotFromBuild(upstreamReference(input))?`请从前序构建的命名产物中选择：${upstreamArtifacts.map(item=>item.name).join('、')}`:undefined"><template #label><span>上游构建产物<DeploymentFieldHelp text="前序自定义构建里配置的暂存构建物名称；运行后按变量下载对应文件。" label="上游构建产物说明" /></span></template><a-auto-complete :value="upstreamReference(input)" :disabled="!canEdit" :options="upstreamArtifactOptions" placeholder="选择上游构建产物，例如 ${BUILD_ARTIFACT}" :aria-label="`上游构建产物 ${index+1}`" @update:value="chooseUpstream(index,String($event||''))">
       <template #option="{ label, source }"><span class="edo-meta">{{ label }}<span v-if="source" class="edo-tag">{{ source }}</span></span></template>
     </a-auto-complete></a-form-item>
@@ -222,5 +242,5 @@ watch(()=>[props.reportValidation,validationIssues.value] as const,([report,issu
  </section>
 </template>
 <style scoped>
-.registry-error{margin:0;color:var(--edo-danger);font-size:12px}.kubernetes-image-fields{margin-bottom:12px}.deployment-configuration{display:grid;gap:12px;min-width:0}.registry-control{display:flex;align-items:center;gap:8px}.registry-control>.ant-select{flex:1;min-width:0}.registry-control>.ant-btn{flex-shrink:0}.deployment-inputs{min-width:0;border:1px solid var(--edo-border);border-radius:8px;overflow:hidden;background:var(--edo-surface)}.deployment-input-content{display:grid;gap:12px;min-width:0;padding:12px}.input-source-row{display:grid;gap:12px;min-width:0}.source-fields{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;align-items:end}.input-source-row .ant-form-item{margin:0}.input-source-row :deep(.ant-radio-group){display:flex;flex-wrap:wrap;gap:6px 0}.input-source-card{border:1px solid var(--edo-border);border-radius:6px;background:var(--edo-bg)}.input-source-card :deep(.ant-collapse-header){align-items:center;padding:8px 12px}.input-source-card :deep(.ant-collapse-header-text){min-width:0;overflow-wrap:anywhere}.input-source-card :deep(.ant-collapse-content){border-top:1px solid var(--edo-border);background:var(--edo-surface)}.source-empty{padding:18px 4px;color:var(--edo-muted);font-size:12px}.deployment-configuration p{color:var(--edo-muted);font-size:12px;line-height:1.7;margin:0}.configuration-heading{display:flex;align-items:center;gap:6px;padding:10px 12px;border-bottom:1px solid var(--edo-border);background:color-mix(in srgb,var(--edo-primary) 6%,var(--edo-surface));white-space:nowrap;font-size:13px;min-width:0}.configuration-title{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis}.source-add{margin-left:auto;flex-shrink:0;padding:0 2px}.configuration-tooltip p{margin:0 0 8px;overflow-wrap:anywhere}.configuration-tooltip p:last-child{margin-bottom:0}.configuration-help{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:1px solid var(--edo-border);border-radius:50%;color:var(--edo-muted);background:transparent;font-size:12px;line-height:1;cursor:help;flex-shrink:0}.configuration-help:focus-visible{outline:2px solid var(--edo-primary);outline-offset:3px}@media(max-width:600px){.source-fields{grid-template-columns:minmax(0,1fr)}}@media(max-width:400px){.configuration-heading{font-size:12px;gap:4px}}
+.registry-error{margin:0;color:var(--edo-danger);font-size:12px}.kubernetes-image-fields{margin-bottom:12px}.deployment-configuration{display:grid;gap:12px;min-width:0}.registry-control>.ant-btn{flex-shrink:0}.deployment-inputs{min-width:0;border:1px solid var(--edo-border);border-radius:8px;overflow:hidden;background:var(--edo-surface)}.deployment-input-content{display:grid;gap:12px;min-width:0;padding:12px}.input-source-row{display:grid;gap:12px;min-width:0}.source-fields{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;align-items:end}.input-source-row .ant-form-item{margin:0}.input-source-row :deep(.ant-radio-group){display:flex;flex-wrap:wrap;gap:6px 0}.input-source-card{border:1px solid var(--edo-border);border-radius:6px;background:var(--edo-bg)}.input-source-card :deep(.ant-collapse-header){align-items:center;padding:8px 12px}.input-source-card :deep(.ant-collapse-header-text){min-width:0;overflow-wrap:anywhere}.input-source-card :deep(.ant-collapse-content){border-top:1px solid var(--edo-border);background:var(--edo-surface)}.source-empty{padding:18px 4px;color:var(--edo-muted);font-size:12px}.deployment-configuration p{color:var(--edo-muted);font-size:12px;line-height:1.7;margin:0}.configuration-heading{display:flex;align-items:center;gap:6px;padding:10px 12px;border-bottom:1px solid var(--edo-border);background:color-mix(in srgb,var(--edo-primary) 6%,var(--edo-surface));white-space:nowrap;font-size:13px;min-width:0}.configuration-title{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis}.source-add{margin-left:auto;flex-shrink:0;padding:0 2px}.configuration-tooltip p{margin:0 0 8px;overflow-wrap:anywhere}.configuration-tooltip p:last-child{margin-bottom:0}.configuration-help{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:1px solid var(--edo-border);border-radius:50%;color:var(--edo-muted);background:transparent;font-size:12px;line-height:1;cursor:help;flex-shrink:0}.configuration-help:focus-visible{outline:2px solid var(--edo-primary);outline-offset:3px}@media(max-width:600px){.source-fields{grid-template-columns:minmax(0,1fr)}}@media(max-width:400px){.configuration-heading{font-size:12px;gap:4px}}
 </style>

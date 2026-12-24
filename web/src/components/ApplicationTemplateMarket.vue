@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ResourceCreateButton from '@/components/ResourceCreateButton.vue'
+import type { CreatedResource } from '@/types/resourceCreation'
 import { ownsProjectApplication } from '@/utils/applicationProject'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -27,14 +29,24 @@ const props=defineProps<{
   templatesPending?:boolean
   canConfigure:boolean
 }>()
-const emit=defineEmits<{close:[]; draft:[ApplicationWorkflowDraft]; created:[WorkflowResponse]; configure:[applicationId:string,workflowName:string]; retry:[]}>()
+const emit=defineEmits<{'application-created':[];close:[]; draft:[ApplicationWorkflowDraft]; created:[WorkflowResponse]; configure:[applicationId:string,workflowName:string]; retry:[]}>()
 const auth=useAuthStore()
 const {t}=useI18n()
 const scope=()=>JSON.stringify([auth.user?.id,auth.user?.project_id,auth.user?.department_id,auth.user?.is_superuser,[...(auth.user?.permissions||[])].sort(),localStorage.getItem('edo.project')])
 const initial=scope(), project=auth.user?.project_id
 const canCreate=computed(()=>['application.read','workflow.read','workflow.create'].every(code=>auth.canAny([code])))
 const canDetect=computed(()=>canCreate.value&&auth.canAny(['repository.read']))
-const allowedApps=computed(()=>props.applications.filter(app=>app.is_active&&ownsProjectApplication(app,project)))
+const newApps=ref<ApplicationOption[]>([])
+const allowedApps=computed(()=>{
+ const items=props.applications.filter(app=>app.is_active&&ownsProjectApplication(app,project))
+ return [...items,...newApps.value.filter(app=>!items.some(row=>row.id===app.id))]
+})
+function applicationCreated(item:CreatedResource){
+ if(!current()||saving.value||!item.is_active||!ownsProjectApplication(item,project))return
+ newApps.value.push({...item,repository_id:item.repository_id||''})
+ app.value=item.id
+ emit('application-created')
+}
 const app=ref(props.applicationId||'')
 const selectedApp=computed(()=>allowedApps.value.find(item=>item.id===app.value))
 const name=ref(''), query=ref(''), group=ref('all'), selected=ref('')
@@ -129,7 +141,9 @@ async function create(){
   <a-form layout="vertical">
    <div :class="{'market-grid':!forApplicationForm}">
     <a-form-item v-if="!forApplicationForm" label="应用" required>
-     <a-select :value="app||undefined" @update:value="app=$event" aria-label="选择应用" show-search option-filter-prop="label" placeholder="选择当前项目的应用" :disabled="saving" :options="allowedApps.map(item=>({label:item.name,value:item.id}))" />
+     <div class="edo-resource-picker"><a-select :value="app||undefined" @update:value="app=$event" aria-label="选择应用" show-search option-filter-prop="label" placeholder="选择当前项目的应用" :disabled="saving" :options="allowedApps.map(item=>({label:item.name,value:item.id}))" />
+     <ResourceCreateButton resource="applications" :disabled="saving||!canCreate" @created="applicationCreated"/>
+     </div>
     </a-form-item>
     <a-form-item label="流水线名称" :validate-status="invalidName?'error':undefined" :help="invalidName?t('applicationForm.invalidWorkflowName'):undefined"><a-input v-model:value="name" :maxlength="128" placeholder="默认使用模板名称" :disabled="saving"/></a-form-item>
    </div>

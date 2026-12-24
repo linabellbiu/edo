@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ResourceCreateButton from '@/components/ResourceCreateButton.vue'
+import type { CreatedResource } from '@/types/resourceCreation'
 import { ownsProjectApplication } from '@/utils/applicationProject'
 import { computed, getCurrentInstance, onBeforeUnmount, onMounted, reactive, ref, watch, useId } from 'vue'
 import { Modal, message } from 'ant-design-vue'
@@ -22,10 +24,10 @@ interface Variable extends ResourceRecord {
 interface Choice { id: string; name: string }
 
 // 缺省表示统一入口；显式 false 仍表示只显示变量，不能让 Vue 代填 false。
-const props = withDefaults(defineProps<{ applicationId?: string; applicationName?: string; configurationFiles?: boolean; initialHostGroup?: string }>(), { configurationFiles: undefined })
-const emit = defineEmits<{ hostGroupChange: [id: string] }>()
+const props = withDefaults(defineProps<{ createOnly?: boolean; composeOnly?: boolean; initialUsage?: 'build'|'deploy'; applicationId?: string; applicationName?: string; configurationFiles?: boolean; initialHostGroup?: string }>(), { configurationFiles: undefined })
+const emit = defineEmits<{ created: [item?: CreatedResource]; close: []; hostGroupChange: [id: string] }>()
 const instance = getCurrentInstance()
-const embedded = computed(() => !!props.applicationId)
+const embedded = computed(() => !!props.applicationId && !props.createOnly)
 const unifiedMode = computed(() => props.configurationFiles === undefined)
 const isConfigKind = (kind: string) => Boolean(configurationFormat(kind))
 const auth = useAuthStore()
@@ -85,7 +87,7 @@ function emptyForm(configMode = props.configurationFiles === true || (unifiedMod
     usage: 'deploy' as 'build' | 'deploy',
     application_id: props.applicationId || '',
     environment_id: environmentFilter.value,
-    auto_deploy: !configMode && !!props.applicationId,
+    auto_deploy: !configMode && embedded.value,
     is_secret: true,
     is_active: true,
     value: '',
@@ -242,10 +244,19 @@ function edit(item?: Variable) {
   clearEditor(); historyTarget.value = undefined
   editing.value = item ? { ...item } : null; replaceValue.value = !item || !item.is_secret; textTouched.value = false; editorError.value = ''; editorContext = identity()
   Object.assign(form, item ? { ...item, value: item.is_secret ? '' : item.value || '', protected_refs: (item.protected_refs || []).join('\n') } : emptyForm())
+  if (props.createOnly && !item) {
+    if (!props.configurationFiles) Object.assign(form, { name: '', kind: 'env', usage: props.initialUsage || 'deploy' })
+    if (props.composeOnly) Object.assign(form, { kind: 'config_yaml', is_secret: false })
+  }
   if (item && isConfigKind(item.kind) && !item.is_secret) { draftOriginal.value = item.value || ''; showDraftDiff.value = true }
   open.value = true
 }
 
+function applicationCreated(item: CreatedResource) {
+  if (!open.value || editing.value || saving.value || item.project_id !== project()) return
+  applications.value = [item, ...applications.value.filter(row => row.id !== item.id)]
+  form.application_id = item.id
+}
 function showHistory(item: Variable) {
   if (isConfigKind(item.kind) && can('read') && available(item) && !saving.value) {
     clearEditor(); historyTarget.value = { ...item }
@@ -288,9 +299,16 @@ async function save() {
       auto_deploy: configMode ? false : embedded.value ? true : form.auto_deploy,
       expected_version: target?.version || 0,
     }, options = requestOptions(projectID, controller.signal)
+    let created: Variable | undefined
     if (target) await client.put(`/delivery-variables/${encodeURIComponent(target.id)}`, payload, options)
-    else await client.post('/delivery-variables', payload, options)
+    else created = (await client.post<{variable: Variable}>('/delivery-variables', payload, options)).data?.variable
     if (!current(epoch, context) || controller.signal.aborted || editorContext !== context) return
+    if (props.createOnly) {
+      emit('created', created)
+      clearEditor()
+      message.success(configMode ? '配置已保存' : '变量已保存')
+      return
+    }
     const savedCategory = configMode ? 'config' : 'variable'
     if (!target && category.value !== 'all' && category.value !== savedCategory) selectCategory(savedCategory)
     clearEditor(); message.success(configMode ? '配置已保存' : '变量已保存'); await load()
@@ -327,7 +345,7 @@ function reset() {
   readNeedsAuthorization = false
   loading.value = false; saving.value = false; error.value = ''; refreshError.value = ''; search.value = ''; usage.value = 'all'; selectedProject.value = readSelectedProject()
   category.value = resolveCategory()
-  if (can('read')) void load()
+  if (!props.createOnly && can('read')) void load()
 }
 function projectChanged(event: Event) { if (event.type === 'storage' && (event as StorageEvent).key !== null && (event as StorageEvent).key !== 'edo.project') return; reset() }
 
@@ -347,16 +365,24 @@ watch(environmentFilter, id => {
   if (reload) void load()
 })
 watch(() => form.kind, value => { if (embedded.value && !isConfigKind(value) && !editing.value) form.name = value === 'env_text' ? 'APPLICATION_ENVIRONMENT' : '' })
-watch(() => form.name, name => { if (formIsConfig.value && !editing.value) { const format = guessConfigFormat(name); if (format) form.kind = `config_${format}` } })
+watch(() => form.name, name => { if (!props.composeOnly && formIsConfig.value && !editing.value) { const format = guessConfigFormat(name); if (format) form.kind = `config_${format}` } })
 watch(() => form.usage, value => { if (editing.value || formIsConfig.value) return; if (value === 'build' && isEnvText.value) form.kind = 'env'; else if (value === 'deploy' && form.kind === 'file') form.kind = 'env_text' })
 watch(identity, reset, { immediate: true, flush: 'sync' })
 watch(() => auth.authorizationReady, ready => { if (ready && readNeedsAuthorization && !loading.value) void load() })
-onMounted(() => { window.addEventListener('storage', projectChanged); window.addEventListener('edo:projects-changed', projectChanged) })
+watch(open, value => { if (!value && props.createOnly) emit('close') })
+onMounted(() => {
+  if (props.createOnly) {
+    edit()
+    if (!open.value) emit('close')
+    return
+  }
+  window.addEventListener('storage', projectChanged); window.addEventListener('edo:projects-changed', projectChanged) })
 onBeforeUnmount(() => { disposed = true; generation++; revision++; listController?.abort(); saveController?.abort(); deleteController?.abort(); clearContent(); window.removeEventListener('storage', projectChanged); window.removeEventListener('edo:projects-changed', projectChanged) })
 </script>
 
 <template>
   <div class="variables-workspace" :class="{ 'is-embedded': embedded }">
+    <template v-if="!createOnly">
     <a-alert v-if="!can('read')" type="warning" show-icon :message="scopeMessage"/>
     <template v-else>
     <div class="vben-card variables-card">
@@ -393,6 +419,7 @@ onBeforeUnmount(() => { disposed = true; generation++; revision++; listControlle
       <template #actions="{ row }"><a-button v-if="isConfigKind(row.kind as string)" type="link" @click="showHistory(row as Variable)">历史版本</a-button><a-button v-if="can('update')" type="link" @click="edit(row as Variable)">编辑</a-button><a-button v-if="can('delete')" type="link" danger @click="remove(row as Variable)">删除</a-button></template>
     </ResourceTable></div>
     </template>
+    </template>
     <a-drawer :open="open" :title="drawerTitle" width="min(840px, 96vw)" destroy-on-close :closable="!saving" :mask-closable="!saving" :keyboard="!saving" @close="closeEditor">
       <a-form :id="variableFormID" :model="form" :disabled="saving || !can(editing ? 'update' : 'create')" layout="vertical" @finish="save">
         <a-alert v-if="editorError" type="error" show-icon :message="editorError"/>
@@ -405,13 +432,15 @@ onBeforeUnmount(() => { disposed = true; generation++; revision++; listControlle
         <a-form-item label="说明"><a-input v-model:value="form.description" :maxlength="500"/></a-form-item>
         <h3 class="edo-drawer-section-heading">适用范围</h3>
         <div class="variable-form-grid">
-          <a-form-item v-if="!formIsConfig && !embedded" label="用途"><a-select v-model:value="form.usage" :disabled="!!editing" :options="[{ value: 'build', label: '构建与检查' }, { value: 'deploy', label: '应用运行与部署' }]"/></a-form-item>
-          <a-form-item v-if="embedded" label="应用"><a-input :value="applicationName || applicationId" disabled/></a-form-item>
-          <a-form-item v-else label="应用"><a-select v-model:value="form.application_id" :disabled="!!editing" :options="[{ value: '', label: '当前项目共享' }, ...applications.map(v => ({ value: v.id, label: v.name }))]"/></a-form-item>
-          <a-form-item label="主机组"><a-select v-model:value="form.environment_id" :disabled="!!editing || embedded" :options="[{ value: '', label: '全部主机组' }, ...environments.map(v => ({ value: v.id, label: v.name }))]"/></a-form-item>
+          <a-form-item v-if="!formIsConfig && !embedded" label="用途"><a-select v-model:value="form.usage" :disabled="!!editing || createOnly" :options="[{ value: 'build', label: '构建与检查' }, { value: 'deploy', label: '应用运行与部署' }]"/></a-form-item>
+          <a-form-item v-if="embedded || createOnly" label="应用"><a-input :value="applicationName || applicationId || '当前项目共享'" disabled/></a-form-item>
+          <a-form-item v-else label="应用"><div class="edo-resource-picker"><a-select v-model:value="form.application_id" :disabled="!!editing" :options="[{ value: '', label: '当前项目共享' }, ...applications.map(v => ({ value: v.id, label: v.name }))]"/>
+            <ResourceCreateButton resource="applications" :disabled="!!editing || saving" @created="applicationCreated"/>
+          </div></a-form-item>
+          <a-form-item label="主机组"><a-select v-model:value="form.environment_id" :disabled="!!editing || embedded || createOnly" :options="[{ value: '', label: '全部主机组' }, ...environments.map(v => ({ value: v.id, label: v.name }))]"/></a-form-item>
         </div>
         <h3 class="edo-drawer-section-heading">配置内容</h3>
-        <a-form-item v-if="formIsConfig" label="文本格式"><a-select :value="currentFormat" :options="configFormats" :disabled="!!editing" @update:value="form.kind = (`config_${$event}` as DeliveryVariableKind)"/></a-form-item>
+        <a-form-item v-if="formIsConfig" label="文本格式"><a-select :value="currentFormat" :options="configFormats" :disabled="!!editing || composeOnly" @update:value="form.kind = (`config_${$event}` as DeliveryVariableKind)"/></a-form-item>
         <a-form-item v-else-if="form.usage === 'deploy'" label="添加方式">
           <a-radio-group v-model:value="form.kind" :disabled="!!editing" class="env-input-modes">
             <a-radio value="env_text">输入 env 文本（environment）</a-radio>
@@ -420,8 +449,8 @@ onBeforeUnmount(() => { disposed = true; generation++; revision++; listControlle
           </a-radio-group>
         </a-form-item>
         <a-form-item v-else label="类型"><a-select v-model:value="form.kind" :disabled="!!editing" :options="[{ value: 'env', label: '环境变量' }, { value: 'file', label: '文件变量（构建与检查）' }]"/></a-form-item>
-        <a-form-item v-if="!formIsConfig && !embedded && form.application_id && form.usage === 'deploy'"><a-checkbox v-model:checked="form.auto_deploy">自动用于此应用对应主机组的后续部署</a-checkbox></a-form-item>
-        <a-form-item><a-checkbox v-model:checked="form.is_secret" :disabled="!!editing?.is_secret">作为密钥加密保存</a-checkbox><a-checkbox v-model:checked="form.is_active">启用</a-checkbox></a-form-item>
+        <a-form-item v-if="!createOnly && !formIsConfig && !embedded && form.application_id && form.usage === 'deploy'"><a-checkbox v-model:checked="form.auto_deploy">自动用于此应用对应主机组的后续部署</a-checkbox></a-form-item>
+        <a-form-item><a-checkbox v-model:checked="form.is_secret" :disabled="!!editing?.is_secret || composeOnly">作为密钥加密保存</a-checkbox><a-checkbox v-if="!createOnly" v-model:checked="form.is_active">启用</a-checkbox></a-form-item>
         <a-form-item v-if="editing?.is_secret"><a-checkbox v-model:checked="replaceValue">替换已保存的密钥</a-checkbox><a-button v-if="formIsConfig && draftOriginal === undefined" type="link" :loading="readingOriginal" :disabled="!can('reveal')" @click="readOriginal">{{ replaceValue ? '读取原文对比' : '读取原文编辑' }}</a-button><small v-if="formIsConfig" class="variable-description">{{ can('reveal') ? '读取原文会记录操作审计。' : '读取原文需要独立的“读取正文”权限；仍可直接提交替换内容。' }}</small></a-form-item>
         <a-form-item v-if="formIsConfig && editing && replaceValue && draftOriginal !== undefined"><a-switch v-model:checked="showDraftDiff" aria-label="高亮显示配置修改"/> 高亮显示修改</a-form-item>
         <a-form-item v-if="replaceValue" :label="formIsConfig ? '配置内容' : isEnvText ? 'env 文本' : form.kind === 'file' ? '文件内容' : '值'" name="value" :validate-status="textTouched && textError ? 'error' : undefined" :help="textTouched ? textError : undefined" :extra="formIsConfig ? '按所选格式进行静态语法检查，文件原文保存，默认不自动换行。' : isEnvText ? '每行 KEY=value；等号后的内容原样保存，不解析引号或变量引用。支持空行和整行 # 注释。' : '留空保存为空值；未勾选替换时保留现有密钥。'">
