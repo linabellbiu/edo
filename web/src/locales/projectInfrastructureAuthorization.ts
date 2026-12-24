@@ -1,4 +1,8 @@
 export const projectInfrastructureAuthorizationZh = {
+  authorizeProjects: '授权项目', searchProjects: '搜索项目或所属部门', projectCount: '已选 {count} 个项目', byDepartment: '部门继承', defaultScope: '按成员部门使用',
+  hostChanged: '主机已变化，请重新打开', hostSaved: '项目授权已保存', confirmProjects: '确认授权变更',
+  enableProjects: '以下项目将启用独立授权', enableImpact: '保留目前的其他主机和集群。以后新增的部门资源需单独授权。',
+  revokeImpact: '取消授权后，后续部署和排队任务将重新校验。已运行的服务不受影响。',
   title: '主机与集群授权', inherited: '当前继承部门范围，保存后启用独立授权。', independent: '当前使用独立授权。移除主机只影响本项目。',
   hosts: '项目主机', clusters: 'Kubernetes 集群', noHosts: '尚未选择主机', noClusters: '暂无可授权集群', unavailable: '不可用，请取消勾选后保存',
   addHosts: '添加已有主机', add: '添加', remove: '移除', searchHosts: '搜索主机或所属部门', noMatches: '没有匹配的主机', noCandidates: '当前范围内没有可添加的主机', hostImpact: '同一台主机可以分配给多个项目。保存后生效，原部门和其他项目不受影响。', staleHost: '主机不可用，请移除后保存',
@@ -7,6 +11,10 @@ export const projectInfrastructureAuthorizationZh = {
   enable: '启用独立授权', confirmEnable: '确认启用并保存', impact: '保存后，仅允许项目使用本次勾选的主机、集群及命名空间。未选择任何目标时，普通成员不能执行后续部署或实例写操作。', runningImpact: '正在运行的服务和历史记录保留；排队任务和后续操作按新授权核验。此授权不提供主机管理、终端、日志或凭据访问权限。', writeUnknown: '保存结果尚未确认，请重新读取当前授权，勿重复提交。',
 }
 export const projectInfrastructureAuthorizationEn = {
+  authorizeProjects: 'Authorize projects', searchProjects: 'Search projects or departments', projectCount: '{count} projects selected', byDepartment: 'Inherited', defaultScope: 'Limited to member department',
+  hostChanged: 'The host changed. Reopen this dialog.', hostSaved: 'Project access saved', confirmProjects: 'Confirm access changes',
+  enableProjects: 'These projects will use independent access', enableImpact: 'Other current hosts and clusters will be kept. New department resources will need explicit access.',
+  revokeImpact: 'Future deployments and queued jobs will recheck access. Running services will continue.',
   title: 'Host and cluster access', inherited: 'This project inherits its department scope. Saving enables independent authorization.', independent: 'Independent authorization is enabled. Removing a host only affects this project.',
   hosts: 'Project hosts', clusters: 'Kubernetes clusters', noHosts: 'No hosts selected', noClusters: 'No clusters available to authorize', unavailable: 'Unavailable. Deselect before saving.',
   addHosts: 'Add existing hosts', add: 'Add', remove: 'Remove', searchHosts: 'Search hosts or departments', noMatches: 'No matching hosts', noCandidates: 'No more hosts available in this scope', hostImpact: 'A host can serve multiple projects. Saving keeps its department and other projects unchanged.', staleHost: 'Host unavailable. Remove it before saving.',

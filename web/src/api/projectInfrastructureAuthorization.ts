@@ -14,6 +14,19 @@ export interface InfrastructureAuthorizationInput {
 export const getInfrastructureAuthorization = async (project: string, signal: AbortSignal) => (await client.get<InfrastructureAuthorization>(`/projects/${encodeURIComponent(project)}/infrastructure-authorization`, { signal })).data
 export const saveInfrastructureAuthorization = async (project: string, value: InfrastructureAuthorizationInput, signal: AbortSignal) => client.put(`/projects/${encodeURIComponent(project)}/infrastructure-authorization`, value, { signal })
 
+export interface HostProjectChoice {
+  id: string
+  name: string
+  department_name: string
+  is_default: boolean
+  inherited: boolean
+  selected: boolean
+}
+export interface HostProjectAuthorization { host_id: string; revision: string; projects: HostProjectChoice[] }
+const hostProjectsPath = (host: string) => `/hosts/${encodeURIComponent(host)}/project-authorization`
+export const getHostProjects = async (host: string, signal: AbortSignal) => (await client.get<HostProjectAuthorization>(hostProjectsPath(host), { signal })).data
+export const saveHostProjects = (host: string, value: { revision: string; add: string[]; remove: string[] }, signal: AbortSignal) => client.put(hostProjectsPath(host), value, { signal })
+
 export interface DeploymentInfrastructureOptions {
   hosts: InfrastructureHost[]; environments: InfrastructureEnvironment[]; clusters: InfrastructureCluster[]
   endpoints: Array<{ id: string; name: string; host_id: string; is_active: boolean }>

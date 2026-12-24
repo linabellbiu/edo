@@ -188,3 +188,60 @@ func TestPipelineInfrastructureFailuresKeepSafeStatusAndInternalDiagnostics(t *t
 		})
 	}
 }
+
+func TestHostProjectAuthorizationHTTP(t *testing.T) {
+	f := &streamBoundaryFixture{}
+	router, cleanup := newAuthTestRouter(t, func(deps *Dependencies, db *gorm.DB) {
+		deps.ProjectInfrastructure = infrastructure.New(db, deps.Access, deps.Logger, "host-project-http")
+		f.deps, f.db = *deps, db
+	})
+	defer cleanup()
+	f.router = router
+	admin := loginForDepartmentTest(t, router, "admin")
+	dept := model.Department{ID: uuid.NewString(), Name: "项目部门", IsActive: true}
+	project := model.Project{ID: uuid.NewString(), Name: "测试项目", DepartmentID: dept.ID, IsActive: true}
+	for _, item := range []any{&dept, &project} {
+		if err := f.db.Create(item).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	const host = "httpapi-deployment-host"
+	path := "/hosts/" + host + "/project-authorization"
+	r := deliveryVariableProjectRequest(t, f, admin, http.MethodGet, path, database.GlobalDefaultProjectID(), nil)
+	var snapshot infrastructure.HostProjects
+	if err := json.Unmarshal(r.Body.Bytes(), &snapshot); err != nil || r.Code != 200 || snapshot.HostID != host || r.Header().Get("Cache-Control") != "no-store" || strings.Contains(r.Body.String(), "ssh_") {
+		t.Fatalf("主机授权预览不正确: %d %s", r.Code, r.Body.String())
+	}
+	body := map[string]any{"revision": snapshot.Revision, "add": []string{project.ID}}
+	r = deliveryVariableProjectRequest(t, f, admin, http.MethodPut, path, database.GlobalDefaultProjectID(), body)
+	if r.Code != 204 {
+		t.Fatalf("保存主机授权失败: %d %s", r.Code, r.Body.String())
+	}
+	r = deliveryVariableProjectRequest(t, f, admin, http.MethodPut, path, database.GlobalDefaultProjectID(), body)
+	if r.Code != 409 {
+		t.Fatalf("旧主机预览未拒绝: %d", r.Code)
+	}
+	r = deliveryVariableProjectRequest(t, f, admin, http.MethodGet, "/projects/"+project.ID+"/infrastructure-authorization", project.ID, nil)
+	var p infrastructure.Catalog
+	if err := json.Unmarshal(r.Body.Bytes(), &p); err != nil || r.Code != 200 || len(p.Hosts) != 1 || p.Hosts[0].ID != host || !p.Hosts[0].Selected {
+		t.Fatalf("项目详情未回显主机授权: %d %s", r.Code, r.Body.String())
+	}
+	var audits []model.AuditLog
+	if err := f.db.Where("action = ? AND resource_type = ? AND resource_id = ? AND result = ?", access.PermissionProjectResourceAssign, "project_infrastructure_authorization", project.ID, model.AuditSucceeded).Find(&audits).Error; err != nil || len(audits) != 1 || audits[0].ProjectID != project.ID || audits[0].DepartmentID != dept.ID || !strings.Contains(string(audits[0].Metadata), host) {
+		t.Fatalf("未写入项目授权审计: %v %v", len(audits), err)
+	}
+	r = deliveryVariableProjectRequest(t, f, admin, http.MethodPut, "/projects/"+project.ID+"/infrastructure-authorization", project.ID, map[string]any{"revision": p.Revision, "hosts": []string{}, "clusters": []any{}})
+	if r.Code != 204 {
+		t.Fatalf("从项目详情解除授权失败: %d", r.Code)
+	}
+	r = deliveryVariableProjectRequest(t, f, admin, http.MethodGet, path, database.GlobalDefaultProjectID(), nil)
+	if err := json.Unmarshal(r.Body.Bytes(), &snapshot); err != nil || r.Code != 200 {
+		t.Fatalf("重读主机授权失败: %v", err)
+	}
+	for _, item := range snapshot.Projects {
+		if item.ID == project.ID && !item.Selected && !item.Inherited {
+			return
+		}
+	}
+	t.Fatal("项目详情撤权后主机菜单未同步")
+}

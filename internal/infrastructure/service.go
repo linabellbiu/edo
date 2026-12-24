@@ -122,42 +122,45 @@ func (s *Service) authorize(ctx context.Context, tx *gorm.DB, projectID string, 
 	if !project.IsActive {
 		return project, nil, false, false, ErrNotFound
 	}
-	current, err := access.FreshPlatformPermissions(tx, neutral, actor.ID)
+	current, err := s.manager(ctx, tx, actor, permission)
 	if err != nil {
 		return project, nil, false, false, err
-	}
-	if current.User.AuthVersion != actor.AuthVersion || current.User.DepartmentID != actor.DepartmentID || current.User.IsSuperuser != actor.IsSuperuser || !current.Permissions[permission] {
-		return project, nil, false, false, ErrForbidden
 	}
 	if !current.User.IsSuperuser && (project.IsDefault || project.DepartmentID != current.User.DepartmentID) {
 		return project, nil, false, false, ErrForbidden
 	}
-	allowed, err := s.access.HasCasbinPermission(neutral, &current.User, permission)
-	if err != nil {
-		return project, nil, false, false, err
-	}
-	if !allowed {
-		return project, nil, false, false, ErrForbidden
-	}
-	can := func(code string) (bool, error) {
-		if !current.Permissions[code] {
-			return false, nil
-		}
-		return s.access.HasCasbinPermission(neutral, &current.User, code)
-	}
-	hosts, err := can(access.PermissionClusterUpdate)
-	if err != nil {
-		return project, nil, false, false, err
-	}
-	clusters, err := can(access.PermissionClusterUpdate)
-	if err != nil {
-		return project, nil, false, false, err
-	}
-	if !hosts && !clusters {
-		return project, nil, false, false, ErrForbidden
-	}
-	return project, current, hosts, clusters, nil
+	return project, current, true, true, nil
 }
+
+// 两个授权入口均以当前数据库身份和有效的管理权限为准。
+func (s *Service) manager(ctx context.Context, tx *gorm.DB, actor *model.User, permissions ...string) (*access.FreshProjectAuthorization, error) {
+	scope, _ := database.DepartmentScopeFromContext(ctx)
+	if actor == nil || actor.ID == "" || scope.UserID != actor.ID || s.access == nil {
+		return nil, ErrForbidden
+	}
+	neutral := neutralContext(ctx, actor.ID)
+	current, err := access.FreshPlatformPermissions(tx, neutral, actor.ID)
+	if err != nil {
+		return nil, err
+	}
+	if current.User.AuthVersion != actor.AuthVersion || current.User.DepartmentID != actor.DepartmentID || current.User.IsSuperuser != actor.IsSuperuser {
+		return nil, ErrForbidden
+	}
+	for _, code := range append(permissions, access.PermissionClusterUpdate) {
+		if !current.Permissions[code] {
+			return nil, ErrForbidden
+		}
+		allowed, err := s.access.HasCasbinPermission(neutral, &current.User, code)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return nil, ErrForbidden
+		}
+	}
+	return current, nil
+}
+
 func (s *Service) Get(ctx context.Context, projectID string, actor *model.User) (result Catalog, err error) {
 	defer func() {
 		if err != nil {
@@ -294,44 +297,53 @@ func (s *Service) catalog(ctx context.Context, tx *gorm.DB, project model.Projec
 	sort.Slice(result.Hosts, func(i, j int) bool { return result.Hosts[i].ID < result.Hosts[j].ID })
 	sort.Slice(result.Clusters, func(i, j int) bool { return result.Clusters[i].ID < result.Clusters[j].ID })
 	// 预览绑定当前操作者、成员状态、真实资源版本及已保存授权，不能伪造或跨项目复用。
-	var members []model.ProjectMember
-	memberQuery := tx.WithContext(neutralContext(ctx, current.User.ID))
-	if err = database.EffectiveProjectMembers(memberQuery).Where("project_id = ?", project.ID).Order("user_id").Find(&members).Error; err != nil {
+	memberState, err := authorizationMembers(q, tx.WithContext(neutralContext(ctx, current.User.ID)), []string{project.ID})
+	if err != nil {
 		return result, err
+	}
+	result.Revision, err = s.signPreview(project, config, current.Digest, result, hosts, clusters, hg, cg, memberState)
+	return result, err
+}
+
+// 按项目批量读取授权影响范围，成员、角色或个人规则发生变化后需重新确认。
+func authorizationMembers(q, memberQuery *gorm.DB, projectIDs []string) (state []any, err error) {
+	var members []model.ProjectMember
+	if err = database.EffectiveProjectMembers(memberQuery).Where("project_id IN ?", projectIDs).Order("project_id,user_id").Find(&members).Error; err != nil {
+		return nil, err
 	}
 	var users []struct {
 		ID          string
 		IsActive    bool
 		AuthVersion uint64
 	}
-	if err = q.Table("users").Select("uuid AS id, is_active, auth_version").Where("uuid IN (?)", database.EffectiveProjectMembers(memberQuery).Select("user_id").Where("project_id = ?", project.ID)).Order("uuid").Scan(&users).Error; err != nil {
-		return result, err
+	if err = q.Table("users").Select("uuid AS id, is_active, auth_version").Where("uuid IN (?)", database.EffectiveProjectMembers(memberQuery).Select("user_id").Where("project_id IN ?", projectIDs)).Order("uuid").Scan(&users).Error; err != nil {
+		return nil, err
 	}
 	// 成员角色和个人拒绝也进入预览签名，角色配置变化后必须重新确认资源委派。
-	memberIDs := make([]string, 0, len(members))
-	for _, m := range members {
-		memberIDs = append(memberIDs, m.UserID)
+	memberIDs := make([]string, 0, len(users))
+	for _, user := range users {
+		memberIDs = append(memberIDs, user.ID)
 	}
 	var projectAuthorization []model.ProjectAuthorization
 	var projectRoles []model.ProjectMemberRole
 	var projectPermissions []model.ProjectMemberPermission
-	if err = q.Where("project_id = ?", project.ID).Find(&projectAuthorization).Error; err != nil {
-		return result, err
+	if err = q.Where("project_id IN ?", projectIDs).Order("project_id").Find(&projectAuthorization).Error; err != nil {
+		return nil, err
 	}
-	if err = q.Where("project_id = ?", project.ID).Order("user_id,role_id").Find(&projectRoles).Error; err != nil {
-		return result, err
+	if err = q.Where("project_id IN ?", projectIDs).Order("project_id,user_id,role_id").Find(&projectRoles).Error; err != nil {
+		return nil, err
 	}
-	if err = q.Where("project_id = ?", project.ID).Order("user_id,permission").Find(&projectPermissions).Error; err != nil {
-		return result, err
+	if err = q.Where("project_id IN ?", projectIDs).Order("project_id,user_id,permission").Find(&projectPermissions).Error; err != nil {
+		return nil, err
 	}
 	var userRoles []model.UserRole
 	var userPermissions []model.UserPermission
 	if len(memberIDs) > 0 {
 		if err = q.Where("user_id IN ?", memberIDs).Order("user_id,role_id").Find(&userRoles).Error; err != nil {
-			return result, err
+			return nil, err
 		}
 		if err = q.Where("user_id IN ?", memberIDs).Order("user_id,permission").Find(&userPermissions).Error; err != nil {
-			return result, err
+			return nil, err
 		}
 	}
 	roleSet := map[string]bool{}
@@ -351,18 +363,22 @@ func (s *Service) catalog(ctx context.Context, tx *gorm.DB, project model.Projec
 	var rolePermissions []model.RolePermission
 	if len(roleIDs) > 0 {
 		if err = q.Where("role_id IN ?", roleIDs).Order("role_id,permission").Find(&rolePermissions).Error; err != nil {
-			return result, err
+			return nil, err
 		}
 	}
-	data, e := json.Marshal([]any{project, config, current.Digest, result, hosts, clusters, hg, cg, members, users, projectAuthorization, projectRoles, projectPermissions, userRoles, userPermissions, rolePermissions})
-	if e != nil {
-		return result, e
+	return []any{members, users, projectAuthorization, projectRoles, projectPermissions, userRoles, userPermissions, rolePermissions}, nil
+}
+
+func (s *Service) signPreview(parts ...any) (string, error) {
+	data, err := json.Marshal(parts)
+	if err != nil {
+		return "", err
 	}
 	mac := hmac.New(sha256.New, s.key[:])
 	mac.Write(data)
-	result.Revision = hex.EncodeToString(mac.Sum(nil))
-	return result, nil
+	return hex.EncodeToString(mac.Sum(nil)), nil
 }
+
 func normalize(input *Input) error {
 	if len(input.Revision) != 64 || len(input.Hosts)+len(input.AddedHostIDs) > 1000 || len(input.Clusters) > 1000 {
 		return ErrInvalid
@@ -495,20 +511,8 @@ func (s *Service) Put(ctx context.Context, projectID string, actor *model.User, 
 				return ErrInvalid
 			}
 		}
-		var config model.ProjectInfrastructureAuthorization
-		e = tx.First(&config, "project_id = ?", projectID).Error
-		now := time.Now().UTC()
-		if errors.Is(e, gorm.ErrRecordNotFound) {
-			config = model.ProjectInfrastructureAuthorization{ID: uuid.NewString(), ProjectID: projectID, Revision: 1, UpdatedBy: actor.ID, UpdatedAt: now}
-			if e = tx.Create(&config).Error; e != nil {
-				return e
-			}
-		} else if e != nil {
+		if e = saveAuthorizationRevision(tx, projectID, actor.ID); e != nil {
 			return e
-		} else {
-			if e = tx.Model(&config).Updates(map[string]any{"revision": gorm.Expr("revision + 1"), "updated_by": actor.ID, "updated_at": now}).Error; e != nil {
-				return e
-			}
 		}
 		if e = tx.Where("project_id = ?", projectID).Delete(&model.ProjectInfrastructureHostGrant{}).Error; e != nil {
 			return e
@@ -542,4 +546,23 @@ func (s *Service) Put(ctx context.Context, projectID string, actor *model.User, 
 		return recordAudit(tx, before, input)
 	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	return err
+}
+
+func saveAuthorizationRevision(tx *gorm.DB, projectID, actorID string) error {
+	var config model.ProjectInfrastructureAuthorization
+	e := tx.First(&config, "project_id = ?", projectID).Error
+	now := time.Now().UTC()
+	if errors.Is(e, gorm.ErrRecordNotFound) {
+		config = model.ProjectInfrastructureAuthorization{ID: uuid.NewString(), ProjectID: projectID, Revision: 1, UpdatedBy: actorID, UpdatedAt: now}
+		if e = tx.Create(&config).Error; e != nil {
+			return e
+		}
+	} else if e != nil {
+		return e
+	} else {
+		if e = tx.Model(&config).Updates(map[string]any{"revision": gorm.Expr("revision + 1"), "updated_by": actorID, "updated_at": now}).Error; e != nil {
+			return e
+		}
+	}
+	return nil
 }

@@ -40,6 +40,7 @@ import {
 import { apiErrorMessage } from '@/api/resources'
 import SessionPopoutLink from '@/components/SessionPopoutLink.vue'
 import HostDrawer from '@/components/HostDrawer.vue'
+import HostProjectsModal from '@/components/projects/HostProjectsModal.vue'
 import HostResourceSummary from '@/components/HostResourceSummary.vue'
 import ResourceDetailDrawer from '@/components/ResourceDetailDrawer.vue'
 import ResourceRowActions from '@/components/ResourceRowActions.vue'
@@ -89,6 +90,9 @@ const relationHost = ref<InfrastructureHost>()
 const relationClusterID = ref('')
 const relationSaving = ref(false)
 const relationError = ref('')
+const projectHostID = ref('')
+const projectHost = computed(() => hosts.value.find(host => host.id === projectHostID.value))
+const canAssignProjects = computed(() => ['cluster.update', 'project.resource.read', 'project.resource.assign'].every(code => auth.canAny([code])))
 watch(relationClusterID, () => { relationError.value = '' })
 const selectedID = ref('')
 const selectedGroupKey = ref<HostGroupKey>('all')
@@ -743,6 +747,7 @@ watch(() => route.query.create, value => {
 }, { immediate: true })
 watch(() => [route.query.host, route.query.view, route.query.node], syncRouteState)
 watch(hostReadContext, () => {
+  projectHostID.value = ''
   inventoryRead += 1
   statusRead += 1
   inventoryController?.abort()
@@ -910,6 +915,7 @@ onBeforeUnmount(() => {
                 <a-button type="link" size="small" @click="openDetails(record)">详情</a-button>
                 <template #more>
                       <a-menu-item v-if="auth.canAny(['cluster.update'])" @click="handleHostAction(record, 'edit')">编辑主机</a-menu-item>
+                      <a-menu-item v-if="canAssignProjects" :disabled="!record.is_active || Boolean(hostLoadError)" @click="projectHostID = record.id">{{ t('projectInfrastructureAuthorization.authorizeProjects') }}</a-menu-item>
                       <a-menu-item v-if="auth.canAny(['cluster.update']) && !record.is_builtin" :disabled="Boolean(clusterLoadError || hostLoadError)" @click="editHostCluster(record)">关联集群</a-menu-item>
                       <a-menu-item v-if="auth.canAny(['cluster.update']) && !record.is_builtin" @click="handleHostAction(record, 'toggle')">{{ record.is_active ? '停用主机' : '启用主机' }}</a-menu-item>
                       <a-menu-item v-if="showK3sUninstall(record)" :disabled="!record.is_active || Boolean(hostLoadError)" @click="openK3sUninstall(record)" danger>卸载 K3s</a-menu-item>
@@ -1015,6 +1021,8 @@ onBeforeUnmount(() => {
       </template>
     </a-drawer>
 
+    <HostProjectsModal v-if="projectHost?.is_active && canAssignProjects" :key="projectHost.id" :host="projectHost"
+      :disabled="auth.authorizationState !== 'ready' || Boolean(hostLoadError)" @close="projectHostID = ''" />
     <HostDrawer v-model:open="drawerOpen" :host="editingHost" :clusters="clusters" :can-test="auth.canAny(['cluster.execute'])" @saved="hostSaved" />
     <KubernetesClusterDrawer v-model:open="clusterCreateOpen" :hosts="hosts" :clusters="clusters" :can-associate="auth.canAny(['cluster.update']) && canReadHosts && !hostLoadError && !clusterLoadError" :can-test="auth.canAny(['cluster.execute'])" @created="clusterCreated" />
     <K3sProvisionDrawer v-model:open="clusterProvisionOpen" :hosts="hosts" @completed="clusterProvisionCompleted" />
