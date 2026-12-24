@@ -16,9 +16,13 @@ const { outputText } = ts.transpileModule(compiled.content, {
 function formHarness({ section = 'applications', repositoryCreate = true, credentialCreate = true } = {}) {
   const requests = []
   const notifications = []
+  const dialogs = []
   let failure
   const saved = { id: 'new-repository', name: 'new_repo', is_active: true, default_branch: 'main' }
   const client = {
+    async delete(path, options) {
+      requests.push({ method: 'delete', path, options })
+    },
     async post(path, payload) {
       requests.push({ method: 'post', path, payload })
       if (failure) throw failure
@@ -34,7 +38,7 @@ function formHarness({ section = 'applications', repositoryCreate = true, creden
     vue: { ...vue, onMounted() {}, onBeforeUnmount() {}, watch() {} },
     'vue-router': { useRoute: () => ({ query: {} }), useRouter: () => ({}) },
     'vue-i18n': { useI18n: () => ({ t: key => key, locale: vue.ref('zh-CN') }) },
-    'ant-design-vue': { Modal: {}, message: { success: value => notifications.push(value), error: value => notifications.push(value) } },
+    'ant-design-vue': { Modal: { confirm: options => dialogs.push(options) }, message: { success: value => notifications.push(value), error: value => notifications.push(value) } },
     '@/stores/auth': { useAuthStore: () => ({ user: { id: 'operator', department_id: 'department-a', project_id: 'project-a' }, canAny: permissions => permissions.some(permission => permission === 'repository.create' ? repositoryCreate : permission === 'credential.create' ? credentialCreate : true) }) },
     '@/api/client': { __esModule: true, default: client },
     '@/api/resources': { apiErrorMessage: () => '请求失败', isMutationAcknowledged: () => false },
@@ -43,7 +47,7 @@ function formHarness({ section = 'applications', repositoryCreate = true, creden
   new Function('require', 'module', 'exports', 'localStorage', outputText)(name => modules[name] || {}, module, module.exports, { getItem: () => 'project-a' })
   const state = module.exports.default.setup({ section }, { expose() {} })
   state.formOpen.value = true
-  return { state, requests, notifications, saved, fail: error => { failure = error } }
+  return { state, requests, notifications, dialogs, saved, fail: error => { failure = error } }
 }
 
 test('从应用打开及取消创建仓库，保留全部应用草稿', () => {
@@ -346,6 +350,55 @@ test('重新编辑应用时不带入另一应用的添加面板和待选流水�
  state.edit(next)
  assert.equal(state.workflowPickerOpen.value,false);assert.equal(state.selectedWorkflowTemplateID.value,'')
  assert.equal(state.editingID.value,'another');assert.deepEqual(requests,[])
+})
+
+test('关联已有流水线按定义版本提交，解除时复核原应用和对应关联', async () => {
+  const { state, requests, dialogs } = formHarness()
+  const link = { id: 'binding', workflow_template_id: 'definition', revision: 1, name: '发布' }
+  const app = { id: 'one', project_id: 'project-a', name: 'orders', repository_id: 'repo', poll_interval_seconds: 60, workflows: [link] }
+  const other = { ...app, id: 'two', name: 'inventory', workflows: [] }
+  state.workflowTemplates.value = [{ id: 'definition', revision: 2, name: '发布', is_active: true }]
+  state.applications.value = [app, other]
+  state.edit(app)
+  state.removeApplicationWorkflow(link)
+  assert.equal(dialogs[0].okText, '解除关联')
+  state.edit(other)
+  await dialogs[0].onOk()
+  assert.equal(requests.length, 0)
+  state.selectedWorkflowTemplateID.value = 'definition'
+  await state.save()
+  const written = requests.find(item => item.method === 'post')
+  assert.equal(written.path, '/workflows/definition/applications')
+  assert.equal(written.payload.revision, 2)
+  assert.deepEqual(written.payload.application_ids, ['two'])
+  state.edit(app)
+  state.removeApplicationWorkflow(link)
+  await dialogs[1].onOk()
+  const removed = requests.find(item => item.method === 'delete')
+  assert.equal(removed.path, '/applications/one/workflows/binding')
+  assert.equal(removed.options.headers['X-EDO-Project-ID'], 'project-a')
+})
+
+test('新建和编辑应用都能复用其他应用中启用的流水线，排除外部项目及已关联项',async()=>{
+ const {state,requests}=formHarness()
+ const app={id:'one',project_id:'project-a',name:'orders',repository_id:'repo',poll_interval_seconds:60,workflows:[{id:'linked',workflow_template_id:'existing'}]}
+ const flow={id:'publish',name:'发布',revision:8,is_active:true,stages:[]}
+ const source={...app,id:'two',name:'inventory',workflows:[flow,{...flow,id:'draft',is_active:false}]}
+ state.workflowTemplates.value=[{...flow,id:'existing'}]
+ state.applications.value=[app,source,{...source,id:'outside',project_id:'project-b'}]
+ state.edit(app)
+ assert.equal(state.workflowChoices.value.length,1)
+ state.selectedWorkflowTemplateID.value=state.workflowChoices.value[0].value
+ await state.save()
+ const written=requests.find(item=>item.method==='post')
+ assert.equal(written.path,'/workflows/publish/applications')
+ assert.deepEqual(written.payload,{source_application_id:'two',revision:8,application_ids:['one']})
+ const next=formHarness()
+ next.state.applications.value=[source]
+ Object.assign(next.state.appForm,{name:'new_app',repository_id:'repo',workflow_template_id:next.state.workflowChoices.value[0].value})
+ await next.state.save()
+ assert.deepEqual(next.requests[0].payload.source_workflow,{id:'publish',application_id:'two',revision:8})
+ assert.equal(next.requests[0].payload.empty_workflow,false)
 })
 
 test('Git 和平台 API 选择器区分同名个人与项目令牌，隔离跨项目迟到结果', () => {

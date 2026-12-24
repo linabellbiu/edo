@@ -1,10 +1,34 @@
 package httpapi
 
 import (
+	"net/http"
+
 	"edo/internal/pipeline"
 	"github.com/gin-gonic/gin"
-	"net/http"
 )
+
+func (h pipelineHandler) linkWorkflowApplications(c *gin.Context) {
+	var input struct {
+		Revision uint64   `json:"revision" binding:"required"`
+		Source   string   `json:"source_application_id" binding:"max=36"`
+		Targets  []string `json:"application_ids" binding:"required,min=1,max=100,dive,required,max=36"`
+	}
+	if err := c.ShouldBindJSON(&input); err != nil {
+		h.logger.WarnContext(c.Request.Context(), "关联应用参数无效", "operation", "workflow_associate_bind", "workflow_id", c.Param("id"), "err", err)
+		writeError(c, http.StatusBadRequest, "invalid_workflow_association", "请选择要关联的应用并核对流水线版本")
+		return
+	}
+	actor, _ := currentUser(c)
+	id, err := h.service.LinkWorkflowApplications(pipelineRequestContext(c), actor.ID, pipeline.WorkflowReference{
+		ID: c.Param("id"), Revision: input.Revision, ApplicationID: input.Source,
+	}, input.Targets)
+	if err != nil {
+		h.writeError(c, "workflow_associate", err)
+		return
+	}
+	setAuditResourceID(c, id)
+	c.JSON(http.StatusOK, gin.H{"id": id})
+}
 
 func (h pipelineHandler) listWorkflowCatalog(c *gin.Context) {
 	rows, err := h.service.ListWorkflowCatalog(pipelineRequestContext(c))

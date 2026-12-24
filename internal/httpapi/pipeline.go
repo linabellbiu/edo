@@ -36,12 +36,13 @@ type pipelineHandler struct {
 }
 
 type applicationRequest struct {
-	Name                string `json:"name" binding:"required,max=128"`
-	Description         string `json:"description" binding:"max=500"`
-	RepositoryID        string `json:"repository_id" binding:"required,max=36"`
-	WorkflowTemplateID  string `json:"workflow_template_id" binding:"max=36"`
-	EmptyWorkflow       bool   `json:"empty_workflow"`
-	PollIntervalSeconds int    `json:"poll_interval_seconds" binding:"omitempty,oneof=3 5 10 60"`
+	Name                string                      `json:"name" binding:"required,max=128"`
+	Description         string                      `json:"description" binding:"max=500"`
+	RepositoryID        string                      `json:"repository_id" binding:"required,max=36"`
+	WorkflowTemplateID  string                      `json:"workflow_template_id" binding:"max=36"`
+	SourceWorkflow      *pipeline.WorkflowReference `json:"source_workflow"`
+	EmptyWorkflow       bool                        `json:"empty_workflow"`
+	PollIntervalSeconds int                         `json:"poll_interval_seconds" binding:"omitempty,oneof=3 5 10 60"`
 }
 
 type workflowCreateRequest struct {
@@ -173,7 +174,9 @@ func (h pipelineHandler) createApplication(c *gin.Context) {
 		return
 	}
 	actor, _ := currentUser(c)
-	application, err := h.service.CreateApplication(pipelineRequestContext(c), actor.ID, toApplicationInput(request))
+	input := toApplicationInput(request)
+	input.SourceWorkflow = request.SourceWorkflow
+	application, err := h.service.CreateApplication(pipelineRequestContext(c), actor.ID, input)
 	if err != nil {
 		h.writeError(c, "application_create", err)
 		return
@@ -1017,6 +1020,8 @@ func (h pipelineHandler) writeError(c *gin.Context, operation string, err error)
 		writeError(c, http.StatusConflict, "manual_release_disabled", err.Error())
 	case errors.Is(err, pipeline.ErrPipelineIncomplete):
 		writeError(c, http.StatusUnprocessableEntity, "pipeline_incomplete", err.Error())
+	case errors.Is(err, pipeline.ErrWorkflowAlreadyLinked), errors.Is(err, pipeline.ErrWorkflowDomainLink):
+		writeError(c, http.StatusConflict, "workflow_association_conflict", err.Error())
 	case errors.Is(err, pipeline.ErrWorkflowRevisionConflict), errors.Is(err, pipeline.ErrWorkflowTemplateRevisionConflict):
 		writeError(c, http.StatusConflict, "workflow_revision_conflict", err.Error())
 	case errors.Is(err, pipeline.ErrWorkflowInUse), errors.Is(err, pipeline.ErrWorkflowTemplateInUse):

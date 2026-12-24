@@ -102,7 +102,8 @@ type RegistryProvider='harbor'|'docker_hub'|'generic'
 interface Registry extends ResourceRecord{id:string;name:string;provider:RegistryProvider;endpoint:string;namespace:string;has_credential:boolean;is_active:boolean}
 interface Artifact extends ResourceRecord{id:string;application_id:string;build_run_id:string;pipeline_run_id?:string;kind:'oci_image'|'file_bundle';status:'available'|'expired'|'corrupt';name:string;original_name?:string;media_type?:string;digest:string;size_bytes:number;storage_kind:'local_file'|'registry'|'docker_daemon';image_ref?:string;created_at:string;updated_at:string}
 interface ApplicationWorkflow extends PipelineWorkflow{workflow_template?:{id:string;name:string}}
-interface WorkflowTemplate extends PipelineWorkflow{description?:string}
+interface WorkflowSource {id:string;application_id:string;revision:number}
+interface WorkflowTemplate extends PipelineWorkflow{description?:string;sourceWorkflow?:WorkflowSource;applicationName?:string}
 interface Application extends ResourceRecord{id:string;name:string;project_id?:string;owner_project_id?:string;access_project_id?:string;is_shared?:boolean;description:string;repository_id:string;poll_interval_seconds:number;last_observed_commit?:string;sync_status:string;sync_message?:string;last_checked_at?:string;is_active:boolean;repository?:Repository;workflows:ApplicationWorkflow[]}
 interface Run extends ResourceRecord,PipelineRunProgressRecord{retry_allowed?:boolean;approval?:PipelineRunApproval;row_id?:number;id:string;application_id:string;workflow_id?:string;deployment_id?:string;release_plan_id?:string;release_plan_execution_id?:string;release_plan_execution_item_id?:string;retry_of_id?:string;artifact_id?:string;selected_artifact?:{id:string;name:string;kind:'oci_image'|'file_bundle';digest:string};selected_artifacts?:Array<{id:string;name:string;kind:'oci_image'|'file_bundle';digest:string}>;trigger:string;ref:string;commit_sha:string;commit_message?:string;status:string;stage:string;message?:string;created_at:string;updated_at?:string;application?:Application;environment?:string;current_node_id?:string;current_node_name?:string;created_by?:string;image?:string;execution_graph?:PipelineExecutionGraph}
 interface DeploymentTarget extends ResourceRecord{id:string;platform:string;environment_id:string;host_ids?:string[]|null;host_id:string;runtime_id:string;namespace?:string;workload_name?:string;container_name?:string}
@@ -546,9 +547,20 @@ const applicationWorkflowTemplates=computed(()=>applicationOwnerEditing.value?ap
 const repositoryProject=computed(()=>applicationOwnerEditing.value&&creatingApplicationRepository.value?applicationOwnerProjectID.value:planExecutionSelectedProject.value)
 function credentialInProject(item:Credential){return item.scope!=='project'||Boolean(repositoryProject.value&&item.project_id===repositoryProject.value)}
 const repositoryCredentials=computed(()=>(applicationOwnerEditing.value&&creatingApplicationRepository.value?applicationOwnerCredentials.value:credentials.value).filter(credentialInProject))
-const availableWorkflowTemplates=computed(()=>{
- const associatedIDs=new Set((editingApplication.value?.workflows||[]).map(item=>item.workflow_template_id).filter(Boolean))
- return applicationWorkflowTemplates.value.filter(item=>item.is_active&&!associatedIDs.has(item.id))
+const availableWorkflowTemplates=computed<WorkflowTemplate[]>(()=>{
+ const associatedIDs=new Set((editingApplication.value?.workflows||[]).map(item=>item.workflow_template_id||item.workflow_template?.id).filter(Boolean))
+ const choices:WorkflowTemplate[]=applicationWorkflowTemplates.value.filter(item=>item.is_active&&!associatedIDs.has(item.id))
+ if(!auth.canAny(['workflow.read'])||!auth.canAny(['workflow.update'])||!auth.canAny(['workflow.create']))return choices
+ const project=applicationOwnerEditing.value?applicationOwnerProjectID.value:planExecutionSelectedProject.value
+ if(!project)return choices
+ for(const app of applications.value){
+  if(app.id===editingID.value||app.is_shared||(app.owner_project_id||app.project_id)!==project)continue
+  for(const flow of app.workflows||[]){
+   if(!flow.is_active||!flow.revision||flow.workflow_template_id||flow.workflow_template||flow.stages?.some(stage=>stage.tasks.some(task=>task.type==='register_domain')))continue
+   choices.push({...flow,id:'source:'+flow.id+':'+flow.revision,applicationName:app.name,sourceWorkflow:{id:flow.id,application_id:app.id,revision:flow.revision}})
+  }
+ }
+ return choices
 })
 const repositoryOptions=computed(()=>{
  const application=editingApplication.value
@@ -742,7 +754,6 @@ const applicationWorkflowColumns=computed(()=>[
  {key:'name',title:t('applicationCard.workflow'),width:300},
  {key:'enabled',title:t('applicationWorkspace.columns.status'),width:75},
  {key:'source',title:t('applicationWorkspace.columns.source'),width:200},
- {key:'template',title:t('applicationWorkspace.columns.template'),width:160},
  {key:'tasks',title:t('applicationWorkspace.columns.tasks'),width:175},
  {key:'actions',title:t('applicationWorkspace.columns.actions'),width:166,fixed:'right' as const,align:'right' as const},
 ].filter(column=>!compactWorkflows.value||['name','actions'].includes(column.key)).map(column=>compactWorkflows.value
@@ -822,8 +833,14 @@ function workflowSourceLabel(workflow:ApplicationWorkflow){
  const events=(workflow.source.config.events||[]).map(event=>t(`applicationCard.trigger.${event}`)).join('、')
  return `分支：${branch}；触发：${events||t('applicationCard.trigger.none')}`
 }
-function workflowDisplayName(workflow?:ApplicationWorkflow){return workflow?.name||workflow?.workflow_template?.name||t('applicationCard.customWorkflow')}
-function workflowOriginLabel(workflow:ApplicationWorkflow){return workflow.workflow_template?'项目共用流水线':'自定义流水线'}
+function workflowDisplayName(workflow?:ApplicationWorkflow){return workflow?.name||workflow?.workflow_template?.name||t('applicationCard.workflow')}
+const workflowChoices=computed(()=>{
+ const counts=new Map<string,number>()
+ for(const item of availableWorkflowTemplates.value)counts.set(item.name,(counts.get(item.name)||0)+1)
+ return availableWorkflowTemplates.value.map(item=>({
+  value:item.id,label:item.applicationName&&(counts.get(item.name)||0)>1?item.name+'（'+item.applicationName+'）':item.name,
+ }))
+})
 function deploymentKind(record:DeploymentRecord){
  const kind=record.deployment_plan_kind||record.platform
  if(kind==='compose_stack')return 'compose'
@@ -1391,7 +1408,16 @@ function openApplicationLink(card:(typeof applicationCards.value)[number]){
 function openApplicationWorkflow(applicationID:string,workflowID:string){void router.push(`/pipeline-plans/editor?application=${applicationID}&workflow=${workflowID}`)}
 function applicationLatestWorkflowName(card:ApplicationCard){return card.workflowSummaries.find(item=>item.workflow.id===card.run?.workflow_id)?.workflow.name||t('applicationCard.workflow')}
 function openApplicationLatestRun(card:ApplicationCard){if(card.run)void router.push({path:'/release-plans',query:{view:'runs',run:card.run.id}})}
-function editApplicationWorkflow(applicationID:string,workflowID:string){formOpen.value=false;openApplicationWorkflow(applicationID,workflowID)}
+function editApplicationWorkflow(applicationID:string,workflowID:string){
+ const app=editingApplication.value
+ const linked=app?.workflows?.find(flow=>flow.id===workflowID)?.workflow_template_id
+ formOpen.value=false
+ if(linked&&app&&ownsApplication(app)&&workflowTemplates.value.some(item=>item.id===linked)){
+  void router.push({path:'/pipeline-plans/editor',query:{template:linked}})
+  return
+ }
+ openApplicationWorkflow(applicationID,workflowID)
+}
 function createImageRegistry(){
  formOpen.value=false
  void router.push({path:'/image-registries',query:{create:'1',return_to:route.fullPath}})
@@ -1778,13 +1804,18 @@ async function save(){
   const resourceID=formEditingID.value
   let endpoint='',payload:unknown={},method:'post'|'put'='post'
   let pendingWorkflowTemplateID=''
+  let pendingWorkflow:WorkflowTemplate|undefined
   if(section==='applications'){
    if(!validApplicationName(appForm.name)){message.error('应用名必须以小写英文字母开头，只能使用小写英文字母和单个下划线');return}
    if(!appForm.repository_id){message.error('请选择代码仓库');return}
    if(sharedApplicationEditing.value&&(appForm.repository_id!==editingApplication.value?.repository_id||selectedWorkflowTemplateID.value)){message.error('资源关联由所属项目管理');return}
    endpoint=editingID.value?`/applications/${editingID.value}`:'/applications'
-   payload=editingID.value?{name:appForm.name,description:appForm.description,repository_id:appForm.repository_id,poll_interval_seconds:appForm.poll_interval_seconds}:{...appForm,workflow_template_id:appForm.workflow_template_id||'',empty_workflow:!appForm.workflow_template_id}
-   pendingWorkflowTemplateID=editingID.value?selectedWorkflowTemplateID.value:''
+   const selection=editingID.value?selectedWorkflowTemplateID.value:appForm.workflow_template_id
+   pendingWorkflow=availableWorkflowTemplates.value.find(item=>item.id===selection)
+   if(selection&&!pendingWorkflow){message.error('流水线已变化，请重新选择');return}
+   const fields={name:appForm.name,description:appForm.description,repository_id:appForm.repository_id,poll_interval_seconds:appForm.poll_interval_seconds}
+   payload=editingID.value?fields:{...fields,...(pendingWorkflow?.sourceWorkflow?{source_workflow:pendingWorkflow.sourceWorkflow}:{workflow_template_id:selection||''}),empty_workflow:!selection}
+   pendingWorkflowTemplateID=editingID.value?selection:''
    method=editingID.value?'put':'post'
   }
   if(section==='repositories'){
@@ -1826,7 +1857,13 @@ async function save(){
   const response=await client[method](endpoint,payload,request.options)
   if(!request.current())return
   if(section==='applications'&&resourceID&&pendingWorkflowTemplateID){
-   await client.post(`/applications/${resourceID}/workflows`,{workflow_template_id:pendingWorkflowTemplateID},request.options)
+   const source=pendingWorkflow?.sourceWorkflow
+   if(pendingWorkflow?.revision&&!applicationOwnerEditing.value){
+    const id=source?.id||pendingWorkflowTemplateID
+    await client.post('/workflows/'+encodeURIComponent(id)+'/applications',{source_application_id:source?.application_id,revision:pendingWorkflow.revision,application_ids:[resourceID]},request.options)
+   }else{
+    await client.post('/applications/'+resourceID+'/workflows',{workflow_template_id:pendingWorkflowTemplateID,expected_template_revision:pendingWorkflow?.revision},request.options)
+   }
    if(!request.current())return
   }
   const savedRepository=section==='repositories'?(response.data as {repository?:Repository}).repository:undefined
@@ -1859,19 +1896,32 @@ function cancelWorkflowPicker(){
  workflowPickerOpen.value=false
 }
 function removeApplicationWorkflow(workflow:ApplicationWorkflow){
- if(!editingID.value||workflowRemovalID.value)return
+ const applicationID=editingID.value,revision=resourceFormRevision,identity=resourceFormIdentity.value
+ const canRemove=()=>applicationID&&applicationID===editingID.value&&revision===resourceFormRevision&&identity===resourceFormIdentity.value
+  &&formOpen.value&&!saving.value&&!testing.value&&!workflowRemovalID.value&&canUseResourceForm()&&auth.canAny(['workflow.delete'])
+  &&editingApplication.value?.workflows?.some(item=>item.id===workflow.id&&item.revision===workflow.revision&&item.workflow_template_id===workflow.workflow_template_id)
+ if(!canRemove())return
  const templateLinked=Boolean(workflow.workflow_template_id)
  Modal.confirm({
-  title:`${templateLinked?'解除关联并删除':'删除'}流水线“${workflowDisplayName(workflow)}”？`,
-  content:'该流水线注册的域名和网关路由将释放。应用、项目共用流水线和历史运行记录保留。执行中的流水线无法删除。',
-  okText:templateLinked?'解除并删除':'删除流水线',cancelText:'取消',okType:'danger',
+  title:templateLinked?'解除流水线关联？':'删除流水线？',
+  content:templateLinked?'仅解除当前应用与“'+workflowDisplayName(workflow)+'”的关联，保留流水线、其他应用和历史运行记录。':'删除“'+workflowDisplayName(workflow)+'”将释放已注册域名和网关路由，历史运行记录保留。',
+  okText:templateLinked?'解除关联':'删除流水线',cancelText:'取消',okType:'danger',
   async onOk(){
+   if(!canRemove())return
+   const request=startResourceFormRequest('workflow.delete')
+   saving.value=true
    workflowRemovalID.value=workflow.id
    try{
-    await client.delete(`/applications/${editingID.value}/workflows/${workflow.id}`)
+    await client.delete(`/applications/${applicationID}/workflows/${workflow.id}`,request.options)
+    if(!request.current())return
     await refresh()
-    message.success(templateLinked?'流水线关联已解除':'流水线已删除')
-   }catch(error){message.error(apiErrorMessage(error))}finally{workflowRemovalID.value=''}
+    if(request.current())message.success(templateLinked?'流水线关联已解除':'流水线已删除')
+   }catch(error){
+    if(request.current())message.error(apiErrorMessage(error))
+   }finally{
+    if(resourceFormRequest===request.controller)workflowRemovalID.value=''
+    finishResourceFormRequest(request.controller)
+   }
   },
  })
 }
@@ -2957,7 +3007,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
       <section v-if="applicationDetailsOpen(card.application.id)" :id="`application-details-${card.application.id}`" class="apps-details-content resource-detail-section" :class="{'apps-instance-section':applicationDetailTab(card.application.id)==='deployments'}" :aria-label="card.application.name+' '+(applicationDetailTab(card.application.id)==='environment'?t('applicationWorkspace.environmentConfiguration'):applicationDetailTab(card.application.id)==='versions'?'发布版本':applicationDetailTab(card.application.id)==='workflows'?t('applicationCard.linkedWorkflows'):t('applicationCard.deploymentInstances'))">
         <template v-if="applicationDetailTab(card.application.id)==='workflows'">
           <a-table v-if="card.workflowSummaries.length" class="apps-workflow-table" size="small" table-layout="fixed"
-            :columns="applicationWorkflowColumns" :data-source="card.workflowSummaries" :row-key="(item:ApplicationCard['workflowSummaries'][number])=>item.workflow.id" :pagination="false" :scroll="{x:compactWorkflows?'100%':1080}" :expanded-row-keys="card.workflowSummaries.map(item=>item.workflow.id)" :show-expand-column="false">
+            :columns="applicationWorkflowColumns" :data-source="card.workflowSummaries" :row-key="(item:ApplicationCard['workflowSummaries'][number])=>item.workflow.id" :pagination="false" :scroll="{x:compactWorkflows?'100%':920}" :expanded-row-keys="card.workflowSummaries.map(item=>item.workflow.id)" :show-expand-column="false">
             <template #expandedRowRender="{record:item}">
               <ApplicationWorkflowRuns :ref="panel=>setWorkflowRunPanel(item.workflow.id,panel)" :application-id="card.application.id" :workflow-id="item.workflow.id"
                 :workflow-name="workflowDisplayName(item.workflow)" :scope-key="resourceScopeKey()" @logs="openLogs" @task-logs="openTaskLogs"/>
@@ -2968,7 +3018,6 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
                   <summary>流水线信息</summary>
                   <p><span class="edo-meta">
                     <span class="edo-tag" :data-tone="item.workflow.is_active?'success':undefined">{{ item.workflow.is_active?t('applicationCard.active'):t('applicationCard.inactive') }}</span>
-                    {{ item.workflow.workflow_template?.name||t('applicationCard.customWorkflow') }}
                   </span></p>
                   <p>{{ item.source }}</p>
                   <p><span class="edo-meta">
@@ -2980,7 +3029,6 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
               </template>
               <span v-else-if="workflowColumn.key==='enabled'" class="apps-enabled" :class="{'is-inactive':!item.workflow.is_active}">{{ item.workflow.is_active?t('applicationCard.active'):t('applicationCard.inactive') }}</span>
               <a-tooltip v-else-if="workflowColumn.key==='source'" :title="item.source" :mouse-enter-delay="0.1"><span class="apps-cell-ellipsis">{{ item.source }}</span></a-tooltip>
-              <a-tooltip v-else-if="workflowColumn.key==='template'" :title="item.workflow.workflow_template?.name||t('applicationCard.customWorkflow')" :mouse-enter-delay="0.1"><span class="apps-cell-ellipsis">{{ item.workflow.workflow_template?.name||t('applicationCard.customWorkflow') }}</span></a-tooltip>
               <span v-else-if="workflowColumn.key==='tasks'" class="apps-workflow-facts"><span>{{ t('applicationCard.taskCount',{count:item.taskCount}) }}</span><span>{{ t('applicationCard.buildCount',{count:item.buildCount}) }}</span><span>{{ t('applicationCard.deployCount',{count:item.deployCount}) }}</span></span>
               <span v-else-if="workflowColumn.key==='status'" class="apps-status" :class="[`tone-${item.state.tone}`,{'is-live':item.state.live}]"><i/>{{ item.state.label }}</span>
               <time v-else-if="workflowColumn.key==='time'" class="apps-time">{{ formatApplicationTime(item.latestRun?.created_at) }}</time>
@@ -3351,13 +3399,13 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
  <section class="application-form-section application-workflow-association" :aria-label="editingID?'已关联流水线':'关联流水线'">
   <header>
    <div><strong class="workflow-association-heading">{{ editingID?'已关联流水线':'关联流水线' }}<span v-if="editingID&&editingApplication?.workflows" class="workflow-association-count">{{editingApplication.workflows.length}} 条</span></strong></div>
-   <a-button v-if="editingID&&!sharedApplicationEditing&&!workflowPickerOpen&&!selectedWorkflowTemplateID" type="link" size="small" :disabled="saving||testing" @click="openWorkflowPicker"><Plus :size="15"/>添加流水线</a-button>
+   <a-button v-if="editingID&&!sharedApplicationEditing&&!workflowPickerOpen&&!selectedWorkflowTemplateID&&auth.canAny(['workflow.read'])&&auth.canAny(['workflow.create'])" type="link" size="small" :disabled="saving||testing" @click="openWorkflowPicker"><Plus :size="15"/>添加流水线</a-button>
   </header>
   <template v-if="editingID">
    <div v-if="editingApplication?.workflows?.length" class="workflow-association-list">
     <div v-for="workflow in editingApplication.workflows" :key="workflow.id" class="workflow-association-item">
      <span class="workflow-association-icon"><Workflow/></span>
-     <span class="workflow-association-copy"><strong>{{ workflowDisplayName(workflow) }}</strong><small>{{ workflowOriginLabel(workflow) }}</small></span>
+     <span class="workflow-association-copy"><strong>{{ workflowDisplayName(workflow) }}</strong></span>
      <span class="workflow-association-actions">
       <a-tag :color="workflow.is_active?'green':'default'">{{ workflow.is_active?'已启用':'未启用' }}</a-tag>
       <a-button v-if="auth.canAny(['workflow.update'])" size="small" @click="editApplicationWorkflow(editingID,workflow.id)">编辑</a-button>
@@ -3368,15 +3416,14 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
    <div v-else-if="editingApplication?.workflows" class="workflow-association-empty">尚未关联流水线</div>
    <a-alert v-else type="warning" show-icon message="流水线信息暂不可用，请刷新后重试"/>
    <div v-if="workflowPickerOpen||selectedWorkflowTemplateID" class="workflow-association-add">
-    <header><strong>添加共用流水线</strong><a-tag v-if="selectedWorkflowTemplateID" color="processing">待保存</a-tag><a-button type="text" size="small" :disabled="saving||testing" @click="cancelWorkflowPicker">取消添加</a-button></header>
+    <header><strong>添加流水线</strong><a-tag v-if="selectedWorkflowTemplateID" color="processing">待保存</a-tag><a-button type="text" size="small" :disabled="saving||testing" @click="cancelWorkflowPicker">取消添加</a-button></header>
     <a-form-item label="选择要添加的流水线" :help="applicationOwnerErrors['workflow-templates']||undefined" :validate-status="applicationOwnerErrors['workflow-templates']?'error':undefined">
-     <a-select v-model:value="selectedWorkflowTemplateID" allow-clear show-search option-filter-prop="label" :loading="applicationOwnerPending['workflow-templates']" :disabled="saving||testing||applicationOwnerPending['workflow-templates']||!availableWorkflowTemplates.length" :placeholder="availableWorkflowTemplates.length?'选择已启用的共用流水线':'没有可添加的已启用共用流水线'" :options="availableWorkflowTemplates.map(item=>({value:item.id,label:item.name}))"/>
-     <small v-if="selectedWorkflowTemplateID" class="field-hint">保存后添加为一条独立流水线。</small>
+     <a-select v-model:value="selectedWorkflowTemplateID" allow-clear show-search option-filter-prop="label" :loading="applicationOwnerPending['workflow-templates']" :disabled="saving||testing||applicationOwnerPending['workflow-templates']||!availableWorkflowTemplates.length" :placeholder="availableWorkflowTemplates.length?'选择已启用的流水线':'没有可添加的已启用流水线'" :options="workflowChoices"/>
     </a-form-item>
    </div>
   </template>
   <a-form-item v-else label="选择流水线">
-   <a-select v-model:value="appForm.workflow_template_id" allow-clear show-search option-filter-prop="label" placeholder="不选择则在保存应用后配置发布流程。" :options="workflowTemplates.filter(item=>item.is_active).map(item=>({value:item.id,label:item.name}))"/>
+   <a-select v-model:value="appForm.workflow_template_id" allow-clear show-search option-filter-prop="label" placeholder="不选择则在保存应用后配置发布流程。" :options="workflowChoices"/>
   </a-form-item>
  </section>
  <section class="application-form-section">

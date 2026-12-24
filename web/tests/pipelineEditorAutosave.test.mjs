@@ -13,6 +13,17 @@ const output = ts.transpileModule(compileScript(descriptor, { id: 'pipeline-auto
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
 }).outputText
 
+test('从应用进入已关联的活动流水线时编辑定义，不静默另存或解除关联', async t => {
+  const { state, requests } = harness(t, { active: true })
+  state.workflow.value.workflow_template = { id: 'old-template', name: '发布' }
+  state.templates.value = [{ id: 'old-template', name: '发布' }]
+  assert.equal(state.canEditDefinition.value, true)
+  assert.equal(state.canEdit.value, false)
+  assert.equal(await state.save(true), false)
+  assert.equal(requests.length, 0)
+  state.templates.value = []
+  assert.equal(state.canEditDefinition.value, false)
+})
 function harness(t, { active = false, publicMode = false, routeGuards = false, crypto = globalThis.crypto, permissions = ['workflow.read', 'workflow.update'] } = {}) {
   const requests = [], messages = [], dialogs = [], timers = new Map()
   const navigations = [], storage = { project: 'project-a' }

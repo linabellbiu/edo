@@ -1,5 +1,5 @@
 export const projectResourcesZh = {
-  kinds: { application:'应用', repository:'代码仓库', workflow_template:'公共流水线', build_plan:'构建方案', image_registry:'镜像仓库', deployment_plan:'部署方案', release_plan:'发布计划', delivery_variable:'配置与变量', application_database:'应用数据库', environment:'主机组', host:'主机', cluster:'Kubernetes 集群', docker_endpoint:'Docker 连接', notification_channel:'通知渠道', dns_provider_account:'DNS 厂商账号', dns_domain:'域名' },
+  kinds: { application:'应用', repository:'代码仓库', workflow_template:'流水线', build_plan:'构建方案', image_registry:'镜像仓库', deployment_plan:'部署方案', release_plan:'发布计划', delivery_variable:'配置与变量', application_database:'应用数据库', environment:'主机组', host:'主机', cluster:'Kubernetes 集群', docker_endpoint:'Docker 连接', notification_channel:'通知渠道', dns_provider_account:'DNS 厂商账号', dns_domain:'域名' },
   entry: '资源', title: '项目资源', name: '资源名称', kind: '类型', association: '项目关联',
   allKinds: '全部类型', search: '搜索资源名称', includeRemoved: '显示已移除', refresh: '刷新资源',
   owned: '原所属项目', assigned: '分配访问', removed: '已移除', remove: '移除关联', restore: '恢复关联',
@@ -13,7 +13,7 @@ export const projectResourcesZh = {
   total: '共 {count} 条', readonly: '随应用管理',
 }
 export const projectResourcesEn = {
-  kinds: { application:'Applications', repository:'Code repositories', workflow_template:'Shared pipelines', build_plan:'Build plans', image_registry:'Image registries', deployment_plan:'Deployment plans', release_plan:'Release plans', delivery_variable:'Configuration and variables', application_database:'Application databases', environment:'Host groups', host:'Hosts', cluster:'Kubernetes clusters', docker_endpoint:'Docker connections', notification_channel:'Notification channels', dns_provider_account:'DNS provider accounts', dns_domain:'Domains' },
+  kinds: { application:'Applications', repository:'Code repositories', workflow_template:'Pipelines', build_plan:'Build plans', image_registry:'Image registries', deployment_plan:'Deployment plans', release_plan:'Release plans', delivery_variable:'Configuration and variables', application_database:'Application databases', environment:'Host groups', host:'Hosts', cluster:'Kubernetes clusters', docker_endpoint:'Docker connections', notification_channel:'Notification channels', dns_provider_account:'DNS provider accounts', dns_domain:'Domains' },
   entry: 'Resources', title: 'Project resources', name: 'Resource name', kind: 'Type', association: 'Project association',
   allKinds: 'All types', search: 'Search resource name', includeRemoved: 'Show removed', refresh: 'Refresh resources',
   owned: 'Original project', assigned: 'Assigned access', removed: 'Removed', remove: 'Remove association', restore: 'Restore association',

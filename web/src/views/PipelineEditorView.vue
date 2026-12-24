@@ -245,7 +245,19 @@ function resetScope(reload=true) {
 function projectChanged(event:Event) { if(event.type==='storage'&&(event as StorageEvent).key!==null&&(event as StorageEvent).key!=='edo.project')return;resetScope() }
 
 const canCreate = computed(() => scopeCan('workflow.create'))
-const canUpdate = computed(() => scopeCan('workflow.update'))
+// 从运行记录进入时固定应用实例，编辑已关联的流程应回到同一份定义，避免保存时意外断开关联。
+const linkedDefinition = computed(() => {
+  const flow = workflow.value
+  if (!applicationID.value || !flow?.is_active || !flow.workflow_template_id) return ''
+  return flow.workflow_template?.id === flow.workflow_template_id ? flow.workflow_template_id : ''
+})
+const canUpdate = computed(() => scopeCan('workflow.update') && !linkedDefinition.value)
+const canEditDefinition = computed(() => !!linkedDefinition.value && scopeCan('workflow.update') &&
+  templates.value.some(item => item.id === linkedDefinition.value))
+function editDefinition() {
+  if (scopeCan('workflow.update') && canEditDefinition.value && !saving.value)
+    void router.push({ path: '/pipeline-plans/editor', query: { template: linkedDefinition.value } })
+}
 const canExecute = computed(() => scopeCan('workflow.execute'))
 const canEdit = computed(() => canUpdate.value && (!saving.value || autoSaving.value))
 const canCreateBuildPlan = computed(() => scopeCan('build_plan.create') && !operationResources.restricts())
@@ -875,7 +887,7 @@ async function validateGraph() {
 }
 
 async function save(activate: boolean, automatic = false, taskID = '', reusablePlanName = ''): Promise<boolean> {
-  if (!scopeCan('workflow.update') || !workflow.value || saving.value || !draftReady(!automatic)) return false
+  if (!scopeCan('workflow.update') || linkedDefinition.value || !workflow.value || saving.value || !draftReady(!automatic)) return false
   if (automatic && (activate || workflow.value.is_active || deploymentShortcutTaskID.value)) return false
   if (!ensureEnvironmentVariablesValid(!automatic, taskID)) {
     if (automatic) autoSaveFailed.value = true
@@ -949,7 +961,7 @@ async function save(activate: boolean, automatic = false, taskID = '', reusableP
           else void loadEditorResource('deploymentPlans', scope)
         }
       } else if (!isPublic && previousTemplateID && !saved.workflow_template_id) {
-        message.success('应用流水线已保存为自定义配置，后续不再跟随原流水线更新。')
+        message.success('已另存为新流水线，仅关联当前应用。')
       } else {
         message.success(activate ? '流水线已启用，新运行将按当前阶段顺序执行。' : '流水线已保存')
       }
@@ -1046,7 +1058,7 @@ function focusFirstTaskIssue() {
 }
 
 function requestSave() {
-  if(!scopeCan('workflow.update')||saving.value||deploymentShortcutTaskID.value)return
+  if(!scopeCan('workflow.update')||linkedDefinition.value||saving.value||deploymentShortcutTaskID.value)return
   if (!workflow.value?.is_active) {
     void save(false)
     return
@@ -1871,7 +1883,7 @@ onBeforeRouteLeave(async () => {
         <a-button type="text" :disabled="saving" @click="router.push(publicMode ? '/pipeline-plans' : '/applications')"><ChevronLeft :size="17" />返回</a-button>
         <span class="command-divider" />
         <label v-if="!publicMode" class="plan-switcher">
-          <span>应用流水线</span>
+          <span>流水线</span>
           <a-select :value="workflowID || undefined" :options="workflowOptions" :loading="loading" :disabled="saving || switching" placeholder="选择流水线" @change="chooseWorkflow(String($event))">
             <template #option="{ label, detail }"><span class="named-option"><strong>{{ label }}</strong><small>{{ detail }}</small></span></template>
           </a-select>
@@ -1882,7 +1894,6 @@ onBeforeRouteLeave(async () => {
             <template #option="{ label, detail }"><span class="named-option"><strong>{{ label }}</strong><small>{{ detail }}</small></span></template>
           </a-select>
         </label>
-        <a-tag v-if="!publicMode && workflow" >{{ selectedTemplateID ? '跟随项目共用流水线' : '自定义' }}</a-tag>
         <a-tag v-if="workflow" :color="workflow.is_active ? 'success' : 'default'">{{ workflow.is_active ? '已启用' : '草稿' }}</a-tag>
         <button v-if="exceptionalTaskCount" type="button" class="pipeline-task-issues-entry" :disabled="saving" @click="focusFirstTaskIssue"><CircleAlert :size="14" aria-hidden="true" />存在异常任务（{{ exceptionalTaskCount }}）</button>
         <span v-if="workflow" class="save-indicator" :class="{ failed: autoSaveFailed, pending: dirty }"><i />{{ saveState }}</span>
@@ -1897,6 +1908,7 @@ onBeforeRouteLeave(async () => {
           aria-label="流水线名称"
           @change="updateWorkflowMeta"
         />
+        <a-button v-if="canEditDefinition" type="primary" @click="editDefinition">编辑流水线</a-button>
         <a-button v-if="canCreate && publicMode" :disabled="saving" @click="openPresetSelector"><Plus :size="15" />新建流水线</a-button>
         <a-button v-if="workflow" :disabled="saving" @click="validateGraph"><Scan :size="15" />检查</a-button>
         <a-button v-if="workflow && canUpdate" :loading="saving" @click="requestSave"><Save :size="15" />{{ workflow.is_active ? '保存并更新' : '保存草稿' }}</a-button>
@@ -1940,7 +1952,6 @@ onBeforeRouteLeave(async () => {
                 <span v-else class="source-repository"><i><GitBranch :size="17" /></i>{{ codeSourceName }}</span>
                 <span class="source-meta"><small>版本：{{ triggerVersionSummary(source) }}</small><small>触发：{{ triggerEventSummary(source.config.events) }}</small></span>
               </button>
-              <p v-if="publicMode">项目共用流水线只供本项目应用使用；运行时采用应用自己的代码仓库和凭据。</p>
             </section>
 
             <div :ref="setStageListRef" class="pipeline-stage-list">
@@ -2356,7 +2367,7 @@ onBeforeRouteLeave(async () => {
       :keyboard="!saveConfirmSubmitting"
       :mask-closable="!saveConfirmSubmitting"
     >
-      <p class="save-confirm-copy">保存后对新运行生效，不影响正在执行的流水线。</p>
+      <p class="save-confirm-copy">{{ publicMode ? '更改将用于所有关联应用的新运行，正在执行的任务不受影响。' : '保存后对新运行生效，不影响正在执行的流水线。' }}</p>
       <template #footer>
         <a-button html-type="button" :disabled="saveConfirmSubmitting" @click="saveConfirmOpen = false">取消</a-button>
         <a-button type="primary" html-type="button" :loading="saveConfirmSubmitting" :disabled="!canUpdate" @click.stop="confirmSaveUpdate">保存并更新</a-button>

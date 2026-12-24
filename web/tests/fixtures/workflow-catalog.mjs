@@ -2,7 +2,7 @@ import 'ant-design-vue/dist/reset.css'
 import '/src/styles/vben.css'
 import '/src/styles/resource-list.css'
 import { createApp, h } from 'vue'
-import { ConfigProvider } from 'ant-design-vue'
+import { ConfigProvider, theme } from 'ant-design-vue'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import client from '/src/api/client'
@@ -67,6 +67,18 @@ const application = {
   ],
 }
 const entries = [template, application]
+const params = new URL(location.href).searchParams
+const linking = params.has('links')
+const apps = ['示例前台', '示例后台', '待关联应用', '待关联服务'].map((name, index) => ({
+  id: `sample-${index}`, name, project_id: project,
+}))
+if (linking) {
+  Object.assign(template, { name: '容器发布', description: '', stages: application.stages, is_active: true, application_count: 2 })
+  for (const app of apps.slice(0, 2)) {
+    entries.push({ ...application, id: `linked-${app.id}`, workflow_template_id: template.id,
+      name: template.name, application_id: app.id, application_name: app.name })
+  }
+}
 const clone = (value) => JSON.parse(JSON.stringify(value))
 
 // 隔离预览拒绝一切写操作及未登记请求，不连接真实 API。
@@ -75,6 +87,7 @@ client.defaults.adapter = async (config) => {
   const path = config.url
   let data
   if (path === '/workflows') data = { workflows: clone(entries) }
+  else if (linking && path === '/applications') data = { applications: clone(apps) }
   else if (path === '/workflow-templates')
     data = { workflow_templates: [clone(template)] }
   else if (path === '/workflow-templates/shared-id')
@@ -109,15 +122,16 @@ window.WebSocket = class extends EventTarget {
   }
 }
 localStorage.setItem('edo.project', project)
-document.documentElement.dataset.theme = 'light'
+document.documentElement.dataset.theme = params.get('theme') || 'light'
 const pinia = createPinia()
 const auth = useAuthStore(pinia)
-const readOnly = new URL(location.href).searchParams.get('role') === 'reader'
+const readOnly = params.get('role') === 'reader'
 auth.user = {
   id: 'preview-user',
   project_id: project,
   is_superuser: false,
-  permissions: ['workflow.read', ...(!readOnly ? ['workflow.update'] : [])],
+  permissions: ['workflow.read', ...(!readOnly ? ['workflow.update'] : []),
+    ...(linking && !readOnly ? ['workflow.create', 'application.read'] : [])],
 }
 auth.loaded = true
 auth.authorizationState = 'ready'
@@ -131,7 +145,7 @@ const router = createRouter({
 await router.push('/pipeline-plans')
 createApp({
   render: () =>
-    h(ConfigProvider, null, {
+    h(ConfigProvider, { theme: { algorithm: params.get('theme') === 'dark' ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
       default: () => [
         h(
           'p',
@@ -139,7 +153,7 @@ createApp({
             style:
               'margin:0;padding:10px 16px;color:var(--edo-muted);font-size:13px',
           },
-          `本地合成数据，${readOnly ? '只读角色' : '可编辑角色'}，无应用查看权限`,
+          linking ? '本地合成数据' : `本地合成数据，${readOnly ? '只读角色' : '可编辑角色'}，无应用查看权限`,
         ),
         h('main', { style: 'padding:16px' }, h(RouterView)),
       ],

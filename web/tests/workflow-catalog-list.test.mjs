@@ -174,17 +174,61 @@ test('默认列出所有可见模板及应用流水线，仅调用流水线查�
   assert.equal(h.state.filteredRows.value.length, 2)
   assert.notEqual(h.state.rows.value[0].id, h.state.rows.value[1].id)
   assert.equal(h.state.canUpdate.value, false)
-  h.state.kind.value = 'application'
+  assert.equal(h.state.columns.some(column => column.key === 'kind'), false)
+  h.state.search.value = '业务应用'
+  assert.equal(h.state.filteredRows.value.length, 1)
   assert.equal(h.state.filteredRows.value[0].application_name, '业务应用')
   h.state.search.value = '不存在'
   assert.equal(h.state.filteredRows.value.length, 0)
   h.state.search.value = ''
-  h.state.kind.value = 'all'
   assert.equal(h.state.filteredRows.value.length, 2)
   assert.ok(h.state.filteredRows.value.some((row) => !row.is_active))
   assert.ok(
     h.requests.every((r) => r.options.headers['X-EDO-Project-ID'] === 'a'),
   )
+})
+test('同一流水线按标识聚合多个应用，按第二个应用搜索仍然编辑同一份定义', async t => {
+  const h = harness()
+  t.after(h.stop)
+  const link = { ...application, id: 'one', workflow_template_id: template.id }
+  const other = { ...link, id: 'two', application_id: 'two', application_name: '独立站' }
+  h.state.entries.value = [link, other, { ...link, id: 'duplicate' }, template, { ...application, name: template.name }]
+  assert.equal(h.state.rows.value.length, 2)
+  h.state.search.value = '独立站'
+  assert.equal(h.state.filteredRows.value.length, 1)
+  const [group] = h.state.filteredRows.value
+  assert.deepEqual([...group.applications.values()], ['业务应用', '独立站'])
+  h.state.edit(group)
+  assert.deepEqual(h.events[0].query, { template: template.id })
+  h.state.entries.value = [link]
+  h.state.search.value = ''
+  assert.equal(h.state.rows.value[0].resource_id, 'one')
+})
+test('批量关联只提交同项目未关联应用，保留原始版本，切换身份后拒绝提交', async t => {
+  const h = harness({ codes: ['workflow.read','workflow.create','workflow.update','application.read'], get: async path => {
+    if (path === '/workflows') return { data: { workflows: [application] } }
+    return { data: { applications: [
+      { id: 'app', project_id: 'a' }, { id: 'other', project_id: 'b' },
+      { id: 'assigned', project_id: 'a', owner_project_id: 'b', is_shared: true },
+      { id: 'second', project_id: 'a' }, { id: 'third', project_id: 'a' },
+    ] } }
+  } })
+  t.after(h.stop)
+  await h.state.refresh()
+  await h.state.openLink(h.state.rows.value[0])
+  assert.deepEqual(h.state.linkChoices.value.map(item=>item.id),['second','third'])
+  h.state.linkTargets.value = ['second','second','third']
+  await h.state.associate()
+  const written = h.requests.find(item=>item.method==='post')
+  assert.equal(written.path,'/workflows/same-id/applications')
+  assert.deepEqual(written.body,{revision:1,source_application_id:'app',application_ids:['second','third']})
+  assert.equal(written.options.headers['X-EDO-Project-ID'],'a')
+  await h.state.openLink(h.state.rows.value[0])
+  h.state.linkTargets.value=['third']
+  h.auth.user.permissions=['workflow.read']
+  await h.state.associate()
+  assert.equal(h.state.linking.value,undefined)
+  assert.equal(h.requests.filter(item=>item.method==='post').length,1)
 })
 test('应用流水线编辑与停用使用准确应用和流水线ID，共用方案走独立接口', async (t) => {
   const h = harness()

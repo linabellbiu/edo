@@ -89,6 +89,7 @@ type ApplicationInput struct {
 	RepositoryID        string
 	PollIntervalSeconds int
 	WorkflowTemplateID  string
+	SourceWorkflow      *WorkflowReference
 	EmptyWorkflow       bool
 }
 
@@ -241,6 +242,23 @@ func setLegacyApplicationWorkflow(application *model.Application) {
 }
 
 func (s *Service) CreateApplication(ctx context.Context, actorID string, input ApplicationInput) (*model.Application, error) {
+	if input.SourceWorkflow != nil {
+		var created *model.Application
+		err := s.withWorkflowDefinition(ctx, actorID, *input.SourceWorkflow, nil, func(service *Service, definition *model.ReleaseWorkflowTemplate) error {
+			if input.WorkflowTemplateID != "" || input.EmptyWorkflow || input.SourceWorkflow.ApplicationID == "" {
+				return ErrInvalidApplication
+			}
+			input.SourceWorkflow = nil
+			input.WorkflowTemplateID = definition.ID
+			var err error
+			created, err = service.CreateApplication(ctx, actorID, input)
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		return created, nil
+	}
 	input, err := s.normalizeApplication(ctx, input, "")
 	if err != nil {
 		return nil, err

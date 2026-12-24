@@ -310,6 +310,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	protected.GET("/applications/:id/workflows/:workflow_id/repository-refs", requirePermission(deps.Access, deps.Logger, "workflow.read"), sharedApplicationAccess(deps), pipelineAPI.listApplicationRefs)
 	protected.POST("/applications/:id/workflows/:workflow_id/pipeline-runs", auditAction(deps.Audits, deps.Logger, "pipeline.prepare", "pipeline_run"), requirePermission(deps.Access, deps.Logger, "pipeline_run.execute"), sharedApplicationAccess(deps), pipelineAPI.prepareRun)
 	protected.GET("/workflows", requirePermission(deps.Access, deps.Logger, "workflow.read"), sharedApplicationAccess(deps), pipelineAPI.listWorkflowCatalog)
+	protected.POST("/workflows/:id/applications", auditAction(deps.Audits, deps.Logger, "workflow.associate", "release_workflow_template"), requirePermission(deps.Access, deps.Logger, "workflow.read"), requirePermission(deps.Access, deps.Logger, "workflow.create"), requirePermission(deps.Access, deps.Logger, "application.read"), pipelineAPI.linkWorkflowApplications)
 	protected.GET("/workflow-templates", requirePermission(deps.Access, deps.Logger, "workflow.read"), sharedApplicationAccess(deps), pipelineAPI.listWorkflowTemplates)
 	protected.GET("/workflow-presets", requirePermission(deps.Access, deps.Logger, "workflow.read"), sharedApplicationAccess(deps), pipelineAPI.listWorkflowPresets)
 	protected.GET("/workflow-runtime-versions", requirePermission(deps.Access, deps.Logger, "workflow.read"), sharedApplicationAccess(deps), pipelineAPI.listWorkflowRuntimeVersions)

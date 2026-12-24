@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { message, Modal } from 'ant-design-vue'
-import { Copy, GitBranch, RefreshCw } from 'lucide-vue-next'
+import { Copy, GitBranch, Link2, RefreshCw, Search } from 'lucide-vue-next'
 import client from '@/api/client'
 import { apiErrorMessage } from '@/api/resources'
 import PageToolbar from '@/components/PageToolbar.vue'
@@ -17,14 +17,14 @@ import { useAuthStore } from '@/stores/auth'
 import { subscribeDeliveryEvents } from '@/utils/deliveryEvents'
 import type { WorkflowCatalogEntry, WorkflowStage } from '@/types/pipeline'
 
-type Row = WorkflowCatalogEntry & { resource_id: string }
+type Application = { id: string; name: string; project_id: string; owner_project_id?: string; is_shared?: boolean }
+type Row = WorkflowCatalogEntry & { resource_id: string; applications: Map<string, string>; aliases: string[] }
 const { t } = useI18n(),
   route = useRoute(),
   router = useRouter(),
   auth = useAuthStore()
 const entries = ref<WorkflowCatalogEntry[]>([]),
-  search = ref(''),
-  kind = ref('all')
+  search = ref('')
 const loading = ref(false),
   error = ref(''),
   busyID = ref(''),
@@ -81,22 +81,31 @@ const canDefaults = computed(
 const templates = computed(() =>
   entries.value.filter((item) => item.kind === 'template'),
 )
-const rows = computed<Row[]>(() =>
-  entries.value.map((item) => ({
-    ...item,
-    resource_id: item.id,
-    id: `${item.kind}:${item.id}`,
-  })),
-)
+const rows = computed<Row[]>(() => {
+  // 先按可见定义建索引，关联只认同项目 ID。缺少定义时仍保留可访问的应用记录。
+  const definitions = new Map(templates.value.map(item => [item.id, item]))
+  const grouped = new Map<string, Row>()
+  for (const item of entries.value) {
+    const linked = item.workflow_template_id && definitions.get(item.workflow_template_id)
+    const definition = linked && linked.project_id === item.project_id ? linked : item
+    const key = `${definition.kind}:${definition.id}`
+    let row = grouped.get(key)
+    if (!row) {
+      row = { ...definition, resource_id: definition.id, id: key, applications: new Map(), aliases: [] }
+      grouped.set(key, row)
+    }
+    if (item.kind === 'application' && item.application_id) {
+      row.applications.set(item.application_id, item.application_name || '应用不可用')
+      if (item.name !== row.name) row.aliases.push(item.name)
+    }
+  }
+  return [...grouped.values()]
+})
 const filteredRows = computed(() => {
   const value = search.value.trim().toLowerCase()
-  return rows.value.filter(
-    (item) =>
-      (kind.value === 'all' || item.kind === kind.value) &&
-      (!value ||
-        [item.name, item.description, item.application_name].some((field) =>
-          field?.toLowerCase().includes(value),
-        )),
+  return rows.value.filter(item =>
+    !value || [item.name, item.description, ...item.aliases, ...item.applications.values()]
+      .some(field => field?.toLowerCase().includes(value)),
   )
 })
 const {
@@ -106,20 +115,97 @@ const {
   openDetails: revealDetails,
   changePage,
 } = useResourceList(() => filteredRows.value)
-const pipelineCountSummary = computed(
-  () =>
-    `${entries.value.length} 条流水线：${templates.value.length} 条共用方案，${entries.value.length - templates.value.length} 条应用流水线。`,
-)
 const columns = [
   { title: '流水线', key: 'name', width: 280 },
-  { title: '归属', key: 'kind', width: 130 },
-  { title: '关联应用', key: 'application', width: 180 },
+  { title: '关联应用', key: 'application', width: 205 },
   { title: '状态', key: 'status', width: 90 },
   { title: '版本', key: 'revision', width: 90 },
   { title: '流程规模', key: 'scale', width: 150 },
   { title: '更新时间', key: 'updated_at', width: 180 },
-  { title: '操作', key: 'actions', fixed: 'right' as const, width: 200 },
+  { title: '操作', key: 'actions', fixed: 'right' as const, width: 260 },
 ]
+const narrowScreen = typeof window === 'undefined' ? undefined : window.matchMedia?.('(max-width: 680px)')
+const compact = ref(!!narrowScreen?.matches)
+function updateLayout() {
+  compact.value = !!narrowScreen?.matches
+}
+const tableColumns = computed(() => compact.value
+  ? [{ title: '流水线', key: 'name' }, { title: '操作', key: 'actions', width: 138 }]
+  : columns)
+const linking = ref<Row>()
+const linkChoices = ref<Application[]>([])
+const linkTargets = ref<string[]>([])
+const linkLoading = ref(false)
+const linkError = ref('')
+let linkRequest: AbortController | undefined
+function canLink(row: Row) {
+  return allowed('workflow.create') && allowed('application.read') &&
+    (row.kind === 'template' || (!row.workflow_template_id && allowed('workflow.update')))
+}
+function linkBlock(row: Row) {
+  if (!row.is_active) return '请先启用流水线'
+  if (row.stages.some(stage => stage.tasks.some(task => task.type === 'register_domain')))
+    return '包含域名注册任务，无法直接关联其他应用'
+  return ''
+}
+function cancelLink() {
+  linkRequest?.abort()
+  linking.value = undefined
+  linkTargets.value = []
+  linkChoices.value = []
+  linkLoading.value = false
+  linkError.value = ''
+}
+async function openLink(row: Row) {
+  const value = currentRow(row)
+  if (!value || busyID.value || !canLink(value) || linkBlock(value)) return
+  cancelLink()
+  linking.value = value
+  linkLoading.value = true
+  const context = identity()
+  linkRequest = new AbortController()
+  const { signal } = linkRequest
+  try {
+    const { data } = await client.get<{ applications: Application[] }>('/applications', options(context, signal))
+    if (!current(context) || signal.aborted) return
+    linkChoices.value = (data.applications || []).filter(app =>
+      !app.is_shared && (app.owner_project_id || app.project_id) === value.project_id && !value.applications.has(app.id),
+    )
+  } catch (cause) {
+    if (!signal.aborted && current(context)) linkError.value = apiErrorMessage(cause)
+  } finally {
+    if (!signal.aborted && current(context)) linkLoading.value = false
+  }
+}
+async function associate() {
+  if (!linking.value || busyID.value || linkLoading.value || !linkTargets.value.length || linkTargets.value.length > 100) return
+  const row = currentRow(linking.value)
+  const ids = [...new Set(linkTargets.value)]
+  if (!row || !canLink(row) || linkBlock(row) || ids.some(id => row.applications.has(id) || !linkChoices.value.some(app => app.id === id))) {
+    linkError.value = '流水线或关联应用已变化，请重新选择'
+    return
+  }
+  const context = identity()
+  mutation?.abort()
+  mutation = new AbortController()
+  const { signal } = mutation
+  busyID.value = row.id
+  try {
+    await client.post(`/workflows/${encodeURIComponent(row.resource_id)}/applications`, {
+      revision: row.revision,
+      source_application_id: row.application_id,
+      application_ids: ids,
+    }, options(context, signal))
+    if (!current(context) || signal.aborted) return
+    cancelLink()
+    message.success(`已关联 ${ids.length} 个应用`)
+    await refresh()
+  } catch (cause) {
+    if (!signal.aborted && current(context)) linkError.value = apiErrorMessage(cause)
+  } finally {
+    if (current(context)) busyID.value = ''
+  }
+}
 function current(context: string) {
   return (
     canRead.value &&
@@ -169,6 +255,7 @@ function copyName(name: string) {
   return `${name} 副本 ${now.toLocaleString('zh-CN', { hour12: false })}`
 }
 function clear() {
+  cancelLink()
   entries.value = []
   detailOpen.value = false
   presetOpen.value = false
@@ -297,7 +384,7 @@ function remove(row: Row) {
   const item = currentRow(row)
   if (!item || busyID.value || !allowed('workflow.delete')) return
   if (item.kind === 'template' && item.application_count > 0) {
-    message.error(`“${item.name}”仍被应用使用，请先更换这些应用的流水线方案。`)
+    message.error('请先在应用中解除这条流水线的关联')
     return
   }
   const context = identity()
@@ -357,7 +444,6 @@ function reset() {
   busyID.value = ''
   error.value = ''
   search.value = ''
-  kind.value = 'all'
   selectedProject.value = readProject()
   if (mounted && canRead.value) void refresh()
 }
@@ -371,9 +457,10 @@ function projectChanged(event: Event) {
   reset()
 }
 watch(identity, reset, { flush: 'sync' })
-watch([search, kind], () => changePage({ current: 1 }))
+watch(search, () => changePage({ current: 1 }))
 onMounted(async () => {
   mounted = true
+  narrowScreen?.addEventListener('change', updateLayout)
   window.addEventListener('storage', projectChanged)
   window.addEventListener('edo:projects-changed', projectChanged)
   window.addEventListener('focus', scheduleRefresh)
@@ -406,6 +493,7 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   disposed = true
+  narrowScreen?.removeEventListener('change', updateLayout)
   revision++
   controller?.abort()
   mutation?.abort()
@@ -440,55 +528,39 @@ async function openCreatedTemplate(
     />
     <a-alert v-if="error" type="error" show-icon :message="error" />
     <div v-if="canRead" class="vben-card pipeline-plan-card">
-      <PageToolbar :summary="pipelineCountSummary">
-      <a-button :loading="loading" :disabled="!canRead" @click="refresh"
-      ><RefreshCw :size="15" />刷新</a-button
-      >
-      <a-button v-if="canDefaults" @click="openDefaults()">{{
-      t('delivery.defaults')
-      }}</a-button>
-      <a-button v-if="canCreate" type="primary" @click="presetOpen = true">
-      新建流水线
-      </a-button>
+      <PageToolbar>
+        <template #filters>
+          <a-input v-model:value="search" allow-clear aria-label="搜索流水线或应用"
+            class="pipeline-search" placeholder="流水线名称、说明或应用">
+            <template #prefix><Search :size="15" /></template>
+          </a-input>
+        </template>
+        <a-button :loading="loading" :disabled="!canRead" @click="refresh"><RefreshCw :size="15" />刷新</a-button>
+        <a-button v-if="canDefaults" @click="openDefaults()">{{ t('delivery.defaults') }}</a-button>
+        <a-button v-if="canCreate" type="primary" @click="presetOpen = true">新建流水线</a-button>
       </PageToolbar>
-      <div v-if="canRead" class="pipeline-filters card-filters">
-      <label
-      >搜索<a-input
-      v-model:value="search"
-      aria-label="搜索流水线或应用"
-      allow-clear
-      placeholder="流水线名称、说明或应用"
-      /></label>
-      <label
-      >归属<a-select
-      v-model:value="kind"
-      aria-label="流水线归属"
-      :options="[
-      { value: 'all', label: '全部流水线' },
-      { value: 'application', label: '应用流水线' },
-      { value: 'template', label: '共用方案' },
-      ]"
-      /></label>
-      </div>
       <a-table
-        :columns="columns"
+        :columns="tableColumns"
         :data-source="filteredRows"
         :loading="loading"
         :pagination="pagination"
         @change="changePage"
         class="resource-list-table"
         table-layout="fixed"
-        :scroll="{ x: 1300 }"
+        :scroll="compact ? undefined : { x: 1255 }"
         row-key="id"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
             <div class="plan-name-cell">
-              <span class="plan-icon"><GitBranch :size="17" /></span>
+              <span v-if="!compact" class="plan-icon"><GitBranch :size="17" /></span>
               <div>
-                <button class="resource-name" @click="openDetails(record)">
-                  {{ record.name }}</button
-                ><small>{{ record.description || '暂未填写流水线说明' }}</small>
+                <button class="resource-name" :title="record.name" @click="openDetails(record)">{{ record.name }}</button>
+                <small v-if="compact" class="edo-meta">
+                  <span>{{ record.is_active ? '已启用' : '草稿' }}</span>
+                  <span>{{ record.applications.size ? record.applications.size + ' 个应用' : '未关联' }}</span>
+                </small>
+                <small v-else-if="record.description">{{ record.description }}</small>
               </div>
             </div>
           </template>
@@ -509,35 +581,39 @@ async function openCreatedTemplate(
               )
             }}</template
           >
-          <template v-else-if="column.key === 'kind'"
-            ><a-tag>{{
-              record.kind === 'template' ? '共用方案' : '应用流水线'
-            }}</a-tag></template
-          >
-          <template v-else-if="column.key === 'application'">{{
-            record.kind === 'application'
-              ? record.application_name || '应用不可用'
-              : `${record.application_count} 个应用使用`
-          }}</template>
+          <template v-else-if="column.key === 'application'">
+            <button v-if="record.applications.size" type="button" class="pipeline-apps"
+              :title="[...record.applications.values()].join('、')" @click="openDetails(record)">
+              <span>{{ record.applications.values().next().value }}</span>
+              <span v-if="record.applications.size > 1" class="edo-tag">+{{ record.applications.size - 1 }}</span>
+            </button>
+            <span v-else class="pipeline-unlinked">未关联</span>
+          </template>
           <template v-else-if="column.key === 'updated_at'">{{
             formatTime(record.updated_at)
           }}</template>
           <template v-else-if="column.key === 'actions'">
             <ResourceRowActions
               :more="
+                compact ||
                 canUpdate ||
                 canDelete ||
                 (canCreate && record.kind === 'template')
               "
               :loading="busyID === record.id"
             >
-              <a-button size="small" @click="openDetails(record)">{{
+              <a-button v-if="!compact" size="small" @click="openDetails(record)">{{
                 t('resourceList.details')
               }}</a-button>
-              <a-button v-if="canUpdate" size="small" @click="edit(record)">{{
+              <a-button v-if="!compact && canUpdate" size="small" @click="edit(record)">{{
                 t('planList.edit')
               }}</a-button>
+              <a-tooltip v-if="canLink(record)" :title="linkBlock(record)">
+                <a-button size="small" :disabled="!!linkBlock(record) || !!busyID" @click="openLink(record)">关联应用</a-button>
+              </a-tooltip>
               <template #more>
+                <a-menu-item v-if="compact" @click="openDetails(record)">{{ t('resourceList.details') }}</a-menu-item>
+                <a-menu-item v-if="compact && canUpdate" @click="edit(record)">{{ t('planList.edit') }}</a-menu-item>
                 <a-menu-item
                   v-if="
                     record.kind === 'template' &&
@@ -583,7 +659,7 @@ async function openCreatedTemplate(
         <template #emptyText>
           <a-empty
             :description="
-              search || kind !== 'all' ? '没有匹配的流水线' : '还没有流水线'
+              search ? '没有匹配的流水线' : '还没有流水线'
             "
           >
             <a-button v-if="canCreate" type="primary" @click="presetOpen = true"
@@ -593,6 +669,23 @@ async function openCreatedTemplate(
         </template>
       </a-table>
     </div>
+    <a-modal :open="!!linking" :width="480" :confirm-loading="!!busyID"
+      :closable="!busyID" :mask-closable="!busyID" :keyboard="!busyID"
+      :cancel-button-props="{ disabled: !!busyID }"
+      :ok-button-props="{ disabled: linkLoading || !linkTargets.length || linkTargets.length > 100 }"
+      ok-text="确认关联" cancel-text="取消" @cancel="cancelLink" @ok="associate">
+      <template #title>
+        <span class="edo-meta">关联应用<span class="edo-tag"><Link2 :size="14" />{{ linking?.name }}</span></span>
+      </template>
+      <a-select v-model:value="linkTargets" mode="multiple" option-filter-prop="label"
+        aria-label="选择应用" placeholder="选择应用" :loading="linkLoading" :disabled="!!busyID || linkLoading"
+        :options="linkChoices.map(app => ({ value: app.id, label: app.name }))"
+        :not-found-content="linkLoading ? '加载中' : '暂无匹配的应用'" style="width:100%" />
+      <p v-if="linkError || linkTargets.length > 100" role="alert" class="pipeline-link-error">
+        {{ linkTargets.length > 100 ? '每次最多关联 100 个应用' : linkError }}
+      </p>
+      <p v-else-if="!linkLoading && !linkChoices.length" class="pipeline-unlinked">暂无可关联的应用</p>
+    </a-modal>
     <ResourceDetailDrawer v-model:open="detailOpen" :title="selected?.name">
       <template #actions
         ><a-tag
@@ -625,21 +718,12 @@ async function openCreatedTemplate(
               }}
             </dd>
           </div>
-          <div>
-            <dt>归属</dt>
-            <dd>
-              {{ selected.kind === 'template' ? '共用方案' : '应用流水线' }}
+          <div class="resource-facts-wide">
+            <dt>关联应用（{{ selected.applications.size }}）</dt>
+            <dd v-if="selected.applications.size" class="edo-meta">
+              <span v-for="[id, name] in selected.applications" :key="id" class="edo-tag">{{ name }}</span>
             </dd>
-          </div>
-          <div>
-            <dt>关联应用</dt>
-            <dd>
-              {{
-                selected.kind === 'application'
-                  ? selected.application_name || '应用不可用'
-                  : `${selected.application_count} 个应用使用`
-              }}
-            </dd>
+            <dd v-else>未关联</dd>
           </div>
           <div>
             <dt>{{ t('resourceList.updated') }}</dt>
@@ -685,28 +769,30 @@ async function openCreatedTemplate(
 </template>
 
 <style scoped>
-.pipeline-filters {
-  display: flex;
-  gap: 16px;
+.pipeline-search {
+  width: min(100%, 340px);
 }
-.pipeline-plan-card > .pipeline-filters {
-  margin: 0;
-}
-.pipeline-filters label {
-  display: grid;
+.pipeline-apps {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
   gap: 6px;
-  min-width: 180px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--edo-primary);
+  cursor: pointer;
 }
-.pipeline-filters label:first-child {
-  flex: 1;
+.pipeline-apps > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.pipeline-filters :deep(.ant-select) {
-  min-width: 180px;
+.pipeline-unlinked {
+  color: var(--edo-muted);
 }
-@media (max-width: 600px) {
-  .pipeline-filters {
-    flex-direction: column;
-  }
+.pipeline-link-error {
+  color: var(--edo-danger);
 }
 .pipeline-plan-card {
   overflow: hidden;
@@ -724,19 +810,15 @@ async function openCreatedTemplate(
 .plan-name-cell > div {
   min-width: 0;
 }
-.plan-name-cell strong,
-.plan-name-cell small {
+.plan-name-cell .resource-name,
+.plan-name-cell small:not(.edo-meta) {
   display: block;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.plan-name-cell strong {
-  color: var(--edo-text);
-  font-weight: 600;
-}
 .plan-name-cell small {
-  max-width: 260px;
   margin-top: 2px;
   color: var(--edo-muted);
   font-size: 12px;
