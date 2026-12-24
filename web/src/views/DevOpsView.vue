@@ -23,7 +23,7 @@ import ApplicationWorkloadResources from '@/components/ApplicationWorkloadResour
 import { applicationPodLogPath, readApplicationPods, workloadIdentity, type ApplicationWorkload } from '@/utils/applicationWorkload'
 import { kubeErrorMessage, kubeSnapshotPending } from '@/api/kubernetes'
 import {deliveryKinds, type DeliveryKind} from '@/api/delivery'
-import type {WorkflowResponse} from '@/types/pipeline'
+import type {ApplicationWorkflowDraft,WorkflowResponse} from '@/types/pipeline'
 import BuildPlanWorkspace from '@/components/BuildPlanWorkspace.vue'
 import ResourceDetailDrawer from '@/components/ResourceDetailDrawer.vue'
 import ResourceRowActions from '@/components/ResourceRowActions.vue'
@@ -210,6 +210,8 @@ function resourceReadOptions(){return {headers:{'X-EDO-Project-ID':planExecution
 function resetResourceStatus(){cancelResourceReads();domainAppID.value='';applicationDomains.value={};runListError.value='';if(resourceStatusDialog)resourceMutationID.value='';resourceStatusDialog?.destroy();resourceStatusDialog=undefined;resourceLoadedScope='';resourceLoadingScope='';resourceRefreshRevision++;loading.value=false;resourceReady.value={};locationHosts.value=[];locationClusters.value=[];if(['applications','repositories'].includes(props.section)){applications.value=[];repositories.value=[];deployments.value=[];deploymentPlans.value=[];runs.value=[];closeApplicationDetails()}}
 const DEFAULT_APPLICATION_POLL_INTERVAL=3
 const workflowPickerOpen=ref(false)
+const workflowDraftOpen=ref(false)
+const workflowDraft=ref<ApplicationWorkflowDraft>()
 const appForm=reactive({name:'',description:'',repository_id:'',workflow_template_id:'',poll_interval_seconds:DEFAULT_APPLICATION_POLL_INTERVAL})
 const repoForm=reactive({name:'',provider:'github',clone_url:'',default_branch:'main',auth_type:'none',username:'',credential_id:'',api_credential_id:'',allow_insecure_http:false})
 let initialRepositoryForm:typeof repoForm|undefined
@@ -779,12 +781,29 @@ function workflowSourceLabel(workflow:ApplicationWorkflow){
  return `分支：${branch}；触发：${events||t('applicationCard.trigger.none')}`
 }
 function workflowDisplayName(workflow?:ApplicationWorkflow){return workflow?.name||workflow?.workflow_template?.name||t('applicationCard.workflow')}
+const canDraftWorkflow=computed(()=>formOpen.value&&formSection.value==='applications'&&canUseMarket.value&&canUseResourceForm()
+ &&(!editingID.value||editingApplication.value?.is_active===true))
+watch(canDraftWorkflow,allowed=>{if(!allowed)workflowDraftOpen.value=false},{flush:'sync'})
+// 待创建的流水线仅保留在本次表单内，不把草稿当作已启用的项目流水线提交。
+const draftChoice='pending-draft'
+const applicationWorkflowChoice=computed({
+ get:()=>workflowDraft.value?draftChoice:(editingID.value?selectedWorkflowTemplateID.value:appForm.workflow_template_id)||undefined,
+ set:(value:string|undefined)=>{
+  if(value===draftChoice)return
+  workflowDraft.value=undefined
+  if(editingID.value)selectedWorkflowTemplateID.value=value||''
+  else appForm.workflow_template_id=value||''
+ },
+})
 const workflowChoices=computed(()=>{
  const counts=new Map<string,number>()
  for(const item of availableWorkflowTemplates.value)counts.set(item.name,(counts.get(item.name)||0)+1)
- return availableWorkflowTemplates.value.map(item=>({
+ const choices=availableWorkflowTemplates.value.map(item=>({
   value:item.id,label:item.applicationName&&(counts.get(item.name)||0)>1?item.name+'（'+item.applicationName+'）':item.name,
  }))
+ const draft=workflowDraft.value
+ if(draft)choices.unshift({value:draftChoice,label:t('applicationForm.pendingWorkflow',{name:draft.name||draft.presetName})})
+ return choices
 })
 function deploymentKind(record:DeploymentRecord){
  const kind=record.deployment_plan_kind||record.platform
@@ -1679,6 +1698,8 @@ function parseVariableText(source:string,label:string){
 }
 function resetForms(){
  initialRepositoryForm=undefined
+ workflowDraftOpen.value=false
+ workflowDraft.value=undefined
 	 credentialCreation.open=false
 	 creatingApplicationRepository.value=false
 	 editingID.value='';selectedWorkflowTemplateID.value='';workflowPickerOpen.value=false;workflowRemovalID.value='';registryTested.value=false;buildSaveArtifact.value=false;buildArgsText.value='';buildEnvironmentText.value=''
@@ -1714,7 +1735,7 @@ function createApplicationRepository(){
  creatingApplicationRepository.value=true
 }
 function closeForm(){
- if(saving.value||testing.value)return
+ if(saving.value||testing.value||workflowDraftOpen.value)return
  if(credentialCreation.open){credentialCreation.open=false;return}
  if(creatingApplicationRepository.value)creatingApplicationRepository.value=false
  else formOpen.value=false
@@ -1761,9 +1782,31 @@ function edit(row:ResourceRecord){
  }
  formOpen.value=true
 }
+async function createSavedApplicationWorkflowDraft(app:Application|undefined,draft:ApplicationWorkflowDraft,request:ReturnType<typeof startResourceFormRequest>){
+ if(!app?.id||(editingID.value&&app.id!==editingID.value)||!ownsApplication(app)||!app.is_active||!canDraftWorkflow.value){
+  message.error(t('applicationForm.draftFailed',{reason:t('applicationForm.draftUnavailable')}))
+  return
+ }
+ try{
+  const {data}=await client.post<WorkflowResponse>('/applications/'+encodeURIComponent(app.id)+'/workflows',
+   {preset_key:draft.presetKey,name:draft.name,draft:true},request.options)
+  if(!request.current())return
+  const flow=data.workflow
+  if(flow?.id&&flow.application_id===app.id&&(!flow.project_id||flow.project_id===app.project_id)){
+   return {applicationID:app.id,workflowID:flow.id}
+  }
+  message.info(t('applicationForm.draftUnconfirmed'))
+ }catch(error){
+  if(!request.current())return
+  if(isMutationAcknowledged(error))message.info(t('applicationForm.draftUnconfirmed'))
+  else message.error(t('applicationForm.draftFailed',{reason:apiErrorMessage(error)}))
+ }
+}
 async function save(){
- if(saving.value||testing.value||credentialCreation.open||!formOpen.value||!canUseResourceForm())return
+ if(saving.value||testing.value||credentialCreation.open||workflowDraftOpen.value||!formOpen.value||!canUseResourceForm())return
  if(formSection.value==='repositories'&&repositoryAuthError.value)return
+ const draft=formSection.value==='applications'?workflowDraft.value:undefined
+ if(draft&&!canDraftWorkflow.value){message.error(t('applicationForm.draftUnavailable'));return}
  const request=startResourceFormRequest()
  saving.value=true
  try{
@@ -1776,7 +1819,7 @@ async function save(){
    if(!validApplicationName(appForm.name)){message.error('应用名必须以小写英文字母开头，只能使用小写英文字母和单个下划线');return}
    if(!appForm.repository_id){message.error('请选择代码仓库');return}
    endpoint=editingID.value?`/applications/${editingID.value}`:'/applications'
-   const selection=editingID.value?selectedWorkflowTemplateID.value:appForm.workflow_template_id
+   const selection=draft?'':applicationWorkflowChoice.value||''
    pendingWorkflow=availableWorkflowTemplates.value.find(item=>item.id===selection)
    if(selection&&!pendingWorkflow){message.error('流水线已变化，请重新选择');return}
    const fields={name:appForm.name,description:appForm.description,repository_id:appForm.repository_id,poll_interval_seconds:appForm.poll_interval_seconds}
@@ -1819,9 +1862,12 @@ async function save(){
   if(props.section==='image-registries'){
    endpoint='/image-registries';payload=registryRequestPayload()
   }
-  const creatingDeliveryApplication=section==='applications'&&!editingID.value&&!appForm.workflow_template_id
+  const creatingDeliveryApplication=section==='applications'&&!editingID.value&&!appForm.workflow_template_id&&!draft
   const response=await client[method](endpoint,payload,request.options)
   if(!request.current())return
+  // 应用已保存，即使后续草稿创建失败也不能重放创建应用的请求。
+  const created=draft?await createSavedApplicationWorkflowDraft((response.data as {application?:Application}).application,draft,request):undefined
+  if(draft&&!request.current())return
   if(section==='applications'&&resourceID&&pendingWorkflowTemplateID){
    const source=pendingWorkflow?.sourceWorkflow
    if(pendingWorkflow?.revision){
@@ -1840,9 +1886,11 @@ async function save(){
    creatingApplicationRepository.value=false
    message.success(t('applicationForm.repositoryCreated'))
   }else{
-   message.success('配置已保存');formOpen.value=false;completionRevision=resourceFormRevision;await refresh()
+   if(!draft||created)message.success('配置已保存')
+   formOpen.value=false;completionRevision=resourceFormRevision;await refresh()
   }
   if(planExecutionDisposed||request.identity!==resourceFormIdentity.value||completionRevision!==resourceFormRevision)return
+  if(created&&canUseMarket.value)openApplicationWorkflow(created.applicationID,created.workflowID)
   if(creatingDeliveryApplication&&canConfigureDelivery.value){configureDelivery((response.data as {application:Application}).application.id)}
  }catch(error){
   if(!request.current())return
@@ -1855,9 +1903,16 @@ function openWorkflowPicker(){
  if(saving.value||testing.value||!editingID.value||!formOpen.value||!canUseResourceForm()||!editingApplication.value||!ownsApplication(editingApplication.value))return
  workflowPickerOpen.value=true
 }
+function stageApplicationWorkflow(draft:ApplicationWorkflowDraft){
+ if(!workflowDraftOpen.value||!canDraftWorkflow.value||saving.value||testing.value)return
+ applicationWorkflowChoice.value=undefined
+ workflowDraft.value=draft
+ workflowDraftOpen.value=false
+}
 function cancelWorkflowPicker(){
  if(saving.value||testing.value)return
- selectedWorkflowTemplateID.value=''
+ applicationWorkflowChoice.value=undefined
+ workflowDraftOpen.value=false
  workflowPickerOpen.value=false
 }
 function removeApplicationWorkflow(workflow:ApplicationWorkflow){
@@ -3393,16 +3448,19 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
    </div>
    <div v-else-if="editingApplication?.workflows" class="workflow-association-empty">尚未关联流水线</div>
    <a-alert v-else type="warning" show-icon message="流水线信息暂不可用，请刷新后重试"/>
-   <div v-if="workflowPickerOpen||selectedWorkflowTemplateID" class="workflow-association-add">
-    <header><strong>添加流水线</strong><a-tag v-if="selectedWorkflowTemplateID" color="processing">待保存</a-tag><a-button type="text" size="small" :disabled="saving||testing" @click="cancelWorkflowPicker">取消添加</a-button></header>
-    <a-form-item label="选择要添加的流水线">
-     <a-select v-model:value="selectedWorkflowTemplateID" allow-clear show-search option-filter-prop="label" :disabled="saving||testing||!availableWorkflowTemplates.length" :placeholder="availableWorkflowTemplates.length?'选择已启用的流水线':'没有可添加的已启用流水线'" :options="workflowChoices"/>
-    </a-form-item>
-   </div>
   </template>
-  <a-form-item v-else label="选择流水线">
-   <a-select v-model:value="appForm.workflow_template_id" allow-clear show-search option-filter-prop="label" placeholder="不选择则在保存应用后配置发布流程。" :options="workflowChoices"/>
-  </a-form-item>
+  <div v-if="!editingID||workflowPickerOpen||selectedWorkflowTemplateID" :class="{'workflow-association-add':editingID}">
+   <header v-if="editingID"><strong>添加流水线</strong><a-tag v-if="selectedWorkflowTemplateID" color="processing">待保存</a-tag><a-button type="text" size="small" :disabled="saving||testing" @click="cancelWorkflowPicker">取消添加</a-button></header>
+   <a-form-item :label="editingID?'选择要添加的流水线':'选择流水线'">
+    <div class="resource-picker">
+     <a-select v-model:value="applicationWorkflowChoice" allow-clear show-search option-filter-prop="label"
+      :disabled="saving||testing||Boolean(editingID&&!workflowChoices.length)"
+      :placeholder="!editingID?'不选择则在保存应用后配置发布流程。':workflowChoices.length?'选择已启用的流水线':'没有可添加的已启用流水线'" :options="workflowChoices"/>
+     <a-button v-if="canDraftWorkflow" class="resource-create" :aria-label="t('applicationCard.createWorkflow')" :title="t('applicationCard.createWorkflow')"
+      :disabled="saving||testing" @click="workflowDraftOpen=true"><Plus :size="16" aria-hidden="true"/></a-button>
+    </div>
+   </a-form-item>
+  </div>
  </section>
  <section class="application-form-section">
   <header><strong>代码检查</strong><small>分支、PR/MR、Tag 和手动启动规则在流水线的代码源中配置。</small></header>
@@ -3496,6 +3554,8 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
  </div>
 </template>
 </a-drawer>
+<ApplicationTemplateMarket v-if="workflowDraftOpen&&canDraftWorkflow" for-application-form :applications="[]" :templates="[]" :can-configure="false"
+ @close="workflowDraftOpen=false" @draft="stageApplicationWorkflow"/>
 <GitCredentialDrawer v-model:open="credentialCreation.open" :provider="credentialCreation.provider" :auth-type="credentialCreation.authType" lock-context @saved="repositoryCredentialSaved"/>
 <ApplicationTemplateMarket v-if="templateMarketOpen&&canUseMarket&&section==='applications'" :application-id="deliveryApplicationID" :applications="applications" :templates="workflowTemplates" :templates-pending="resourcePending['workflow-templates']" :templates-error="resourceErrors['workflow-templates']" :can-configure="canConfigureDelivery" @retry="retryResourceReads(['workflow-templates'])" @close="templateMarketOpen=false" @configure="configureDelivery" @created="deliveryCreated"/>
 <DeliveryWorkflowDrawer v-model:open="deliveryOpen" :application-id="deliveryApplicationID" :application-name="applications.find(item=>item.id===deliveryApplicationID)?.name" :initial-name="deliveryWorkflowName" :initial-kind="typeof route.query.delivery_kind==='string'?route.query.delivery_kind as DeliveryKind:undefined" :initial-cluster="typeof route.query.cluster==='string'?route.query.cluster:undefined" :initial-namespace="typeof route.query.namespace==='string'?route.query.namespace:undefined" :initial-workload="typeof route.query.workload==='string'?route.query.workload:undefined" :initial-container="typeof route.query.container==='string'?route.query.container:undefined" @created="deliveryCreated"/>

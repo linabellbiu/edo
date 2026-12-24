@@ -8,7 +8,7 @@ import client from '@/api/client'
 import { apiErrorMessage } from '@/api/resources'
 import RuntimeBrandIcon from '@/components/RuntimeBrandIcon.vue'
 import { useAuthStore } from '@/stores/auth'
-import type { Workflow, WorkflowResponse } from '@/types/pipeline'
+import type { ApplicationWorkflowDraft, Workflow, WorkflowResponse } from '@/types/pipeline'
 
 interface ApplicationOption { id:string; name:string; is_active:boolean; repository_id:string; project_id?:string; owner_project_id?:string; access_project_id?:string }
 interface Preset { key:string; steps:Array<{name:string}> }
@@ -19,6 +19,7 @@ const deploymentOptions = [
 ] as const
 interface Profile { ref:string; commit_sha:string; markers:string[]; compose_path?:string }
 const props=defineProps<{
+  forApplicationForm?:boolean
   applicationId?:string
   applications:ApplicationOption[]
   templates:Workflow[]
@@ -26,7 +27,7 @@ const props=defineProps<{
   templatesPending?:boolean
   canConfigure:boolean
 }>()
-const emit=defineEmits<{close:[]; created:[WorkflowResponse]; configure:[applicationId:string,workflowName:string]; retry:[]}>()
+const emit=defineEmits<{close:[]; draft:[ApplicationWorkflowDraft]; created:[WorkflowResponse]; configure:[applicationId:string,workflowName:string]; retry:[]}>()
 const auth=useAuthStore()
 const {t}=useI18n()
 const scope=()=>JSON.stringify([auth.user?.id,auth.user?.project_id,auth.user?.department_id,auth.user?.is_superuser,[...(auth.user?.permissions||[])].sort(),localStorage.getItem('edo.project')])
@@ -70,6 +71,7 @@ const projectOptions=computed(()=>group.value==='preset'?[]:props.templates
  }))
  .filter(item=>matches(item.name,...item.steps)))
 const choice=computed(()=>[...builtinOptions.value,...projectOptions.value].find(item=>item.key===selected.value))
+const invalidName=computed(()=>!!name.value.trim()&&!/^[A-Za-z0-9\p{Script=Han}][A-Za-z0-9\p{Script=Han}_. -]{0,127}$/u.test(name.value.trim()))
 async function loadPresets(){
  if(!current()||loading.value)return
  loading.value=true;loadingError.value=''
@@ -102,7 +104,12 @@ function configure(){
 }
 async function create(){
  const entry=choice.value,application=selectedApp.value
- if(!entry||!application||!current()||saving.value)return
+ if(!entry||!current()||saving.value||invalidName.value)return
+ if(props.forApplicationForm){
+  if(entry.kind==='preset')emit('draft',{presetKey:entry.id,presetName:entry.name,name:name.value.trim()})
+  return
+ }
+ if(!application)return
  const body=entry.kind==='preset'
   ? {preset_key:entry.id,compose_path:entry.id==='docker-compose'?profile.value?.compose_path:undefined}
   : {workflow_template_id:entry.id,expected_template_revision:entry.revision}
@@ -120,11 +127,11 @@ async function create(){
 <template>
  <a-drawer open :title="t('applicationCard.createWorkflow')" width="min(780px, 100vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving" @close="!saving&&emit('close')">
   <a-form layout="vertical">
-   <div class="market-grid">
-    <a-form-item label="应用" required>
+   <div :class="{'market-grid':!forApplicationForm}">
+    <a-form-item v-if="!forApplicationForm" label="应用" required>
      <a-select :value="app||undefined" @update:value="app=$event" aria-label="选择应用" show-search option-filter-prop="label" placeholder="选择当前项目的应用" :disabled="saving" :options="allowedApps.map(item=>({label:item.name,value:item.id}))" />
     </a-form-item>
-    <a-form-item label="流水线名称"><a-input v-model:value="name" :maxlength="128" placeholder="默认使用模板名称" :disabled="saving"/></a-form-item>
+    <a-form-item label="流水线名称" :validate-status="invalidName?'error':undefined" :help="invalidName?t('applicationForm.invalidWorkflowName'):undefined"><a-input v-model:value="name" :maxlength="128" placeholder="默认使用模板名称" :disabled="saving"/></a-form-item>
    </div>
    <div v-if="selectedApp && canDetect" class="market-detection">
     <a-button size="small" :disabled="saving" :loading="detecting" @click="detect">{{ profile||detectError?'重新识别':'识别仓库' }}</a-button>
@@ -135,7 +142,7 @@ async function create(){
     </span>
     <span v-else-if="detectError" role="alert">{{ detectError }}</span>
    </div>
-   <div class="market-filters">
+   <div v-if="!forApplicationForm" class="market-filters">
     <div class="edo-segmented-tabs" role="group" aria-label="模板来源">
      <button v-for="item in groups" :key="item.id" type="button" class="edo-tab-item" :aria-pressed="group===item.id" :disabled="saving" @click="group=item.id">{{ item.name }}</button>
     </div>
@@ -165,7 +172,7 @@ async function create(){
    <div class="edo-drawer-actions">
     <a-button v-if="canConfigure" :disabled="!selectedApp||saving" @click="configure">按方案配置</a-button>
     <a-button :disabled="saving" @click="emit('close')">取消</a-button>
-    <a-button type="primary" :disabled="!selectedApp||!choice||!canCreate" :loading="saving" @click="create">创建发布草稿</a-button>
+    <a-button type="primary" :disabled="(!forApplicationForm&&!selectedApp)||!choice||!canCreate||invalidName" :loading="saving" @click="create">{{ forApplicationForm?t('applicationForm.addWorkflowDraft'):'创建发布草稿' }}</a-button>
    </div>
   </template>
  </a-drawer>

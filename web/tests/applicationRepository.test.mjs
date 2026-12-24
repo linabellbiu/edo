@@ -16,6 +16,7 @@ const { outputText } = ts.transpileModule(compiled.content, {
 
 function formHarness({ section = 'applications', repositoryCreate = true, credentialCreate = true } = {}) {
   const requests = []
+  const navigation = []
   const notifications = []
   const dialogs = []
   let failure
@@ -38,7 +39,7 @@ function formHarness({ section = 'applications', repositoryCreate = true, creden
   const modules = {
     '@/utils/applicationProject': applicationProject,
     vue: { ...vue, onMounted() {}, onBeforeUnmount() {}, watch() {} },
-    'vue-router': { useRoute: () => ({ query: {} }), useRouter: () => ({}) },
+    'vue-router': { useRoute: () => ({ query: {} }), useRouter: () => ({ push: path => navigation.push(path) }) },
     'vue-i18n': { useI18n: () => ({ t: key => key, locale: vue.ref('zh-CN') }) },
     'ant-design-vue': { Modal: { confirm: options => dialogs.push(options) }, message: { success: value => notifications.push(value), error: value => notifications.push(value) } },
     '@/stores/auth': { useAuthStore: () => ({ user: { id: 'operator', department_id: 'department-a', project_id: 'project-a' }, canAny: permissions => permissions.some(permission => permission === 'repository.create' ? repositoryCreate : permission === 'credential.create' ? credentialCreate : true) }) },
@@ -49,7 +50,7 @@ function formHarness({ section = 'applications', repositoryCreate = true, creden
   new Function('require', 'module', 'exports', 'localStorage', outputText)(name => modules[name] || {}, module, module.exports, { getItem: () => 'project-a' })
   const state = module.exports.default.setup({ section }, { expose() {} })
   state.formOpen.value = true
-  return { state, requests, notifications, dialogs, saved, fail: error => { failure = error } }
+  return { state, requests, notifications, dialogs, saved, client, navigation, fail: error => { failure = error } }
 }
 
 test('从应用打开及取消创建仓库，保留全部应用草稿', () => {
@@ -332,6 +333,77 @@ test('仓库新建、编辑及应用内建表单共用的抽屉宽度不得超�
   assert.doesNotMatch(directive(save, 'bind', 'disabled'), /registryTested|canExecute/)
 })
 
+
+function applicationDraftForm() {
+  const h = formHarness()
+  const app = { id: 'app', project_id: 'project-a', name: 'orders', repository_id: 'repo', is_active: true, workflows: [] }
+  const draft = { presetKey: 'docker-compose', presetName: 'Docker Compose', name: '订单发布' }
+  Object.assign(h.state.appForm, { name: app.name, repository_id: app.repository_id, description: '保留说明' })
+  h.client.get = async () => ({ data: { applications: [app] } })
+  h.client.put = h.client.post = async (path, payload, options) => {
+    h.requests.push({ path, payload, project: options.headers['X-EDO-Project-ID'] })
+    return path.endsWith('/workflows')
+      ? { data: { workflow: { id: 'created', application_id: app.id, project_id: app.project_id } } }
+      : { data: { application: app } }
+  }
+  return { ...h, app, draft }
+}
+
+test('新建应用时加号回填流水线，保存后用真实应用 ID 创建草稿再打开编辑器', async () => {
+  const { state, requests, navigation, draft } = applicationDraftForm()
+  assert.equal(state.canDraftWorkflow.value, true)
+  state.workflowDraftOpen.value = true
+  state.stageApplicationWorkflow(draft)
+  assert.equal(state.workflowChoices.value[0].value, state.applicationWorkflowChoice.value)
+  assert.deepEqual(requests, [])
+  await state.save()
+  assert.deepEqual(requests.map(r => r.path), ['/applications', '/applications/app/workflows'])
+  assert.equal(requests[0].payload.description, '保留说明')
+  assert.equal(requests[0].payload.empty_workflow, true)
+  assert.equal(requests[0].payload.workflow_template_id, '')
+  assert.deepEqual(requests[1].payload, { preset_key: 'docker-compose', name: '订单发布', draft: true })
+  assert.equal(requests[1].project, 'project-a')
+  assert.deepEqual(navigation, ['/pipeline-plans/editor?application=app&workflow=created'])
+  assert.equal(state.deliveryOpen.value, false)
+})
+
+test('编辑应用无可选项时仍可新增，取消添加后保存只修改应用', async () => {
+  const { state, requests, app, draft } = applicationDraftForm()
+  state.applications.value = [app]
+  state.edit(app)
+  state.openWorkflowPicker()
+  assert.equal(state.workflowChoices.value.length, 0)
+  assert.equal(state.canDraftWorkflow.value, true)
+  state.workflowDraftOpen.value = true
+  state.stageApplicationWorkflow(draft)
+  state.cancelWorkflowPicker()
+  assert.equal(state.applicationWorkflowChoice.value, undefined)
+  await state.save()
+  assert.deepEqual(requests.map(r => r.path), ['/applications/app'])
+})
+
+test('应用保存后创建流水线失败时关闭已提交的表单，避免重复创建应用', async () => {
+  const { state, requests, client, notifications, draft } = applicationDraftForm()
+  state.workflowDraftOpen.value = true
+  state.stageApplicationWorkflow(draft)
+  const post = client.post
+  client.post = (path, ...args) => path.endsWith('/workflows') ? Promise.reject(new Error('流水线名称冲突')) : post(path, ...args)
+  await state.save()
+  assert.equal(state.formOpen.value, false)
+  assert.deepEqual(notifications, ['applicationForm.draftFailed'])
+  await state.save()
+  assert.deepEqual(requests.map(r => r.path), ['/applications'])
+})
+
+test('应用保存返回其他项目时不提交待创建的流水线', async () => {
+  const { state, app, requests, draft, navigation } = applicationDraftForm()
+  state.workflowDraftOpen.value = true
+  state.stageApplicationWorkflow(draft)
+  app.project_id = 'project-b'
+  await state.save()
+  assert.deepEqual(requests.map(r => r.path), ['/applications'])
+  assert.deepEqual(navigation, [])
+})
 
 test('应用已关联流水线与添加草稿分离，取消添加不改动现有关联',()=>{
  const {state,requests}=formHarness()

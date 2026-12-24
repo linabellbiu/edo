@@ -51,7 +51,14 @@ export const messages = {
     buildPlanWorkspace: { entry: '构建入口', directory: '执行目录', artifact: '构建产物', storage: '存储位置', architecture: '目标架构', followHost: '自动跟随部署主机', timeout: '构建超时', updated: '最近修改', artifacts: '构建制品', empty: '还没有构建方案' },
     deploymentList: { environment: '执行主机组', configuration: '部署配置', noEnvironment: '未配置主机组', environmentUnavailable: '主机组信息不可用', noLocation: '尚未配置运行位置', locationUnavailable: '连接信息不可用', localExecution: '本地执行', directory: '目录：{value}', homeDirectory: '执行用户主目录', savedScript: '执行已保存的部署脚本', service: '服务：{value}', notConfigured: '未配置', composeFile: '内联 Docker Compose YAML', workload: 'Deployment：{value}', kubernetesScope: '命名空间：{namespace}；容器：{container}', customCommand: '自定义部署命令', customCommandHint: '通过已保存的命令配置容器', ports: '端口：{value}', noPorts: '未配置端口映射', configCounts: '环境变量：{variables} 个；命名卷：{volumes} 个' },
     planList: { hint: '点击记录展开详情，可同时查看多条', total: '共 {count} 条', expand: '展开详情', collapse: '收起详情', status: '状态', actions: '操作', updated: '最近更新', details: '方案详情', deploymentName: '部署方案', releaseName: '发布计划', mode: '执行方式', destination: '运行位置', object: '更新对象', directory: '执行目录', timeout: '最长执行时间', seconds: '{count} 秒', timeoutHint: '超过时间后停止本次部署并标记失败。', descriptionEmpty: '尚未填写说明', deploymentEmpty: '还没有部署方案', enabled: '已启用', disabled: '已停用', incomplete: '待补全', enable: '启用', disable: '停用', edit: '编辑', remove: '删除', applications: '发布应用', applicationOverflow: '另 {count} 个', manualCount: '{count} 个可手动执行' },
-    applicationForm: { createRepository: '创建代码仓库', backToApplication: '返回应用', repositoryCreated: '代码仓库已创建并选中' },
+    applicationForm: {
+      createRepository: '创建代码仓库', backToApplication: '返回应用', repositoryCreated: '代码仓库已创建并选中',
+      addWorkflowDraft: '随应用保存', pendingWorkflow: '{name}（待创建）',
+      invalidWorkflowName: '以中文、字母或数字开头，可包含空格、下划线、短横线和点。',
+      draftUnavailable: '当前无法创建流水线，请核对应用状态和权限，或清除待创建的流水线。',
+      draftFailed: '应用已保存，创建流水线失败。{reason}',
+      draftUnconfirmed: '应用已保存，请在应用详情中核对流水线，勿重复提交。',
+    },
     repositoryForm: {
       allowHttp: '允许 HTTP（仅可信内网）', httpWarning: 'HTTP 不会加密仓库内容或凭据。',
       switchProvider: '改用 {provider}',
@@ -336,7 +343,14 @@ export const messages = {
     buildPlanWorkspace: { entry: 'Build entry', directory: 'Directory', artifact: 'Build output', storage: 'Storage', architecture: 'Architecture', followHost: 'Follow deployment host', timeout: 'Build timeout', updated: 'Last modified', artifacts: 'Artifacts', empty: 'No build plans yet' },
     deploymentList: { environment: 'Execution host group', configuration: 'Deployment configuration', noEnvironment: 'No environment configured', environmentUnavailable: 'Environment unavailable', noLocation: 'No location configured', locationUnavailable: 'Connection details unavailable', localExecution: 'Local execution', directory: 'Directory: {value}', homeDirectory: 'Execution user home', savedScript: 'Run the saved deployment script', service: 'Service: {value}', notConfigured: 'Not configured', composeFile: 'Inline Docker Compose YAML', workload: 'Deployment: {value}', kubernetesScope: 'Namespace: {namespace}; container: {container}', customCommand: 'Custom deployment command', customCommandHint: 'Container configured by the saved command', ports: 'Ports: {value}', noPorts: 'No port mappings', configCounts: 'Environment variables: {variables}; named volumes: {volumes}' },
     planList: { hint: 'Click a row to expand details; multiple rows can stay open', total: '{count} items', expand: 'Expand details', collapse: 'Collapse details', status: 'Status', actions: 'Actions', updated: 'Last updated', details: 'Plan details', deploymentName: 'Deployment plan', releaseName: 'Release plan', mode: 'Execution mode', destination: 'Location', object: 'Target', directory: 'Working directory', timeout: 'Timeout', seconds: '{count} seconds', timeoutHint: 'The deployment stops and is marked failed after the timeout.', descriptionEmpty: 'No description', deploymentEmpty: 'No deployment plans yet', enabled: 'Enabled', disabled: 'Disabled', incomplete: 'Incomplete', enable: 'Enable', disable: 'Disable', edit: 'Edit', remove: 'Delete', applications: 'Applications', applicationOverflow: '{count} more', manualCount: '{count} ready for manual execution' },
-    applicationForm: { createRepository: 'Create repository', backToApplication: 'Back to application', repositoryCreated: 'Repository created and selected' },
+    applicationForm: {
+      createRepository: 'Create repository', backToApplication: 'Back to application', repositoryCreated: 'Repository created and selected',
+      addWorkflowDraft: 'Save with application', pendingWorkflow: '{name} (pending creation)',
+      invalidWorkflowName: 'Start with a letter, Chinese character or digit. Spaces, underscores, hyphens and periods are allowed.',
+      draftUnavailable: 'Check the application status and your permissions, or clear the pending pipeline.',
+      draftFailed: 'Application saved. Pipeline creation failed. {reason}',
+      draftUnconfirmed: 'Application saved. Check its linked pipelines before trying again.',
+    },
     repositoryForm: {
       allowHttp: 'Allow HTTP (trusted networks only)', httpWarning: 'HTTP does not encrypt repository data or credentials.',
       switchProvider: 'Switch to {provider}',

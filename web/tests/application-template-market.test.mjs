@@ -14,6 +14,17 @@ function market(t,detect,repository=true){
  t.after(h.stop)
  return {...h,props,auth}
 }
+test('应用表单中的创建入口只回填新草稿，无需预先保存应用，也不向已有应用写入',async t=>{
+ const h=market(t,()=>{throw Error('不应识别仓库')})
+ Object.assign(h.props,{forApplicationForm:true,applications:[],templates:[]})
+ await settle()
+ h.state.selected.value='preset:docker-compose'
+ h.state.name.value='  订单服务  '
+ await h.state.create()
+ assert.deepEqual(h.events.at(-1),{name:'draft',args:[{presetKey:'docker-compose',presetName:'Docker Compose',name:'订单服务'}]})
+ assert.deepEqual(h.requests.map(req=>req.path),['/workflow-presets'])
+})
+
 test('模板市场按需识别仓库，只在操作者确认时创建草稿',async t=>{
  const h=market(t,()=>({data:{markers:['go.mod','Dockerfile'],compose_path:'docker-compose.yml'}}))
  await settle()

@@ -187,6 +187,12 @@ export interface WorkflowIssue {
   stage_id?: string
 }
 
+export interface ApplicationWorkflowDraft {
+  presetKey: string
+  presetName: string
+  name: string
+}
+
 export interface WorkflowResponse {
   reusable_deployment_plan_id?: string
   workflow: Workflow
