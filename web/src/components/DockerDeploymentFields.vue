@@ -60,7 +60,7 @@ function addDockerVolume() {
 
         <div class="runtime-input-block">
           <header>
-            <span><strong>命名卷<DeploymentFieldHelp text="只允许由 EDO 隔离创建的 Docker 命名卷；不允许配置宿主机目录或 Docker Socket 挂载。" label="命名卷说明" /></strong></span>
+            <span><strong>命名卷<DeploymentFieldHelp text="此处由 EDO 创建隔离的命名卷。挂载已有卷或宿主机目录请使用自定义 Docker 命令。" label="命名卷说明" /></strong></span>
             <a-button :disabled="disabled" class="edo-button-soft" size="small" @click="addDockerVolume"><Plus :size="14" />添加挂载</a-button>
           </header>
           <div v-for="(item, index) in form.docker_volume_mounts" :key="`volume-${index}`" class="docker-volume-row">
@@ -73,7 +73,7 @@ function addDockerVolume() {
         </div>
 
         <div class="runtime-input-block">
-          <header><span><strong>自定义 Docker 命令<DeploymentFieldHelp text="填写后使用单条 docker run 替代内置容器参数和创建命令。请用 ${EDO_IMAGE} 引用已校验的镜像，可用 ${EDO_CONTAINER_NAME} 引用容器名。禁止串联 Shell 命令、特权模式、主机网络和宿主机目录挂载。" label="自定义 Docker 命令说明" /></strong></span></header>
+          <header><span><strong>自定义 Docker 命令<DeploymentFieldHelp text="用一条 docker run 替代内置参数。镜像须用 ${EDO_IMAGE}，容器名可用 ${EDO_CONTAINER_NAME}。串联的 Shell 命令远程以 SSH 账号执行，本地在临时容器中执行。特权模式、host 网络和挂载可能影响宿主机。DinD 挂载路径以目标 Docker 环境为准。" label="自定义 Docker 命令说明" /></strong></span></header>
           <a-form-item label="Docker run 命令（可选）">
             <a-textarea :disabled="disabled" v-model:value="form.docker_deployment_script" :rows="5" placeholder="docker run -d --name ${EDO_CONTAINER_NAME} ${EDO_IMAGE}" />
           </a-form-item>

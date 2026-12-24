@@ -470,3 +470,50 @@ func TestScriptContainerIntegration(t *testing.T) {
 		t.Fatalf("脚本执行结束后仍残留容器: %+v", containers.Items)
 	}
 }
+
+func TestDockerCustomCommandIntegration(t *testing.T) {
+	if os.Getenv("EDO_TEST_DOCKER_INTEGRATION") != "1" {
+		t.Skip("未启用真实 Docker 集成测试")
+	}
+	service, _ := newMonitorTestService(t)
+	service.config.RequestTimeout = 30 * time.Second
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
+	defer cancel()
+	api, err := service.BuilderClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer api.Close()
+	image, err := ensureScriptRuntimeImage(ctx, api, model.DefaultRuntimeImage, "", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "edo-cmd-test-" + uuid.NewString()
+	volume := name + "-data"
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ready"), []byte("ok"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		defer stop()
+		if current, err := api.ContainerInspect(cleanup, name, client.ContainerInspectOptions{}); err == nil && current.Container.Config != nil && current.Container.Config.Labels["edo.deployment.target.id"] == name {
+			if _, err := api.ContainerRemove(cleanup, current.Container.ID, client.ContainerRemoveOptions{Force: true}); err != nil {
+				t.Errorf("清理测试容器失败: %v", err)
+			}
+		}
+		if _, err := api.VolumeRemove(cleanup, volume, client.VolumeRemoveOptions{Force: true}); err != nil {
+			t.Errorf("清理测试卷失败: %v", err)
+		}
+	}()
+	command := fmt.Sprintf("touch /tmp/prepared && docker run --network none --mount 'type=bind,source=%s,target=/files,readonly' -v %s:/data ${EDO_IMAGE} sleep 360 && test -f /tmp/prepared && docker exec ${EDO_CONTAINER_NAME} cat /files/ready", dir, volume)
+	var output, diagnostic bytes.Buffer
+	snapshot, warning, err := service.DeployPreparedContainer(ctx, LocalEndpointID, name, name, model.DefaultRuntimeImage, model.DefaultRuntimeImage, image, name, 5*time.Minute, model.DockerContainerConfig{DeploymentScript: command}, RegistryAuth{}, &output, &diagnostic)
+	if err != nil || warning != nil || snapshot.CurrentID != image || !strings.HasSuffix(output.String(), "ok") {
+		t.Fatalf("串联 Docker 部署未完成: err=%v warning=%v stdout=%s stderr=%s", err, warning, output.String(), diagnostic.String())
+	}
+	current, err := api.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
+	if err != nil || current.Container.HostConfig.NetworkMode != "none" || len(current.Container.Mounts) != 2 || current.Container.Config.Labels["edo.deployment.id"] != name {
+		t.Fatalf("Docker 网络、挂载或部署归属不符: %v", err)
+	}
+}

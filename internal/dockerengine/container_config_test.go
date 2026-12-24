@@ -55,6 +55,14 @@ func TestNormalizeContainerConfigDeploymentScriptTakesPriority(t *testing.T) {
 	}
 }
 
+func TestNormalizeContainerConfigKeepsChainedDockerCommand(t *testing.T) {
+	command := "echo ready && docker run --privileged --network host -v /srv/app:/data -v cache:/cache ${EDO_IMAGE}; echo done"
+	config, err := NormalizeContainerConfig(model.DockerContainerConfig{DeploymentScript: command})
+	if err != nil || config.DeploymentScript != command {
+		t.Fatalf("自定义命令未完整保留: %q %v", config.DeploymentScript, err)
+	}
+}
+
 func TestNormalizeContainerConfigPreservesHealthStartPeriod(t *testing.T) {
 	for _, seconds := range []int{0, 1, 10, 3600} {
 		t.Run(strconv.Itoa(seconds), func(t *testing.T) {
@@ -127,7 +135,7 @@ func TestNormalizeContainerConfigRejectsUnsafeOrAmbiguousValues(t *testing.T) {
 		{name: "包含换行的启动参数", config: model.DockerContainerConfig{Command: []string{"sh\n-c"}}},
 		{name: "部署脚本包含空字节", config: model.DockerContainerConfig{DeploymentScript: "docker run ${EDO_IMAGE}\x00"}},
 		{name: "部署脚本不是 Docker run", config: model.DockerContainerConfig{DeploymentScript: "echo ok"}},
-		{name: "部署脚本包含 Shell 串联", config: model.DockerContainerConfig{DeploymentScript: "docker run ${EDO_IMAGE}; touch /tmp/pwned"}},
+		{name: "部署脚本串联语法错误", config: model.DockerContainerConfig{DeploymentScript: "docker run ${EDO_IMAGE} &&"}},
 		{name: "健康检查超时不小于间隔", config: model.DockerContainerConfig{HealthCheck: model.DockerHealthCheck{
 			Enabled: true, Command: []string{"check"}, IntervalSeconds: 5, TimeoutSeconds: 5,
 		}}},

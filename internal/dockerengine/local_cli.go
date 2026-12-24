@@ -4,11 +4,18 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/moby/moby/client"
+
+	"edo/internal/model"
 )
 
 // ManualCLIConnection 只提供手动命令所需的连接位置，不返回证书内容或临时会话环境。
@@ -107,4 +114,63 @@ func (s *Service) LocalCLIEnvironment(ctx context.Context) (environment []string
 		}
 	}
 	return environment, hex.EncodeToString(digest.Sum(nil)), cleanup, nil
+}
+
+func (s *Service) executeLocalDockerSteps(ctx context.Context, apiClient *client.Client, steps []dockerCommandStep, stdout, stderr io.Writer) error {
+	env, _, cleanup, err := s.LocalCLIEnvironment(ctx)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	// 按需启动一次临时容器，串联的普通命令共享临时文件，不能读写 API 的数据目录。
+	var helperID string
+	defer func() {
+		if helperID != "" {
+			removeScriptContainer(apiClient, helperID)
+		}
+	}()
+	return executeDockerSteps(ctx, steps, func(args []string) error {
+		if args[0] != "docker" {
+			if helperID == "" {
+				helperID, err = startDockerCommandHelper(ctx, apiClient, env, stdout, stderr)
+				if err != nil {
+					return err
+				}
+			}
+			args = []string{"docker", "exec", helperID, "/bin/sh", "-c", renderDockerCommand(args)}
+		}
+		return runLocalDockerCLI(ctx, env, stdout, stderr, args[1:]...)
+	})
+}
+
+func runLocalDockerCLI(ctx context.Context, env []string, stdout, stderr io.Writer, args ...string) error {
+	process := exec.CommandContext(ctx, "docker", args...)
+	process.Stdout, process.Stderr = stdout, stderr
+	process.Env = env
+	return process.Run()
+}
+
+func startDockerCommandHelper(ctx context.Context, apiClient *client.Client, env []string, stdout, stderr io.Writer) (string, error) {
+	imageID, err := ensureScriptRuntimeImage(ctx, apiClient, model.DefaultRuntimeImage, "", stdout)
+	if err != nil {
+		return "", err
+	}
+	options := scriptContainerCreateOptions(ScriptContainerInput{Image: model.DefaultRuntimeImage}, imageID)
+	options.Config.WorkingDir = "/tmp"
+	options.Config.Entrypoint = []string{"/bin/sleep"}
+	// 与部署超时上限一致，进程意外退出时临时容器也会自行终止并移除。
+	options.Config.Cmd = []string{"7200"}
+	options.HostConfig.AutoRemove = true
+	options.HostConfig.Mounts = nil
+	created, err := apiClient.ContainerCreate(ctx, options)
+	if err != nil {
+		return "", fmt.Errorf("创建部署命令临时容器失败: %w", err)
+	}
+	// 启动与后续 docker run、exec 共用部署的总时限，避免短请求超时后容器仍在启动。
+	if err := runLocalDockerCLI(ctx, env, io.Discard, stderr, "start", created.ID); err != nil {
+		removeScriptContainer(apiClient, created.ID)
+		return "", fmt.Errorf("启动部署命令临时容器失败: %w", err)
+	}
+	return created.ID, nil
 }

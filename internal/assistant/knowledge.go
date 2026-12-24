@@ -20,7 +20,7 @@ type knowledgeEntry struct {
 
 var operationGuides = []knowledgeEntry{
 	{Source: "edo_manual", ID: "delivery", Title: "应用与流水线部署", Content: "应用关联一个仓库，可有多条流水线。构建和部署任务引用已有方案。先查资源和模板，创建草稿后单独启用。执行时选择真实分支/Tag的Commit或可用已有制品，不跳过流水线中的审核。"},
-	{Source: "edo_manual", ID: "docker", Title: "Docker与Compose", Content: "Dockerfile构建产生OCI镜像；本地Docker可使用当前构建运行时镜像，远程目标通过现有发布服务传输。单容器只允许命名卷，不允许宿主机目录挂载。Compose使用已保存的方案，助手不生成临时宿主机命令。"},
+	{Source: "edo_manual", ID: "docker", Title: "Docker与Compose", Content: "Dockerfile 构建产生 OCI 镜像。本地 Docker 可使用当前构建运行时镜像，远程目标通过现有发布服务传输。单容器表单使用隔离命名卷。自定义命令替代内置参数，须包含一条用 ${EDO_IMAGE} 指定镜像的 docker run，容器名可用 ${EDO_CONTAINER_NAME}。可用 &&、||、分号或换行串联命令。非 Docker 命令远程以 SSH 账号执行，本地在临时容器中执行。支持特权模式、host 网络、目录和命名卷挂载，可能影响宿主机。DinD 挂载路径以目标 Docker 守护进程所在环境为准。Compose 使用已保存的方案，助手不生成临时宿主机命令。"},
 	{Source: "edo_manual", ID: "kubernetes", Title: "Kubernetes发布与排障", Content: "Kubernetes部署需要集群能够拉取的镜像仓库，部署使用不可变Digest。集群是独立资源；按命名空间、工作负载、Pod、容器和UID定位。结合事件、日志、探针、端点、副本和指标排查；没有指标不能解释成零。"},
 	{Source: "edo_manual", ID: "artifacts", Title: "已有制品和重试", Content: "手动执行可复用当前流水线可用制品，跳过相应构建及后续脚本检查；不能同时选择代码版本。失败重试沿用原Ref和Commit，仍需重新经过当前审核任务，保留原记录。"},
 	{Source: "edo_manual", ID: "permissions", Title: "权限和不支持的请求", Content: "会话按用户、部门、项目隔离。创建、启用和部署分别确认；不能代替用户确认。删除只导航，不开放任意Shell、SQL、kubectl、密钥读取、权限修改或强制操作。找不到对应能力时明确告知目前还没有这个功能。"},

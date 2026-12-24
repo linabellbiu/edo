@@ -310,6 +310,14 @@ func serveDockerSSHTestConnection(
 					command = strings.TrimPrefix(command, "sudo -n -- ")
 				}
 				switch {
+				case command == "'echo' 'ready'" || command == "'echo' 'done; okay'":
+					if !inputRead {
+						status = 0
+					}
+				case strings.HasPrefix(command, "'docker' 'run' "):
+					if inputRead && len(commandInput) == 0 {
+						status = 0
+					}
 				case command == "uname -m":
 					_, _ = io.WriteString(channel, "x86_64\n")
 					status = 0

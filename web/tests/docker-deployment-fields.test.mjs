@@ -167,6 +167,24 @@ for (const source of ['inline', 'plan']) test('Docker 任务保留来源和未�
   assert.equal(h.props.node.config.deployment_plan_id, source === 'plan' ? 'reusable' : undefined)
 })
 
+test('自定义 Docker 任务保存时完整保留串联命令、特权、主机网络和两种挂载', async t => {
+  const h = await harness(t, {source: 'inline'})
+  const script = [
+    'echo ready && docker run -d --name ${EDO_CONTAINER_NAME} --privileged --network host -v /srv/files:/files:ro --mount type=volume,source=cache,target=/cache ${EDO_IMAGE} || exit 1',
+    'echo deployed; echo done',
+  ].join('\n')
+  Object.assign(h.state.dockerDraft.value, {
+    docker_port_mappings: [], docker_environment_variables: [], docker_volume_mounts: [],
+    docker_health_enabled: false, docker_deployment_script: script,
+  })
+  await vue.nextTick()
+  const plan = await h.applyLastChange()
+  assert.equal(plan.docker_config.deployment_script, script)
+  assert.deepEqual(plan.docker_config.volume_mounts, [])
+  assert.deepEqual(plan.docker_config.command, [])
+  assert.equal(plan.execution_config.deployment_registry_id, 'registry')
+})
+
 test('共享 Docker 表单校验命名卷、健康检查和自定义命令冲突', () => {
   const {dockerDeploymentDraft, validateDockerConfig, dockerConfigPayload} = loadFrontend('../src/utils/dockerDeployment.ts')
   const draft = dockerDeploymentDraft(config)

@@ -158,8 +158,8 @@ func (s *Service) deployContainer(
 	}
 	if configuration.DeploymentScript != "" {
 		return s.deployContainerWithHostCommand(
-			deployContext, apiClient, endpointID, targetID, containerName, executionImage, imageDisplay,
-			deploymentID, configuration.DeploymentScript, localImage.ID, stdout, stderr,
+			deployContext, apiClient, endpointID, targetID, containerName, localImage.ID, imageDisplay,
+			deploymentID, configuration.DeploymentScript, current, stdout, stderr,
 		)
 	}
 	if stdout != nil {
@@ -355,19 +355,27 @@ func containerDeploymentError(category error, cause error) error {
 func (s *Service) deployContainerWithHostCommand(
 	ctx context.Context,
 	apiClient *client.Client,
-	endpointID, targetID, containerName, image, imageDisplay, deploymentID, commandTemplate, imageID string,
+	endpointID, targetID, containerName, imageID, imageDisplay, deploymentID, commandTemplate string, current *ContainerRollbackIdentity,
 	stdout, stderr io.Writer,
 ) (ImageSnapshot, error, error) {
-	arguments, err := dockerRunCommandArguments(
-		commandTemplate, image, imageDisplay, strings.TrimPrefix(containerName, "/"), targetID, deploymentID,
+	steps, err := dockerRunCommandArguments(
+		commandTemplate, imageID, imageDisplay, strings.TrimPrefix(containerName, "/"), targetID, deploymentID,
 	)
 	if err != nil {
 		return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerConfigInvalid, err)
 	}
 	if stdout != nil {
-		for _, argument := range arguments {
-			if argument == "--init" || strings.HasPrefix(argument, "--init=") {
-				_, _ = fmt.Fprintln(stdout, "[EDO] Docker 部署使用 init 参数："+argument)
+		for _, step := range steps {
+			if !step.managed {
+				continue
+			}
+			for _, argument := range step.arguments {
+				if argument == imageID {
+					break
+				}
+				if argument == "--init" || strings.HasPrefix(argument, "--init=") {
+					_, _ = fmt.Fprintln(stdout, "[EDO] Docker 部署使用 init 参数："+argument)
+				}
 			}
 		}
 	}
@@ -376,6 +384,9 @@ func (s *Service) deployContainerWithHostCommand(
 	oldID := ""
 	canonicalName := strings.TrimPrefix(containerName, "/")
 	inspect, inspectErr := apiClient.ContainerInspect(ctx, canonicalName, client.ContainerInspectOptions{})
+	if current != nil && (inspectErr != nil || !matchesRollbackContainer(inspect.Container, *current)) {
+		return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerOwnershipConflict, errors.New("回退容器镜像或发布归属已变化"))
+	}
 	if inspectErr == nil {
 		if inspect.Container.Config == nil || inspect.Container.Config.Labels["edo.managed"] != "true" ||
 			inspect.Container.Config.Labels["edo.deployment.target.id"] != targetID {
@@ -426,22 +437,23 @@ func (s *Service) deployContainerWithHostCommand(
 			}
 			return fmt.Errorf("检查未就绪的新 Docker 容器失败: %w", createdErr)
 		}
-		if createdErr == nil && created.Container.Config != nil && created.Container.Config.Labels["edo.managed"] == "true" &&
-			created.Container.Config.Labels["edo.deployment.target.id"] == targetID {
+		if created.Container.Config != nil && created.Container.Config.Labels["edo.managed"] == "true" &&
+			created.Container.Config.Labels["edo.deployment.target.id"] == targetID && created.Container.Config.Labels["edo.deployment.id"] == deploymentID {
 			if _, err := apiClient.ContainerRemove(cleanupContext, created.Container.ID, client.ContainerRemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
 				return fmt.Errorf("清理未就绪的新 Docker 容器失败: %w", err)
 			}
 		}
 		return nil
 	}
-	if err := s.runDockerHostCommand(ctx, endpointID, arguments, stdout, stderr); err != nil {
+	if err := s.runDockerHostCommand(ctx, apiClient, endpointID, steps, stdout, stderr); err != nil {
 		rollbackErr := errors.Join(cleanupNew(), rollbackOld())
 		return previous, nil, deploymentErrorWithRollback(containerDeploymentError(ErrContainerCommandFailed, err), rollbackErr)
 	}
 
 	created, err := apiClient.ContainerInspect(ctx, canonicalName, client.ContainerInspectOptions{})
 	if err != nil || created.Container.Config == nil || created.Container.Config.Labels["edo.managed"] != "true" ||
-		created.Container.Config.Labels["edo.deployment.target.id"] != targetID || created.Container.Image != imageID {
+		created.Container.Config.Labels["edo.deployment.target.id"] != targetID ||
+		created.Container.Config.Labels["edo.deployment.id"] != deploymentID || created.Container.Image != imageID {
 		deployErr := containerDeploymentError(ErrContainerVerificationFailed, errors.New("Docker 部署命令没有创建可验证的目标容器"))
 		return previous, nil, deploymentErrorWithRollback(deployErr, errors.Join(cleanupNew(), rollbackOld()))
 	}

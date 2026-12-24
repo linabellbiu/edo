@@ -10,13 +10,12 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
-	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/distribution/reference"
+	"github.com/moby/moby/client"
 	"golang.org/x/crypto/ssh"
 
 	"edo/internal/model"
@@ -277,19 +276,14 @@ func (s *Service) pullImageWithSSH(ctx context.Context, endpointID, image string
 	return true, nil
 }
 
-// runDockerHostCommand 执行已经通过语法树校验并拆分的 docker run 参数。SSH 目标复用
-// Docker 连接的固定主机指纹和 sudo 策略，本地目标直接调用当前构建运行时的 Docker CLI。
+// Docker 和辅助命令共用已核验的目标，不将整段脚本交给控制面 Shell。
 func (s *Service) runDockerHostCommand(
 	ctx context.Context,
+	apiClient *client.Client,
 	endpointID string,
-	arguments []string,
-	stdout io.Writer,
-	stderr io.Writer,
+	steps []dockerCommandStep,
+	stdout, stderr io.Writer,
 ) error {
-	command, err := renderDockerCommand(arguments)
-	if err != nil {
-		return err
-	}
 	endpoint, err := s.Find(ctx, endpointID)
 	if err != nil {
 		return err
@@ -322,25 +316,24 @@ func (s *Service) runDockerHostCommand(
 		if modeErr != nil {
 			return fmt.Errorf("检查远程 Docker sudo 权限失败: %w", modeErr)
 		}
-		command, commandInput := mode.prepare(command, nil)
-		if runErr := runSSHCommandWithStreams(ctx, client, command, commandInput, stdout, stderr); runErr != nil {
-			return fmt.Errorf("在目标主机执行 Docker 部署命令失败: %w", runErr)
-		}
-		return nil
+		return executeDockerSSHSteps(ctx, client, mode, steps, stdout, stderr)
 	}
-	if parsed.Scheme != "builder" || parsed.Host != "local" {
+	if parsed.Scheme != "builder" || parsed.Host != "local" || !IsLocalEndpointID(endpointID) {
 		return errors.New("自定义 Docker 命令只支持本地运行时或 SSH 主机")
 	}
-	process := exec.CommandContext(ctx, arguments[0], arguments[1:]...)
-	process.Stdout, process.Stderr = stdout, stderr
-	process.Env = os.Environ()
-	if dockerHost := strings.TrimSpace(s.config.DockerBuilderHost); dockerHost != "" {
-		process.Env = append(process.Env, "DOCKER_HOST="+dockerHost)
-	}
-	if err := process.Run(); err != nil {
-		return fmt.Errorf("在本地运行时执行 Docker 部署命令失败: %w", err)
-	}
-	return nil
+	return s.executeLocalDockerSteps(ctx, apiClient, steps, stdout, stderr)
+}
+
+func executeDockerSSHSteps(ctx context.Context, conn *ssh.Client, mode dockerSSHCommandMode, steps []dockerCommandStep, stdout, stderr io.Writer) error {
+	return executeDockerSteps(ctx, steps, func(args []string) error {
+		command := renderDockerCommand(args)
+		var input io.Reader
+		if args[0] == "docker" {
+			// 仅向独立的 Docker 调用提供 sudo 认证，其他命令始终使用 SSH 用户。
+			command, input = mode.prepare(command, nil)
+		}
+		return runSSHCommandWithStreams(ctx, conn, command, input, stdout, stderr)
+	})
 }
 
 func dockerPullWithRegistryAuth(pullCommand string, registry RegistryAuth) (string, io.Reader, error) {
