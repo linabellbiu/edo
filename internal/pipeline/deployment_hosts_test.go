@@ -31,7 +31,9 @@ func (r *deploymentHostsRunner) RunHostDeploymentScript(_ context.Context, in ss
 }
 
 func TestDeploymentHostsFreezeAndExecuteEachHost(t *testing.T) {
-	for _, scenario := range []struct{ fail, library, ungrouped bool }{{false, false, false}, {true, false, false}, {false, true, false}, {true, true, false}, {false, false, true}, {false, true, true}} {
+	for _, scenario := range []struct{ fail, library, ungrouped, reusable bool }{
+		{}, {fail: true}, {library: true}, {library: true, fail: true}, {ungrouped: true}, {library: true, ungrouped: true}, {reusable: true},
+	} {
 		fail := scenario.fail
 		groupID := "selected-group"
 		if scenario.ungrouped {
@@ -40,6 +42,9 @@ func TestDeploymentHostsFreezeAndExecuteEachHost(t *testing.T) {
 		prefix := "自定义方案/"
 		if scenario.library {
 			prefix = "方案库/"
+		}
+		if scenario.reusable {
+			prefix = "通用方案快照/"
 		}
 		if scenario.ungrouped {
 			prefix += "未分组/"
@@ -88,6 +93,13 @@ func TestDeploymentHostsFreezeAndExecuteEachHost(t *testing.T) {
 				}
 				node.Config = model.WorkflowNodeConfig{DeploymentSource: "plan", DeploymentPlanID: library.ID}
 			}
+			if scenario.reusable {
+				library, err = s.CreateDeploymentPlan(ctx, actor.ID, DeploymentPlanInput{Name: "多主机通用方案", Kind: definition.Kind, Script: definition.Script, TimeoutSeconds: 120, ExecutionConfig: definition.ExecutionConfig, Reusable: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				node.Config.DeploymentSource, node.Config.DeploymentPlanID = "plan", library.ID
+			}
 
 			saved, err := s.SaveWorkflow(ctx, app.ID, actor.ID, WorkflowInput{SchemaVersion: 1, Name: workflow.Workflow.Name, Revision: workflow.Workflow.Revision, Activate: true, Source: source, Stages: []model.WorkflowStage{{ID: "deployment", Name: "部署", Tasks: []model.WorkflowNode{node}}}})
 			if err != nil || !saved.Valid {
@@ -125,6 +137,9 @@ func TestDeploymentHostsFreezeAndExecuteEachHost(t *testing.T) {
 			for i, id := range []string{"selected-host-a", "selected-host-b"} {
 				if tasks[i].ID != model.DeploymentHostNodeID(node.ID, id) || snapshot.DeploymentTargets[tasks[i].ID].HostID != id {
 					t.Fatal("主机身份未准确冻结")
+				}
+				if scenario.reusable && snapshot.DeploymentPlans[tasks[i].ID].SourcePlanID != library.ID {
+					t.Fatal("多主机任务展开后丢失原部署方案")
 				}
 			}
 			if snapshot.DeploymentTargets[tasks[0].ID].ID == snapshot.DeploymentTargets[tasks[1].ID].ID {

@@ -179,7 +179,83 @@ func TestInlineDeploymentPlansStayInWorkflowAndFreezeExecution(t *testing.T) {
 			if otherPlan == planID || otherTarget == targetID {
 				t.Fatal("不同流水线复用了执行身份")
 			}
+			if kind != model.DeploymentPlanKubernetes {
+				t.Run("选用通用方案", func(t *testing.T) {
+					checkWorkflowDeploymentPlanCopy(t, s, app, deployID)
+				})
+			}
 		})
+	}
+}
+
+func checkWorkflowDeploymentPlanCopy(t *testing.T, s *Service, app *model.Application, deployID string) {
+	t.Helper()
+	ctx := t.Context()
+	workflow := app.Workflow
+	task, ok := workflowFindNode(workflow.Source, workflow.Stages, deployID)
+	if !ok {
+		t.Fatal("缺少待部署任务")
+	}
+	definition := task.Config.InlineDeploymentPlan
+	input := DeploymentPlanInput{Name: "通用方案", Kind: definition.Kind, Reusable: true, TimeoutSeconds: definition.TimeoutSeconds,
+		Script: definition.Script, ComposeYAML: definition.ComposeYAML, ServiceName: definition.ServiceName, DockerConfig: definition.DockerConfig}
+	plan, err := s.CreateDeploymentPlan(ctx, "admin", input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.Config.DeploymentSource, task.Config.DeploymentPlanID = "plan", plan.ID
+	if definition.Kind == model.DeploymentPlanDocker {
+		definition.DockerConfig.EnvironmentVariables = map[string]string{"MODE": "task"}
+	}
+	_, err = s.SaveApplicationWorkflow(ctx, app.ID, workflow.ID, "admin", WorkflowInput{
+		SchemaVersion: workflow.SchemaVersion, Revision: workflow.Revision, TaskID: deployID, Stages: []model.WorkflowStage{{Tasks: []model.WorkflowNode{task}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.DeleteDeploymentPlan(ctx, plan.ID); !errors.Is(err, ErrDeploymentPlanInUse) {
+		t.Fatal("任务引用的通用方案未受保护", err)
+	}
+	input.TimeoutSeconds = 900
+	if _, err = s.UpdateDeploymentPlan(ctx, plan.ID, input); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := s.GetApplicationWorkflow(ctx, app.ID, workflow.ID)
+	if err != nil || !reopened.Valid {
+		t.Fatalf("重新打开已保存的任务失败 %v %+v", err, reopened)
+	}
+	workflow = reopened.Workflow
+	task, ok = workflowFindNode(workflow.Source, workflow.Stages, deployID)
+	if !ok || task.Config.DeploymentSource != "plan" || task.Config.DeploymentPlanID != plan.ID || task.Config.InlineDeploymentPlan == nil ||
+		task.Config.InlineDeploymentPlan.DeploymentTarget == nil || task.Config.InlineDeploymentPlan.TimeoutSeconds != definition.TimeoutSeconds {
+		t.Fatal("重新打开时丢失来源、任务参数或目标")
+	}
+	freeze := func() *workflowSnapshot {
+		run, err := s.newResolvedWorkflowRun(ctx, app, workflow, workflow.Source, "manual", "refs/heads/main", "0123456789012345678901234567890123456789", "admin", "", time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapshot, err := parseWorkflowSnapshot(run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return snapshot
+	}
+	snapshot := freeze()
+	frozen := snapshot.DeploymentPlans[deployID]
+	planID, targetID := model.InlineDeploymentIdentity(workflow.ID, deployID)
+	if definition.Kind == model.DeploymentPlanDocker && frozen.DockerConfig.EnvironmentVariables["MODE"] != "task" {
+		t.Fatal("丢失当前任务独立设置的 Docker 参数")
+	}
+	if frozen.SourcePlanID != plan.ID || frozen.ID != planID || frozen.TimeoutSeconds != definition.TimeoutSeconds || frozen.Script != definition.Script ||
+		frozen.ComposeYAML != definition.ComposeYAML || snapshot.DeploymentTargets[deployID].ID != targetID || snapshot.DeploymentTargets[deployID].HostID != definition.DeploymentTarget.HostID {
+		t.Fatalf("运行未保留任务配置、原始来源与执行目标 %+v %+v", frozen, snapshot.TaskFailures)
+	}
+	if err = s.SetDeploymentPlanActive(ctx, plan.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if blocked := freeze(); blocked.TaskFailures[deployID] == "" || blocked.DeploymentPlans[deployID].ID != "" {
+		t.Fatal("来源已停用，仍然执行了任务快照")
 	}
 }
 
@@ -189,7 +265,16 @@ func TestInlineDeploymentRejectsAmbiguousSourceAndStripsResourceIdentity(t *test
 	if err := sanitizeWorkflowNode(&node); !errors.Is(err, ErrInvalidWorkflow) {
 		t.Fatal("同时传入两个来源未拒绝")
 	}
+	node.Config.DeploymentSource = ""
+	if err := sanitizeWorkflowNode(&node); !errors.Is(err, ErrInvalidWorkflow) {
+		t.Fatal("来源未明确时不应同时接受方案编号和任务快照")
+	}
 	node.Config.DeploymentPlanID = ""
+	node.Config.DeploymentSource = "plan"
+	if err := sanitizeWorkflowNode(&node); !errors.Is(err, ErrInvalidWorkflow) {
+		t.Fatal("选择通用方案时必须提供来源编号")
+	}
+	node.Config.DeploymentSource = "inline"
 	if err := sanitizeWorkflowNode(&node); err != nil {
 		t.Fatal(err)
 	}
@@ -204,5 +289,70 @@ func TestInlineDeploymentRejectsAmbiguousSourceAndStripsResourceIdentity(t *test
 	node.Type = model.WorkflowNodeShell
 	if err := sanitizeWorkflowNode(&node); !errors.Is(err, ErrInvalidWorkflow) {
 		t.Fatal("非部署任务接受了自定义部署配置")
+	}
+}
+
+func TestDisabledDeploymentTaskRejectsUnavailablePlanCopy(t *testing.T) {
+	s, db, _, repositoryID := newPipelineTestService(t)
+	ctx := t.Context()
+	app, err := s.CreateApplication(ctx, "admin", ApplicationInput{Name: "plan_copies", RepositoryID: repositoryID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workflow, err := s.GetWorkflow(ctx, app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := model.DeploymentPlan{Kind: model.DeploymentPlanDocker, IsActive: true, ProjectID: app.ProjectID, DepartmentID: app.DepartmentID, CreatedBy: "admin", TimeoutSeconds: 120}
+	definition := &model.WorkflowDeploymentPlan{Name: "任务快照", Kind: base.Kind, TimeoutSeconds: 120, DeploymentTarget: &model.DeploymentTarget{Platform: model.DeploymentDocker}}
+	save := func(id string) error {
+		task := model.WorkflowNode{ID: "deploy", Name: "部署", Type: model.WorkflowNodeDeploy, Disabled: true, Config: model.WorkflowNodeConfig{
+			DeploymentSource: "plan", DeploymentPlanID: id, InlineDeploymentPlan: definition,
+		}}
+		_, err := s.SaveApplicationWorkflow(ctx, app.ID, workflow.Workflow.ID, "admin", WorkflowInput{
+			SchemaVersion: model.WorkflowSchemaVersion, TaskID: task.ID, Revision: workflow.Workflow.Revision,
+			Stages: []model.WorkflowStage{{ID: "publish", Name: "发布", Tasks: []model.WorkflowNode{task}}},
+		})
+		return err
+	}
+	if err := save("missing"); !errors.Is(err, ErrInvalidWorkflow) {
+		t.Fatal("关闭的任务也应拒绝不存在的来源", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*model.DeploymentPlan)
+	}{
+		{"其他项目", func(p *model.DeploymentPlan) { p.ProjectID = "other-project" }},
+		{"其他部门", func(p *model.DeploymentPlan) { p.DepartmentID = "other-department" }},
+		{"固定目标", func(p *model.DeploymentPlan) { p.DeploymentTargetID = "fixed-target" }},
+		{"类型不同", func(p *model.DeploymentPlan) { p.Kind = model.DeploymentPlanScript }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := base
+			plan.ID, plan.Name = tc.name, tc.name
+			tc.change(&plan)
+			if err := db.Create(&plan).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := save(plan.ID); !errors.Is(err, ErrInvalidWorkflow) {
+				t.Fatal("关闭的任务不应保存无效来源", err)
+			}
+		})
+	}
+	plan, err := s.CreateDeploymentPlan(ctx, "admin", DeploymentPlanInput{Name: "任务通用方案", Kind: base.Kind, Reusable: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SetDeploymentPlanActive(ctx, plan.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err = save(plan.ID); !errors.Is(err, ErrInvalidWorkflow) {
+		t.Fatal("关闭的任务不应保存已停用来源", err)
+	}
+	if err = s.SetDeploymentPlanActive(ctx, plan.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = save(plan.ID); err != nil {
+		t.Fatal("关闭的任务应允许保存有效来源", err)
 	}
 }

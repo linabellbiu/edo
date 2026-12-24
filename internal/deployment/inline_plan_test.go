@@ -3,11 +3,98 @@ package deployment
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"edo/internal/database"
 	"edo/internal/model"
 )
+
+func TestWorkflowPlanSnapshotRollbackVerifiesSourceAndHost(t *testing.T) {
+	s, db, runtimeID := newDeploymentTestService(t)
+	ctx := t.Context()
+	repository := model.GitRepository{ID: "snapshot-repo", Name: "回退测试仓库", Provider: model.GitProviderGeneric, CloneURL: "https://example.invalid/demo.git", AuthType: model.GitAuthNone}
+	app := model.Application{ID: "snapshot-app", Name: "snapshot_app", RepositoryID: repository.ID}
+	library := model.DeploymentPlan{ID: "snapshot-plan", Name: "更新后的来源方案", Kind: model.DeploymentPlanDocker, TimeoutSeconds: 600, IsActive: true}
+	for _, row := range []any{&repository, &app, &library} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := &model.DeploymentTarget{Platform: model.DeploymentDocker, EnvironmentID: dockerTestEnvironmentID, HostIDs: []string{"other-host", dockerTestHostID}, WorkloadName: "sample"}
+	inline := &model.WorkflowDeploymentPlan{Name: "任务配置", Kind: library.Kind, TimeoutSeconds: 120, DeploymentTarget: target}
+	node := model.WorkflowNode{ID: "deploy", Type: model.WorkflowNodeDeploy, Config: model.WorkflowNodeConfig{
+		DeploymentSource: "plan", DeploymentPlanID: library.ID, InlineDeploymentPlan: inline,
+	}}
+	workflow := model.ReleaseWorkflow{ID: "snapshot-workflow", ApplicationID: app.ID, Name: "回退测试流水线", SchemaVersion: model.WorkflowSchemaVersion,
+		Stages: []model.WorkflowStage{{ID: "release", Tasks: []model.WorkflowNode{node}}}}
+	if err := db.Create(&workflow).Error; err != nil {
+		t.Fatal(err)
+	}
+	nodeID := model.DeploymentHostNodeID(node.ID, dockerTestHostID)
+	planID, targetID := model.InlineDeploymentIdentity(workflow.ID, nodeID)
+	record := &model.DeploymentRecord{ApplicationID: app.ID, ProjectID: app.ProjectID, DepartmentID: app.DepartmentID, HostID: dockerTestHostID,
+		DeploymentPlanID: planID, DeploymentPlanKind: library.Kind, TargetID: targetID, WorkflowNodeID: nodeID, Platform: target.Platform,
+		EnvironmentID: target.EnvironmentID, RuntimeID: runtimeID, WorkloadName: target.WorkloadName}
+	run := model.PipelineRun{WorkflowID: workflow.ID, WorkflowSnapshot: fmt.Sprintf(`{"deployment_plans":{%q:{"id":%q,"source_plan_id":%q}}}`, nodeID, planID, library.ID)}
+	plan, resolved, err := s.rollbackPlanTarget(ctx, record, run)
+	if err != nil || plan.ID != planID || plan.TimeoutSeconds != inline.TimeoutSeconds || resolved.ID != targetID || resolved.HostID != record.HostID || resolved.RuntimeID != runtimeID {
+		t.Fatalf("回退未使用任务快照和原主机: %+v %+v %v", plan, resolved, err)
+	}
+	if err := s.checkApplicationBindings(ctx, record); err != nil {
+		t.Fatalf("原主机的部署位置应仍有效: %v", err)
+	}
+	reject := func(reason string, snapshot model.PipelineRun) {
+		t.Helper()
+		if _, _, err := s.rollbackPlanTarget(ctx, record, snapshot); err == nil {
+			t.Fatalf("%s后仍允许回退", reason)
+		}
+	}
+	reject("丢失来源", model.PipelineRun{WorkflowID: workflow.ID})
+	malformed := run
+	malformed.WorkflowSnapshot = "{"
+	if _, _, err := s.rollbackPlanTarget(ctx, record, malformed); err != ErrInvalidTarget {
+		t.Fatal("来源快照解析失败应只返回稳定的业务错误", err)
+	}
+	mismatch := run
+	mismatch.WorkflowSnapshot = fmt.Sprintf(`{"deployment_plans":{%q:{"id":%q,"source_plan_id":"other-plan"}}}`, nodeID, planID)
+	reject("切换来源", mismatch)
+	for _, change := range []struct {
+		reason string
+		field  string
+		value  any
+		reset  any
+	}{
+		{"停用来源", "is_active", false, true},
+		{"更换来源类型", "kind", model.DeploymentPlanScript, library.Kind},
+		{"绑定固定目标", "deployment_target_id", "other-target", ""},
+		{"变更来源项目", "project_id", "other-project", library.ProjectID},
+		{"变更来源部门", "department_id", "other-department", library.DepartmentID},
+	} {
+		if err := db.Model(&library).UpdateColumn(change.field, change.value).Error; err != nil {
+			t.Fatal(err)
+		}
+		reject(change.reason, run)
+		if err := db.Model(&library).UpdateColumn(change.field, change.reset).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	config := &workflow.Stages[0].Tasks[0].Config
+	config.DeploymentSource, config.DeploymentPlanID = "inline", ""
+	if err := db.Save(&workflow).Error; err != nil {
+		t.Fatal(err)
+	}
+	reject("转为自定义任务", run)
+	config.DeploymentSource, config.DeploymentPlanID = "plan", library.ID
+	target.HostIDs = []string{"other-host"}
+	if err := db.Save(&workflow).Error; err != nil {
+		t.Fatal(err)
+	}
+	reject("移除原主机", run)
+	if err := s.checkApplicationBindings(ctx, record); !errors.Is(err, ErrDeploymentNotCurrent) {
+		t.Fatalf("移除主机后部署位置应只读: %v", err)
+	}
+}
 
 func TestInlineDeploymentRollbackChecksCurrentWorkflowWithoutLibraryRecord(t *testing.T) {
 	f := newKubernetesRollbackFixture(t, model.DeploymentSucceeded)

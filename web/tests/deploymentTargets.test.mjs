@@ -31,6 +31,8 @@ function harness(t, denied = [], props = {}, query = {}, operationResources) {
     'ant-design-vue': { message: { error: value => errors.push(value), success() {} } },
     '@/utils/kubernetesYaml': loadFrontend('../src/utils/kubernetesYaml.ts', {yaml}),
     '@/utils/deploymentExecution': loadFrontend('../src/utils/deploymentExecution.ts'),
+    '@/utils/dockerDeployment': loadFrontend('../src/utils/dockerDeployment.ts'),
+    '@/utils/deploymentHostAvailability': loadFrontend('../src/utils/deploymentHostAvailability.ts'),
     '@/stores/auth': { useAuthStore: () => auth },
     '@/utils/resourceList': { useResourceList: () => ({ detailOpen: vue.ref(false), selected: vue.ref(), openDetails() {} }) },
     '@/api/resources': { apiErrorMessage: () => '请求失败' },

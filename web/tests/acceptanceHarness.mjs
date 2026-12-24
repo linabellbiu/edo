@@ -37,6 +37,7 @@ export function componentHarness(path, {codes = [], superuser = false, query = {
     'ant-design-vue':{Modal:{confirm:value=>confirmations.push(value),destroyAll:()=>confirmations.splice(0)},message:Object.fromEntries(['error','warning','success','info'].map(kind=>[kind,value=>notifications.push({kind,value})]))},
     '@/stores/auth':{useAuthStore:()=>auth},
     get '@/utils/memberPermissions'() {return loadFrontend('../src/utils/memberPermissions.ts')},
+    get '@/utils/dockerDeployment'() {return loadFrontend('../src/utils/dockerDeployment.ts')},
     '@/api/client':{__esModule:true,default:client},
     '@/api/resources':{apiErrorMessage:error=>error?.message||'操作失败',isMutationAcknowledged:error=>error?.code==='EDO_MUTATION_ACKNOWLEDGED'},
     ...modules,

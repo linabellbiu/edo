@@ -32,12 +32,7 @@ func (s *Service) expandDeploymentHosts(ctx context.Context, db *gorm.DB, workfl
 
 func (s *Service) expandDeploymentHostsForRun(ctx context.Context, db *gorm.DB, workflow *model.ReleaseWorkflow, failures map[string]string) error {
 	// 方案、目标和主机集中读取，展开任务时不逐台查询数据库。
-	planIDs := []string{}
-	for _, node := range workflowTasks(workflow.Stages) {
-		if node.Type == model.WorkflowNodeDeploy && node.Config.InlineDeploymentPlan == nil {
-			planIDs = append(planIDs, node.Config.DeploymentPlanID)
-		}
-	}
+	planIDs, planCopies := workflowDeploymentSources(workflow.Stages)
 	plans := map[string]model.DeploymentPlan{}
 	if len(planIDs) > 0 {
 		var rows []model.DeploymentPlan
@@ -50,6 +45,9 @@ func (s *Service) expandDeploymentHostsForRun(ctx context.Context, db *gorm.DB, 
 	}
 	targetIDs := []string{}
 	for _, node := range workflowTasks(workflow.Stages) {
+		if node.Config.InlineDeploymentPlan != nil {
+			continue
+		}
 		if plan, ok := plans[node.Config.DeploymentPlanID]; ok {
 			plan = model.WorkflowDeploymentSnapshotBase(plan, node.Config.DeploymentOverride)
 			if plan.DeploymentTargetID != "" {
@@ -69,9 +67,14 @@ func (s *Service) expandDeploymentHostsForRun(ctx context.Context, db *gorm.DB, 
 	}
 	nodeTargets := map[string]*model.DeploymentTarget{}
 	lookupFailures := map[string]error{}
+	for _, node := range planCopies {
+		if !validInlineDeploymentSource(ctx, nil, node.Config, plans[node.Config.DeploymentPlanID]) {
+			lookupFailures[node.ID] = ErrDeploymentPlanNotFound
+		}
+	}
 	hostIDs := []string{}
 	for _, node := range workflowTasks(workflow.Stages) {
-		if node.Type != model.WorkflowNodeDeploy {
+		if node.Type != model.WorkflowNodeDeploy || lookupFailures[node.ID] != nil {
 			continue
 		}
 		if node.Config.InlineDeploymentPlan != nil {

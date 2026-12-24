@@ -366,7 +366,8 @@ test('选择无固定目标的 Compose 方案时套用文件来源和参数，�
   h.state.changeDeploymentSource('plan')
   h.state.changeLibraryDeploymentPlan('compose-shortcut')
   const config = h.state.selectedNode.value.config
-  assert.equal(config.deployment_plan_id, undefined)
+  assert.equal(config.deployment_source, 'plan')
+  assert.equal(config.deployment_plan_id, 'compose-shortcut')
   assert.equal(config.inline_deployment_plan.deployment_target.environment_id, '')
   assert.equal(config.inline_deployment_plan.execution_config.deployment_registry_id, 'selected-registry')
   assert.equal(config.compose_source.path, 'deploy/compose.yaml')
@@ -374,11 +375,79 @@ test('选择无固定目标的 Compose 方案时套用文件来源和参数，�
   assert.equal(h.state.selectedNode.value.config.compose_source.path, 'deploy/compose.yaml')
   h.state.projectDeploymentPlans.value.push({ id: 'linked', name: '固定目标', kind: 'script', is_active: true,
     deployment_target: { platform: 'ssh', environment_id: 'env' } })
+  h.state.unlockDeploymentPlanSelection()
   h.state.changeLibraryDeploymentPlan('linked')
   assert.equal(h.state.selectedNode.value.config.deployment_plan_id, 'linked')
   assert.equal(h.state.selectedNode.value.config.compose_source, undefined)
   h.state.changeDeploymentSource('inline')
+  assert.equal(h.state.selectedNode.value.config.compose_source.path, '')
+  h.state.changeDeploymentSource('plan')
+  h.state.unlockDeploymentPlanSelection()
+  h.state.changeLibraryDeploymentPlan('compose-shortcut')
   assert.equal(h.state.selectedNode.value.config.compose_source.path, 'deploy/compose.yaml')
+})
+
+test('无固定目标的 Docker 方案保存重开仍保留来源，原自定义草稿和其他方案不共享主机', async t => {
+  const h = harness(t, { permissions: ['workflow.read', 'workflow.update', 'deployment_plan.read', 'deployment_plan.create'] })
+  const { state } = h
+  const task = state.createTaskNode('deploy')
+  task.config.inline_deployment_plan.script = 'echo custom'
+  const library = { id: 'docker-template', name: '容器部署', kind: 'docker', is_active: true, timeout_seconds: 300,
+    docker_config: { network: 'bridge', restart_policy: 'unless-stopped' }, execution_config: { deployment_registry_id: 'registry' } }
+  state.projectDeploymentPlans.value = [library, { ...library, id: 'another' }]
+  state.stages.value[0].tasks.push(task)
+  state.selectNode(task.id)
+  state.changeDeploymentSource('plan')
+  state.changeLibraryDeploymentPlan(library.id)
+  const selected = () => state.selectedNode.value.config
+  assert.equal(state.deploymentSource(state.selectedNode.value), 'plan')
+  assert.equal(state.selectedLibraryDeploymentPlan.value.id, library.id)
+  assert.equal(state.inlineDeploymentOpen.value, false)
+  assert.equal(selected().inline_deployment_plan.deployment_target.platform, 'docker')
+  const target = { platform: 'docker', environment_id: '', host_id: 'host-a', runtime_id: 'runtime-a' }
+  state.updateSelectedNode({}, { inline_deployment_plan: { ...selected().inline_deployment_plan, deployment_target: target, timeout_seconds: 450 } })
+  state.unlockDeploymentPlanSelection()
+  state.changeLibraryDeploymentPlan('another')
+  assert.equal(selected().inline_deployment_plan.deployment_target.host_id, undefined)
+  state.unlockDeploymentPlanSelection()
+  state.changeLibraryDeploymentPlan(library.id)
+  assert.deepEqual(selected().inline_deployment_plan.deployment_target, target)
+  assert.equal(library.timeout_seconds, 300)
+  state.changeDeploymentSource('inline')
+  assert.equal(selected().inline_deployment_plan.script, 'echo custom')
+  assert.equal(selected().deployment_plan_id, undefined)
+  state.changeDeploymentSource('plan')
+  state.requestTaskSave()
+  assert.equal(state.deploymentShortcutTaskID.value, '')
+  assert.equal(h.requests.length, 1)
+  assert.equal(h.requests[0].payload.task_id, task.id)
+  h.succeed(0)
+  await h.flush()
+  state.loadGraph(state.workflow.value, [])
+  state.selectNode(task.id)
+  assert.equal(state.deploymentSource(state.selectedNode.value), 'plan')
+  assert.equal(selected().deployment_plan_id, library.id)
+  assert.equal(selected().deployment_source, 'plan')
+  assert.equal(selected().inline_deployment_plan.timeout_seconds, 450)
+  assert.deepEqual(selected().inline_deployment_plan.deployment_target, target)
+  state.changeDeploymentSource('inline')
+  assert.equal(selected().deployment_plan_id, undefined)
+  assert.equal(selected().inline_deployment_plan.kind, 'docker')
+  assert.equal(state.inlineDeploymentOpen.value, false)
+  state.changeDeploymentSource('plan')
+  assert.equal(selected().deployment_plan_id, library.id)
+})
+
+test('空任务直接开始自定义 Docker 配置，无需再打开方案抽屉', t => {
+  const { state } = harness(t)
+  state.stages.value[0].tasks.push({ id: 'docker', type: 'deploy', name: '发布', config: {} })
+  state.selectNode('docker')
+  state.startInlineDeployment('docker')
+  const config = state.selectedNode.value.config
+  assert.equal(config.deployment_source, 'inline')
+  assert.equal(config.inline_deployment_plan.kind, 'docker')
+  assert.equal(config.inline_deployment_plan.deployment_target.platform, 'docker')
+  assert.equal(state.inlineDeploymentOpen.value, false)
 })
 
 test('新任务默认开启，关闭保存后重开、修改及再次保存保持关闭', async t => {

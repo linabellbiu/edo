@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,nextTick,onBeforeUnmount,ref,useId,watch} from 'vue'
+import {computed,nextTick,onBeforeUnmount,ref,toRaw,useId,watch} from 'vue'
 import {PlusCircle,MinusCircle} from 'lucide-vue-next'
 import client from '@/api/client'
 import { useApplicationOperationResources, mergeApplicationResourceOptions } from '@/composables/useApplicationOperationResources'
@@ -12,7 +12,10 @@ import DeploymentExecutionFields from '@/components/DeploymentExecutionFields.vu
 import KubernetesDeploymentTemplateFields from '@/components/KubernetesDeploymentTemplateFields.vue'
 import {kubernetesResourceName,kubernetesDeploymentTargetNameError,kubernetesContainerDefault,workflowBuildImageNames,workflowBuildArtifactNames} from '@/utils/kubernetesDeployment'
 import DeploymentHostSelection from '@/components/DeploymentHostSelection.vue'
-import {deploymentHostUnavailableReason} from '@/utils/deploymentHostAvailability'
+import {deploymentDockerRuntime, deploymentHostUnavailableReason} from '@/utils/deploymentHostAvailability'
+import DockerDeploymentFields from '@/components/DockerDeploymentFields.vue'
+import {dockerConfigPayload, dockerDeploymentDraft, validateDockerConfig, type DockerContainerConfig, type DockerDeploymentDraft} from '@/utils/dockerDeployment'
+import {deploymentExecution} from '@/utils/deploymentExecution'
 import DeploymentScriptEditor from '@/components/DeploymentScriptEditor.vue'
 import YamlCodeEditor from '@/components/YamlCodeEditor.vue'
 import KubernetesClusterSelect from '@/components/KubernetesClusterSelect.vue'
@@ -23,6 +26,8 @@ const props=defineProps<{node:WorkflowNode;disabled:boolean;applicationID?:strin
 const emit=defineEmits<{change:[patch:Partial<WorkflowNodeConfig>];invalid:[error:string];'validation-change':[nodeID:string,issues:string[]]}>()
 const auth=useAuthStore(),projectEnvironments=ref<InfrastructureEnvironment[]>([]),projectConfigs=ref<Array<{id:string;name:string}>>([]),projectClusters=ref<InfrastructureCluster[]>([]),error=ref(''),services=ref<string[]>([]),serviceError=ref(''),serviceLoading=ref(false),repoPreviewCommit=ref('')
 const projectHosts=ref<InfrastructureHost[]>([])
+type DockerEndpoint = {id:string;host_id?:string;is_active:boolean}
+const projectDocker=ref<DockerEndpoint[]>([])
 const operationResources=useApplicationOperationResources()
 const allHosts=computed(()=>mergeApplicationResourceOptions<InfrastructureHostOption>(projectHosts.value,operationResources?.rows('hosts',props.applicationID),operationResources?.restricts(props.applicationID)))
 const environments=computed(()=>mergeApplicationResourceOptions<Omit<InfrastructureEnvironment,'hosts'>&{hosts:InfrastructureHostOption[]}>(projectEnvironments.value,operationResources?.rows('environments',props.applicationID),operationResources?.restricts(props.applicationID)))
@@ -34,12 +39,16 @@ const hostValidationError=ref(''),kubernetesFieldError=ref('')
 const executionFieldIssues=ref<string[]>([])
 const serviceValidationError=ref('')
 const plan=computed(()=>props.node.config.inline_deployment_plan)
-const availableHosts=computed(()=>allHosts.value.filter(host=>host.is_active&&host.capabilities.some(cap=>cap.kind===(host.mode==='local'?'local_exec':'ssh')&&cap.status==='ready')&&(plan.value?.kind!=='compose_stack'||host.capabilities.some(cap=>cap.kind==='docker'&&cap.status==='ready'&&cap.runtime_id))))
+const dockerByID=computed(()=>new Map(mergeApplicationResourceOptions<DockerEndpoint>(projectDocker.value,operationResources?.rows('docker_endpoints',props.applicationID),operationResources?.restricts(props.applicationID)).map(endpoint=>[endpoint.id,endpoint])))
+const availableHosts=computed(()=>allHosts.value.filter(host=>{
+ if(plan.value?.kind==='docker')return Boolean(deploymentDockerRuntime(host,dockerByID.value))
+ return host.is_active&&host.capabilities.some(cap=>cap.kind===(host.mode==='local'?'local_exec':'ssh')&&cap.status==='ready')&&(plan.value?.kind!=='compose_stack'||host.capabilities.some(cap=>cap.kind==='docker'&&cap.status==='ready'&&cap.runtime_id))
+}))
 const hostOptions=computed(()=>Object.fromEntries(environments.value.filter(group=>group.is_active).map(group=>[group.id,availableHosts.value.filter(host=>environmentIDsOf(host).includes(group.id))])))
 const hostTreeOptions=computed(()=>Object.fromEntries(environments.value.filter(group=>group.is_active).map(group=>[group.id,allHosts.value.filter(host=>environmentIDsOf(host).includes(group.id))])))
-const hostIssues=computed(()=>{const available=new Set(availableHosts.value.map(host=>host.id));return Object.fromEntries(allHosts.value.filter(host=>!available.has(host.id)).map(host=>[host.id,deploymentHostUnavailableReason(host,plan.value?.kind||'',true)]))})
+const hostIssues=computed(()=>{const available=new Set(availableHosts.value.map(host=>host.id));return Object.fromEntries(allHosts.value.filter(host=>!available.has(host.id)).map(host=>[host.id,deploymentHostUnavailableReason(host,plan.value?.kind||'')]))})
 const groupHosts=computed(()=>hostOptions.value[plan.value?.deployment_target?.environment_id||'']||[])
-const execution=computed(()=>plan.value?.execution_config||{})
+const execution=computed(()=>plan.value?.execution_config||(plan.value?.kind==='docker'?deploymentExecution(props.node.config,props.buildNodes):{}))
 const targetNamesEditing = ref(false)
 const targetNameID = useId()
 const targetNames = [
@@ -104,29 +113,58 @@ watch([targetIdentity, () => props.node.config.deployment_plan_id, () => props.d
 watch(targetIdentity,async()=>{
  controller?.abort();previewController?.abort();controller=new AbortController()
  const current=targetIdentity(),signal=controller.signal,isKubernetes=plan.value?.kind==='kubernetes'
- projectEnvironments.value=[];projectHosts.value=[];projectConfigs.value=[];projectClusters.value=[];error.value='';projectGroupsReady.value=false
+ projectEnvironments.value=[];projectHosts.value=[];projectDocker.value=[];projectConfigs.value=[];projectClusters.value=[];error.value='';projectGroupsReady.value=false
  if(operationResources?.restricts(props.applicationID))return
- const results=await Promise.allSettled([
-  isKubernetes?Promise.resolve([]):deploymentInfrastructureOptions(signal).then(data=>data.environments),
-  isKubernetes?Promise.resolve([]):deploymentInfrastructureOptions(signal).then(data=>data.hosts),
-  !isKubernetes&&auth.canAny(['delivery_variable.read'])?client.get('/delivery-variables',{signal}):Promise.resolve({data:{variables:[]}}),
-  isKubernetes&&auth.canAny(['cluster.read'])?deploymentInfrastructureOptions(signal).then(data=>({data:{clusters:data.clusters}})):Promise.resolve({data:{clusters:[]}}),
+ const [infrastructure,configs]=await Promise.allSettled([
+  isKubernetes&&!auth.canAny(['cluster.read'])?undefined:deploymentInfrastructureOptions(signal),
+  plan.value?.kind==='compose_stack'&&auth.canAny(['delivery_variable.read'])?client.get<{variables:Array<{id:string;name:string;kind:string;is_active:boolean;is_secret?:boolean;project_id?:string;application_id?:string;environment_id?:string}>}>('/delivery-variables',{signal}):undefined,
  ])
  if(signal.aborted||current!==targetIdentity())return
- for(const [i,result] of results.entries()){
-  if(result.status==='rejected'){error.value=[error.value,apiErrorMessage(result.reason)].filter(Boolean).join('；');continue}
-  if(i===0)projectEnvironments.value=result.value as InfrastructureEnvironment[]
-  if(i===1)projectHosts.value=result.value as InfrastructureHost[]
-  if(i===2)projectConfigs.value=(result.value as {data:{variables:Array<{id:string;name:string;kind:string;is_active:boolean;is_secret?:boolean;project_id?:string;application_id?:string;environment_id?:string}>}}).data.variables.filter(v=>v.is_active&&v.kind==='config_yaml'&&!v.is_secret&&(!v.project_id||v.project_id===auth.user?.project_id)&&(!v.application_id||!props.applicationID||v.application_id===props.applicationID))
-  if(i===3)projectClusters.value=(result.value as {data:{clusters:InfrastructureCluster[]}}).data.clusters||[]
+ if(infrastructure.status==='rejected')error.value=apiErrorMessage(infrastructure.reason)
+ else if(!infrastructure.value)error.value='需要集群查看权限才能选择 Kubernetes 部署目标'
+ else{
+  if(isKubernetes)projectClusters.value=infrastructure.value.clusters||[]
+  else{
+   projectEnvironments.value=infrastructure.value.environments||[]
+   projectHosts.value=infrastructure.value.hosts||[]
+   projectDocker.value=infrastructure.value.endpoints||[]
+  }
+  projectGroupsReady.value=true
  }
- if(isKubernetes&&!auth.canAny(['cluster.read']))error.value='需要集群查看权限才能选择 Kubernetes 部署目标'
- projectGroupsReady.value=results[0]?.status==='fulfilled'&&results[1]?.status==='fulfilled'
+ if(configs.status==='rejected')error.value=[error.value,apiErrorMessage(configs.reason)].filter(Boolean).join('；')
+ else if(configs.value)projectConfigs.value=configs.value.data.variables.filter(v=>v.is_active&&v.kind==='config_yaml'&&!v.is_secret&&(!v.project_id||v.project_id===auth.user?.project_id)&&(!v.application_id||!props.applicationID||v.application_id===props.applicationID))
 },{immediate:true})
 function change(patch:Partial<WorkflowNodeConfig>){if(!props.disabled)emit('change',patch)}
-function update(patch:Partial<WorkflowDeploymentPlan>){if(plan.value)change({inline_deployment_plan:{...plan.value,...patch,name:props.node.name}})}
+function update(patch:Partial<WorkflowDeploymentPlan>){if(plan.value)change({inline_deployment_plan:{...plan.value,...patch,name:props.node.config.deployment_source==='plan'?plan.value.name:props.node.name}})}
 function updateExecution(patch:Partial<DeploymentExecutionConfig>){update({execution_config:{...execution.value,...patch}})}
 function target(patch:Record<string,unknown>){if(plan.value?.deployment_target)update({deployment_target:{...plan.value.deployment_target,...patch}})}
+function selectHosts(hostIDs:string[],groupID=plan.value?.deployment_target?.environment_id){
+ const host=plan.value?.kind==='docker'?availableHosts.value.find(item=>item.id===hostIDs[0]):undefined
+ target({environment_id:groupID,host_ids:hostIDs,host_id:host?.id,runtime_id:host?deploymentDockerRuntime(host,dockerByID.value):undefined})
+}
+function updateContainerName(name:string){
+ if(plan.value?.kind!=='docker'||!plan.value.deployment_target)return
+ update({service_name:name,deployment_target:{...plan.value.deployment_target,workload_name:name}})
+}
+// 草稿保留未填完的端口和同名变量，验证通过后再转换成任务配置。
+const dockerDraft=ref<DockerDeploymentDraft>()
+let emittedDockerConfig:DockerContainerConfig|undefined
+watch([()=>plan.value?.kind,()=>plan.value?.docker_config],([kind,config])=>{
+ if(kind!=='docker'){dockerDraft.value=undefined;return}
+ if(emittedDockerConfig&&toRaw(config)===emittedDockerConfig)return
+ dockerDraft.value=dockerDeploymentDraft(config as DockerContainerConfig|undefined)
+},{immediate:true})
+const draftError=computed(()=>{
+ if(plan.value?.kind==='kubernetes')return kubernetesFieldError.value
+ return plan.value?.kind==='docker'&&dockerDraft.value?validateDockerConfig(dockerDraft.value):''
+})
+// 仅未写回任务的草稿错误阻止离开，目标和执行参数的其他错误继续独立汇报。
+watch(draftError,error=>{if(!props.disabled)emit('invalid',error)})
+watch(dockerDraft,(draft,previous)=>{
+ if(!draft||draft!==previous||props.disabled||draftError.value)return
+ emittedDockerConfig=dockerConfigPayload(draft)
+ update({docker_config:emittedDockerConfig})
+},{deep:true})
 function toggleTargetNames() {
  if (props.disabled || plan.value?.kind !== 'kubernetes') return
  if (targetNamesEditing.value && targetNameFields.value.some(field => field.error)) return
@@ -205,11 +243,11 @@ watch(()=>JSON.stringify([identity(),props.node.id,props.node.config.compose_sou
 const validationIssues=computed(()=>[...new Set([
  error.value,
  ...executionFieldIssues.value,
+ draftError.value,
  plan.value?.kind!=='kubernetes'?hostValidationError.value:'',
  parametersError.value,
  plan.value?.kind==='compose_stack'?serviceValidationError.value:'',
  plan.value?.kind==='compose_stack'&&sourceKind.value==='repository'&&!props.node.config.compose_source?.path?repositoryDetectionMessage.value:'',
- plan.value?.kind==='kubernetes'?kubernetesFieldError.value:'',
  plan.value?.kind==='kubernetes'&&groupsReady.value&&!error.value&&plan.value?.deployment_target?.runtime_id&&!selectedCluster.value?'原集群不可用，请重新选择':'',
  ...(plan.value?.kind==='kubernetes'?targetNameFields.value.map(field=>field.error):[]),
 ].filter(Boolean))])
@@ -220,9 +258,15 @@ function binding(index:number,patch:Partial<{name:string;restart_script:string;r
 <template>
  <section v-if="plan" class="pipeline-deploy-fields">
   <a-alert v-if="error" type="warning" show-icon :message="error"/>
-  <DeploymentHostSelection v-if="plan.kind!=='kubernetes'" :groupID="plan.deployment_target?.environment_id" :groups="environments.filter(group=>group.is_active)" :model-value="plan.deployment_target?.host_ids" :legacyHostID="plan.deployment_target?.host_id" :hosts="groupHosts" :all-hosts="allHosts" :host-options="hostTreeOptions" :host-issues="hostIssues" :ready="groupsReady" :disabled="disabled" @validation-change="hostValidationError=$event" @change="target({environment_id:$event.groupID,host_ids:$event.hostIDs,host_id:undefined,runtime_id:undefined})" @update:model-value="target({host_ids:$event,host_id:undefined,runtime_id:undefined})"/>
+  <DeploymentHostSelection v-if="plan.kind!=='kubernetes'" :groupID="plan.deployment_target?.environment_id" :groups="environments.filter(group=>group.is_active)" :model-value="plan.deployment_target?.host_ids" :legacyHostID="plan.deployment_target?.host_id" :hosts="groupHosts" :all-hosts="allHosts" :host-options="hostTreeOptions" :host-issues="hostIssues" :ready="groupsReady" :disabled="disabled" @validation-change="hostValidationError=$event" @change="selectHosts($event.hostIDs,$event.groupID)" @update:model-value="selectHosts($event)"/>
   <div v-if="plan.kind!=='kubernetes'" ref="registryHost"/>
-  <template v-if="plan.kind==='compose_stack'">
+  <template v-if="plan.kind==='docker'">
+   <a-form-item label="容器名称（可选）">
+    <a-input :value="plan.deployment_target?.workload_name ?? plan.service_name" :disabled="disabled" placeholder="留空自动生成，例如 order_api-a1b2c3d4" @update:value="updateContainerName(String($event ?? ''))"/>
+   </a-form-item>
+   <DockerDeploymentFields v-if="dockerDraft" :form="dockerDraft" :disabled="disabled"/>
+  </template>
+  <template v-else-if="plan.kind==='compose_stack'">
    <a-form-item label="compose.yaml 来源" required><a-radio-group :value="sourceKind" :disabled="disabled" :options="[{value:'repository',label:'仓库文件'},{value:'editor',label:'上传 / 编辑'},{value:'configuration',label:'配置文件'},{value:'upstream',label:'上游产物'}]" @update:value="source(String($event))"/></a-form-item>
    <a-form-item v-if="sourceKind==='repository'" required :help="repositoryDetecting?'正在检测仓库根目录…':repositoryDetectionMessage||undefined" :validate-status="repositoryDetectionMessage?'warning':undefined"><template #label><span>仓库内文件路径 <a-tooltip title="自动检测根目录中的 compose.yaml、compose.yml、docker-compose.yml 或 docker-compose.yaml；也可手动填写仓库相对路径。预览读取当前分支，实际部署读取本次运行固定 Commit。所有来源都要解析 services，读取或解析失败会阻断部署。" :trigger="['hover','focus','click']"><button type="button" class="field-help" aria-label="仓库 Compose 文件说明">?</button></a-tooltip></span></template><a-input :value="node.config.compose_source?.path" :disabled="disabled" placeholder="自动检测根目录，也可输入 deploy/compose.yaml" @update:value="repositoryPath(String($event))"/></a-form-item>
    <template v-else-if="sourceKind==='editor'"><a-form-item required><YamlCodeEditor :model-value="plan.compose_yaml||''" :readonly="disabled" label="compose.yaml" fullscreen collapsible default-collapsed @update:model-value="yaml($event)"><template #toolbar><a-upload :show-upload-list="false" accept=".yaml,.yml" :before-upload="upload" :disabled="disabled"><a-button :disabled="disabled">上传compose.yaml</a-button></a-upload></template></YamlCodeEditor></a-form-item></template>
@@ -275,7 +319,7 @@ function binding(index:number,patch:Partial<{name:string;restart_script:string;r
    </Teleport>
    <KubernetesDeploymentTemplateFields
     :model-value="execution.kubernetes" :disabled="disabled" :k3d="selectedClusterK3d"
-    @invalid="kubernetesFieldError=$event;emit('invalid',$event)"
+    @invalid="kubernetesFieldError=$event"
     @update:model-value="updateExecution({kubernetes:$event})"
    />
   </template>

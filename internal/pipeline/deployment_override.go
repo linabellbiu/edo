@@ -109,6 +109,17 @@ func (s *Service) validateWorkflowNetworkChanges(ctx context.Context, db *gorm.D
 			plans[plan.ID] = plan
 		}
 	}
+	// 复用保存事务中的方案读取，防止校验后来源被停用、删除或改成固定目标。
+	for id, node := range afterNodes {
+		config := node.Config
+		if config.InlineDeploymentPlan == nil || config.DeploymentPlanID == "" || reflect.DeepEqual(beforeNodes[id], node) {
+			continue
+		}
+		if !validInlineDeploymentSource(ctx, nil, config, plans[config.DeploymentPlanID]) {
+			s.logger.WarnContext(ctx, "保存任务时原部署方案已不可用", "operation", "workflow_deployment_snapshot_save", "node_id", id, "deployment_plan_id", config.DeploymentPlanID, "err", ErrInvalidDeploymentPlan)
+			return ErrInvalidWorkflow
+		}
+	}
 	effective := func(node model.WorkflowNode) (*model.DeploymentPlan, error) {
 		result := &model.DeploymentPlan{}
 		if node.Type != model.WorkflowNodeDeploy {

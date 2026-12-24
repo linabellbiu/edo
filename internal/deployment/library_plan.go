@@ -103,25 +103,47 @@ func (s *Service) ResolveWorkflowLibraryPlan(ctx context.Context, base model.Dep
 	return plan, resolved, nil
 }
 
-// resolveRollbackLibraryPlan 继续按当前定义核验来源方案及目标；历史运行只用于绑定来源身份。
-func (s *Service) resolveRollbackLibraryPlan(ctx context.Context, source *model.DeploymentRecord, run model.PipelineRun, node model.WorkflowNode) (*model.DeploymentPlan, *model.DeploymentTarget, error) {
+// 回退须与运行时的来源一致。改为自定义任务也不能绕过原方案校验。
+func (s *Service) rollbackLibrarySource(ctx context.Context, source *model.DeploymentRecord, run model.PipelineRun, node model.WorkflowNode) (*model.DeploymentPlan, error) {
 	var snapshot struct {
 		Plans map[string]struct {
+			ID           string `json:"id"`
 			SourcePlanID string `json:"source_plan_id"`
 		} `json:"deployment_plans"`
 	}
-	if err := json.Unmarshal([]byte(run.WorkflowSnapshot), &snapshot); err != nil {
-		s.logger.WarnContext(ctx, "解析回退方案来源快照失败", "operation", "workflow_library_rollback_source", "deployment_id", source.ID, "err", err)
-		return nil, nil, ErrInvalidTarget
+	fail := func(err error) (*model.DeploymentPlan, error) {
+		s.logger.WarnContext(ctx, "核对回退来源部署方案失败", "operation", "workflow_library_rollback_source", "deployment_id", source.ID, "deployment_plan_id", node.Config.DeploymentPlanID, "err", err)
+		return nil, err
 	}
-	if snapshot.Plans[source.WorkflowNodeID].SourcePlanID == "" || snapshot.Plans[source.WorkflowNodeID].SourcePlanID != node.Config.DeploymentPlanID {
-		return nil, nil, ErrInvalidTarget
+	if run.WorkflowSnapshot != "" {
+		if err := json.Unmarshal([]byte(run.WorkflowSnapshot), &snapshot); err != nil {
+			s.logger.WarnContext(ctx, "解析回退方案来源快照失败", "operation", "workflow_library_rollback_snapshot", "deployment_id", source.ID, "err", err)
+			return nil, ErrInvalidTarget
+		}
+	}
+	frozen := snapshot.Plans[source.WorkflowNodeID]
+	if frozen.SourcePlanID != node.Config.DeploymentPlanID || frozen.ID != "" && frozen.ID != source.DeploymentPlanID {
+		return fail(ErrInvalidTarget)
+	}
+	inline := node.Config.InlineDeploymentPlan
+	if frozen.SourcePlanID == "" {
+		if inline == nil || node.Config.DeploymentSource == "plan" {
+			return fail(ErrInvalidTarget)
+		}
+		return nil, nil
 	}
 	var base model.DeploymentPlan
-	if err := s.db.WithContext(ctx).Where("uuid = ? AND project_id = ? AND department_id = ? AND is_active = ?", node.Config.DeploymentPlanID, source.ProjectID, source.DepartmentID, true).First(&base).Error; err != nil {
-		s.logger.WarnContext(ctx, "读取回退来源部署方案失败", "operation", "workflow_library_rollback_source", "deployment_id", source.ID, "deployment_plan_id", node.Config.DeploymentPlanID, "err", err)
-		return nil, nil, err
+	if err := s.db.WithContext(ctx).Where("uuid = ? AND project_id = ? AND department_id = ? AND is_active = ?", frozen.SourcePlanID, source.ProjectID, source.DepartmentID, true).First(&base).Error; err != nil {
+		return fail(err)
 	}
+	if inline != nil && (node.Config.DeploymentSource != "plan" || !inline.MatchesLibrarySource(base)) {
+		return fail(ErrInvalidTarget)
+	}
+	return &base, nil
+}
+
+// resolveRollbackLibraryPlan 按当前定义复核目标，保留任务选用时的参数。
+func (s *Service) resolveRollbackLibraryPlan(ctx context.Context, source *model.DeploymentRecord, run model.PipelineRun, node model.WorkflowNode, base model.DeploymentPlan) (*model.DeploymentPlan, *model.DeploymentTarget, error) {
 	var target *model.DeploymentTarget
 	base = model.WorkflowDeploymentSnapshotBase(base, node.Config.DeploymentOverride)
 	if base.DeploymentTargetID != "" {

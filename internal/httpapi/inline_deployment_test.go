@@ -169,4 +169,21 @@ func TestWorkflowDeploymentShortcutUsesSameSaveTransaction(t *testing.T) {
 		*plan.ExecutionConfig.ComposeSource != *config.ComposeSource {
 		t.Fatal("快捷 Compose 方案应保存真实来源，等执行时读取正文")
 	}
+
+	request.Revision = result.Workflow.Revision
+	config.DeploymentSource, config.DeploymentPlanID = "plan", plan.ID
+	request.ReusableDeploymentPlanName = "不应再次创建的快捷方案"
+	rejected := performJSONRequest(t, f.router, http.MethodPut, path, request, admin)
+	if rejected.Code != http.StatusBadRequest {
+		t.Fatalf("已选择方案的任务不应再创建快捷方案 %d %s", rejected.Code, rejected.Body.String())
+	}
+	request.ReusableDeploymentPlanName = ""
+	selected := performJSONRequest(t, f.router, http.MethodPut, path, request, admin)
+	if selected.Code != http.StatusOK || json.Unmarshal(selected.Body.Bytes(), &result) != nil {
+		t.Fatalf("未能单独保存选用的 Compose 方案 %d %s", selected.Code, selected.Body.String())
+	}
+	stored := result.Workflow.Stages[len(result.Workflow.Stages)-1].Tasks[0].Config
+	if stored.DeploymentSource != "plan" || stored.DeploymentPlanID != plan.ID || stored.InlineDeploymentPlan == nil || stored.ComposeSource == nil || *stored.ComposeSource != *config.ComposeSource {
+		t.Fatal("保存后丢失 Compose 来源方案或文件来源")
+	}
 }

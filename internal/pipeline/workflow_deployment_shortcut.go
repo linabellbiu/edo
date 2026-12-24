@@ -23,7 +23,9 @@ func (s *Service) saveDeploymentShortcut(ctx context.Context, tx *gorm.DB, actor
 		return "", ErrDeploymentShortcutPermission
 	}
 	nodes := workflowTasks(workflowSaveStages(input))
-	if input.TaskID == "" || len(nodes) != 1 || nodes[0].Type != model.WorkflowNodeDeploy || nodes[0].Config.InlineDeploymentPlan == nil {
+	if input.TaskID == "" || len(nodes) != 1 || nodes[0].Type != model.WorkflowNodeDeploy || nodes[0].Config.InlineDeploymentPlan == nil ||
+		nodes[0].Config.DeploymentPlanID != "" || nodes[0].Config.DeploymentSource == "plan" {
+		s.logger.WarnContext(ctx, "仅自定义部署任务可另存为快捷方案", "operation", "workflow_deployment_shortcut_source", "node_id", input.TaskID, "err", ErrInvalidDeploymentPlan)
 		return "", ErrInvalidDeploymentPlan
 	}
 	node := nodes[0]

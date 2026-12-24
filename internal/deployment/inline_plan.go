@@ -3,6 +3,7 @@ package deployment
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"edo/internal/database"
 	"edo/internal/model"
@@ -34,7 +35,7 @@ func (s *Service) ResolveInlinePlan(ctx context.Context, input *model.WorkflowDe
 	return plan, target, nil
 }
 
-// rollbackPlanTarget 对自定义方案重新核对所属流水线，独立方案继续使用原资源边界。
+// rollbackPlanTarget 对任务快照重新核对所属流水线、来源及目标，独立方案继续使用原资源边界。
 func (s *Service) rollbackPlanTarget(ctx context.Context, source *model.DeploymentRecord, run model.PipelineRun) (*model.DeploymentPlan, *model.DeploymentTarget, error) {
 	inlineID, _ := model.InlineDeploymentIdentity(run.WorkflowID, source.WorkflowNodeID)
 	if run.WorkflowID != "" && inlineID == source.DeploymentPlanID {
@@ -44,36 +45,39 @@ func (s *Service) rollbackPlanTarget(ctx context.Context, source *model.Deployme
 		}
 		for _, stage := range workflow.Stages {
 			for _, node := range stage.Tasks {
-				if node.ID == source.WorkflowNodeID && node.Type == model.WorkflowNodeDeploy && node.Config.DeploymentPlanID != "" && node.Config.DeploymentOverride != nil {
-					return s.resolveRollbackLibraryPlan(ctx, source, run, node)
+				if node.Type != model.WorkflowNodeDeploy || node.ID != source.WorkflowNodeID && model.DeploymentHostNodeID(node.ID, source.HostID) != source.WorkflowNodeID {
+					continue
 				}
-				if (node.ID == source.WorkflowNodeID || model.DeploymentHostNodeID(node.ID, source.HostID) == source.WorkflowNodeID) && node.Type == model.WorkflowNodeDeploy && node.Config.DeploymentPlanID == "" && node.Config.InlineDeploymentPlan != nil {
-					definition := *node.Config.InlineDeploymentPlan
-					if node.ID != source.WorkflowNodeID {
-						if definition.DeploymentTarget == nil {
-							return nil, nil, ErrInvalidTarget
-						}
-						selected := false
-						for _, hostID := range definition.DeploymentTarget.HostIDs {
-							if hostID == source.HostID {
-								selected = true
-							}
-						}
-						if !selected {
-							return nil, nil, ErrInvalidTarget
-						}
-						targetCopy := *definition.DeploymentTarget
-						targetCopy.HostIDs = []string{source.HostID}
-						definition.DeploymentTarget = &targetCopy
-					}
-					plan, target, err := s.ResolveInlinePlan(ctx, &definition, workflow.ID, source.WorkflowNodeID)
-					if err == nil {
-						restoreManagedComposeDirectory(source, run, target)
-					}
-					return plan, target, err
+				base, err := s.rollbackLibrarySource(ctx, source, run, node)
+				if err != nil {
+					return nil, nil, err
 				}
+				inline := node.Config.InlineDeploymentPlan
+				if inline == nil && base != nil && node.ID == source.WorkflowNodeID && node.Config.DeploymentOverride != nil {
+					return s.resolveRollbackLibraryPlan(ctx, source, run, node, *base)
+				}
+				if inline == nil || inline.DeploymentTarget == nil || node.Config.DeploymentOverride != nil {
+					continue
+				}
+				definition := *inline
+				if node.ID != source.WorkflowNodeID {
+					targetCopy := *definition.DeploymentTarget
+					if !slices.Contains(targetCopy.HostIDs, source.HostID) {
+						continue
+					}
+					targetCopy.HostIDs, targetCopy.HostID, targetCopy.RuntimeID = []string{source.HostID}, source.HostID, ""
+					definition.DeploymentTarget = &targetCopy
+				} else if definition.DeploymentTarget.HostIDs != nil {
+					continue
+				}
+				plan, target, err := s.ResolveInlinePlan(ctx, &definition, workflow.ID, source.WorkflowNodeID)
+				if err == nil {
+					restoreManagedComposeDirectory(source, run, target)
+				}
+				return plan, target, err
 			}
 		}
+		s.logger.WarnContext(ctx, "回退任务或执行主机已变化", "operation", "workflow_rollback_target", "deployment_id", source.ID, "node_id", source.WorkflowNodeID, "host_id", source.HostID, "err", ErrInvalidTarget)
 		return nil, nil, ErrInvalidTarget
 	}
 	var plan model.DeploymentPlan

@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,9 +9,53 @@ import (
 	"gorm.io/gorm"
 
 	"edo/internal/configfile"
+	"edo/internal/database"
 	"edo/internal/deployment"
 	"edo/internal/model"
 )
+
+// 关闭的任务也会保存来源引用。和启用任务共用一次批量读取，避免无效引用进入草稿。
+func workflowDeploymentSources(stages []model.WorkflowStage) (ids []string, copies []model.WorkflowNode) {
+	seen := make(map[string]bool)
+	for _, stage := range stages {
+		for _, node := range stage.Tasks {
+			if node.Type != model.WorkflowNodeDeploy {
+				continue
+			}
+			id := node.Config.DeploymentPlanID
+			if node.Config.InlineDeploymentPlan != nil && (id != "" || node.Config.DeploymentSource == "plan") {
+				copies = append(copies, node)
+			} else if node.Disabled {
+				continue
+			}
+			if id != "" && !seen[id] {
+				ids = append(ids, id)
+				seen[id] = true
+			}
+		}
+	}
+	return ids, copies
+}
+
+// 库方案只提供来源身份。配置与目标由任务独立保存，不能用快照绕过来源的项目或状态校验。
+func validInlineDeploymentSource(ctx context.Context, application *model.Application, config model.WorkflowNodeConfig, plan model.DeploymentPlan) bool {
+	if config.DeploymentSource != "plan" || config.DeploymentPlanID == "" || config.DeploymentPlanID != plan.ID || !config.InlineDeploymentPlan.MatchesLibrarySource(plan) {
+		return false
+	}
+	scope, _ := database.DepartmentScopeFromContext(ctx)
+	if application != nil && application.ProjectID != "" {
+		return plan.ProjectID == application.ProjectID && plan.DepartmentID == application.DepartmentID
+	}
+	return plan.ProjectID == cmp.Or(scope.ProjectID, database.GlobalDefaultProjectID()) && plan.DepartmentID == cmp.Or(scope.DepartmentID, database.DefaultDepartmentID)
+}
+
+// 只接受目标的可配置字段，不保存客户端传入的资源身份和归属。
+func normalizeInlineDeploymentTarget(input *model.WorkflowDeploymentPlan) {
+	if t := input.DeploymentTarget; t != nil {
+		input.DeploymentTarget = &model.DeploymentTarget{Platform: t.Platform, EnvironmentID: t.EnvironmentID, HostIDs: t.HostIDs, HostID: t.HostID, RuntimeID: t.RuntimeID,
+			WorkingDirectory: t.WorkingDirectory, Namespace: t.Namespace, WorkloadName: t.WorkloadName, ContainerName: t.ContainerName, RolloutTimeout: input.TimeoutSeconds}
+	}
+}
 
 func normalizeInlineDeploymentPlan(input *model.WorkflowDeploymentPlan, sources ...*model.WorkflowComposeSource) error {
 	if len(sources) > 0 && sources[0] != nil {
@@ -23,6 +68,7 @@ func normalizeInlineDeploymentPlan(input *model.WorkflowDeploymentPlan, sources 
 		input.Script = ""
 		input.ComposeYAML = ""
 		input.ServiceName = ""
+		normalizeInlineDeploymentTarget(input)
 		return nil
 	}
 	if input == nil {
@@ -45,11 +91,7 @@ func normalizeInlineDeploymentPlan(input *model.WorkflowDeploymentPlan, sources 
 	input.Script, input.ComposeYAML, input.ServiceName = normalized.Script, normalized.ComposeYAML, normalized.ServiceName
 	input.ExecutionConfig = normalized.ExecutionConfig
 	input.DockerConfig, input.TimeoutSeconds = normalized.DockerConfig, normalized.TimeoutSeconds
-	// 只接受目标的可配置字段，不保存客户端传入的资源身份和归属。
-	if t := input.DeploymentTarget; t != nil {
-		input.DeploymentTarget = &model.DeploymentTarget{Platform: t.Platform, EnvironmentID: t.EnvironmentID, HostIDs: t.HostIDs, HostID: t.HostID, RuntimeID: t.RuntimeID,
-			WorkingDirectory: t.WorkingDirectory, Namespace: t.Namespace, WorkloadName: t.WorkloadName, ContainerName: t.ContainerName, RolloutTimeout: normalized.TimeoutSeconds}
-	}
+	normalizeInlineDeploymentTarget(input)
 	return nil
 }
 

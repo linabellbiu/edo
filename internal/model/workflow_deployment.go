@@ -16,6 +16,20 @@ type WorkflowDeploymentPlan struct {
 	DeploymentTarget *DeploymentTarget          `json:"deployment_target"`
 }
 
+// MatchesLibrarySource 只允许无固定目标的主机部署方案由任务独立保存参数和目标。
+// Kubernetes 继续使用专用的初始快照和覆盖字段。
+func (p *WorkflowDeploymentPlan) MatchesLibrarySource(plan DeploymentPlan) bool {
+	if p == nil || !plan.IsActive || plan.DeletedAt.Valid || plan.DeploymentTargetID != "" || plan.Kind != p.Kind {
+		return false
+	}
+	switch p.Kind {
+	case DeploymentPlanDocker, DeploymentPlanCompose, DeploymentPlanComposeStack, DeploymentPlanScript:
+		return true
+	default:
+		return false
+	}
+}
+
 // InlineDeploymentIdentity 让同一流水线任务的后续发布继续命中原实例。
 func InlineDeploymentIdentity(workflowID, nodeID string) (string, string) {
 	identity := "edo.workflow.deployment:" + workflowID + ":" + nodeID

@@ -395,6 +395,10 @@ func (s *Service) newApplicationWorkflow(ctx context.Context, application *model
 	}
 	stages := cloneWorkflowStages(template.Stages)
 	issues := s.validateWorkflow(ctx, application, template.SchemaVersion, template.Source, stages)
+	if hasWorkflowIssue(issues, "invalid_deployment_plan_source") {
+		s.logger.WarnContext(ctx, "创建流水线时模板中的部署方案不可用", "operation", "workflow_template_deployment_source", "template_id", template.ID, "err", ErrInvalidWorkflow)
+		return nil, ErrInvalidWorkflow
+	}
 	return &model.ReleaseWorkflow{
 		ID: uuid.NewString(), ApplicationID: application.ID,
 		WorkflowTemplateID: template.ID, WorkflowTemplateRevision: template.Revision,

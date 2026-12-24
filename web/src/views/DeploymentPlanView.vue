@@ -3,19 +3,21 @@ import KubernetesDeploymentTemplateFields from '@/components/KubernetesDeploymen
 import {defaultKubernetesDeployment,kubernetesResourceName,kubernetesDeploymentRuntimeError} from '@/utils/kubernetesDeployment'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
-import { FileUp, Plus, RefreshCw, Trash2 } from 'lucide-vue-next'
+import { FileUp, Plus, RefreshCw } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 
 import client from '@/api/client'
 import { useApplicationOperationResources, mergeApplicationResourceOptions } from '@/composables/useApplicationOperationResources'
 import DeploymentFieldHelp from '@/components/DeploymentFieldHelp.vue'
+import DockerDeploymentFields from '@/components/DockerDeploymentFields.vue'
+import { dockerConfigPayload, dockerDeploymentDraft, validateDockerConfig, type DockerContainerConfig, type DockerDeploymentDraft } from '@/utils/dockerDeployment'
 import DeploymentExecutionFields from '@/components/DeploymentExecutionFields.vue'
 import DeploymentScriptEditor from '@/components/DeploymentScriptEditor.vue'
 import { deploymentInfrastructureOptions, deploymentNamespaceOptions, namespaceOutsideGrant } from '@/api/projectInfrastructureAuthorization'
 import { environmentIDsOf, type InfrastructureEnvironment, type InfrastructureHost, type InfrastructureHostOption } from '@/api/infrastructure'
 import DeploymentHostSelection from '@/components/DeploymentHostSelection.vue'
-import {deploymentHostUnavailableReason} from '@/utils/deploymentHostAvailability'
+import {deploymentDockerRuntime, deploymentHostUnavailableReason} from '@/utils/deploymentHostAvailability'
 import { savedDeploymentRegistry } from '@/utils/deploymentExecution'
 import { apiErrorMessage, type ResourceRecord } from '@/api/resources'
 import YamlCodeEditor from '@/components/YamlCodeEditor.vue'
@@ -73,45 +75,6 @@ interface DeploymentPlan extends ResourceRecord {
   is_active: boolean
 }
 
-interface DockerPortMapping {
-  host_ip: string
-  host_port?: number
-  container_port?: number
-  protocol: 'tcp' | 'udp'
-}
-
-interface DockerEnvironmentVariable {
-  name: string
-  value: string
-}
-
-interface DockerVolumeMount {
-  type: 'volume'
-  source: string
-  target: string
-  read_only: boolean
-}
-
-interface DockerHealthCheck {
-  enabled: boolean
-  command: string[]
-  interval_seconds: number
-  timeout_seconds: number
-  retries: number
-  start_period_seconds: number
-}
-
-interface DockerContainerConfig {
-  port_mappings: Array<{ host_ip?: string; host_port: number; container_port: number; protocol?: string }>
-  environment_variables: Record<string, string>
-  volume_mounts: DockerVolumeMount[]
-  network: string
-  deployment_script?: string
-  command?: string[]
-  health_check: DockerHealthCheck
-  restart_policy: string
-}
-
 interface Runtime {
   id: string
   name: string
@@ -139,17 +102,7 @@ interface DeploymentDraft {
   namespace: string
   workload_name: string
   container_name: string
-  docker_port_mappings: DockerPortMapping[]
-  docker_environment_variables: DockerEnvironmentVariable[]
-  docker_volume_mounts: DockerVolumeMount[]
-  docker_network: string
-  docker_deployment_script: string
-  docker_health_enabled: boolean
-  docker_health_command: string
-  docker_health_interval: number
-  docker_health_timeout: number
-  docker_health_retries: number
-  docker_health_start_period: number
+  docker: DockerDeploymentDraft
   timeout_seconds: number
 }
 
@@ -273,17 +226,7 @@ const form = reactive({
   namespace: 'default',
   workload_name: '',
   container_name: '',
-  docker_port_mappings: [emptyDockerPort()] as DockerPortMapping[],
-  docker_environment_variables: [] as DockerEnvironmentVariable[],
-  docker_volume_mounts: [] as DockerVolumeMount[],
-  docker_network: 'bridge',
-  docker_deployment_script: '',
-  docker_health_enabled: false,
-  docker_health_command: '',
-  docker_health_interval: 30,
-  docker_health_timeout: 5,
-  docker_health_retries: 3,
-  docker_health_start_period: 10,
+  docker: dockerDeploymentDraft(),
   timeout_seconds: 600,
 })
 
@@ -324,7 +267,7 @@ const targetOptionsFailed=computed(()=>assignedApplication.value ? Boolean(opera
 
 const environmentByID = computed(() => new Map(environments.value.map(item => [item.id, item])))
 const hostByID = computed(() => new Map(hosts.value.map(item => [item.id, item])))
-const dockerByID = computed(() => new Map(docker.value.filter(item => item.is_active).map(item => [item.id, item])))
+const dockerByID = computed(() => new Map(docker.value.map(item => [item.id, item])))
 const clusterByID = computed(() => new Map(clusters.value.filter(item => item.is_active).map(item => [item.id, item])))
 const deploymentHostOptions = computed(()=>Object.fromEntries(environments.value.filter(group=>group.is_active).map(group=>[group.id,hosts.value.filter(host=>environmentIDsOf(host).includes(group.id))])))
 const deploymentHostIssues = computed(()=>{const available=new Set(availableHosts.value.map(host=>host.id));return Object.fromEntries(hosts.value.filter(host=>!available.has(host.id)).map(host=>[host.id,deploymentHostUnavailableReason(host,form.kind)]))})
@@ -375,10 +318,7 @@ function readyCapability(host: InfrastructureHostOption, kind: 'ssh' | 'docker' 
 function hostSupportsKind(host: InfrastructureHostOption, kind: PlanKind) {
   if (kind === 'compose_stack') return Boolean(readyCapability(host, host.mode === 'local' ? 'local_exec' : 'ssh') && readyCapability(host, 'docker')?.runtime_id)
   if (kind === 'script') return Boolean(readyCapability(host, host.mode === 'local' ? 'local_exec' : 'ssh'))
-  if (kind === 'docker' || kind === 'compose') {
-    const capability = readyCapability(host, 'docker')
-    return Boolean(capability?.runtime_id && dockerByID.value.has(capability.runtime_id))
-  }
+  if (kind === 'docker' || kind === 'compose') return Boolean(deploymentDockerRuntime(host, dockerByID.value))
   return false
 }
 
@@ -392,32 +332,7 @@ function targetCapabilityMatches(kind: PlanKind, hostID: string, runtimeID = '')
   const host = hostByID.value.get(hostID)
   if (!host || !host.is_active) return false
   if (kind === 'script' || kind === 'compose_stack') return hostSupportsKind(host, kind)
-  const capability = readyCapability(host, 'docker')
-  return Boolean(capability?.runtime_id && capability.runtime_id === runtimeID && hostSupportsKind(host, kind))
-}
-
-function emptyDockerPort(): DockerPortMapping {
-  return { host_ip: '127.0.0.1', host_port: undefined, container_port: undefined, protocol: 'tcp' }
-}
-
-function emptyDockerHealthCheck(): DockerHealthCheck {
-  return { enabled: false, command: [], interval_seconds: 30, timeout_seconds: 5, retries: 3, start_period_seconds: 10 }
-}
-
-function cloneDockerPorts(items: DockerPortMapping[]) {
-  return items.map(item => ({ ...item }))
-}
-
-function cloneDockerVariables(items: DockerEnvironmentVariable[]) {
-  return items.map(item => ({ ...item }))
-}
-
-function cloneDockerVolumes(items: DockerVolumeMount[]) {
-  return items.map(item => ({ ...item }))
-}
-
-function commandLines(value: string) {
-  return value.split('\n').map(item => item.trim()).filter(Boolean)
+  return Boolean(runtimeID && deploymentDockerRuntime(host, dockerByID.value) === runtimeID)
 }
 
 function targetOf(plan: DeploymentPlan) {
@@ -505,9 +420,7 @@ function reset() {
     execution_config: emptyExecution('docker'), reusable: true, name: '', description: '', kind: 'docker', script: '', compose_yaml: defaultComposeYAML, service_name: '',
     environment_id: '', host_ids: undefined, host_id: '', working_directory: '', runtime_id: '',
     namespace: 'default', workload_name: '', container_name: '', timeout_seconds: 600,
-    docker_port_mappings: [emptyDockerPort()], docker_environment_variables: [], docker_volume_mounts: [],
-    docker_network: 'bridge', docker_deployment_script: '', docker_health_enabled: false, docker_health_command: '',
-    docker_health_interval: 30, docker_health_timeout: 5, docker_health_retries: 3, docker_health_start_period: 10,
+    docker: dockerDeploymentDraft(),
   })
   for (const kind of kindOptions) delete deploymentDrafts[kind.value]
   editingID.value = ''
@@ -582,12 +495,6 @@ function edit(plan: DeploymentPlan) {
   for (const kind of kindOptions) delete deploymentDrafts[kind.value]
   const target = targetOf(plan)
   legacySelectionID.value=target?.host_ids==null?target?.host_id||'':''
-  const dockerConfig = plan.docker_config
-  const healthCheck = dockerConfig?.health_check || emptyDockerHealthCheck()
-  const dockerPorts = (dockerConfig?.port_mappings || []).map(item => ({
-    host_ip: item.host_ip || '127.0.0.1', host_port: item.host_port, container_port: item.container_port,
-    protocol: item.protocol === 'udp' ? 'udp' as const : 'tcp' as const,
-  }))
   Object.assign(form, {
     execution_config: cloneExecution(plan.execution_config || legacyExecutionHandoff(plan)),
     reusable: !plan.deployment_target_id,
@@ -606,19 +513,7 @@ function edit(plan: DeploymentPlan) {
     workload_name: plan.kind === 'compose' ? '' : target?.workload_name || plan.service_name || '',
     // 容器名称跟随镜像产物；没有配置镜像时保留原值，避免打开方案就改写目标。
     container_name: containerFromExecution(plan.execution_config || legacyExecutionHandoff(plan)) || target?.container_name || '',
-    docker_port_mappings: dockerPorts.length ? dockerPorts : [emptyDockerPort()],
-    docker_environment_variables: Object.entries(dockerConfig?.environment_variables || {}).map(([name, value]) => ({ name, value })),
-    docker_volume_mounts: (dockerConfig?.volume_mounts || []).map(item => ({
-      type: 'volume' as const, source: item.source, target: item.target, read_only: item.read_only,
-    })),
-    docker_network: 'bridge',
-    docker_deployment_script: dockerConfig?.deployment_script || '',
-    docker_health_enabled: healthCheck.enabled,
-    docker_health_command: (healthCheck.command || []).join('\n'),
-    docker_health_interval: healthCheck.interval_seconds || 30,
-    docker_health_timeout: healthCheck.timeout_seconds || 5,
-    docker_health_retries: healthCheck.retries || 3,
-    docker_health_start_period: healthCheck.start_period_seconds ?? 10,
+    docker: dockerDeploymentDraft(plan.docker_config),
     timeout_seconds: plan.timeout_seconds || target?.rollout_timeout || 600,
   })
   reconcileExecutionTarget()
@@ -673,17 +568,7 @@ function currentDeploymentDraft(): DeploymentDraft {
     namespace: form.namespace,
     workload_name: form.workload_name,
     container_name: form.container_name,
-    docker_port_mappings: cloneDockerPorts(form.docker_port_mappings),
-    docker_environment_variables: cloneDockerVariables(form.docker_environment_variables),
-    docker_volume_mounts: cloneDockerVolumes(form.docker_volume_mounts),
-    docker_network: form.docker_network,
-    docker_deployment_script: form.docker_deployment_script,
-    docker_health_enabled: form.docker_health_enabled,
-    docker_health_command: form.docker_health_command,
-    docker_health_interval: form.docker_health_interval,
-    docker_health_timeout: form.docker_health_timeout,
-    docker_health_retries: form.docker_health_retries,
-    docker_health_start_period: form.docker_health_start_period,
+    docker: form.docker,
     timeout_seconds: form.timeout_seconds,
   }
 }
@@ -706,17 +591,7 @@ function emptyDeploymentDraft(kind: PlanKind): DeploymentDraft {
     namespace: kind==='kubernetes'?kubernetesResourceName(props.applicationName||''):'default',
     workload_name: kind==='kubernetes'?kubernetesResourceName(props.applicationName||''):'',
     container_name: '',
-    docker_port_mappings: [emptyDockerPort()],
-    docker_environment_variables: [],
-    docker_volume_mounts: [],
-    docker_network: 'bridge',
-    docker_deployment_script: '',
-    docker_health_enabled: false,
-    docker_health_command: '',
-    docker_health_interval: 30,
-    docker_health_timeout: 5,
-    docker_health_retries: 3,
-    docker_health_start_period: 10,
+    docker: dockerDeploymentDraft(),
     timeout_seconds: 600,
   }
 }
@@ -731,9 +606,6 @@ function changeKind(kind: PlanKind) {
   Object.assign(form, {
     ...next,
     execution_config: cloneExecution(next.execution_config),
-    docker_port_mappings: cloneDockerPorts(next.docker_port_mappings),
-    docker_environment_variables: cloneDockerVariables(next.docker_environment_variables),
-    docker_volume_mounts: cloneDockerVolumes(next.docker_volume_mounts),
   })
   form.environment_id = kind === 'kubernetes' ? '' : deploymentDrafts[kind]?.environment_id ?? environmentID
   reconcileExecutionTarget()
@@ -776,7 +648,7 @@ function reconcileExecutionTarget() {
     return
   }
   const host = hostByID.value.get(form.host_id)
-  form.runtime_id = host ? readyCapability(host, 'docker')?.runtime_id || '' : ''
+  form.runtime_id = deploymentDockerRuntime(host, dockerByID.value)
 }
 
 function changeKubernetesRuntime(runtimeID: unknown) {
@@ -784,26 +656,6 @@ function changeKubernetesRuntime(runtimeID: unknown) {
   form.host_ids = undefined
   form.runtime_id = typeof runtimeID === 'string' ? runtimeID : ''
   form.host_id = ''
-}
-
-function addDockerPort() {
-  form.docker_port_mappings.push(emptyDockerPort())
-}
-
-function removeDockerPort(index: number) {
-  if (index === 0) {
-    form.docker_port_mappings.splice(0, 1, emptyDockerPort())
-    return
-  }
-  form.docker_port_mappings.splice(index, 1)
-}
-
-function addDockerVariable() {
-  form.docker_environment_variables.push({ name: '', value: '' })
-}
-
-function addDockerVolume() {
-  form.docker_volume_mounts.push({ type: 'volume', source: '', target: '', read_only: true })
 }
 
 function formatCompose() {
@@ -843,44 +695,6 @@ function validWorkingDirectory(value: string) {
   return value === '/' || (!value.endsWith('/') && !value.includes('//') && !value.split('/').some(part => part === '.' || part === '..'))
 }
 
-function validateDockerConfig() {
-  const ports = form.docker_port_mappings.filter(item => item.host_port !== undefined || item.container_port !== undefined)
-  for (const port of ports) {
-    if (!Number.isInteger(port.host_port) || !Number.isInteger(port.container_port) ||
-      Number(port.host_port) < 1 || Number(port.host_port) > 65535 ||
-      Number(port.container_port) < 1 || Number(port.container_port) > 65535) return '端口映射必须同时填写 1 至 65535 的宿主机端口和容器端口'
-    if (!port.host_ip.trim() || /[\s\0]/.test(port.host_ip)) return '端口监听地址格式无效'
-  }
-  const variables = new Set<string>()
-  for (const item of form.docker_environment_variables) {
-    const name = item.name.trim()
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || variables.has(name) || item.value.includes('\0')) return '环境变量名称无效、重复或内容不安全'
-    variables.add(name)
-  }
-  const mountTargets = new Set<string>()
-  for (const item of form.docker_volume_mounts) {
-    const source = item.source.trim()
-    const target = item.target.trim()
-    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(source) || !target.startsWith('/') || target === '/' || mountTargets.has(target)) return '命名卷标识必须合法，容器绝对路径不能重复'
-    mountTargets.add(target)
-  }
-  const dockerCommand = form.docker_deployment_script.trim()
-  if (dockerCommand.length > 256 * 1024 || dockerCommand.includes('\0')) return '自定义 Docker 命令无效或超过 256 KiB'
-  if (dockerCommand && !dockerCommand.includes('${EDO_IMAGE}')) return '自定义 Docker 命令必须使用 ${EDO_IMAGE} 引用流水线镜像'
-  if (dockerCommand && (ports.length || form.docker_environment_variables.length || form.docker_volume_mounts.length || form.docker_health_enabled)) {
-    return '自定义 Docker 命令会替代容器参数，请清空端口、环境变量、命名卷和自定义健康检查'
-  }
-  if (form.docker_health_enabled) {
-    const healthCommand = commandLines(form.docker_health_command)
-    if (!healthCommand.length || healthCommand.length > 32) return '启用健康检查后，请按每行一个参数填写检查命令'
-    if (form.docker_health_interval < 2 || form.docker_health_interval > 3600 ||
-      form.docker_health_timeout < 1 || form.docker_health_timeout >= form.docker_health_interval ||
-      form.docker_health_retries < 1 || form.docker_health_retries > 20 ||
-      form.docker_health_start_period < 0 || form.docker_health_start_period > 3600) return '健康检查时间或重试次数超出允许范围'
-  }
-  return ''
-}
-
 function validate() {
   if(targetOptionsPending.value)return '正在读取执行目标，请稍后重试'
   if(targetOptionsFailed.value)return '执行目标读取失败，请先重试'
@@ -897,7 +711,7 @@ function validate() {
   if (form.reusable) {
     if (form.kind === 'script' && !form.script.trim()) return '请输入部署脚本'
     if (form.kind === 'compose' && (!form.service_name.trim() || !form.compose_yaml.trim())) return '请输入 Docker Compose 服务名称和 YAML'
-    return form.kind === 'docker' ? validateDockerConfig() : ''
+    return form.kind === 'docker' ? validateDockerConfig(form.docker) : ''
   }
   if (!availableKindOptions.value.some(option => option.value === form.kind)) return '当前主机组不支持所选部署方式'
   if (executionTargetError.value) return executionTargetError.value
@@ -908,7 +722,7 @@ function validate() {
   if ((form.kind === 'docker' || form.kind === 'compose') && !form.host_id) return '当前主机组没有唯一可用的 Docker 执行主机'
   if ((form.kind === 'docker' || form.kind === 'compose') && !targetCapabilityMatches(form.kind, form.host_id, form.runtime_id)) return '当前主机组的 Docker 能力不可用'
   if (form.kind === 'docker') {
-    const dockerConfigMessage = validateDockerConfig()
+    const dockerConfigMessage = validateDockerConfig(form.docker)
     if (dockerConfigMessage) return dockerConfigMessage
   }
   if (form.kind === 'compose' && !form.service_name.trim()) return '请输入 Docker Compose 目标服务名称'
@@ -969,31 +783,6 @@ async function testConnection() {
   }
 }
 
-function dockerConfigPayload(): DockerContainerConfig {
-  return {
-    port_mappings: form.docker_port_mappings
-      .filter(item => item.host_port !== undefined || item.container_port !== undefined)
-      .map(item => ({
-        host_ip: item.host_ip.trim(), host_port: Number(item.host_port), container_port: Number(item.container_port), protocol: item.protocol,
-      })),
-    environment_variables: Object.fromEntries(form.docker_environment_variables.map(item => [item.name.trim(), item.value])),
-    volume_mounts: form.docker_volume_mounts.map(item => ({
-      type: 'volume', source: item.source.trim(), target: item.target.trim(), read_only: item.read_only,
-    })),
-    network: 'bridge',
-    deployment_script: form.docker_deployment_script.trim(),
-    command: [],
-    health_check: form.docker_health_enabled
-      ? {
-          enabled: true, command: commandLines(form.docker_health_command), interval_seconds: form.docker_health_interval,
-          timeout_seconds: form.docker_health_timeout, retries: form.docker_health_retries,
-          start_period_seconds: form.docker_health_start_period,
-        }
-      : emptyDockerHealthCheck(),
-    restart_policy: 'unless-stopped',
-  }
-}
-
 async function save() {
   if (!formOpen.value || saving.value || testing.value || !canUseForm()) return
   const validationMessage = validate()
@@ -1031,7 +820,7 @@ async function save() {
       script: form.kind === 'script' ? form.script : '',
       compose_yaml: form.kind === 'compose' || form.kind === 'compose_stack' ? form.compose_yaml : '',
       service_name: form.kind === 'compose' ? form.service_name.trim() : form.kind === 'docker' ? form.workload_name.trim() : '',
-      docker_config: form.kind === 'docker' ? dockerConfigPayload() : {},
+      docker_config: form.kind === 'docker' ? dockerConfigPayload(form.docker) : {},
       timeout_seconds: form.timeout_seconds,
       reusable: form.reusable,
       deployment_target: form.reusable ? undefined : target,
@@ -1256,84 +1045,11 @@ onBeforeUnmount(() => { disposed = true; resetMutation(); reset(); window.remove
               </template>
             </div>
             <div v-if="!form.reusable && (platform === 'kubernetes' ? !canReadRuntimes : !canReadHosts)" class="permission-note">需要主机与集群查看权限才能读取当前主机组的执行能力。</div>
-            <template v-if="form.kind === 'docker'">
-
-            <div class="runtime-inputs">
-              <div v-if="!form.reusable" class="runtime-input-block">
-                <header><span><strong>Docker 容器名称<DeploymentFieldHelp text="可选；留空时使用应用名加短隔离标识，同一应用可在同一主机部署多次。" label="Docker 容器名称说明" /></strong></span></header>
-                <a-form-item label="容器名称（可选）">
-                  <a-input v-model:value="form.workload_name" placeholder="留空自动生成，例如 order_api-a1b2c3d4" />
-                </a-form-item>
-              </div>
-
-              <div class="runtime-input-block">
-                <header>
-                  <span><strong>端口映射<DeploymentFieldHelp text="不配置则不发布端口；默认监听地址为 127.0.0.1。单容器固定使用 bridge 网络；多服务网络互联请使用 Docker Compose。" label="端口映射说明" /></strong></span>
-                  <a-button class="edo-button-soft" size="small" @click="addDockerPort"><Plus :size="14" />添加端口</a-button>
-                </header>
-                <div v-for="(port, index) in form.docker_port_mappings" :key="`port-${index}`" class="docker-row docker-port-input-row">
-                  <a-input v-model:value="port.host_ip" placeholder="监听地址" />
-                  <a-input-number v-model:value="port.host_port" :min="1" :max="65535" placeholder="宿主机端口" />
-                  <a-input-number v-model:value="port.container_port" :min="1" :max="65535" placeholder="容器端口" />
-                  <a-select v-model:value="port.protocol" :options="[{ value: 'tcp', label: 'TCP' }, { value: 'udp', label: 'UDP' }]" />
-                  <a-button type="text" danger aria-label="删除端口" @click="removeDockerPort(index)"><Trash2 :size="15" /></a-button>
-                </div>
-              </div>
-
-              <a-collapse class="docker-advanced" :bordered="false">
-                <a-collapse-panel key="advanced" header="高级配置">
-              <div class="runtime-input-block">
-                <header>
-                  <span><strong>环境变量<DeploymentFieldHelp text="填写变量名和值。配置会随方案保存，请勿填写密码、令牌等敏感信息。" label="环境变量说明" /></strong></span>
-                  <a-button class="edo-button-soft" size="small" @click="addDockerVariable"><Plus :size="14" />添加变量</a-button>
-                </header>
-                <div v-for="(item, index) in form.docker_environment_variables" :key="`env-${index}`" class="docker-row docker-key-value-row">
-                  <a-input v-model:value="item.name" placeholder="变量名，例如 APP_ENV" />
-                  <a-input v-model:value="item.value" placeholder="变量值" />
-                  <a-button type="text" danger aria-label="删除环境变量" @click="form.docker_environment_variables.splice(index, 1)"><Trash2 :size="15" /></a-button>
-                </div>
-                <p v-if="!form.docker_environment_variables.length" class="input-empty">未设置环境变量</p>
-              </div>
-
-              <div class="runtime-input-block">
-                <header>
-                  <span><strong>命名卷<DeploymentFieldHelp text="只允许由 EDO 隔离创建的 Docker 命名卷；不允许配置宿主机目录或 Docker Socket 挂载。" label="命名卷说明" /></strong></span>
-                  <a-button class="edo-button-soft" size="small" @click="addDockerVolume"><Plus :size="14" />添加挂载</a-button>
-                </header>
-                <div v-for="(item, index) in form.docker_volume_mounts" :key="`volume-${index}`" class="docker-volume-row">
-                  <a-input v-model:value="item.source" placeholder="卷标识，例如 data" />
-                  <a-input v-model:value="item.target" placeholder="容器路径，例如 /data" />
-                  <a-checkbox v-model:checked="item.read_only">只读</a-checkbox>
-                  <a-button type="text" danger aria-label="删除卷挂载" @click="form.docker_volume_mounts.splice(index, 1)"><Trash2 :size="15" /></a-button>
-                </div>
-                <p v-if="!form.docker_volume_mounts.length" class="input-empty">未挂载命名卷</p>
-              </div>
-
-              <div class="runtime-input-block">
-                <header><span><strong>自定义 Docker 命令<DeploymentFieldHelp text="在目标主机执行，填写后替代 EDO 内置的容器参数和创建命令。${EDO_IMAGE} 由流水线替换为已校验镜像；${EDO_CONTAINER_NAME} 可选。仅允许单条 docker run，Shell 串联、特权模式和宿主机目录挂载会被拒绝。" label="自定义 Docker 命令说明" /></strong></span></header>
-                <a-form-item label="Docker run 命令（可选）">
-                  <a-textarea v-model:value="form.docker_deployment_script" :rows="5" placeholder="docker run -d --name ${EDO_CONTAINER_NAME} ${EDO_IMAGE}" />
-                </a-form-item>
-              </div>
-
-              <div class="runtime-input-block">
-                <div class="health-toggle"><span><strong>自定义健康检查<DeploymentFieldHelp text="关闭时优先使用镜像内置 HEALTHCHECK；否则只确认容器持续运行。" label="自定义健康检查说明" /></strong></span><a-switch v-model:checked="form.docker_health_enabled" /></div>
-                <template v-if="form.docker_health_enabled">
-                  <a-form-item label="检查命令参数（每行一个）" required>
-                    <a-textarea v-model:value="form.docker_health_command" :rows="3" placeholder="例如：&#10;wget&#10;--spider&#10;http://127.0.0.1:8080/health" />
-                  </a-form-item>
-                  <div class="health-grid">
-                    <a-form-item label="间隔（秒）"><a-input-number v-model:value="form.docker_health_interval" :min="2" :max="3600" /></a-form-item>
-                    <a-form-item label="超时（秒）"><a-input-number v-model:value="form.docker_health_timeout" :min="1" :max="300" /></a-form-item>
-                    <a-form-item label="失败次数"><a-input-number v-model:value="form.docker_health_retries" :min="1" :max="20" /></a-form-item>
-                    <a-form-item label="启动宽限（秒）"><a-input-number v-model:value="form.docker_health_start_period" :min="0" :max="3600" /></a-form-item>
-                  </div>
-                </template>
-              </div>
-                </a-collapse-panel>
-              </a-collapse>
-            </div>
-            <a-alert type="info" show-icon message="内置方式固定使用 bridge 网络和 unless-stopped 重启策略；自定义命令同样禁止特权模式、主机网络和宿主机目录挂载。" />
+          <template v-if="form.kind === 'docker'">
+            <a-form-item v-if="!form.reusable" label="容器名称（可选）">
+              <a-input v-model:value="form.workload_name" placeholder="留空自动生成，例如 order_api-a1b2c3d4" />
+            </a-form-item>
+            <DockerDeploymentFields :form="form.docker" :disabled="!canUseForm() || saving" />
           </template>
           <template v-if="form.kind === 'script'">
             <a-form-item required>
@@ -1380,5 +1096,5 @@ onBeforeUnmount(() => { disposed = true; resetMutation(); reset(); window.remove
 .deployment-plan-list .plan-cell .deployment-description{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:anywhere;line-height:1.5;cursor:help}
 .deployment-plan-list .deployment-description:focus-visible{outline:2px solid var(--edo-primary);outline-offset:2px;border-radius:3px}
 .deployment-configuration>span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
-.form-section{margin-bottom:12px;padding:12px 14px 0;border:1px solid var(--edo-border);border-radius:8px;background:var(--edo-surface)}.form-section>header{display:flex;align-items:center;gap:10px;margin:-12px -14px 12px;padding:8px 14px;border-bottom:1px solid var(--edo-border);border-radius:8px 8px 0 0;background:color-mix(in srgb,var(--edo-primary) 6%,var(--edo-surface))}.form-section>header b{display:grid;width:26px;height:26px;flex:0 0 26px;place-items:center;border-radius:8px;color:var(--edo-primary);background:var(--edo-primary-soft)}.form-section>header strong{display:flex;align-items:center}.form-section>header small{margin-top:1px;color:var(--edo-muted);font-size:11px}.form-subtitle{margin:3px 0 12px;padding-top:12px;border-top:1px solid var(--edo-border);color:var(--edo-muted);font-size:12px;font-weight:600}.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}.span-2{grid-column:1/-1}.form-grid :deep(.ant-input-number){width:100%}.resource-select{display:grid;grid-template-columns:minmax(0,1fr) 34px;gap:8px}.resource-select>.ant-btn{padding:0}.runtime-option-copy{min-width:0;flex:1}.runtime-option-copy strong,.runtime-option-copy small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.runtime-option-copy small{color:var(--edo-muted);font-size:11px}.permission-note,.field-help{margin:-4px 0 13px;color:var(--edo-muted);font-size:12px}.kind-picker{display:grid!important;width:100%;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.kind-picker :deep(.ant-radio-button-wrapper){display:flex;width:100%;height:50px;align-items:center;gap:8px;padding:8px 38px 8px 11px;border:1px solid var(--edo-border)!important;border-radius:10px!important;background:var(--edo-surface);box-shadow:none!important;line-height:1.3}.kind-choice{position:relative;min-width:0}.kind-choice :deep(.deployment-field-help){position:absolute;z-index:2;right:10px;top:14px;margin:0}.kind-picker :deep(.ant-radio-button-wrapper>span:last-child){display:flex;align-items:center;gap:8px;min-width:0}.kind-picker :deep(.ant-radio-button-wrapper>span:last-child svg){width:24px;height:24px;flex:0 0 24px}.kind-picker :deep(.ant-radio-button-wrapper::before){display:none}.kind-picker :deep(.ant-radio-button-wrapper-checked){border-color:color-mix(in srgb,var(--edo-primary) 65%,var(--edo-border))!important;background:var(--edo-primary-soft)}.kind-picker :deep(.ant-radio-button-wrapper>svg){width:24px;height:24px;flex:0 0 24px}.kind-picker :deep(.ant-radio-button-wrapper span){min-width:0}.kind-picker :deep(.ant-radio-button-wrapper strong),.kind-picker :deep(.ant-radio-button-wrapper small){display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.kind-picker :deep(.ant-radio-button-wrapper small){margin-top:3px;color:var(--edo-muted);font-size:10px}.artifact-image-notice{margin-bottom:12px}.runtime-inputs{display:grid;gap:10px;margin-bottom:12px}.runtime-input-block{padding:13px 14px 2px;border:1px solid var(--edo-border);border-radius:10px;background:var(--edo-surface)}.runtime-input-block>header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:10px}.runtime-input-block>header span strong,.runtime-input-block>header span small{display:block}.runtime-input-block>header span small{margin-top:2px;color:var(--edo-muted);font-size:11px}.runtime-input-block>header>.ant-btn{height:24px;padding:0}.runtime-input-block>.ant-form-item{margin-bottom:12px}.docker-row{display:grid;align-items:center;gap:8px;margin-bottom:8px}.docker-port-input-row{grid-template-columns:minmax(0,1fr) 112px 112px 86px 32px}.docker-port-input-row :deep(.ant-input-number){width:100%}.docker-key-value-row{grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) 32px}.docker-volume-row{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr) auto 32px;gap:8px;margin-bottom:8px}.input-empty{margin:4px 0 10px;padding:12px;border:1px dashed var(--edo-border);border-radius:8px;color:var(--edo-muted);background:var(--edo-surface-soft);font-size:12px;text-align:center}.input-block-help{margin:4px 0 10px}.docker-advanced{border:1px solid var(--edo-border);border-radius:10px;background:var(--edo-surface-soft)}.docker-advanced :deep(.ant-collapse-header){align-items:center!important;padding:13px 14px!important;font-weight:650}.docker-advanced :deep(.ant-collapse-content-box){display:grid;gap:10px;padding:0 10px 10px!important}.health-toggle{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin:2px 0 12px}.health-toggle span strong,.health-toggle span small{display:block}.health-toggle span small{margin-top:3px;color:var(--edo-muted);font-size:11px}.health-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.health-grid :deep(.ant-input-number){width:100%}.compose-field-header{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:8px}.compose-import{display:flex;align-items:center;gap:8px;margin-bottom:10px}.compose-import span{color:var(--edo-text);font-size:14px}.file-input{display:none!important}.drawer-actions{display:flex;justify-content:flex-end;gap:8px}@media(max-width:760px){.form-grid,.kind-picker,.health-grid{grid-template-columns:1fr}.span-2{grid-column:auto}.docker-port-input-row,.docker-volume-row{grid-template-columns:1fr}.docker-key-value-row{grid-template-columns:1fr 32px}.docker-key-value-row>:nth-child(2){grid-column:1/-1}.compose-field-header{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:8px}.compose-import{align-items:center;flex-direction:row}}
+.form-section{margin-bottom:12px;padding:12px 14px 0;border:1px solid var(--edo-border);border-radius:8px;background:var(--edo-surface)}.form-section>header{display:flex;align-items:center;gap:10px;margin:-12px -14px 12px;padding:8px 14px;border-bottom:1px solid var(--edo-border);border-radius:8px 8px 0 0;background:color-mix(in srgb,var(--edo-primary) 6%,var(--edo-surface))}.form-section>header b{display:grid;width:26px;height:26px;flex:0 0 26px;place-items:center;border-radius:8px;color:var(--edo-primary);background:var(--edo-primary-soft)}.form-section>header strong{display:flex;align-items:center}.form-section>header small{margin-top:1px;color:var(--edo-muted);font-size:11px}.form-subtitle{margin:3px 0 12px;padding-top:12px;border-top:1px solid var(--edo-border);color:var(--edo-muted);font-size:12px;font-weight:600}.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}.span-2{grid-column:1/-1}.form-grid :deep(.ant-input-number){width:100%}.resource-select{display:grid;grid-template-columns:minmax(0,1fr) 34px;gap:8px}.resource-select>.ant-btn{padding:0}.runtime-option-copy{min-width:0;flex:1}.runtime-option-copy strong,.runtime-option-copy small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.runtime-option-copy small{color:var(--edo-muted);font-size:11px}.permission-note,.field-help{margin:-4px 0 13px;color:var(--edo-muted);font-size:12px}.kind-picker{display:grid!important;width:100%;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.kind-picker :deep(.ant-radio-button-wrapper){display:flex;width:100%;height:50px;align-items:center;gap:8px;padding:8px 38px 8px 11px;border:1px solid var(--edo-border)!important;border-radius:10px!important;background:var(--edo-surface);box-shadow:none!important;line-height:1.3}.kind-choice{position:relative;min-width:0}.kind-choice :deep(.deployment-field-help){position:absolute;z-index:2;right:10px;top:14px;margin:0}.kind-picker :deep(.ant-radio-button-wrapper>span:last-child){display:flex;align-items:center;gap:8px;min-width:0}.kind-picker :deep(.ant-radio-button-wrapper>span:last-child svg){width:24px;height:24px;flex:0 0 24px}.kind-picker :deep(.ant-radio-button-wrapper::before){display:none}.kind-picker :deep(.ant-radio-button-wrapper-checked){border-color:color-mix(in srgb,var(--edo-primary) 65%,var(--edo-border))!important;background:var(--edo-primary-soft)}.kind-picker :deep(.ant-radio-button-wrapper>svg){width:24px;height:24px;flex:0 0 24px}.kind-picker :deep(.ant-radio-button-wrapper span){min-width:0}.kind-picker :deep(.ant-radio-button-wrapper strong),.kind-picker :deep(.ant-radio-button-wrapper small){display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.kind-picker :deep(.ant-radio-button-wrapper small){margin-top:3px;color:var(--edo-muted);font-size:10px}.artifact-image-notice{margin-bottom:12px}.compose-field-header{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:8px}.compose-import{display:flex;align-items:center;gap:8px;margin-bottom:10px}.compose-import span{color:var(--edo-text);font-size:14px}.file-input{display:none!important}.drawer-actions{display:flex;justify-content:flex-end;gap:8px}@media(max-width:760px){.form-grid,.kind-picker{grid-template-columns:1fr}.span-2{grid-column:auto}.compose-field-header{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:8px}.compose-import{align-items:center;flex-direction:row}}
 </style>

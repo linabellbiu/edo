@@ -833,13 +833,15 @@ func sanitizeWorkflowNode(node *model.WorkflowNode, deploymentKinds ...model.Dep
 			node.Config.DeploymentOverride = nil
 		}
 	}
-	if source := node.Config.DeploymentSource; source != "" && (node.Type != model.WorkflowNodeDeploy || source != "inline" && source != "plan" || source == "plan" && node.Config.InlineDeploymentPlan != nil || source == "inline" && node.Config.DeploymentPlanID != "") {
+	if source := node.Config.DeploymentSource; source != "" && (node.Type != model.WorkflowNodeDeploy || source != "inline" && source != "plan" || source == "inline" && node.Config.DeploymentPlanID != "") {
 		slog.Warn("流水线部署来源无效", "operation", "workflow_deployment_source", "node_id", node.ID, "err", ErrInvalidWorkflow)
 		return ErrInvalidWorkflow
 	}
-	if node.Config.InlineDeploymentPlan != nil {
-		if node.Type != model.WorkflowNodeDeploy || node.Config.DeploymentPlanID != "" {
-			slog.Warn("流水线部署来源不能同时配置", "operation", "workflow_inline_deployment", "node_id", node.ID, "err", ErrInvalidWorkflow)
+	if inline := node.Config.InlineDeploymentPlan; inline != nil {
+		fromPlan := node.Config.DeploymentSource == "plan"
+		if node.Type != model.WorkflowNodeDeploy || fromPlan != (node.Config.DeploymentPlanID != "") ||
+			fromPlan && (inline.Kind == model.DeploymentPlanKubernetes || inline.DeploymentTarget == nil || !deploymentPlanSupportsTarget(inline.Kind, inline.DeploymentTarget.Platform)) {
+			slog.Warn("流水线部署快照与来源不匹配", "operation", "workflow_inline_deployment", "node_id", node.ID, "err", ErrInvalidWorkflow)
 			return ErrInvalidWorkflow
 		}
 		if err := normalizeInlineDeploymentPlan(node.Config.InlineDeploymentPlan, node.Config.ComposeSource); err != nil {
@@ -959,13 +961,13 @@ func (s *Service) validateWorkflowWithMode(
 	mode workflowValidationMode,
 ) []WorkflowIssue {
 	issues := workflowStructureIssues(source, stages)
+	deploymentPlanIDs, planCopies := workflowDeploymentSources(stages)
 	stages = enabledWorkflowStages(tagOnlyWorkflowStages(stages))
 	if schemaVersion != model.WorkflowSchemaVersion {
 		return []WorkflowIssue{{Code: "unsupported_schema_version", Message: "流水线结构版本无效"}}
 	}
 	tasks := workflowTasks(stages)
 	buildPlanIDs := make([]string, 0)
-	deploymentPlanIDs := make([]string, 0)
 	notificationChannelIDs := make([]string, 0)
 	for i := range tasks {
 		for _, rule := range tasks[i].Config.Notifications {
@@ -973,15 +975,8 @@ func (s *Service) validateWorkflowWithMode(
 				notificationChannelIDs = append(notificationChannelIDs, rule.ChannelID)
 			}
 		}
-		switch tasks[i].Type {
-		case model.WorkflowNodeBuild:
-			if tasks[i].Config.BuildPlanID != "" {
-				buildPlanIDs = append(buildPlanIDs, tasks[i].Config.BuildPlanID)
-			}
-		case model.WorkflowNodeDeploy:
-			if tasks[i].Config.DeploymentPlanID != "" {
-				deploymentPlanIDs = append(deploymentPlanIDs, tasks[i].Config.DeploymentPlanID)
-			}
+		if tasks[i].Type == model.WorkflowNodeBuild && tasks[i].Config.BuildPlanID != "" {
+			buildPlanIDs = append(buildPlanIDs, tasks[i].Config.BuildPlanID)
 		}
 	}
 	activeNotificationChannels := make(map[string]struct{}, len(notificationChannelIDs))
@@ -1061,9 +1056,17 @@ func (s *Service) validateWorkflowWithMode(
 		}
 	}
 	freezeWorkflowPlanDefaults(stages, activeDeploymentPlans, activeTargets)
+	invalidSources := make(map[string]bool)
+	for _, node := range planCopies {
+		if !validInlineDeploymentSource(ctx, application, node.Config, activeDeploymentPlans[node.Config.DeploymentPlanID]) {
+			s.logger.WarnContext(ctx, "流水线部署快照来源不可用", "operation", "workflow_deployment_snapshot_source", "node_id", node.ID, "deployment_plan_id", node.Config.DeploymentPlanID, "err", ErrInvalidDeploymentPlan)
+			issues = append(issues, WorkflowIssue{Code: "invalid_deployment_plan_source", Message: "原部署方案不可用，请重新选择同类型的通用部署方案", NodeID: node.ID})
+			invalidSources[node.ID] = true
+		}
+	}
 	tasks = workflowTasks(stages)
 	for i := range tasks {
-		if tasks[i].Type != model.WorkflowNodeDeploy || tasks[i].Config.InlineDeploymentPlan == nil {
+		if tasks[i].Type != model.WorkflowNodeDeploy || tasks[i].Config.InlineDeploymentPlan == nil || invalidSources[tasks[i].ID] {
 			continue
 		}
 		plan, target, err := s.resolveInlineDeploymentPlan(ctx, application, "", tasks[i])
@@ -1506,6 +1509,7 @@ func hasWorkflowIssue(issues []WorkflowIssue, code string) bool {
 
 func hasWorkflowSaveBlockingIssue(issues []WorkflowIssue) bool {
 	for _, code := range []string{
+		"invalid_deployment_plan_source",
 		"deployment_plan_environment_mismatch",
 		"deployment_plan_target_mismatch",
 		"deployment_override_permission_denied",
@@ -1838,6 +1842,8 @@ func (s *Service) newStageResolvedWorkflowRunWithDatabase(
 					managedWorkingDirectory := false
 					sourcePlanID := ""
 					if current.Config.InlineDeploymentPlan != nil {
+						// 来源已在逐主机展开前批量核验。运行继续使用任务和主机派生的独立身份。
+						sourcePlanID = current.Config.DeploymentPlanID
 						inlinePlan, inlineTarget, resolveErr := s.resolveInlineDeploymentPlan(variableContext, application, workflow.ID, *current, database)
 						if resolveErr != nil {
 							return resolveErr
