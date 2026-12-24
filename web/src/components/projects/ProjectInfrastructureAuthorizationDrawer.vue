@@ -16,6 +16,7 @@ const namespaceText = ref<Record<string, string>>({}), loading = ref(false), sav
 let openedSelectedProject = ''
 const selectedProject = () => { try { return localStorage.getItem('edo.project') || '' } catch { return '' } }
 let epoch = 0, disposed = false, reader: AbortController | undefined, writer: AbortController | undefined
+let submitted: InfrastructureAuthorizationInput | undefined
 const identity = () => JSON.stringify([auth.user?.id, auth.user?.department_id, auth.user?.project_id, auth.user?.is_superuser, [...(auth.user?.permissions || [])].sort(), props.projectId])
 const ready = computed(() => props.open && !!props.projectId && auth.authorizationState === 'ready' && !disposed)
 const pickerOpen = ref(false), hostSearch = ref(''), pendingHostIDs = ref<string[]>([])
@@ -47,10 +48,34 @@ function addHosts() {
   }
   closePicker()
 }
-function invalidate() { closePicker(); epoch++; reader?.abort(); writer?.abort(); reader = undefined; writer = undefined; loading.value = false; saving.value = false; preview.value = undefined; namespaceText.value = {}; error.value = ''; conflict.value = false; confirming.value = false }
+function invalidate() { closePicker(); epoch++; reader?.abort(); writer?.abort(); reader = undefined; writer = undefined; submitted = undefined; loading.value = false; saving.value = false; preview.value = undefined; namespaceText.value = {}; error.value = ''; conflict.value = false; confirming.value = false }
 function close() { if (!saving.value) { invalidate(); emit('update:open', false) } }
 function cancelConfirmation() { if (!saving.value) confirming.value = false }
-function current(version: number, key: string, controller: AbortController) { return ready.value && epoch === version && identity() === key && !controller.signal.aborted }
+function current(version: number, key: string, controller: AbortController) { return ready.value && epoch === version && identity() === key && selectedProject() === openedSelectedProject && !controller.signal.aborted }
+function finishSave(warning?: string) {
+  if (warning) message.warning(warning)
+  else message.success(text('saved'))
+  emit('saved')
+  invalidate()
+  emit('update:open', false)
+}
+function matchesSubmission(result: InfrastructureAuthorization, body: InfrastructureAuthorizationInput) {
+  if (result.mode !== 'independent' || result.revision === body.revision) return false
+  const hosts = new Set([...body.hosts, ...(body.added_host_ids ?? [])])
+  const clusters = new Map(body.clusters.map(row => [row.id, row]))
+  for (const host of result.hosts) {
+    if (host.selected && (!host.available || !hosts.delete(host.id))) return false
+  }
+  for (const cluster of result.clusters) {
+    if (!cluster.selected) continue
+    const expected = clusters.get(cluster.id)
+    if (!expected || !cluster.available || expected.all_namespaces !== cluster.all_namespaces) return false
+    const names = new Set(cluster.namespaces)
+    if (names.size !== expected.namespaces.length || !expected.namespaces.every(name => names.has(name))) return false
+    clusters.delete(cluster.id)
+  }
+  return !hosts.size && !clusters.size
+}
 async function load() {
   if (!ready.value || saving.value) return
   closePicker()
@@ -60,10 +85,16 @@ async function load() {
     const result = await getInfrastructureAuthorization(project, controller.signal)
     if (!current(version, key, controller)) return
     if (result.project_id !== project) { error.value = text('projectChanged'); return }
+    // 权限通知可能先于写入回执。只用新权限下的完整快照核对，不能重发写入或覆盖未确认的草稿。
+    if (submitted) {
+      if (matchesSubmission(result, submitted)) finishSave()
+      else error.value = text('writeUnknown')
+      return
+    }
     preview.value = result; namespaceText.value = Object.fromEntries(result.clusters.map(cluster => [cluster.id, cluster.namespaces.join('\n')]))
     conflict.value = false; confirming.value = false
   } catch (cause) { if (current(version, key, controller)) error.value = apiErrorMessage(cause) }
-  finally { if (reader === controller) { reader = undefined; loading.value = false } }
+  finally { if (reader === controller) { reader = undefined; submitted = undefined; loading.value = false } }
 }
 function namespaces(cluster: InfrastructureClusterGrant) { return [...new Set((namespaceText.value[cluster.id] || '').split(/[\s,，]+/).filter(Boolean))] }
 function namespaceError(cluster: InfrastructureClusterGrant) {
@@ -83,21 +114,27 @@ async function save() {
   const body: InfrastructureAuthorizationInput = { revision: preview.value.revision, hosts: preview.value.hosts.filter(host => host.selected).map(host => host.id), clusters: preview.value.clusters.filter(cluster => cluster.selected).map(cluster => ({ id: cluster.id, all_namespaces: cluster.all_namespaces, namespaces: cluster.all_namespaces ? [] : namespaces(cluster) })) }
   const added = preview.value.additional_hosts?.filter(host => host.selected).map(host => host.id)
   if (added?.length) body.added_host_ids = added
-  writer = controller; saving.value = true; error.value = ''
+  writer = controller; submitted = body; saving.value = true; error.value = ''
   try {
-    await saveInfrastructureAuthorization(project, body, controller.signal)
+    const response = await saveInfrastructureAuthorization(project, body, controller.signal)
     if (!current(version, key, controller)) return
-    message.success(text('saved')); emit('saved'); invalidate(); emit('update:open', false)
+    finishSave(response.status === 202 ? response.data.message : undefined)
   } catch (cause) {
-    if (current(version, key, controller)) { error.value = apiErrorMessage(cause); conflict.value = isMutationAcknowledged(cause) || isAxiosError(cause) && (!cause.response || cause.response.status === 409); if (isAxiosError(cause) && !cause.response) error.value = text('writeUnknown'); confirming.value = false }
-  } finally { if (writer === controller) { writer = undefined; saving.value = false } }
+    if (!current(version, key, controller)) return
+    if (isMutationAcknowledged(cause)) { finishSave(); return }
+    const unknown = isAxiosError(cause) && !cause.response
+    error.value = unknown ? text('writeUnknown') : apiErrorMessage(cause)
+    conflict.value = unknown || isAxiosError(cause) && cause.response?.status === 409
+    confirming.value = false
+  } finally { if (writer === controller) { writer = undefined; submitted = undefined; saving.value = false } }
 }
 watch([() => props.open, identity], () => { invalidate(); openedSelectedProject = selectedProject(); if (ready.value) void load() }, { immediate: true, flush: 'sync' })
 watch(() => auth.authorizationState, state => {
   if (state !== 'ready') {
     epoch++; reader?.abort(); reader = undefined; loading.value = false; confirming.value = false
-    if (writer) { writer.abort(); writer = undefined; saving.value = false; conflict.value = true; error.value = text('writeUnknown') }
-  } else if (props.open && !preview.value) void load()
+    if (writer) { writer.abort(); writer = undefined; saving.value = false; conflict.value = true }
+    if (submitted && state === 'unavailable') { submitted = undefined; error.value = text('writeUnknown') }
+  } else if (props.open && (!preview.value || submitted)) void load()
 }, { flush: 'sync' })
 function projectChanged() { if (props.open && selectedProject() !== openedSelectedProject) { invalidate(); emit('update:open', false) } }
 function storageChanged(event: StorageEvent) { if (!event.key || event.key === 'edo.project') projectChanged() }

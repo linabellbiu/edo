@@ -105,3 +105,61 @@ test('项目切换取消旧读取并清草稿，迟到旧项目响应不回填',
  first.resolve({data:snapshot('project-a')});await settle()
  assert.equal(h.state.preview.value.project_id,'project-b');assert.equal(h.requests.filter(row=>row.method==='put').length,0)
 })
+test('权限刷新中断写入时只读核对已生效的主机和命名空间，关闭抽屉',async t=>{
+ const pending=deferred()
+ const original=snapshot()
+ original.additional_hosts=[{id:'host-b',name:'新主机',selected:false,available:true}]
+ const saved=snapshot('project-a','independent')
+ saved.revision='b'.repeat(64)
+ saved.hosts.push({...original.additional_hosts[0],selected:true})
+ saved.clusters[0].namespaces=['dev','qa']
+ let reads=0
+ const h=harness(t,{get:async()=>({data:++reads===1?original:saved}),put:()=>pending.promise})
+ await settle()
+ h.state.pickerOpen.value=true
+ h.state.toggleHost('host-b',true)
+ h.state.addHosts()
+ h.state.namespaceText.value['cluster-a']='qa,dev'
+ h.state.requestSave()
+ const writing=h.state.save()
+ h.auth.authorizationState='checking'
+ assert.equal(h.requests[1].options.signal.aborted,true)
+ h.auth.authorizationState='ready'
+ await settle()
+ pending.reject(new axios.CanceledError())
+ await writing
+ assert.deepEqual(h.requests.map(row=>row.method),['get','put','get'])
+ assert.deepEqual(h.events,[['saved'],['update:open',false]])
+ assert.deepEqual(h.notifications,['projectInfrastructureAuthorization.saved'])
+})
+test('新版本的命名空间和提交不符，禁止误报成功，保留草稿',async t=>{
+ const pending=deferred()
+ let reads=0
+ const h=harness(t,{get:async()=>{
+  const data=snapshot('project-a','independent')
+  if(++reads>1) data.revision='c'.repeat(64)
+  return {data}
+ },put:()=>pending.promise})
+ await settle()
+ h.state.namespaceText.value['cluster-a']='qa'
+ const writing=h.state.save()
+ h.auth.authorizationState='checking'
+ h.auth.authorizationState='ready'
+ await settle()
+ pending.resolve({status:204})
+ await writing
+ assert.equal(h.state.namespaceText.value['cluster-a'],'qa')
+ assert.equal(h.state.canSave.value,false)
+ assert.equal(h.state.error.value,'projectInfrastructureAuthorization.writeUnknown')
+ assert.equal(h.events.length+h.notifications.length,0)
+ assert.deepEqual(h.requests.map(row=>row.method),['get','put','get'])
+})
+test('项目授权收到无正文成功回执时不误报写入结果未知',async t=>{
+ const h=harness(t,{mode:'independent',put:async()=>{throw new axios.AxiosError('已受理','EDO_MUTATION_ACKNOWLEDGED')}})
+ await settle()
+ h.state.preview.value.hosts[0].selected=false
+ await h.state.save()
+ assert.deepEqual(h.events,[['saved'],['update:open',false]])
+ assert.equal(h.state.error.value,'')
+ assert.equal(h.requests.filter(row=>row.method==='put').length,1)
+})

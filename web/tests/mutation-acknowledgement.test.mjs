@@ -13,6 +13,9 @@ function transport(){
  module.default.defaults.adapter=config=>{
   calls.push({method:config.method,path:config.url})
   if(config.method!=='get')return new Promise((resolve,reject)=>{pending={config,resolve,reject}})
+  if(config.url==='/hosts/host-a/project-authorization')return Promise.resolve({status:200,headers:{},config,data:{
+   host_id:'host-a',revision:'v1',projects:[{id:'project-b',name:'测试',department_name:'研发',inherited:false,selected:true}],
+  }})
   if(config.url==='/projects?scope=manage')return Promise.resolve({status:200,headers:{},config,data:{projects:[{id:'project-a',name:'复核后项目'}]}})
   if(config.url==='/projects/project-a')return Promise.resolve({status:200,headers:{},config,data:{project:{id:'project-a',name:'复核后项目'},members:[],users:[],permissions:[],roles:[],catalog:[]}})
   assert.ok(['/roles','/permissions','/projects','/projects?scope=assignable','/users?limit=200&offset=0','/users','/departments','/organization'].includes(config.url),'只允许固定的内存读取')
@@ -41,6 +44,29 @@ test('同身份 PUT 确认200后遇到旧授权epoch，应分类为无正文受�
  assert.equal(caught.request,undefined)
  assert.equal(JSON.stringify(caught).includes('synthetic-old-response-not-for-ui'),false)
  assert.equal(h.calls.length,1)
+})
+test('主机撤销项目时权限通知早于 PUT 204，确认已保存并关闭，不重放写入',async t=>{
+ const h=transport(),props=vue.reactive({host:{id:'host-a',name:'主机 A'},disabled:false})
+ const dialog=componentHarness('../src/components/projects/HostProjectsModal.vue',{props,modules:{
+  axios,'@/api/client':h.module,'@/api/resources':h.resources,
+ }})
+ t.after(dialog.stop)
+ await tick()
+ dialog.state.toggle('project-b',false)
+ await dialog.state.save()
+ assert.equal(dialog.state.confirming.value,true)
+ const writing=dialog.state.save()
+ await tick()
+ h.module.setAuthorizationFreshness(false)
+ props.disabled=true
+ h.module.setAuthorizationFreshness(true)
+ props.disabled=false
+ h.respond(204)
+ await writing
+ assert.equal(dialog.state.failure.value,'')
+ assert.deepEqual(dialog.notifications,[{kind:'success',value:'projectInfrastructureAuthorization.hostSaved'}])
+ assert.deepEqual(dialog.events.map(e=>e.name),['close'])
+ assert.equal(h.calls.filter(c=>c.method==='put').length,1)
 })
 test('真实 AccessView 保存遇到 changed→PUT200，不得显示普通失败或连接失败',async t=>{
  const h=view(t,'../src/views/AccessView.vue')

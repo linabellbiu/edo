@@ -58,22 +58,29 @@ async function save() {
     confirming.value = true
     return
   }
+  const hostID = props.host.id
   const controller = request = new AbortController()
   const body = { revision: snapshot.value.revision, add: added.value.map(row => row.id), remove: removed.value.map(row => row.id) }
+  let warning = ''
   saving.value = true
   try {
-    const response = await saveHostProjects(props.host.id, body, controller.signal)
-    if (controller.signal.aborted) return
-    if (response.status === 202) message.warning(response.data.message)
-    else message.success(text('hostSaved'))
-    emit('close')
+    const response = await saveHostProjects(hostID, body, controller.signal)
+    if (response.status === 202) warning = response.data.message
   } catch (error) {
-    if (controller.signal.aborted) return
-    confirming.value = false
-    failure.value = isAxiosError(error) && !error.response && !isMutationAcknowledged(error) ? text('writeUnknown') : apiErrorMessage(error)
+    if (controller.signal.aborted || props.host.id !== hostID) return
+    // 该接口提交事务后才通知权限变更。通知先到时只接收成功回执，不复用旧响应。
+    if (!isMutationAcknowledged(error)) {
+      confirming.value = false
+      failure.value = isAxiosError(error) && !error.response ? text('writeUnknown') : apiErrorMessage(error)
+      return
+    }
   } finally {
     if (controller === request) saving.value = false
   }
+  if (controller.signal.aborted || props.host.id !== hostID) return
+  if (warning) message.warning(warning)
+  else message.success(text('hostSaved'))
+  emit('close')
 }
 watch(() => props.disabled, disabled => {
   if (disabled && !saving.value) {

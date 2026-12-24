@@ -70,3 +70,51 @@ test('复核权限、切换主机期间不沿用旧目标', async t => {
   await state.save()
   assert.equal(calls.length, 1)
 })
+
+test('核验尚未结束时收到成功回执，关闭弹窗且不要求重提', async t => {
+  let reject
+  const { state, props, events, notifications, calls } = modal(t, () => new Promise((_, no) => { reject = no }))
+  await settle()
+  state.toggle('c', true)
+  const saving = state.save()
+  props.disabled = true
+  reject(new axios.AxiosError('已受理', 'EDO_MUTATION_ACKNOWLEDGED'))
+  await saving
+  assert.deepEqual(events.map(event => event.name), ['close'])
+  assert.equal(notifications[0].kind, 'success')
+  assert.equal(state.failure.value, '')
+  assert.equal(calls.filter(call => call.body).length, 1)
+})
+
+test('保存请求超时没有成功回执，保留选择，重读前禁止再次保存', async t => {
+  const { state, events, notifications, calls } = modal(t, () => { throw new axios.AxiosError('timeout', 'ECONNABORTED') })
+  await settle()
+  state.toggle('c', true)
+  await state.save()
+  await state.save()
+  assert.equal(state.failure.value, 'projectInfrastructureAuthorization.writeUnknown')
+  assert.equal(state.selected.value.has('c'), true)
+  assert.equal(calls.filter(call => call.body).length, 1)
+  assert.equal(events.length + notifications.length, 0)
+})
+
+test('切换主机后丢弃旧主机的成功回执，不关闭新弹窗', async t => {
+  let reject
+  const { state, props, events, notifications } = modal(t, () => new Promise((_, no) => { reject = no }))
+  await settle()
+  state.toggle('c', true)
+  const saving = state.save()
+  props.host = { id: 'host-B', name: '另一台' }
+  reject(new axios.AxiosError('已受理', 'EDO_MUTATION_ACKNOWLEDGED'))
+  await saving
+  assert.equal(events.length + notifications.length, 0)
+})
+
+test('授权已落库但策略通知失败，保留 202 提示', async t => {
+  const { state, events, notifications } = modal(t, () => ({ status: 202, data: { message: '授权已保存，请重新读取当前权限' } }))
+  await settle()
+  state.toggle('c', true)
+  await state.save()
+  assert.deepEqual(notifications, [{ kind: 'warning', value: '授权已保存，请重新读取当前权限' }])
+  assert.equal(events[0].name, 'close')
+})
