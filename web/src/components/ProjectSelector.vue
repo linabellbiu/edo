@@ -13,6 +13,7 @@ interface Project extends ProjectOptionSource {
   department_access: boolean
 }
 
+const props = defineProps<{ disabled?: boolean }>()
 const { t } = useI18n(), auth = useAuthStore()
 const selectID = `edo-project-${useId()}`
 const items = ref<Project[]>([]), selected = ref(''), loading = ref(false)
@@ -33,6 +34,7 @@ const options = computed(() => items.value.map(item => {
 }))
 let revision=0,disposed=false,mounted=false,projectContext:string|undefined,controller:AbortController|undefined
 const ready=()=>auth.authorizationState==='ready'
+const switchDisabled = computed(() => props.disabled || !ready())
 const subject=()=>JSON.stringify([auth.user?.id,auth.user?.department_id,auth.user?.project_id,auth.user?.is_superuser])
 const allowedListQueryValues: Record<string, Record<string, readonly string[]>> = {
  '/release-plans': { view: ['plans', 'runs'] },
@@ -126,12 +128,19 @@ function externalProjectChanged(event: StorageEvent) {
 }
 onMounted(()=>{mounted=true;void reload();window.addEventListener('edo:projects-changed',projectChanged);window.addEventListener('storage',externalProjectChanged)})
 onBeforeUnmount(()=>{disposed=true;mounted=false;reset();window.removeEventListener('edo:projects-changed',projectChanged);window.removeEventListener('storage',externalProjectChanged)})
-function change(id: string) { if (disposed||!ready()||id === selected.value||!items.value.some(item=>item.id===id)) return; localStorage.setItem('edo.project',id);projectContext=id;selected.value=id;cancelPending();window.location.assign(switchTarget(id)) }
+function change(id: string) {
+  if (disposed || switchDisabled.value || id === selected.value || !items.value.some(item => item.id === id)) return
+  localStorage.setItem('edo.project', id)
+  projectContext = id
+  selected.value = id
+  cancelPending()
+  window.location.assign(switchTarget(id))
+}
 </script>
 <template>
   <label :for="selectID" class="project-selector-label">{{ t('workspace.chooseProject') }}</label>
   <a-select :id="selectID" class="project-selector" :value="selected || undefined" :options="options"
-    :loading="loading" :disabled="!ready()" show-search option-filter-prop="label"
+    :loading="loading" :disabled="switchDisabled" show-search option-filter-prop="label"
     :dropdown-match-select-width="272" :dropdown-style="{maxWidth:'calc(100vw - 16px)'}"
     :placeholder="t('workspace.chooseProject')" :aria-label="t('workspace.chooseProject')"
     @change="(value:unknown)=>change(String(value))">

@@ -20,11 +20,44 @@ function harness(t, {authorization = 'ready', project = 'project-a', user = prof
     '@/api/resources': {apiErrorMessage: error => error.message},
     '@/api/client': {__esModule: true, default: {get: (path, config) => new Promise((resolve, reject) => requests.push({path, config, resolve: projects => resolve({data: {projects}}), reject}))}},
   }, {window, localStorage: {getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key)}}).default
-  scope.run(() => { state = component.setup({}, {expose() {}}) })
+  const props = vue.reactive({disabled: false})
+  scope.run(() => { state = component.setup(props, {expose() {}}) })
   const stop = () => { if (stopped) return; stopped = true; unmounts.forEach(callback => callback()); scope.stop() }
   t.after(stop)
-  return {state, auth, requests, notifications, locations, storage, listeners, stop, mount: () => mounts.forEach(callback => callback()), event: (name, value) => listeners.get(name)?.(value), refreshes: () => refreshes}
+  return {state, props, auth, requests, notifications, locations, storage, listeners, stop, mount: () => mounts.forEach(callback => callback()), event: (name, value) => listeners.get(name)?.(value), refreshes: () => refreshes}
 }
+
+test('平台页面禁用切换并拦截迟到的选择事件，返回后保留项目且无需重复加载', async t => {
+  const h = harness(t, {pathname: '/applications'})
+  h.mount()
+  h.requests[0].resolve([active(), active('project-b')])
+  await settle()
+  h.props.disabled = true
+  assert.equal(h.state.switchDisabled.value, true)
+  h.state.change('project-b')
+  assert.equal(h.state.selected.value, 'project-a')
+  assert.equal(h.storage.get('edo.project'), 'project-a')
+  assert.deepEqual(h.locations, [])
+  h.props.disabled = false
+  assert.equal(h.state.switchDisabled.value, false)
+  assert.equal(h.requests.length, 1)
+  h.state.change('project-b')
+  assert.equal(h.storage.get('edo.project'), 'project-b')
+  assert.deepEqual(h.locations, ['/applications'])
+})
+
+test('顶栏置灰时仍响应项目撤权并修正失效的选择', async t => {
+  const h = harness(t, {pathname: '/hosts'})
+  h.props.disabled = true
+  h.mount()
+  h.requests[0].resolve([active()])
+  await settle()
+  h.event('edo:projects-changed')
+  h.requests[1].resolve([active('project-b')])
+  await settle()
+  assert.equal(h.storage.get('edo.project'), 'project-b')
+  assert.deepEqual(h.locations, ['/hosts'])
+})
 
 test('项目选择器分开显示所属部门和当前账号的授权来源，授权变化后原位更新', async t => {
   const h = harness(t)

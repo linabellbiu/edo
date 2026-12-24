@@ -28,6 +28,21 @@ function harness() {
   return { auth, route, state, replacements, mounted, counts: () => ({ starts, stops }), stop() { unmounted.forEach(callback => callback()); scope.stop() } }
 }
 
+test('顶栏项目选择器跟随平台菜单，直接访问、子视图和返回交付页面时状态一致', t => {
+  const h = harness()
+  t.after(h.stop)
+  const visit = (path, disabled) => {
+    const url = new URL(path, 'https://edo.example')
+    Object.assign(h.route, {path: url.pathname, fullPath: path, query: Object.fromEntries(url.searchParams)})
+    assert.equal(h.state.projectSwitchDisabled.value, disabled, path)
+  }
+  for (const path of ['/organization', '/projects', '/settings?section=build-agents', '/system-monitor',
+    '/access', '/access?view=roles', '/access?view=audit', '/domains', '/hosts?view=clusters',
+    '/kubernetes', '/kubernetes?view=storage&resource=persistentvolumes', '/hosts/']) visit(path, true)
+  for (const path of ['/', '/applications', '/image-registries', '/pipeline-plans/editor', '/release-plans?view=runs']) visit(path, false)
+  assert.equal(h.auth.user.project_id, 'project-a')
+})
+
 test('撤权立即移除菜单、搜索、历史标签并离开无权当前页，不需要业务通知权限', () => {
   const h = harness()
   try {

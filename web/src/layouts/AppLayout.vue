@@ -103,6 +103,11 @@ const selectedKeys = computed(() => {
 })
 
 const currentNavItem = computed(() => flatNavigation().find((candidate) => candidate.path === selectedKeys.value[0]))
+// 同一页面的默认入口、子视图和详情共用顶栏切换状态，不改变当前项目及其授权。
+const fixedProjectPaths = new Set(flatNavigation(navigation.filter(section => section.disableProjectSwitch))
+  .map(item => item.path.split('?')[0]))
+const projectSwitchDisabled = computed(() => fixedProjectPaths.has(route.path.replace(/\/$/, '').toLowerCase()))
+
 function allowedHistoryPath(path: string) {
   const item = findNavigationItem(path)
   if (item) return allowed(item)
@@ -338,7 +343,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="header-actions">
-		  <ProjectSelector />
+          <ProjectSelector :disabled="projectSwitchDisabled" />
           <button class="header-search" type="button" @click="openSearch">
             <Search :size="17" /><span>{{ t('common.search') }}</span><kbd><Command :size="12" /> K</kbd>
           </button>

@@ -25,6 +25,7 @@ export interface NavBranch {
 
 export interface NavSection {
   label?: string
+  disableProjectSwitch?: boolean
   items?: NavItem[]
   branches?: NavBranch[]
 }
@@ -59,6 +60,7 @@ export const navigation: NavSection[] = [
   },
   {
     label: 'nav.platform',
+    disableProjectSwitch: true,
     branches: [
       { key: 'infrastructure', label: 'nav.infrastructure', icon: Container, items: [
         { label: 'nav.domains', path: '/domains', permissions: ['dns.read'], icon: Tags },
@@ -92,9 +94,9 @@ export const navigation: NavSection[] = [
   },
 ]
 
-export function flatNavigation() {
+export function flatNavigation(sections: NavSection[] = navigation) {
   const leaves = (items: NavItem[]): NavItem[] => items.flatMap(item => item.children ? leaves(item.children) : [item])
-  return navigation.flatMap((section) => [
+  return sections.flatMap((section) => [
     ...leaves(section.items ?? []),
     ...(section.branches ?? []).flatMap((branch) => leaves(branch.items)),
   ])
