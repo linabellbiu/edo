@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc'
 import { renderToString } from '@vue/server-renderer'
-import { Button } from 'ant-design-vue'
+import { Button, Segmented } from 'ant-design-vue'
 import ts from 'typescript'
 import * as vue from 'vue'
 
@@ -37,6 +37,7 @@ async function harness(t, { fail = false, permissions, superuser = false, platfo
     '@/stores/auth': { useAuthStore: () => ({ authorizationState: 'ready', user: { id: 'operator', department_id: 'department-a', project_id: 'project-a', is_superuser: superuser }, canAny: codes => superuser || codes.some(code => platformPermissions.includes(code)) }) },
     '@/components/PageToolbar.vue': { __esModule: true, default: wrapper }, '@/components/ResourceTable.vue': { __esModule: true, default: table },
     '@/components/ResourceDetailDrawer.vue': { __esModule: true, default: wrapper }, '@/components/PermissionPreview.vue': { __esModule: true, default: blank },
+    '@/components/projects/ProjectResourcesPanel.vue': { __esModule: true, default: { props: ['project'], setup(props) { return () => vue.h('section', { 'data-linked': props.project.id }) } } },
   }
   const descriptor = parse(readFileSync(new URL('../src/views/ProjectsView.vue', import.meta.url), 'utf8')).descriptor
   const script = compileScript(descriptor, { id: 'member-confirmation' })
@@ -61,6 +62,7 @@ async function harness(t, { fail = false, permissions, superuser = false, platfo
     buttons.length = 0
     const app = vue.createSSRApp({ ...component, setup: () => state })
     app.component('a-button', observedButton)
+    app.component('a-segmented', Segmented)
     app.component('a-tag', {setup(_props, {slots}) {return () => vue.h('span', slots.default?.())}})
     for (const name of ['input-search', 'input', 'alert', 'select', 'drawer', 'form', 'form-item', 'textarea', 'switch']) app.component(`a-${name}`, blank)
     return renderToString(app)
@@ -129,7 +131,8 @@ test('默认项目显示全局及原名称，普通兜底成员不显示管理�
   assert.ok(html.includes('全局')); assert.ok(html.includes('交付项目 A')); assert.ok(html.includes('默认项目'))
   assert.ok(!html.includes('旧元数据部门'))
   assert.ok(!html.includes('test-drawer-actions'), '没有管理操作时不产生空工具栏')
-  for (const label of ['添加成员', '移除成员', '编辑', 'projectAuthorization.title', 'projectResources.entry']) {
+  assert.doesNotMatch(html, /projectResources\.title|data-linked/)
+  for (const label of ['添加成员', '移除成员', '编辑', 'projectAuthorization.title']) {
     assert.equal(h.buttons.some(item => item.label === label), false, label)
   }
   h.state.member.user_id = 'member-a'
@@ -140,9 +143,11 @@ test('默认项目显示全局及原名称，普通兜底成员不显示管理�
 test('默认项目资源查看单独授权，不混同全局管理或成员写权限', async t => {
   const h = await harness(t, {platformPermissions: ['project.resource.read']})
   h.state.selected.value.project.is_default = true
-  await h.click('projectResources.entry')
-  assert.equal(h.state.resourcesOpen.value, true)
-  assert.equal(h.state.resourcesProject.value.id, 'project-a')
+  const html = await h.render()
+  assert.match(html, /projectResources\.title/)
+  assert.doesNotMatch(html, /data-linked|projectInfrastructureAuthorization\.title/)
+  h.state.detailTab.value = 'resources'
+  assert.match(await h.render(), /data-linked="project-a"/)
   h.state.edit(h.state.selected.value.project)
   assert.equal(h.state.formOpen.value, false)
   assert.deepEqual(h.requests, [])
@@ -150,8 +155,7 @@ test('默认项目资源查看单独授权，不混同全局管理或成员写�
 
 test('项目选择存储不可用时仍可管理成员，不展示资源入口', async t => {
   const h = await harness(t, {superuser: true, storage: { getItem() { throw new Error('存储不可用') } }})
-  await h.render()
-  assert.equal(h.buttons.some(item => item.label === 'projectResources.entry'), false)
+  assert.doesNotMatch(await h.render(), /projectResources\.title|data-linked/)
   assert.ok(h.buttons.some(item => item.label === '移除成员'))
 })
 test('超管可配置默认项目授权但也不能手动固化自动成员', async t => {

@@ -14,7 +14,7 @@ import ResourceTable from '@/components/ResourceTable.vue'
 import ResourceDetailDrawer from '@/components/ResourceDetailDrawer.vue'
 import PermissionPreview from '@/components/PermissionPreview.vue'
 import ApplicationProjectAssignmentModal from '@/components/ApplicationProjectAssignmentModal.vue'
-import ProjectResourcesDrawer from '@/components/ProjectResourcesDrawer.vue'
+import ProjectResourcesPanel from '@/components/projects/ProjectResourcesPanel.vue'
 import ProjectInfrastructureAuthorizationDrawer from '@/components/projects/ProjectInfrastructureAuthorizationDrawer.vue'
 interface Project extends ResourceRecord {id:string;name:string;description:string;department_id:string;department_name?:string;is_active:boolean;is_default:boolean;can_enter?:boolean;can_inspect?:boolean;can_view_resources?:boolean;updated_at:string}
 interface Role {id:string;display_name:string;permissions:string[]}
@@ -23,7 +23,10 @@ interface ProjectDepartment {id:string;name:string;is_active:boolean;assigned:bo
 interface Detail {project:Project;members:Member[];departments:ProjectDepartment[];users:Array<{id:string;username:string;nickname:string;department_name?:string}>;roles:Role[];permissions:string[];catalog:Array<{code:string;resource:string;resource_name:string;action:string;action_name:string;description:string}>}
 const {t}=useI18n(),auth=useAuthStore()
 const rows=ref<Project[]>([]),departments=ref<Array<{id:string;name:string}>>([]),query=ref(''),loading=ref(false),saving=ref(false),open=ref(false),formOpen=ref(false),editingID=ref(''),selected=ref<Detail|null>(null)
-const assignmentOpen=ref(false),resourcesOpen=ref(false),resourcesProject=ref<Project>()
+const assignmentOpen=ref(false)
+const detailTab=ref<'members'|'resources'>('members')
+const resourcesPanel=ref<InstanceType<typeof ProjectResourcesPanel>>()
+const resourcesSaving=computed(()=>!!resourcesPanel.value?.saving)
 const infrastructureOpen=ref(false),infrastructureProjectID=ref('')
 const infrastructureSavedHandler=ref<()=>void>(()=>{})
 let infrastructureEpoch=0
@@ -40,11 +43,15 @@ function showInfrastructureAuthorization(){
 }
 const canManageProject=(project:Project)=>!project.is_default||!!auth.user?.is_superuser
 function readProject(){try{return localStorage.getItem('edo.project')||''}catch{return ''}}
-function canViewResources(project:Project){
- return auth.authorizationState==='ready'&&project.is_active&&project.can_view_resources===true&&auth.canAny(['project.resource.read'])
-  &&project.id===auth.user?.project_id&&project.id===readProject()
-}
-function showResources(project:Project){if(!canViewResources(project))return;resourcesProject.value={...project};resourcesOpen.value=true}
+// 资源查看资格由管理目录返回，详情中的成员管理权限不能替代它。
+const resourcesProject=computed(()=>{
+ const project=selected.value?.project
+ if(!open.value||!project?.is_active||project.id!==auth.user?.project_id||project.id!==readProject())return
+ const row=rows.value.find(item=>item.id===project.id)
+ if(!row?.is_active||row.can_inspect===false||row.can_view_resources!==true||auth.authorizationState==='unavailable'||!auth.canAny(['project.resource.read']))return
+ return project
+})
+watch(()=>resourcesProject.value?.id,()=>{detailTab.value='members'},{flush:'sync'})
 const canAssignApplications=computed(()=>auth.authorizationState==='ready'&&auth.canAny(['application.assign'])&&auth.canAny(['application.read']))
 const form=reactive({name:'',description:'',department_id:'',is_active:true}),member=reactive({user_id:''})
 const departmentID=ref('')
@@ -347,7 +354,7 @@ function useProject(item:Project){
 }
 watch([()=>auth.authorizationState,identity],([state,scope],[previous,oldScope])=>{
  if(state==='checking'||state==='unavailable'||scope!==oldScope){loadController?.abort();loadController=undefined;loadRevision++;loading.value=false;detailController?.abort();detailController=undefined;revision++}
- if(scope!==oldScope){savedDetailID='';closeDetail();formOpen.value=false;assignmentOpen.value=false;resourcesOpen.value=false;resourcesProject.value=undefined;rows.value=[];departments.value=[]}
+ if(scope!==oldScope){savedDetailID='';closeDetail();formOpen.value=false;assignmentOpen.value=false;rows.value=[];departments.value=[]}
  else if(state==='checking'||state==='unavailable')pauseAuthorization()
  if(authorizationAvailable()&&(previous==='checking'||previous==='unavailable'||scope!==oldScope)){refreshSavedDetail();void load()}
  if(state==='ready'&&authorizationOpen.value&&(!authorizationSnapshot.value||authorizationReloadPending))void loadAuthorization()
@@ -357,18 +364,26 @@ onMounted(load)
 </script>
 <template><section><div class="vben-card projects-card"><PageToolbar><template #filters><a-input-search v-model:value="query" class="workspace-search" allow-clear :placeholder="t('workspace.search')" :aria-label="t('workspace.search')"/></template><a-button @click="load" :aria-label="t('workspace.refresh')" :class="{ 'is-busy': loading }" :aria-busy="loading"><RefreshCw :size="15"/></a-button><a-button v-if="canAssignApplications" @click="assignmentOpen=true"><FolderInput :size="15" aria-hidden="true"/>{{t('applicationAssignment.title')}}</a-button><a-button v-if="auth.canAny(['project.create'])" type="primary" @click="edit()"><Plus :size="15"/>{{t('workspace.create')}}</a-button></PageToolbar><ResourceTable :rows="filtered" :columns="columns" :loading="loading" :details="false"><template #cell-name="{row}"><button v-if="row.can_inspect!==false" class="project-name" @click="detail(String(row.id))">{{row.name}}</button><strong v-else>{{row.name}}</strong><a-tag v-if="row.is_default" class="default-tag">{{t('workspace.default')}}</a-tag><p class="muted">{{row.description||'—'}}</p></template><template #cell-department_id="{row}">{{row.is_default?t('workspace.global'):row.department_name||departments.find(item=>item.id===row.department_id)?.name||auth.user?.department_name||'—'}}</template><template #cell-is_active="{row}"><a-tag :color="row.is_active?'success':'default'">{{row.is_active?t('workspace.enabled'):t('workspace.disabled')}}</a-tag></template><template #cell-updated_at="{row}"><time>{{new Date(String(row.updated_at)).toLocaleString()}}</time></template><template #actions="{row}">
   <a-button v-if="row.can_inspect!==false" size="small" @click="detail(String(row.id))">{{t('workspace.details')}}</a-button>
-  <a-button v-if="canViewResources(row as Project)" size="small" class="edo-button-soft" @click="showResources(row as Project)">{{t('projectResources.entry')}}</a-button>
   <a-button v-if="row.is_active&&row.can_enter" size="small" :disabled="auth.authorizationState!=='ready'" @click="useProject(row as Project)">{{t('workspace.useProject')}}</a-button>
 </template></ResourceTable></div>
-<ProjectResourcesDrawer v-if="resourcesOpen" v-model:open="resourcesOpen" :project="resourcesProject"/>
 <ApplicationProjectAssignmentModal v-if="assignmentOpen" v-model:open="assignmentOpen" @completed="load"/>
-<ResourceDetailDrawer v-model:open="open" :title="selected?.project.name" @close="closeDetail">
- <template v-if="hasDetailActions" #actions>
-  <a-button v-if="canReadInfrastructureAuthorization" @click="showInfrastructureAuthorization">{{t('projectInfrastructureAuthorization.title')}}</a-button>
-  <a-button v-if="selected&&can('project.update')" @click="edit(selected.project)">{{t('workspace.edit')}}</a-button>
-  <a-button v-if="selected&&!selected.project.is_default&&can('project.delete')" danger @click="remove(selected.project)">{{t('workspace.remove')}}</a-button>
+<ResourceDetailDrawer v-model:open="open" :title="selected?.project.name" :closable="!resourcesSaving" :mask-closable="!resourcesSaving" :keyboard="!resourcesSaving" @close="closeDetail">
+ <template v-if="resourcesProject||hasDetailActions" #actions>
+  <a-segmented v-if="resourcesProject" v-model:value="detailTab" :aria-label="t('workspace.details')"
+   :disabled="resourcesSaving||!authorizationAvailable()" :options="[
+    {value:'members',label:t('workspace.membersAndPermissions')},
+    {value:'resources',label:t('projectResources.title')},
+   ]"/>
+  <div v-if="hasDetailActions" class="project-detail-actions">
+   <a-button v-if="canReadInfrastructureAuthorization" :disabled="resourcesSaving" @click="showInfrastructureAuthorization">{{t('projectInfrastructureAuthorization.title')}}</a-button>
+   <div v-if="selected" class="project-edit-actions">
+    <a-button v-if="can('project.update')" :disabled="resourcesSaving" @click="edit(selected.project)">{{t('workspace.edit')}}</a-button>
+    <a-button v-if="!selected.project.is_default&&can('project.delete')" :disabled="resourcesSaving" danger @click="remove(selected.project)">{{t('workspace.remove')}}</a-button>
+   </div>
+  </div>
  </template>
- <template v-if="selected">
+ <ProjectResourcesPanel v-if="resourcesProject&&detailTab==='resources'" ref="resourcesPanel" :project="resourcesProject" @dismiss="detailTab='members'"/>
+ <template v-else-if="selected">
   <section v-if="hasDetailPermission('project.member.update')&&!selected.project.is_default" class="resource-detail-section">
    <h4>{{t('workspace.assignedDepartments')}}</h4>
    <div v-if="selected.project.is_active" class="member-add">
@@ -418,7 +433,7 @@ onMounted(load)
    </template>
    <a-alert v-else :message="t('workspace.noMemberAccess')" type="info"/>
   </section>
-  <section class="resource-detail-section"><h4>{{t('workspace.effective')}}</h4><PermissionPreview :codes="selected.permissions" :catalog="selected.catalog"/></section>
+  <section class="resource-detail-section project-effective"><h4>{{t('workspace.effective')}}</h4><PermissionPreview :codes="selected.permissions" :catalog="selected.catalog"/></section>
  </template>
 </ResourceDetailDrawer>
 <ProjectInfrastructureAuthorizationDrawer v-if="infrastructureOpen&&infrastructureProjectID===selected?.project.id" v-model:open="infrastructureOpen" :project-id="infrastructureProjectID" @saved="infrastructureSavedHandler"/>
@@ -496,6 +511,11 @@ onMounted(load)
 <a-drawer v-model:open="formOpen" :title="editingID?t('workspace.edit'):t('workspace.create')" width="min(620px, 94vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving"><a-form layout="vertical" :disabled="!authorizationAvailable()||saving" @finish="save"><a-form-item :label="t('workspace.name')" required><a-input v-model:value="form.name" :maxlength="96"/></a-form-item><a-form-item :label="t('workspace.projectOwnerDepartment')"><a-select v-if="auth.user?.is_superuser&&!editingID" v-model:value="form.department_id" :options="departments.map(item=>({value:item.id,label:item.name}))"/><a-input v-else :value="rows.find(item=>item.id===editingID)?.is_default?t('workspace.global'):departments.find(item=>item.id===form.department_id)?.name||rows.find(item=>item.department_id===form.department_id)?.department_name||auth.user?.department_name" disabled/></a-form-item><a-form-item :label="t('workspace.descriptionField')"><a-textarea v-model:value="form.description" :maxlength="255" :rows="3"/></a-form-item><a-form-item v-if="editingID" :label="t('workspace.status')"><a-switch v-model:checked="form.is_active" :disabled="selected?.project.is_default"/></a-form-item></a-form><template #footer><div class="drawer-actions"><a-button :disabled="saving" @click="formOpen=false">{{t('workspace.cancel')}}</a-button><a-button type="primary" :loading="saving" :disabled="!authorizationAvailable()" @click="save">{{t('workspace.save')}}</a-button></div></template></a-drawer></section></template>
 <style scoped>
 .member-add,.assigned-departments,.department-grant{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.project-detail-actions,.project-edit-actions{display:flex;align-items:center;gap:8px}
+.project-detail-actions{flex-wrap:wrap;justify-content:flex-end;margin-inline-start:auto}
+.project-edit-actions:empty{display:none}
+.project-effective :deep(.permission-search .ant-input-search){min-width:0}
+.project-effective :deep(.permission-search>span:last-child){white-space:nowrap}
 .member-add{margin:10px 0}
 .member-add .ant-select{min-width:0;flex:1;max-width:420px}
 .department-grant{background:var(--edo-surface-soft);border-radius:6px;padding:2px 6px 2px 10px;max-width:100%;overflow-wrap:anywhere;font-size:13px;min-height:32px}
@@ -515,8 +535,19 @@ onMounted(load)
  .project-members.has-grants :deep(.ant-tag){margin:0}
 }
 
-@media(max-width:760px){
- .projects-card :deep(.resource-row-actions){width:max-content;max-width:min(48vw,200px);flex-wrap:wrap}
+.projects-card{container-type:inline-size}
+@container (max-width:640px){
+ .projects-card :deep(.resource-table),.projects-card :deep(thead),.projects-card :deep(tbody){display:block}
+ .projects-card :deep(tr){display:grid;grid-template-columns:minmax(0,1fr) auto auto}
+ .projects-card :deep(th),.projects-card :deep(td){width:auto!important;min-width:0;max-width:none;height:auto;padding:8px 12px;align-content:center;overflow-wrap:anywhere}
+ .projects-card :deep(th:not(:first-child):not(:last-child)){display:none}
+ .projects-card :deep(th:first-child),.projects-card :deep(td:first-child){grid-column:1 / 3}
+ .projects-card :deep(.table-actions){grid-area:1 / 3}
+ .projects-card :deep(td:first-child),.projects-card :deep(.table-actions){border-bottom:0;padding-bottom:0}
+ .projects-card :deep(.resource-row-actions){max-width:46cqw;flex-wrap:wrap}
+ .projects-card :deep(td:nth-child(n+2):not(.table-actions)){font-size:12px;color:var(--edo-muted)}
+ .projects-card .project-name{overflow-wrap:anywhere;text-align:start}
+ .projects-card time{display:block;max-width:46cqw;text-align:end}
 }
 .permission-diagnosis{display:flex;flex-wrap:wrap;gap:8px;margin-block:10px;align-items:center}
 .permission-diagnosis .ant-select{flex:1 1 180px;min-width:0;max-width:100%}

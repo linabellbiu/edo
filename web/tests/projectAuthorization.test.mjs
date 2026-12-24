@@ -11,8 +11,10 @@ import { loadFrontend } from './acceptanceHarness.mjs'
 
 const { projectAuthorizationZh } = loadFrontend('../src/locales/projectAuthorization.ts')
 const { workspaceZh } = loadFrontend('../src/locales/workspace.ts')
+const { projectResourcesZh } = loadFrontend('../src/locales/projectResources.ts')
 const { projectInfrastructureAuthorizationZh } = loadFrontend('../src/locales/projectInfrastructureAuthorization.ts')
 const translate = (key, params = {}) => {
+  if (key.startsWith('projectResources.')) return projectResourcesZh[key.split('.')[1]] || key
   const text = key.startsWith('projectInfrastructureAuthorization.') ? projectInfrastructureAuthorizationZh[key.slice('projectInfrastructureAuthorization.'.length)] : key.startsWith('projectAuthorization.') ? projectAuthorizationZh[key.slice(21)] : workspaceZh[key.replace('workspace.', '')]
   return (text || key).replace(/\{(\w+)\}/g, (part, name) => params[name] ?? part)
 }
@@ -65,7 +67,7 @@ async function harness(t, { mode = 'inherited', get, getDetail, getProjects, put
     '@/components/ResourceDetailDrawer.vue': { __esModule: true, default: wrapper },
     '@/components/PermissionPreview.vue': { __esModule: true, default: blank },
     '@/components/ApplicationProjectAssignmentModal.vue': { __esModule: true, default: blank },
-    '@/components/ProjectResourcesDrawer.vue': { __esModule: true, default: blank },
+    '@/components/projects/ProjectResourcesPanel.vue': { __esModule: true, default: { props: ['project'], setup(props) { return () => vue.h('section', { 'data-resource-project': props.project.id }) } } },
     '@/components/projects/ProjectInfrastructureAuthorizationDrawer.vue': { __esModule: true, default: { props: ['open', 'projectId'], emits: ['update:open', 'saved'], setup(props, { emit }) { infrastructure.push({ props, saved: () => emit('saved'), close: () => emit('update:open', false) }); return () => vue.h('aside', { 'data-project': props.projectId }) } } },
   }
   const component = loadFrontend('../src/views/ProjectsView.vue', modules, {
@@ -88,6 +90,14 @@ async function harness(t, { mode = 'inherited', get, getDetail, getProjects, put
     buttons.length = 0; selects.length = 0; forms.length = 0; infrastructure.length = 0
     const app = vue.createSSRApp({ ...component, setup: () => state })
     app.component('a-button', observedButton); app.component('a-drawer', drawer)
+    app.component('a-segmented', {
+      props: ['value', 'options', 'disabled'], emits: ['update:value'],
+      setup(props, { emit }) {
+        return () => vue.h('div', props.options.map(option => vue.h(observedButton, {
+          disabled: props.disabled, 'aria-pressed': option.value === props.value, onClick: () => emit('update:value', option.value),
+        }, () => option.label)))
+      },
+    })
     for (const name of ['form-item', 'collapse', 'collapse-panel', 'tag']) app.component(`a-${name}`, wrapper)
     app.component('a-form', { props: ['disabled'], setup(props, { slots }) { forms.push(props); return () => vue.h('form', slots.default?.()) } })
     for (const name of ['input-search', 'input', 'textarea', 'switch', 'empty', 'alert']) app.component(`a-${name}`, blank)
@@ -517,11 +527,17 @@ test('全局默认项目只显示标识，超管和保留旧权限的用户都�
     for (const label of ['进入项目', '详情']) {
       assert.equal(h.buttons.filter(button => button.label === label).length, 2, label)
     }
-    assert.equal(h.buttons.filter(button => button.label === 'projectResources.entry').length, 1)
-    h.state.showResources(getProjects()[1])
-    assert.equal(h.state.resourcesOpen.value,false)
-    await h.click('projectResources.entry')
-    assert.equal(h.state.resourcesProject.value.id, 'global')
+    assert.equal(h.buttons.some(button => ['资源','关联资源','projectResources.entry'].includes(button.label)), false)
+    await h.state.detail('ordinary')
+    assert.doesNotMatch(await h.render(), /关联资源|data-resource-project/)
+    await h.state.detail('global')
+    assert.match(await h.render(), /关联资源/)
+    assert.doesNotMatch(await h.render(), /data-resource-project/)
+    await h.click('关联资源')
+    assert.match(await h.render(), /data-resource-project="global"/)
+    await h.click('成员与权限')
+    assert.doesNotMatch(await h.render(), /data-resource-project/)
+    assert.match(await h.render(), /我的有效权限/)
     assert.equal(h.confirmations.length, 0)
     assert.ok(h.requests.every(item => item.method === 'get'))
   }
@@ -534,11 +550,33 @@ test('管理目录和旧权限不赋予项目进入、详情或资源权限', as
   })
   h.state.closeDetail()
   await h.state.load()
-  assert.doesNotMatch(await h.render(), /进入项目|详情|projectResources\.entry|设为全局默认/)
+  assert.doesNotMatch(await h.render(), /进入项目|详情|关联资源|设为全局默认/)
   const [project] = h.state.rows.value
   await h.state.detail(project.id)
-  h.state.showResources(project)
   h.state.useProject(project)
   assert.equal(h.requests.some(item => item.path.includes('restricted')), false)
-  assert.equal(h.state.resourcesOpen.value, false)
+  assert.equal(h.state.resourcesProject.value, undefined)
+})
+
+test('当前项目按管理目录授予资源查看资格，关闭、切换和撤权都退出关联资源', async t => {
+  const h = await harness(t, {
+    platform: ['project.resource.read'],
+    getProjects: () => [{ id: 'project/a', name: '交付项目', is_active: true, can_enter: true, can_inspect: true, can_view_resources: true }],
+  })
+  await h.state.load()
+  await h.click('详情')
+  await h.click('关联资源')
+  assert.match(await h.render(), /data-resource-project="project\/a"/)
+  h.state.closeDetail()
+  await h.click('详情')
+  assert.equal(h.state.detailTab.value, 'members')
+  await h.click('关联资源')
+  h.state.rows.value[0].can_view_resources = false
+  assert.doesNotMatch(await h.render(), /关联资源|data-resource-project/)
+  h.state.rows.value[0].can_view_resources = true
+  assert.equal(h.state.detailTab.value, 'members')
+  await h.click('关联资源')
+  h.auth.user.project_id = 'other'
+  assert.equal(h.state.open.value, false)
+  assert.doesNotMatch(await h.render(), /关联资源|data-resource-project/)
 })
