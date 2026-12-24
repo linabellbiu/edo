@@ -212,6 +212,145 @@ test('快捷方案与任务同一次提交，重名保留弹窗和名称，成�
   }
 })
 
+test('仅保存了自定义来源的任务可原位补选 Compose，保留任务身份且打开时不写回', async t => {
+  const h = harness(t, { publicMode: true })
+  const { state } = h
+  const task = { id: 'deploy', type: 'deploy', name: '灰度发布', disabled: true, config: {
+    deployment_source: 'inline', description: '保留说明', notifications: [{ channel_id: 'team' }],
+  } }
+  state.loadGraph({ ...state.workflow.value, stages: [{ id: 'publish', name: '发布', tasks: [task] }] }, [])
+  state.selectNode(task.id)
+  await h.advance(2000)
+  assert.equal(state.dirty.value, false)
+  assert.equal(h.requests.length, 0)
+  state.startInlineDeployment('compose_stack')
+  await h.advance(2000)
+  assert.equal(h.requests.length, 1)
+  const saved = h.requests[0].payload.stages[0].tasks[0]
+  assert.equal(saved.id, task.id)
+  assert.equal(saved.name, task.name)
+  assert.equal(saved.disabled, true)
+  assert.equal(saved.config.description, task.config.description)
+  assert.deepEqual(saved.config.notifications, task.config.notifications)
+  assert.equal(saved.config.inline_deployment_plan.kind, 'compose_stack')
+  assert.equal(saved.config.inline_deployment_plan.deployment_target.platform, 'ssh')
+  assert.deepEqual(saved.config.compose_source, { kind: 'repository', path: '' })
+  assert.equal(saved.config.deployment_plan_id, undefined)
+  h.succeed(0)
+  await h.flush()
+  state.loadGraph(state.workflow.value, [])
+  state.selectNode(task.id)
+  state.startInlineDeployment('script')
+  assert.equal(state.selectedNode.value.config.inline_deployment_plan.kind, 'compose_stack')
+  assert.equal(state.dirty.value, false)
+})
+
+test('仅切换到方案库不丢失自定义配置，未选择时的自动保存仍保留原脚本', async t => {
+  const h = harness(t)
+  const { state } = h
+  const task = state.createTaskNode('deploy')
+  task.config.inline_deployment_plan.script = 'echo keep'
+  state.stages.value[0].tasks.push(task)
+  state.selectNode(task.id)
+  state.changeDeploymentSource('plan')
+  assert.equal(state.deploymentSource(state.selectedNode.value), 'plan')
+  state.requestTaskSave()
+  assert.equal(state.deploymentShortcutTaskID.value, '')
+  await h.advance(2000)
+  assert.equal(h.requests.length, 0)
+  state.updateSelectedNode({ name: '新任务名' })
+  await h.advance(2000)
+  const saved = h.requests[0].payload.stages[0].tasks[1]
+  assert.equal(saved.name, '新任务名')
+  assert.equal(saved.config.inline_deployment_plan.script, 'echo keep')
+  assert.equal(saved.config.deployment_source, 'inline')
+  h.succeed(0)
+  await h.flush()
+  state.closePanel()
+  state.selectNode(task.id)
+  assert.equal(state.deploymentSource(state.selectedNode.value), 'inline')
+  assert.equal(state.selectedNode.value.config.inline_deployment_plan.script, 'echo keep')
+})
+
+test('方案未加载时尝试自定义不解除原关联，确认类型后才替换，切回时恢复原覆盖', async t => {
+  const h = harness(t, { permissions: ['workflow.read', 'workflow.update', 'deployment_plan.read'] })
+  const { state } = h
+  const config = { deployment_source: 'plan', deployment_plan_id: 'linked', deployment_override: { kubernetes: { replicas: 3 } } }
+  state.stages.value[0].tasks.push({ id: 'deploy', name: '生产发布', type: 'deploy', config })
+  state.selectNode('deploy')
+  state.changeDeploymentSource('inline')
+  assert.equal(state.deploymentSource(state.selectedNode.value), 'inline')
+  await h.advance(2000)
+  assert.equal(h.requests.length, 0)
+  assert.deepEqual(state.selectedNode.value.config, config)
+  state.changeDeploymentSource('plan')
+  assert.equal(state.dirty.value, false)
+  assert.equal(state.deploymentSource(state.selectedNode.value), 'plan')
+  state.changeDeploymentSource('inline')
+  state.projectDeploymentPlans.value = [{ id: 'linked', name: '已加载', kind: 'kubernetes', is_active: true }]
+  state.startInlineDeployment('script')
+  assert.equal(state.selectedNode.value.config.inline_deployment_plan.kind, 'script')
+  assert.equal(state.selectedNode.value.config.deployment_plan_id, undefined)
+  assert.equal(state.selectedNode.value.config.deployment_override, undefined)
+  state.changeDeploymentSource('plan')
+  assert.equal(state.selectedNode.value.config.deployment_plan_id, 'linked')
+  assert.deepEqual(state.selectedNode.value.config.deployment_override, config.deployment_override)
+})
+
+test('撤权后清理待选来源，不能继续初始化空任务', t => {
+  const h = harness(t)
+  const { state } = h
+  state.stages.value[0].tasks.push({ id: 'deploy', name: '测试', type: 'deploy', config: { deployment_source: 'plan' } })
+  state.selectNode('deploy')
+  state.changeDeploymentSource('inline')
+  h.auth.user.permissions = ['workflow.read']
+  state.startInlineDeployment('kubernetes')
+  assert.equal(state.dirty.value, false)
+  assert.equal(state.pendingDeploymentSource.value, undefined)
+  assert.equal(state.selectedNode.value, null)
+  assert.equal(h.requests.filter(request => request.method !== 'get').length, 0)
+})
+
+test('未完成的库方案可切到自定义 Kubernetes，沿用新任务默认配置', t => {
+  const { state } = harness(t)
+  state.stages.value[0].tasks.push({ id: 'deploy', name: '测试', type: 'deploy', config: { deployment_source: 'plan' } })
+  state.selectNode('deploy')
+  state.changeDeploymentSource('inline')
+  state.startInlineDeployment('kubernetes')
+  const plan = state.selectedNode.value.config.inline_deployment_plan
+  assert.equal(plan.deployment_target.platform, 'kubernetes')
+  assert.equal(plan.deployment_target.namespace, 'api')
+  assert.ok(plan.execution_config.kubernetes)
+})
+
+test('切换库方案时脚本的服务绑定随自定义草稿恢复，Compose 文件来源随对应方案恢复', t => {
+  const { state } = harness(t, { permissions: ['workflow.read', 'workflow.update', 'deployment_plan.read'] })
+  const task = state.createTaskNode('deploy')
+  const bindings = [{ name: 'web', restart_script: 'restart web', recreate_script: 'recreate web' }]
+  task.config.runtime_services = bindings
+  state.stages.value[0].tasks.push(task)
+  state.selectNode(task.id)
+  const source = { kind: 'repository', path: 'deploy/stack.yaml' }
+  const plan = { id: 'stack', name: '多服务', kind: 'compose_stack', is_active: true, timeout_seconds: 300,
+    deployment_target: { platform: 'ssh', environment_id: 'group' }, execution_config: { compose_source: source } }
+  state.projectDeploymentPlans.value = [plan]
+  state.changeDeploymentSource('plan')
+  state.changeLibraryDeploymentPlan(plan.id)
+  assert.equal(state.selectedNode.value.config.runtime_services, undefined)
+  state.changeDeploymentSource('inline')
+  assert.deepEqual(state.selectedNode.value.config.runtime_services, bindings)
+  state.changeDeploymentSource('plan')
+  assert.equal(state.selectedNode.value.config.runtime_services, undefined)
+  const graph = state.compileGraph()
+  state.loadGraph({ ...state.workflow.value, ...graph }, [])
+  state.selectNode(task.id)
+  state.changeDeploymentSource('inline')
+  const config = state.selectedNode.value.config
+  assert.deepEqual(config.compose_source, source)
+  assert.equal(config.inline_deployment_plan.execution_config.compose_source, undefined)
+  assert.deepEqual(plan.execution_config.compose_source, source)
+})
+
 test('选择无固定目标的 Compose 方案时套用文件来源和参数，执行目标由当前任务选择', t => {
   const h = harness(t, { active: true, permissions: ['workflow.read', 'workflow.update', 'deployment_plan.read'] })
   const task = h.state.createTaskNode('deploy', h.state.taskDefinitions.find(item => item.id === 'compose-deploy'))
@@ -232,6 +371,11 @@ test('选择无固定目标的 Compose 方案时套用文件来源和参数，�
   assert.equal(config.inline_deployment_plan.execution_config.deployment_registry_id, 'selected-registry')
   assert.equal(config.compose_source.path, 'deploy/compose.yaml')
   h.state.changeDeploymentSource('plan')
+  assert.equal(h.state.selectedNode.value.config.compose_source.path, 'deploy/compose.yaml')
+  h.state.projectDeploymentPlans.value.push({ id: 'linked', name: '固定目标', kind: 'script', is_active: true,
+    deployment_target: { platform: 'ssh', environment_id: 'env' } })
+  h.state.changeLibraryDeploymentPlan('linked')
+  assert.equal(h.state.selectedNode.value.config.deployment_plan_id, 'linked')
   assert.equal(h.state.selectedNode.value.config.compose_source, undefined)
   h.state.changeDeploymentSource('inline')
   assert.equal(h.state.selectedNode.value.config.compose_source.path, 'deploy/compose.yaml')

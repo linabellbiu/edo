@@ -25,6 +25,7 @@ import {effectiveKubernetesPlan,snapshotKubernetesPlan} from '@/utils/kubernetes
 import KubernetesPlanStageFields from '@/components/KubernetesPlanStageFields.vue'
 import PipelineDomainFields from '@/components/PipelineDomainFields.vue'
 import PipelineDeployFields from '@/components/PipelineDeployFields.vue'
+import RuntimeBrandIcon from '@/components/RuntimeBrandIcon.vue'
 import DeploymentPlanView from '@/views/DeploymentPlanView.vue'
 import DeploymentPlanReferencePreview from '@/components/DeploymentPlanReferencePreview.vue'
 import { apiErrorMessage } from '@/api/resources'
@@ -54,6 +55,7 @@ type PanelMode = 'closed' | 'library' | 'properties' | 'stage'
 type PropertyTab = 'common' | 'advanced'
 type NotificationTemplateField = 'title' | 'message'
 type DeploymentPlanKind = 'script' | 'kubernetes' | 'compose' | 'compose_stack' | 'docker'
+type InlineDeploymentDraft = Pick<WorkflowNodeConfig, 'compose_source' | 'runtime_services'> & { inline_deployment_plan: WorkflowDeploymentPlan }
 type TaskGroup = '构建' | '测试' | '扫描' | '发布' | '部署' | '工具'
 
 interface ApplicationRecord {
@@ -147,7 +149,9 @@ const buildFieldErrors=reactive<Record<string,string>>({})
 const deploymentValidationIssues=reactive<Record<string,string[]>>({})
 const projectDeploymentPlans = ref<DeploymentPlan[]>([])
 const inlineDeploymentOpen=ref(false),inlineDeploymentNodeID=ref('')
-const inlineDeploymentDrafts = new Map<string, { plan: WorkflowDeploymentPlan; composeSource?: WorkflowNodeConfig['compose_source'] }>()
+// 尚未选定替代方案时只切换面板，自动保存仍使用原配置。
+const pendingDeploymentSource = ref<WorkflowNodeConfig['deployment_source']>()
+const inlineDeploymentDrafts = new Map<string, InlineDeploymentDraft>()
 const libraryDeploymentDrafts=new Map<string,string>()
 const libraryDeploymentOverrides=new Map<string,WorkflowDeploymentOverride|undefined>()
 const changingDeploymentPlanNodeID=ref('')
@@ -426,6 +430,26 @@ function createSourceNode(): WorkflowNode {
   }
 }
 
+function createDeploymentConfig(kind: 'script' | 'compose_stack' | 'kubernetes', name: string): WorkflowNodeConfig {
+  const resourceName = kind === 'kubernetes' ? kubernetesResourceName(editorApplication.value?.name || '') : ''
+  return {
+    deployment_source: 'inline',
+    compose_source: kind === 'compose_stack' ? { kind: 'repository', path: '' } : undefined,
+    inline_deployment_plan: {
+      name, kind, timeout_seconds: 600, compose_yaml: '',
+      script: kind === 'script' ? 'set -eu\n# 在这里填写部署命令\n' : undefined,
+      deployment_target: kind === 'kubernetes'
+        ? { platform: 'kubernetes', environment_id: '', namespace: resourceName, workload_name: resourceName }
+        : { platform: 'ssh', environment_id: '', working_directory: kind === 'script' ? '/tmp' : undefined },
+      execution_config: {
+        deployment_input_version: 1, deployment_inputs: [],
+        kubernetes: kind === 'kubernetes' ? defaultKubernetesDeployment() : undefined,
+        compose: kind === 'compose_stack' ? { tag_variable: '${EDO_IMAGE_TAG}', use_sudo: false, adopt_existing: false } : undefined,
+      },
+    },
+  }
+}
+
 function createTaskNode(type: TaskNodeType, definition?: TaskDefinition): WorkflowNode {
   const config: WorkflowNodeConfig = {}
   if (type === 'build') config.inline_build = {id:'',name:definition?.label||'自定义构建',kind:definition?.id==='image-build'?'dockerfile':'script',script:'set -eu\n# 在这里填写构建命令\n',dockerfile_path:'Dockerfile',context_path:'.',working_directory:'.',runtime_image:definition?.id==='image-build'?undefined:DEFAULT_RUNTIME_IMAGE,cache_enabled:true,pull:false,timeout_seconds:1800,is_active:true}
@@ -441,10 +465,7 @@ function createTaskNode(type: TaskNodeType, definition?: TaskDefinition): Workfl
   if (type === 'manual') config.description = '人工确认后继续执行'
   if (type === 'deploy') {
     const kind=definition?.id==='compose-deploy'?'compose_stack':definition?.id==='kubernetes-deploy'?'kubernetes':'script'
-    if(kind==='compose_stack')config.compose_source={kind:'repository',path:''}
-    config.deployment_source='inline'
-    config.inline_deployment_plan={name:definition?.label||'自定义部署',kind,script:kind==='script'?'set -eu\n# 在这里填写部署命令\n':undefined,compose_yaml:'',timeout_seconds:600,deployment_target:{platform:kind==='kubernetes'?'kubernetes':'ssh',environment_id:'',working_directory:kind==='script'?'/tmp':undefined},execution_config:kind==='kubernetes'?{kubernetes:defaultKubernetesDeployment(),deployment_input_version:1,deployment_inputs:[]}:{deployment_input_version:1,deployment_inputs:[],compose:kind==='compose_stack'?{tag_variable:'${EDO_IMAGE_TAG}',use_sudo:false,adopt_existing:false}:undefined}}
-    if(kind==='kubernetes'&&config.inline_deployment_plan.deployment_target){const name=kubernetesResourceName(editorApplication.value?.name||'');config.inline_deployment_plan.deployment_target.namespace=name;config.inline_deployment_plan.deployment_target.workload_name=name}
+    Object.assign(config, createDeploymentConfig(kind, definition?.label || deploymentKindNames[kind]))
   }
   const node: WorkflowNode = {
     id: uid(type), type, name: definition?.label || (type === 'deploy' ? '自定义部署' : taskMeta[type].label), disabled: false, config,
@@ -867,6 +888,11 @@ function firstEnvironmentVariableError(taskID = '') {
 }
 
 function ensureEnvironmentVariablesValid(showMessage: boolean, taskID = '') {
+  if (showMessage && pendingDeploymentSource.value && (!taskID || taskID === selectedNodeID.value)) {
+    propertyTab.value = 'common'
+    message.error(pendingDeploymentSource.value === 'inline' ? '请选择部署方式' : '请选择部署方案')
+    return false
+  }
   const invalid = firstEnvironmentVariableError(taskID)
   if (!invalid) return true
   if (showMessage) {
@@ -1644,22 +1670,71 @@ function createDeploymentPlan() {
   void router.push({ path: '/deployment-plans', query: { create: '1', return_to: route.fullPath } })
 }
 
-function deploymentSource(node:WorkflowNode){return node.config.inline_deployment_plan?'inline':node.config.deployment_plan_id?'plan':node.config.deployment_source||'inline'}
-function inlineDeploymentKinds(taskID:string){const build=buildPlanBeforeTask(taskID);return (['docker','compose','compose_stack','kubernetes','script'] as DeploymentPlanKind[]).filter(kind=>kind!=='kubernetes'||deploymentPlanAcceptsBuild({kind},build))}
+function deploymentSource(node: WorkflowNode) {
+  if (node.id === selectedNodeID.value && pendingDeploymentSource.value) return pendingDeploymentSource.value
+  return node.config.inline_deployment_plan ? 'inline' : node.config.deployment_plan_id ? 'plan' : node.config.deployment_source || 'inline'
+}
+function inlineDeploymentKinds(taskID: string) {
+  const build = buildPlanBeforeTask(taskID)
+  return (['script', 'docker', 'compose_stack', 'kubernetes', 'compose'] as DeploymentPlanKind[])
+    .filter(kind => kind !== 'kubernetes' || deploymentPlanAcceptsBuild({ kind }, build))
+}
+function inlineDeploymentDraft(value: WorkflowDeploymentPlan): InlineDeploymentDraft {
+  const plan = cloneWorkflowValue(value)
+  // 方案库将文件来源放在执行参数中，流水线任务则直接保存在节点配置上。
+  const compose_source = plan.kind === 'compose_stack' ? plan.execution_config?.compose_source : undefined
+  if (compose_source) delete plan.execution_config?.compose_source
+  return { inline_deployment_plan: plan, compose_source }
+}
+function startInlineDeployment(kind: DeploymentPlanKind) {
+  const node = selectedNode.value
+  if (!node || node.type !== 'deploy' || !canEdit.value || deploymentSource(node) !== 'inline' || node.config.inline_deployment_plan) return
+  if (kind === 'compose' || !inlineDeploymentKinds(node.id).includes(kind) || !canLeaveDeploymentDraft()) return
+  if (kind === 'docker') {
+    editInlineDeployment()
+    return
+  }
+  pendingDeploymentSource.value = undefined
+  updateSelectedNode({}, {
+    ...clearTaskDeploymentExecution(), deployment_plan_id: undefined, deployment_override: undefined, runtime_services: undefined,
+    ...createDeploymentConfig(kind, node.name.trim() || deploymentKindNames[kind]),
+  })
+}
 function changeDeploymentSource(value:'inline'|'plan'){
   if(!canLeaveDeploymentDraft())return
   const node=selectedNode.value
   if(!node||node.type!=='deploy'||!canEdit.value)return
   if(deploymentSource(node)===value)return
-  delete deploymentValidationIssues[node.id]
-  if (node.config.inline_deployment_plan) {
-    inlineDeploymentDrafts.set(node.id, cloneWorkflowValue({ plan: node.config.inline_deployment_plan, composeSource: node.config.compose_source }))
-  }
-  if(value==='inline'&&!inlineDeploymentDrafts.has(node.id)&&selectedLibraryDeploymentPlan.value){const base=selectedLibraryDeploymentPlan.value;inlineDeploymentDrafts.set(node.id,{plan:cloneWorkflowValue(base.kind==='kubernetes'?effectiveKubernetesPlan(base,node.config.deployment_override):base)})}
-  if(node.config.deployment_plan_id){libraryDeploymentDrafts.set(node.id,node.config.deployment_plan_id);libraryDeploymentOverrides.set(node.id+'/'+node.config.deployment_plan_id,node.config.deployment_override?JSON.parse(JSON.stringify(node.config.deployment_override)):undefined)}
   changingDeploymentPlanNodeID.value=''
+  if (pendingDeploymentSource.value) {
+    pendingDeploymentSource.value = undefined
+    return
+  }
+  const { inline_deployment_plan, compose_source, runtime_services, deployment_plan_id, deployment_override } = node.config
+  if (inline_deployment_plan) {
+    inlineDeploymentDrafts.set(node.id, cloneWorkflowValue({ inline_deployment_plan, compose_source, runtime_services }))
+  }
+  if (value === 'inline' && !inlineDeploymentDrafts.has(node.id) && selectedLibraryDeploymentPlan.value) {
+    const base = selectedLibraryDeploymentPlan.value
+    const plan = base.kind === 'kubernetes' ? effectiveKubernetesPlan(base, deployment_override) : base
+    inlineDeploymentDrafts.set(node.id, inlineDeploymentDraft(plan))
+  }
+  if (deployment_plan_id) {
+    libraryDeploymentDrafts.set(node.id, deployment_plan_id)
+    libraryDeploymentOverrides.set(node.id + '/' + deployment_plan_id, deployment_override && cloneWorkflowValue(deployment_override))
+  }
   const draft = value === 'inline' ? inlineDeploymentDrafts.get(node.id) : undefined
-  updateSelectedNode({}, {deployment_source:value,deployment_plan_id:value==='plan'?libraryDeploymentDrafts.get(node.id):undefined,deployment_override:value==='plan'?libraryDeploymentOverrides.get(node.id+'/'+libraryDeploymentDrafts.get(node.id)):undefined,inline_deployment_plan:draft?.plan,compose_source:draft?.composeSource})
+  const planID = value === 'plan' ? libraryDeploymentDrafts.get(node.id) : undefined
+  if (!draft && !planID) {
+    pendingDeploymentSource.value = value
+    return
+  }
+  delete deploymentValidationIssues[node.id]
+  updateSelectedNode({}, {
+    deployment_source: value, deployment_plan_id: planID,
+    deployment_override: planID ? libraryDeploymentOverrides.get(node.id + '/' + planID) : undefined,
+    inline_deployment_plan: draft?.inline_deployment_plan, compose_source: draft?.compose_source, runtime_services: draft?.runtime_services,
+  })
 }
 function changeLibraryDeploymentPlan(value:string){
   if(!canLeaveDeploymentDraft())return
@@ -1669,6 +1744,8 @@ function changeLibraryDeploymentPlan(value:string){
   if(node.config.deployment_plan_id&&changingDeploymentPlanNodeID.value!==node.id)return
   const plan=activeDeploymentPlans.value.find(plan=>plan.id===value)
   if(!plan||!compatibleDeploymentPlans(node.id).some(item=>item.id===value)||!canSelectApplicationPlan('deployment_plans',value))return
+  pendingDeploymentSource.value = undefined
+  delete deploymentValidationIssues[node.id]
   if (!plan.deployment_target_id && !plan.deployment_target && plan.kind !== 'kubernetes') {
     const { name, kind, description, script, compose_yaml, service_name, docker_config, timeout_seconds } = plan
     const { compose_source, ...execution_config } = cloneWorkflowValue(plan.execution_config || {})
@@ -1679,13 +1756,17 @@ function changeLibraryDeploymentPlan(value:string){
     } satisfies WorkflowDeploymentPlan
     changingDeploymentPlanNodeID.value = ''
     updateSelectedNode({}, { ...clearTaskDeploymentExecution(), deployment_source: 'inline', deployment_plan_id: undefined,
-      deployment_override: undefined, inline_deployment_plan: inline, compose_source })
+      deployment_override: undefined, inline_deployment_plan: inline, compose_source, runtime_services: undefined })
     if (kind === 'docker' || kind === 'compose') editInlineDeployment()
     return
   }
   if(node.config.deployment_plan_id)libraryDeploymentOverrides.set(node.id+'/'+node.config.deployment_plan_id,node.config.deployment_override?JSON.parse(JSON.stringify(node.config.deployment_override)):undefined)
   libraryDeploymentDrafts.set(node.id,value);changingDeploymentPlanNodeID.value=''
-  updateSelectedNode({}, {deployment_source:'plan',inline_deployment_plan:undefined,deployment_plan_id:value,deployment_override:libraryDeploymentOverrides.get(node.id+'/'+value)||(plan.kind==='kubernetes'?{plan_snapshot:snapshotKubernetesPlan(plan)}:undefined)})
+  updateSelectedNode({}, {
+    deployment_source: 'plan', inline_deployment_plan: undefined, compose_source: undefined, runtime_services: undefined,
+    deployment_plan_id: value, deployment_override: libraryDeploymentOverrides.get(node.id + '/' + value)
+      || (plan.kind === 'kubernetes' ? { plan_snapshot: snapshotKubernetesPlan(plan) } : undefined),
+  })
 }
 function unlockDeploymentPlanSelection(){if(canEdit.value&&canReadDeploymentPlan.value&&selectedNode.value?.type==='deploy')changingDeploymentPlanNodeID.value=selectedNode.value.id}
 function modifyLinkedDeploymentPlan(){
@@ -1703,8 +1784,13 @@ const inlineDeploymentValue = computed(()=>{
 })
 function applyInlineDeployment(value:WorkflowDeploymentPlan){
   if(!canEdit.value||selectedNode.value?.id!==inlineDeploymentNodeID.value)return
-  updateSelectedNode({}, {...clearTaskDeploymentExecution(),deployment_source:'inline',deployment_plan_id:undefined,deployment_override:undefined,inline_deployment_plan:value})
+  pendingDeploymentSource.value = undefined
+  updateSelectedNode({}, {
+    ...clearTaskDeploymentExecution(), deployment_source: 'inline', deployment_plan_id: undefined, deployment_override: undefined,
+    ...inlineDeploymentDraft(value),
+  })
 }
+watch([selectedNodeID, panelMode, scopeIdentity, canUpdate], () => { pendingDeploymentSource.value = undefined }, { flush: 'sync' })
 watch(()=>[selectedNodeID.value,scopeIdentity(),canEdit.value],()=>{inlineDeploymentOpen.value=false;inlineDeploymentNodeID.value='';changingDeploymentPlanNodeID.value=''})
 watch(scopeIdentity,()=>{inlineDeploymentDrafts.clear();libraryDeploymentDrafts.clear();libraryDeploymentOverrides.clear()})
 
@@ -2240,25 +2326,34 @@ onBeforeRouteLeave(async () => {
             <template v-else-if="selectedNode.type === 'deploy'">
               <h3 class="task-section-heading"><Layers3 :size="15" aria-hidden="true" />任务信息</h3>
               <a-form-item label="配置来源"><a-radio-group :value="deploymentSource(selectedNode)" :disabled="!canEdit" :options="[{value:'inline',label:'自定义方案'},{value:'plan',label:'选择部署方案'}]" @update:value="changeDeploymentSource($event)"/></a-form-item>
-              <a-form-item v-if="deploymentSource(selectedNode)==='plan'"><template #label><span class="linked-deployment-label">部署方案<a-button v-if="selectedNode.config.deployment_plan_id" type="link" size="small" :disabled="!canEdit||!canReadDeploymentPlan" @click="unlockDeploymentPlanSelection">更换方案</a-button><a-button v-if="canCreateDeploymentPlan" type="link" size="small" :disabled="!canEdit" @click="createDeploymentPlan">新建方案</a-button><a v-if="canModifyDeploymentPlan" :href="'/deployment-plans?plan='+encodeURIComponent(selectedLibraryDeploymentPlan?.id||'')+'&amp;edit=1'" aria-label="修改通用部署方案" @click.prevent="modifyLinkedDeploymentPlan">修改方案</a></span></template><a-select :value="selectedNode.config.deployment_plan_id||undefined" :options="deploymentPlanOptions(selectedNode.id)" :loading="resourceStates.deploymentPlans.loading" show-search option-filter-prop="label" :disabled="!canEdit||!canReadDeploymentPlan||!resourceChoicesReady('deploymentPlans')||Boolean(selectedNode.config.deployment_plan_id&&changingDeploymentPlanNodeID!==selectedNode.id)" placeholder="选择通用部署方案" @update:value="changeLibraryDeploymentPlan(String($event))">
-                <template #option="{label,platform,detail}">
-                  <span class="named-option">
-                    <span class="edo-meta"><strong>{{label}}</strong><span v-if="platform" class="edo-tag">{{platform}}</span></span>
-                    <small v-if="detail">{{detail}}</small>
-                  </span>
+              <template v-if="deploymentSource(selectedNode) === 'plan'">
+                <a-form-item><template #label><span class="linked-deployment-label">部署方案<a-button v-if="selectedNode.config.deployment_plan_id" type="link" size="small" :disabled="!canEdit||!canReadDeploymentPlan" @click="unlockDeploymentPlanSelection">更换方案</a-button><a-button v-if="canCreateDeploymentPlan" type="link" size="small" :disabled="!canEdit" @click="createDeploymentPlan">新建方案</a-button><a v-if="canModifyDeploymentPlan" :href="'/deployment-plans?plan='+encodeURIComponent(selectedLibraryDeploymentPlan?.id||'')+'&amp;edit=1'" aria-label="修改通用部署方案" @click.prevent="modifyLinkedDeploymentPlan">修改方案</a></span></template><a-select :value="selectedNode.config.deployment_plan_id||undefined" :options="deploymentPlanOptions(selectedNode.id)" :loading="resourceStates.deploymentPlans.loading" show-search option-filter-prop="label" :disabled="!canEdit||!canReadDeploymentPlan||!resourceChoicesReady('deploymentPlans')||Boolean(selectedNode.config.deployment_plan_id&&changingDeploymentPlanNodeID!==selectedNode.id)" placeholder="选择通用部署方案" @update:value="changeLibraryDeploymentPlan(String($event))">
+                  <template #option="{label,platform,detail}">
+                    <span class="named-option">
+                      <span class="edo-meta"><strong>{{label}}</strong><span v-if="platform" class="edo-tag">{{platform}}</span></span>
+                      <small v-if="detail">{{detail}}</small>
+                    </span>
+                  </template>
+                </a-select></a-form-item>
+                <template v-if="selectedNode.config.deployment_plan_id">
+                  <p v-if="!selectedLibraryDeploymentPlan" :class="resourceStates.deploymentPlans.ready && !resourceStates.deploymentPlans.error ? 'field-error' : 'panel-note'" role="status">{{ resourceReferenceLabel('deploymentPlans', '原部署方案不可用') }}</p>
+                  <KubernetesPlanStageFields @invalid="deploymentFieldError" @validation-change="deploymentValidationChanged" v-if="selectedLibraryDeploymentPlan?.kind==='kubernetes'" :key="selectedNode.id" :node="selectedNode" :plan="selectedLibraryDeploymentPlan" :disabled="!canUpdate" :applicationID="applicationID" :applicationName="editorApplication?.name" :branch="sources[0]?.config.branch" :build-nodes="priorBuildTasks(selectedNode.id)" :build-task-labels="priorBuildTaskLabels(selectedNode.id)" :build-plans="buildPlans" :basic-info-target="deploymentBasicInfo" @change="updateSelectedNode({},$event)"/>
+                  <DeploymentPlanReferencePreview v-else-if="selectedLibraryDeploymentPlan" :plan="selectedLibraryDeploymentPlan" :legacy-config="selectedNode.config" :applicationID="applicationID" :applicationName="editorApplication?.name"/>
                 </template>
-              </a-select></a-form-item>
-
-              <PipelineDeployFields @invalid="deploymentFieldError" @validation-change="deploymentValidationChanged" v-if="selectedNode.config.inline_deployment_plan&&['script','compose_stack','kubernetes'].includes(selectedNode.config.inline_deployment_plan.kind)" :key="selectedNode.id" :node="selectedNode" :disabled="!canUpdate" :applicationID="applicationID" :applicationName="editorApplication?.name" :branch="sources[0]?.config.branch" :build-nodes="priorBuildTasks(selectedNode.id)" :build-task-labels="priorBuildTaskLabels(selectedNode.id)" :build-plans="buildPlans" :basic-info-target="deploymentBasicInfo" @change="updateSelectedNode({},$event)"/>
+              </template>
+              <PipelineDeployFields @invalid="deploymentFieldError" @validation-change="deploymentValidationChanged" v-else-if="selectedNode.config.inline_deployment_plan&&['script','compose_stack','kubernetes'].includes(selectedNode.config.inline_deployment_plan.kind)" :key="selectedNode.id" :node="selectedNode" :disabled="!canUpdate" :applicationID="applicationID" :applicationName="editorApplication?.name" :branch="sources[0]?.config.branch" :build-nodes="priorBuildTasks(selectedNode.id)" :build-task-labels="priorBuildTaskLabels(selectedNode.id)" :build-plans="buildPlans" :basic-info-target="deploymentBasicInfo" @change="updateSelectedNode({},$event)"/>
               <template v-else-if="selectedNode.config.inline_deployment_plan">
                 <a-form-item><template #label><span class="linked-deployment-label">原部署配置<a-button type="link" size="small" :disabled="!canUpdate" @click="editInlineDeployment">修改</a-button></span></template><span>{{selectedNode.config.inline_deployment_plan.name}}</span></a-form-item>
                 <DeploymentPlanReferencePreview :plan="{...selectedNode.config.inline_deployment_plan,id:'inline'}" :legacy-config="selectedNode.config" :applicationID="applicationID" :applicationName="editorApplication?.name"/>
               </template>
-              <template v-else-if="selectedNode.config.deployment_plan_id">
-                <p v-if="!selectedLibraryDeploymentPlan" :class="resourceStates.deploymentPlans.ready && !resourceStates.deploymentPlans.error ? 'field-error' : 'panel-note'" role="status">{{ resourceReferenceLabel('deploymentPlans', '原部署方案不可用') }}</p>
-                <KubernetesPlanStageFields @invalid="deploymentFieldError" @validation-change="deploymentValidationChanged" v-if="selectedLibraryDeploymentPlan?.kind==='kubernetes'" :key="selectedNode.id" :node="selectedNode" :plan="selectedLibraryDeploymentPlan" :disabled="!canUpdate" :applicationID="applicationID" :applicationName="editorApplication?.name" :branch="sources[0]?.config.branch" :build-nodes="priorBuildTasks(selectedNode.id)" :build-task-labels="priorBuildTaskLabels(selectedNode.id)" :build-plans="buildPlans" :basic-info-target="deploymentBasicInfo" @change="updateSelectedNode({},$event)"/>
-                <DeploymentPlanReferencePreview v-else-if="selectedLibraryDeploymentPlan" :plan="selectedLibraryDeploymentPlan" :legacy-config="selectedNode.config" :applicationID="applicationID" :applicationName="editorApplication?.name"/>
-              </template>
+              <div v-else-if="canUpdate" class="deployment-start-options" role="group" aria-label="选择部署方式">
+                <a-button v-for="kind in inlineDeploymentKinds(selectedNode.id).filter(item => item !== 'compose')" :key="kind"
+                  :disabled="!canEdit" @click="startInlineDeployment(kind)">
+                  <RuntimeBrandIcon :kind="kind === 'script' ? 'ssh' : kind === 'kubernetes' ? 'kubernetes' : 'docker'" />
+                  {{ deploymentKindNames[kind] }}
+                </a-button>
+              </div>
+              <p v-else class="panel-note" role="status">未配置部署方案</p>
             </template>
           </a-form>
           <a-form v-else layout="vertical">
@@ -2602,6 +2697,11 @@ onBeforeRouteLeave(async () => {
 .template-shortcuts small { color: var(--edo-muted); font-size: 10px; }
 .panel-tabs { max-width: calc(100% - 32px); margin: 0 16px 16px; }
 .panel-section-title { margin: 0 16px 14px; color: var(--edo-text); font-size: 13px; font-weight: 600; }
+.deployment-start-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.deployment-start-options :deep(.ant-btn) { display: inline-flex; align-items: center; gap: 6px; padding-inline: 9px; }
+@media (max-width: 559px) {
+  .deployment-start-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr)); max-width: 400px; }
+}
 .task-section-heading { display: flex; align-items: center; gap: 8px; margin: 0 -16px 14px; padding: 10px 16px; border-top: 1px solid var(--edo-border); border-bottom: 1px solid var(--edo-border); background: color-mix(in srgb,var(--edo-primary) 6%,var(--edo-surface)); color: var(--edo-text); font-size: 14px; font-weight: 600; }
 .task-section-heading > svg { flex-shrink: 0; color: var(--edo-primary); }
 .deployment-basic-info :deep(.kubernetes-deployment-basics) { margin-bottom: 14px; }

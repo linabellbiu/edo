@@ -123,6 +123,26 @@ test('内联与库构建均不显示镜像 Tag 输入，镜像名称仍保留在
  }
 })
 
+test('自定义来源缺少方案时展示可操作的部署选项，只读时说明未配置', async () => {
+  const find = node => node.tag === 'a-form' && node.props?.some(prop => prop.name === 'if' && prop.exp?.content === "propertyTab === 'common'") ? node : node.children?.map(find).find(Boolean)
+  const common = find(baseParse(editorTemplate)).loc.source
+  const state = {
+    propertyTab: 'common', selectedNode: { id: 'deploy', type: 'deploy', name: '自定义名称', config: { deployment_source: 'inline' } },
+    deploymentSource: () => 'inline', canUpdate: true, canEdit: true,
+    inlineDeploymentKinds: () => ['docker', 'compose', 'compose_stack', 'kubernetes', 'script'],
+    deploymentKindNames: { script: '自定义部署', docker: 'Docker 容器', compose_stack: 'Docker Compose', compose: 'Docker Compose', kubernetes: 'Kubernetes' },
+  }
+  const html = await render(common, state)
+  assert.match(html, /aria-label="选择部署方式"/)
+  assert.match(html, /自定义部署/)
+  assert.match(html, /Docker 容器/)
+  assert.match(html, /Kubernetes/)
+  assert.equal(html.match(/Docker Compose/g)?.length, 1)
+  const readonly = await render(common, { ...state, canEdit: false, canUpdate: false })
+  assert.match(readonly, /未配置部署方案/)
+  assert.doesNotMatch(readonly, /deployment-start-options/)
+})
+
 test('部署只配置镜像与 Tag，不渲染构建任务或服务镜像关联入口',async()=>{
  const find=node=>node.tag==='a-form'&&node.props?.some(prop=>prop.name==='if'&&prop.exp?.content==="propertyTab === 'common'")?node:node.children?.map(find).find(Boolean)
  const common=find(baseParse(editorTemplate)).loc.source
