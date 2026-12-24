@@ -14,6 +14,7 @@ function harness(readable = true) {
   const auth = vue.reactive({ readable, authorizationState: 'ready', canAny() { return this.readable } })
   let subscriber, unsubscribed = 0, id = 0
   const component = loadFrontend('../src/components/ApplicationWorkflowRuns.vue', {
+    'vue-i18n': { useI18n: () => ({ t: key => key }) },
     vue: { ...vue, onMounted: fn => mounts.push(fn), onBeforeUnmount: fn => unmounts.push(fn) },
     '@/stores/auth': { useAuthStore: () => auth },
     '@/api/client': { __esModule: true, default: { get: (path, options) => new Promise((resolve, reject) => requests.push({ path, options, resolve, reject })) } },
@@ -23,11 +24,11 @@ function harness(readable = true) {
   const scope = vue.effectScope()
   const state = scope.run(() => component.setup(props, { expose() {}, emit() {} }))
   mounts.forEach(fn => fn())
-  const resolve = (offset, records = []) => requests[offset].resolve({ data: { pipeline_runs: records } })
+  const resolve = (offset, records = [], total = records.length) => requests[offset].resolve({ data: { pipeline_runs: records, total } })
   return { state, props, auth, requests, resolve, doc, listeners, timers, get subscriber() { return subscriber }, get unsubscribed() { return unsubscribed }, stop() { unmounts.forEach(fn => fn()); scope.stop() } }
 }
 
-test('当前默认直接显示，仅打开历史抽屉时读取最近50条，关闭不隐藏当前', async () => {
+test('当前默认直接显示，仅展开时按流水线读取最近 10 条历史记录，关闭不隐藏当前', async () => {
   const h = harness()
   assert.equal(h.state.historyExpanded.value, false)
   assert.equal(h.requests.length, 1)
@@ -35,12 +36,12 @@ test('当前默认直接显示，仅打开历史抽屉时读取最近50条，关
   const active = run('current', { status: 'running', created_at: '2026-11-01T00:00:00Z' })
   h.resolve(0, [active, active, run('wrong', { workflow_id: 'another', status: 'running' })]); await flush()
   assert.deepEqual(h.state.active.value.map(item => item.id), ['current'])
-  h.state.openHistory({}); await vue.nextTick()
+  h.state.toggleHistory({}); await vue.nextTick()
   assert.equal(h.requests.length, 2)
-  assert.equal(h.requests[1].options.params.status_group, 'finished')
-  assert.equal(h.requests[1].options.params.limit, 50)
+  assert.deepEqual(h.requests[1].options.params, { application_id: 'app', workflow_id: 'flow', status_group: 'finished', page: 1, page_size: 10, order: 'desc' })
   h.resolve(1, [...Array.from({ length: 55 }, (_, i) => run(`history-${i}`)), run('other', { workflow_id: 'another' })]); await flush()
-  assert.equal(h.state.history.value.length, 50)
+  assert.equal(h.state.history.value.length, 10)
+  assert.equal(h.state.hasMore.value, true)
   assert.equal(h.state.historyLoading.value, false)
   h.state.historyExpanded.value = false; await vue.nextTick()
   assert.deepEqual(h.state.active.value.map(item => item.id), ['current'])
@@ -49,11 +50,100 @@ test('当前默认直接显示，仅打开历史抽屉时读取最近50条，关
   h.stop()
 })
 
-test('切换范围或撤权时关闭历史抽屉并取消旧读取，不自动打开新范围历史', async () => {
+const pageRows = (start, count = 10, workflow_id = 'flow') => Array.from({ length: count }, (_, index) => run(String(start-index), { workflow_id }))
+const scrollBottom = state => state.onHistoryScroll({ currentTarget: { scrollHeight: 900, clientHeight: 300, scrollTop: 600 } })
+
+test('同一应用的两条流水线可同时展开，各自翻页、收起和取消请求', async () => {
+  const first = harness(), second = harness()
+  second.props.workflowId = 'other'
+  await vue.nextTick()
+  first.state.toggleHistory({}); second.state.toggleHistory({}); await vue.nextTick()
+  first.resolve(1, pageRows(23), 23); second.resolve(2, pageRows(14, 10, 'other'), 14); await flush()
+  first.state.onHistoryScroll({ currentTarget: { scrollHeight: 900, clientHeight: 300, scrollTop: 10 } })
+  assert.equal(first.requests.length, 2)
+  scrollBottom(first.state); scrollBottom(first.state)
+  assert.equal(first.requests.length, 3)
+  assert.equal(second.requests.length, 3)
+  assert.deepEqual(first.requests[2].options.params, { application_id: 'app', workflow_id: 'flow', order: 'desc', status_group: 'finished', page: 2, page_size: 10 })
+  scrollBottom(second.state)
+  assert.equal(second.requests[3].options.params.workflow_id, 'other')
+  first.state.toggleHistory({}); await vue.nextTick()
+  assert.equal(first.requests[2].options.signal.aborted, true)
+  assert.equal(second.requests[3].options.signal.aborted, false)
+  first.resolve(2, pageRows(13), 23); second.resolve(3, pageRows(4, 4, 'other'), 14); await flush()
+  assert.deepEqual(first.state.history.value, [])
+  assert.deepEqual(second.state.history.value.map(item => item.id), pageRows(14, 14).map(item => item.id))
+  assert.equal(second.state.hasMore.value, false)
+  scrollBottom(second.state)
+  assert.equal(second.requests.length, 4)
+  first.state.toggleHistory({}); await vue.nextTick()
+  assert.equal(first.requests[3].options.params.page, 1)
+  first.stop(); second.stop()
+})
+
+test('滚动翻页失败时保留已加载记录，重试同页，可继续加载超过 50 条的历史', async () => {
+  const h = harness()
+  h.state.toggleHistory({}); await vue.nextTick()
+  h.resolve(1, pageRows(53), 53); await flush()
+  scrollBottom(h.state)
+  h.requests[2].reject(new Error('历史读取失败')); await flush()
+  assert.equal(h.state.history.value.length, 10)
+  assert.equal(h.state.historyError.value, '历史读取失败')
+  scrollBottom(h.state)
+  assert.equal(h.requests.length, 3)
+  const retry = h.state.load('finished', h.state.failedPage)
+  assert.equal(h.requests[3].options.params.page, 2)
+  h.resolve(3, pageRows(43), 53); await retry
+  assert.equal(h.state.historyError.value, '')
+  for (let page = 3; page <= 6; page++) {
+    scrollBottom(h.state)
+    assert.equal(h.requests.at(-1).options.params.page, page)
+    h.resolve(page + 1, pageRows(63 - page * 10, page === 6 ? 3 : 10), 53); await flush()
+  }
+  assert.deepEqual(h.state.history.value.map(item => item.id), pageRows(53, 53).map(item => item.id))
+  assert.equal(h.state.hasMore.value, false)
+  h.stop()
+})
+
+test('翻页期间的实时更新不取消翻页，分页边界移动时去重并保留已加载记录', async () => {
+  const h = harness()
+  h.state.toggleHistory({}); await vue.nextTick()
+  h.resolve(1, pageRows(23), 23); await flush()
+  scrollBottom(h.state)
+  h.state.refresh()
+  assert.equal(h.requests[2].options.signal.aborted, false)
+  h.resolve(3)
+  h.resolve(2, pageRows(14), 24); await flush()
+  assert.equal(h.requests[4].options.params.page, 1)
+  h.resolve(4, pageRows(24), 24); await flush()
+  assert.deepEqual(h.state.history.value.map(item => item.id), pageRows(24, 20).map(item => item.id))
+  h.state.refresh()
+  scrollBottom(h.state)
+  h.resolve(5); h.resolve(6, pageRows(25), 25); await flush()
+  assert.equal(h.requests[7].options.params.page, 3)
+  h.resolve(7, pageRows(5, 5), 25); await flush()
+  assert.deepEqual(h.state.history.value.map(item => item.id), pageRows(25, 25).map(item => item.id))
+  assert.equal(h.state.hasMore.value, false)
+  h.stop()
+})
+
+test('历史为空时触底不再请求，刷新后可看到新完成的流水线', async () => {
+  const h = harness()
+  h.state.toggleHistory({}); await vue.nextTick()
+  h.resolve(1); await flush()
+  scrollBottom(h.state)
+  assert.equal(h.requests.length, 2)
+  h.state.refresh()
+  h.resolve(2); h.resolve(3, [run('finished')]); await flush()
+  assert.deepEqual(h.state.history.value.map(item => item.id), ['finished'])
+  h.stop()
+})
+
+test('切换范围或撤权时收起历史并取消旧读取，不自动打开新范围历史', async () => {
   for (const revoke of [false, true]) {
     const h = harness()
     h.resolve(0); await flush()
-    h.state.openHistory({}); await vue.nextTick()
+    h.state.toggleHistory({}); await vue.nextTick()
     if (revoke) h.auth.readable = false
     else { h.props.workflowId = 'other-flow'; h.props.scopeKey = 'project-b' }
     await vue.nextTick()
@@ -68,24 +158,25 @@ test('切换范围或撤权时关闭历史抽屉并取消旧读取，不自动�
   }
 })
 
-test('历史关闭后恢复原入口焦点，切换范围、撤权或重开后不抢焦点', async () => {
+test('键盘收起历史后恢复入口焦点，快速重开、切换范围或撤权后不抢焦点', async () => {
   const h = harness()
   let focused = 0
   const click = { currentTarget: { isConnected: true, focus(options) { assert.equal(options.preventScroll, true); focused++ } } }
-  h.state.openHistory(click); await vue.nextTick()
-  h.state.historyExpanded.value = false; await vue.nextTick()
-  h.state.historyVisibilityChanged(false)
+  h.state.toggleHistory(click); await vue.nextTick()
+  await h.state.collapseHistory()
   assert.equal(focused, 1)
-  h.state.openHistory(click); await vue.nextTick()
-  h.state.historyVisibilityChanged(false)
+  h.state.toggleHistory(click); await vue.nextTick()
+  const closing = h.state.collapseHistory()
+  h.state.toggleHistory(click)
+  await closing
   assert.equal(focused, 1)
-  h.props.workflowId = 'another'; await vue.nextTick()
-  h.state.historyVisibilityChanged(false)
+  const changing = h.state.collapseHistory()
+  h.props.workflowId = 'another'
+  await changing
   assert.equal(focused, 1)
   h.auth.readable = false; await vue.nextTick()
-  h.state.openHistory(click)
+  h.state.toggleHistory(click)
   assert.equal(h.state.historyExpanded.value, false)
-  h.state.historyVisibilityChanged(false)
   assert.equal(focused, 1)
   h.stop()
 })
@@ -98,7 +189,7 @@ test('历史收起时新执行自动出现，完成后移入历史且不重复',
   h.resolve(1, [run('new', { status: 'running' })]); await flush()
   assert.deepEqual(h.state.active.value.map(item => item.id), ['new'])
   assert.equal(h.state.historyExpanded.value, false)
-  h.state.openHistory({}); await vue.nextTick()
+  h.state.toggleHistory({}); await vue.nextTick()
   h.state.refresh()
   h.resolve(4, [run('new')]); await flush()
   assert.deepEqual(h.state.active.value, [], '历史先返回时立即移出当前区域')
@@ -110,7 +201,7 @@ test('历史收起时新执行自动出现，完成后移入历史且不重复',
 
 test('收起历史仅取消历史读取，迟到历史不能隐藏或改写当前进度', async () => {
   const h = harness(), active = run('current', { status: 'running' })
-  h.state.openHistory({}); await vue.nextTick()
+  h.state.toggleHistory({}); await vue.nextTick()
   h.state.historyExpanded.value = false; await vue.nextTick()
   assert.equal(h.requests[0].options.signal.aborted, false)
   assert.equal(h.requests[1].options.signal.aborted, true)
@@ -144,7 +235,7 @@ test('切换流水线、项目和权限后取消旧读取，迟到响应不能�
 
 test('历史失败不阻断当前同步，当前读取失败保留数据并明确提示', async () => {
   const h = harness()
-  h.state.openHistory({}); await vue.nextTick()
+  h.state.toggleHistory({}); await vue.nextTick()
   h.resolve(0, [run('saved', { status: 'running' })]); await flush()
   assert.equal(h.state.loading.value, false)
   assert.equal(h.state.historyLoading.value, true)
@@ -166,7 +257,7 @@ test('历史失败不阻断当前同步，当前读取失败保留数据并明�
 
 test('详情保留当前历史记录的准确身份，返回恢复焦点，撤权清除详情', async () => {
   const h = harness()
-  h.state.openHistory({}); await vue.nextTick()
+  h.state.toggleHistory({}); await vue.nextTick()
   const first = run('first'), second = run('second', { status: 'failed', message: '部署失败' })
   h.resolve(1, [first, second]); await flush()
   let focused = false
@@ -209,7 +300,7 @@ test('运行事件合并刷新，页面隐藏和关闭时取消请求，无权�
   assert.equal(h.listeners.size, 0)
 })
 
-test('应用关联流水线自动展示当前执行，从操作列查看历史记录', () => {
+test('应用关联流水线自动展示当前执行，操作列箭头在当前行展开历史，详情单独打开', () => {
   const source = readFileSync(new URL('../src/views/DevOpsView.vue', import.meta.url), 'utf8'), elements = []
   function walk(node) { if (node.type === 1) elements.push(node); for (const child of node.children || []) walk(child) }
   walk(parse(source).descriptor.template.ast)
@@ -221,9 +312,15 @@ test('应用关联流水线自动展示当前执行，从操作列查看历史�
   assert.equal(expanded.children[0].tag, 'ApplicationWorkflowRuns')
   assert.equal(expanded.children[0].props.some(prop => prop.name === 'if'), false)
   const actions = elements.find(node => node.tag === 'ResourceRowActions' && node.props.some(prop => prop.exp?.content === "workflowColumn.key==='actions'"))
-  assert.ok(actions.children.some(node => node.tag === 'a-button' && node.children.some(child => child.content === '历史记录')))
+  const toggle = actions.children.find(node => node.tag === 'a-button' && node.props.some(prop => prop.arg?.content === 'aria-expanded'))
+  assert.ok(toggle.children.some(child => child.tag === 'ChevronDown'))
+  assert.match(toggle.loc.source, /workflowRunPanels.get\(item.workflow.id\)\?\.toggleHistory/)
+  assert.match(toggle.loc.source, /aria-controls/)
   const runs = readFileSync(new URL('../src/components/ApplicationWorkflowRuns.vue', import.meta.url), 'utf8')
   assert.doesNotMatch(runs, /当前没有正在执行的流水线/)
+  assert.match(runs, /@scroll.passive="onHistoryScroll"/)
+  assert.match(runs, /<a-drawer :open="!!selectedRun"/)
+  assert.ok(runs.indexOf('v-for="run in history"') < runs.indexOf('<a-drawer'))
 })
 
 test('进度只展示运行快照的阶段，保留未知与失败，不用任务名或总状态补造阶段成功', () => {

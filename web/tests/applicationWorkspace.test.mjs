@@ -488,8 +488,8 @@ test('应用详情的空列表可为当前应用创建流水线，确认前不�
   state.applications.value.push(application('target', { workflows: [] }))
   await state.refresh()
   state.toggleApplicationDetails(state.applicationCards.value.at(-1))
-  assert.equal(state.canCreateFirstWorkflow.value, true)
-  state.openFirstWorkflow()
+  assert.equal(state.canCreateApplicationWorkflow.value, true)
+  state.openApplicationWorkflowCreator()
   assert.equal(state.templateMarketOpen.value, true)
   assert.equal(state.deliveryApplicationID.value, 'target')
   assert.deepEqual(submissions, [])
@@ -499,24 +499,31 @@ test('应用详情的空列表可为当前应用创建流水线，确认前不�
   assert.deepEqual(navigation, [{ path: '/pipeline-plans/editor', query: { application: 'target', workflow: 'draft' } }])
 })
 
-test('已有流水线、停用应用、撤销创建权限和项目切换均不能打开空列表创建入口', async () => {
+test('已有流水线仍可为同一应用继续创建，切换页签、停用应用、撤权或跨项目时隐藏', async () => {
   const { state, auth } = harness()
   auth.user = { id: 'operator', project_id: 'project-a' }
   state.applications.value[1].workflows = []
   await state.refresh()
   state.toggleApplicationDetails(state.applicationCards.value[0])
-  assert.equal(state.canCreateFirstWorkflow.value, false)
+  assert.equal(state.canCreateApplicationWorkflow.value, true)
+  state.openApplicationWorkflowCreator()
+  assert.equal(state.deliveryApplicationID.value, 'api')
+  assert.equal(state.templateMarketOpen.value, true)
+  assert.equal(state.applicationCards.value[0].workflowSummaries.length, 1)
+  state.templateMarketOpen.value = false
+  state.toggleApplicationDetails(state.applicationCards.value[0], 'deployments')
+  assert.equal(state.canCreateApplicationWorkflow.value, false)
   state.toggleApplicationDetails(state.applicationCards.value[1])
-  assert.equal(state.canCreateFirstWorkflow.value, false)
+  assert.equal(state.canCreateApplicationWorkflow.value, false)
   state.applications.value[1].is_active = true
-  assert.equal(state.canCreateFirstWorkflow.value, true)
+  assert.equal(state.canCreateApplicationWorkflow.value, true)
   auth.canAny = codes => !codes.includes('workflow.create')
-  assert.equal(state.canCreateFirstWorkflow.value, false)
-  state.openFirstWorkflow()
+  assert.equal(state.canCreateApplicationWorkflow.value, false)
+  state.openApplicationWorkflowCreator()
   assert.equal(state.templateMarketOpen.value, false)
   auth.canAny = () => true
   auth.user.project_id = 'project-b'
-  state.openFirstWorkflow()
+  state.openApplicationWorkflowCreator()
   assert.equal(state.templateMarketOpen.value, false)
 })
 

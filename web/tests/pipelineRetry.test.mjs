@@ -38,6 +38,7 @@ async function renderActions(state, render = rowRender) {
   app.component('ResourceRowActions', { setup: (_, { slots }) => () => vue.h('div', slots.default?.()) })
   app.component('a-button', { inheritAttrs: false, setup: (_, { attrs, slots }) => () => vue.h('button', attrs, slots.default?.()) })
   app.component('SessionPopoutLink', { setup: () => () => null })
+  app.component('ChevronDown', { setup: () => () => vue.h('svg') })
   return renderToString(app)
 }
 
@@ -126,9 +127,11 @@ test('应用点开流水线后，按准确流水线的最新成功或失败运�
   assert.equal(card.workflowSummaries[0].latestRun.id,'new-api-success')
   assert.equal(card.workflowSummaries[1].latestRun.id,'web-failed')
   for(const item of card.workflowSummaries){
-    const html=await renderActions({workflowColumn:{key:'actions'},item,auth:h.auth,workflowRunPanels:new Map(),canRetryRun:h.state.canRetryRun,retryRunID:'',retryLoading:false,retrySubmitting:false,openRetry(){}},workflowRender)
+    const html=await renderActions({workflowColumn:{key:'actions'},item,auth:h.auth,workflowRunPanels:new Map([['api-flow',{historyExpanded:true}]]),t:key=>key==='applicationCard.history'?'历史记录':key,workflowDisplayName:flow=>flow.name,canRetryRun:h.state.canRetryRun,retryRunID:'',retryLoading:false,retrySubmitting:false,openRetry(){}},workflowRender)
     assert.equal(html.includes('重新执行'),true)
     assert.match(html,/历史记录/)
+    assert.ok(html.includes(`aria-expanded="${item.workflow.id==='api-flow'}"`))
+    assert.equal(html.includes('aria-controls="workflow-history-api-flow"'),item.workflow.id==='api-flow')
   }
   await h.state.openRetry(card.workflowSummaries[0].latestRun)
   assert.equal(h.requests.at(-1).path,'/pipeline-runs/new-api-success/retry-options')

@@ -79,6 +79,15 @@
 .apps-workflow-table :deep(.ant-table-tbody > tr > td) { height: 48px; padding: 9px 12px; border-bottom-color: var(--edo-border); white-space: nowrap; }
 .apps-workflow-table :deep(.ant-table-tbody > tr:last-child > td) { border-bottom: 0; }
 .apps-workflow-table :deep(.ant-table-expanded-row>td){padding:0!important;background:var(--edo-surface)}
+.apps-create-workflow { margin-inline-start: 8px; }
+@media (max-width: 480px) {
+  .apps-create-workflow span { display: none; }
+}
+.apps-history-trigger { display: inline-flex; align-items: center; gap: 4px; }
+.apps-history-trigger[aria-expanded="true"] svg { transform: rotate(180deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .apps-history-trigger svg { transition: transform 160ms ease; }
+}
 .apps-workflow-table :deep(.ant-table-expanded-row:not(:has(.workflow-runs))){display:none}
 .apps-workflow-name { display: inline-flex; width: 100%; min-width: 0; align-items: center; gap: 8px; padding: 3px 0; border: 0; color: var(--edo-primary); background: transparent; cursor: pointer; font-size: 13px; font-weight: 500; text-align: left; }
 .apps-workflow-name svg { flex-shrink: 0; }
@@ -103,6 +112,8 @@
   .apps-workflow-table :deep(.ant-table-content table) { min-width:0 !important; }
   .apps-workflow-table :deep(.ant-table-cell) { padding-inline:8px; }
   .apps-workflow-table :deep(.apps-workflow-name) { max-width:100%; }
+  .apps-workflow-latest time { white-space: normal; }
+  .apps-workflow-table .apps-history-trigger { padding-inline: 4px; gap: 2px; }
 }
 .application-deployment-list { --deployment-columns: minmax(0, 1fr) minmax(102px, .28fr) minmax(84px, .23fr) 145px 16px; }
 .application-instance-head {

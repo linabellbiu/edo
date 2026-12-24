@@ -6,7 +6,7 @@ import { buildRuntimeImageError, DEFAULT_RUNTIME_IMAGE, dockerTargetError, docke
 import BuildPlanFields from '@/components/BuildPlanFields.vue'
 import type {PipelineBuildPlan} from '@/types/pipeline'
 import DeliveryVariablesView from './DeliveryVariablesView.vue'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, type Ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { Modal, message } from 'ant-design-vue'
@@ -689,13 +689,13 @@ const applicationDrawerTab=computed(()=>applicationDetailTab(applicationDrawerID
 // 仅保留同一抽屉的主机组选择。切走时卸载配置编辑器，返回时按当前权限重新读取。
 const applicationConfigGroup=ref('')
 const applicationDrawerCard=computed(()=>applicationCards.value.find(card=>!card.assigned&&card.application.id===applicationDrawerID.value))
-const canCreateFirstWorkflow=computed(()=>{
+const canCreateApplicationWorkflow=computed(()=>{
  const card=applicationDrawerCard.value
- return Boolean(card?.application.is_active&&!card.workflowSummaries.length&&canUseMarket.value&&
+ return Boolean(card?.application.is_active&&applicationDrawerTab.value==='workflows'&&canUseMarket.value&&
   resourceFormIdentityReady()&&resourceReady.value.applications&&!resourceErrors.value.applications)
 })
-function openFirstWorkflow(){
- if(!canCreateFirstWorkflow.value||resourceLoadedScope!==resourceScopeKey())return
+function openApplicationWorkflowCreator(){
+ if(!canCreateApplicationWorkflow.value||resourceLoadedScope!==resourceScopeKey())return
  deliveryApplicationID.value=applicationDrawerID.value
  templateMarketOpen.value=true
 }
@@ -722,7 +722,7 @@ const applicationWorkflowColumns=computed(()=>[
  {key:'enabled',title:t('applicationWorkspace.columns.status'),width:75},
  {key:'source',title:t('applicationWorkspace.columns.source'),width:200},
  {key:'tasks',title:t('applicationWorkspace.columns.tasks'),width:175},
- {key:'actions',title:t('applicationWorkspace.columns.actions'),width:166,fixed:'right' as const,align:'right' as const},
+ {key:'actions',title:t('applicationWorkspace.columns.actions'),width:190,fixed:'right' as const,align:'right' as const},
 ].filter(column=>!compactWorkflows.value||['name','actions'].includes(column.key)).map(column=>compactWorkflows.value
  ? {...column,width:column.key==='actions'?112:undefined,fixed:undefined} : column))
 const compactWorkflows=ref(false)
@@ -734,7 +734,7 @@ onMounted(()=>{
  workflowMedia?.addEventListener('change',syncWorkflowWidth)
 })
 onBeforeUnmount(()=>workflowMedia?.removeEventListener('change',syncWorkflowWidth))
-const workflowRunPanels=new Map<string,InstanceType<typeof ApplicationWorkflowRuns>>()
+const workflowRunPanels=shallowReactive(new Map<string,InstanceType<typeof ApplicationWorkflowRuns>>())
 function setWorkflowRunPanel(workflowID:string,panel:unknown){
  if(panel)workflowRunPanels.set(workflowID,panel as InstanceType<typeof ApplicationWorkflowRuns>)
  else workflowRunPanels.delete(workflowID)
@@ -3073,6 +3073,11 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
         <a-button v-if="canReadVersions" size="small" :aria-pressed="applicationDrawerTab==='versions'" :type="applicationDrawerTab==='versions'?'primary':'default'" @click="toggleApplicationDetails(applicationDrawerCard,'versions')">发布版本</a-button>
       </template>
     </template>
+    <template v-if="canCreateApplicationWorkflow&&applicationDrawerCard?.workflowSummaries.length" #extra>
+      <a-button size="small" class="apps-create-workflow" :aria-label="t('applicationCard.createWorkflow')" :title="t('applicationCard.createWorkflow')" @click="openApplicationWorkflowCreator">
+        <Plus :size="14" aria-hidden="true"/><span>{{ t('applicationCard.createWorkflow') }}</span>
+      </a-button>
+    </template>
     <template v-for="card in applicationDrawerCard ? [applicationDrawerCard] : []" :key="card.application.id">
 
       <section v-if="applicationDetailsOpen(card.application.id)" :id="`application-details-${card.application.id}`" class="apps-details-content resource-detail-section" :class="{'apps-instance-section':applicationDetailTab(card.application.id)==='deployments'}" :aria-label="card.application.name+' '+(applicationDetailTab(card.application.id)==='environment'?t('applicationWorkspace.environmentConfiguration'):applicationDetailTab(card.application.id)==='versions'?'发布版本':applicationDetailTab(card.application.id)==='workflows'?t('applicationCard.linkedWorkflows'):t('applicationCard.deploymentInstances'))">
@@ -3104,8 +3109,13 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
               <span v-else-if="workflowColumn.key==='status'" class="apps-status" :class="[`tone-${item.state.tone}`,{'is-live':item.state.live}]"><i/>{{ item.state.label }}</span>
               <time v-else-if="workflowColumn.key==='time'" class="apps-time">{{ formatApplicationTime(item.latestRun?.created_at) }}</time>
               <ResourceRowActions v-else-if="workflowColumn.key==='actions'" :more="compactWorkflows&&Boolean(item.latestRun&&canRetryRun(item.latestRun))">
-                <a-button v-if="auth.authorizationState==='ready'&&auth.canAny(['pipeline_run.read'])" size="small" aria-haspopup="dialog"
-                  @click="workflowRunPanels.get(item.workflow.id)?.openHistory($event)">历史记录</a-button>
+                <a-button v-if="auth.authorizationState==='ready'&&auth.canAny(['pipeline_run.read'])" size="small" class="apps-history-trigger"
+                  :aria-label="t('applicationCard.historyFor',{name:workflowDisplayName(item.workflow)})"
+                  :aria-expanded="workflowRunPanels.get(item.workflow.id)?.historyExpanded ?? false"
+                  :aria-controls="workflowRunPanels.get(item.workflow.id)?.historyExpanded ? `workflow-history-${item.workflow.id}` : undefined"
+                  @click="workflowRunPanels.get(item.workflow.id)?.toggleHistory($event)">
+                  {{ t(compactWorkflows?'applicationCard.historyShort':'applicationCard.history') }}<ChevronDown :size="14" aria-hidden="true"/>
+                </a-button>
                 <a-button v-if="!compactWorkflows&&item.latestRun&&canRetryRun(item.latestRun)" size="small" type="primary" :loading="retryRunID===item.latestRun.id&&(retryLoading||retrySubmitting)" :disabled="retryLoading||retrySubmitting" @click="openRetry(item.latestRun)">重新执行</a-button>
                 <template #more><a-menu-item v-if="item.latestRun&&canRetryRun(item.latestRun)" :disabled="retryLoading||retrySubmitting" @click="openRetry(item.latestRun)">重新执行</a-menu-item></template>
               </ResourceRowActions>
@@ -3113,7 +3123,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
           </a-table>
           <div v-else class="apps-empty-inline">
             <span class="edo-meta"><Workflow :size="20" aria-hidden="true"/>{{ t('applicationCard.noWorkflows') }}</span>
-            <a-button v-if="canCreateFirstWorkflow" type="primary" size="small" @click="openFirstWorkflow">
+            <a-button v-if="canCreateApplicationWorkflow" type="primary" size="small" @click="openApplicationWorkflowCreator">
               <Plus :size="14" aria-hidden="true"/>{{ t('applicationCard.createWorkflow') }}
             </a-button>
           </div>

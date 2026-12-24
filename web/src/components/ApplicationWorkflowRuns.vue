@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { RefreshCw } from 'lucide-vue-next'
 import client from '@/api/client'
 import { vCopyFullText } from '@/directives/copyFullText'
 import { apiErrorMessage } from '@/api/resources'
@@ -14,6 +16,7 @@ import PipelineTaskHistory from './PipelineTaskHistory.vue'
 const props = defineProps<{ applicationId: string; workflowId: string; scopeKey: string; workflowName?: string }>()
 const emit = defineEmits<{ logs: [run: Run]; 'task-logs': [run: Run, node: Pick<PipelineRunGraphNode, 'id' | 'name'>] }>()
 const auth = useAuthStore()
+const { t } = useI18n()
 const allowed = computed(() => auth.authorizationState === 'ready' && auth.canAny(['pipeline_run.read']))
 const historyExpanded = ref(false)
 const selectedRun = ref<Run>()
@@ -22,20 +25,25 @@ let historyTrigger: HTMLElement | undefined, detailTrigger: HTMLElement | undefi
 let historyOpenedScope = ''
 const identity = () => JSON.stringify([props.applicationId, props.workflowId, props.scopeKey])
 
-function openHistory(event: MouseEvent) {
-  if (!allowed.value || historyExpanded.value) return
+function toggleHistory(event: MouseEvent) {
+  if (!allowed.value) return
+  if (historyExpanded.value) {
+    historyExpanded.value = false
+    return
+  }
   historyTrigger = event.currentTarget as HTMLElement
   historyOpenedScope = identity()
   historyExpanded.value = true
 }
-defineExpose({ openHistory })
+defineExpose({ toggleHistory, historyExpanded })
 
-function historyVisibilityChanged(open: boolean) {
-  if (open || historyExpanded.value || disposed) return
-  if (allowed.value && historyOpenedScope === identity() && historyTrigger?.isConnected) {
-    historyTrigger.focus({ preventScroll: true })
+async function collapseHistory() {
+  const trigger = historyTrigger, scope = historyOpenedScope
+  historyExpanded.value = false
+  await nextTick()
+  if (!disposed && !historyExpanded.value && allowed.value && scope === identity() && trigger?.isConnected) {
+    trigger.focus({ preventScroll: true })
   }
-  historyTrigger = undefined
 }
 
 async function openDetails(run: Run, event: MouseEvent) {
@@ -66,7 +74,10 @@ const visibleRuns = computed(() => activeExpanded.value ? active.value : active.
 const loading = ref(false), historyLoading = ref(false), historyLoaded = ref(false)
 const error = ref(''), historyError = ref('')
 const finished = new Set(['succeeded', 'failed', 'canceled', 'skipped'])
-const historyLimit = 50
+const historyPageSize = 10
+const historyPage = ref(0), historyTotal = ref(0)
+const hasMore = computed(() => history.value.length < historyTotal.value && historyPage.value * historyPageSize < historyTotal.value)
+let failedPage = 0, loadingPage = 0, refreshAfterPage = false, moreAfterRefresh = false
 const pending = new Map<RunGroup, AbortController>()
 let completedIDs = new Set<string>()
 let disposed = false, mounted = false, connected = false
@@ -77,23 +88,66 @@ function cancel(group: RunGroup) {
   pending.get(group)?.abort()
   pending.delete(group)
   if (group === 'active') loading.value = false
-  else historyLoading.value = false
+  else {
+    historyLoading.value = false
+    loadingPage = 0
+    refreshAfterPage = moreAfterRefresh = false
+  }
 }
 
-async function load(group: RunGroup) {
+function applyHistory(records: Run[], page: number, total: number) {
+  if (page === 1) {
+    // 实时刷新只更新首页。新记录会把原来的分页边界向后推，保留重叠处以后的已读记录。
+    const lastID = records.at(-1)?.id
+    const overlap = historyPage.value > 1 && lastID ? history.value.findIndex(run => run.id === lastID) : -1
+    if (overlap >= 0 && total >= historyTotal.value) {
+      history.value = [...records, ...history.value.slice(overlap + 1)]
+    } else {
+      history.value = records
+      historyPage.value = 1
+    }
+  } else {
+    const seen = new Set(history.value.map(run => run.id))
+    history.value.push(...records.filter(run => !seen.has(run.id)))
+    historyPage.value = page
+  }
+  historyTotal.value = total
+  historyLoaded.value = true
+  completedIDs = new Set(history.value.map(run => run.id))
+  active.value = active.value.filter(run => !completedIDs.has(run.id))
+}
+
+function loadMore() {
+  if (historyError.value || !hasMore.value) return
+  if (loadingPage === 1) moreAfterRefresh = true
+  else if (!historyLoading.value) void load('finished', historyPage.value + 1)
+}
+function onHistoryScroll(event: Event) {
+  const list = event.currentTarget as HTMLElement
+  if (list.scrollTop > 0 && list.scrollHeight - list.scrollTop - list.clientHeight <= 40) loadMore()
+}
+
+async function load(group: RunGroup, page = 1) {
   if (!allowed.value || disposed || document.hidden || (group === 'finished' && !historyExpanded.value)) return
+  if (group === 'finished' && loadingPage > 1) {
+    // 翻页期间合并运行事件，避免刷新反复中断同一页。
+    if (page === 1) refreshAfterPage = true
+    return
+  }
   cancel(group)
   const scope = identity()
   const controller = new AbortController()
   const requestLoading = group === 'active' ? loading : historyLoading
   const requestError = group === 'active' ? error : historyError
   pending.set(group, controller)
+  if (group === 'finished') loadingPage = page
   requestLoading.value = true
   const current = () => !disposed && pending.get(group) === controller && scope === identity() &&
     allowed.value && (group === 'active' || historyExpanded.value)
   try {
-    const params = { application_id: props.applicationId, workflow_id: props.workflowId, order: 'desc', status_group: group, limit: group === 'active' ? 200 : historyLimit }
-    const { data } = await client.get<{ pipeline_runs: Run[] }>('/pipeline-runs', { params, signal: controller.signal })
+    const params = { application_id: props.applicationId, workflow_id: props.workflowId, order: 'desc', status_group: group,
+      ...(group === 'active' ? { limit: 200 } : { page, page_size: historyPageSize }) }
+    const { data } = await client.get<{ pipeline_runs: Run[]; total: number }>('/pipeline-runs', { params, signal: controller.signal })
     if (!current()) return
     const seen = new Set<string>()
     const records = (data.pipeline_runs || []).filter(run => {
@@ -104,18 +158,26 @@ async function load(group: RunGroup) {
     })
     if (group === 'active') active.value = records.filter(run => !completedIDs.has(run.id))
     else {
-      history.value = records.slice(0, historyLimit)
-      historyLoaded.value = true
-      completedIDs = new Set(history.value.map(run => run.id))
-      active.value = active.value.filter(run => !completedIDs.has(run.id))
+      applyHistory(records.slice(0, historyPageSize), page, data.total)
+      failedPage = 0
     }
     requestError.value = ''
   } catch (cause) {
-    if (current()) requestError.value = apiErrorMessage(cause)
+    if (current()) {
+      if (group === 'finished') failedPage = page
+      requestError.value = apiErrorMessage(cause)
+    }
   } finally {
     if (pending.get(group) === controller) {
       pending.delete(group)
       requestLoading.value = false
+      if (group === 'finished') {
+        loadingPage = 0
+        const refresh = refreshAfterPage, more = moreAfterRefresh
+        refreshAfterPage = moreAfterRefresh = false
+        if (refresh && !failedPage) void load('finished')
+        if (more) loadMore()
+      }
     }
   }
 }
@@ -164,6 +226,10 @@ watch(historyExpanded, open => {
   if (open) void load('finished')
   else {
     cancel('finished')
+    historyTrigger = undefined
+    historyPage.value = 0
+    historyTotal.value = 0
+    failedPage = 0
     history.value = []
     historyLoaded.value = false
     historyError.value = ''
@@ -197,26 +263,37 @@ onBeforeUnmount(() => {
     <button v-if="active.length > inlineLimit" type="button" class="workflow-run-toggle" :aria-expanded="activeExpanded" @click="activeExpanded=!activeExpanded">{{ activeExpanded ? '收起' : `还有 ${active.length-inlineLimit} 次执行` }}</button>
   </section>
 
-  <a-drawer v-model:open="historyExpanded"
-    width="min(960px, 94vw)" class="workflow-history-drawer" :body-style="{ padding: 0, overflow: 'hidden' }"
-    destroy-on-close @after-open-change="historyVisibilityChanged">
-    <template #title><span class="edo-meta">{{ selectedRun ? '执行详情' : '历史记录' }}<span class="edo-tag" :title="workflowName"><span v-copy-full-text tabindex="0">{{ workflowName || '流水线' }}</span></span></span></template>
+  <section v-if="allowed && historyExpanded" :id="`workflow-history-${workflowId}`" class="workflow-runs workflow-history"
+    :aria-label="t('applicationCard.historyFor', { name: workflowName })" @keydown.esc.stop.prevent="collapseHistory">
+    <header class="workflow-history-header">
+      <strong>{{ t('applicationCard.history') }}</strong>
+      <span v-if="historyTotal" aria-live="polite">{{ history.length }} / {{ historyTotal }}</span>
+      <a-button type="text" size="small" :title="t('common.refresh')" :aria-label="t('common.refresh')" :disabled="historyLoading" @click="load('finished')">
+        <RefreshCw :size="14" aria-hidden="true"/>
+      </a-button>
+    </header>
+    <div class="workflow-history-list" :aria-busy="historyLoading" tabindex="0" @scroll.passive="onHistoryScroll">
+      <ApplicationWorkflowRunRow v-for="run in history" :key="run.id" :run="run" compact show-details
+        @logs="emit('logs', $event)" @details="openDetails"/>
+      <a-alert v-if="historyError" type="error" show-icon :message="historyError">
+        <template #action><a-button size="small" :loading="historyLoading" @click="load('finished', failedPage)">{{ t('applicationCard.historyRetry') }}</a-button></template>
+      </a-alert>
+      <p v-else-if="historyLoading && !historyLoaded" class="workflow-history-empty" role="status">{{ t('applicationCard.historyLoading') }}</p>
+      <p v-else-if="historyLoaded && !history.length" class="workflow-history-empty">{{ t('applicationCard.historyEmpty') }}</p>
+      <button v-else-if="hasMore" class="workflow-run-toggle workflow-history-more" type="button" :disabled="historyLoading" @click="loadMore">
+        {{ historyLoading ? t('applicationCard.historyLoading') : t('applicationCard.historyMore') }}
+      </button>
+    </div>
+  </section>
+
+  <a-drawer :open="!!selectedRun" width="min(960px, 94vw)" class="workflow-history-drawer" :body-style="{ padding: 0 }"
+    destroy-on-close @close="backToHistory">
+    <template #title><span class="edo-meta">{{ t('applicationCard.runDetails') }}<span class="edo-tag" :title="workflowName"><span v-copy-full-text tabindex="0">{{ workflowName || '流水线' }}</span></span></span></template>
     <template #extra>
-      <a-button v-if="selectedRun" size="small" @click="backToHistory">返回历史记录</a-button>
-      <a-button v-else size="small" :loading="historyLoading" :disabled="!allowed" @click="load('finished')">刷新</a-button>
+      <a-button size="small" @click="backToHistory">{{ t('applicationCard.historyBack') }}</a-button>
     </template>
     <template v-if="allowed && historyExpanded">
-      <section v-show="!selectedRun" class="workflow-history-content" aria-label="最近 50 条历史执行">
-        <p class="workflow-history-caption">最近 50 条历史执行</p>
-        <a-alert v-if="historyError" type="error" show-icon :message="historyError">
-          <template #action><a-button size="small" :loading="historyLoading" @click="load('finished')">重试</a-button></template>
-        </a-alert>
-        <p v-if="historyLoading && !historyLoaded" class="workflow-history-empty" role="status">正在读取历史执行…</p>
-        <p v-else-if="historyLoaded && !history.length && !historyError" class="workflow-history-empty">暂无历史执行</p>
-        <ApplicationWorkflowRunRow v-for="run in history" :key="run.id" :run="run" show-details
-          @logs="emit('logs', $event)" @details="openDetails"/>
-      </section>
-      <section v-if="selectedRun" :key="selectedRun.id" class="workflow-history-content workflow-run-detail" aria-label="执行详情">
+      <section v-if="selectedRun" :key="selectedRun.id" class="workflow-run-detail" aria-label="执行详情">
         <header class="workflow-run-detail-heading">
           <h3 ref="detailHeading" tabindex="-1"><span v-if="selectedRun.row_id">#{{ selectedRun.row_id }}</span>{{ selectedRun.commit_message || '未记录提交说明' }}</h3>
           <div class="workflow-run-detail-meta">
@@ -235,12 +312,26 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.workflow-runs { min-width: 0; background: var(--edo-surface); }
+.workflow-runs { min-width: 0; white-space: normal; background: var(--edo-surface); }
 .workflow-current-runs { max-height: min(52vh, 420px); overflow: auto; }
 .workflow-run-toggle { display:block; width:100%; padding:6px 14px; border:0; border-top:1px solid var(--edo-border); background:var(--edo-surface-soft); color:var(--edo-primary); font:inherit; text-align:start; cursor:pointer; }
 .workflow-run-toggle:focus-visible { outline:2px solid var(--edo-primary); outline-offset:-2px; }
-.workflow-history-content { height: 100%; overflow: auto; }
-.workflow-history-caption { margin: 0; padding: 10px 14px; border-bottom: 1px solid var(--edo-border); color: var(--edo-muted); font-size: 12px; }
+.workflow-history { margin: 0 12px 10px; border-radius: 6px; background: var(--edo-surface-soft); }
+.workflow-history-header { display: flex; align-items: center; gap: 8px; padding: 4px 12px; color: var(--edo-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.workflow-history-header strong { color: var(--edo-text); font-weight: 500; }
+.workflow-history-header .ant-btn { margin-inline-start: auto; display: inline-flex; align-items: center; }
+.workflow-history-list { max-height: min(44vh, 360px); overflow-y: auto; }
+.workflow-history-more { text-align: center; }
+@media (max-width: 760px) {
+  .workflow-history { margin-inline: 0; }
+  .workflow-history-list :deep(.workflow-run.is-compact) { grid-template-columns: auto minmax(0, 1fr) auto; padding-inline: 8px; gap: 6px; }
+  .workflow-history-list :deep(.workflow-run-copy), .workflow-history-list :deep(.workflow-run-title) { display: contents; }
+  .workflow-history-list :deep(.workflow-run-number) { overflow-wrap: anywhere; }
+  .workflow-history-list :deep(.workflow-run-actions) { grid-column: 3; }
+  .workflow-history-list :deep(.workflow-run-title strong) { grid-column: 1 / -1; grid-row: 2; }
+  .workflow-history-list :deep(.workflow-run-meta) { grid-column: 1 / -1; grid-row: 3; margin-top: 0; }
+  .workflow-history-list :deep(.pipeline-run-stages), .workflow-history-list :deep(.pipeline-stages-empty) { grid-row: 4; }
+}
 .workflow-history-empty { margin: 0; padding: 20px 14px; color: var(--edo-muted); font-size: 13px; }
 .workflow-run-detail { padding: 16px; }
 .workflow-run-detail-heading { padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--edo-border); }
@@ -248,5 +339,5 @@ onBeforeUnmount(() => {
 .workflow-run-detail-heading h3 > span { margin-inline-end: 6px; color: var(--edo-muted); font-weight: 500; }
 .workflow-run-detail-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--edo-muted); font-size: 12px; overflow-wrap: anywhere; }
 .workflow-run-detail-message { margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.workflow-current-runs:focus-visible, .workflow-run-detail-heading h3:focus-visible { outline: 2px solid var(--edo-primary); outline-offset: -2px; }
+.workflow-current-runs:focus-visible, .workflow-history-list:focus-visible, .workflow-run-detail-heading h3:focus-visible { outline: 2px solid var(--edo-primary); outline-offset: -2px; }
 </style>
