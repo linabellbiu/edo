@@ -23,23 +23,20 @@ func (s *Service) deploymentEnvironmentAvailable(
 	operation string,
 ) (bool, error) {
 	scope, _ := database.DepartmentScopeFromContext(ctx)
-	if err := infrastructure.RequireTarget(queryDB, ctx, target, scope.UserID, s.logger); err != nil {
-		return false, err
-	}
 	if target.DepartmentID == "" || scope.ProjectID != "" && target.ProjectID != scope.ProjectID || scope.DepartmentID != "" && scope.DepartmentID != target.DepartmentID {
 		return false, nil
 	}
-	// 后台无操作者的检查仍限目标部门。带授权人的检查由数据库同时核验其当前超管身份。
-	active := func(query *gorm.DB) *gorm.DB {
+	query := queryDB.WithContext(database.WithDeploymentInfrastructure(ctx))
+	if target.Platform == model.DeploymentKubernetes {
+		if err := infrastructure.RequireTarget(queryDB, ctx, target, scope.UserID, s.logger); err != nil {
+			return false, err
+		}
+		query = query.Where("uuid = ?", target.RuntimeID)
 		if scope.UserID == "" || scope.ProjectID == "" || scope.DepartmentID == "" {
 			query = query.Where("department_id = ?", target.DepartmentID)
 		}
-		return query.Where("is_active = ?", true)
-	}
-	query := queryDB.WithContext(database.WithDeploymentInfrastructure(ctx))
-	if target.Platform == model.DeploymentKubernetes {
 		var cluster model.KubernetesCluster
-		err := active(query.Where("uuid = ?", target.RuntimeID)).First(&cluster).Error
+		err := query.Where("is_active = ?", true).First(&cluster).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return false, nil
 		}
@@ -65,12 +62,25 @@ func (s *Service) deploymentEnvironmentAvailable(
 		}
 		selected[id] = true
 	}
+	policy, err := infrastructure.LoadUsePolicy(queryDB, ctx, target.ProjectID, scope.UserID, s.logger)
+	if err != nil {
+		return false, err
+	}
+	// 一次批量读取同时检查部门、启用状态和项目使用授权。
 	var hosts []model.Host
-	if err := active(query.Where("uuid IN ?", hostIDs)).Find(&hosts).Error; err != nil {
+	if err := query.Select("uuid", "department_id", "is_active").Where("uuid IN ? AND department_id = ? AND is_active = ?", hostIDs, target.DepartmentID, true).Find(&hosts).Error; err != nil {
 		if s.logger != nil {
 			s.logger.ErrorContext(ctx, "校验执行主机失败", "operation", operation, "deployment_target_id", target.ID, "host_ids", hostIDs, "project_id", target.ProjectID, "department_id", target.DepartmentID, "err", err)
 		}
 		return false, errDeploymentEnvironmentCheckFailed
+	}
+	for _, host := range hosts {
+		if !policy.AllowsHost(host) {
+			if s.logger != nil {
+				s.logger.WarnContext(ctx, "执行主机不在项目授权范围", "operation", operation, "deployment_target_id", target.ID, "host_id", host.ID, "project_id", target.ProjectID, "err", infrastructure.ErrDenied)
+			}
+			return false, infrastructure.ErrDenied
+		}
 	}
 	return len(hosts) == len(selected), nil
 }

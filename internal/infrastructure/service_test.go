@@ -190,7 +190,8 @@ func TestInfrastructureRejectsFalseIDsCrossDepartmentAndMalformedNamespaces(t *t
 		}
 	}
 }
-func TestInfrastructureDeploymentHostsFollowCurrentSuperuserScope(t *testing.T) {
+
+func TestInfrastructureDeploymentHostsStayInDepartment(t *testing.T) {
 	f := newFixture(t)
 	department := model.Department{ID: uuid.NewString(), Name: "其他部门", IsActive: true}
 	host := model.Host{ID: uuid.NewString(), DepartmentID: department.ID, Name: "跨部门主机", Mode: model.HostModeSSH, IsActive: true}
@@ -200,6 +201,8 @@ func TestInfrastructureDeploymentHostsFollowCurrentSuperuserScope(t *testing.T) 
 	for _, row := range []any{
 		&department, &host, &group, &endpoint, &cluster,
 		&model.EnvironmentHost{EnvironmentID: group.ID, HostID: host.ID},
+		&model.EnvironmentHost{EnvironmentID: group.ID, HostID: f.host.ID},
+		&model.HostCapability{HostID: f.host.ID, Kind: model.HostCapabilityKubernetes, Status: model.HostCapabilityReady, RuntimeID: cluster.ID},
 		&model.HostCapability{HostID: host.ID, Kind: model.HostCapabilitySSH, Status: model.HostCapabilityUnreachable},
 		&model.HostCapability{HostID: host.ID, Kind: model.HostCapabilityDocker, Status: model.HostCapabilityReady, RuntimeID: endpoint.ID},
 		&model.HostCapability{HostID: host.ID, Kind: model.HostCapabilityKubernetes, Status: model.HostCapabilityReady, RuntimeID: cluster.ID},
@@ -213,29 +216,24 @@ func TestInfrastructureDeploymentHostsFollowCurrentSuperuserScope(t *testing.T) 
 	if err != nil || len(member.Hosts) != 2 || member.Hosts[0].ID != model.BuiltinLocalHostID || member.Hosts[1].ID != f.host.ID || len(member.Environments) != 0 || len(member.Endpoints) != 0 {
 		t.Fatalf("普通成员的继承模式跨部门返回候选: %+v %v", member, err)
 	}
-	f.save(t, []string{f.host.ID}, nil)
-	result, err := f.service.Candidates(f.ctx, &f.actor)
-	hosts := map[string]HostOption{}
-	for _, candidate := range result.Hosts {
-		hosts[candidate.ID] = candidate
-	}
-	if err != nil || len(hosts) != 3 || !hosts[model.BuiltinLocalHostID].IsBuiltin || hosts[f.host.ID].ID != f.host.ID ||
-		len(hosts[host.ID].EnvironmentIDs) != 1 || hosts[host.ID].EnvironmentIDs[0] != group.ID ||
-		len(result.Environments) != 1 || result.Environments[0].ID != group.ID ||
-		len(result.Environments[0].Hosts) != 1 || result.Environments[0].Hosts[0].ID != host.ID ||
-		len(result.Endpoints) != 1 || result.Endpoints[0].ID != endpoint.ID || result.Endpoints[0].HostID != host.ID {
-		t.Fatalf("超管的主机、主机组或端点候选不完整: %+v %v", result, err)
-	}
-	caps := result.Environments[0].Hosts[0].Capabilities
-	if len(result.Clusters) != 1 || result.Clusters[0].ID != f.cluster.ID || len(caps) != 2 {
-		t.Fatalf("主机候选扩大了集群范围: %+v", result)
-	}
-	for _, c := range caps {
-		if !(c.Kind == model.HostCapabilitySSH && c.Status == model.HostCapabilityUnreachable ||
-			c.Kind == model.HostCapabilityDocker && c.RuntimeID == endpoint.ID && c.Status == model.HostCapabilityReady) {
-			t.Fatalf("主机能力越界或错误: %+v", c)
+	checkAdmin := func() {
+		t.Helper()
+		result, err := f.service.Candidates(f.ctx, &f.actor)
+		if err != nil || len(result.Hosts) != 2 || result.Hosts[0].ID != model.BuiltinLocalHostID || result.Hosts[1].ID != f.host.ID ||
+			len(result.Hosts[1].Capabilities) != 0 || len(result.Hosts[1].EnvironmentIDs) != 0 ||
+			len(result.Environments)+len(result.Endpoints) != 0 || len(result.Clusters) != 1 || result.Clusters[0].ID != f.cluster.ID {
+			t.Fatalf("超管可选范围未按项目部门隔离: %+v %v", result, err)
+		}
+		if err := RequireHost(f.db, f.ctx, f.project, f.actor.ID, host.ID); !errors.Is(err, ErrDenied) {
+			t.Fatalf("超管能直接使用其他部门的主机: %v", err)
+		}
+		if err := RequireTarget(f.db, f.ctx, model.DeploymentTarget{ProjectID: f.project, Platform: model.DeploymentSSH, HostIDs: []string{f.host.ID, host.ID}}, f.actor.ID); !errors.Is(err, ErrDenied) {
+			t.Fatalf("混入其他部门主机未拒绝: %v", err)
 		}
 	}
+	checkAdmin()
+	f.save(t, []string{f.host.ID}, nil)
+	checkAdmin()
 	member, err = f.service.Candidates(memberCtx, &f.member)
 	if err != nil || len(member.Hosts) != 1 || member.Hosts[0].ID != f.host.ID || len(member.Environments)+len(member.Endpoints)+len(member.Clusters) != 0 {
 		t.Fatalf("普通成员的独立模式超出授权: %+v %v", member, err)

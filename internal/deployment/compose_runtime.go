@@ -10,7 +10,6 @@ import (
 	"edo/internal/composeconfig"
 	"edo/internal/configfile"
 	"edo/internal/dockerengine"
-	"edo/internal/infrastructure"
 	"edo/internal/model"
 )
 
@@ -90,7 +89,7 @@ func (s *Service) composeRuntimeScope(ctx context.Context, record *model.Deploym
 	if err := s.db.WithContext(ctx).Where("uuid = ? AND is_active = ?", record.HostID, true).First(&host).Error; err != nil {
 		return "", dockerengine.ComposeProjectScope{}, err
 	}
-	if (host.ProjectID != record.ProjectID || host.DepartmentID != record.DepartmentID) && !infrastructure.CanUseForeignTarget(s.db, ctx, record.ProjectID) {
+	if !s.runtimeHostAllowed(ctx, record, &host) {
 		s.logger.WarnContext(ctx, "运行主机归属与发布快照不一致", "operation", "compose_runtime_scope", "host_id", record.HostID, "err", invalid)
 		return "", dockerengine.ComposeProjectScope{}, invalid
 	}

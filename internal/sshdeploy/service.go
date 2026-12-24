@@ -386,17 +386,21 @@ func withArtifactEnvironment(environment map[string]string, artifactPath, digest
 
 func (s *Service) loadHost(ctx context.Context, input Input) (model.Host, sshclient.Bundle, error) {
 	scope, _ := database.DepartmentScopeFromContext(ctx)
-	if err := infrastructure.RequireHost(s.db, ctx, scope.ProjectID, scope.UserID, input.HostID); err != nil {
+	policy, err := infrastructure.LoadUsePolicy(s.db, ctx, scope.ProjectID, scope.UserID)
+	if err != nil {
 		return model.Host{}, sshclient.Bundle{}, err
 	}
 	var host model.Host
-	if err := s.db.WithContext(ctx).First(&host, "uuid = ? AND is_active = ?", input.HostID, true).Error; err != nil {
+	if err := s.db.WithContext(database.WithDeploymentInfrastructure(ctx)).First(&host, "uuid = ? AND is_active = ?", input.HostID, true).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return host, sshclient.Bundle{}, ErrHostUnavailable
 		}
 		return host, sshclient.Bundle{}, fmt.Errorf("查询命令发布主机失败: %w", err)
 	}
-	// 主机已由部门范围查询定位；历史主机组的停用或分类变化不改变固定的执行目标。
+	if !policy.AllowsHost(host) {
+		slog.WarnContext(ctx, "命令发布主机超出授权范围", "operation", "ssh_deploy_host", "project_id", scope.ProjectID, "host_id", host.ID, "err", infrastructure.ErrDenied)
+		return model.Host{}, sshclient.Bundle{}, infrastructure.ErrDenied
+	}
 
 	capabilityKind := model.HostCapabilitySSH
 	switch host.Mode {

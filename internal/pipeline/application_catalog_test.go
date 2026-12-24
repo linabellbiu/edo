@@ -149,12 +149,22 @@ func TestApplicationOperationHostCapabilitiesFollowClusterAccess(t *testing.T) {
 	check(false)
 }
 
-func TestApplicationOperationSuperuserHostDoesNotExpandClusterScope(t *testing.T) {
+func TestApplicationOperationSuperuserHostsStayInProjectDepartment(t *testing.T) {
 	f := newApplicationCatalogOwnerFixture(t, true)
 	ctx, resource := applicationSuperuserTestAccess(t, f)
+	local := model.Host{ID: uuid.NewString(), Name: "项目部门主机", Mode: model.HostModeSSH, IsActive: true}
+	group := model.Environment{ID: uuid.NewString(), Name: "项目部门主机组", IsActive: true}
+	endpoint := model.DockerEndpoint{ID: uuid.NewString(), HostID: local.ID, Name: "项目部门连接", IsActive: true}
+	f.put(t, &local, &group, &endpoint, &model.EnvironmentHost{EnvironmentID: group.ID, HostID: local.ID})
 	host := model.Host{ID: uuid.NewString(), DepartmentID: uuid.NewString(), Name: "其他部门主机", Mode: model.HostModeSSH, IsActive: true}
+	foreignGroup := model.Environment{ID: uuid.NewString(), DepartmentID: host.DepartmentID, Name: "其他部门主机组", IsActive: true}
+	foreignEndpoint := model.DockerEndpoint{ID: uuid.NewString(), DepartmentID: host.DepartmentID, HostID: host.ID, Name: "其他部门连接", IsActive: true}
 	cluster := model.KubernetesCluster{ID: uuid.NewString(), DepartmentID: host.DepartmentID, Name: "其他部门集群", IsActive: true}
-	for _, row := range []any{&host, &cluster, &model.HostCapability{HostID: host.ID, Kind: model.HostCapabilityKubernetes, RuntimeID: cluster.ID, Status: model.HostCapabilityReady}} {
+	for _, row := range []any{&host, &foreignGroup, &foreignEndpoint, &cluster,
+		&model.EnvironmentHost{EnvironmentID: group.ID, HostID: host.ID},
+		&model.EnvironmentHost{EnvironmentID: foreignGroup.ID, HostID: local.ID},
+		&model.HostCapability{HostID: local.ID, Kind: model.HostCapabilityDocker, RuntimeID: foreignEndpoint.ID, Status: model.HostCapabilityReady},
+		&model.HostCapability{HostID: local.ID, Kind: model.HostCapabilityKubernetes, RuntimeID: cluster.ID, Status: model.HostCapabilityReady}} {
 		if err := f.db.Create(row).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -164,8 +174,34 @@ func TestApplicationOperationSuperuserHostDoesNotExpandClusterScope(t *testing.T
 		t.Fatal(err)
 	}
 	data, err := json.Marshal(result)
-	if err != nil || !strings.Contains(string(data), host.ID) || strings.Contains(string(data), cluster.ID) {
-		t.Fatalf("跨部门主机候选不应连带其他集群: %s %v", data, err)
+	if err != nil || !strings.Contains(string(data), local.ID) || !strings.Contains(string(data), group.ID) || !strings.Contains(string(data), endpoint.ID) {
+		t.Fatalf("超管缺少项目部门的主机候选: %s %v", data, err)
+	}
+	for _, id := range []string{host.ID, foreignGroup.ID, foreignEndpoint.ID, cluster.ID} {
+		if strings.Contains(string(data), id) {
+			t.Fatalf("超管候选混入其他部门的主机、主机组、运行时或集群: %s", data)
+		}
+	}
+}
+
+func TestApplicationDefaultProjectSuperuserHostsFollowAccountDepartment(t *testing.T) {
+	f := newApplicationCatalogFixture(t)
+	owner, _ := database.DepartmentScopeFromContext(f.owner)
+	department := model.Department{ID: uuid.NewString(), Name: "账号所在部门", IsActive: true}
+	host := model.Host{ID: uuid.NewString(), Name: "账号部门主机", DepartmentID: department.ID, Mode: model.HostModeSSH, IsActive: true}
+	group := model.Environment{ID: uuid.NewString(), DepartmentID: department.ID, Name: "账号部门主机组", IsActive: true}
+	for _, row := range []any{&department, &host, &group, &model.EnvironmentHost{EnvironmentID: group.ID, HostID: host.ID}} {
+		if err := f.db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.db.Model(&model.User{}).Where("uuid = ?", owner.UserID).Update("department_id", department.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx, resource := applicationSuperuserTestAccess(t, f)
+	result, err := f.service.ListApplicationOperationResources(resource.DataContext(ctx), f.app.ID)
+	if err != nil || len(result.Hosts) != 1 || result.Hosts[0]["id"] != host.ID || len(result.Environments) != 1 || result.Environments[0]["id"] != group.ID {
+		t.Fatalf("默认项目执行主机应按账号实际部门筛选: %+v %v", result, err)
 	}
 }
 

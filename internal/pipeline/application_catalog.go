@@ -228,11 +228,12 @@ func (s *Service) catalogError(ctx context.Context, appID, operation string, err
 
 // AllowedApplicationResourceIDs 重新读取准确应用当前引用；不使用项目迁移图或未结束任务作为阻塞条件。
 func (s *Service) AllowedApplicationResourceIDs(ctx context.Context, appID string) (map[string]map[string]bool, error) {
-	if _, err := s.applicationCatalogAuthorization(ctx, appID); err != nil {
+	auth, err := s.applicationCatalogAuthorization(ctx, appID)
+	if err != nil {
 		s.catalogError(ctx, appID, "application_resource_authorization", err)
 		return nil, err
 	}
-	snapshot, err := s.applicationResourceSnapshot(ctx, appID)
+	snapshot, err := s.applicationResourceSnapshot(ctx, appID, auth.User.DepartmentID)
 	if err != nil {
 		s.catalogError(ctx, appID, "application_resource_references", err)
 		return nil, err
@@ -240,7 +241,17 @@ func (s *Service) AllowedApplicationResourceIDs(ctx context.Context, appID strin
 	return snapshot.allowed, nil
 }
 
-func (s *Service) applicationResourceSnapshot(ctx context.Context, appID string) (*applicationResourceSnapshot, error) {
+// 执行主机始终限定到项目部门。默认项目使用刚核验的账号部门，不能套用应用的历史部门。
+func applicationHostContext(ctx context.Context, actorDepartmentID string) context.Context {
+	scope, _ := database.DepartmentScopeFromContext(ctx)
+	scope.AllDepartments = false
+	if scope.ProjectID == database.GlobalDefaultProjectID() {
+		scope.DepartmentID = actorDepartmentID
+	}
+	return database.WithDepartmentScope(ctx, scope)
+}
+
+func (s *Service) applicationResourceSnapshot(ctx context.Context, appID, actorDepartmentID string) (*applicationResourceSnapshot, error) {
 	d := &applicationResourceSnapshot{refs: newApplicationReferences(), allowed: applicationResourceSet{}}
 	scope, ok := database.DepartmentScopeFromContext(ctx)
 	if !ok || scope.ProjectID == "" {
@@ -250,9 +261,11 @@ func (s *Service) applicationResourceSnapshot(ctx context.Context, appID string)
 	if err := db.Select("uuid", "project_id", "department_id", "repository_id").Where("uuid = ? AND project_id = ? AND department_id = ?", appID, scope.ProjectID, scope.DepartmentID).First(&d.app).Error; err != nil {
 		return nil, err
 	}
+	hostCtx := applicationHostContext(ctx, actorDepartmentID)
 	if _, superuser := ctx.Value(applicationSuperuserKey{}).(ApplicationResourceAccess); superuser {
-		return s.applicationOwnerResourceSnapshot(ctx, d)
+		return s.applicationOwnerResourceSnapshot(ctx, hostCtx, d)
 	}
+	hostDB := s.db.WithContext(hostCtx)
 	d.refs.ids.add("repository", d.app.RepositoryID)
 	var associations []model.ApplicationRepository
 	if err := db.Where("application_id = ?", appID).Find(&associations).Error; err != nil {
@@ -332,7 +345,7 @@ func (s *Service) applicationResourceSnapshot(ctx context.Context, appID string)
 				for _, id := range ids {
 					if dockerengine.IsLocalEndpointID(id) {
 						if s.docker != nil {
-							endpoint, err := s.docker.Find(ctx, id)
+							endpoint, err := s.docker.Find(hostCtx, id)
 							if err != nil && !errors.Is(err, dockerengine.ErrEndpointNotFound) {
 								return nil, err
 							}
@@ -348,7 +361,7 @@ func (s *Service) applicationResourceSnapshot(ctx context.Context, appID string)
 				}
 				if len(ownerIDs) > 0 {
 					var rows []model.DockerEndpoint
-					if err := db.Select("uuid", "host_id", "name", "is_active").Where("uuid IN ?", ownerIDs).Find(&rows).Error; err != nil {
+					if err := hostDB.Select("uuid", "host_id", "name", "is_active").Where("uuid IN ?", ownerIDs).Find(&rows).Error; err != nil {
 						return nil, err
 					}
 					for _, row := range rows {
@@ -411,7 +424,7 @@ func (s *Service) applicationResourceSnapshot(ctx context.Context, appID string)
 			break
 		}
 		var rows []model.Environment
-		if err := db.Where("uuid IN ?", ids).Order("name, uuid").Find(&rows).Error; err != nil {
+		if err := hostDB.Where("uuid IN ?", ids).Order("name, uuid").Find(&rows).Error; err != nil {
 			return nil, err
 		}
 		for _, row := range rows {
@@ -438,7 +451,11 @@ func (s *Service) applicationResourceSnapshot(ctx context.Context, appID string)
 		if len(ids) == 0 {
 			continue
 		}
-		if err := db.Select(item.columns).Where("uuid IN ?", ids).Order("name, uuid").Find(item.dst).Error; err != nil {
+		query := db
+		if item.kind == "host" {
+			query = hostDB
+		}
+		if err := query.Select(item.columns).Where("uuid IN ?", ids).Order("name, uuid").Find(item.dst).Error; err != nil {
 			return nil, err
 		}
 	}
@@ -457,19 +474,16 @@ func (s *Service) applicationResourceSnapshot(ctx context.Context, appID string)
 	for _, r := range d.channels {
 		d.allowed.add("notification_channel", r.ID)
 	}
-	if ids := d.allowed.ids("host"); len(ids) > 0 {
-		if err := db.Where("host_id IN ?", ids).Find(&d.environmentHosts).Error; err != nil {
-			return nil, err
-		}
-		if err := db.Where("host_id IN ?", ids).Find(&d.capabilities).Error; err != nil {
-			return nil, err
+	for _, endpoint := range d.dockerEndpoints {
+		if endpoint.HostID != "" && !d.allowed["host"][endpoint.HostID] {
+			delete(d.allowed["docker_endpoint"], endpoint.ID)
 		}
 	}
-	return d, nil
+	return d, s.loadApplicationHostRelations(hostCtx, d)
 }
 
-// 超管在应用所属项目读取完整候选，跨部门主机不扩大普通项目的集群范围。
-func (s *Service) applicationOwnerResourceSnapshot(ctx context.Context, d *applicationResourceSnapshot) (*applicationResourceSnapshot, error) {
+// 超管可查看本项目未关联的候选，执行主机和连接仍遵循部署部门范围。
+func (s *Service) applicationOwnerResourceSnapshot(ctx, hostCtx context.Context, d *applicationResourceSnapshot) (*applicationResourceSnapshot, error) {
 	db := s.db.WithContext(ctx)
 	clusters := db.Select("uuid,name,department_id,default_namespace,is_active")
 	if d.app.ProjectID != database.GlobalDefaultProjectID() {
@@ -485,13 +499,18 @@ func (s *Service) applicationOwnerResourceSnapshot(ctx context.Context, d *appli
 		{&d.repositories, "uuid,name,provider,default_branch"},
 		{&d.builds, "*"}, {&d.plans, "*"}, {&d.targets, "*"},
 		{&d.registries, "uuid,name,provider,endpoint,namespace,is_active,project_id"},
-		{&d.environments, "*"},
-		{&d.hosts, "uuid,name,department_id,mode,is_builtin,is_active,architecture"},
 		{&d.channels, "uuid,name,type,is_active"},
 	} {
 		if err := db.Select(item.columns).Order("name, uuid").Find(item.dst).Error; err != nil {
 			return nil, err
 		}
+	}
+	hostDB := s.db.WithContext(hostCtx)
+	if err := hostDB.Order("name, uuid").Find(&d.environments).Error; err != nil {
+		return nil, err
+	}
+	if err := hostDB.Select("uuid,name,department_id,mode,is_builtin,is_active,architecture").Order("name, uuid").Find(&d.hosts).Error; err != nil {
+		return nil, err
 	}
 	if err := db.Where("application_id IN ?", []string{"", d.app.ID}).Find(&d.variables).Error; err != nil {
 		return nil, err
@@ -502,26 +521,35 @@ func (s *Service) applicationOwnerResourceSnapshot(ctx context.Context, d *appli
 	for _, environment := range d.environments {
 		d.allowed.add("environment", environment.ID)
 	}
-	hostIDs := make([]string, 0, len(d.hosts))
-	for _, host := range d.hosts {
-		hostIDs = append(hostIDs, host.ID)
-	}
-	if len(hostIDs) > 0 {
-		if err := db.Where("host_id IN ?", hostIDs).Find(&d.environmentHosts).Error; err != nil {
-			return nil, err
-		}
-		if err := db.Where("host_id IN ?", hostIDs).Find(&d.capabilities).Error; err != nil {
-			return nil, err
-		}
-	}
 	if s.docker != nil {
-		endpoints, err := s.docker.List(ctx)
+		endpoints, err := s.docker.List(hostCtx)
 		if err != nil {
 			return nil, err
 		}
 		d.dockerEndpoints = endpoints
 	}
-	return d, nil
+	return d, s.loadApplicationHostRelations(hostCtx, d)
+}
+
+func (s *Service) loadApplicationHostRelations(ctx context.Context, d *applicationResourceSnapshot) error {
+	if len(d.hosts) == 0 {
+		return nil
+	}
+	hostIDs := make([]string, 0, len(d.hosts))
+	for _, host := range d.hosts {
+		hostIDs = append(hostIDs, host.ID)
+	}
+	db := s.db.WithContext(ctx)
+	if err := db.Where("host_id IN ?", hostIDs).Find(&d.environmentHosts).Error; err != nil {
+		return err
+	}
+	// 只显示属于该主机且在同一部门的连接。内置 Docker 由本地主机提供，没有独立的连接记录。
+	endpoints := db.Model(&model.DockerEndpoint{}).Select("1").
+		Where("uuid = host_capabilities.runtime_id AND host_id = host_capabilities.host_id")
+	return db.Where("host_id IN ?", hostIDs).
+		Where("kind <> ? OR runtime_id = '' OR (host_id = ? AND runtime_id = ?) OR EXISTS (?)",
+			model.HostCapabilityDocker, model.BuiltinLocalHostID, dockerengine.LocalEndpointID, endpoints).
+		Find(&d.capabilities).Error
 }
 func (d *applicationResourceSnapshot) resolveVariableEnvironments() {
 	environments := map[string]string{}
@@ -554,14 +582,13 @@ func (s *Service) ListApplicationOperationResources(ctx context.Context, appID s
 	if err != nil {
 		return result, err
 	}
-	d, err := s.applicationResourceSnapshot(ctx, appID)
+	d, err := s.applicationResourceSnapshot(ctx, appID, auth.User.DepartmentID)
 	if err != nil {
 		return result, err
 	}
 	result.OwnerProjectID = d.app.ProjectID
 	result.AccessProjectID = d.app.ProjectID
-	scope, _ := database.DepartmentScopeFromContext(ctx)
-	infrastructurePolicy, err := infrastructure.LoadUsePolicy(s.db, ctx, d.app.ProjectID, scope.UserID)
+	infrastructurePolicy, err := infrastructure.LoadUsePolicy(s.db, ctx, d.app.ProjectID, auth.User.ID)
 	if err != nil {
 		return result, err
 	}
@@ -658,7 +685,7 @@ func (s *Service) ListApplicationOperationResources(ctx context.Context, appID s
 	}
 	if canReadInfrastructure {
 		for _, r := range d.dockerEndpoints {
-			if infrastructurePolicy.Independent && !infrastructurePolicy.Superuser && hostItems[r.HostID] == nil {
+			if hostItems[r.HostID] == nil && (r.HostID != "" || infrastructurePolicy.Independent && !infrastructurePolicy.Superuser) {
 				continue
 			}
 			result.DockerEndpoints = append(result.DockerEndpoints, map[string]any{"id": r.ID, "name": r.Name, "is_active": r.IsActive})

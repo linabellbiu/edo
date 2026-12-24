@@ -41,8 +41,8 @@ func DepartmentScopeFromContext(ctx context.Context) (DepartmentScope, bool) {
 
 type deploymentInfrastructureKey struct{}
 
-// WithDeploymentInfrastructure 只让部署依赖读取按当前授权人的数据库身份判断跨部门权限。
-// 项目和部门始终取应用真实归属，不影响业务表、写操作或后续切换的身份。
+// WithDeploymentInfrastructure 将部署主机、主机组和 Docker 端点限定在当前部门。
+// 集群沿用独立的管理员校验，不影响业务表、写操作或后续切换的身份。
 func WithDeploymentInfrastructure(ctx context.Context) context.Context {
 	scope, ok := DepartmentScopeFromContext(ctx)
 	if !ok || scope.UserID == "" || scope.ProjectID == "" || scope.DepartmentID == "" {
@@ -121,10 +121,16 @@ func registerDepartmentScope(db *gorm.DB) error {
 	query := func(tx *gorm.DB) {
 		if tx.Statement != nil && tx.Statement.Schema != nil {
 			switch tx.Statement.Table {
-			case "hosts", "docker_endpoints", "kubernetes_clusters":
+			case "hosts", "environments", "docker_endpoints", "kubernetes_clusters":
 				ctx := tx.Statement.Context
 				bound, enabled := ctx.Value(deploymentInfrastructureKey{}).(DepartmentScope)
 				if scope, ok := DepartmentScopeFromContext(ctx); enabled && ok && bound == scope {
+					if tx.Statement.Table != "kubernetes_clusters" {
+						tx.Statement.AddClause(clause.Where{Exprs: []clause.Expression{clause.Eq{
+							Column: clause.Column{Table: clause.CurrentTable, Name: "department_id"}, Value: scope.DepartmentID,
+						}}})
+						return
+					}
 					tx.Statement.AddClause(clause.Where{Exprs: []clause.Expression{clause.Or(
 						clause.Eq{Column: clause.Column{Table: clause.CurrentTable, Name: "department_id"}, Value: scope.DepartmentID},
 						clause.Expr{SQL: "EXISTS (SELECT 1 FROM users WHERE uuid = ? AND is_active = ? AND is_superuser = ?)", Vars: []any{scope.UserID, true, true}},

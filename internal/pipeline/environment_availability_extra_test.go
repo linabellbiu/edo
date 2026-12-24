@@ -20,6 +20,10 @@ import (
 func TestDeploymentEnvironmentAvailabilityRequiresExactScope(t *testing.T) {
 	f := newInactiveEnvironmentGuardFixture(t)
 	target := *f.plan.DeploymentTarget
+	project := model.Project{ID: "22222222-2222-4222-8222-222222222222", Name: "同部门的其他项目", DepartmentID: target.DepartmentID, IsActive: true}
+	if err := f.db.Create(&project).Error; err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name   string
 		change func(*model.DeploymentTarget)
@@ -28,7 +32,7 @@ func TestDeploymentEnvironmentAvailabilityRequiresExactScope(t *testing.T) {
 		{name: "同项目部门的启用环境", want: true},
 		{name: "未分组主机", want: true, change: func(x *model.DeploymentTarget) { x.EnvironmentID = "" }},
 		{name: "旧组不存在不影响固定主机", want: true, change: func(x *model.DeploymentTarget) { x.EnvironmentID = "11111111-1111-4111-8111-111111111111" }},
-		{name: "同部门跨项目共享主机", want: true, change: func(x *model.DeploymentTarget) { x.ProjectID = "22222222-2222-4222-8222-222222222222" }},
+		{name: "同部门跨项目共享主机", want: true, change: func(x *model.DeploymentTarget) { x.ProjectID = project.ID }},
 		{name: "跨部门", change: func(x *model.DeploymentTarget) { x.DepartmentID = "33333333-3333-4333-8333-333333333333" }},
 		{name: "基础设施不按项目缩减", want: true, change: func(x *model.DeploymentTarget) { x.ProjectID = "" }},
 		{name: "一台主机缺失不能判整组可用", change: func(x *model.DeploymentTarget) { x.HostIDs = []string{x.HostID, "missing-host"} }},
@@ -55,6 +59,10 @@ func TestDeploymentEnvironmentAvailabilityRequiresExactScope(t *testing.T) {
 	}
 }
 
+func expectInfrastructureBinding(mock sqlmock.Sqlmock, target model.DeploymentTarget) *sqlmock.ExpectedQuery {
+	return mock.ExpectQuery(`SELECT .* FROM projects AS p LEFT JOIN project_infrastructure_authorizations AS a .*LEFT JOIN users AS u .*WHERE p.uuid = .*`).WithArgs("", true, target.ProjectID, 1)
+}
+
 func TestDeploymentEnvironmentAvailabilityUsesSuppliedDatabaseAndSafeFailure(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		name := "显式数据库正常返回"
@@ -69,7 +77,7 @@ func TestDeploymentEnvironmentAvailabilityUsesSuppliedDatabaseAndSafeFailure(t *
 			var log bytes.Buffer
 			service.logger = slog.New(slog.NewJSONHandler(&log, nil))
 			canary := errors.New("ONLY_INTERNAL_ENVIRONMENT_LOOKUP_CANARY")
-			mock.ExpectQuery(`SELECT .* FROM "project_infrastructure_authorizations"`).WithArgs(target.ProjectID, 1).WillReturnRows(sqlmock.NewRows([]string{"uuid"}))
+			expectInfrastructureBinding(mock, target).WillReturnRows(sqlmock.NewRows([]string{"project_department", "active", "independent"}).AddRow(target.DepartmentID, true, false))
 			query := mock.ExpectQuery(`SELECT .* FROM "hosts"`).WithArgs(target.HostID, target.DepartmentID, true)
 			if fail {
 				query.WillReturnError(canary)
@@ -210,7 +218,7 @@ func TestKubernetesTargetAvailabilityWithoutEnvironmentUsesExactClusterScope(t *
 			var log bytes.Buffer
 			service.logger = slog.New(slog.NewJSONHandler(&log, nil))
 			canary := errors.New("ONLY_INTERNAL_CLUSTER_LOOKUP_CANARY")
-			mock.ExpectQuery(`SELECT .* FROM "project_infrastructure_authorizations"`).WithArgs(target.ProjectID, 1).WillReturnRows(sqlmock.NewRows([]string{"uuid"}))
+			expectInfrastructureBinding(mock, target).WillReturnRows(sqlmock.NewRows([]string{"project_department", "active", "independent"}).AddRow(target.DepartmentID, true, false))
 			query := mock.ExpectQuery(`SELECT .* FROM "kubernetes_clusters"`).WithArgs(target.RuntimeID, target.DepartmentID, true, 1)
 			rows := sqlmock.NewRows([]string{"uuid", "project_id", "department_id", "is_active"})
 			if scenario == "database-failed" {
@@ -247,7 +255,7 @@ func TestDeploymentInfrastructureModeLookupUsesSuppliedDatabaseAndSafeFailure(t 
 	var log bytes.Buffer
 	service.logger = slog.New(slog.NewJSONHandler(&log, nil))
 	canary := errors.New("ONLY_INTERNAL_INFRASTRUCTURE_MODE_CANARY")
-	mock.ExpectQuery(`SELECT .* FROM "project_infrastructure_authorizations"`).WithArgs(target.ProjectID, 1).WillReturnError(canary)
+	expectInfrastructureBinding(mock, target).WillReturnError(canary)
 	available, err := service.deploymentEnvironmentAvailable(context.Background(), db, target, "mode_lookup_failure")
 	if available || !errors.Is(err, infrastructure.ErrUnavailable) || errors.Is(err, canary) || bytes.Contains([]byte(err.Error()), []byte(canary.Error())) {
 		t.Fatalf("模式查询失败泄漏或被伪装为空: %v %v", available, err)

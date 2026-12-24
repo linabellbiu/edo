@@ -270,6 +270,12 @@ func (s *Service) LocationObservation(ctx context.Context, id string) (LocationO
 	return LocationObservation{CollectedAt: record.ObservedAt, State: record.ObservedState, Running: record.ObservedRunning}, nil
 }
 
+// 部门内基础设施可能由另一项目登记，管理员也不能跨部门复用主机或运行快照。
+func (s *Service) runtimeHostAllowed(ctx context.Context, record *model.DeploymentRecord, host *model.Host) bool {
+	return host.IsActive && host.DepartmentID == record.DepartmentID &&
+		(host.ProjectID == record.ProjectID || infrastructure.CanUseForeignTarget(s.db, ctx, record.ProjectID))
+}
+
 func (s *Service) runtimeSnapshotKey(ctx context.Context, record *model.DeploymentRecord) (string, error) {
 	ctx = database.WithDeploymentInfrastructure(ctx)
 	fields := []string{record.ProjectID, record.DepartmentID, record.ID, record.UpdatedAt.UTC().Format(time.RFC3339Nano)}
@@ -280,7 +286,7 @@ func (s *Service) runtimeSnapshotKey(ctx context.Context, record *model.Deployme
 		if err := s.db.WithContext(ctx).Select("uuid", "project_id", "department_id", "is_active", "updated_at").First(&host, "uuid = ?", record.HostID).Error; err != nil {
 			return "", err
 		}
-		if !host.IsActive || (host.ProjectID != projectID || host.DepartmentID != departmentID) && !infrastructure.CanUseForeignTarget(s.db, ctx, projectID) {
+		if !s.runtimeHostAllowed(ctx, record, &host) {
 			return "", ErrRuntimeStateUnavailable
 		}
 		projectID, departmentID = host.ProjectID, host.DepartmentID

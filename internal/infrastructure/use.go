@@ -18,11 +18,12 @@ var (
 )
 
 type UsePolicy struct {
-	Independent  bool
-	Superuser    bool
-	DepartmentID string
-	Hosts        map[string]bool
-	Clusters     map[string]model.ProjectInfrastructureClusterGrant
+	Independent      bool
+	Superuser        bool
+	DepartmentID     string
+	HostDepartmentID string
+	Hosts            map[string]bool
+	Clusters         map[string]model.ProjectInfrastructureClusterGrant
 }
 
 // CanUseForeignTarget 仅用于已有跨归属保护的部署依赖。不能从任务快照或请求中的管理员标记推断权限。
@@ -42,7 +43,7 @@ func CanUseForeignTarget(db *gorm.DB, ctx context.Context, projectID string) boo
 }
 
 // LoadUsePolicy 每次从数据库读取，不复用页面或运行快照中的旧授权。
-// 继承模式由调用处原有部门、身份及操作权限校验决定，保持旧项目运行语义。
+// 部署主机受资源部门限制，独立授权与超管身份都不能扩大部门范围。
 func LoadUsePolicy(db *gorm.DB, ctx context.Context, projectID, actorID string, loggers ...*slog.Logger) (policy UsePolicy, err error) {
 	defer func() {
 		if err != nil {
@@ -57,36 +58,61 @@ func LoadUsePolicy(db *gorm.DB, ctx context.Context, projectID, actorID string, 
 	if projectID == "" {
 		return policy, nil
 	}
+	scope, scoped := database.DepartmentScopeFromContext(ctx)
+	if scoped && scope.ProjectID == projectID {
+		policy.HostDepartmentID = scope.DepartmentID
+	}
 	neutral := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: actorID, AllDepartments: true})
 	query := db.WithContext(neutral)
-	var config model.ProjectInfrastructureAuthorization
-	err = query.First(&config, "project_id = ?", projectID).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	// 同一条查询核对项目归属和当前账号，默认项目不沿用旧运行记录中的用户部门。
+	var binding struct {
+		ProjectDepartment string
+		UserDepartment    string
+		Active            bool
+		Independent       bool
+		Superuser         bool
+	}
+	row := query.Table("projects AS p").
+		Select("p.department_id AS project_department, p.is_active AS active, u.department_id AS user_department, u.is_superuser AS superuser, (a.project_id IS NOT NULL) AS independent").
+		Joins("LEFT JOIN project_infrastructure_authorizations AS a ON a.project_id = p.uuid").
+		Joins("LEFT JOIN users AS u ON u.uuid = ? AND u.is_active = ?", actorID, true).
+		Where("p.uuid = ?", projectID).Take(&binding)
+	if errors.Is(row.Error, gorm.ErrRecordNotFound) {
+		// 尚未绑定项目记录的内部调用仍受已核验的部门范围限制。
+		if policy.HostDepartmentID == "" {
+			return policy, ErrDenied
+		}
 		return policy, nil
 	}
-	if err != nil {
-		return policy, err
+	if row.Error != nil {
+		return policy, row.Error
 	}
-	policy.Independent = true
-	var project model.Project
-	if err = query.First(&project, "uuid = ? AND is_active = ?", projectID, true).Error; err != nil {
-		return policy, err
-	}
-	policy.DepartmentID = project.DepartmentID
-	var user model.User
-	if actorID == "" {
+	if !binding.Active || binding.ProjectDepartment == "" {
 		return policy, ErrDenied
 	}
-	if err = query.First(&user, "uuid = ? AND is_active = ?", actorID, true).Error; err != nil {
-		return policy, err
+	if projectID == database.GlobalDefaultProjectID() {
+		if binding.UserDepartment != "" {
+			policy.HostDepartmentID = binding.UserDepartment
+		} else if scope.AllDepartments || policy.HostDepartmentID == "" && actorID != "" {
+			return policy, ErrDenied
+		}
+	} else {
+		policy.HostDepartmentID = binding.ProjectDepartment
 	}
-	policy.Superuser = user.IsSuperuser
+	if !binding.Independent {
+		return policy, nil
+	}
+	if actorID == "" || binding.UserDepartment == "" {
+		return policy, ErrDenied
+	}
+	policy.Independent = true
+	policy.Superuser = binding.Superuser
+	policy.DepartmentID = policy.HostDepartmentID
 	if policy.Superuser {
 		return policy, nil
 	}
-	if project.IsDefault {
-		policy.DepartmentID = user.DepartmentID
-		// 默认项目内沿用已核验的资源部门，不能使用默认项目的部门代替。
+	if projectID == database.GlobalDefaultProjectID() {
+		// 默认项目内的集群沿用已核验的资源部门。
 		if scope, ok := database.DepartmentScopeFromContext(ctx); ok && scope.ProjectID == projectID && scope.DepartmentID != "" {
 			policy.DepartmentID = scope.DepartmentID
 		}
@@ -108,7 +134,10 @@ func LoadUsePolicy(db *gorm.DB, ctx context.Context, projectID, actorID string, 
 	return policy, nil
 }
 func (p UsePolicy) AllowsHost(host model.Host) bool {
-	return !p.Independent || p.Superuser || host.IsActive && host.DepartmentID == p.DepartmentID && p.Hosts[host.ID]
+	if p.HostDepartmentID != "" && host.DepartmentID != p.HostDepartmentID {
+		return false
+	}
+	return !p.Independent || p.Superuser || host.IsActive && p.Hosts[host.ID]
 }
 
 // AllowsCluster 仅判定部署命名空间，不将空值当作全部或集群级权限。
@@ -124,7 +153,7 @@ func RequireHost(db *gorm.DB, ctx context.Context, projectID, actorID, hostID st
 	if err != nil {
 		return err
 	}
-	if !p.Independent || p.Superuser {
+	if !p.Independent && p.HostDepartmentID == "" {
 		return nil
 	}
 	var host model.Host
@@ -168,7 +197,7 @@ func RequireTarget(db *gorm.DB, ctx context.Context, target model.DeploymentTarg
 	if err != nil {
 		return err
 	}
-	if !policy.Independent || policy.Superuser {
+	if !policy.Independent && policy.HostDepartmentID == "" {
 		return nil
 	}
 	ids := target.HostIDs

@@ -4,6 +4,7 @@ import (
 	"context"
 	"edo/internal/access"
 	"edo/internal/database"
+	"edo/internal/dockerengine"
 	"edo/internal/model"
 )
 
@@ -132,6 +133,7 @@ func (s *Service) Candidates(ctx context.Context, actor *model.User) (result Can
 	if project.IsDefault {
 		departmentID = current.User.DepartmentID
 	}
+	policy.HostDepartmentID = departmentID
 	allClusterDepartments := project.IsDefault && current.User.IsSuperuser
 	var clusters []model.KubernetesCluster
 	if e = q.Select("uuid", "name", "department_id", "is_active", "default_namespace").Where("(department_id = ? OR ?) AND is_active = ?", departmentID, allClusterDepartments, true).Find(&clusters).Error; e != nil {
@@ -140,7 +142,7 @@ func (s *Service) Candidates(ctx context.Context, actor *model.User) (result Can
 	var visibleClusters map[string]bool
 	result.Clusters, visibleClusters = policy.ClusterCandidates(clusters)
 	var hosts []model.Host
-	if e = q.Select("uuid", "name", "department_id", "mode", "is_builtin", "is_active", "architecture").Where("(department_id = ? OR ?) AND is_active = ?", departmentID, current.User.IsSuperuser, true).Order("is_builtin DESC, name, uuid").Find(&hosts).Error; e != nil {
+	if e = q.Select("uuid", "name", "department_id", "mode", "is_builtin", "is_active", "architecture").Where("department_id = ? AND is_active = ?", departmentID, true).Order("is_builtin DESC, name, uuid").Find(&hosts).Error; e != nil {
 		return result, e
 	}
 	ids := []string{}
@@ -154,6 +156,21 @@ func (s *Service) Candidates(ctx context.Context, actor *model.User) (result Can
 		ids = append(ids, h.ID)
 		result.Hosts = append(result.Hosts, HostOption{ID: h.ID, Name: h.Name, Mode: h.Mode, IsBuiltin: h.IsBuiltin, IsActive: h.IsActive, Architecture: h.Architecture, EnvironmentIDs: []string{}, Capabilities: []CapabilityOption{}})
 	}
+	var endpoints []model.DockerEndpoint
+	if len(ids) > 0 {
+		if e = q.Select("uuid", "name", "host_id", "is_active").Where("host_id IN ? AND department_id = ? AND is_active = ?", ids, departmentID, true).Find(&endpoints).Error; e != nil {
+			return result, e
+		}
+	}
+	endpointHosts := make(map[string]string, len(endpoints))
+	for _, ep := range endpoints {
+		endpointHosts[ep.ID] = ep.HostID
+		result.Endpoints = append(result.Endpoints, DockerOption{ep.ID, ep.Name, ep.HostID, ep.IsActive})
+	}
+	// 内置本地 Docker 连接只保存在主机能力中，没有独立的端点记录。
+	if i, ok := byID[model.BuiltinLocalHostID]; ok && result.Hosts[i].IsBuiltin && result.Hosts[i].Mode == model.HostModeLocal {
+		endpointHosts[dockerengine.LocalEndpointID] = model.BuiltinLocalHostID
+	}
 	var caps []model.HostCapability
 	if len(ids) > 0 {
 		if e = q.Where("host_id IN ?", ids).Find(&caps).Error; e != nil {
@@ -161,7 +178,8 @@ func (s *Service) Candidates(ctx context.Context, actor *model.User) (result Can
 		}
 	}
 	for _, c := range caps {
-		if c.Kind == model.HostCapabilityKubernetes && !visibleClusters[c.RuntimeID] {
+		if c.Kind == model.HostCapabilityKubernetes && !visibleClusters[c.RuntimeID] ||
+			c.Kind == model.HostCapabilityDocker && c.RuntimeID != "" && endpointHosts[c.RuntimeID] != c.HostID {
 			continue
 		}
 		i := byID[c.HostID]
@@ -183,13 +201,17 @@ func (s *Service) Candidates(ctx context.Context, actor *model.User) (result Can
 			groupIDs = append(groupIDs, l.EnvironmentID)
 		}
 		groupHosts[l.EnvironmentID] = append(groupHosts[l.EnvironmentID], l.HostID)
-		i := byID[l.HostID]
-		result.Hosts[i].EnvironmentIDs = append(result.Hosts[i].EnvironmentIDs, l.EnvironmentID)
 	}
 	var groups []model.Environment
 	if len(groupIDs) > 0 {
-		if e = q.Where("uuid IN ? AND (department_id = ? OR ?) AND is_active = ?", groupIDs, departmentID, current.User.IsSuperuser, true).Find(&groups).Error; e != nil {
+		if e = q.Where("uuid IN ? AND department_id = ? AND is_active = ?", groupIDs, departmentID, true).Find(&groups).Error; e != nil {
 			return result, e
+		}
+	}
+	for _, g := range groups {
+		for _, id := range groupHosts[g.ID] {
+			i := byID[id]
+			result.Hosts[i].EnvironmentIDs = append(result.Hosts[i].EnvironmentIDs, g.ID)
 		}
 	}
 	for _, g := range groups {
@@ -198,15 +220,6 @@ func (s *Service) Candidates(ctx context.Context, actor *model.User) (result Can
 			item.Hosts = append(item.Hosts, result.Hosts[byID[id]])
 		}
 		result.Environments = append(result.Environments, item)
-	}
-	var endpoints []model.DockerEndpoint
-	if len(ids) > 0 {
-		if e = q.Select("uuid", "name", "host_id", "is_active").Where("host_id IN ? AND (department_id = ? OR ?) AND is_active = ?", ids, departmentID, current.User.IsSuperuser, true).Find(&endpoints).Error; e != nil {
-			return result, e
-		}
-	}
-	for _, ep := range endpoints {
-		result.Endpoints = append(result.Endpoints, DockerOption{ep.ID, ep.Name, ep.HostID, ep.IsActive})
 	}
 	return result, nil
 }

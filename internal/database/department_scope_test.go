@@ -120,8 +120,16 @@ func TestDeploymentInfrastructureReadsAreBoundToActorAndScope(t *testing.T) {
 	scope := DepartmentScope{ProjectID: app.ProjectID, DepartmentID: DefaultDepartmentID, UserID: admin.ID}
 	base := WithDepartmentScope(context.Background(), scope)
 	read := WithDeploymentInfrastructure(base)
-	if err := db.WithContext(read).First(&model.Host{}, "uuid = ?", host.ID).Error; err != nil {
-		t.Fatalf("管理员无法读取部署主机: %v", err)
+	global := scope
+	global.AllDepartments = true
+	management := WithDepartmentScope(context.Background(), global)
+	if err := db.WithContext(management).First(&model.Host{}, "uuid = ?", host.ID).Error; err != nil {
+		t.Fatalf("管理列表未保留管理员查看主机权限: %v", err)
+	}
+	for _, ctx := range []context.Context{read, WithDeploymentInfrastructure(management)} {
+		if err := db.WithContext(ctx).First(&model.Host{}, "uuid = ?", host.ID).Error; !errors.Is(err, gorm.ErrRecordNotFound) {
+			t.Fatalf("超管部署读取跨越部门: %v", err)
+		}
 	}
 	if err := db.WithContext(read).First(&model.Application{}, "uuid = ?", app.ID).Error; !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("部署读取放宽了业务数据范围: %v", err)

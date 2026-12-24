@@ -13,7 +13,7 @@ import (
 	"edo/internal/model"
 )
 
-func TestCrossDepartmentDockerTargetKeepsApplicationScope(t *testing.T) {
+func TestSameDepartmentDockerTargetKeepsApplicationScope(t *testing.T) {
 	s, db, runtimeID := newDeploymentTestService(t)
 	var contacts atomic.Int32
 	// 只观察是否到达试验端点，拒绝真正拉取镜像或创建容器。
@@ -27,11 +27,11 @@ func TestCrossDepartmentDockerTargetKeepsApplicationScope(t *testing.T) {
 	}))
 	t.Cleanup(engine.Close)
 	if err := db.Model(&model.Host{}).Where("uuid = ?", dockerTestHostID).
-		Updates(map[string]any{"project_id": "host-project", "department_id": "host-department"}).Error; err != nil {
+		Update("project_id", "host-project").Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Model(&model.DockerEndpoint{}).Where("uuid = ?", runtimeID).
-		Updates(map[string]any{"project_id": "host-project", "department_id": "host-department", "host": engine.URL}).Error; err != nil {
+		Updates(map[string]any{"project_id": "host-project", "host": engine.URL}).Error; err != nil {
 		t.Fatal(err)
 	}
 	user := model.User{ID: "deployment-admin", Username: "deployment-admin", IsSuperuser: true, IsActive: true}
@@ -45,13 +45,10 @@ func TestCrossDepartmentDockerTargetKeepsApplicationScope(t *testing.T) {
 	input := TargetInput{Name: "未分组目标", Platform: model.DeploymentDocker, HostID: dockerTestHostID, RuntimeID: runtimeID, WorkloadName: "test-app"}
 	target, err := s.CreateTarget(admin, user.ID, input)
 	if err != nil || target.ProjectID != scope.ProjectID || target.DepartmentID != scope.DepartmentID || target.HostID != dockerTestHostID {
-		t.Fatalf("跨部门保存目标未保留应用及主机身份: %v", err)
+		t.Fatalf("同部门保存目标未保留应用及主机身份: %v", err)
 	}
 	scope.UserID = "operator"
 	member := database.WithDepartmentScope(worker, scope)
-	if _, err := s.CreateTarget(member, scope.UserID, input); !errors.Is(err, ErrEnvironmentTargetUnavailable) {
-		t.Fatalf("普通成员选择了跨部门主机: %v", err)
-	}
 	record, err := s.Request(admin, user.ID, RequestInput{TargetID: target.ID, Image: "registry.example.com/team/app@sha256:" + strings.Repeat("f", 64)})
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +65,7 @@ func TestCrossDepartmentDockerTargetKeepsApplicationScope(t *testing.T) {
 		t.Fatalf("管理员读取与后台采集的实例身份不一致: %v", err)
 	}
 	if _, err := s.runtimeSnapshotKey(s.runtimeCollectionContext(member, record), record); err == nil {
-		t.Fatal("普通成员借用了发布人的跨部门快照")
+		t.Fatal("普通成员借用了发布人的其他项目主机快照")
 	}
 	if err := db.Model(&model.DockerEndpoint{}).Where("uuid = ?", runtimeID).Update("host_id", "different-host").Error; err != nil {
 		t.Fatal(err)
@@ -83,7 +80,100 @@ func TestCrossDepartmentDockerTargetKeepsApplicationScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := s.runtimeSnapshotKey(background, record); err == nil {
-		t.Fatal("管理员降权后仍可跨部门读取快照")
+		t.Fatal("管理员降权后仍可读取其他项目主机快照")
+	}
+}
+
+func TestCrossDepartmentDockerTargetRejectedBeforeExecution(t *testing.T) {
+	s, db, runtimeID := newDeploymentTestService(t)
+	user := model.User{ID: "deployment-admin", Username: "deployment-admin", IsSuperuser: true, IsActive: true}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+	worker := deploymentExecutionTestContext()
+	scope, _ := database.DepartmentScopeFromContext(worker)
+	scope.UserID, scope.AllDepartments = user.ID, true
+	admin := database.WithDepartmentScope(worker, scope)
+	var contacts atomic.Int32
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		contacts.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(engine.Close)
+	if err := db.Model(&model.DockerEndpoint{}).Where("uuid = ?", runtimeID).Update("host", engine.URL).Error; err != nil {
+		t.Fatal(err)
+	}
+	input := TargetInput{Name: "固定主机", Platform: model.DeploymentDocker, HostID: dockerTestHostID, RuntimeID: runtimeID, WorkloadName: "test-app"}
+	target, err := s.CreateTarget(admin, user.ID, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := RequestInput{TargetID: target.ID, Image: "registry.example.com/team/app@sha256:" + strings.Repeat("f", 64)}
+	record, err := s.Request(admin, user.ID, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 先只调走 Docker 连接，再调走主机，验证两个身份都必须留在原部门。
+	if err := db.Model(&model.DockerEndpoint{}).Where("uuid = ?", runtimeID).Update("department_id", "other-department").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateTarget(admin, target.ID, input); !errors.Is(err, ErrEnvironmentTargetUnavailable) {
+		t.Fatalf("超管选择了其他部门的 Docker 连接: %v", err)
+	}
+	if err := db.Model(&model.Host{}).Where("uuid = ?", dockerTestHostID).Update("department_id", "other-department").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateTarget(admin, user.ID, input); !errors.Is(err, ErrEnvironmentTargetUnavailable) {
+		t.Fatalf("超管选择了跨部门主机: %v", err)
+	}
+	scope.UserID, scope.AllDepartments = "operator", false
+	member := database.WithDepartmentScope(worker, scope)
+	if _, err := s.CreateTarget(member, scope.UserID, input); !errors.Is(err, ErrEnvironmentTargetUnavailable) {
+		t.Fatalf("普通成员选择了跨部门主机: %v", err)
+	}
+	if _, err := s.Request(admin, user.ID, request); err == nil {
+		t.Fatal("超管通过已保存目标再次提交了跨部门部署")
+	}
+	if err := s.Run(worker, record.ID); !errors.Is(err, ErrExecutionAuthorization) || contacts.Load() != 0 {
+		t.Fatalf("队列执行前没有拒绝已调离的主机: %v, 请求次数 %d", err, contacts.Load())
+	}
+	if _, err := s.runtimeSnapshotKey(admin, record); err == nil {
+		t.Fatal("超管读取了其他部门的主机快照")
+	}
+	if _, err := s.runtimeSnapshotKey(s.runtimeCollectionContext(worker, record), record); err == nil {
+		t.Fatal("后台采集借用了超管的跨部门权限")
+	}
+}
+
+func TestSuperuserCannotPinForeignSSHHost(t *testing.T) {
+	s, db, _ := newDeploymentTestService(t)
+	user := model.User{ID: "deployment-admin", Username: "deployment-admin", IsSuperuser: true, IsActive: true}
+	project := model.Project{ID: "ordinary-project", Name: "项目", DepartmentID: "project-department", IsActive: true}
+	for _, item := range []any{&user, &project, &model.HostCapability{HostID: dockerTestHostID, Kind: model.HostCapabilitySSH, Status: model.HostCapabilityReady}} {
+		if err := db.Create(item).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{UserID: user.ID, ProjectID: project.ID, DepartmentID: project.DepartmentID, AllDepartments: true})
+	input := TargetInput{Name: "主机脚本", Platform: model.DeploymentSSH, HostIDs: []string{dockerTestHostID}}
+	if _, err := s.CreateTarget(ctx, user.ID, input); !errors.Is(err, ErrEnvironmentTargetUnavailable) {
+		t.Fatalf("超管通过主机编号指定了项目外部门的主机: %v", err)
+	}
+	input.HostIDs, input.EnvironmentID = nil, dockerTestEnvironmentID
+	if _, err := s.CreateTarget(ctx, user.ID, input); err == nil {
+		t.Fatal("超管通过旧主机组指定了项目外部门的主机")
+	}
+	// 旧方案在全局主机管理页触发重新解析时，仍以原方案的部门为准。
+	legacy := model.DeploymentTarget{ID: "legacy-target", ProjectID: project.ID, DepartmentID: project.DepartmentID, Name: "旧目标", Platform: model.DeploymentSSH, EnvironmentID: dockerTestEnvironmentID}
+	plan := model.DeploymentPlan{ID: "legacy-plan", ProjectID: project.ID, DepartmentID: project.DepartmentID, Name: "旧方案", Kind: model.DeploymentPlanScript, DeploymentTargetID: legacy.ID}
+	for _, item := range []any{&legacy, &plan} {
+		if err := db.Create(item).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	manage := database.WithDepartmentScope(t.Context(), database.DepartmentScope{UserID: user.ID, DepartmentID: user.DepartmentID, AllDepartments: true})
+	if err := s.ReconcileEnvironmentTargets(manage, db, dockerTestEnvironmentID); !errors.Is(err, ErrEnvironmentTargetUnavailable) {
+		t.Fatalf("全局调整主机组时为其他部门的旧目标分配了主机: %v", err)
 	}
 }
 

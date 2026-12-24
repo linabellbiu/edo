@@ -1748,6 +1748,9 @@ func (s *Service) ReconcileEnvironmentTargets(ctx context.Context, tx *gorm.DB, 
 			selected = target.HostIDs[0]
 		}
 		host, capability, err := service.resolveEnvironmentTarget(ctx, environmentID, target.Platform, target.RuntimeID, selected)
+		if err == nil && target.Platform != model.DeploymentKubernetes && host.DepartmentID != target.DepartmentID {
+			err = ErrEnvironmentTargetUnavailable
+		}
 		if err != nil {
 			service.logger.Warn(
 				"调整环境后重新解析部署目标失败",
@@ -1835,7 +1838,8 @@ func (s *Service) normalizeTarget(ctx context.Context, input TargetInput) (Targe
 		input.Namespace = ""
 		input.ContainerName = ""
 		endpoint, err := s.docker.Find(ctx, input.RuntimeID)
-		if err != nil || !endpoint.IsActive || endpoint.HostID != input.HostID {
+		if err != nil || !endpoint.IsActive || endpoint.HostID != input.HostID || endpoint.DepartmentID != resolvedHost.DepartmentID {
+			s.logger.WarnContext(ctx, "部署主机与 Docker 连接不匹配", "operation", "deployment_target_docker", "host_id", input.HostID, "runtime_id", input.RuntimeID, "err", errors.Join(ErrInvalidTarget, err))
 			return TargetInput{}, ErrInvalidTarget
 		}
 	case model.DeploymentKubernetes:
@@ -1893,6 +1897,7 @@ func (s *Service) resolveEnvironmentTarget(
 	} else if environmentID != "" {
 		var group model.Environment
 		if err := s.db.WithContext(ctx).First(&group, "uuid = ?", environmentID).Error; err != nil {
+			s.logger.WarnContext(ctx, "执行主机组不可用", "operation", "deployment_target_resolve", "environment_id", environmentID, "err", err)
 			return model.Host{}, model.HostCapability{}, ErrInvalidTarget
 		}
 		groupDepartmentID = group.DepartmentID
@@ -1929,7 +1934,11 @@ func (s *Service) resolveEnvironmentTarget(
 		capability model.HostCapability
 	}
 	candidates := make([]candidate, 0, len(hosts))
+	scope, scoped := database.DepartmentScopeFromContext(ctx)
 	for i := range hosts {
+		if scoped && scope.ProjectID != "" && hosts[i].DepartmentID != scope.DepartmentID {
+			continue
+		}
 		if groupDepartmentID != "" && hosts[i].DepartmentID != groupDepartmentID {
 			s.logger.WarnContext(ctx, "执行主机与主机组归属不一致", "operation", "deployment_target_resolve", "host_id", hosts[i].ID, "environment_id", environmentID, "err", ErrInvalidTarget)
 			return model.Host{}, model.HostCapability{}, ErrInvalidTarget
@@ -1969,7 +1978,7 @@ func (s *Service) resolveEnvironmentTarget(
 					continue
 				}
 				endpoint, findErr := s.docker.Find(ctx, capability.RuntimeID)
-				if findErr != nil || !endpoint.IsActive || endpoint.HostID != hosts[i].ID {
+				if findErr != nil || !endpoint.IsActive || endpoint.HostID != hosts[i].ID || endpoint.DepartmentID != hosts[i].DepartmentID {
 					continue
 				}
 			}

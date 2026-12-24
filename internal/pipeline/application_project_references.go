@@ -74,7 +74,7 @@ func (s *Service) ValidateApplicationProjectResourceInputs(ctx context.Context, 
 	if appID == "" {
 		return ErrApplicationProjectResourceRemoved
 	}
-	snapshot, err := s.applicationResourceSnapshot(ctx, appID)
+	snapshot, err := s.applicationResourceSnapshot(ctx, appID, authorization.User.DepartmentID)
 	if err != nil {
 		return err
 	}

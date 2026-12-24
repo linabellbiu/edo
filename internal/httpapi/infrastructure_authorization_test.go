@@ -29,7 +29,8 @@ func TestProjectHostCandidatesAndPlanUseSameSuperuserScope(t *testing.T) {
 	admin := loginForDepartmentTest(t, router, "admin")
 	department := model.Department{ID: uuid.NewString(), Name: "项目所在部门", IsActive: true}
 	project := model.Project{ID: uuid.NewString(), Name: "普通部署项目", DepartmentID: department.ID, IsActive: true}
-	for _, row := range []any{&department, &project} {
+	host := model.Host{ID: uuid.NewString(), Name: "项目部门主机", DepartmentID: department.ID, Mode: model.HostModeSSH, IsActive: true}
+	for _, row := range []any{&department, &project, &host, &model.HostCapability{HostID: host.ID, Kind: model.HostCapabilitySSH, Status: model.HostCapabilityReady}} {
 		if err := f.db.Create(row).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -40,32 +41,37 @@ func TestProjectHostCandidatesAndPlanUseSameSuperuserScope(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &options); err != nil || response.Code != http.StatusOK {
 		t.Fatalf("读取部署主机失败: %d %v", response.Code, err)
 	}
-	var hostID, groupID string
-	for _, group := range options.Environments {
-		for _, host := range group.Hosts {
-			if host.ID == "httpapi-deployment-host" {
-				hostID, groupID = host.ID, group.ID
-			}
-		}
+	if len(options.Hosts) != 1 || options.Hosts[0].ID != host.ID || len(options.Environments) != 0 || len(options.Endpoints) != 0 {
+		t.Fatalf("其他部门的执行主机在候选中可见: %+v", options)
 	}
-	if hostID == "" || groupID != "httpapi-deployment-environment" {
-		t.Fatal("超管无法在普通项目中选择可用的跨部门主机和所在组")
-	}
+	const hostID, groupID = "httpapi-deployment-host", "httpapi-deployment-environment"
 	payload := map[string]any{
 		"name": "跨部门主机方案", "kind": "script", "script": "printf ok", "timeout_seconds": 120,
 		"deployment_target": map[string]any{"name": "执行主机", "platform": "ssh", "environment_id": groupID, "host_ids": []string{hostID}},
 	}
 	saved := deliveryVariableProjectRequest(t, f, admin, http.MethodPost, "/deployment-plans", project.ID, payload)
+	if saved.Code != http.StatusBadRequest && saved.Code != http.StatusForbidden && saved.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("超管直接提交跨部门主机未被拒绝: %d %s", saved.Code, saved.Body.String())
+	}
+	for _, resource := range []any{&model.DeploymentPlan{}, &model.DeploymentTarget{}} {
+		var n int64
+		if err := f.db.Model(resource).Where("project_id = ?", project.ID).Count(&n).Error; err != nil || n != 0 {
+			t.Fatalf("拒绝跨部门主机后写入了 %T: %d %v", resource, n, err)
+		}
+	}
+	payload["name"] = "同部门主机方案"
+	payload["deployment_target"] = map[string]any{"name": "执行主机", "platform": "ssh", "host_ids": []string{host.ID}}
+	saved = deliveryVariableProjectRequest(t, f, admin, http.MethodPost, "/deployment-plans", project.ID, payload)
 	if saved.Code != http.StatusCreated {
-		t.Fatalf("候选中的执行主机无法保存: %d %s", saved.Code, saved.Body.String())
+		t.Fatalf("项目部门内的执行主机无法保存: %d %s", saved.Code, saved.Body.String())
 	}
 	var plan model.DeploymentPlan
-	if err := f.db.First(&plan, "uuid = ?", operationsID(t, saved, "deployment_plan")).Error; err != nil || plan.ProjectID != project.ID || plan.DepartmentID != department.ID {
-		t.Fatalf("部署方案未保留当前项目和部门: %v", err)
+	if err := f.db.First(&plan, "uuid = ?", operationsID(t, saved, "deployment_plan")).Error; err != nil || plan.ProjectID != project.ID || plan.DepartmentID != project.DepartmentID {
+		t.Fatalf("保存部署方案改变了项目或部门: %v", err)
 	}
 	var target model.DeploymentTarget
-	if err := f.db.First(&target, "uuid = ?", plan.DeploymentTargetID).Error; err != nil || len(target.HostIDs) != 1 || target.HostIDs[0] != hostID {
-		t.Fatalf("部署主机选择不一致: %v", err)
+	if err := f.db.First(&target, "uuid = ?", plan.DeploymentTargetID).Error; err != nil || len(target.HostIDs) != 1 || target.HostIDs[0] != host.ID {
+		t.Fatalf("保存后未保留所选主机: %v", err)
 	}
 }
 

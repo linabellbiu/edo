@@ -129,10 +129,14 @@ func TestShellRuntimeControlUsesOnlySavedDeploymentInstanceCommand(t *testing.T)
 	if err := db.Create(&run).Error; err != nil {
 		t.Fatal(err)
 	}
+	host := model.Host{ID: "host-lifecycle", Name: "Shell 主机", Mode: model.HostModeSSH, IsActive: true}
+	if err := db.WithContext(ctx).Create(&host).Error; err != nil {
+		t.Fatal(err)
+	}
 	record := model.DeploymentRecord{
 		ID: "deployment-lifecycle", PipelineRunID: run.ID, ApplicationID: application.ID,
 		TargetID: "target-lifecycle", TargetName: "Shell 主机", Platform: model.DeploymentSSH,
-		EnvironmentID: "environment-lifecycle", HostID: "host-lifecycle", WorkingDirectory: "/srv/lifecycle",
+		EnvironmentID: "environment-lifecycle", HostID: host.ID, WorkingDirectory: "/srv/lifecycle",
 		RolloutTimeout: 300, Operation: model.DeploymentRelease, DeploymentPlanID: "plan-lifecycle",
 		DeploymentPlanKind: model.DeploymentPlanScript, Status: model.DeploymentSucceeded,
 		RequestedBy: "admin", CreatedAt: now, UpdatedAt: now, FinishedAt: &now,
@@ -195,6 +199,13 @@ func TestShellRuntimeControlUsesOnlySavedDeploymentInstanceCommand(t *testing.T)
 	}
 	if _, err := service.ControlRuntime(ctx, record.ID, "operator", RuntimeControlInput{Action: "stop"}); !errors.Is(err, ErrDeploymentNotCurrent) {
 		t.Fatalf("历史部署实例必须拒绝运行控制: %v", err)
+	}
+	if err := db.Model(&host).Update("department_id", "other-department").Error; err != nil {
+		t.Fatal(err)
+	}
+	runner.input = sshdeploy.Input{}
+	if _, err := service.ControlRuntime(ctx, later.ID, "operator", RuntimeControlInput{Action: "stop"}); !errors.Is(err, ErrExecutionAuthorization) || runner.input.Script != "" {
+		t.Fatalf("调离部门后仍允许在原实例上执行已保存的命令: %v", err)
 	}
 }
 
