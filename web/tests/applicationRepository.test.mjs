@@ -1,3 +1,4 @@
+import * as applicationProject from '../src/utils/applicationProject.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
@@ -35,6 +36,7 @@ function formHarness({ section = 'applications', repositoryCreate = true, creden
     },
   }
   const modules = {
+    '@/utils/applicationProject': applicationProject,
     vue: { ...vue, onMounted() {}, onBeforeUnmount() {}, watch() {} },
     'vue-router': { useRoute: () => ({ query: {} }), useRouter: () => ({}) },
     'vue-i18n': { useI18n: () => ({ t: key => key, locale: vue.ref('zh-CN') }) },
@@ -66,6 +68,7 @@ test('从应用打开及取消创建仓库，保留全部应用草稿', () => {
 
 test('编辑应用时创建仓库必须 POST 新仓库，不能把应用 ID 当仓库 ID', async () => {
   const { state, requests, saved } = formHarness()
+  state.applications.value = [{ id:'existing-application', project_id:'project-a' }]
   state.editingID.value = 'existing-application'
   state.formOpen.value = true
   Object.assign(state.appForm, { name: 'draft_app', description: '未保存的说明', repository_id: 'old-repo' })

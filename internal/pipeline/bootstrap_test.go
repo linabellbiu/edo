@@ -2,9 +2,11 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"edo/internal/database"
 	"edo/internal/deployment"
 	"edo/internal/dockerengine"
 	"edo/internal/model"
@@ -22,7 +24,13 @@ func TestEnsureInitialDeliverySettingsCreatesBuildFlowWithoutGroups(t *testing.T
 		t.Fatalf("默认交付设置不完整: %+v", settings)
 	}
 
-	result, err := service.GetWorkflowTemplate(ctx, settings.WorkflowTemplateID)
+	if _, err := service.ListWorkflowTemplates(ctx); !errors.Is(err, database.ErrProjectScope) {
+		t.Fatalf("未选择项目时读取了流水线列表: %v", err)
+	}
+	if _, err := service.GetWorkflowTemplate(ctx, settings.WorkflowTemplateID); !errors.Is(err, database.ErrProjectScope) {
+		t.Fatalf("未选择项目时读取了默认流水线: %v", err)
+	}
+	result, err := service.GetWorkflowTemplate(deliveryTestContext(), settings.WorkflowTemplateID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +110,7 @@ func TestEnsureInitialDeliverySettingsFallsBackWhenLocalDockerUnavailable(t *tes
 	if deploymentCount != 0 {
 		t.Fatalf("本地 Docker 不可用时创建了部署方案: %d", deploymentCount)
 	}
-	result, err := service.GetWorkflowTemplate(context.Background(), settings.WorkflowTemplateID)
+	result, err := service.GetWorkflowTemplate(deliveryTestContext(), settings.WorkflowTemplateID)
 	if err != nil {
 		t.Fatal(err)
 	}

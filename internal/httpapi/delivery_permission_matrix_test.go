@@ -177,7 +177,7 @@ func TestDeliveryPermissionMatrixHTTP(t *testing.T) {
 		}
 	}
 	assign(release, review)
-	// 同一部门与跨部门都逐项目验证，明确区分无权进入、有权进入但无应用、已共享、归属项目。
+	// 同一部门与跨部门都逐项目验证，明确区分无权进入、有权进入但无应用、已分配、来源项目。
 	for _, m := range members {
 		for _, project := range projects {
 			if _, ok := m.projects[project]; !ok {
@@ -197,13 +197,15 @@ func TestDeliveryPermissionMatrixHTTP(t *testing.T) {
 				}
 			case release, review:
 				if len(list.Applications) != 1 {
-					t.Fatalf("项目 %s 共享应用数错误", project)
+					t.Fatalf("项目 %s 已分配应用数错误", project)
 				}
 				a := list.Applications[0]
-				if a.ID != app || !a.IsShared || a.AccessProjectID != project || a.ProjectID != origin || a.Repository.CloneURL != "" {
-					t.Fatal("共享应用的访问项目、归属项目或仓库脱敏错误")
+				if a.ID != app || !a.IsShared || a.AccessProjectID != project || a.ProjectID != origin || a.Repository.ID != "" || a.RepositoryID != "" || len(a.Workflows) != 0 {
+					t.Fatal("分配应用的项目标识错误或带出了来源项目的仓库、流水线")
 				}
 				call(m.cookie, project, "GET", "/applications/"+privateApp+"/workflows", nil, 404)
+				call(m.cookie, project, "GET", workflows, nil, 404)
+				call(m.cookie, project, "GET", workflow, nil, 404)
 			default:
 				if len(list.Applications) != 0 {
 					t.Fatal("对照项目出现未分配的应用")
@@ -212,22 +214,22 @@ func TestDeliveryPermissionMatrixHTTP(t *testing.T) {
 		}
 		call(m.cookie, database.GlobalDefaultProjectID(), "GET", "/applications", nil, 403)
 	}
-	// 跨部门发布员能改应用说明，但不得修改仓库关联；同一人切换到审阅项目后也只能看。
+	// 分配应用只展示基本信息，目标项目有编辑和执行权限也不能操作来源项目资源。
 	update := applicationRequest{Name: "shared_app", Description: "发布员复核", RepositoryID: teamRepo, PollIntervalSeconds: 60}
 	call(viewer.cookie, release, "PUT", path, update, 403)
 	call(publisher.cookie, review, "PUT", path, update, 403)
-	call(publisher.cookie, release, "PUT", path, update, 200)
+	call(publisher.cookie, release, "PUT", path, update, 404)
 	update.RepositoryID = privateRepo
-	call(publisher.cookie, release, "PUT", path, update, 403)
+	call(publisher.cookie, release, "PUT", path, update, 404)
 	var saved model.Application
-	if err := f.db.Where("uuid = ?", app).Take(&saved).Error; err != nil || saved.Description != update.Description || saved.RepositoryID != teamRepo {
-		t.Fatalf("应用说明或仓库关联未按授权保存 %v", err)
+	if err := f.db.Where("uuid = ?", app).Take(&saved).Error; err != nil || saved.Description != "" || saved.RepositoryID != teamRepo {
+		t.Fatalf("跨项目修改了应用说明或仓库关联 %v", err)
 	}
 
 	prepare := workflow + "/pipeline-runs"
 	call(other.cookie, control, "POST", prepare, nil, 404)
 	call(viewer.cookie, release, "POST", prepare, nil, 403)
-	call(publisher.cookie, review, "GET", workflow, nil, 200)
+	call(publisher.cookie, release, "POST", prepare, nil, 404)
 	call(publisher.cookie, review, "POST", prepare, nil, 403)
 	call(publisher.cookie, release, "PUT", workflow, input, 403)
 	var count int64
@@ -238,38 +240,68 @@ func TestDeliveryPermissionMatrixHTTP(t *testing.T) {
 		t.Helper()
 		call(admin, "", "PUT", "/users/"+publisher.id+"/permissions", map[string]any{"allow": []string{}, "deny": deny}, 204)
 	}
-	runID := operationsID(t, call(publisher.cookie, release, "POST", prepare, nil, 201), "pipeline_run")
+	// 显式加入来源项目后仍须切换项目。三个用户保留目标项目权限，检验同一会话下的隔离。
+	for _, m := range []member{publisher, viewer, guest} {
+		call(admin, "", "PUT", "/projects/"+origin+"/members/"+m.id, nil, 204)
+		m.projects[origin] = m.projects[release]
+	}
+	saveRoles(origin)
+	update.RepositoryID = teamRepo
+	call(publisher.cookie, origin, "PUT", path, update, 200)
+	if err := f.db.Where("uuid = ?", app).Take(&saved).Error; err != nil || saved.Description != update.Description || saved.RepositoryID != teamRepo {
+		t.Fatalf("切回来源项目未按权限更新应用 %v", err)
+	}
+	call(publisher.cookie, release, "POST", prepare, nil, 404)
+	runID := operationsID(t, call(publisher.cookie, origin, "POST", prepare, nil, 201), "pipeline_run")
 	runPath := "/pipeline-runs/" + runID
 	execute := map[string]any{"ref": "refs/heads/main", "commit_sha": sharingCommit, "source_node_id": "source"}
 	override([]string{"pipeline_run.execute"})
-	call(publisher.cookie, release, "GET", runPath, nil, 200)
-	call(publisher.cookie, release, "POST", runPath+"/execute", execute, 403)
+	call(publisher.cookie, origin, "GET", runPath, nil, 200)
+	call(publisher.cookie, origin, "POST", runPath+"/execute", execute, 403)
 	override([]string{})
-	call(publisher.cookie, release, "POST", runPath+"/execute", execute, 200)
+	call(publisher.cookie, origin, "POST", runPath+"/execute", execute, 200)
 	var stored model.PipelineRun
 	if err := f.db.Where("uuid = ?", runID).Take(&stored).Error; err != nil || stored.Status != model.PipelineRunRunning || stored.CreatedBy != publisher.id ||
-		stored.ProjectID != origin || stored.DepartmentID != development || stored.AccessProjectID != release || stored.ApplicationProjectAssignmentID == "" {
+		stored.ProjectID != origin || stored.DepartmentID != development || stored.AccessProjectID != "" || stored.ApplicationProjectAssignmentID != "" {
 		t.Fatalf("运行归属、操作人或授权记录错误 %v", err)
 	}
-	call(viewer.cookie, release, "GET", runPath, nil, 200)
-	call(viewer.cookie, release, "POST", runPath+"/stop", nil, 403)
-	call(guest.cookie, release, "GET", runPath, nil, 200)
+	call(publisher.cookie, release, "GET", runPath, nil, 404)
+	call(publisher.cookie, release, "POST", runPath+"/stop", nil, 404)
+	call(viewer.cookie, origin, "GET", runPath, nil, 200)
+	call(viewer.cookie, origin, "POST", runPath+"/stop", nil, 403)
+	call(guest.cookie, origin, "GET", runPath, nil, 200)
 	call(guest.cookie, isolated, "GET", runPath, nil, 404)
 	// 仅撤回发起人的发布角色，同项目另一位发布员仍能停止任务。
-	publisher.projects[release] = []string{read}
-	saveRoles(release)
-	call(publisher.cookie, release, "POST", runPath+"/stop", nil, 403)
-	call(publisher.cookie, release, "GET", runPath, nil, 200)
-	stopped := call(guest.cookie, release, "POST", runPath+"/stop", nil, 200)
+	publisher.projects[origin] = []string{read}
+	saveRoles(origin)
+	call(publisher.cookie, origin, "POST", runPath+"/stop", nil, 403)
+	call(publisher.cookie, origin, "GET", runPath, nil, 200)
+	stopped := call(guest.cookie, origin, "POST", runPath+"/stop", nil, 200)
 	if operationsObject(t, stopped, "pipeline_run")["status"] != string(model.PipelineRunCanceled) {
 		t.Fatal("发布员未能取消待执行任务")
 	}
+	call(admin, "", "DELETE", "/projects/"+origin+"/members/"+guest.id, nil, 204)
+	call(guest.cookie, origin, "GET", runPath, nil, 403)
+	call(guest.cookie, release, "GET", runPath, nil, 404)
 	call(admin, "", "DELETE", "/projects/"+release+"/members/"+guest.id, nil, 204)
 	call(guest.cookie, release, "GET", runPath, nil, 403)
 	call(guest.cookie, isolated, "GET", "/applications", nil, 200)
 	assign(review)
 	call(publisher.cookie, release, "GET", workflow, nil, 404)
 	call(publisher.cookie, release, "GET", runPath, nil, 404)
-	call(publisher.cookie, review, "GET", workflow, nil, 200)
+	call(publisher.cookie, review, "GET", workflow, nil, 404)
+	for _, project := range []string{review, release} {
+		response := call(publisher.cookie, project, "GET", "/applications", nil, 200)
+		var list struct{ Applications []model.Application }
+		if err := json.Unmarshal(response.Body.Bytes(), &list); err != nil {
+			t.Fatal(err)
+		}
+		if project == review && (len(list.Applications) != 1 || list.Applications[0].ID != app) {
+			t.Fatal("取消发布项目的分配不应影响审阅项目")
+		}
+		if project == release && len(list.Applications) != 0 {
+			t.Fatal("发布项目撤销分配后仍展示应用")
+		}
+	}
 	call(developer.cookie, origin, "GET", runPath, nil, 200)
 }

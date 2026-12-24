@@ -297,7 +297,7 @@ func (s *Service) PromoteVersion(ctx context.Context, appID, deploymentID, actor
 		if err := lockWorkflowApplication(tx, app.ID); err != nil {
 			return err
 		}
-		if err := s.bindApplicationExecutionGrant(ctx, tx, run, actorID); err != nil {
+		if err := s.checkRunApplicationRequest(ctx, tx, *run, actorID, "pipeline_run.execute"); err != nil {
 			return err
 		}
 		var count int64

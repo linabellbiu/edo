@@ -152,21 +152,17 @@ func TestRuntimeUsageRestartRestoresOnlyAuthorizedDockerGeneration(t *testing.T)
 	}
 	check(read(second, owner, 60), samples[0], samples[1])
 	check(read(second, owner, 180), older, samples[0], samples[1])
-	view := read(second, shared, 180)
-	check(view, older, samples[0], samples[1])
-	if view.ResourceID != "" || view.RuntimeID != "" || len(view.Services) > 0 {
-		t.Fatal("共享历史泄露了原项目的容器身份")
-	}
 	denied := func() {
 		t.Helper()
 		if state, _, err := second.CachedRuntimeStateForUsage(shared, record.ID, 180); state != nil || !errors.Is(err, ErrDeploymentNotFound) {
-			t.Fatalf("撤权后仍能读取持久历史: %+v %v", state, err)
+			t.Fatalf("分配应用后仍能跨项目读取持久历史: %+v %v", state, err)
 		}
 	}
+	denied()
 	must(db.Delete(&assignment).Error)
 	denied()
 	must(db.Create(&assignment).Error)
-	check(read(second, shared, 180), older, samples[0], samples[1])
+	denied()
 	must(db.Where("project_id = ? AND user_id = ?", guestProject, guest).Delete(&model.ProjectMember{}).Error)
 	denied()
 	restriction := model.ProjectInfrastructureAuthorization{ProjectID: ownerProject}

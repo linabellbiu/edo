@@ -14,7 +14,7 @@ func workspacePermissions() []Permission {
 		permission(PermissionProjectResourceRead, "组织与项目", "project", "项目资源", "read", "查看", "查看项目空间下的业务资源及关联状态，不读取凭据内容", false),
 		permission(PermissionProjectResourceAssign, "组织与项目", "project", "项目资源关联", "assign", "管理", "移除或恢复项目空间的资源关联，保留资源及运行配置", true),
 		permission(PermissionProjectResourceMove, "组织与项目", "project", "项目资源", "move", "移动", "在有权管理的项目空间之间移动业务资源及其依赖，跨部门仅限超级管理员", true),
-		permission(PermissionApplicationAssign, "持续交付", "application", "应用跨项目分配", "assign", "管理", "将应用访问分配给其他已授权项目，不改变应用与构建部署资源的归属", true),
+		permission(PermissionApplicationAssign, "持续交付", "application", "应用跨项目分配", "assign", "管理", "将应用分配给其他已授权项目，目标项目只能查看应用基本信息", true),
 	}
 	for _, resource := range []struct{ code, name string }{{"application", "应用"}, {"workflow", "流水线"}, {"build_plan", "构建方案"}, {"image_registry", "镜像仓库"}, {"deployment_plan", "部署方案"}, {"release_plan", "发布计划"}, {"pipeline_run", "流水线运行记录"}, {"artifact", "构建制品"}} {
 		for _, action := range []struct{ code, name string }{{"read", "查看"}, {"create", "创建"}, {"update", "修改"}, {"delete", "删除"}, {"execute", "执行"}} {

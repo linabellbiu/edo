@@ -20,11 +20,16 @@ func applicationSuperuserTestAccess(t *testing.T, f *applicationCatalogFixture) 
 	t.Helper()
 	owner, _ := database.DepartmentScopeFromContext(f.owner)
 	ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{UserID: owner.UserID, ProjectID: f.assignment.TargetProjectID, DepartmentID: owner.DepartmentID})
+	if _, err := f.service.ResolveApplicationResourceAccess(ctx, f.app.ID); !errors.Is(err, ErrApplicationNotFound) {
+		t.Fatalf("超管未切换项目时不得通过应用编号跨项目访问：%v", err)
+	}
+	owner.AllDepartments = true
+	ctx = database.WithDepartmentScope(t.Context(), owner)
 	resource, err := f.service.ResolveApplicationResourceAccess(ctx, f.app.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !resource.Superuser || resource.AssignmentID != "" || resource.OwnerProjectID != f.app.ProjectID || resource.AccessProjectID != f.assignment.TargetProjectID {
+	if !resource.Superuser || resource.OwnerProjectID != f.app.ProjectID || resource.AccessProjectID != f.app.ProjectID {
 		t.Fatalf("超管访问不应依赖普通项目分配：%+v", resource)
 	}
 	return ctx, resource
@@ -70,13 +75,17 @@ func TestApplicationSuperuserReadsOwnerCatalogWithoutAssignment(t *testing.T) {
 		&model.NotificationChannel{ID: uuid.NewString(), Name: "target-only-channel"},
 		&sharedDocker,
 	}
+	target := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: scope.UserID, ProjectID: f.assignment.TargetProjectID, DepartmentID: scope.DepartmentID})
+	if f.service.CheckApplicationResourceAccess(target, resource, "application.delete") {
+		t.Fatal("切换到其他项目后旧访问证明应当失效")
+	}
 	for _, row := range targetRows {
-		if err := f.db.WithContext(ctx).Create(row).Error; err != nil {
+		if err := f.db.WithContext(target).Create(row).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
 	result, err := f.service.ListApplicationOperationResources(data, f.app.ID)
-	if err != nil || result.OwnerProjectID != f.app.ProjectID || result.AccessProjectID != f.assignment.TargetProjectID {
+	if err != nil || result.OwnerProjectID != f.app.ProjectID || result.AccessProjectID != f.app.ProjectID {
 		t.Fatalf("超管读取原项目完整候选失败：%+v %v", result, err)
 	}
 	for _, group := range []struct {
@@ -119,7 +128,7 @@ func TestApplicationSuperuserReadsOwnerCatalogWithoutAssignment(t *testing.T) {
 		t.Fatalf("应用操作候选不能混入访问项目的资源：%s", encoded)
 	}
 	if !f.service.CheckApplicationResourceAccess(ctx, resource, "application.delete") {
-		t.Fatal("超管跨项目应具有应用删除权限")
+		t.Fatal("超管切换到所属项目后应具有应用删除权限")
 	}
 }
 
@@ -181,7 +190,7 @@ func TestApplicationSuperuserRunUsesOwnerWithoutAssignmentGrant(t *testing.T) {
 	owner, _ := database.DepartmentScopeFromContext(f.owner)
 	run, err := f.service.PrepareWorkflowRun(resource.DataContext(ctx), f.app.ID, f.workflow.ID, owner.UserID)
 	if err != nil || run == nil {
-		t.Fatalf("超管跨项目应可创建待选版本运行：%+v %v", run, err)
+		t.Fatalf("超管切换到所属项目后应可创建待选版本运行：%+v %v", run, err)
 	}
 	if run.ProjectID != f.app.ProjectID || run.DepartmentID != f.app.DepartmentID || run.CreatedBy != owner.UserID || run.AccessProjectID != "" || run.ApplicationProjectAssignmentID != "" {
 		t.Fatalf("超管运行应沿用原项目且不依赖普通分配：%+v", run)

@@ -508,14 +508,18 @@ test('全局默认项目只显示标识，超管和保留旧权限的用户都�
   ]
   for (const options of [{ superuser: true }, { platform: ['project.default.set', 'project.resource.read'] }]) {
     const h = await harness(t, { getProjects, ...options })
+    h.auth.user.project_id='global'
     h.state.closeDetail()
     await h.state.load()
     const html = await h.render()
     assert.equal(html.match(/默认项目/g)?.length, 1)
     assert.doesNotMatch(html, /设为全局默认|workspace\.setDefault/)
-    for (const label of ['进入项目', '详情', 'projectResources.entry']) {
+    for (const label of ['进入项目', '详情']) {
       assert.equal(h.buttons.filter(button => button.label === label).length, 2, label)
     }
+    assert.equal(h.buttons.filter(button => button.label === 'projectResources.entry').length, 1)
+    h.state.showResources(getProjects()[1])
+    assert.equal(h.state.resourcesOpen.value,false)
     await h.click('projectResources.entry')
     assert.equal(h.state.resourcesProject.value.id, 'global')
     assert.equal(h.confirmations.length, 0)

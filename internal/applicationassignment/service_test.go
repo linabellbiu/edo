@@ -208,7 +208,7 @@ func TestAssignmentsRequireFreshOwnerAndTargetPermissions(t *testing.T) {
 	}
 }
 
-func TestSuperuserManagesAssignmentsFromAnotherProject(t *testing.T) {
+func TestSuperuserManagesAssignmentsOnlyFromOwnerProject(t *testing.T) {
 	f := newFixture(t)
 	department := model.Department{ID: uuid.NewString(), Name: "跨部门访问", IsActive: true}
 	if err := f.db.Create(&department).Error; err != nil {
@@ -218,23 +218,30 @@ func TestSuperuserManagesAssignmentsFromAnotherProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{UserID: f.admin.ID, ProjectID: foreign.ID, DepartmentID: department.ID})
+	other := database.WithDepartmentScope(t.Context(), database.DepartmentScope{UserID: f.admin.ID, ProjectID: foreign.ID, DepartmentID: department.ID, AllDepartments: true})
+	if _, err := f.service.Get(other, f.app.ID, f.admin); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("其他项目不能读取分配：%v", err)
+	}
+	ctx := f.ctx
 	before, err := f.service.Get(ctx, f.app.ID, f.admin)
 	if err != nil || before.Application.OwnerProject.ID != f.app.ProjectID {
-		t.Fatalf("超管在其他项目应能读取准确应用分配：%+v %v", before, err)
+		t.Fatalf("超管在所属项目应能读取准确应用分配：%+v %v", before, err)
 	}
 	audits := 0
 	assigned, change, err := f.service.Set(ctx, f.app.ID, f.admin, Input{ProjectIDs: []string{foreign.ID, f.target.ID}, Revision: before.Revision,
 		Audit: func(tx *gorm.DB, change Change) error {
 			audits++
 			scope, _ := database.DepartmentScopeFromContext(tx.Statement.Context)
-			if scope.ProjectID != foreign.ID || scope.DepartmentID != department.ID || change.OwnerProject.ID != f.app.ProjectID {
+			if scope.ProjectID != f.app.ProjectID || scope.DepartmentID != f.app.DepartmentID || change.OwnerProject.ID != f.app.ProjectID {
 				t.Fatalf("审计应保留实际访问项目和应用原归属：scope=%+v change=%+v", scope, change)
 			}
 			return nil
 		}})
 	if err != nil || audits != 1 || len(assigned.AssignedProjectIDs) != 2 || change.OwnerProject.ID != f.app.ProjectID || !slices.Contains(assigned.AssignedProjectIDs, foreign.ID) {
 		t.Fatalf("超管应能保留或增加当前访问项目分配：%+v %+v %v", assigned, change, err)
+	}
+	if _, _, err := f.service.Set(other, f.app.ID, f.admin, Input{ProjectIDs: []string{}, Revision: assigned.Revision, Audit: auditOK}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("被分配的项目不能管理来源项目的分配：%v", err)
 	}
 	if _, _, err := f.service.Set(ctx, f.app.ID, f.admin, Input{ProjectIDs: []string{f.app.ProjectID}, Revision: assigned.Revision, Audit: auditOK}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("原归属不能再次作为显式分配：%v", err)
@@ -263,7 +270,7 @@ func TestSuperuserAssignmentRechecksDatabaseIdentity(t *testing.T) {
 	} {
 		t.Run(mutation.name, func(t *testing.T) {
 			f := newFixture(t)
-			ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{UserID: f.admin.ID, ProjectID: f.target.ID, DepartmentID: f.target.DepartmentID})
+			ctx := f.ctx
 			before, err := f.service.Get(ctx, f.app.ID, f.admin)
 			if err != nil {
 				t.Fatal(err)

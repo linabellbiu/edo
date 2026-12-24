@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ownsProjectApplication } from '@/utils/applicationProject'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { Check, GitBranch, GitCommitHorizontal } from 'lucide-vue-next'
@@ -30,7 +31,7 @@ const scope=()=>JSON.stringify([auth.user?.id,auth.user?.project_id,auth.user?.d
 const initial=scope(), project=auth.user?.project_id
 const canCreate=computed(()=>['application.read','workflow.read','workflow.create'].every(code=>auth.canAny([code])))
 const canDetect=computed(()=>canCreate.value&&auth.canAny(['repository.read']))
-const allowedApps=computed(()=>props.applications.filter(app=>app.is_active&&(app.owner_project_id||app.project_id)===project&&(!app.access_project_id||app.access_project_id===project)))
+const allowedApps=computed(()=>props.applications.filter(app=>app.is_active&&ownsProjectApplication(app,project)))
 const app=ref(props.applicationId||'')
 const selectedApp=computed(()=>allowedApps.value.find(item=>item.id===app.value))
 const name=ref(''), query=ref(''), group=ref('all'), selected=ref('')

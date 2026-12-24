@@ -168,6 +168,16 @@ func TestProjectResourceDefaultAssociationRequiresSuperuser(t *testing.T) {
 	if _, _, err = service.SetAssociation(ctx, f.project, item.Kind, item.ID, &actor, Input{Revision: item.Revision, Audit: auditOK}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("普通用户仍可修改全局默认项目资源：%v", err)
 	}
+	project, err := f.access.CreateProject(t.Context(), &f.actor, "新增普通项目", "", actor.DepartmentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Create(&model.ProjectMember{ProjectID: project.ID, UserID: actor.ID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.List(ctx, f.project, &actor, Query{}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("获得普通项目后仍可访问默认项目目录: %v", err)
+	}
 }
 
 func TestProjectResourceRemovalOnlyRevokesSelectedApplicationAssignment(t *testing.T) {
@@ -184,12 +194,16 @@ func TestProjectResourceRemovalOnlyRevokesSelectedApplicationAssignment(t *testi
 	if err = f.db.Create(&assignments).Error; err != nil {
 		t.Fatal(err)
 	}
-	result, err := f.service.List(f.ctx, target.ID, &f.actor, Query{Kind: "application"})
+	if _, err := f.service.List(f.ctx, target.ID, &f.actor, Query{}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("超管未切换项目就读取了目标目录: %v", err)
+	}
+	ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{UserID: f.actor.ID, DepartmentID: target.DepartmentID, ProjectID: target.ID, AllDepartments: true})
+	result, err := f.service.List(ctx, target.ID, &f.actor, Query{Kind: "application"})
 	if err != nil || result.Total != 1 || result.Resources[0].Association != "assigned" {
 		t.Fatalf("分配资源未列出: %+v %v", result, err)
 	}
 	item := result.Resources[0]
-	_, change, err := f.service.SetAssociation(f.ctx, target.ID, "application", f.app.ID, &f.actor, Input{Associated: false, Revision: item.Revision, Audit: auditOK})
+	_, change, err := f.service.SetAssociation(ctx, target.ID, "application", f.app.ID, &f.actor, Input{Associated: false, Revision: item.Revision, Audit: auditOK})
 	if err != nil || change.RemovedAssignmentID != assignments[0].ID {
 		t.Fatalf("未撤销准确分配: %+v %v", change, err)
 	}
@@ -284,6 +298,18 @@ func TestProjectResourceManagerCanRevokeOwnCrossDepartmentApplicationGrant(t *te
 		t.Fatalf("目标项目资源权限未生效: %+v %v", result, err)
 	}
 	item := result.Resources[0]
+	if err := f.db.Where("project_id = ? AND user_id = ?", target.ID, actor.ID).Delete(&model.ProjectMember{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.List(ctx, target.ID, &actor, Query{}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("撤销成员后仍可读同部门项目资源: %v", err)
+	}
+	if _, _, err := service.SetAssociation(ctx, target.ID, item.Kind, item.ID, &actor, Input{Revision: item.Revision, Audit: auditOK}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("撤销成员后仍可变更同部门项目资源: %v", err)
+	}
+	if err := f.db.Create(&model.ProjectDepartment{ProjectID: target.ID, DepartmentID: department.ID}).Error; err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := service.SetAssociation(ctx, target.ID, item.Kind, item.ID, &actor, Input{Associated: false, Revision: item.Revision, Audit: auditOK}); err != nil {
 		t.Fatalf("不能收回本项目已有分配: %v", err)
 	}

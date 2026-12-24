@@ -132,21 +132,13 @@ func (b *Bus) publishChanged(ctx context.Context, resource, id string) {
 	scope, _ := database.DepartmentScopeFromContext(ctx)
 	departmentID := scope.DepartmentID
 	projectID := scope.ProjectID
-	applicationID := ""
 	if id == "" && departmentID != "" && projectID == "" {
 		projectID = database.GlobalDefaultProjectID()
 	}
 	if id != "" {
 		// 软删除后仍从原资源读取冻结的部门，不能按管理员当前部门推断。
-		var row struct{ DepartmentID, ProjectID, ApplicationID string }
-		columns := "department_id, project_id"
-		switch resource {
-		case "applications", "application_sync":
-			columns += ", uuid AS application_id"
-		case "pipeline_runs", "deployments":
-			columns += ", application_id"
-		}
-		if err := b.db.WithContext(ctx).Unscoped().Model(record).Select(columns).Where("uuid = ?", id).Take(&row).Error; err != nil {
+		var row struct{ DepartmentID, ProjectID string }
+		if err := b.db.WithContext(ctx).Unscoped().Model(record).Select("department_id", "project_id").Where("uuid = ?", id).Take(&row).Error; err != nil {
 			if err != gorm.ErrRecordNotFound {
 				b.logger.Warn("读取实时通知归属失败", "operation", "realtime_scope", "resource", resource, "resource_id", id, "err", err)
 			}
@@ -154,7 +146,6 @@ func (b *Bus) publishChanged(ctx context.Context, resource, id string) {
 		}
 		departmentID = row.DepartmentID
 		projectID = row.ProjectID
-		applicationID = row.ApplicationID
 	}
 	if departmentID == "" {
 		return
@@ -163,10 +154,12 @@ func (b *Bus) publishChanged(ctx context.Context, resource, id string) {
 	if projectID != "" {
 		b.publishProjectState(ctx, pipe, projectID, departmentID, resource)
 	}
-	// 共享通知仅失效此应用的访问项目，不把原项目其他应用或配置正文广播出去。
-	for _, target := range b.applicationAccessProjects(ctx, applicationID, departmentID, projectID) {
-		if target.ID != projectID {
-			// 普通项目按项目部门访问共享应用；全局默认项目按应用原部门隔离。
+	// 应用分配只通知应用本身变化。代码同步、流水线运行和部署事件留在原项目。
+	if resource == "applications" {
+		for _, target := range b.applicationAccessProjects(ctx, id, departmentID, projectID) {
+			if target.ID == projectID {
+				continue
+			}
 			targetDepartment := target.DepartmentID
 			if target.ID == database.GlobalDefaultProjectID() {
 				targetDepartment = departmentID

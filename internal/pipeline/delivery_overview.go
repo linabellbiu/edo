@@ -35,7 +35,7 @@ func (s *Service) RunOverview(ctx context.Context, window deliverymetrics.Window
 func (s *Service) runOverview(ctx context.Context, window deliverymetrics.Window) (RunOverview, error) {
 	db := s.db.WithContext(ctx)
 	runs := func() *gorm.DB {
-		return visibleApplicationRows(ctx, db.Model(&model.PipelineRun{}), "pipeline_runs", "pipeline_runs.application_id")
+		return visibleApplicationRows(ctx, db.Model(&model.PipelineRun{}), "pipeline_runs.application_id")
 	}
 	fail := func(err error) (RunOverview, error) {
 		slog.Default().ErrorContext(ctx, "统计流水线运行失败", "operation", "run_overview", "days", window.Days, "err", err)

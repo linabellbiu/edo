@@ -40,33 +40,44 @@ async function harness({ codes = permissions, superuser = false, project = 'proj
 const writes=h=>h.requests.filter(item=>item.method!=='get')
 const changeProject=async(h,id)=>{h.storage.selected=id;h.window.dispatchEvent(new Event('edo:projects-changed'));h.auth.user.project_id=id;h.route.query={application:`app-${id}`,workflow:`flow-${id}`};h.state.resetScope?.();await settle()}
 
-test('共享引用目录挂起不阻塞应用图，目标项目目录不会混入候选，返回后只展示已关联项',async t=>{
- const pending=deferred(),workflow=graph()
- const h=await harness({get:request=>request.path==='/applications'?{data:{applications:[{id:'app-project-a',project_id:'owner-project',name:'共享应用',workflows:[workflow]}]}}:request.path==='/applications/app-project-a/operation-resources'?pending.promise:undefined});t.after(h.stop)
- h.auth.authorizationState='ready';await settle()
- assert.equal(h.state.workflow.value.id,'flow-project-a');assert.equal(h.state.loading.value,false)
- assert.equal(h.state.projectBuildPlans.value.length,1);assert.deepEqual(h.state.buildPlans.value,[])
- const request=h.requests.find(item=>item.path.endsWith('/operation-resources'))
- assert.equal(request.options.headers['X-EDO-Project-ID'],'project-a')
- const localPlans=h.state.projectBuildPlans.value
- pending.resolve({data:{application_id:'app-project-a',owner_project_id:'owner-project',access_project_id:'project-a',build_plans:[{id:'owner-build',name:'原构建',is_active:true,kind:'dockerfile'}],deployment_plans:[],repositories:[],image_registries:[],delivery_variables:[],environments:[],clusters:[],databases:[],hosts:[],notification_channels:[]}});await settle()
- assert.deepEqual(h.state.buildPlans.value.map(item=>item.id),['owner-build']);assert.equal(h.state.projectBuildPlans.value,localPlans)
- assert.equal(h.auth.user.project_id,'project-a');assert.equal(h.state.canCreateBuildPlan.value,false);assert.equal(h.state.canCreateNotificationChannels.value,false);assert.equal(h.state.canTestNotificationChannels.value,false)
- h.state.applicationID.value='other-app';await settle();assert.deepEqual(h.state.buildPlans.value,[])
+test('分配应用不触发来源项目资源读取，原项目流水线不可打开或保存',async t=>{
+ for(const superuser of [false,true]){
+  const workflow=graph('owner-project')
+  const h=await harness({superuser,get:request=>{
+   if(request.path==='/applications')return{data:{applications:[{id:'app-project-a',project_id:'owner-project',owner_project_id:'owner-project',access_project_id:'project-a',is_shared:true,name:'分配应用',workflows:[workflow]}]}}
+   if(request.path.endsWith('/workflows/flow-project-a'))return{data:{workflow,issues:[]}}
+  }})
+  t.after(h.stop)
+  h.auth.authorizationState='ready';await settle()
+  assert.deepEqual(h.state.applications.value,[])
+  assert.equal(h.state.workflow.value,null)
+  assert.equal(h.state.canEdit.value,false)
+  assert.deepEqual(h.state.buildPlans.value,[])
+  assert.equal(h.requests.some(item=>item.path.endsWith('/operation-resources')),false)
+  assert.equal(h.requests.some(item=>item.options.headers['X-EDO-Project-ID']==='owner-project'),false)
+  await h.state.save(false)
+  assert.deepEqual(writes(h),[])
+ }
 })
 
-test('超管编辑分配应用的流水线使用所属项目候选，任务保存保持当前访问项目',async t=>{
- const workflow=graph(),h=await harness({superuser:true,codes:[],get:request=>request.path==='/applications'?{data:{applications:[{id:'app-project-a',project_id:'owner-project',owner_project_id:'owner-project',access_project_id:'project-a',name:'共享应用',workflows:[workflow]}]}}:request.path==='/applications/app-project-a/operation-resources'?{data:{application_id:'app-project-a',owner_project_id:'owner-project',access_project_id:'project-a',build_plans:[{id:'owner-build',name:'所属构建',kind:'dockerfile',is_active:true}],deployment_plans:[],repositories:[],image_registries:[],delivery_variables:[],environments:[],clusters:[],databases:[],hosts:[],notification_channels:[]}}:undefined});t.after(h.stop)
- assert.equal(h.state.canUpdate.value,true);assert.equal(h.state.canEdit.value,true);assert.equal(h.state.canExecute.value,true)
- assert.deepEqual(h.state.buildPlans.value.map(item=>item.id),['owner-build'])
- assert.equal(h.state.projectBuildPlans.value[0].id,'build-project-a')
- h.state.selectNode('shell');h.state.updateSelectedNode({name:'超管独立修改'})
+test('本项目引用目录挂起不阻塞应用图，迟到的外项目资源不进入候选',async t=>{
+ const pending=deferred(),h=await harness({superuser:true,get:request=>request.path.endsWith('/operation-resources')?pending.promise:undefined})
+ t.after(h.stop)
+ assert.equal(h.state.workflow.value.id,'flow-project-a')
+ assert.equal(h.state.loading.value,false)
+ assert.equal(h.state.projectBuildPlans.value.length,1)
+ const request=h.requests.find(item=>item.path.endsWith('/operation-resources'))
+ assert.equal(request.options.headers['X-EDO-Project-ID'],'project-a')
+ pending.resolve({data:{application_id:'app-project-a',owner_project_id:'owner-project',access_project_id:'project-a',build_plans:[{id:'owner-build',name:'原构建',is_active:true,kind:'dockerfile'}]}})
+ await settle()
+ assert.deepEqual(h.state.buildPlans.value.map(item=>item.id),['build-project-a'])
+ h.state.selectNode('shell');h.state.updateSelectedNode({name:'本项目修改'})
  await h.state.save(false)
  const saved=writes(h).find(item=>item.method==='put')
  assert.equal(saved.path,'/applications/app-project-a/workflows/flow-project-a')
  assert.equal(saved.options.headers['X-EDO-Project-ID'],'project-a')
- assert.equal(saved.body.stages[0].tasks[0].name,'超管独立修改')
- assert.equal(h.auth.user.project_id,'project-a')
+ assert.equal(saved.body.stages[0].tasks[0].name,'本项目修改')
+ h.state.applicationID.value='other-app';await settle();assert.deepEqual(h.state.buildPlans.value,[])
 })
 
 test('所属项目取消方案关联后仍回显已有任务，仅限制普通用户的独立方案修改',async t=>{

@@ -86,7 +86,7 @@ func LoadUsePolicy(db *gorm.DB, ctx context.Context, projectID, actorID string, 
 	}
 	if project.IsDefault {
 		policy.DepartmentID = user.DepartmentID
-		// 已授权的分配应用按原资源部门执行，不能改用访问者部门或默认项目元数据。
+		// 默认项目内沿用已核验的资源部门，不能使用默认项目的部门代替。
 		if scope, ok := database.DepartmentScopeFromContext(ctx); ok && scope.ProjectID == projectID && scope.DepartmentID != "" {
 			policy.DepartmentID = scope.DepartmentID
 		}

@@ -14,7 +14,7 @@ function workspace(t,{section='applications',query={},get}={}){
 
 test('应用主体先显示；慢候选项独立失败及重试，不丢失其他成功结果',async t=>{
  const slow=deferred();let fail=true
- const h=workspace(t,{get:path=>path==='/repositories'?(fail?slow.promise:Promise.resolve({data:{repositories:[{id:'repo-a'}]}})):Promise.resolve({data:{applications:[{id:'app-a',workflows:[]}],image_registries:[{id:'registry-a'}]}})})
+ const h=workspace(t,{get:path=>path==='/repositories'?(fail?slow.promise:Promise.resolve({data:{repositories:[{id:'repo-a'}]}})):Promise.resolve({data:{applications:[{id:'app-a',project_id:'project-a',workflows:[]}],image_registries:[{id:'registry-a'}]}})})
  await h.state.refresh()
  assert.equal(h.state.loading.value,false)
  assert.equal(h.state.applications.value[0].id,'app-a')
@@ -127,7 +127,7 @@ test('首次列表因授权校准未能读取时不标记已加载，恢复权�
  const h=workspace(t,{get:async path=>{
   if(path!=='/applications')return {data:{}}
   reads++;if(unavailable)throw Object.assign(new Error('授权校准'),{code:'EDO_AUTHORIZATION_PENDING'})
-  return {data:{applications:[{id:'fresh-app',workflows:[]}]}}
+  return {data:{applications:[{id:'fresh-app',project_id:'project-a',workflows:[]}]}}
  }})
  h.auth.user.project_id='project-a';h.auth.authorizationReady=true;h.auth.waitForAuthorization=async()=>false
  await h.state.refresh()

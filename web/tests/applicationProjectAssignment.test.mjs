@@ -98,30 +98,26 @@ test('Projects 入口只选择当前所属项目的应用，共享可读应用�
   assert.equal(h.state.snapshot.value.application.id, 'app-a')
 })
 
-test('系统超管在分配项目中管理原应用分配，保持访问项目、所属项目与版本各自准确', async t => {
-  const ownerSnapshot = () => ({ ...snapshot(), application: { ...snapshot().application, owner_project: { id: 'owner-project', name: '原所属项目' } } })
-  const h = await harness(t, { superuser: true, permissions: [], get: async () => ({ data: ownerSnapshot() }), put: async (_path, body) => ({ data: { ...ownerSnapshot(), assigned_project_ids: body.project_ids, revision: 'revision-2' } }) })
-  assert.equal(h.state.owner.value.name, '原所属项目')
+test('系统超管在分配项目中不能改写来源应用的分配', async t => {
+  const h = await harness(t, { superuser: true, permissions: [], get: async () => ({ data: { ...snapshot(), application: { ...snapshot().application, owner_project: { id: 'owner-project', name: '原所属项目' } } } }) })
+  assert.equal(h.state.owner.value, undefined)
+  assert.equal(h.state.error.value, 'applicationAssignment.contextChanged')
   h.state.toggleProject('project-c', true)
-  assert.equal(h.state.canSave.value, true)
+  assert.equal(h.state.canSave.value, false)
   await h.state.save()
-  assert.equal(writes(h).length, 1)
-  assert.equal(writes(h)[0].options.headers['X-EDO-Project-ID'], 'project-a')
-  const result = h.events.find(item => item.name === 'completed').value
-  assert.equal(result.access_project_id, 'project-a')
-  assert.equal(result.assignments.application.owner_project.id, 'owner-project')
+  assert.deepEqual(writes(h), [])
   assert.equal(h.auth.user.project_id, 'project-a')
 })
 
-test('超管目录包含分配应用，但不接受其他访问范围行，降权立即关闭并丢弃迟到保存', async t => {
+test('超管目录仅允许自有应用，降权立即关闭并丢弃迟到保存', async t => {
   const pending = deferred()
   const h = await harness(t, { applicationID: '', superuser: true, permissions: [], get: async path => path === '/applications' ? { data: { applications: [
     { id: 'app-a', name: '当前应用', project_id: 'project-a', access_project_id: 'project-a' },
     { id: 'shared', name: '共享应用', project_id: 'owner-project', access_project_id: 'project-a' },
     { id: 'stale', name: '旧范围应用', project_id: 'owner-project', access_project_id: 'other-project' },
-  ] } } : { data: { ...snapshot(), application: { ...snapshot().application, id: 'shared', owner_project: { id: 'owner-project', name: '原所属项目' } } } }, put: () => pending.promise })
-  assert.deepEqual(h.state.applicationOptions.value.map(item => item.value), ['app-a', 'shared'])
-  h.state.selectApplication('shared'); await settle(); h.state.toggleProject('project-c', true)
+  ] } } : { data: snapshot() }, put: () => pending.promise })
+  assert.deepEqual(h.state.applicationOptions.value.map(item => item.value), ['app-a'])
+  h.state.selectApplication('app-a'); await settle(); h.state.toggleProject('project-c', true)
   const saving = h.state.save(), request = writes(h)[0]
   assert.ok(request)
   h.auth.user.is_superuser = false; await settle()

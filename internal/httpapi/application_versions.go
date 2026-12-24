@@ -13,10 +13,10 @@ import (
 func registerApplicationVersions(group *gin.RouterGroup, deps Dependencies, h pipelineHandler) {
 	permission := func(name string) gin.HandlerFunc { return requirePermission(deps.Access, deps.Logger, name) }
 	versions := group.Group("/applications/:id/versions", permission("application.read"), permission("deployment.read"), permission("pipeline_run.read"), permission("artifact.read"))
-	versions.GET("", sharedApplicationAccess(deps), h.applicationVersions)
+	versions.GET("", applicationProjectAccess(deps), h.applicationVersions)
 	promotion := versions.Group("/:version_id/promotion", permission("workflow.read"), permission("pipeline_run.execute"))
-	promotion.POST("/preview", sharedApplicationAccess(deps), h.promoteVersion(true))
-	promotion.POST("", auditAction(deps.Audits, deps.Logger, "application.version.promote", "pipeline_run"), sharedApplicationAccess(deps), h.promoteVersion(false))
+	promotion.POST("/preview", applicationProjectAccess(deps), h.promoteVersion(true))
+	promotion.POST("", auditAction(deps.Audits, deps.Logger, "application.version.promote", "pipeline_run"), applicationProjectAccess(deps), h.promoteVersion(false))
 }
 
 func (h pipelineHandler) applicationVersions(c *gin.Context) {

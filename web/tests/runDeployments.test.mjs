@@ -1,4 +1,5 @@
 import {runFilterModule} from './pipelineRunTestHarness.mjs'
+import * as applicationProject from '../src/utils/applicationProject.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
@@ -31,6 +32,7 @@ function harness(t, records = [run('failed-run')]) {
     return Promise.resolve({ data: { applications: [...state.applications.value], pipeline_runs: serverRuns, deployments: [], deployment_plans: [], repositories: [], credentials: [], build_plans: [], image_registries: [], release_plans: [], workflow_templates: [] } })
   } }
   const modules = {
+    '@/utils/applicationProject': applicationProject,
     vue: { ...vue, onMounted() {}, onBeforeUnmount: callback => destructors.push(callback) },
     'vue-router': { useRoute: () => route, useRouter: () => ({ replace: async value => { route.query = value.query } }) },
     'vue-i18n': { useI18n: () => ({ t: key => key, locale: vue.ref('zh-CN') }) },
@@ -54,7 +56,7 @@ function harness(t, records = [run('failed-run')]) {
   state = scope.run(() => module.exports.default.setup(props, { expose() {} }))
   state.runs.value = [...records]
   state.lastRunQuery = state.runQueryKey.value
-  state.applications.value = [{ id: 'api', name: '前后端验收', workflows: [] }]
+  state.applications.value = [{ id: 'api', project_id: 'project-a', name: '前后端验收', workflows: [] }]
   t.after(() => { destructors.forEach(callback => callback()); scope.stop(); timers.clear() })
   return {
     state, route, props, allowed, requests, pending, errors, timers,

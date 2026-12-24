@@ -7,18 +7,18 @@ const settle = async () => { await vue.nextTick(); await new Promise(resolve => 
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no }); return { promise, resolve, reject } }
 const codes = ['workflow.read', 'workflow.update', 'application.read', 'repository.read', 'build_plan.read', 'image_registry.read', 'image_registry.execute', 'deployment_plan.read', 'deployment.read', 'cluster.read', 'delivery_variable.read', 'application_database.read', 'notification.read']
 const dataFor = (applicationID = 'app-a') => ({
-  application_id: applicationID, owner_project_id: 'owner-project', access_project_id: 'target-project',
+  application_id: applicationID, owner_project_id: 'target-project', access_project_id: 'target-project',
   repositories: [{ id: 'owner-repo', name: '原仓库', provider: 'git', default_branch: 'main' }],
   build_plans: [{ id: 'owner-build', name: '原构建', kind: 'dockerfile', is_active: true }],
-  image_registries: [{ id: 'owner-registry', name: '原镜像仓库', project_id: 'owner-project', namespace: 'demo', is_active: true }],
+  image_registries: [{ id: 'owner-registry', name: '原镜像仓库', project_id: 'target-project', namespace: 'demo', is_active: true }],
   deployment_plans: [{ id: 'owner-plan', name: '原部署', kind: 'compose_stack', is_active: true, compose_yaml: 'services: {}', timeout_seconds: 600 }],
   environments: [{ id: 'owner-env', name: '原主机组', hosts: [], is_active: true }],
   clusters: [{ id: 'owner-cluster', name: '原集群', is_active: true, default_namespace: 'default' }],
-  delivery_variables: [{ id: 'owner-config', name: 'config.yaml', kind: 'config_yaml', project_id: 'owner-project', application_id: applicationID, is_active: true, is_secret: false, version: 1 }],
+  delivery_variables: [{ id: 'owner-config', name: 'config.yaml', kind: 'config_yaml', project_id: 'target-project', application_id: applicationID, is_active: true, is_secret: false, version: 1 }],
   databases: [{ id: 'owner-db', name: '原数据库', is_active: true }], hosts: [], notification_channels: [],
 })
 
-async function harness(t, { owner = 'owner-project', permissions = codes, get } = {}) {
+async function harness(t, { owner = 'target-project', permissions = codes, get } = {}) {
   const requests = [], unmounts = [], window = new EventTarget(), selection = vue.reactive({ app: 'app-a', owner, project: 'target-project' })
   const auth = vue.reactive({ authorizationState: 'ready', user: { id: 'operator', department_id: 'department', project_id: 'target-project', permissions, is_superuser: false }, canAny(values) { return this.authorizationState === 'ready' && values.some(value => this.user.permissions.includes(value)) } })
   const client = { async get(path, options) { requests.push({ path, options }); return get ? get(path, options) : { data: dataFor(selection.app) } } }
@@ -32,7 +32,7 @@ async function harness(t, { owner = 'owner-project', permissions = codes, get } 
   return { context, selection, auth, requests, client, modules, globals, api, scope, stop }
 }
 
-test('共享应用目录只通过当前访问项目读取，引用仅对准确应用可见且与普通目录按ID去重', async t => {
+test('应用目录只通过当前访问项目读取，引用仅对准确应用可见且与普通目录按ID去重', async t => {
   const h = await harness(t)
   assert.equal(h.requests.length, 1)
   assert.equal(h.requests[0].path, '/applications/app-a/operation-resources')
@@ -89,19 +89,16 @@ test('真实读取失败可独立重试，等价身份刷新保留已加载数�
   assert.deepEqual(h.context.rows('build_plans'), []); assert.equal(h.context.rows('image_registries').length, 1)
 })
 
-test('共享部署只展示精确应用引用，镜像选项走应用端点且不借用所属项目身份', async t => {
-  const h = await harness(t)
+test('分配应用不能读取来源项目的配置和镜像仓库', async t => {
+  const h = await harness(t, {owner:'owner-project'})
+  assert.deepEqual(h.requests, [])
   const requests = [], events = [], props = vue.reactive({ applicationID: 'app-a', applicationName: '应用', config: { deployment_input_version: 1, deployment_registry_id: 'owner-registry', deployment_inputs: [{ kind: 'registry', registry_id: 'owner-registry', image: 'api', tag: 'v1' }] }, disabled: false, deploymentPlan: { kind: 'script' } })
-  const client = { async get(path, options) { requests.push({ path, options }); return { data: path === '/delivery-variables' ? { variables: [dataFor().delivery_variables[0], { ...dataFor().delivery_variables[0], id: 'unrelated-config', application_id: 'unrelated-app' }] } : path === '/image-registries' ? { image_registries: [{ id: 'target-registry', name: '当前项目仓库', project_id: 'target-project', is_active: true }, { id: 'unrelated-registry', name: '不可见仓库', project_id: 'owner-project', is_active: true }] } : { options: ['v1'] } } } }
+  const client = { async get(path, options) { requests.push({ path, options }); return { data: path === '/delivery-variables' ? { variables: [dataFor().delivery_variables[0], { ...dataFor().delivery_variables[0], id: 'unrelated-config', application_id: 'unrelated-app' }] } : path === '/image-registries' ? { image_registries: [{ id: 'target-registry', name: '当前项目仓库', project_id: 'target-project', is_active: true }, { id: 'unrelated-registry', name: '不可见仓库', project_id: 'target-project', is_active: true }] } : { options: ['v1'] } } } }
   const component = loadFrontend('../src/components/DeploymentConfigurationFields.vue', { ...h.modules, vue: { ...vue, onMounted() {}, onBeforeUnmount() {} }, '@/api/client': { __esModule: true, default: client }, '@/composables/useApplicationOperationResources': { ...h.api, useApplicationOperationResources: () => h.context } }, h.globals).default
   const state = h.scope.run(() => component.setup(props, { expose() {}, emit: (...value) => events.push(value) })); await settle()
-  assert.deepEqual(state.configurations.value.map(item => item.id), ['owner-config'])
-  assert.deepEqual(state.registries.value.map(item => item.id), ['owner-registry'])
-  assert.equal(requests.length, 0, '共享表单无需读取其他项目整目录')
-  await state.registryOptions(0, true)
-  const request = requests.at(-1)
-  assert.equal(request.path, '/applications/app-a/image-registries/owner-registry/deployment-options')
-  assert.equal(request.options.headers['X-EDO-Project-ID'], 'target-project')
+  assert.deepEqual(state.configurations.value, [])
+  assert.deepEqual(state.registries.value, [])
+  assert.deepEqual(requests, [])
   props.applicationID = 'other-app'; await settle()
   assert.deepEqual(state.configurations.value, []); assert.deepEqual(state.registries.value, [])
 })

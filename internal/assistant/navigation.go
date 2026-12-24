@@ -10,7 +10,7 @@ const deletionNavigationInstruction = `用户要求删除资源时，不调用�
 - 构建方案及其制品：[前往构建方案](/build-plans)
 - 镜像仓库连接配置：[前往镜像仓库](/image-registries)
 - 部署方案：[前往部署方案](/deployment-plans)
-- 公共流水线方案：[前往流水线方案](/pipeline-plans)
+- 当前项目流水线：[前往流水线](/pipeline-plans)
 - 应用内的流水线、部署实例：[前往应用管理](/applications)
 - 发布计划：[前往发布计划](/release-plans?view=plans)
 - 主机、Docker连接、Kubernetes集群连接：[前往主机与集群](/hosts)

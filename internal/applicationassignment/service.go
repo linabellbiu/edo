@@ -123,12 +123,8 @@ func (s *Service) run(ctx context.Context, applicationID string, actor *model.Us
 		options = append(options, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		lookupContext := ctx
-		if actor.IsSuperuser {
-			// 旧身份仅扩大准确应用的定位范围，所有读取和写入仍须在下方复核数据库身份。
-			lookupContext = database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: actor.ID, AllDepartments: true})
-		}
-		lookup := tx.WithContext(lookupContext)
+		// 只在当前项目管理分配，超管也需先切至来源项目。
+		lookup := tx.WithContext(ctx)
 		if input != nil {
 			// 只锁准确应用，SQLite 在读取关联前也必须取得写锁。
 			locked := lookup.Model(&model.Application{}).Where("uuid = ?", applicationID).
@@ -155,7 +151,7 @@ func (s *Service) run(ctx context.Context, applicationID string, actor *model.Us
 		if current.User.AuthVersion != actor.AuthVersion || current.User.DepartmentID != actor.DepartmentID || current.User.IsSuperuser != actor.IsSuperuser || !current.Permissions[access.PermissionApplicationAssign] {
 			return ErrForbidden
 		}
-		if !current.User.IsSuperuser && (app.ProjectID != scope.ProjectID || app.DepartmentID != scope.DepartmentID) {
+		if app.ProjectID != scope.ProjectID || (!current.User.IsSuperuser && app.DepartmentID != scope.DepartmentID) {
 			return ErrNotFound
 		}
 		if input != nil && slices.Contains(input.ProjectIDs, app.ProjectID) {

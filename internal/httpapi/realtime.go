@@ -41,7 +41,12 @@ func realtimeMutation(bus *realtime.Bus) gin.HandlerFunc {
 			return
 		}
 		resource := strings.ReplaceAll(parts[0], "-", "_")
-		bus.Changed(pipelineRequestContext(c), resource, c.Param("id"))
+		id := c.Param("id")
+		if resource == "applications" && len(parts) > 2 && parts[2] != "status" {
+			// 嵌套资源变化只刷新当前项目，不向应用分配目标转发。
+			id = ""
+		}
+		bus.Changed(pipelineRequestContext(c), resource, id)
 	}
 }
 

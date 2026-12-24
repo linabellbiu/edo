@@ -33,7 +33,7 @@ func (s *Service) DeleteApplication(ctx context.Context, id string) error {
 			return err
 		}
 		scope, _ := database.DepartmentScopeFromContext(ctx)
-		if err := s.authorizeAssignedApplicationMutation(ctx, tx, id, scope.UserID, "application.delete"); err != nil {
+		if err := s.authorizeApplicationMutation(ctx, tx, id, scope.UserID, "application.delete"); err != nil {
 			return err
 		}
 		var running int64

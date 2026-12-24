@@ -39,8 +39,10 @@ function showInfrastructureAuthorization(){
  }
 }
 const canManageProject=(project:Project)=>!project.is_default||!!auth.user?.is_superuser
+function readProject(){try{return localStorage.getItem('edo.project')||''}catch{return ''}}
 function canViewResources(project:Project){
  return auth.authorizationState==='ready'&&project.is_active&&project.can_view_resources===true&&auth.canAny(['project.resource.read'])
+  &&project.id===auth.user?.project_id&&project.id===readProject()
 }
 function showResources(project:Project){if(!canViewResources(project))return;resourcesProject.value={...project};resourcesOpen.value=true}
 const canAssignApplications=computed(()=>auth.authorizationState==='ready'&&auth.canAny(['application.assign'])&&auth.canAny(['application.read']))
@@ -68,7 +70,7 @@ const authorizationAvailable=()=>auth.authorizationState!=='checking'&&auth.auth
 const identity=()=>JSON.stringify([auth.user?.id,auth.user?.department_id,auth.user?.project_id,auth.user?.is_superuser,[...(auth.user?.permissions??[])].sort()])
 let revision=0,loadRevision=0,disposed=false
 let detailController:AbortController|undefined,loadController:AbortController|undefined
-const mutationIdentity=()=>JSON.stringify([auth.user?.id,auth.user?.department_id,auth.user?.project_id,typeof localStorage==='undefined'?'':localStorage.getItem('edo.project')??''])
+const mutationIdentity=()=>JSON.stringify([auth.user?.id,auth.user?.department_id,auth.user?.project_id,readProject()])
 let mutationIdentityRevision=0
 watch(mutationIdentity,()=>{mutationIdentityRevision++},{flush:'sync'})
 function beginMutation(){const scope=mutationIdentity(),epoch=mutationIdentityRevision;return()=>!disposed&&epoch===mutationIdentityRevision&&scope===mutationIdentity()}
@@ -197,7 +199,7 @@ function saveAuthorization(){
     await updateProjectAuthorization(id,payload,controller.signal)
     if(!current())return
     closeAuthorization();message.success(t('projectAuthorization.saved'))
-    window.dispatchEvent(new CustomEvent('edo:permissions-stale',{detail:{project:typeof localStorage==='undefined'?'':localStorage.getItem('edo.project')??''}}))
+    window.dispatchEvent(new CustomEvent('edo:permissions-stale',{detail:{project:readProject()}}))
    }catch(error){
     reportAuthorizationError(error,current,subject,scope,session)
     if(!current())return

@@ -100,21 +100,26 @@ func TestSharedApplicationRegistryOptionsStayWithinAssociatedResources(t *testin
 	request := func(registryID string) *httptest.ResponseRecorder {
 		return deliveryVariableProjectRequest(t, f, f.cookie, http.MethodGet, path+registryID+"/deployment-options?image=app", f.project.ID, nil)
 	}
+	before := calls.Load()
 	response := request(registries[0].ID)
+	if response.Code != http.StatusNotFound || calls.Load() != before {
+		t.Fatalf("已分配应用不能在目标项目访问来源镜像仓库: %d %s", response.Code, response.Body.String())
+	}
+	response = deliveryVariableProjectRequest(t, f, admin, http.MethodGet, path+registries[0].ID+"/deployment-options?image=app", ownerProject, nil)
 	var body struct {
 		Options []string `json:"options"`
 	}
 	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &body) != nil || strings.Join(body.Options, ",") != "v1,v2" {
 		t.Fatalf("关联镜像仓库候选未可用: %d %s", response.Code, response.Body.String())
 	}
-	before := calls.Load()
+	before = calls.Load()
 	response = request(registries[1].ID)
-	if response.Code != http.StatusForbidden || calls.Load() != before {
+	if response.Code != http.StatusNotFound || calls.Load() != before {
 		t.Fatalf("未关联镜像仓库不得触发上游访问: %d %s calls=%d", response.Code, response.Body.String(), calls.Load()-before)
 	}
 	response = deliveryVariableProjectRequest(t, f, f.cookie, http.MethodGet, "/image-registries/"+registries[0].ID+"/deployment-options?image=app", f.project.ID, nil)
 	if response.Code == http.StatusOK || calls.Load() != before {
-		t.Fatalf("普通目录不得借用共享应用的原项目范围: %d %s", response.Code, response.Body.String())
+		t.Fatalf("普通目录不得借用分配应用的原项目范围: %d %s", response.Code, response.Body.String())
 	}
 	response = deliveryVariableProjectRequest(t, f, admin, http.MethodGet, "/image-registries/"+registries[1].ID+"/deployment-options?image=app", ownerProject, nil)
 	if response.Code != http.StatusOK {
@@ -161,12 +166,16 @@ func TestSharedApplicationComposeSourcesStayWithinAssociatedResources(t *testing
 		return map[string]any{"source": map[string]string{"kind": "configuration", "configuration_id": configurationID}, "environment_id": environmentID}
 	}
 	response := deliveryVariableProjectRequest(t, f, f.cookie, http.MethodPost, path, f.project.ID, input(variables[0].ID, environments[0].ID))
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("已分配应用不应公开来源项目的 Compose 配置: %d %s", response.Code, response.Body.String())
+	}
+	response = deliveryVariableProjectRequest(t, f, admin, http.MethodPost, path, ownerProject, input(variables[0].ID, environments[0].ID))
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"api"`) || strings.Contains(response.Body.String(), "sample:1") {
 		t.Fatalf("已关联的 Compose 配置应只返回服务名称: %d %s", response.Code, response.Body.String())
 	}
 	for _, payload := range []map[string]any{input(variables[1].ID, environments[0].ID), input(variables[0].ID, environments[1].ID)} {
 		response = deliveryVariableProjectRequest(t, f, f.cookie, http.MethodPost, path, f.project.ID, payload)
-		if response.Code != http.StatusForbidden {
+		if response.Code != http.StatusNotFound {
 			t.Fatalf("未关联配置或环境必须拒绝: %d %s", response.Code, response.Body.String())
 		}
 	}

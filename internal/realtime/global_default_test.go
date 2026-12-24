@@ -13,7 +13,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-func TestGlobalDefaultAndSharedProjectNotificationsKeepTheirDepartments(t *testing.T) {
+func TestGlobalDefaultAndAssignedProjectNotificationsKeepTheirDepartments(t *testing.T) {
 	f := newApplicationNotificationFixture(t)
 	target := f.targets[0]
 	department := model.Department{ID: uuid.NewString(), Name: "接收应用的部门", IsActive: true}
@@ -56,7 +56,10 @@ func TestGlobalDefaultAndSharedProjectNotificationsKeepTheirDepartments(t *testi
 	expect(defaultMessages, "release_plans")
 	f.bus.publishChanged(f.owner, "pipeline_runs", f.run.ID)
 	expect(ownerMessages, "pipeline_runs")
-	expect(projectMessages, "pipeline_runs")
+	f.bus.publishChanged(f.owner, "deployments", f.deployment.ID)
+	expect(ownerMessages, "deployments")
+	f.bus.publishChanged(f.owner, "applications", f.app.ID)
+	expect(projectMessages, "applications")
 }
 
 func TestGlobalDefaultNotificationsRetainDepartmentForOrdinarySubscribers(t *testing.T) {

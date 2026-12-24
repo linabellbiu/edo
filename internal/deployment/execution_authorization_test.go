@@ -202,7 +202,7 @@ func TestPipelineDeploymentExecutionUsesFrozenAuthorityWithoutManualGrant(t *tes
 	}
 }
 
-func TestSharedPipelineDeploymentUsesCurrentAssignmentForItsOriginalRecord(t *testing.T) {
+func TestAssignedApplicationCannotExecuteOwnerDeployment(t *testing.T) {
 	f := newKubernetesRollbackFixture(t, model.DeploymentQueued)
 	targetProject := uuid.NewString()
 	const actorID = "assigned-deployment-operator"
@@ -225,8 +225,8 @@ func TestSharedPipelineDeploymentUsesCurrentAssignmentForItsOriginalRecord(t *te
 		t.Fatal(err)
 	}
 	ctx := deploymentExecutionTestContext(f.source.ProjectID)
-	if actor, err := f.service.executionAuthority(ctx, &f.source); err != nil || actor != actorID {
-		t.Fatalf("发布未沿用实际目标项目授权人: actor=%s err=%v", actor, err)
+	if actor, err := f.service.executionAuthority(ctx, &f.source); !errors.Is(err, ErrExecutionAuthorization) || actor != "" || f.writes != 0 {
+		t.Fatalf("分配应用不应授权原项目的发布: actor=%s writes=%d err=%v", actor, f.writes, err)
 	}
 	if err := f.db.Delete(&assignment).Error; err != nil {
 		t.Fatal(err)

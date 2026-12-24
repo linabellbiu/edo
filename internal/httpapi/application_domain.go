@@ -77,14 +77,14 @@ func (h applicationDomainHandler) policy(c *gin.Context) {
 }
 
 func domainRequestContext(c *gin.Context) context.Context {
-	value, _ := assignedApplication(c)
+	value := requestApplicationResource(c)
 	return value.DataContext(c.Request.Context())
 }
 
 func (h applicationDomainHandler) ownerOnly(c *gin.Context) {
-	resource, assigned := assignedApplication(c)
+	resource := requestApplicationResource(c)
 	scope, scoped := database.DepartmentScopeFromContext(domainRequestContext(c))
-	if assigned && !resource.Superuser || !scoped || scope.ProjectID == "" || resource.ApplicationID != c.Param("id") || scope.ProjectID != resource.OwnerProjectID {
+	if !scoped || scope.ProjectID == "" || resource.ApplicationID != c.Param("id") || scope.ProjectID != resource.OwnerProjectID {
 		h.fail(c, errRequestAuthorizationDenied)
 		c.Abort()
 		return

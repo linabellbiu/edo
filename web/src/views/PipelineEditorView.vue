@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ownsProjectApplication } from '@/utils/applicationProject'
 import Sortable from 'sortablejs'
 import {defaultKubernetesDeployment,kubernetesResourceName,kubernetesDeploymentRuntimeError,kubernetesDeploymentTargetNameError} from '@/utils/kubernetesDeployment'
 import { v4 as uuidv4 } from 'uuid'
@@ -155,7 +156,12 @@ const builtinVariables = ref<BuiltinVariableDefinition[]>([])
 const builtinVariableLoading = ref(false)
 const builtinVariableError = ref('')
 const applicationID = ref(String(route.query.application || ''))
-const operationResources = provideApplicationOperationResources(() => applicationID.value, () => { const app = applications.value.find(item => item.id === applicationID.value); return app?.owner_project_id || app?.project_id || '' })
+function currentApplicationProject() {
+  const app = applications.value.find(item => item.id === applicationID.value)
+  const project = selectedProject()
+  return app && ownsProjectApplication(app, project) ? project : ''
+}
+const operationResources = provideApplicationOperationResources(() => applicationID.value, currentApplicationProject)
 const buildPlans = computed(() => mergeApplicationResourceOptions<PipelineBuildPlan>(projectBuildPlans.value, operationResources.rows('build_plans'), operationResources.restricts()))
 const notificationChannels = computed(() => mergeApplicationResourceOptions<NotificationChannel>(projectNotificationChannels.value, operationResources.rows('notification_channels'), operationResources.restricts()))
 const deploymentPlans = computed(() => mergeApplicationResourceOptions<DeploymentPlan>(projectDeploymentPlans.value, operationResources.rows('deployment_plans'), operationResources.restricts()))
@@ -499,6 +505,7 @@ function cloneWorkflowValue<T>(value: T): T {
 
 function loadGraph(value: Workflow, loadedIssues: WorkflowIssue[], scope = captureScope()) {
   if (!currentScope(scope)) return
+  if (value.project_id && value.project_id !== scope.projectID) throw new Error('当前项目无法查看这条流水线')
   if(workflow.value?.id!==value.id)Object.keys(deploymentValidationIssues).forEach(key=>delete deploymentValidationIssues[key])
   inlineDeploymentDrafts.clear();libraryDeploymentDrafts.clear();libraryDeploymentOverrides.clear();changingDeploymentPlanNodeID.value=''
   inlineBuildDrafts.clear();libraryBuildDrafts.clear();buildSourceDrafts.clear();changingBuildPlanNodeID.value='';Object.keys(buildFieldErrors).forEach(key=>delete buildFieldErrors[key])
@@ -574,13 +581,13 @@ async function loadEditorResource(key: EditorResource, scope = captureScope()): 
         case 'applications': {
           if (auth.canAny(['application.read'])) {
             const { data } = await client.get<{ applications: ApplicationRecord[] }>('/applications', options)
-            if (currentScope(scope)) applications.value = data.applications || []
+            if (currentScope(scope)) applications.value = (data.applications || []).filter(app => ownsProjectApplication(app, scope.projectID)).map(app => ({ ...app, workflows: app.workflows?.filter(flow => (!flow.project_id || flow.project_id === scope.projectID) && (!flow.application_id || flow.application_id === app.id)) }))
           } else if (applicationID.value) {
             const { data } = await client.get<{ workflows: WorkflowCatalogEntry[] }>('/workflows', options)
             if (!currentScope(scope)) return
             const grouped = new Map<string, ApplicationRecord>()
             for (const item of data.workflows || []) {
-              if (item.kind !== 'application' || !item.application_id) continue
+              if (item.project_id !== scope.projectID || item.kind !== 'application' || !item.application_id) continue
               const app = grouped.get(item.application_id) || { id: item.application_id, project_id: item.project_id, name: item.application_name || '关联应用', workflows: [] }
               app.workflows!.push(item)
               grouped.set(app.id, app)
@@ -593,7 +600,7 @@ async function loadEditorResource(key: EditorResource, scope = captureScope()): 
         }
         case 'templates': {
           const { data } = await client.get<{ workflow_templates: Workflow[] }>('/workflow-templates', options)
-          if (currentScope(scope)) templates.value = (data.workflow_templates || []).map(item => publicMode.value && item.id === workflow.value?.id ? workflow.value : item)
+          if (currentScope(scope)) templates.value = (data.workflow_templates || []).filter(item => !item.project_id || item.project_id === scope.projectID).map(item => publicMode.value && item.id === workflow.value?.id ? workflow.value : item)
           break
         }
         case 'buildPlans': {
@@ -791,7 +798,7 @@ function payload(activate: boolean, taskID = '') {
 }
 
 const domainTaskAllowed = computed(() => Boolean(applicationID.value && workflow.value?.id && auth.canAny(['application.read']) &&
-  (auth.user?.is_superuser || !operationResources.restricts())))
+  !operationResources.restricts()))
 function domainDeployments(stageID: string): Array<DomainDeploymentChoice & { stageName: string }> {
   const index = stages.value.findIndex(stage => stage.id === stageID)
   if (index <= 0) return []
@@ -912,6 +919,7 @@ async function save(activate: boolean, automatic = false, taskID = '', reusableP
     const saved = isPublic
       ? (result.data as WorkflowTemplateResponse).workflow_template
       : (result.data as WorkflowResponse).workflow
+    if (saved.project_id && saved.project_id !== scope.projectID) throw new Error('流水线项目已变化，请重新读取')
     if (isPublic) {
       const templateIndex = templates.value.findIndex(item => item.id === saved.id)
       if (templateIndex >= 0) templates.value[templateIndex] = saved

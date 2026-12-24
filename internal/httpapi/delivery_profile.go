@@ -14,7 +14,7 @@ func (h pipelineHandler) detectDeliveryProfile(c *gin.Context) {
 	const operation = "delivery_profile"
 	if value, ok := c.Get(applicationResourceAccessKey); ok {
 		if resource, shared := value.(pipeline.ApplicationResourceAccess); shared {
-			if err := h.validateSharedApplicationResourceInputs(c, map[string][]string{"repository": {resource.RepositoryID}}); err != nil {
+			if err := h.validateApplicationResourceInputs(c, map[string][]string{"repository": {resource.RepositoryID}}); err != nil {
 				h.writeError(c, operation, err)
 				return
 			}

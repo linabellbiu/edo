@@ -9,7 +9,7 @@ type definition struct {
 var definitions = []definition{
 	{"application", "应用", "applications", "r.name", true},
 	{"repository", "代码仓库", "git_repositories", "r.name", true},
-	{"workflow_template", "公共流水线", "release_workflow_templates", "r.name", false},
+	{"workflow_template", "流水线", "release_workflow_templates", "r.name", false},
 	{"build_plan", "构建方案", "build_plans", "r.name", true},
 	{"image_registry", "镜像仓库", "image_registries", "r.name", false},
 	{"deployment_plan", "部署方案", "deployment_plans", "r.name", true},

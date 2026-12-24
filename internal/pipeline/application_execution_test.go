@@ -13,8 +13,8 @@ import (
 	"edo/internal/repository"
 )
 
-func TestSharedApplicationBuildUsesOriginalResourcesAndCurrentAssignment(t *testing.T) {
-	for _, change := range []string{"有效分配", "提交代码版本前撤销分配", "撤销分配", "撤销后重新分配", "撤销目标项目执行权限", "撤销目标项目应用读权限"} {
+func TestApplicationBuildRequiresSourceProjectAndRejectsLegacyDelegation(t *testing.T) {
+	for _, change := range []string{"来源项目执行", "有效分配", "提交代码版本前撤销分配", "撤销分配", "撤销后重新分配", "撤销目标项目执行权限", "撤销目标项目应用读权限"} {
 		t.Run(change, func(t *testing.T) {
 			service, db, secrets, repositoryID := newPipelineTestService(t)
 			const ref = "refs/heads/main"
@@ -79,11 +79,25 @@ func TestSharedApplicationBuildUsesOriginalResourcesAndCurrentAssignment(t *test
 			request := access.WithApplicationExecutionAccess(database.WithDepartmentScope(context.Background(), sourceScope), access.ApplicationExecutionAccess{
 				ProjectID: target.ID, AssignmentID: assignment.ID, ApplicationID: app.ID,
 			})
-			run, err := service.PrepareWorkflowRun(request, app.ID, saved.Workflow.ID, actor.ID)
-			if err != nil || run.AccessProjectID != target.ID || run.ApplicationProjectAssignmentID != assignment.ID {
-				t.Fatalf("待选版本运行未冻结准确授权: run=%+v err=%v", run, err)
+			if _, err := service.PrepareWorkflowRun(request, app.ID, saved.Workflow.ID, actor.ID); !errors.Is(err, cicd.ErrExecutionAuthorization) {
+				t.Fatalf("目标项目不能发起来源构建: %v", err)
+			}
+			// 由原项目成员创建正常运行，再填入历史运行保存的分配身份，模拟升级前已入队的任务。
+			if err := db.Create(&model.User{ID: owner, Username: "source_builder", DepartmentID: app.DepartmentID, IsActive: true, IsSuperuser: true}).Error; err != nil {
+				t.Fatal(err)
+			}
+			run, err := service.PrepareWorkflowRun(sourceContext, app.ID, saved.Workflow.ID, owner)
+			if err != nil || run.AccessProjectID != "" || run.ApplicationProjectAssignmentID != "" {
+				t.Fatalf("来源项目应独立创建运行: %+v %v", run, err)
+			}
+			legacy := func() {
+				t.Helper()
+				if err := db.Model(&model.PipelineRun{}).Where("uuid = ?", run.ID).Updates(map[string]any{"created_by": actor.ID, "access_project_id": target.ID, "application_project_assignment_id": assignment.ID}).Error; err != nil {
+					t.Fatal(err)
+				}
 			}
 			if change == "提交代码版本前撤销分配" {
+				legacy()
 				if err := db.Delete(&model.ApplicationProjectAssignment{}, "uuid = ?", assignment.ID).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -96,9 +110,12 @@ func TestSharedApplicationBuildUsesOriginalResourcesAndCurrentAssignment(t *test
 				}
 				return
 			}
-			run, err = service.ExecuteRunSelection(request, run.ID, actor.ID, ref, commit, trigger.ID, "")
-			if err != nil || run.Status != model.PipelineRunRunning || run.ExecutionJobID == "" || run.ProjectID != app.ProjectID || run.CreatedBy != actor.ID {
-				t.Fatalf("普通成员未按原资源和实际身份开始构建: run=%+v err=%v", run, err)
+			run, err = service.ExecuteRunSelection(sourceContext, run.ID, owner, ref, commit, trigger.ID, "")
+			if err != nil || run.Status != model.PipelineRunRunning || run.ExecutionJobID == "" || run.ProjectID != app.ProjectID || run.CreatedBy != owner {
+				t.Fatalf("来源项目未按原资源和实际身份开始构建: run=%+v err=%v", run, err)
+			}
+			if change != "来源项目执行" {
+				legacy()
 			}
 			if change == "撤销分配" || change == "撤销后重新分配" {
 				if err := db.Delete(&model.ApplicationProjectAssignment{}, "uuid = ?", assignment.ID).Error; err != nil {
@@ -123,7 +140,7 @@ func TestSharedApplicationBuildUsesOriginalResourcesAndCurrentAssignment(t *test
 			if readErr := db.First(&stored, "uuid = ?", run.ID).Error; readErr != nil {
 				t.Fatal(readErr)
 			}
-			if change != "有效分配" {
+			if change != "来源项目执行" {
 				if !errors.Is(err, cicd.ErrExecutionAuthorization) || stored.Status != model.PipelineRunFailed || stored.ArtifactID != "" {
 					t.Fatalf("撤销后运行没有拒绝执行: status=%s artifact=%s err=%v", stored.Status, stored.ArtifactID, err)
 				}
@@ -132,9 +149,8 @@ func TestSharedApplicationBuildUsesOriginalResourcesAndCurrentAssignment(t *test
 						ProjectID: target.ID, AssignmentID: "replacement-assignment", ApplicationID: app.ID,
 					})
 					retried, retryErr := service.RetryRun(newRequest, stored.ID, actor.ID)
-					if retryErr != nil || retried.ID == stored.ID || retried.RetryOfID != stored.ID ||
-						retried.AccessProjectID != target.ID || retried.ApplicationProjectAssignmentID != "replacement-assignment" || retried.ProjectID != app.ProjectID {
-						t.Fatalf("显式重试未创建带新授权的独立原项目运行: run=%+v err=%v", retried, retryErr)
+					if retryErr == nil || retried != nil {
+						t.Fatalf("重新分配不能授权跨项目重试: run=%+v err=%v", retried, retryErr)
 					}
 				}
 				return
@@ -147,7 +163,7 @@ func TestSharedApplicationBuildUsesOriginalResourcesAndCurrentAssignment(t *test
 				t.Fatalf("制品未保留准确归属: artifact=%+v err=%v", produced, err)
 			}
 			var build model.BuildRun
-			if err := db.First(&build, "uuid = ?", produced.BuildRunID).Error; err != nil || build.ProjectID != app.ProjectID || build.BuildPlanID != plan.ID || build.RepositoryID != repositoryID || build.CreatedBy != actor.ID {
+			if err := db.First(&build, "uuid = ?", produced.BuildRunID).Error; err != nil || build.ProjectID != app.ProjectID || build.BuildPlanID != plan.ID || build.RepositoryID != repositoryID || build.CreatedBy != owner {
 				t.Fatalf("构建记录未保留原项目绑定和实际操作者: build=%+v err=%v", build, err)
 			}
 		})

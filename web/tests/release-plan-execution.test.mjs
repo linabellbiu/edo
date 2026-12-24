@@ -228,12 +228,22 @@ test('同项目换用户和撤销权限均取消旧提交，迟到响应不填�
   for (const change of ['user', 'same-user-relogin', 'permission', 'unmount']) {
     const pending = deferred(), h = await harness({ post: () => pending.promise }); t.after(h.stop)
     await open(h); h.state.executeReleasePlan()
+    const previousPlan = h.state.releasePlans.value[0]
     if (change === 'user') h.auth.user = { ...h.auth.user, id: 'operator-b' }
     if (change === 'same-user-relogin') { const subject = { ...h.auth.user }; h.auth.user = null; h.auth.user = subject }
     if (change === 'permission') h.auth.user.permissions = ['application.read', 'release_plan.read']
     if (change === 'unmount') h.stop()
-    await settle(); h.notifications.length = 0; pending.resolve({ data: { release_plan_execution: execution() } }); await settle()
-    assert.equal(posts(h)[0].options.signal.aborted, true); assert.equal(h.state.releasePlans.value[0].latest_execution, undefined)
+    await settle()
+    assert.deepEqual(h.state.releasePlans.value, [], '身份变化时立即清除原发布计划')
+    if (change !== 'unmount') {
+      await h.state.refresh()
+      assert.notEqual(h.state.releasePlans.value[0], previousPlan)
+    }
+    h.notifications.length = 0; pending.resolve({ data: { release_plan_execution: execution() } }); await settle()
+    assert.equal(posts(h)[0].options.signal.aborted, true)
+    assert.equal(previousPlan.latest_execution, undefined)
+    if (change === 'unmount') assert.deepEqual(h.state.releasePlans.value, [])
+    else assert.equal(h.state.releasePlans.value[0].latest_execution, undefined)
     assert.deepEqual(h.state.runs.value, []); assert.deepEqual(h.notifications, [])
   }
 })

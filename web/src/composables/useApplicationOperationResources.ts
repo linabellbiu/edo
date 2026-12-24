@@ -11,14 +11,14 @@ const resourcePermissions: Record<keyof ApplicationOperationCollections, string 
   docker_endpoints: 'cluster.read',
 }
 
-export function createApplicationOperationResources(applicationID: () => string, ownerProjectID: () => string = () => '') {
+export function createApplicationOperationResources(applicationID: () => string, ownerProjectID: () => string) {
   const auth = useAuthStore(), snapshot = ref<ApplicationOperationResources>(), loading = ref(false), error = ref(''), projectRevision = ref(0), loadedIdentity = ref('')
   let controller: AbortController | undefined, disposed = false, revision = 0
   function project() { try { return localStorage.getItem('edo.project') || '' } catch { return '' } }
   function identity() {
     return JSON.stringify([auth.user?.id, auth.user?.department_id, auth.user?.project_id, auth.user?.is_superuser, [...(auth.user?.permissions || [])].sort(), auth.authorizationState, project(), applicationID(), ownerProjectID(), projectRevision.value])
   }
-  function allowed() { return !disposed && auth.authorizationState === 'ready' && Boolean(applicationID() && project()) && auth.user?.project_id === project() && auth.canAny(['workflow.read']) && auth.canAny(['application.read']) }
+  function allowed() { return !disposed && auth.authorizationState === 'ready' && Boolean(applicationID() && project()) && ownerProjectID() === project() && auth.user?.project_id === project() && auth.canAny(['workflow.read']) && auth.canAny(['application.read']) }
   const currentSnapshot = computed(() => allowed() && loadedIdentity.value === identity() ? snapshot.value : undefined)
   function restricts(expectedApplicationID?: string) {
     if (expectedApplicationID !== undefined && expectedApplicationID !== applicationID()) return Boolean(expectedApplicationID)
@@ -34,7 +34,7 @@ export function createApplicationOperationResources(applicationID: () => string,
     try {
       const { data } = await client.get<ApplicationOperationResources>(`/applications/${encodeURIComponent(app)}/operation-resources`, { signal: current.signal, headers: { 'X-EDO-Project-ID': accessProject } })
       if (!valid()) return
-      if (data.application_id !== app || data.access_project_id !== accessProject || !data.owner_project_id || owner && data.owner_project_id !== owner) {
+      if (data.application_id !== app || data.access_project_id !== accessProject || data.owner_project_id !== accessProject || data.owner_project_id !== owner) {
         error.value = '应用资源范围已变化，请重新读取。'; return
       }
       snapshot.value = data; loadedIdentity.value = scope
@@ -45,8 +45,8 @@ export function createApplicationOperationResources(applicationID: () => string,
     const data = currentSnapshot.value
     const permission = resourcePermissions[key]
     if (!data || expectedApplicationID !== undefined && expectedApplicationID !== data.application_id || !auth.canAny(Array.isArray(permission) ? permission : [permission])) return [] as ApplicationOperationCollections[K]
-    // 只接受该应用接口授予的引用，不通过资源所属项目切换操作身份。
-    return (data[key] || []) as ApplicationOperationCollections[K]
+    // 保留本项目中已引用但移出独立目录的资源，拒绝其他项目的引用。
+    return (data[key] || []).filter(item => !('project_id' in item) || item.project_id === project()) as ApplicationOperationCollections[K]
   }
   function changed(event: Event) { if (event.type !== 'storage' || !(event as StorageEvent).key || (event as StorageEvent).key === 'edo.project') projectRevision.value++ }
   watch(identity, () => { void reload() }, { immediate: true, flush: 'sync' })
@@ -57,7 +57,7 @@ export function createApplicationOperationResources(applicationID: () => string,
 
 type ApplicationOperationContext = ReturnType<typeof createApplicationOperationResources>
 const contextKey: InjectionKey<ApplicationOperationContext> = Symbol('application-operation-resources')
-export function provideApplicationOperationResources(applicationID: () => string, ownerProjectID?: () => string) {
+export function provideApplicationOperationResources(applicationID: () => string, ownerProjectID: () => string) {
   const context = createApplicationOperationResources(applicationID, ownerProjectID)
   provide(contextKey, context)
   return context

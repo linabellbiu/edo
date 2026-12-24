@@ -83,7 +83,7 @@ test('分配后保留来源应用和关联数据，仅刷新展示，旧读取�
 test('被分配的应用仍在列表中展示，但访问项目不能再次转授', async t => {
   const h = await harness(); t.after(h.stop)
   h.auth.user.permissions = ['application.read', 'application.assign']; await settle()
-  h.rows.applications = [{ id: 'shared-app', project_id: 'owner-project', access_project_id: 'project-a', name: '共享应用', workflows: [], is_active: true }]
+  h.rows.applications = [{ id: 'shared-app', is_shared: true, owner_project_id:'owner-project', project_id: 'owner-project', access_project_id: 'project-a', name: '共享应用', workflows: [], is_active: true }]
   await h.state.refresh()
   assert.equal(h.state.applicationCards.value[0].application.id, 'shared-app')
   assert.equal(h.state.canAssignApplication(h.state.applications.value[0]), false)
@@ -95,77 +95,46 @@ test('被分配的应用仍在列表中展示，但访问项目不能再次转�
   h.state.confirmDeleteApplication(h.state.applications.value[0]); assert.equal(h.confirmations.length, 0)
 })
 
-test('系统超管在分配项目拥有分配和删除操作，降权后旧确认与编辑立即失效', async t => {
+test('分配应用不展示源项目资源，超管也不能编辑、转授、启停或删除', async t => {
   const h = await harness({ superuser: true }); t.after(h.stop)
-  h.auth.user.permissions = []; h.rows.applications = [{ id: 'shared-app', project_id: 'owner-project', access_project_id: 'project-a', name: '共享应用', workflows: [], is_active: true }]
+  h.auth.user.permissions = []
+  const assigned = { id:'assigned',is_shared:true,project_id:'owner-project', owner_project_id:'owner-project', access_project_id:'project-a',
+    name:'assigned_app', repository_id:'private-repo', repository:{id:'private-repo',name:'原应用仓库'}, workflows:[{id:'private-flow',project_id:'owner-project',is_active:true}], is_active:true }
+  h.rows.applications = [assigned, {...assigned,id:'unassigned',is_shared:false}, {...assigned,id:'stale',access_project_id:'project-b'}]
   await settle(); await h.state.refresh()
+  assert.deepEqual(h.state.applications.value.map(item=>item.id),['assigned'])
   const app = h.state.applications.value[0]
-  assert.equal(h.state.canAssignApplication(app), true); assert.equal(h.state.canDeleteApplication(app), true)
-  h.state.openApplicationAssignment(app); assert.equal(h.state.applicationAssignmentOpen.value, true)
-  h.state.confirmDeleteApplication(app); assert.equal(h.confirmations.length, 1)
-  assert.equal(h.requests.some(item => item.method === 'delete'), false)
-  h.auth.user.is_superuser = false; h.auth.user.permissions = ['application.read', 'application.assign', 'application.delete']; await settle()
-  assert.equal(h.state.applicationAssignmentOpen.value, false)
-  assert.equal(h.state.canAssignApplication(app), false); assert.equal(h.state.canDeleteApplication(app), false)
-  await submit(h.confirmations[0]); assert.equal(h.requests.some(item => item.method === 'delete'), false)
+  assert.equal(app.repository_id,'');assert.equal(app.repository,undefined);assert.deepEqual(app.workflows,[])
+  assert.equal(h.state.applicationColumns.value.some(item=>item.key==='actions'),false)
+  const before=h.requests.length
+  h.state.edit(app); h.state.openApplicationAssignment(app);h.state.confirmDeleteApplication(app)
+  h.state.confirmResourceStatus(app);await h.state.checkApplicationUpdates(app)
+  assert.equal(h.state.formOpen.value,false);assert.equal(h.state.applicationAssignmentOpen.value,false)
+  assert.equal(h.confirmations.length,0);assert.equal(h.requests.length,before)
+  assert.equal(h.requests.some(item=>item.options?.headers?.['X-EDO-Project-ID']==='owner-project'),false)
 })
 
-test('超管编辑共享应用读取所属项目候选，保存仍使用当前访问项目，新仓库写回所属项目', async t => {
-  const h = await harness({ superuser: true, get: async (path, options) => {
-    if (options?.headers?.['X-EDO-Project-ID'] !== 'owner-project') return
-    return { data: path === '/repositories' ? { repositories: [{ id: 'owner-repo', name: '所属仓库', is_active: true }, { id: 'owner-repo-two', name: '所属第二仓库', is_active: true }] } : path === '/workflow-templates' ? { workflow_templates: [{ id: 'owner-flow', name: '所属流水线', is_active: true }] } : { credentials: [] } }
-  } }); t.after(h.stop)
-  h.auth.user.permissions = []; h.rows.applications = [{ id: 'shared-app', project_id: 'owner-project', access_project_id: 'project-a', name: 'shared_app', repository_id: 'owner-repo', workflows: [], is_active: true }]
-  await settle(); await h.state.refresh()
-  h.state.edit(h.state.applications.value[0]); await settle()
-  assert.equal(h.state.sharedApplicationEditing.value, false)
-  assert.deepEqual(h.state.repositoryOptions.value.map(item => item.value), ['owner-repo', 'owner-repo-two'])
-  assert.deepEqual(h.state.availableWorkflowTemplates.value.map(item => item.id), ['owner-flow'])
-  assert.equal(h.auth.user.project_id, 'project-a')
-  h.state.appForm.repository_id = 'owner-repo-two'; h.state.selectedWorkflowTemplateID.value = 'owner-flow'; await h.state.save()
-  const saved = h.requests.find(item => item.method === 'put')
-  assert.equal(saved.path, '/applications/shared-app'); assert.equal(saved.options.headers['X-EDO-Project-ID'], 'project-a')
-  const workflow = h.requests.find(item => item.method === 'post' && item.path === '/applications/shared-app/workflows')
-  assert.equal(workflow.body.workflow_template_id, 'owner-flow'); assert.equal(workflow.options.headers['X-EDO-Project-ID'], 'project-a')
-  h.state.edit(h.state.applications.value[0]); await settle(); h.state.createApplicationRepository(); h.state.repoForm.name = '所属新仓库'; await h.state.save()
-  const created = h.requests.find(item => item.method === 'post' && item.path === '/repositories')
-  assert.equal(created.options.headers['X-EDO-Project-ID'], 'owner-project')
-  assert.equal(h.state.appForm.repository_id, 'new-owner-repo')
-  assert.equal(h.state.applicationOwnerRepositories.value.some(item => item.id === 'new-owner-repo'), true)
-  assert.equal(h.state.repositories.value.some(item => item.id === 'new-owner-repo'), false)
+test('超管在本项目编辑和分配时降权立即关闭旧表单及确认',async t=>{
+  const h = await harness({superuser:true});t.after(h.stop)
+  h.auth.user.permissions=[];await settle();await h.state.refresh()
+  const app=h.state.applications.value[0]
+  h.state.openApplicationAssignment(app); h.state.edit(app);h.state.confirmDeleteApplication(app)
+  assert.equal(h.state.applicationAssignmentOpen.value,true);assert.equal(h.state.formOpen.value,true)
+  h.auth.user.is_superuser=false;await settle()
+  assert.equal(h.state.applicationAssignmentOpen.value,false);assert.equal(h.state.formOpen.value,false)
+  await h.confirmations[0].onOk();assert.equal(h.requests.some(item=>item.method==='delete'),false)
 })
 
-test('超管降权或关闭应用表单后，所属项目目录的迟到响应不能回填', async t => {
-  for (const change of ['demote', 'close']) {
-    const pending = deferred()
-    const h = await harness({ superuser: true, get: async (_path, options) => options?.headers?.['X-EDO-Project-ID'] === 'owner-project' ? pending.promise : undefined }); t.after(h.stop)
-    h.rows.applications = [{ id: 'shared-app', project_id: 'owner-project', access_project_id: 'project-a', name: 'shared_app', repository_id: 'owner-repo', workflows: [], is_active: true }]
-    await h.state.refresh(); h.state.edit(h.state.applications.value[0]); await settle()
-    const requests = h.requests.filter(item => item.options?.headers?.['X-EDO-Project-ID'] === 'owner-project')
-    assert.equal(requests.length, 3)
-    if (change === 'demote') h.auth.user.is_superuser = false
-    else h.state.closeForm()
-    await settle(); assert.ok(requests.every(item => item.options.signal.aborted), change)
-    pending.resolve({ data: { repositories: [{ id: 'late-owner-repo', name: '迟到仓库', is_active: true }], workflow_templates: [], credentials: [] } }); await settle()
-    assert.deepEqual(h.state.applicationOwnerRepositories.value, [])
-  }
-})
-
-test('超管应用表单的所属项目目录独立回填，慢流水线目录不阻塞仓库候选', async t => {
-  const pending = deferred()
-  const h = await harness({ superuser: true, get: async (path, options) => {
-    if (options?.headers?.['X-EDO-Project-ID'] !== 'owner-project') return
-    if (path === '/workflow-templates') return pending.promise
-    return { data: path === '/repositories' ? { repositories: [{ id: 'owner-repo', name: '所属仓库', is_active: true }] } : { credentials: [] } }
-  } }); t.after(h.stop)
-  h.rows.applications = [{ id: 'shared-app', project_id: 'owner-project', access_project_id: 'project-a', name: 'shared_app', repository_id: 'owner-repo', workflows: [], is_active: true }]
-  await h.state.refresh(); h.state.edit(h.state.applications.value[0]); await settle()
-  assert.deepEqual(h.state.repositoryOptions.value.map(item => item.value), ['owner-repo'])
-  assert.equal(h.state.applicationOwnerPending.value.repositories, undefined)
-  assert.equal(h.state.applicationOwnerPending.value['workflow-templates'], true)
-  pending.resolve({ data: { workflow_templates: [{ id: 'owner-flow', name: '所属流水线', is_active: true }] } }); await settle()
-  assert.deepEqual(h.state.availableWorkflowTemplates.value.map(item => item.id), ['owner-flow'])
-  assert.deepEqual(h.state.applicationOwnerPending.value, {})
+test('本项目应用编辑的仓库与流水线独立加载，迟到的外项目候选不能回填', async t => {
+  const pending=deferred()
+  const h=await harness({superuser:true,get:async path=>path==='/workflow-templates'?pending.promise:undefined});t.after(h.stop)
+  h.state.edit(h.state.applications.value[0]);await settle()
+  assert.deepEqual(h.state.repositoryOptions.value.map(item=>item.value),['repo-a'])
+  assert.equal(h.state.resourcePending.value['workflow-templates'],true)
+  pending.resolve({ data:{workflow_templates:[{id:'foreign',project_id:'owner-project',is_active:true},{id:'local',project_id:'project-a',is_active:true}]}})
+  await settle()
+  assert.deepEqual(h.state.availableWorkflowTemplates.value.map(item=>item.id),['local'])
+  assert.equal(h.requests.some(item=>item.options?.headers?.['X-EDO-Project-ID']==='owner-project'),false)
 })
 
 test('所属项目取消仓库独立关联后编辑应用仍回显真实原引用，保存不清空或替换仓库',async t=>{
@@ -179,21 +148,15 @@ test('所属项目取消仓库独立关联后编辑应用仍回显真实原引�
  assert.equal(saved.options.headers['X-EDO-Project-ID'],'project-a')
 })
 
-test('共享应用编辑回显原仓库，不从当前目录替换关联，仍可独立修改名称和说明', async t => {
-  const h = await harness(); t.after(h.stop)
-  h.rows.applications = [{ id: 'shared-app', project_id: 'owner-project', access_project_id: 'project-a', name: 'shared_app', repository_id: 'owner-repo', repository: { id: 'owner-repo', name: '原应用仓库' }, workflows: [], is_active: true }]
-  h.auth.user.permissions = ['application.read', 'application.update', 'repository.read', 'repository.create']; await settle(); await h.state.refresh()
+test('普通成员即使有修改权限也不能在被分配项目中修改原应用', async t => {
+  const h=await harness();t.after(h.stop)
+  h.rows.applications=[{id:'shared-app',is_shared:true,owner_project_id:'owner-project',project_id:'owner-project',access_project_id:'project-a',name:'assigned_app',repository_id:'owner-repo',workflows:[],is_active:true}]
+  h.auth.user.permissions=['application.read','application.update','repository.read','repository.create'];await settle();await h.state.refresh()
   h.state.edit(h.state.applications.value[0])
-  assert.equal(h.state.sharedApplicationEditing.value, true)
-  assert.deepEqual(h.state.repositoryOptions.value.map(item => [item.value, item.label]), [['owner-repo', '原应用仓库']])
-  h.state.createApplicationRepository(); assert.equal(h.state.creatingApplicationRepository.value, false)
-  h.state.openWorkflowPicker(); assert.equal(h.state.workflowPickerOpen.value, false)
-  h.state.appForm.repository_id = 'repo-a'; await h.state.save()
-  assert.equal(h.requests.some(item => item.method === 'put'), false)
-  h.state.appForm.repository_id = 'owner-repo'; h.state.appForm.name = 'renamed_app'; h.state.appForm.description = '更新说明'; await h.state.save()
-  const saved = h.requests.find(item => item.method === 'put')
-  assert.equal(saved.path, '/applications/shared-app'); assert.equal(saved.body.repository_id, 'owner-repo'); assert.equal(saved.body.name, 'renamed_app'); assert.equal(saved.body.description, '更新说明')
-  assert.equal(saved.options.headers['X-EDO-Project-ID'], 'project-a')
+  assert.equal(h.state.formOpen.value,false)
+  assert.equal(h.state.repositoryOptions.value.some(item=>item.value==='owner-repo'),false)
+  await h.state.save()
+  assert.equal(h.requests.some(item=>item.method==='put'),false)
 })
 
 test('删除应用使用独立权限和当前项目，失败可重试，成功后移除对应应用', async t => {
@@ -349,7 +312,7 @@ test('新读取完成后旧范围列表不能覆盖当前对象或恢复旧状�
   const pending = deferred(); let reads = 0
   const h = await harness({ get: path => path === '/applications' && ++reads === 2 ? pending.promise : undefined }); t.after(h.stop)
   const old = h.state.refresh(); h.storage.project = 'project-b'; h.state.syncPlanExecutionProject(); h.auth.user.project_id = 'project-b'; await settle()
-  h.rows.applications = [{ id: 'app-b', name: '应用乙', is_active: true, workflows: [] }]; await h.state.refresh()
+  h.rows.applications = [{ id: 'app-b', project_id:'project-b', name: '应用乙', is_active: true, workflows: [] }]; await h.state.refresh()
   pending.resolve({ data: { applications: [{ id: 'old', name: '旧对象', is_active: true, workflows: [] }] } }); await old
   assert.deepEqual(h.state.applications.value.map(item => item.id), ['app-b'])
 })
@@ -376,7 +339,7 @@ test('只读角色没有启停权限，撤权后旧确认不可继续执行', as
 test('切换项目中止旧提交，迟到成功不提示、不刷新或覆盖新范围', async t => {
   const pending = deferred(), h = await harness({ patch: () => pending.promise }); t.after(h.stop)
   h.state.confirmResourceStatus(h.state.applications.value[0]); const saving = submit(h.confirmations[0]), request = writes(h)[0]
-  h.rows.applications = [{ id: 'app-b', name: '应用乙', is_active: true, workflows: [] }]
+  h.rows.applications = [{ id: 'app-b', project_id:'project-b', name: '应用乙', is_active: true, workflows: [] }]
   h.storage.project = 'project-b'; h.state.syncPlanExecutionProject(); h.auth.user.project_id = 'project-b'; await settle()
   const count = h.requests.length; pending.resolve({ status: 204 }); await saving
   assert.equal(request.options.signal.aborted, true); assert.equal(h.confirmations[0].destroyed, true)

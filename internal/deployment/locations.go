@@ -14,7 +14,6 @@ import (
 type LocationRecord struct {
 	model.DeploymentRecord
 	ScopeApplicationID string `json:"-"`
-	SharedReadOnly     bool   `json:"shared_read_only,omitempty"`
 	WorkflowID         string `json:"workflow_id,omitempty"`
 	WorkflowName       string `json:"workflow_name,omitempty"`
 	TaskName           string `json:"task_name,omitempty"`
@@ -24,6 +23,9 @@ type LocationRecord struct {
 
 // ListApplicationLocations 每个实际位置只返回最近成功和最近尝试，删除标记同样参与选择。
 func (s *Service) ListApplicationLocations(ctx context.Context) ([]LocationRecord, error) {
+	if err := s.requireReadScope(ctx, "application_deployment_locations"); err != nil {
+		return nil, err
+	}
 	const runJoin = "LEFT JOIN pipeline_runs AS r ON r.uuid = deployment_records.pipeline_run_id AND r.project_id = deployment_records.project_id AND r.department_id = deployment_records.department_id AND (deployment_records.application_id = '' OR deployment_records.application_id = r.application_id)"
 	const app = "COALESCE(NULLIF(deployment_records.application_id, ''), r.application_id)"
 	db := s.db.WithContext(ctx)
@@ -49,11 +51,7 @@ func (s *Service) ListApplicationLocations(ctx context.Context) ([]LocationRecor
 		s.logger.ErrorContext(ctx, "读取应用部署位置失败", "operation", "application_deployment_locations", "err", err)
 		return nil, errors.New("读取应用部署位置失败，请稍后重试")
 	}
-	shared, err := s.sharedApplicationLocations(ctx, "")
-	if err != nil {
-		return nil, err
-	}
-	return append(rows, shared...), nil
+	return rows, nil
 }
 
 // Compose 项目名及展开前的主机任务名由执行快照确定；只解码展示所需字段。

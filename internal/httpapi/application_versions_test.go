@@ -52,15 +52,22 @@ func TestApplicationVersionsHTTPSharedScopeAndPermission(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	raw := read(http.StatusOK)
+	read(http.StatusNotFound)
+	owner := deliveryVariableProjectRequest(t, f.streamBoundaryFixture, f.adminCookie, http.MethodGet, path, f.ownerProject, nil)
+	assertSharedArtifactStatus(t, owner, http.StatusOK)
+	raw := owner.Body.String()
 	var response struct {
 		Versions []pipeline.ApplicationVersion `json:"versions"`
 	}
 	if err := json.Unmarshal([]byte(raw), &response); err != nil || len(response.Versions) != 1 || response.Versions[0].TargetName != f.ownerProject || strings.Contains(raw, "secret-compose") || strings.Contains(raw, "private-deploy") {
-		t.Fatalf("共享项目版本读取越界或泄漏执行快照 %s %v", raw, err)
+		t.Fatalf("来源项目版本读取越界或泄漏执行快照 %s %v", raw, err)
 	}
 	grant(append(permissions, "pipeline_run.execute")...)
-	previewAndExecute(http.StatusConflict)
+	previewAndExecute(http.StatusNotFound)
+	for _, suffix := range []string{"/preview", ""} {
+		invalid := deliveryVariableProjectRequest(t, f.streamBoundaryFixture, f.adminCookie, http.MethodPost, postPath+suffix, f.ownerProject, map[string]any{"workflow_id": "invalid"})
+		assertSharedArtifactStatus(t, invalid, http.StatusConflict)
+	}
 	f.setAssignment(t, []string{})
 	read(http.StatusNotFound)
 	previewAndExecute(http.StatusNotFound)

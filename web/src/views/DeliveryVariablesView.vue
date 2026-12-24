@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ownsProjectApplication } from '@/utils/applicationProject'
 import { computed, getCurrentInstance, onBeforeUnmount, onMounted, reactive, ref, watch, useId } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 import { Boxes, EyeOff, Plus, RefreshCw, Server } from 'lucide-vue-next'
@@ -187,7 +188,7 @@ async function load() {
         if (!active()) return
         if (!auth.authorizationReady) { readNeedsAuthorization = true; continue }
         rows.value = variables.data.variables.filter(item => item.project_id === projectID)
-        applications.value = apps.data.applications; environments.value = envs.data.environments; projectName.value = projects.data.projects.find(item => item.id === projectID)?.name || ''
+        applications.value = apps.data.applications.filter(app => ownsProjectApplication(app, projectID)); environments.value = envs.data.environments; projectName.value = projects.data.projects.find(item => item.id === projectID)?.name || ''
         if (groupPending.value) environmentFilter.value = ''
         readNeedsAuthorization = false
         return

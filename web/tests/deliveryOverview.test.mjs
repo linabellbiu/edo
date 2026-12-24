@@ -64,9 +64,10 @@ function openLegacyRelease(t, permissions) {
       '@/api/delivery': loadFrontend('../src/api/delivery.ts'),
       '@/utils/deploymentInstances': loadFrontend('../src/utils/deploymentInstances.ts'),
     },
-    globals: { document: { hidden: true } },
+    globals: { localStorage:{ getItem:()=> 'project-a' }, document: { hidden: true } },
   })
   t.after(h.stop)
+  h.state.applications.value=[{id:'app',project_id:'project-a',workflows:[]}]
   h.state.consumeDeliveryRequest()
   return h
 }

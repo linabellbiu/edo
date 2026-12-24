@@ -21,7 +21,10 @@ func TestPipelineTaskLogsHTTPAndWebSocketFilterBeforePaging(t *testing.T) {
 	if err := db.Model(&run).Update("workflow_snapshot", snapshot).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&model.PipelineNodeRun{ID: "task-one", PipelineRunID: run.ID, NodeID: "one", Status: model.PipelineRunSucceeded}).Error; err != nil {
+	if err := db.Create(&model.PipelineNodeRun{
+		ID: "task-one", ProjectID: run.ProjectID, DepartmentID: run.DepartmentID,
+		PipelineRunID: run.ID, NodeID: "one", Status: model.PipelineRunSucceeded,
+	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	for i := range 205 {
@@ -43,8 +46,11 @@ func TestPipelineTaskLogsHTTPAndWebSocketFilterBeforePaging(t *testing.T) {
 	if err := json.Unmarshal(result.Body.Bytes(), &history); err != nil {
 		t.Fatal(err)
 	}
-	if len(history.Logs) != 205 || history.Status != model.PipelineRunSucceeded {
-		t.Fatalf("HTTP 未按任务分页: %d %s", len(history.Logs), history.Status)
+	if len(history.Logs) != 205 {
+		t.Fatalf("HTTP 未按任务分页: %d", len(history.Logs))
+	}
+	if history.Status != model.PipelineRunSucceeded {
+		t.Fatalf("HTTP 未返回任务的独立完成状态: %s", history.Status)
 	}
 	for _, line := range history.Logs {
 		if line.NodeID != "one" {

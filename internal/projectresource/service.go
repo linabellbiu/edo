@@ -117,7 +117,7 @@ type resourceAuthorization struct {
 
 func (s *Service) authorize(ctx context.Context, tx *gorm.DB, projectID string, actor *model.User, permission string, lockProject bool) (context.Context, *resourceAuthorization, error) {
 	scope, _ := database.DepartmentScopeFromContext(ctx)
-	if actor == nil || actor.ID == "" || scope.UserID != actor.ID || s.access == nil || !validID(projectID) {
+	if actor == nil || actor.ID == "" || scope.UserID != actor.ID || scope.ProjectID != projectID || s.access == nil || !validID(projectID) {
 		return nil, nil, ErrForbidden
 	}
 	neutral := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: actor.ID, AllDepartments: true})
@@ -153,7 +153,8 @@ func (s *Service) authorize(ctx context.Context, tx *gorm.DB, projectID string, 
 	if permission == PermissionAssign && !canChange {
 		return nil, nil, ErrForbidden
 	}
-	if !current.User.IsSuperuser && (isDefault || project.DepartmentID != current.User.DepartmentID) {
+	// 所属部门不等于项目授权，写事务中也要复核个人直授、部门继承和默认项目兜底。
+	if !current.User.IsSuperuser {
 		var count int64
 		if err := database.EffectiveProjectMembers(tx.WithContext(neutral)).Where("project_id = ? AND user_id = ?", project.ID, actor.ID).Count(&count).Error; err != nil {
 			return nil, nil, err
@@ -320,6 +321,11 @@ func (s *Service) SetAssociation(ctx context.Context, projectID, kind, id string
 	err = s.db.WithContext(neutral).Transaction(func(tx *gorm.DB) error {
 		// 与应用分配共用准确资源行锁，SQLite 也先取得写锁；不修改业务字段。
 		lock := tx.Table(d.table).Where("uuid = ?", id)
+		if kind == "application" {
+			lock = lock.Where("(project_id = ? OR uuid IN (SELECT application_id FROM application_project_assignments WHERE target_project_id = ?))", projectID, projectID)
+		} else {
+			lock = lock.Where("project_id = ?", projectID)
+		}
 		if d.soft {
 			lock = lock.Where("deleted_at IS NULL")
 		}

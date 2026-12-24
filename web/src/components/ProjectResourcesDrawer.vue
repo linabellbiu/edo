@@ -24,7 +24,10 @@ function selectedProject() { try { return localStorage.getItem('edo.project') ||
 function identity() {
   return JSON.stringify([auth.user?.id, auth.user?.department_id, auth.user?.project_id, auth.user?.is_superuser, [...(auth.user?.permissions || [])].sort(), selectedProject(), props.project?.id])
 }
-const ready = computed(() => !disposed && props.open && Boolean(props.project?.id) && auth.authorizationState === 'ready')
+function activeProject() {
+  return Boolean(props.project?.id && props.project.id === auth.user?.project_id && props.project.id === selectedProject())
+}
+const ready = computed(() => !disposed && props.open && activeProject() && auth.authorizationState === 'ready' && auth.canAny(['project.resource.read']))
 const listIdentity = () => JSON.stringify([identity(), kind.value, search.value, includeRemoved.value, page.value, pageSize.value])
 const resourceRows = computed(() => rows.value.map(item => ({ ...item, resource_key: `${item.kind}:${item.id}` })))
 const kindOptions = computed(() => [{ value: '', label: t('projectResources.allKinds') }, ...kinds.value.map(item => ({ value: item.kind, label: `${kindLabel(item.kind)} (${item.count})` }))])
@@ -40,12 +43,13 @@ function invalidate() {
 function close() { if (!saving.value) { invalidate(); emit('update:open', false) } }
 async function load(manual = false) {
   readController?.abort()
-  if (!ready.value) return
+  if (!ready.value || !activeProject()) return
   const controller = new AbortController(), requestEpoch = epoch, requestIdentity = identity(), filterIdentity = listIdentity(), projectID = props.project!.id
   readController = controller; loading.value = true; refreshing.value = manual; error.value = ''
   const valid = () => !controller.signal.aborted && current(requestEpoch, requestIdentity) && filterIdentity === listIdentity()
   try {
     const { data } = await client.get<ProjectResourceList>(`/projects/${encodeURIComponent(projectID)}/resources`, {
+      headers: { 'X-EDO-Project-ID': projectID },
       params: { kind: kind.value || undefined, q: search.value || undefined, page: page.value, page_size: pageSize.value, include_removed: includeRemoved.value }, signal: controller.signal,
     })
     if (!valid()) return
@@ -72,7 +76,7 @@ async function saveAssociation() {
   writeController = controller; saving.value = true; confirmationError.value = ''
   const valid = () => !controller.signal.aborted && current(requestEpoch, target.identity) && confirmation.value === target
   try {
-    await client.put(`/projects/${encodeURIComponent(target.projectID)}/resources/${encodeURIComponent(target.item.kind)}/${encodeURIComponent(target.item.id)}/association`, { associated, revision: target.item.revision }, { signal: controller.signal })
+    await client.put(`/projects/${encodeURIComponent(target.projectID)}/resources/${encodeURIComponent(target.item.kind)}/${encodeURIComponent(target.item.id)}/association`, { associated, revision: target.item.revision }, { headers: { 'X-EDO-Project-ID': target.projectID }, signal: controller.signal })
     if (!valid()) return
     message.success(t(associated ? 'projectResources.restoredSuccess' : 'projectResources.removedSuccess'))
     confirmation.value = undefined; emit('changed', target.projectID)

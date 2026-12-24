@@ -44,9 +44,14 @@ func TestSharedApplicationOperationResourcesHTTPFiltersReferencesAndCurrentPermi
 	saveApplicationInputReferences(t, f, ownerContext, appID, model.WorkflowNodeConfig{BuildPlanID: builds[0].ID})
 	assignApplicationInputFixture(t, f, ownerContext, appID)
 	path := "/applications/" + appID + "/operation-resources"
+	_, source := newSourceApplicationMember(t, f, admin, role)
 	read := func() pipeline.ApplicationOperationResources {
 		t.Helper()
-		response := deliveryVariableProjectRequest(t, f, f.cookie, http.MethodGet, path, f.project.ID, nil)
+		target := deliveryVariableProjectRequest(t, f, f.cookie, http.MethodGet, path, f.project.ID, nil)
+		if target.Code != http.StatusNotFound || strings.Contains(target.Body.String(), repositoryID) || strings.Contains(target.Body.String(), builds[0].ID) {
+			t.Fatalf("分配应用不应公开来源项目资源: %d %s", target.Code, target.Body.String())
+		}
+		response := deliveryVariableProjectRequest(t, f, source, http.MethodGet, path, ownerProject, nil)
 		if response.Code != http.StatusOK {
 			t.Fatalf("应用操作目录读取失败: %d %s", response.Code, response.Body.String())
 		}
@@ -59,10 +64,10 @@ func TestSharedApplicationOperationResourcesHTTPFiltersReferencesAndCurrentPermi
 		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 			t.Fatal(err)
 		}
-		if result.ApplicationID != appID || result.OwnerProjectID != ownerProject || result.AccessProjectID != f.project.ID {
+		if result.ApplicationID != appID || result.OwnerProjectID != ownerProject || result.AccessProjectID != ownerProject {
 			t.Fatalf("应用原归属和访问项目元数据错误: %+v", result)
 		}
-		if len(result.Repositories) != 1 || result.Repositories[0]["id"] != repositoryID || len(result.Repositories[0]) != 5 || result.Repositories[0]["project_associated"] != false {
+		if len(result.Repositories) != 1 || result.Repositories[0]["id"] != repositoryID || len(result.Repositories[0]) != 5 || result.Repositories[0]["project_associated"] != true {
 			t.Fatalf("代码仓库候选只能包含准确应用仓库的安全字段及当前项目关联状态: %+v", result.Repositories)
 		}
 		for _, field := range []string{"id", "name", "provider", "default_branch", "project_associated"} {

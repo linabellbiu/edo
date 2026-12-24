@@ -17,7 +17,7 @@ async function harness(section = 'plans', write = async () => ({ status: 204 }),
   const dialogs = [], unmounts = [], liveWrites = [], storage = { project: 'project-a' }
   const window = new EventTarget()
   const auth = vue.reactive({ user: { id: 'operator', department_id: 'department-a', project_id: 'project-a', permissions: ['application.read', 'application.update', 'repository.read', 'repository.update', 'deployment_plan.read', 'deployment_plan.update', 'deployment_plan.delete', 'build_plan.read', 'build_plan.delete'] }, canAny(codes) { return codes.some(code => this.user?.permissions.includes(code)) } })
-  const records = { applications: [{ id: 'app-a', name: '应用甲', repository_id: 'repo-a', is_active: true, workflows: [] }], repositories: [{ id: 'repo-a', name: '仓库甲', is_active: true }], plans: [{ id: 'plan-a', name: '部署甲', kind: 'docker', is_active: true }], buildPlans: [{ id: 'build-a', name: '构建甲', kind: 'dockerfile', dockerfile_path: 'Dockerfile', context_path: '.', is_active: true }] }
+  const records = { applications: [{ id: 'app-a', project_id:'project-a', name: '应用甲', repository_id: 'repo-a', is_active: true, workflows: [] }], repositories: [{ id: 'repo-a', name: '仓库甲', is_active: true }], plans: [{ id: 'plan-a', name: '部署甲', kind: 'docker', is_active: true }], buildPlans: [{ id: 'build-a', name: '构建甲', kind: 'dockerfile', dockerfile_path: 'Dockerfile', context_path: '.', is_active: true }] }
   const Modal = { confirm(config) { const dialog = { ...config, closes: 0, destroyed: false, destroy() { this.destroyed = true }, update(value) { Object.assign(this, value) } }; dialogs.push(dialog); return dialog } }
   const message = { error() {}, success() {} }
   const modules = {
@@ -131,7 +131,7 @@ if (process.argv[2] === '--rejection-probe') {
       else {
         h.storage.project = 'project-b'
         h.auth.user.project_id = 'project-b'
-        h.records[recordKey(section)] = [{ id: 'new-b', name: '新项目对象', is_active: true, workflows: [], ...(section === 'build-plans' ? { kind: 'dockerfile' } : {}) }]
+        h.records[recordKey(section)] = [{ id: 'new-b', project_id:'project-b', name: '新项目对象', is_active: true, workflows: [], ...(section === 'build-plans' ? { kind: 'dockerfile' } : {}) }]
         if (section === 'plans') h.state.syncProject()
         else { h.state.syncPlanExecutionProject(); await h.state.refresh() }
         await settle()

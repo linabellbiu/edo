@@ -157,6 +157,7 @@ export interface WorkflowStage {
 }
 
 export interface Workflow {
+  project_id?: string
   schema_version: 1
   id: string
   application_id?: string

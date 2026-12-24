@@ -74,9 +74,7 @@ func (h applicationAssignmentHandler) set(c *gin.Context) {
 			}
 			scope.ProjectID, scope.DepartmentID = project.ID, project.DepartmentID
 			ctx := database.WithDepartmentScope(c.Request.Context(), scope)
-			for _, resource := range []string{"applications", "pipeline_runs", "deployments"} {
-				h.bus.Changed(ctx, resource, "")
-			}
+			h.bus.Changed(ctx, "applications", "")
 		}
 	}
 	c.JSON(http.StatusOK, result)

@@ -106,8 +106,8 @@ func TestApplicationProjectReferencesAllowActiveSuperuserAndPreserveSharedRestri
 	if err := f.service.ValidateApplicationProjectResourceInputs(f.owner, f.app.ID, map[string][]string{"build_plan": {plan.ID}}); err != nil {
 		t.Fatalf("有效超管被项目关联限制: %v", err)
 	}
-	if err := f.service.ValidateAssignedWorkflowResources(f.shared, f.app.ID, model.WorkflowNode{}, projectReferenceInput(f, plan.ID, 1).Stages); !errors.Is(err, ErrAssignedApplicationResource) {
-		t.Fatalf("共享项目旧白名单被放宽: %v", err)
+	if err := f.service.ValidateApplicationProjectResourceInputs(f.shared, f.app.ID, map[string][]string{"build_plan": {plan.ID}}); !errors.Is(err, access.ErrAccessDelegationDenied) {
+		t.Fatalf("应用分配不能替代项目授权: %v", err)
 	}
 }
 

@@ -260,8 +260,8 @@ func (s *Service) CreateApplicationWorkflow(
 	input.Name = strings.TrimSpace(input.Name)
 	input.WorkflowTemplateID = strings.TrimSpace(input.WorkflowTemplateID)
 	input.PresetKey = strings.ToLower(strings.TrimSpace(input.PresetKey))
-	if access.ApplicationExecutionAccessFromContext(ctx) != (access.ApplicationExecutionAccess{}) && input.WorkflowTemplateID != "" {
-		return nil, s.workflowMutationError(ctx, "shared_workflow_template_binding", applicationID, "", ErrAssignedApplicationResource)
+	if err := s.rejectDelegatedExecution(ctx, applicationID, actorID, "workflow.create", access.ApplicationExecutionAccessFromContext(ctx)); err != nil {
+		return nil, err
 	}
 	if err := s.ValidateApplicationProjectResourceInputs(ctx, applicationID, map[string][]string{"workflow_template": {input.WorkflowTemplateID}}); err != nil {
 		return nil, err
@@ -299,7 +299,7 @@ func (s *Service) CreateApplicationWorkflow(
 		if err := lockWorkflowApplication(tx, application.ID); err != nil {
 			return err
 		}
-		if err := s.authorizeAssignedApplicationMutation(ctx, tx, application.ID, actorID, "workflow.create"); err != nil {
+		if err := s.authorizeApplicationMutation(ctx, tx, application.ID, actorID, "workflow.create"); err != nil {
 			return err
 		}
 		if err := (&Service{db: tx, logger: s.logger}).ValidateApplicationProjectResourceInputs(ctx, applicationID, map[string][]string{"workflow_template": {input.WorkflowTemplateID}}); err != nil {
@@ -451,9 +451,8 @@ func (s *Service) SaveWorkflow(ctx context.Context, applicationID, actorID strin
 }
 
 func (s *Service) SaveApplicationWorkflow(ctx context.Context, applicationID, workflowID, actorID string, input WorkflowInput) (*WorkflowResult, error) {
-	shared := access.ApplicationExecutionAccessFromContext(ctx) != (access.ApplicationExecutionAccess{})
-	if shared && strings.TrimSpace(input.ReusableDeploymentPlanName) != "" {
-		return nil, s.workflowMutationError(ctx, "shared_workflow_reusable_plan", applicationID, workflowID, ErrAssignedApplicationResource)
+	if access.ApplicationExecutionAccessFromContext(ctx) != (access.ApplicationExecutionAccess{}) {
+		return nil, s.workflowMutationError(ctx, "workflow_project_scope", applicationID, workflowID, cicd.ErrExecutionAuthorization)
 	}
 	application, err := s.FindApplication(ctx, applicationID)
 	if err != nil {
@@ -476,12 +475,6 @@ func (s *Service) SaveApplicationWorkflow(ctx context.Context, applicationID, wo
 	if err := s.validateWorkflowProjectResourceInputs(ctx, application.ID, input.Source, input.Stages); err != nil {
 		return nil, s.workflowMutationError(ctx, "workflow_project_resources", applicationID, workflowID, err)
 	}
-	if shared {
-		if err := s.ValidateAssignedWorkflowResources(ctx, application.ID, input.Source, input.Stages); err != nil {
-			return nil, s.workflowMutationError(ctx, "shared_workflow_resources", applicationID, workflowID, err)
-		}
-	}
-
 	if err := s.freezeWorkflowPlanDefaults(ctx, s.db, workflowSaveStages(input)); err != nil {
 		return nil, err
 	}
@@ -516,7 +509,7 @@ func (s *Service) SaveApplicationWorkflow(ctx context.Context, applicationID, wo
 		if err := lockWorkflowApplication(tx, application.ID); err != nil {
 			return err
 		}
-		if err := s.authorizeAssignedApplicationMutation(ctx, tx, application.ID, actorID, "workflow.update"); err != nil {
+		if err := s.authorizeApplicationMutation(ctx, tx, application.ID, actorID, "workflow.update"); err != nil {
 			return err
 		}
 		if err := lockApplicationProjectReferences(ctx, tx); err != nil {
@@ -533,9 +526,6 @@ func (s *Service) SaveApplicationWorkflow(ctx context.Context, applicationID, wo
 		if input.Revision != existing.Revision {
 			return ErrWorkflowRevisionConflict
 		}
-		if shared && (workflowHasTaskType(existing.Stages, model.WorkflowNodeRegisterDomain) || workflowHasTaskType(input.Stages, model.WorkflowNodeRegisterDomain)) {
-			return ErrAssignedApplicationResource
-		}
 		retainWorkflowPlanSnapshots(input.Stages, existing.Stages)
 		validator := &Service{db: tx, logger: s.logger}
 		if s.docker != nil {
@@ -543,16 +533,6 @@ func (s *Service) SaveApplicationWorkflow(ctx context.Context, applicationID, wo
 		}
 		if err := validator.validateWorkflowProjectResourceInputs(ctx, application.ID, input.Source, input.Stages); err != nil {
 			return err
-		}
-		if shared {
-			// 只复用资源验证所需依赖，所有 SQL 留在持有应用写锁的事务内。
-			validator := &Service{db: tx, logger: s.logger}
-			if s.docker != nil {
-				validator.docker = s.docker.WithTransaction(tx)
-			}
-			if err := validator.ValidateAssignedWorkflowResources(ctx, application.ID, input.Source, input.Stages); err != nil {
-				return err
-			}
 		}
 		if err := s.validateWorkflowNetworkChanges(ctx, tx, existing.Stages, input.Stages); err != nil {
 			return err
@@ -612,7 +592,7 @@ func (s *Service) DeleteApplicationWorkflow(ctx context.Context, applicationID, 
 		if err := lockWorkflowApplication(tx, workflow.ApplicationID); err != nil {
 			return err
 		}
-		if err := s.authorizeAssignedApplicationMutation(ctx, tx, workflow.ApplicationID, scope.UserID, "workflow.delete"); err != nil {
+		if err := s.authorizeApplicationMutation(ctx, tx, workflow.ApplicationID, scope.UserID, "workflow.delete"); err != nil {
 			return err
 		}
 		var running int64
@@ -628,9 +608,6 @@ func (s *Service) DeleteApplicationWorkflow(ctx context.Context, applicationID, 
 		}
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("uuid = ? AND application_id = ?", workflow.ID, workflow.ApplicationID).Take(workflow).Error; err != nil {
 			return err
-		}
-		if access.ApplicationExecutionAccessFromContext(ctx) != (access.ApplicationExecutionAccess{}) && workflowHasTaskType(workflow.Stages, model.WorkflowNodeRegisterDomain) {
-			return cicd.ErrExecutionAuthorization
 		}
 		if err := releaseRemovedDomainTasks(tx, *workflow, nil, time.Now().UTC()); err != nil {
 			return err
@@ -1776,12 +1753,7 @@ func (s *Service) newStageResolvedWorkflowRunWithDatabase(
 	authorityScope, _ := projectdatabase.DepartmentScopeFromContext(variableContext)
 	authorityScope.UserID = authorityID
 	variableContext = projectdatabase.WithDepartmentScope(variableContext, authorityScope)
-	grant := access.ApplicationExecutionAccessFromContext(ctx)
-	if grant != (access.ApplicationExecutionAccess{}) && workflowHasTaskType(resolved.Stages, model.WorkflowNodeRegisterDomain) {
-		s.logger.WarnContext(ctx, "仅应用所属项目可执行注册域名任务", "operation", "workflow_domain_owner", "application_id", application.ID, "err", cicd.ErrExecutionAuthorization)
-		return nil, cicd.ErrExecutionAuthorization
-	}
-	if err := s.checkApplicationExecutionGrant(variableContext, database, application.ID, authorityID, "pipeline_run.execute", grant); err != nil {
+	if err := s.rejectDelegatedExecution(variableContext, application.ID, authorityID, "pipeline_run.execute", access.ApplicationExecutionAccessFromContext(ctx)); err != nil {
 		return nil, err
 	}
 	variableContext = projectdatabase.WithDeploymentInfrastructure(variableContext)
@@ -2193,7 +2165,6 @@ func (s *Service) newStageResolvedWorkflowRunWithDatabase(
 	if err != nil {
 		return nil, err
 	}
-	run.AccessProjectID, run.ApplicationProjectAssignmentID = grant.ProjectID, grant.AssignmentID
 	outputs := map[string]string{}
 	for i := range resolved.Stages {
 		for j := range resolved.Stages[i].Tasks {
@@ -2752,7 +2723,7 @@ func (s *Service) retryRun(ctx context.Context, runID, actorID string, artifactI
 		if err := lockWorkflowApplication(tx, run.ApplicationID); err != nil {
 			return err
 		}
-		if err := s.bindApplicationExecutionGrant(ctx, tx, run, actorID); err != nil {
+		if err := s.checkRunApplicationRequest(ctx, tx, *run, actorID, "pipeline_run.execute"); err != nil {
 			return err
 		}
 		if err := tx.Create(run).Error; err != nil {
@@ -3127,7 +3098,7 @@ func (s *Service) recordRunReview(ctx context.Context, runID, actorID, expectedN
 		if err := s.checkRunApplicationRequest(ctx, tx, run, actorID, access.PermissionDeploymentReview); err != nil {
 			return err
 		}
-		if err := s.checkFrozenApplicationExecutionGrant(ctx, tx, run); err != nil {
+		if err := s.checkFrozenApplicationExecutionGrant(ctx, run); err != nil {
 			return err
 		}
 		snapshot, err := parseWorkflowSnapshot(&run)

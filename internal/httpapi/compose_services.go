@@ -25,7 +25,7 @@ func (h pipelineHandler) composeServices(c *gin.Context) {
 			}
 		}
 	}
-	if err := h.validateSharedApplicationResourceInputs(c, references); err != nil {
+	if err := h.validateApplicationResourceInputs(c, references); err != nil {
 		h.writeError(c, "compose_services", err)
 		return
 	}
@@ -48,7 +48,7 @@ func (h pipelineHandler) detectComposeFile(c *gin.Context) {
 	}
 	if value, ok := c.Get(applicationResourceAccessKey); ok {
 		if resource, shared := value.(pipeline.ApplicationResourceAccess); shared {
-			if err := h.validateSharedApplicationResourceInputs(c, map[string][]string{"repository": {resource.RepositoryID}}); err != nil {
+			if err := h.validateApplicationResourceInputs(c, map[string][]string{"repository": {resource.RepositoryID}}); err != nil {
 				h.writeError(c, "compose_file_detect", err)
 				return
 			}

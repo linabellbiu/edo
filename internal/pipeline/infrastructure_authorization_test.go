@@ -9,8 +9,9 @@ import (
 	"time"
 )
 
-func TestSharedApplicationInfrastructureUsesOwnerProjectAndFiltersRevokedReferences(t *testing.T) {
-	f := newApplicationCatalogFixture(t)
+func TestApplicationInfrastructureUsesOwnerProjectAndFiltersRevokedReferences(t *testing.T) {
+	f := newApplicationCatalogOwnerFixture(t, true)
+	member := projectReferenceOrdinaryOwner(t, f)
 	host := model.Host{ID: uuid.NewString(), Name: "原项目部署主机", Mode: model.HostModeSSH, IsActive: true}
 	endpoint := model.DockerEndpoint{ID: uuid.NewString(), Name: "原项目运行时", HostID: host.ID, IsActive: true}
 	f.put(t, &host, &endpoint)
@@ -20,14 +21,17 @@ func TestSharedApplicationInfrastructureUsesOwnerProjectAndFiltersRevokedReferen
 	if e := f.db.Create(&model.ProjectInfrastructureAuthorization{ID: uuid.NewString(), ProjectID: f.assignment.TargetProjectID, Revision: 1, UpdatedBy: "test"}).Error; e != nil {
 		t.Fatal(e)
 	}
-	result, e := f.service.ListApplicationOperationResources(f.shared, f.app.ID)
+	if result, e := f.service.ListApplicationOperationResources(f.shared, f.app.ID); e == nil || len(result.Hosts) > 0 || len(result.DockerEndpoints) > 0 {
+		t.Fatal("应用分配不能开放来源项目的基础设施目录")
+	}
+	result, e := f.service.ListApplicationOperationResources(member, f.app.ID)
 	if e != nil || len(result.Hosts) != 1 || len(result.DockerEndpoints) != 1 {
-		t.Fatalf("共享应用误用访问项目grant: %+v %v", result, e)
+		t.Fatalf("原项目应使用本项目的授权: %+v %v", result, e)
 	}
 	if e = f.db.Where("project_id = ?", f.app.ProjectID).Delete(&model.ProjectInfrastructureHostGrant{}).Error; e != nil {
 		t.Fatal(e)
 	}
-	result, e = f.service.ListApplicationOperationResources(f.shared, f.app.ID)
+	result, e = f.service.ListApplicationOperationResources(member, f.app.ID)
 	if e != nil || len(result.Hosts) != 0 || len(result.DockerEndpoints) != 0 {
 		t.Fatalf("撤销后仍作为普通候选: %+v %v", result, e)
 	}

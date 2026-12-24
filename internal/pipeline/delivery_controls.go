@@ -56,7 +56,7 @@ func (s *Service) requireDeliveryPermissionWithDatabase(ctx context.Context, db 
 	}
 	grant := access.ApplicationExecutionAccessFromContext(ctx)
 	authorization, err := access.FreshApplicationExecutionPermissions(db, ctx, actorID, grant)
-	if err != nil || !authorization.Permissions[permission] || grant != (access.ApplicationExecutionAccess{}) && !authorization.Permissions["pipeline_run.execute"] {
+	if err != nil || !authorization.Permissions[permission] {
 		if err == nil {
 			err = denied
 		}
@@ -73,9 +73,8 @@ func (s *Service) requirePipelineExecutionPermission(ctx context.Context, run mo
 			"project_id", run.ProjectID, "department_id", run.DepartmentID, "actor_id", snapshot.AuthorityID, "err", cicd.ErrExecutionAuthorization)
 		return cicd.ErrExecutionAuthorization
 	}
-	if grant := access.RunApplicationExecutionAccess(run); grant != (access.ApplicationExecutionAccess{}) && snapshot.AuthorityID != run.CreatedBy {
-		s.logger.ErrorContext(ctx, "共享流水线授权人与发起人不一致", "operation", "pipeline_execution_actor", "pipeline_run_id", run.ID, "actor_id", snapshot.AuthorityID, "err", cicd.ErrExecutionAuthorization)
-		return cicd.ErrExecutionAuthorization
+	if err := s.checkFrozenApplicationExecutionGrant(ctx, run); err != nil {
+		return err
 	}
 	return s.requireDeliveryPermission(withRunApplicationExecutionAccess(ctx, run), snapshot.AuthorityID, "pipeline_run.execute")
 }

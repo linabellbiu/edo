@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ownsProjectApplication } from '@/utils/applicationProject'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RefreshCw, Search } from 'lucide-vue-next'
 import { message } from 'ant-design-vue'
@@ -39,7 +40,7 @@ const visibleProjects = computed(() => {
 })
 function normalizedIDs(ids: string[], ownerID = snapshot.value?.application.owner_project.id) { return [...new Set(ids)].filter(id => Boolean(id) && id !== ownerID).sort() }
 const changed = computed(() => JSON.stringify(normalizedIDs(selectedProjectIDs.value)) !== JSON.stringify(normalizedIDs(snapshot.value?.assigned_project_ids || [])))
-function canManageOwner(ownerID?: string) { return Boolean(ownerID && (auth.user?.is_superuser || ownerID === selectedProject())) }
+function canManageOwner(ownerID?: string) { return Boolean(ownerID && ownerID === selectedProject()) }
 const canSave = computed(() => allowed.value && Boolean(snapshot.value?.revision) && snapshot.value?.application.id === selectedApplicationID.value && canManageOwner(snapshot.value?.application.owner_project.id) && changed.value && !loading.value && !applicationsLoading.value && !saving.value && !reloadRequired.value)
 function current(requestEpoch: number, requestIdentity: string) { return !disposed && props.open && epoch === requestEpoch && openedIdentity === requestIdentity && identity() === requestIdentity && allowed.value }
 function popupContainer(node: HTMLElement) { return node.parentElement || node.ownerDocument.body }
@@ -67,7 +68,7 @@ async function loadApplications() {
     const { data } = await client.get<{ applications: AssignableApplication[] }>('/applications', { headers: { 'X-EDO-Project-ID': selectedProject() }, signal: controller.signal })
     if (controller.signal.aborted || !current(requestEpoch, requestIdentity)) return
     const project = selectedProject()
-    applications.value = data.applications.filter(item => canManageOwner(item.owner_project_id || item.project_id) && (!item.access_project_id || item.access_project_id === project))
+    applications.value = data.applications.filter(item => ownsProjectApplication(item, project))
   } catch (cause) { if (!controller.signal.aborted && current(requestEpoch, requestIdentity)) error.value = apiErrorMessage(cause) }
   finally { if (applicationsController === controller) { applicationsController = undefined; applicationsLoading.value = false } }
 }

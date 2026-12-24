@@ -99,7 +99,7 @@ func (s *Service) ManageableProjects(ctx context.Context, user *model.User) ([]M
 		ownDepartment := !row.IsDefault && user.DepartmentID != "" && row.DepartmentID == user.DepartmentID
 		row.CanEnter = row.HasAccess && row.IsActive
 		row.CanInspect = row.HasAccess || (ownDepartment && inspectDepartment)
-		row.CanViewResources = readResources && row.IsActive && (row.HasAccess || ownDepartment)
+		row.CanViewResources = readResources && row.CanEnter
 	}
 	return result, nil
 }

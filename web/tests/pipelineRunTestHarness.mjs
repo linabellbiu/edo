@@ -25,6 +25,7 @@ export function runListHarness({records=[],query={},get,post,user={id:'reviewer'
     return {data:{pipeline_runs:rows.slice((page-1)*size,page*size),total:rows.length}}
   },async post(path,body,options={}){posts.push({path,body,...options});return post?post(path,body,options):{data:{}}}}
   const component=compile('../src/views/DevOpsView.vue',{
+    '@/utils/applicationProject':compile('../src/utils/applicationProject.ts'),
     vue:{...vue,onMounted(){},onBeforeUnmount(){},watch(){}},
     'vue-router':{useRoute:()=>route,useRouter:()=>({push:update,replace:update})},
     'vue-i18n':{useI18n:()=>({t:key=>key,locale:vue.ref('zh-CN')})},

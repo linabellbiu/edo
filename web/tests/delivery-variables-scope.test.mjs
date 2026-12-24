@@ -40,7 +40,7 @@ async function harness({ permissions = codes, project = 'project-a', selected = 
     const handler = { get, put, post, delete: del }[method]
     if (handler) { const response = await handler(request); if (response) return response }
     const projectID = request.options.headers['X-EDO-Project-ID']
-    return { data: path === '/delivery-variables' ? { variables: [variable(projectID)] } : path === '/projects' ? { projects: [{ id: 'project-a', name: '项目 A' }, { id: 'project-b', name: '项目 B' }] } : path === '/applications' ? { applications: [{ id: `app-${projectID}`, name: '应用' }] } : path === '/environments' ? { environments: [{ id: `env-${projectID}`, name: '环境' }] } : {} }
+    return { data: path === '/delivery-variables' ? { variables: [variable(projectID)] } : path === '/projects' ? { projects: [{ id: 'project-a', name: '项目 A' }, { id: 'project-b', name: '项目 B' }] } : path === '/applications' ? { applications: [{ id: `app-${projectID}`, project_id: projectID, name: '应用' }, {id:'assigned', project_id:'other', access_project_id:projectID, owner_project_id:'other', is_shared:true}] } : path === '/environments' ? { environments: [{ id: `env-${projectID}`, name: '环境' }] } : {} }
   }]))
   const component = loadFrontend('../src/views/DeliveryVariablesView.vue', {
     vue: { ...vue, onMounted: fn => mounted.push(fn), onBeforeUnmount: fn => unmounts.push(fn) },

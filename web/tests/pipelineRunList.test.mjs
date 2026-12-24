@@ -51,6 +51,19 @@ test('准确打开筛选列表之外的历史运行，关闭后恢复原列表�
   assert.equal(state.runs.value.some(row=>row.id==='run-225'),false)
   state.collapseAllRuns();assert.equal(route.query.run,undefined);assert.equal(route.query.status,'succeeded');assert.equal(route.query.page,'2')
 })
+test('切换项目后丢弃原项目迟到的运行详情，即使地址栏仍是同一个运行',async()=>{
+  let complete
+  const {state,auth,requests}=runListHarness({query:{run:'run-1'},get:()=>new Promise(resolve=>{complete=resolve})})
+  state.planExecutionSelectedProject.value='project'
+  const reading=state.revealRequestedRun()
+  assert.equal(requests[0].headers['X-EDO-Project-ID'],'project')
+  state.planExecutionSelectedProject.value='other'
+  auth.user.project_id='other'
+  complete({data:{pipeline_run:{id:'run-1',project_id:'project'}}})
+  await reading
+  assert.equal(state.detachedRun.value,null)
+  assert.equal(state.runDrawerOpen.value,false)
+})
 test('快速切换筛选时忽略迟到响应，错误保留可重试提示',async()=>{
   const pending=[]
   const {state,route}=runListHarness({get:()=>new Promise((resolve,reject)=>pending.push({resolve,reject}))})

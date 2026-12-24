@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"edo/internal/access"
 	"edo/internal/credential"
 	"edo/internal/model"
 	"edo/internal/repository"
@@ -151,10 +150,8 @@ func (s *Service) ExecuteRunSelection(ctx context.Context, runID, actorID, ref, 
 		}
 		return s.AdvanceRun(ctx, run.ID, actorID, "")
 	}
-	if grant := access.RunApplicationExecutionAccess(run); grant != (access.ApplicationExecutionAccess{}) &&
-		(access.ApplicationExecutionAccessFromContext(ctx) != grant || actorID != run.CreatedBy) {
-		s.logger.WarnContext(ctx, "跨项目运行必须在发起项目中选择版本", "operation", "application_run_manual_scope", "pipeline_run_id", run.ID, "actor_id", actorID, "err", ErrInvalidWorkflowTransition)
-		return nil, ErrInvalidWorkflowTransition
+	if err := s.checkFrozenApplicationExecutionGrant(ctx, run); err != nil {
+		return nil, err
 	}
 	application, err := s.FindApplication(ctx, run.ApplicationID)
 	if err != nil {

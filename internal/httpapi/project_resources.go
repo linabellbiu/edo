@@ -16,10 +16,15 @@ import (
 
 type projectResourceHandler struct{ deps Dependencies }
 
+const (
+	projectResourcesPath           = "/projects/:id/resources"
+	projectResourceAssociationPath = projectResourcesPath + "/:kind/:resourceID/association"
+)
+
 func registerProjectResourceRoutes(group *gin.RouterGroup, deps Dependencies) {
 	h := projectResourceHandler{deps}
-	group.GET("/projects/:id/resources", requirePermission(deps.Access, deps.Logger, access.PermissionProjectResourceRead), h.list)
-	group.PUT("/projects/:id/resources/:kind/:resourceID/association", auditAction(deps.Audits, deps.Logger, access.PermissionProjectResourceAssign, "project_resource"), requirePermission(deps.Access, deps.Logger, access.PermissionProjectResourceAssign), h.set)
+	group.GET(projectResourcesPath, requirePermission(deps.Access, deps.Logger, access.PermissionProjectResourceRead), h.list)
+	group.PUT(projectResourceAssociationPath, auditAction(deps.Audits, deps.Logger, access.PermissionProjectResourceAssign, "project_resource"), requirePermission(deps.Access, deps.Logger, access.PermissionProjectResourceAssign), h.set)
 }
 
 func (h projectResourceHandler) available(c *gin.Context) bool {
@@ -88,10 +93,13 @@ func (h projectResourceHandler) set(c *gin.Context) {
 		ctx := c.Request.Context()
 		h.deps.Realtime.Changed(ctx, "project_resources", change.ProjectID)
 		topics := map[string]string{"application": "applications", "repository": "repositories", "workflow_template": "workflows", "build_plan": "build_plans", "image_registry": "image_registries", "deployment_plan": "deployment_plans", "release_plan": "release_plans", "delivery_variable": "delivery_variables", "application_database": "application_databases", "environment": "environments", "host": "hosts", "cluster": "kubernetes_clusters", "docker_endpoint": "docker_endpoints", "notification_channel": "notification_channels", "dns_provider_account": "dns", "dns_domain": "dns"}
-		if topic := topics[change.Kind]; topic != "" {
+		if change.RemovedAssignmentID != "" {
+			// 收回分配只刷新当前项目应用目录，目标项目不持有来源应用的运行记录。
+			h.deps.Realtime.Changed(ctx, "applications", "")
+		} else if topic := topics[change.Kind]; topic != "" {
 			h.deps.Realtime.Changed(ctx, topic, change.ResourceID)
 		}
-		if change.Kind == "application" {
+		if change.Kind == "application" && change.RemovedAssignmentID == "" {
 			for _, topic := range []string{"pipeline_runs", "deployments"} {
 				h.deps.Realtime.Changed(ctx, topic, "")
 			}

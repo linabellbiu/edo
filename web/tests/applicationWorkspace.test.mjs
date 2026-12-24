@@ -1,3 +1,4 @@
+import * as applicationProject from '../src/utils/applicationProject.ts'
 import * as preferences from '../src/utils/applicationBrowsingPreferences.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -14,7 +15,7 @@ const { outputText } = ts.transpileModule(compileScript(parse(source).descriptor
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
 })
 const workflow = (id, name) => ({ id, name, is_active: true, source: { config: { branch: 'main', events: ['push'] } }, stages: [] })
-const application = (id, changes = {}) => ({ id, name: id, description: '', repository_id: 'repo', is_active: true, sync_status: 'synced', workflows: [workflow(`${id}-flow`, `${id} 流水线`)], ...changes })
+const application = (id, changes = {}) => ({ id, project_id:'project-a', name: id, description: '', repository_id: 'repo', is_active: true, sync_status: 'synced', workflows: [workflow(`${id}-flow`, `${id} 流水线`)], ...changes })
 
 function harness({ allowed = true, executeAllowed = true, logsAllowed = true, terminalAllowed = true, section = 'applications', permissionWarnings = [] } = {}) {
   const requests = [], submissions = [], pending = [], runtimePending = [], errors = [], navigation = [], scrolls = [], confirmations = []
@@ -31,6 +32,7 @@ function harness({ allowed = true, executeAllowed = true, logsAllowed = true, te
     },
   }
   const modules = {
+    '@/utils/applicationProject': applicationProject,
     '@/utils/applicationBrowsingPreferences': preferences,
     vue: { ...vue, onMounted() {}, onBeforeUnmount() {}, watch() {} },
     'vue-router': { useRoute: () => route, useRouter: () => ({ push: value => navigation.push(value) }) },
@@ -80,17 +82,24 @@ function assignedInstances() {
   return {...h,app,flow,docker,workload,card:()=>state.applicationCards.value[0]}
 }
 
-test('分配项目仅展示归属、当前流水线和部署目标一致的已验证摘要，无须读取所属项目目录', () => {
-  const { state, app, flow, docker, workload, card, requests } = assignedInstances()
-  assert.equal(card().countReady,true)
-  assert.deepEqual(card().deploymentInstances.map(record=>record.id),['docker','workload'])
+test('分配项目不展示原项目流水线、运行、仓库和实例，含有效部署引用', () => {
+  const { state, auth, app, flow, docker, workload, card, requests } = assignedInstances()
+  app.repository={id:'repo',name:'来源仓库'}
+  state.runs.value=[{id:'run',application_id:app.id,workflow_id:flow.id,project_id:'owner'}]
+  assert.equal(card().assigned,true)
+  assert.equal(card().countReady,false)
+  assert.equal(card().run,undefined)
+  assert.equal(card().repository,undefined)
+  assert.deepEqual(card().workflowSummaries,[])
+  assert.deepEqual(card().deploymentInstances,[])
+  auth.user.is_superuser=true
   for(const patch of [
     {shared_read_only:false},{project_id:'another'},{application_id:'web'},{workflow_id:'old-flow'},
     {deployment_plan_id:'retired'},{target_id:''},{pipeline_run_id:''},{status:'failed'},{runtime_deleted_at:'2026-12-02'},
   ])state.deployments.value.push({...docker,id:'unrelated',...patch})
-  assert.deepEqual(card().deploymentInstances.map(record=>record.id),['docker','workload'])
+  assert.deepEqual(card().deploymentInstances,[])
   flow.stages[0].tasks[1].config.inline_deployment_plan.deployment_target.namespace='changed'
-  assert.deepEqual(card().deploymentInstances.map(record=>record.id),['docker'])
+  assert.deepEqual(card().deploymentInstances,[])
   flow.stages[0].tasks[0].config.deployment_plan_id='different'
   assert.deepEqual(card().deploymentInstances,[])
   assert.deepEqual(card().locations,{waiting:[],history:[]})
@@ -101,39 +110,33 @@ test('分配项目仅展示归属、当前流水线和部署目标一致的已�
   delete config.inline_deployment_plan
   assert.deepEqual(card().deploymentInstances,[],'阶段覆盖位置已修改，不能展示同一方案在原位置的记录')
   config.deployment_override.deployment_target.namespace=workload.namespace
-  assert.deepEqual(card().deploymentInstances.map(record=>record.id),['workload'])
-  app.access_project_id='other'
   assert.deepEqual(card().deploymentInstances,[])
+  app.access_project_id='other'
+  assert.deepEqual(state.projectApplications([app]),[])
   assert.deepEqual(requests,[])
 })
 
-test('分配项目没有流水线读取权限时，仅接受服务端核对过的当前应用摘要，撤权后不接收迟到状态', async () => {
-  const { auth, state, flow, card, runtimePending, docker } = assignedInstances()
+test('分配项目有无流水线读取权限均不能读取部署摘要', async () => {
+  const { auth, state, flow, card, docker, requests } = assignedInstances()
   const permissions=vue.reactive(new Set(['application.read','deployment.read']))
   auth.canAny = codes=>codes.some(code=>permissions.has(code))
   flow.stages=null
-  assert.equal(card().deploymentInstances.length,2)
+  assert.deepEqual(card().deploymentInstances,[])
   permissions.add('workflow.read')
   assert.deepEqual(card().deploymentInstances,[])
   permissions.delete('workflow.read')
-  const request=state.loadDeploymentRuntime(docker)
+  await state.loadDeploymentRuntime(docker)
   permissions.delete('deployment.read')
-  runtimePending[0].resolve({data:{runtime:{deployment_id:docker.id,kind:'docker',running:true}}})
-  await request
-  assert.deepEqual(card().deploymentInstances,[])
+  assert.deepEqual(requests,[])
   assert.deepEqual(state.deploymentRuntimeStates.value,{})
 })
 
-test('共享实例只读取单个运行摘要，即使本项目有操作权限也不读取 Docker 目录、日志或控制入口', async () => {
-  const { state, requests, confirmations, runtimePending, card, docker, workload } = assignedInstances()
+test('被分配应用不读取其他项目运行摘要、Docker 目录、日志及控制入口', async () => {
+  const { state, requests, confirmations, card, docker, workload } = assignedInstances()
   state.toggleApplicationDetails(card(),'deployments')
+  assert.equal(state.applicationDrawerOpen.value,false)
   state.refreshVisibleDeploymentRuntime()
-  assert.deepEqual(requests,['/deployments/docker/runtime','/deployments/workload/runtime'])
-  runtimePending[0].resolve({data:{runtime:{deployment_id:'docker',kind:'docker',running:true}}})
-  runtimePending[1].resolve({data:{runtime:{deployment_id:'workload',kind:'kubernetes',running:true,replicas:2,ready_replicas:2}}})
-  await new Promise(resolve=>setImmediate(resolve))
-  assert.equal(state.currentDeploymentStatus(docker).label,'运行中')
-  assert.equal(state.deploymentReplicasLabel(workload),'2 / 2 就绪')
+  assert.deepEqual(requests,[])
   for(const record of [docker,workload]){
     state.toggleDeploymentDetails(record)
     state.confirmDeploymentRuntimeAction(record,'restart')
@@ -147,7 +150,7 @@ test('共享实例只读取单个运行摘要，即使本项目有操作权限�
   assert.equal(state.scaleDialog.open,false)
   assert.equal(state.rollbackDialog.open,false)
   assert.deepEqual(confirmations,[])
-  assert.deepEqual(requests,['/deployments/docker/runtime','/deployments/workload/runtime'])
+  assert.deepEqual(requests,[])
 })
 
 test('SSH Compose 多镜像正确识别，不显示 Shell 配置；状态完整后提供受限运行操作',()=>{
@@ -938,7 +941,7 @@ test('期限提醒仅在所属项目打开期限页签，无需 DNS 权限，切
   assert.equal(state.domainApp.value,undefined)
 })
 
-test('共享应用仅超管可管理域名，普通用户需同时拥有读取和修改权限', () => {
+test('被分配应用在当前项目不可管理域名，自有应用需同时拥有读取和修改权限', () => {
   const {state,auth}=harness()
   const app=state.applications.value[0]
   const allowed=vue.reactive(new Set(['application.read','application.update']))
@@ -947,7 +950,7 @@ test('共享应用仅超管可管理域名，普通用户需同时拥有读取�
   Object.assign(app,{owner_project_id:'owner',access_project_id:'project-a'})
   assert.equal(state.canManageDomain(app),false)
   auth.user.is_superuser=true
-  assert.equal(state.canManageDomain(app),true)
+  assert.equal(state.canManageDomain(app),false)
   auth.user.is_superuser=false
   app.owner_project_id='project-a'
   assert.equal(state.canManageDomain(app),true)

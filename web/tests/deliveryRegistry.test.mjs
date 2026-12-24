@@ -23,7 +23,7 @@ async function delivery(t, { kind = 'docker', codes = permissions, lookup, appli
     ] },
     '/workflow-templates': { workflow_templates: [] },
     '/image-registries': { image_registries: registries },
-    '/applications': { applications: [{ id: 'app', name: 'web_app' }] },
+    '/applications': { applications: [{ id: 'app', project_id: 'project', name: 'web_app' }, {id:'assigned', project_id:'other', access_project_id:'project', owner_project_id:'other', is_shared:true}] },
     '/deployment-plans/infrastructure-options': {
       hosts: [{ id: 'docker', is_active: true, capabilities: [{ kind: 'docker', status: 'ready', runtime_id: 'runtime' }] }],
       environments: [], clusters: [{ id: 'cluster', is_active: true }],

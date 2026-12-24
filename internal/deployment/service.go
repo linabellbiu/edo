@@ -190,7 +190,20 @@ func (s *Service) WithTransaction(tx *gorm.DB) *Service {
 	return &clone
 }
 
+// 用户读取必须明确指定项目，避免使用后台任务的无项目查询范围。
+func (s *Service) requireReadScope(ctx context.Context, operation string) error {
+	scope, ok := database.DepartmentScopeFromContext(ctx)
+	if !ok || scope.ProjectID == "" || scope.DepartmentID == "" {
+		s.logger.WarnContext(ctx, "读取部署资源缺少项目范围", "operation", operation, "project_id", scope.ProjectID, "department_id", scope.DepartmentID, "err", database.ErrProjectScope)
+		return database.ErrProjectScope
+	}
+	return nil
+}
+
 func (s *Service) ListTargets(ctx context.Context) ([]model.DeploymentTarget, error) {
+	if err := s.requireReadScope(ctx, "deployment_target_list"); err != nil {
+		return nil, err
+	}
 	var targets []model.DeploymentTarget
 	if err := s.db.WithContext(ctx).Order("name ASC").Find(&targets).Error; err != nil {
 		return nil, fmt.Errorf("查询发布目标失败: %w", err)
@@ -282,6 +295,9 @@ func (s *Service) ListForPipelineRun(ctx context.Context, pipelineRunID string, 
 }
 
 func (s *Service) list(ctx context.Context, pipelineRunID string, limit int) ([]model.DeploymentRecord, error) {
+	if err := s.requireReadScope(ctx, "deployment_list"); err != nil {
+		return nil, err
+	}
 	if limit < 1 || limit > 200 {
 		limit = 50
 	}

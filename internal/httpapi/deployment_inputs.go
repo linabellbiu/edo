@@ -28,7 +28,7 @@ func (h pipelineHandler) deploymentRegistryOptions(c *gin.Context) {
 	if registryID == "" {
 		registryID = c.Param("id")
 	}
-	if err := h.validateSharedApplicationResourceInputs(c, map[string][]string{"image_registry": {registryID}}); err != nil {
+	if err := h.validateApplicationResourceInputs(c, map[string][]string{"image_registry": {registryID}}); err != nil {
 		h.writeError(c, "deployment_registry_options", err)
 		return
 	}

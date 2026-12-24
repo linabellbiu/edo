@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ownsProjectApplication } from '@/utils/applicationProject'
 import { computed, onBeforeUnmount, reactive, ref, watch, useId } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 import client from '@/api/client'
@@ -20,7 +21,7 @@ const permission=computed(()=>policyMode.value?'environment_policy':'application
 let revision=0,disposed=false
 async function load(){const request=++revision;loading.value=true;error.value='';try{
  const [rows,a,e,r]=await Promise.all([client.get(policyMode.value?'/environment-policies':'/application-databases'),auth.canAny(['application.read'])?client.get('/applications'):Promise.resolve({data:{applications:[]}}),auth.canAny(['deployment.read'])?client.get('/environments'):Promise.resolve({data:{environments:[]}}),policyMode.value?client.get('/environment-policies/reviewers'):Promise.resolve({data:{reviewers:[]}})])
- if(disposed||request!==revision)return;if(policyMode.value)policies.value=rows.data.policies;else databases.value=rows.data.databases;apps.value=a.data.applications;environments.value=e.data.environments;reviewers.value=r.data.reviewers;consumeDatabaseCreateRequest()
+ if(disposed||request!==revision)return;if(policyMode.value)policies.value=rows.data.policies;else databases.value=rows.data.databases;apps.value=a.data.applications.filter((app:Choice)=>ownsProjectApplication(app,auth.user?.project_id));environments.value=e.data.environments;reviewers.value=r.data.reviewers;consumeDatabaseCreateRequest()
 }catch(cause){if(!disposed&&request===revision)error.value=apiErrorMessage(cause)}finally{if(!disposed&&request===revision)loading.value=false}}
 function label(id:unknown,items:Choice[]){return items.find(v=>v.id===id)?.name||String(id||'—')}
 function editDatabase(row?:Database){editingID.value=row?.id||'';version.value=row?.version||0;Object.assign(dbForm,{name:row?.name||'',application_id:row?.application_id||'',environment_id:row?.environment_id||'',driver:row?.driver||'postgres',host:row?.host||'',port:row?.port||5432,database:row?.database||'',username:row?.username||'',password:'',tls_mode:row?.tls_mode||'verify-full',is_active:row?.is_active??true});tested.value=false;open.value=true}

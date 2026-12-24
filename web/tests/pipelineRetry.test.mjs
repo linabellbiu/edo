@@ -120,7 +120,7 @@ test('取消后打开另一条失败运行，迟到选项不能替换新目标�
 
 test('应用点开流水线后，按准确流水线的最新成功或失败运行重新执行，主列表不重复加入口', async t => {
   const h = harness(t)
-  h.state.applications.value=[{id:'app',name:'示例应用',is_active:true,workflows:[{id:'api-flow',name:'API 流水线',is_active:true,source:{type:'trigger',config:{events:['manual']}},stages:[]},{id:'web-flow',name:'Web 流水线',is_active:true,source:{type:'trigger',config:{events:['manual']}},stages:[]}]}]
+  h.state.applications.value=[{id:'app',project_id:'project-a',name:'示例应用',is_active:true,workflows:[{id:'api-flow',name:'API 流水线',is_active:true,source:{type:'trigger',config:{events:['manual']}},stages:[]},{id:'web-flow',name:'Web 流水线',is_active:true,source:{type:'trigger',config:{events:['manual']}},stages:[]}]}]
   h.state.runs.value=[{...failed,id:'old-api-failed',workflow_id:'api-flow',created_at:'2026-11-10T00:00:00Z'},{...failed,id:'new-api-success',workflow_id:'api-flow',status:'succeeded',retry_allowed:true,created_at:'2026-11-11T00:00:00Z'},{...failed,id:'web-failed',workflow_id:'web-flow',created_at:'2026-11-11T01:00:00Z'}]
   const card=h.state.applicationCards.value[0]
   assert.equal(card.workflowSummaries[0].latestRun.id,'new-api-success')

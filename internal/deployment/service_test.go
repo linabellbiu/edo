@@ -583,7 +583,10 @@ func TestListForPipelineRunOnlyReturnsAssociatedDeployments(t *testing.T) {
 	if err := db.Create(&records).Error; err != nil {
 		t.Fatal(err)
 	}
-	listed, err := service.ListForPipelineRun(context.Background(), "pipeline-run-a", 20)
+	if listed, err := service.ListForPipelineRun(t.Context(), "pipeline-run-a", 20); !errors.Is(err, database.ErrProjectScope) || listed != nil {
+		t.Fatalf("缺少项目时仍返回发布记录: records=%+v err=%v", listed, err)
+	}
+	listed, err := service.ListForPipelineRun(deploymentExecutionTestContext(), "pipeline-run-a", 20)
 	if err != nil || len(listed) != 1 || listed[0].ID != records[0].ID {
 		t.Fatalf("按流水线运行查询发布记录不准确: records=%+v err=%v", listed, err)
 	}

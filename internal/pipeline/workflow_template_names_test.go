@@ -188,7 +188,7 @@ func TestWorkflowTemplateSyncNameRollback(t *testing.T) {
 	if result != nil || !errors.Is(err, marker) || count != 2 {
 		t.Fatalf("失败注入没有真实命中第二次写: result=%+v err=%v count=%d", result, err, count)
 	}
-	stored, err := s.GetWorkflowTemplate(context.Background(), template.ID)
+	stored, err := s.GetWorkflowTemplate(deliveryTestContext(), template.ID)
 	if err != nil || stored.WorkflowTemplate.Revision != 1 || stored.WorkflowTemplate.Name != "Old" {
 		t.Errorf("模板CAS没有原子回滚: %+v %v", stored, err)
 	}

@@ -41,8 +41,8 @@ func (w *sharedArtifactDownloadGate) SetWriteDeadline(deadline time.Time) error 
 	return nil
 }
 
-func TestSharedArtifactDownloadStopsWritingWhenAssignmentOrSessionIsRevoked(t *testing.T) {
-	for _, reason := range []string{"撤销应用分配", "注销下载会话"} {
+func TestArtifactDownloadStopsWritingWhenPermissionOrSessionIsRevoked(t *testing.T) {
+	for _, reason := range []string{"撤销下载权限", "注销下载会话"} {
 		t.Run(reason, func(t *testing.T) {
 			f := newSharedArtifactFixture(t)
 			content := bytes.Repeat([]byte("原项目下载正文\n"), 12*1024)
@@ -50,8 +50,8 @@ func TestSharedArtifactDownloadStopsWritingWhenAssignmentOrSessionIsRevoked(t *t
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+item.ID+"/download", nil).WithContext(ctx)
-			req.AddCookie(f.cookie)
-			req.Header.Set("X-EDO-Project-ID", f.project.ID)
+			req.AddCookie(f.sourceCookie)
+			req.Header.Set("X-EDO-Project-ID", f.ownerProject)
 			writer := &sharedArtifactDownloadGate{ResponseRecorder: httptest.NewRecorder(), blocked: make(chan struct{}), interrupted: make(chan struct{}), stop: make(chan struct{})}
 			done := make(chan struct{})
 			go func() {
@@ -69,9 +69,11 @@ func TestSharedArtifactDownloadStopsWritingWhenAssignmentOrSessionIsRevoked(t *t
 			case <-ctx.Done():
 				t.Fatal("等待下载第一段正文超时")
 			}
-			if reason == "撤销应用分配" {
-				f.setAssignment(t, []string{})
-			} else if err := f.deps.Sessions.Delete(context.Background(), f.cookie.Value); err != nil {
+			if reason == "撤销下载权限" {
+				if err := f.deps.Access.SetUserRoles(t.Context(), f.sourceUserID, nil); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := f.deps.Sessions.Delete(context.Background(), f.sourceCookie.Value); err != nil {
 				t.Fatal(err)
 			}
 			select {

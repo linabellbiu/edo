@@ -93,6 +93,10 @@ func (s *Service) nextWorkflowTemplateName(ctx context.Context, base string) (st
 }
 
 func (s *Service) ListWorkflowTemplates(ctx context.Context) ([]model.ReleaseWorkflowTemplate, error) {
+	if _, err := s.deliveryScope(ctx); err != nil {
+		s.logger.WarnContext(ctx, "读取流水线缺少当前项目", "operation", "workflow_template_list", "err", err)
+		return nil, err
+	}
 	var templates []model.ReleaseWorkflowTemplate
 	if err := s.db.WithContext(ctx).Order("name ASC").Find(&templates).Error; err != nil {
 		return nil, fmt.Errorf("查询流水线方案失败: %w", err)
@@ -101,6 +105,10 @@ func (s *Service) ListWorkflowTemplates(ctx context.Context) ([]model.ReleaseWor
 }
 
 func (s *Service) GetWorkflowTemplate(ctx context.Context, id string) (*WorkflowTemplateResult, error) {
+	if _, err := s.deliveryScope(ctx); err != nil {
+		s.logger.WarnContext(ctx, "读取流水线详情缺少当前项目", "operation", "workflow_template_get", "template_id", id, "err", err)
+		return nil, err
+	}
 	var template model.ReleaseWorkflowTemplate
 	if err := s.db.WithContext(ctx).First(&template, "uuid = ?", id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {

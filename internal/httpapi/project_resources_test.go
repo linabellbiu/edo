@@ -79,9 +79,19 @@ func TestProjectResourcesHTTPDefaultOwnerRemovalRestoreAndAtomicAudit(t *testing
 	f, admin, owner := projectResourceHTTPFixture(t)
 	repoID := createRepositoryForDepartmentTest(t, f.router, admin, "project-resource-owner-repository")
 	appID := createApplicationForDepartmentTest(t, f.router, admin, "resource_owner_application", repoID)
-	before := projectResourceHTTPList(t, f, admin, owner, f.project.ID, "repository", false)
+	path := "/projects/" + owner + "/resources?kind=repository"
+	if missing := deliveryVariableProjectRequest(t, f, admin, http.MethodGet, path, "", nil); missing.Code != http.StatusBadRequest {
+		t.Fatalf("未选项目时不能沿用路径中的项目: %d %s", missing.Code, missing.Body.String())
+	}
+	if mismatch := deliveryVariableProjectRequest(t, f, admin, http.MethodGet, path, f.project.ID, nil); mismatch.Code != http.StatusForbidden || strings.Contains(mismatch.Body.String(), repoID) {
+		t.Fatalf("超管跨当前项目读取资源: %d %s", mismatch.Code, mismatch.Body.String())
+	}
+	before := projectResourceHTTPList(t, f, admin, owner, owner, "repository", false)
 	original := projectResourceHTTPItem(t, before, repoID)
-	response := projectResourceHTTPSet(t, f, admin, owner, f.project.ID, original, false)
+	if mismatch := projectResourceHTTPSet(t, f, admin, owner, f.project.ID, original, false); mismatch.Code != http.StatusForbidden {
+		t.Fatalf("超管跨当前项目变更资源: %d %s", mismatch.Code, mismatch.Body.String())
+	}
+	response := projectResourceHTTPSet(t, f, admin, owner, owner, original, false)
 	if response.Code != http.StatusOK {
 		t.Fatalf("默认项目应能取消资源关联: %d %s", response.Code, response.Body.String())
 	}
@@ -91,11 +101,11 @@ func TestProjectResourcesHTTPDefaultOwnerRemovalRestoreAndAtomicAudit(t *testing
 	if err := json.Unmarshal(response.Body.Bytes(), &removed); err != nil || removed.Resource.Association != "removed" {
 		t.Fatalf("移除响应无效: %s %v", response.Body.String(), err)
 	}
-	visible := projectResourceHTTPList(t, f, admin, owner, f.project.ID, "repository", false)
+	visible := projectResourceHTTPList(t, f, admin, owner, owner, "repository", false)
 	if visible.Total != 0 {
 		t.Fatalf("移除后还在关联目录: %+v", visible)
 	}
-	recovery := projectResourceHTTPList(t, f, admin, owner, f.project.ID, "repository", true)
+	recovery := projectResourceHTTPList(t, f, admin, owner, owner, "repository", true)
 	toRestore := projectResourceHTTPItem(t, recovery, repoID)
 	if toRestore.Association != "removed" || toRestore.Revision == original.Revision {
 		t.Fatalf("已移除目录缺少恢复版本: %+v", toRestore)
@@ -108,11 +118,11 @@ func TestProjectResourcesHTTPDefaultOwnerRemovalRestoreAndAtomicAudit(t *testing
 	if err := f.db.First(&repo, "uuid = ?", repoID).Error; err != nil || repo.ProjectID != owner {
 		t.Fatalf("移除删除或移动原资源: %+v %v", repo, err)
 	}
-	response = projectResourceHTTPSet(t, f, admin, owner, f.project.ID, toRestore, true)
+	response = projectResourceHTTPSet(t, f, admin, owner, owner, toRestore, true)
 	if response.Code != http.StatusOK {
 		t.Fatalf("默认项目恢复关联失败: %d %s", response.Code, response.Body.String())
 	}
-	response = projectResourceHTTPSet(t, f, admin, owner, f.project.ID, original, false)
+	response = projectResourceHTTPSet(t, f, admin, owner, owner, original, false)
 	if response.Code != http.StatusConflict {
 		t.Fatalf("旧确认在恢复后重新有效: %d %s", response.Code, response.Body.String())
 	}
@@ -143,12 +153,18 @@ func TestProjectResourcesHTTPIndependentPermissionsAndExactAssignmentRemoval(t *
 	if err := grantProjectRole(t.Context(), f.deps.Access, f.admin, f.project.ID, f.user.ID, readRole); err != nil {
 		t.Fatal(err)
 	}
-	catalog := projectResourceHTTPList(t, f, f.cookie, f.project.ID, owner, "application", false)
+	if denied := deliveryVariableProjectRequest(t, f, f.cookie, http.MethodGet, "/projects/"+other.ID+"/resources", other.ID, nil); denied.Code != http.StatusForbidden || strings.Contains(denied.Body.String(), appID) {
+		t.Fatalf("同部门非成员可读取其他项目: %d %s", denied.Code, denied.Body.String())
+	}
+	if repos := projectResourceHTTPList(t, f, f.cookie, f.project.ID, f.project.ID, "repository", false); repos.Total != 0 {
+		t.Fatalf("分配应用带入原项目仓库: %+v", repos)
+	}
+	catalog := projectResourceHTTPList(t, f, f.cookie, f.project.ID, f.project.ID, "application", false)
 	item := projectResourceHTTPItem(t, catalog, appID)
 	if item.CanChange || item.Association != "assigned" {
 		t.Fatalf("资源读取意外授予管理: %+v", item)
 	}
-	response := projectResourceHTTPSet(t, f, f.cookie, f.project.ID, owner, item, false)
+	response := projectResourceHTTPSet(t, f, f.cookie, f.project.ID, f.project.ID, item, false)
 	if response.Code != http.StatusForbidden {
 		t.Fatalf("读取不能代替取消关联权限: %d %s", response.Code, response.Body.String())
 	}
@@ -168,9 +184,9 @@ func TestProjectResourcesHTTPIndependentPermissionsAndExactAssignmentRemoval(t *
 	if err := grantProjectRole(t.Context(), f.deps.Access, f.admin, f.project.ID, f.user.ID, assignRole); err != nil {
 		t.Fatal(err)
 	}
-	catalog = projectResourceHTTPList(t, f, f.cookie, f.project.ID, owner, "application", false)
+	catalog = projectResourceHTTPList(t, f, f.cookie, f.project.ID, f.project.ID, "application", false)
 	item = projectResourceHTTPItem(t, catalog, appID)
-	response = projectResourceHTTPSet(t, f, f.cookie, f.project.ID, owner, item, false)
+	response = projectResourceHTTPSet(t, f, f.cookie, f.project.ID, f.project.ID, item, false)
 	if response.Code != http.StatusOK {
 		t.Fatalf("本项目管理者不能收回自己项目分配: %d %s", response.Code, response.Body.String())
 	}
@@ -178,7 +194,7 @@ func TestProjectResourcesHTTPIndependentPermissionsAndExactAssignmentRemoval(t *
 	if err := f.db.Where("application_id = ?", appID).Find(&kept).Error; err != nil || len(kept) != 1 || kept[0].ID != grants[1].ID {
 		t.Fatalf("取消关联影响其他项目: %+v %v", kept, err)
 	}
-	if catalog := projectResourceHTTPList(t, f, admin, owner, f.project.ID, "application", false); catalog.Total != 1 {
+	if catalog := projectResourceHTTPList(t, f, admin, owner, owner, "application", false); catalog.Total != 1 {
 		t.Fatalf("取消分配影响原项目: %+v", catalog)
 	}
 }

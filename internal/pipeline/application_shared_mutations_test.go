@@ -14,7 +14,7 @@ import (
 	"edo/internal/model"
 )
 
-func TestSharedApplicationMutationsRequireLiveActionPermissionsAndAssignment(t *testing.T) {
+func TestAssignedApplicationCannotWriteSourceProjectEvenWithActionPermissions(t *testing.T) {
 	f := newApplicationCatalogFixture(t)
 	actor, _ := database.DepartmentScopeFromContext(f.shared)
 	metadata := ApplicationInput{Name: f.app.Name, Description: "目标项目更新说明", RepositoryID: f.app.RepositoryID}
@@ -31,33 +31,43 @@ func TestSharedApplicationMutationsRequireLiveActionPermissionsAndAssignment(t *
 	f.put(t, &foreignRepository)
 	foreign := metadata
 	foreign.RepositoryID = foreignRepository.ID
-	if _, err := f.service.UpdateApplication(f.shared, f.app.ID, foreign); !errors.Is(err, ErrAssignedApplicationResource) {
+	if _, err := f.service.UpdateApplication(f.shared, f.app.ID, foreign); !errors.Is(err, cicd.ErrExecutionAuthorization) {
 		t.Fatalf("修改权限不能替换原仓库: %v", err)
 	}
-	changed, err := f.service.UpdateApplication(f.shared, f.app.ID, metadata)
+	if _, err := f.service.UpdateApplication(f.shared, f.app.ID, metadata); !errors.Is(err, cicd.ErrExecutionAuthorization) {
+		t.Fatalf("分配不能授权修改来源应用: %v", err)
+	}
+	if err := f.service.SetApplicationActive(f.shared, f.app.ID, false); !errors.Is(err, cicd.ErrExecutionAuthorization) {
+		t.Fatalf("分配不能授权停用来源应用: %v", err)
+	}
+	if _, err := f.service.CreateApplicationWorkflow(f.shared, f.app.ID, actor.UserID, WorkflowCreateInput{Name: "新的流水线"}); !errors.Is(err, cicd.ErrExecutionAuthorization) {
+		t.Fatalf("分配不能授权创建来源项目流水线: %v", err)
+	}
+	owner, _ := database.DepartmentScopeFromContext(f.owner)
+	changed, err := f.service.UpdateApplication(f.owner, f.app.ID, metadata)
 	if err != nil || changed.Description != metadata.Description || changed.ProjectID != f.app.ProjectID || changed.RepositoryID != f.app.RepositoryID {
-		t.Fatalf("共享应用不能正确保存原应用的普通字段: %+v err=%v", changed, err)
+		t.Fatalf("所属项目应能修改应用的普通字段: %+v err=%v", changed, err)
 	}
-	if err := f.service.SetApplicationActive(f.shared, f.app.ID, false); err != nil {
+	if err := f.service.SetApplicationActive(f.owner, f.app.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.service.SetApplicationActive(f.shared, f.app.ID, true); err != nil {
+	if err := f.service.SetApplicationActive(f.owner, f.app.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	created, err := f.service.CreateApplicationWorkflow(f.shared, f.app.ID, actor.UserID, WorkflowCreateInput{Name: "新的流水线"})
-	if err != nil || created.Workflow.ProjectID != f.app.ProjectID || created.Workflow.CreatedBy != actor.UserID {
+	created, err := f.service.CreateApplicationWorkflow(f.owner, f.app.ID, owner.UserID, WorkflowCreateInput{Name: "新的流水线"})
+	if err != nil || created.Workflow.ProjectID != f.app.ProjectID || created.Workflow.CreatedBy != owner.UserID {
 		t.Fatalf("创建流水线应记录真实操作者和原项目: %+v err=%v", created, err)
 	}
 	trigger := model.WorkflowNode{ID: "source", Name: "源码", Type: model.WorkflowNodeTrigger, Config: model.WorkflowNodeConfig{Events: []string{"manual"}, Branch: "main"}}
-	edited, err := f.service.SaveApplicationWorkflow(f.shared, f.app.ID, created.Workflow.ID, actor.UserID, WorkflowInput{
+	edited, err := f.service.SaveApplicationWorkflow(f.owner, f.app.ID, created.Workflow.ID, owner.UserID, WorkflowInput{
 		SchemaVersion: model.WorkflowSchemaVersion, Name: "新的流水线说明", Revision: created.Workflow.Revision, Source: trigger,
 		Stages: []model.WorkflowStage{{ID: "test", Name: "检查", Tasks: []model.WorkflowNode{parallelShell("lint")}}},
 	})
-	if err != nil || edited.Workflow.ProjectID != f.app.ProjectID || edited.Workflow.UpdatedBy != actor.UserID || edited.Workflow.Revision != created.Workflow.Revision+1 {
+	if err != nil || edited.Workflow.ProjectID != f.app.ProjectID || edited.Workflow.UpdatedBy != owner.UserID || edited.Workflow.Revision != created.Workflow.Revision+1 {
 		t.Fatalf("保存流水线应记录真实操作者和原项目: %+v err=%v", edited, err)
 	}
-	if err := f.service.DeleteApplicationWorkflow(f.shared, f.app.ID, created.Workflow.ID); err != nil {
-		t.Fatalf("具备独立删除权限的共享成员不能删除精确流水线: %v", err)
+	if err := f.service.DeleteApplicationWorkflow(f.owner, f.app.ID, created.Workflow.ID); err != nil {
+		t.Fatalf("所属项目未能删除指定流水线: %v", err)
 	}
 	if err := f.db.Delete(&f.assignment).Error; err != nil {
 		t.Fatal(err)
@@ -131,7 +141,7 @@ func TestSharedApplicationUpdateCannotRestoreStaleRepositoryAfterLock(t *testing
 	_, err := f.service.UpdateApplication(f.shared, f.app.ID, ApplicationInput{
 		Name: f.app.Name, RepositoryID: f.app.RepositoryID, Description: "不得覆盖原项目的更新",
 	})
-	if !changed.Load() || !errors.Is(err, ErrAssignedApplicationResource) {
+	if !changed.Load() || !errors.Is(err, cicd.ErrExecutionAuthorization) {
 		t.Fatalf("锁后的应用仓库身份变化未阻止提交: changed=%v err=%v", changed.Load(), err)
 	}
 	var current model.Application
@@ -140,10 +150,10 @@ func TestSharedApplicationUpdateCannotRestoreStaleRepositoryAfterLock(t *testing
 	}
 }
 
-func TestSharedWorkflowSaveRechecksCurrentReferencesInsideApplicationLock(t *testing.T) {
-	f := newApplicationCatalogFixture(t)
-	f.put(t, &model.RolePermission{RoleID: f.role, Permission: "workflow.update"})
-	actor, _ := database.DepartmentScopeFromContext(f.shared)
+func TestWorkflowSaveRechecksCurrentProjectReferencesInsideApplicationLock(t *testing.T) {
+	f := newApplicationCatalogOwnerFixture(t, true)
+	member := projectReferenceOrdinaryOwner(t, f)
+	actor, _ := database.DepartmentScopeFromContext(member)
 	plan := model.BuildPlan{
 		ID: uuid.NewString(), Name: "原关联的构建方案", Kind: model.BuildPlanScript, Script: "printf result > result.txt",
 		ArtifactPath: "result.txt", WorkingDirectory: ".", RuntimeImage: model.DefaultRuntimeImage, TimeoutSeconds: 30, IsActive: true,
@@ -155,7 +165,8 @@ func TestSharedWorkflowSaveRechecksCurrentReferencesInsideApplicationLock(t *tes
 		Source: trigger, Stages: stages,
 	}
 	f.put(t, &plan, &referenceOwner)
-	if err := f.service.ValidateAssignedWorkflowResources(f.shared, f.app.ID, trigger, stages); err != nil {
+	projectReferenceRemove(t, f, "build_plan", plan.ID)
+	if err := f.service.validateWorkflowProjectResourceInputs(member, f.app.ID, trigger, stages); err != nil {
 		t.Fatalf("锁前已关联的构建方案应通过普通验证: %v", err)
 	}
 	const callback = "test:remove_application_reference_after_lock"
@@ -172,10 +183,10 @@ func TestSharedWorkflowSaveRechecksCurrentReferencesInsideApplicationLock(t *tes
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = f.db.Callback().Update().Remove(callback) })
-	_, err := f.service.SaveApplicationWorkflow(f.shared, f.app.ID, f.workflow.ID, actor.UserID, WorkflowInput{
+	_, err := f.service.SaveApplicationWorkflow(member, f.app.ID, f.workflow.ID, actor.UserID, WorkflowInput{
 		SchemaVersion: model.WorkflowSchemaVersion, Name: f.workflow.Name, Revision: f.workflow.Revision, Source: trigger, Stages: stages,
 	})
-	if !changed.Load() || !errors.Is(err, ErrAssignedApplicationResource) {
+	if !changed.Load() || !errors.Is(err, ErrApplicationProjectResourceRemoved) {
 		t.Fatalf("锁前通过的关联移除后仍能保存: changed=%v err=%v", changed.Load(), err)
 	}
 	var saved model.ReleaseWorkflow

@@ -142,7 +142,19 @@ func TestPlatformInfrastructureAndProjectManagementWithoutProjectMembership(t *t
 		t.Fatalf("项目管理列表应仅包含本部门项目: status=%d body=%s", managedProjects.Code, managedProjects.Body.String())
 	}
 
-	// 3. 基础设施与项目资源管理无需项目空间上下文即可按部门隔离访问。
+	var managed struct {
+		Projects []access.ManageableProject `json:"projects"`
+	}
+	if err := json.Unmarshal(managedProjects.Body.Bytes(), &managed); err != nil {
+		t.Fatal(err)
+	}
+	for _, project := range managed.Projects {
+		if project.ID == projA.ID && project.CanViewResources {
+			t.Fatal("项目管理目录向未加入项目的部门成员展示了资源入口")
+		}
+	}
+
+	// 3. 平台基础设施按部门隔离访问。
 	for _, tc := range []struct {
 		path    string
 		include string
@@ -166,14 +178,20 @@ func TestPlatformInfrastructureAndProjectManagementWithoutProjectMembership(t *t
 		}
 	}
 
-	// 4. 项目资源查看：同部门项目可查，跨部门项目拒绝。
-	sameDeptRes := requestWithoutProject(http.MethodGet, "/api/v1/projects/"+projA.ID+"/resources", userCookie)
-	if sameDeptRes.Code != http.StatusOK {
-		t.Fatalf("本部门项目资源查看失败: status=%d body=%s", sameDeptRes.Code, sameDeptRes.Body.String())
-	}
-	otherDeptRes := requestWithoutProject(http.MethodGet, "/api/v1/projects/"+projB.ID+"/resources", userCookie)
-	if otherDeptRes.Code != http.StatusForbidden {
-		t.Fatalf("跨部门项目资源未被拒绝: status=%d body=%s", otherDeptRes.Code, otherDeptRes.Body.String())
+	// 4. 查看项目资源必须先进入该项目，同部门管理权限不能替代成员资格。
+	for _, id := range []string{projA.ID, projB.ID} {
+		path := "/api/v1/projects/" + id + "/resources"
+		if resp := requestWithoutProject(http.MethodGet, path, userCookie); resp.Code != http.StatusBadRequest {
+			t.Fatalf("项目资源未要求项目上下文: project=%s status=%d", id, resp.Code)
+		}
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.AddCookie(userCookie)
+		req.Header.Set("X-EDO-Project-ID", id)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("允许读取未加入项目的资源: project=%s status=%d", id, rec.Code)
+		}
 	}
 
 	// 5. 持续交付业务（如应用列表）在无项目成员时仍严格拦截：无项目头返回 400，带未加入项目头返回 403。

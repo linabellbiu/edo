@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ownsProjectApplication, assignedToProject } from '@/utils/applicationProject'
 import { buildRuntimeImageError, DEFAULT_RUNTIME_IMAGE, dockerTargetError, dockerBuildPlatformError } from '@/utils/buildTarget'
 import BuildPlanFields from '@/components/BuildPlanFields.vue'
 import type {PipelineBuildPlan} from '@/types/pipeline'
@@ -87,6 +88,7 @@ async function deliveryCreated(result:WorkflowResponse){templateMarketOpen.value
 function consumeDeliveryRequest(){
  if(props.section!=='applications')return
  const kind=route.query.delivery_kind,app=typeof route.query.application==='string'?route.query.application:''
+ if(app&&!applications.value.some(item=>item.id===app&&ownsApplication(item)))return
  if(kind==='templates'){
   if(canUseMarket.value){
    deliveryApplicationID.value=app
@@ -272,10 +274,9 @@ const canExecute=computed(()=>props.section==='repositories'?auth.canAny(['repos
 const canAssignApplications=computed(()=>props.section==='applications'&&auth.authorizationReady&&auth.canAny(['application.assign'])&&resourceFormIdentityReady())
 const applicationAssignmentOpen=ref(false),applicationAssignmentID=ref('')
 let applicationAssignmentScope=''
-function ownsApplication(application:Application){return (application.owner_project_id||application.project_id)===planExecutionSelectedProject.value&&(!application.access_project_id||application.access_project_id===planExecutionSelectedProject.value)}
-function managesApplication(application:Application){return Boolean(auth.user?.is_superuser||ownsApplication(application))&&(!application.access_project_id||application.access_project_id===planExecutionSelectedProject.value)}
+function ownsApplication(application:Application){return ownsProjectApplication(application,planExecutionSelectedProject.value)}
 function canManageDomain(application:Application){
- return props.section==='applications'&&canUpdate.value&&auth.canAny(['application.read'])&&managesApplication(application)
+ return props.section==='applications'&&canUpdate.value&&auth.canAny(['application.read'])&&ownsApplication(application)
 }
 function openApplicationDomain(application:Application,tab:'domain'|'lifetime'='domain'){
  if(!resourceFormIdentityReady()||resourceLoadedScope!==resourceScopeKey()||!canManageDomain(application)){
@@ -285,8 +286,8 @@ function openApplicationDomain(application:Application,tab:'domain'|'lifetime'='
  domainTab.value=tab
  domainAppID.value=application.id
 }
-function canAssignApplication(application:Application){return canAssignApplications.value&&managesApplication(application)}
-function canDeleteApplication(application:Application){return canDelete.value&&managesApplication(application)}
+function canAssignApplication(application:Application){return canAssignApplications.value&&ownsApplication(application)}
+function canDeleteApplication(application:Application){return canDelete.value&&ownsApplication(application)}
 function openApplicationAssignment(application:Application){
  if(!canAssignApplication(application)||resourceMutationID.value||resourceLoadedScope!==resourceScopeKey()||!applications.value.some(item=>item.id===application.id))return
  applicationAssignmentScope=resourceScopeKey();applicationAssignmentID.value=application.id;applicationAssignmentOpen.value=true
@@ -310,7 +311,7 @@ function resourceFormIdentityReady(){
   &&auth.canAny([resourceFormReadPermission.value])
 }
 function canOpenResourceForm(editing:boolean){return resourceFormIdentityReady()&&(editing?canUpdate.value:canCreate.value)}
-function canUseResourceForm(){return resourceFormIdentityReady()&&canSaveCurrent.value}
+function canUseResourceForm(){return resourceFormIdentityReady()&&canSaveCurrent.value&&(props.section!=='applications'||!editingID.value||Boolean(editingApplication.value&&ownsApplication(editingApplication.value)))}
 function resetResourceForm(){
  resourceFormRevision++
  resourceFormRequest?.abort();resourceFormRequest=undefined;resourceFormRequiredPermission.value=''
@@ -318,7 +319,7 @@ function resetResourceForm(){
 }
 function startResourceFormRequest(permission=''){
  const revision=++resourceFormRevision,identity=resourceFormIdentity.value,section=formSection.value,id=formEditingID.value
- const controller=new AbortController(),projectID=creatingApplicationRepository.value&&applicationOwnerEditing.value?applicationOwnerProjectID.value:planExecutionSelectedProject.value
+ const controller=new AbortController(),projectID=planExecutionSelectedProject.value
  resourceFormRequest=controller;resourceFormRequiredPermission.value=permission
  const current=()=>resourceFormRequest===controller&&resourceFormRevision===revision&&formOpen.value
   &&identity===resourceFormIdentity.value&&section===formSection.value&&id===formEditingID.value&&canUseResourceForm()
@@ -512,49 +513,14 @@ watch(()=>releasePlanResources.open,open=>{if(!open){releasePlanResourcesControl
 onBeforeUnmount(()=>{for(const controller of runDeploymentRequests.values())controller.abort();runDeploymentRequests.clear();releasePlanResourcesController?.abort();releasePlanResourcesController=null})
 const activeRows=computed<ResourceRecord[]>(()=>props.section==='applications'?applications.value:props.section==='repositories'?repositories.value:props.section==='image-registries'?registries.value:[])
 const editingApplication=computed(()=>applications.value.find(item=>item.id===editingID.value))
-const sharedApplicationEditing=computed(()=>Boolean(editingApplication.value&&!managesApplication(editingApplication.value)))
-const applicationOwnerProjectID=computed(()=>editingApplication.value?.owner_project_id||editingApplication.value?.project_id||'')
-const applicationOwnerEditing=computed(()=>props.section==='applications'&&Boolean(auth.user?.is_superuser&&editingApplication.value&&applicationOwnerProjectID.value&&applicationOwnerProjectID.value!==planExecutionSelectedProject.value))
-const applicationOwnerRepositories=ref<Repository[]>([]),applicationOwnerWorkflows=ref<WorkflowTemplate[]>([]),applicationOwnerCredentials=ref<Credential[]>([])
-const applicationOwnerPending=ref<Record<string,boolean>>({}),applicationOwnerErrors=ref<Record<string,string>>({})
-let applicationOwnerController:AbortController|undefined,applicationOwnerRevision=0
-function applicationOwnerIdentity(){return JSON.stringify([resourceFormIdentity.value,auth.authorizationReady,[...(auth.user?.permissions||[])].sort(),editingID.value,applicationOwnerProjectID.value,formOpen.value,applicationOwnerEditing.value])}
-async function loadApplicationOwnerResources(){
- applicationOwnerController?.abort();applicationOwnerController=undefined;const revision=++applicationOwnerRevision,identity=applicationOwnerIdentity()
- applicationOwnerRepositories.value=[];applicationOwnerWorkflows.value=[];applicationOwnerCredentials.value=[];applicationOwnerPending.value={};applicationOwnerErrors.value={}
- if(!formOpen.value||!applicationOwnerEditing.value||!auth.authorizationReady||!resourceFormIdentityReady())return
- const controller=new AbortController();applicationOwnerController=controller
- const current=()=>!controller.signal.aborted&&revision===applicationOwnerRevision&&identity===applicationOwnerIdentity()&&resourceFormIdentityReady()&&applicationOwnerEditing.value
- const options={headers:{'X-EDO-Project-ID':applicationOwnerProjectID.value},signal:controller.signal}
- async function read<T>(key:string,field:string,target:Ref<T[]>){
-  applicationOwnerPending.value[key]=true
-  try{const {data}=await client.get<Record<string,T[]>>('/'+key,options);if(current())target.value=data[field]||[]}
-  catch(error){if(current())applicationOwnerErrors.value[key]=apiErrorMessage(error)}
-  finally{if(current())delete applicationOwnerPending.value[key]}
- }
- await Promise.allSettled([
-  read('repositories','repositories',applicationOwnerRepositories),
-  read('workflow-templates','workflow_templates',applicationOwnerWorkflows),
-  read('git-credentials','credentials',applicationOwnerCredentials),
- ])
- if(!current())return
- applicationOwnerController=undefined
-}
-watch(applicationOwnerIdentity,()=>{void loadApplicationOwnerResources()},{flush:'sync'})
-onBeforeUnmount(()=>{applicationOwnerRevision++;applicationOwnerController?.abort()})
-const applicationRepositories=computed(()=>applicationOwnerEditing.value?applicationOwnerRepositories.value:repositories.value)
-const applicationWorkflowTemplates=computed(()=>applicationOwnerEditing.value?applicationOwnerWorkflows.value:workflowTemplates.value)
-const repositoryProject=computed(()=>applicationOwnerEditing.value&&creatingApplicationRepository.value?applicationOwnerProjectID.value:planExecutionSelectedProject.value)
-function credentialInProject(item:Credential){return item.scope!=='project'||Boolean(repositoryProject.value&&item.project_id===repositoryProject.value)}
-const repositoryCredentials=computed(()=>(applicationOwnerEditing.value&&creatingApplicationRepository.value?applicationOwnerCredentials.value:credentials.value).filter(credentialInProject))
+function credentialInProject(item:Credential){return item.scope!=='project'||Boolean(planExecutionSelectedProject.value&&item.project_id===planExecutionSelectedProject.value)}
+const repositoryCredentials=computed(()=>credentials.value.filter(credentialInProject))
 const availableWorkflowTemplates=computed<WorkflowTemplate[]>(()=>{
  const associatedIDs=new Set((editingApplication.value?.workflows||[]).map(item=>item.workflow_template_id||item.workflow_template?.id).filter(Boolean))
- const choices:WorkflowTemplate[]=applicationWorkflowTemplates.value.filter(item=>item.is_active&&!associatedIDs.has(item.id))
+ const choices:WorkflowTemplate[]=workflowTemplates.value.filter(item=>item.is_active&&!associatedIDs.has(item.id))
  if(!auth.canAny(['workflow.read'])||!auth.canAny(['workflow.update'])||!auth.canAny(['workflow.create']))return choices
- const project=applicationOwnerEditing.value?applicationOwnerProjectID.value:planExecutionSelectedProject.value
- if(!project)return choices
  for(const app of applications.value){
-  if(app.id===editingID.value||app.is_shared||(app.owner_project_id||app.project_id)!==project)continue
+  if(app.id===editingID.value||!ownsApplication(app))continue
   for(const flow of app.workflows||[]){
    if(!flow.is_active||!flow.revision||flow.workflow_template_id||flow.workflow_template||flow.stages?.some(stage=>stage.tasks.some(task=>task.type==='register_domain')))continue
    choices.push({...flow,id:'source:'+flow.id+':'+flow.revision,applicationName:app.name,sourceWorkflow:{id:flow.id,application_id:app.id,revision:flow.revision}})
@@ -564,8 +530,7 @@ const availableWorkflowTemplates=computed<WorkflowTemplate[]>(()=>{
 })
 const repositoryOptions=computed(()=>{
  const application=editingApplication.value
- if(sharedApplicationEditing.value&&application?.repository_id)return [{value:application.repository_id,label:application.repository?.name||application.repository_id,details:[]}]
- const options=applicationRepositories.value.filter(item=>item.is_active).map(item=>({value:item.id,label:item.name,details:[`默认分支：${item.default_branch||'未设置'}`],disabled:false}))
+ const options=repositories.value.filter(item=>item.is_active).map(item=>({value:item.id,label:item.name,details:[`默认分支：${item.default_branch||'未设置'}`],disabled:false}))
  // 已保存的仓库引用继续回显；取消项目关联不清空应用配置，也不将其作为新增候选。
  if(application?.repository_id&&!options.some(item=>item.value===application.repository_id))options.unshift({value:application.repository_id,label:application.repository?.name||application.repository_id,details:[],disabled:true})
  return options
@@ -589,10 +554,10 @@ const activeApplicationID=computed(()=>props.section==='applications'&&typeof ro
 const activeReleasePlanID=computed(()=>props.section==='release-plans'&&typeof route.query.plan==='string'?route.query.plan:'')
 const activeColumns=computed(()=>props.section==='applications'?[{key:'name',label:'应用'},{key:'repository',label:'代码仓库'},{key:'workflows',label:'流水线'},{key:'sync_status',label:'代码状态'},{key:'last_checked_at',label:'最近检查'}]:props.section==='repositories'?[{key:'name',label:'名称'},{key:'provider',label:'平台'},{key:'clone_url',label:'Git 地址'},{key:'default_branch',label:'默认分支'},{key:'is_active',label:'状态'}]:props.section==='image-registries'?[{key:'name',label:'名称'},{key:'provider',label:'类型'},{key:'endpoint',label:'地址'},{key:'namespace',label:'命名空间'},{key:'has_credential',label:'凭据'}]:[])
 
-function applicationInstanceScope(application:Application,records:DeploymentRecord[],shared=false){
+function applicationInstanceScope(application:Application,records:DeploymentRecord[]){
  const plans:InstancePlan[]=[]
  const ids=new Set<string>(),unresolved=new Set<string>()
- const sharedReferences=new Set<string>()
+ if(!ownsApplication(application))return {plans,ids,unresolved}
  const recordsByTarget=new Map<string,DeploymentRecord[]>()
  for(const record of [...records].sort((a,b)=>(b.row_id||0)-(a.row_id||0)||Date.parse(b.created_at)-Date.parse(a.created_at))){
   if(record.application_id&&record.application_id!==application.id)continue
@@ -629,18 +594,6 @@ function applicationInstanceScope(application:Application,records:DeploymentReco
    }
   }else if(task.config.deployment_plan_id){
    ids.add(task.config.deployment_plan_id)
-   if(shared){
-    const override=task.config.deployment_override
-    if(override?.plan_snapshot){
-     const effective=kubernetesInstancePlan(workflow.id,task.id,{id:task.config.deployment_plan_id,kind:override.plan_snapshot.kind},override)
-     if(effective){ids.add(effective.id);add(effective)}
-     continue
-    }
-    // 分配项目的方案目录不包含所属项目的目标。只记录当前任务实际引用的方案及阶段覆盖身份。
-    sharedReferences.add(JSON.stringify([workflow.id,task.config.deployment_plan_id]))
-    if(override)sharedReferences.add(JSON.stringify([workflow.id,workflowDeploymentIDs(workflow.id,task.id).planID]))
-    continue
-   }
    const plan=deploymentPlans.value.find(plan=>plan.id===task.config.deployment_plan_id)
    if(!plan){unresolved.add(task.config.deployment_plan_id);unresolved.add(workflowDeploymentIDs(workflow.id,task.id).planID);continue}
    if(plan.kind==='kubernetes'||task.config.deployment_override?.plan_snapshot?.kind==='kubernetes'){
@@ -660,29 +613,14 @@ function applicationInstanceScope(application:Application,records:DeploymentReco
    }
   }
  }
- return {plans,ids,unresolved,sharedReferences}
-}
-function sharedApplicationInstances(application:Application,records:DeploymentRecord[],matched:DeploymentRecord[],references:Set<string>){
- const project=planExecutionSelectedProject.value,owner=application.owner_project_id||application.project_id
- if(!owner||!project||owner===project||application.access_project_id!==project||auth.user?.project_id!==project||
-    auth.authorizationState!=='ready'||!auth.canAny(['application.read'])||!canReadDeployments.value)return []
- const workflows=new Map((application.workflows||[]).map(workflow=>[workflow.id,workflow]))
- const matchedIDs=new Set(matched.map(record=>record.id))
- return records.filter(record=>{
-  if(!record.id||record.shared_read_only!==true||record.application_id!==application.id||record.project_id!==owner||
-     !record.pipeline_run_id||!record.target_id||!record.deployment_plan_id||!record.workflow_id||record.runtime_deleted_at||record.status!=='succeeded')return false
-  const workflow=workflows.get(record.workflow_id)
-  if(!workflow)return false
-  // 没有流水线读取权限时阶段被服务端隐藏，只接收已核对当前绑定和目标的只读摘要。
-  if(!workflow.stages)return !auth.canAny(['workflow.read'])
-  return matchedIDs.has(record.id)||references.has(JSON.stringify([workflow.id,record.deployment_plan_id]))
- })
+ return {plans,ids,unresolved}
 }
 const applicationCards=computed(()=>applications.value.map(application=>{
- const related=runs.value.filter(run=>run.application_id===application.id).sort((left,right)=>(right.row_id||0)-(left.row_id||0)||Date.parse(right.created_at)-Date.parse(left.created_at))
+ const assigned=!ownsApplication(application)
+ const related=assigned?[]:runs.value.filter(run=>run.application_id===application.id).sort((left,right)=>(right.row_id||0)-(left.row_id||0)||Date.parse(right.created_at)-Date.parse(left.created_at))
  const run=related[0]
- const repository=application.repository?.id?application.repository:repositories.value.find(item=>item.id===application.repository_id)
- const workflowSummaries=(application.workflows||[]).map(workflow=>{
+ const repository=assigned?undefined:application.repository?.id?application.repository:repositories.value.find(item=>item.id===application.repository_id)
+ const workflowSummaries=(assigned?[]:application.workflows||[]).map(workflow=>{
   const tasks=(workflow.stages||[]).flatMap(stage=>stage.tasks)
   const latestRun=related.find(item=>item.workflow_id===workflow.id)
   return {
@@ -696,19 +634,16 @@ const applicationCards=computed(()=>applications.value.map(application=>{
   }
  })
  const runIDs=new Set(related.map(item=>item.id))
- const owner=application.owner_project_id||application.project_id
- const shared=Boolean(application.is_shared||owner&&owner!==planExecutionSelectedProject.value)
- const records=deployments.value.filter(record=>Boolean(record.shared_read_only)===shared&&
+ const records=assigned?[]:deployments.value.filter(record=>!record.shared_read_only&&
   (record.application_id?record.application_id===application.id:runIDs.has(record.pipeline_run_id||'')))
- const {plans,ids,unresolved,sharedReferences}=applicationInstanceScope(application,records,shared)
- const matched=selectCurrentDeploymentInstances(application.id,records,runIDs,ids,plans)
- const deploymentInstances=shared?sharedApplicationInstances(application,records,matched,sharedReferences):matched
- const locations=shared?{waiting:[],history:[]}:applicationDeploymentLocations(application.id,records,runIDs,plans,deploymentInstances,unresolved)
- const failed=shared?[]:selectLatestFailedDeploymentAttempts(application.id,records,runIDs,ids,plans)
+ const {plans,ids,unresolved}=applicationInstanceScope(application,records)
+ const deploymentInstances=assigned?[]:selectCurrentDeploymentInstances(application.id,records,runIDs,ids,plans)
+ const locations=assigned?{waiting:[],history:[]}:applicationDeploymentLocations(application.id,records,runIDs,plans,deploymentInstances,unresolved)
+ const failed=assigned?[]:selectLatestFailedDeploymentAttempts(application.id,records,runIDs,ids,plans)
  const pendingAttempts=new Set(locations.waiting.map(item=>item.attempt?.id))
- const countReady=resourceReady.value.deployments&&(shared||!application.workflows?.some(workflow=>workflow.stages?.some(stage=>stage.tasks.some(task=>task.config?.deployment_plan_id)))||resourceReady.value['deployment-plans'])
+ const countReady=!assigned&&resourceReady.value.deployments&&(!application.workflows?.some(workflow=>workflow.stages?.some(stage=>stage.tasks.some(task=>task.config?.deployment_plan_id)))||resourceReady.value['deployment-plans'])
  return {
-  application,run,repository,workflowSummaries,deploymentInstances,locations,shared,failed:failed.filter(record=>!pendingAttempts.has(record.id)),countReady,
+  application,run,repository,workflowSummaries,deploymentInstances,locations,assigned,failed:failed.filter(record=>!pendingAttempts.has(record.id)),countReady,
   enabledWorkflowCount:workflowSummaries.filter(item=>item.workflow.is_active).length,
   state:applicationRunStatus(run),sync:applicationSyncStatus(application.sync_status),
  }
@@ -731,7 +666,7 @@ const applicationDrawerID=ref('')
 const applicationDrawerTab=computed(()=>applicationDetailTab(applicationDrawerID.value))
 // 仅保留同一抽屉的主机组选择。切走时卸载配置编辑器，返回时按当前权限重新读取。
 const applicationConfigGroup=ref('')
-const applicationDrawerCard=computed(()=>applicationCards.value.find(card=>card.application.id===applicationDrawerID.value))
+const applicationDrawerCard=computed(()=>applicationCards.value.find(card=>!card.assigned&&card.application.id===applicationDrawerID.value))
 const applicationDrawerOpen=computed({get:()=>Boolean(applicationDrawerCard.value&&applicationDrawerID.value),set:(value:boolean)=>{if(!value)closeApplicationDetails()}})
 const applicationPageState=reactive({current:1,pageSize:10})
 const applicationPagination=computed(()=>({...applicationPageState,showSizeChanger:true,pageSizeOptions:['10','20','50','100'],showTotal:(count:number)=>t('planList.total',{count})}))
@@ -749,7 +684,7 @@ const applicationColumns=computed(()=>[
  {key:'sync',title:t('applicationCard.codeStatus'),width:86},
  {key:'resources',title:t('applicationWorkspace.columns.resources'),width:canReadApplicationConfiguration.value?218:170},
  {key:'actions',title:t('applicationWorkspace.columns.actions'),width:canExecute.value?156:70,fixed:'right' as const,align:'right' as const},
-].filter(column=>column.key!=='actions'||canExecute.value||canUpdate.value||applications.value.some(item=>canDeleteApplication(item)||canAssignApplication(item))))
+].filter(column=>column.key!=='actions'||applications.value.some(item=>ownsApplication(item)&&(canExecute.value||canUpdate.value||canDelete.value||canAssignApplications.value))))
 const applicationWorkflowColumns=computed(()=>[
  {key:'name',title:t('applicationCard.workflow'),width:300},
  {key:'enabled',title:t('applicationWorkspace.columns.status'),width:75},
@@ -922,6 +857,7 @@ function applicationDetailTab(applicationID:string){
  return tab||'workflows'
 }
 function toggleApplicationDetails(card:ApplicationCard,tab:ApplicationDetailTab=applicationDetailTab(card.application.id)){
+ if(card.assigned||!ownsApplication(card.application))return
  const applicationID=card.application.id
  if(applicationDrawerID.value!==applicationID)applicationConfigGroup.value=''
  applicationDrawerID.value=applicationID
@@ -932,7 +868,7 @@ function toggleApplicationDetails(card:ApplicationCard,tab:ApplicationDetailTab=
  }
 }
 async function checkApplicationUpdates(application:Application){
- if(!canExecute.value||checkingApplicationIDs.value[application.id]||application.sync_status==='checking')return
+ if(!ownsApplication(application)||!canExecute.value||checkingApplicationIDs.value[application.id]||application.sync_status==='checking')return
  checkingApplicationIDs.value[application.id]=true
  try{
   await client.post(`/applications/${encodeURIComponent(application.id)}/sync`,undefined,{timeout:35000})
@@ -1002,6 +938,7 @@ function setDeploymentUsageRange(record:DeploymentRecord,minutes:number){
  void loadDeploymentRuntime(record,true)
 }
 async function loadDeploymentRuntime(record:DeploymentRecord,force=false){
+ if(record.shared_read_only)return
  if(record.runtime_deleted_at||!currentDeploymentIDs.value.has(record.id)||staleDeploymentIDs.has(record.id)||!canReadDeployments.value||deploymentRuntimeLoading.value[record.id]||(!force&&deploymentRuntimeStates.value[record.id]))return
  const scope=resourceScopeKey()
  // 控制回执可能先于轮询返回，旧请求不能再覆盖操作结果。
@@ -1432,18 +1369,21 @@ async function revealRequestedRun(){
  if(revealedRunID===runID)return
  const existing=runs.value.find(item=>item.id===runID)||executionDrawer.value?.runs.find(item=>item.id===runID)
  if(existing){revealPipelineRun(runID);return}
- if(requestedRunRequestID===runID)return
- requestedRunRequestID=runID
+ if(!auth.canAny(['pipeline_run.read']))return
+ const scope=resourceScopeKey(),request=JSON.stringify([scope,runID])
+ if(requestedRunRequestID===request)return
+ requestedRunRequestID=request
+ const current=()=>!planExecutionDisposed&&scope===resourceScopeKey()&&requestedRunRequestID===request&&requestedRunID.value===runID&&releaseView.value==='runs'&&auth.canAny(['pipeline_run.read'])
  try{
-  const run=(await client.get<{pipeline_run:Run}>(`/pipeline-runs/${encodeURIComponent(runID)}`)).data.pipeline_run
-  if(requestedRunID.value!==runID)return
+  const run=(await client.get<{pipeline_run:Run}>(`/pipeline-runs/${encodeURIComponent(runID)}`,resourceReadOptions())).data.pipeline_run
+  if(!current()||run?.id!==runID||!currentProjectRun(run))return
   detachedRun.value=run
   runDrawerEntryID.value=run.id
   selectedRunID.value=run.id
   expandedRunIDs.value=[run.id]
   revealedRunID=run.id
- }catch(error){if(requestedRunID.value===runID)message.error(`无法定位流水线运行：${apiErrorMessage(error)}`)}
- finally{if(requestedRunRequestID===runID)requestedRunRequestID=''}
+ }catch(error){if(current())message.error(`无法定位流水线运行：${apiErrorMessage(error)}`)}
+ finally{if(requestedRunRequestID===request)requestedRunRequestID=''}
 }
 function revealPipelineRun(runID:string){
  selectedRunID.value=runID
@@ -1458,22 +1398,27 @@ function revealPipelineRun(runID:string){
  }
  if(!expandedRunIDs.value.includes(runID))expandedRunIDs.value.push(runID)
 }
+function currentProjectRun(run:Run){
+ const project=planExecutionSelectedProject.value
+ return (!run.project_id||run.project_id===project)&&(!run.application||ownsProjectApplication(run.application,project))
+}
 async function loadExecutionGroup(group:RunExecutionGroup){
  executionController?.abort()
- const controller=new AbortController(),request=++executionRevision
+ const controller=new AbortController(),request=++executionRevision,scope=resourceScopeKey()
+ const current=()=>!planExecutionDisposed&&request===executionRevision&&scope===resourceScopeKey()&&!controller.signal.aborted&&auth.canAny(['pipeline_run.read'])
  executionController=controller
  executionDrawer.value=group
  executionDrawerLoading.value=true;executionDrawerError.value=''
  try{
   const records:Run[]=[]
   for(let page=1;;page++){
-   const {data}=await client.get<{pipeline_runs:Run[];total:number}>('/pipeline-runs',{params:{release_plan_execution_id:group.release_plan_execution_id,order:'desc',page,page_size:200},signal:controller.signal})
-   if(request!==executionRevision||controller.signal.aborted)return
+   const {data}=await client.get<{pipeline_runs:Run[];total:number}>('/pipeline-runs',{params:{release_plan_execution_id:group.release_plan_execution_id,order:'desc',page,page_size:200},signal:controller.signal,...resourceReadOptions()})
+   if(!current()||!data.pipeline_runs.every(currentProjectRun))return
    records.push(...data.pipeline_runs)
    if(records.length>=data.total||!data.pipeline_runs.length)break
   }
-  if(request===executionRevision&&runDrawerEntryID.value===group.id)executionDrawer.value={...group,runs:records}
- }catch(error){if(!controller.signal.aborted&&request===executionRevision)executionDrawerError.value=apiErrorMessage(error)}
+  if(current()&&runDrawerEntryID.value===group.id)executionDrawer.value={...group,runs:records}
+ }catch(error){if(current())executionDrawerError.value=apiErrorMessage(error)}
  finally{if(request===executionRevision)executionDrawerLoading.value=false}
 }
 async function loadRunPage(scope?:PlanExecutionScope){
@@ -1486,11 +1431,12 @@ async function loadRunPage(scope?:PlanExecutionScope){
  const current=()=>request===runQueryRevision&&key===runQueryKey.value&&!controller.signal.aborted&&requestedScope===resourceScopeKey()&&auth.canAny(['pipeline_run.read'])&&(!scope||currentPlanExecutionScope(scope))
  if(lastRunQuery!==key){runs.value=[];runTotal.value=0;runListError.value='';lastRunQuery=key}
  try{
-  const result=await readResourceAfterAuthorization(()=>client.get<{pipeline_runs:Run[];total:number}>('/pipeline-runs',{params:pipelineRunRequestParams(runFilters.value),signal:controller.signal,...(scope?{headers:{'X-EDO-Project-ID':scope.projectID}}:{})}),controller.signal,current)
+  const result=await readResourceAfterAuthorization(()=>client.get<{pipeline_runs:Run[];total:number}>('/pipeline-runs',{params:pipelineRunRequestParams(runFilters.value),signal:controller.signal,...(scope?{headers:{'X-EDO-Project-ID':scope.projectID}}:resourceReadOptions())}),controller.signal,current)
   if(!result||!current())return
   const {data}=result
   runListError.value=''
-  runs.value=data.pipeline_runs;runTotal.value=data.total
+  runs.value=data.pipeline_runs.filter(currentProjectRun)
+  runTotal.value=runs.value.length===data.pipeline_runs.length?data.total:runs.value.length
   const finalPage=Math.max(1,Math.ceil(data.total/runFilters.value.pageSize))
   if(runFilters.value.page>finalPage){void router.replace({query:pipelineRunRouteQuery(route.query,{...runFilters.value,page:finalPage})});return}
   if(executionDrawer.value&&runDrawerEntryID.value===executionDrawer.value.id)void loadExecutionGroup(executionDrawer.value)
@@ -1581,7 +1527,15 @@ async function readResourceAfterAuthorization<T>(read:()=>Promise<T>,signal:Abor
   }
  }
 }
-function readResourceList<T>(key:string,field:string,target:Ref<T[]>,permission:string|string[],path='/'+key):Promise<void>{
+function projectApplications(rows:Application[]){
+ const project=planExecutionSelectedProject.value
+ return rows.filter(app=>ownsApplication(app)||props.section==='applications'&&assignedToProject(app,project)).map(app=>{
+  if(!ownsApplication(app))return {...app,repository:undefined,repository_id:'',workflows:[]}
+  const workflows=app.workflows?.filter(flow=>(!flow.project_id||flow.project_id===project)&&(!flow.application_id||flow.application_id===app.id))
+  return {...app,workflows}
+ })
+}
+function readResourceList<T>(key:string,field:string,target:Ref<T[]>,permission:string|string[],path='/'+key,select?:(rows:T[])=>T[]):Promise<void>{
  const permissions=Array.isArray(permission)?permission:[permission]
  if(!auth.canAny(permissions)){target.value=[];delete resourceReady.value[key];return Promise.resolve()}
  const scope=JSON.stringify([resourceScopeKey(),props.section,releaseView.value]),existing=resourceRequests.get(key)
@@ -1596,18 +1550,22 @@ function readResourceList<T>(key:string,field:string,target:Ref<T[]>,permission:
    if(!result)return
    const {data}=result
    if(current()){
-    target.value=data[field]||[]
-    if(key==='applications'&&props.section==='applications')applicationDomains.value=(data as {application_domains?:Record<string,DomainSummary>}).application_domains||{}
+    const rows=data[field]||[]
+    target.value=select?select(rows):rows.filter(row=>!row||typeof row!=='object'||!('project_id' in row)||!row.project_id||row.project_id===planExecutionSelectedProject.value)
+    if(key==='applications'&&props.section==='applications'){
+     const domains=(data as {application_domains?:Record<string,DomainSummary>}).application_domains||{}
+     applicationDomains.value=Object.fromEntries(applications.value.filter(app=>ownsApplication(app)&&domains[app.id]).map(app=>[app.id,domains[app.id]]))
+    }
     resourceReady.value[key]=true;delete resourceErrors.value[key];if(key===props.section)resourceLoadedScope=resourceScopeKey()
    }
   }catch(error){if(current()){resourceErrors.value[key]=apiErrorMessage(error);if(key===props.section)resourceLoadedScope=''}}
-  finally{const request=resourceRequests.get(key);if(request?.controller===controller){const again=current()&&request.again;resourceRequests.delete(key);delete resourcePending.value[key];if(again)void readResourceList(key,field,target,permission,path)}}
+  finally{const request=resourceRequests.get(key);if(request?.controller===controller){const again=current()&&request.again;resourceRequests.delete(key);delete resourcePending.value[key];if(again)void readResourceList(key,field,target,permission,path,select)}}
  })()
  resourceRequests.set(key,{scope,controller,promise,again:false})
  return promise
 }
 const resourceReaders:Record<string,()=>Promise<void>>={
- applications:()=>readResourceList('applications','applications',applications,'application.read'),
+ applications:()=>readResourceList('applications','applications',applications,'application.read','/applications',projectApplications),
  repositories:()=>readResourceList('repositories','repositories',repositories,'repository.read'),
  'git-credentials':()=>readResourceList('git-credentials','credentials',credentials,'credential.read'),
  'build-plans':()=>readResourceList('build-plans','build_plans',buildPlans,'build_plan.read'),
@@ -1740,7 +1698,6 @@ function create(){
  formOpen.value=true
 }
 function createApplicationRepository(){
- if(sharedApplicationEditing.value)return
  if(saving.value||!auth.canAny(['repository.create']))return
  // 只切换仓库子表单，应用草稿和编辑中的应用 ID 保持不变。
  Object.assign(repoForm,{name:'',provider:'github',clone_url:'',default_branch:'main',auth_type:'none',username:'',credential_id:'',api_credential_id:'',allow_insecure_http:false})
@@ -1760,8 +1717,7 @@ function createRepositoryCredential(target:'git'|'api'){
 }
 function repositoryCredentialSaved(credential:Credential){
  if(!credentialInProject(credential))return
- if(applicationOwnerEditing.value&&creatingApplicationRepository.value)applicationOwnerCredentials.value=[credential,...applicationOwnerCredentials.value.filter(item=>item.id!==credential.id)]
- else credentials.value=[credential,...credentials.value.filter(item=>item.id!==credential.id)]
+ credentials.value=[credential,...credentials.value.filter(item=>item.id!==credential.id)]
  // 保存过程中若仓库上下文已关闭或改变，只更新列表，不改写其他仓库草稿。
  if(!credentialCreation.open||formSection.value!=='repositories'||credential.provider!==repoForm.provider)return
  if(credentialCreation.target==='api'){
@@ -1772,6 +1728,7 @@ function repositoryCredentialSaved(credential:Credential){
 }
 function edit(row:ResourceRecord){
  if(saving.value||testing.value||!canOpenResourceForm(true))return
+ if(props.section==='applications'&&!ownsApplication(row as Application))return
  resetResourceForm()
  editingID.value=String(row.id)
  selectedWorkflowTemplateID.value=''
@@ -1808,7 +1765,6 @@ async function save(){
   if(section==='applications'){
    if(!validApplicationName(appForm.name)){message.error('应用名必须以小写英文字母开头，只能使用小写英文字母和单个下划线');return}
    if(!appForm.repository_id){message.error('请选择代码仓库');return}
-   if(sharedApplicationEditing.value&&(appForm.repository_id!==editingApplication.value?.repository_id||selectedWorkflowTemplateID.value)){message.error('资源关联由所属项目管理');return}
    endpoint=editingID.value?`/applications/${editingID.value}`:'/applications'
    const selection=editingID.value?selectedWorkflowTemplateID.value:appForm.workflow_template_id
    pendingWorkflow=availableWorkflowTemplates.value.find(item=>item.id===selection)
@@ -1858,7 +1814,7 @@ async function save(){
   if(!request.current())return
   if(section==='applications'&&resourceID&&pendingWorkflowTemplateID){
    const source=pendingWorkflow?.sourceWorkflow
-   if(pendingWorkflow?.revision&&!applicationOwnerEditing.value){
+   if(pendingWorkflow?.revision){
     const id=source?.id||pendingWorkflowTemplateID
     await client.post('/workflows/'+encodeURIComponent(id)+'/applications',{source_application_id:source?.application_id,revision:pendingWorkflow.revision,application_ids:[resourceID]},request.options)
    }else{
@@ -1869,8 +1825,7 @@ async function save(){
   const savedRepository=section==='repositories'?(response.data as {repository?:Repository}).repository:undefined
   let completionRevision=resourceFormRevision
   if(creatingApplicationRepository.value&&savedRepository){
-   if(applicationOwnerEditing.value)applicationOwnerRepositories.value=[savedRepository,...applicationOwnerRepositories.value.filter(item=>item.id!==savedRepository.id)]
-   else repositories.value=[savedRepository,...repositories.value.filter(item=>item.id!==savedRepository.id)]
+   repositories.value=[savedRepository,...repositories.value.filter(item=>item.id!==savedRepository.id)]
    appForm.repository_id=savedRepository.id
    creatingApplicationRepository.value=false
    message.success(t('applicationForm.repositoryCreated'))
@@ -1887,7 +1842,7 @@ async function save(){
 }
 
 function openWorkflowPicker(){
- if(saving.value||testing.value||!editingID.value||!formOpen.value||!canUseResourceForm()||sharedApplicationEditing.value)return
+ if(saving.value||testing.value||!editingID.value||!formOpen.value||!canUseResourceForm()||!editingApplication.value||!ownsApplication(editingApplication.value))return
  workflowPickerOpen.value=true
 }
 function cancelWorkflowPicker(){
@@ -2014,7 +1969,7 @@ function confirmResourceStatus(row:Pick<Application|Repository,'id'|'name'|'is_a
  if(!['applications','repositories'].includes(section)||resourceStatusDialog||resourceMutationID.value)return
  const permission=section==='applications'?'application.update':'repository.update'
  const current=()=>{
-  const rows=section==='applications'?applications.value:repositories.value
+  const rows=section==='applications'?applications.value.filter(ownsApplication):repositories.value
   return !planExecutionDisposed&&props.section===section&&scope===resourceScopeKey()&&resourceLoadedScope===scope&&auth.user?.project_id===projectID&&Boolean(projectID)&&auth.canAny([permission])&&rows.some(item=>item.id===id)
  }
  if(!current())return
@@ -2510,6 +2465,13 @@ function currentPlanExecutionScope(scope:PlanExecutionScope){
 }
 function resetPlanExecutionScope(){
  planExecutionEpoch++
+ if(props.section==='release-plans'){
+  runListController?.abort();runQueryRevision++;runListLoading.value=false
+  executionController?.abort();executionRevision++;executionDrawerLoading.value=false
+  requestedRunRequestID='';revealedRunID='';detachedRun.value=null;executionDrawer.value=null
+  runs.value=[];runTotal.value=0;runDrawerEntryID.value='';expandedRunIDs.value=[];expandedExecutionIDs.value=[];selectedRunID.value=''
+  releasePlans.value=[];applications.value=[];releasePlanResources.open=false
+ }
  resetPlanExecution()
  for(const controller of planExecutionRequests)controller.abort()
  planExecutionRequests.clear()
@@ -2953,11 +2915,12 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
       <div v-if="column.key==='application'" class="apps-identity">
         <span class="apps-mark"><Boxes :size="18"/></span>
         <div class="apps-identity-copy">
-          <div class="apps-title"><a-tooltip :title="card.application.name" :mouse-enter-delay="0.1"><button class="resource-name" @click="toggleApplicationDetails(card, 'workflows')">{{ card.application.name }}</button></a-tooltip><span v-if="!card.application.is_active" class="apps-inactive">{{ t('applicationCard.inactive') }}</span></div>
+          <div class="apps-title"><template v-if="card.assigned"><strong>{{ card.application.name }}</strong><span class="edo-tag">{{ t('applicationAssignment.fromAssignment') }}</span></template><a-tooltip v-else :title="card.application.name" :mouse-enter-delay="0.1"><button class="resource-name" @click="toggleApplicationDetails(card, 'workflows')">{{ card.application.name }}</button></a-tooltip><span v-if="!card.application.is_active" class="apps-inactive">{{ t('applicationCard.inactive') }}</span></div>
           <ApplicationDomainSummary v-if="applicationDomains[card.application.id]?.bindings?.length || applicationDomains[card.application.id]?.lifetime?.expires_at" :summary="applicationDomains[card.application.id]"/>
           <a-tooltip v-if="card.application.description || !(applicationDomains[card.application.id]?.bindings?.length || applicationDomains[card.application.id]?.lifetime?.expires_at)" :title="card.application.description" :mouse-enter-delay="0.1"><p class="apps-description">{{ card.application.description||t('applicationCard.noDescription') }}</p></a-tooltip>
         </div>
       </div>
+      <span v-else-if="card.assigned">—</span>
       <a-tooltip v-else-if="column.key==='repository'" :title="card.repository?.name" :mouse-enter-delay="0.1"><button type="button" class="apps-link apps-repository" :disabled="!card.repository||!auth.canAny(['repository.read'])" @click="openApplicationLink(card)"><GitBranch :size="14"/><span>{{ card.repository?.name||(card.application.repository_id?t('applicationCard.repository'):t('applicationCard.unbound')) }}</span><ArrowUpRight v-if="card.repository&&auth.canAny(['repository.read'])" :size="12"/></button></a-tooltip>
       <div v-else-if="column.key==='run'" class="apps-run">
         <a-tooltip :title="card.run?.commit_message" :mouse-enter-delay="0.1"><button type="button" class="apps-run-title" :disabled="!card.run" @click="openApplicationLatestRun(card)"><span>{{ card.run ? (card.run.commit_message?.trim() || t('applicationCard.noCommitMessage')) : t('applicationCard.noRun') }}</span><ArrowUpRight v-if="card.run" :size="13"/></button></a-tooltip>
@@ -3043,7 +3006,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
           <div v-else class="apps-empty-inline"><Workflow :size="20"/><span>{{ t('applicationCard.noWorkflows') }}</span></div>
         </template>
         <template v-else-if="applicationDetailTab(card.application.id)==='versions'">
-          <ApplicationVersions v-if="canReadVersions" :key="resourceScopeKey()+card.application.id" :application-i-d="card.application.id" :current-i-ds="card.deploymentInstances.map(item=>item.id)" :workflows="card.application.workflows||[]" :can-promote="canPromoteVersions&&card.application.is_active" :can-rollback="canControlDeployments&&!card.shared" @rollback="rollbackApplicationVersion" @promoted="queueDeliveryRefresh"/>
+          <ApplicationVersions v-if="canReadVersions" :key="resourceScopeKey()+card.application.id" :application-i-d="card.application.id" :current-i-ds="card.deploymentInstances.map(item=>item.id)" :workflows="card.application.workflows||[]" :can-promote="canPromoteVersions&&card.application.is_active" :can-rollback="canControlDeployments" @rollback="rollbackApplicationVersion" @promoted="queueDeliveryRefresh"/>
         </template>
         <DeliveryVariablesView v-else-if="applicationDetailTab(card.application.id)==='environment'" :key="card.application.id" :application-id="card.application.id" :application-name="card.application.name" :initial-host-group="applicationConfigGroup" @host-group-change="applicationConfigGroup=$event"/>
         <div v-else class="apps-deployments">
@@ -3382,16 +3345,16 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 <a-drawer :open="formOpen" :title="creatingApplicationRepository?t('applicationForm.createRepository'):props.section==='applications'?(editingID?'编辑应用':'创建应用'):(editingID?'编辑配置':'新建配置')" width="min(700px, 100vw)" :closable="!saving&&!testing" :mask-closable="!saving&&!testing" :keyboard="!saving&&!testing" @close="closeForm"><a-form layout="vertical">
 <template v-if="formSection==='applications'">
  <section class="application-form-section">
-  <header><strong>应用信息</strong><ResourceLoadStatus v-if="applicationOwnerEditing" :errors="applicationOwnerErrors" :pending="applicationOwnerPending" :labels="resourceLabels" @retry="loadApplicationOwnerResources" /></header>
+  <header><strong>应用信息</strong></header>
   <div class="form-grid">
    <a-form-item label="应用名称" required><a-input v-model:value="appForm.name" :maxlength="128" placeholder="例如 order_service"/><small class="field-hint">应用名同时作为镜像仓库名；以小写英文字母开头，仅使用小写英文字母和单个下划线。</small></a-form-item>
    <a-form-item label="说明"><a-input v-model:value="appForm.description"/></a-form-item>
-   <a-form-item class="span2" label="代码仓库" required :extra="sharedApplicationEditing?'资源关联由所属项目管理':undefined" :help="applicationOwnerErrors.repositories||undefined" :validate-status="applicationOwnerErrors.repositories?'error':undefined">
+   <a-form-item class="span2" label="代码仓库" required>
     <div class="resource-picker">
-     <a-select v-model:value="appForm.repository_id" :loading="applicationOwnerPending.repositories" :disabled="sharedApplicationEditing||applicationOwnerPending.repositories" show-search option-filter-prop="label" :options="repositoryOptions">
+     <a-select v-model:value="appForm.repository_id" show-search option-filter-prop="label" :options="repositoryOptions">
       <template #option="{label,details}"><span class="resource-option"><strong>{{ label }}</strong><small v-for="detail in details" :key="detail">{{ detail }}</small></span></template>
      </a-select>
-     <a-button v-if="!sharedApplicationEditing&&auth.canAny(['repository.create'])" class="resource-create" :aria-label="t('applicationForm.createRepository')" :title="t('applicationForm.createRepository')" @click="createApplicationRepository"><Plus :size="16"/></a-button>
+     <a-button v-if="auth.canAny(['repository.create'])" class="resource-create" :aria-label="t('applicationForm.createRepository')" :title="t('applicationForm.createRepository')" @click="createApplicationRepository"><Plus :size="16"/></a-button>
     </div>
    </a-form-item>
   </div>
@@ -3399,7 +3362,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
  <section class="application-form-section application-workflow-association" :aria-label="editingID?'已关联流水线':'关联流水线'">
   <header>
    <div><strong class="workflow-association-heading">{{ editingID?'已关联流水线':'关联流水线' }}<span v-if="editingID&&editingApplication?.workflows" class="workflow-association-count">{{editingApplication.workflows.length}} 条</span></strong></div>
-   <a-button v-if="editingID&&!sharedApplicationEditing&&!workflowPickerOpen&&!selectedWorkflowTemplateID&&auth.canAny(['workflow.read'])&&auth.canAny(['workflow.create'])" type="link" size="small" :disabled="saving||testing" @click="openWorkflowPicker"><Plus :size="15"/>添加流水线</a-button>
+   <a-button v-if="editingID&&!workflowPickerOpen&&!selectedWorkflowTemplateID&&auth.canAny(['workflow.read'])&&auth.canAny(['workflow.create'])" type="link" size="small" :disabled="saving||testing" @click="openWorkflowPicker"><Plus :size="15"/>添加流水线</a-button>
   </header>
   <template v-if="editingID">
    <div v-if="editingApplication?.workflows?.length" class="workflow-association-list">
@@ -3417,8 +3380,8 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
    <a-alert v-else type="warning" show-icon message="流水线信息暂不可用，请刷新后重试"/>
    <div v-if="workflowPickerOpen||selectedWorkflowTemplateID" class="workflow-association-add">
     <header><strong>添加流水线</strong><a-tag v-if="selectedWorkflowTemplateID" color="processing">待保存</a-tag><a-button type="text" size="small" :disabled="saving||testing" @click="cancelWorkflowPicker">取消添加</a-button></header>
-    <a-form-item label="选择要添加的流水线" :help="applicationOwnerErrors['workflow-templates']||undefined" :validate-status="applicationOwnerErrors['workflow-templates']?'error':undefined">
-     <a-select v-model:value="selectedWorkflowTemplateID" allow-clear show-search option-filter-prop="label" :loading="applicationOwnerPending['workflow-templates']" :disabled="saving||testing||applicationOwnerPending['workflow-templates']||!availableWorkflowTemplates.length" :placeholder="availableWorkflowTemplates.length?'选择已启用的流水线':'没有可添加的已启用流水线'" :options="workflowChoices"/>
+    <a-form-item label="选择要添加的流水线">
+     <a-select v-model:value="selectedWorkflowTemplateID" allow-clear show-search option-filter-prop="label" :disabled="saving||testing||!availableWorkflowTemplates.length" :placeholder="availableWorkflowTemplates.length?'选择已启用的流水线':'没有可添加的已启用流水线'" :options="workflowChoices"/>
     </a-form-item>
    </div>
   </template>
@@ -3518,7 +3481,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
  </div>
 </template>
 </a-drawer>
-<GitCredentialDrawer v-model:open="credentialCreation.open" :provider="credentialCreation.provider" :auth-type="credentialCreation.authType" :project-id="applicationOwnerEditing&&creatingApplicationRepository?applicationOwnerProjectID:undefined" lock-context @saved="repositoryCredentialSaved"/>
+<GitCredentialDrawer v-model:open="credentialCreation.open" :provider="credentialCreation.provider" :auth-type="credentialCreation.authType" lock-context @saved="repositoryCredentialSaved"/>
 <ApplicationTemplateMarket v-if="templateMarketOpen&&canUseMarket&&section==='applications'" :application-id="deliveryApplicationID" :applications="applications" :templates="workflowTemplates" :templates-pending="resourcePending['workflow-templates']" :templates-error="resourceErrors['workflow-templates']" :can-configure="canConfigureDelivery" @retry="retryResourceReads(['workflow-templates'])" @close="templateMarketOpen=false" @configure="configureDelivery" @created="deliveryCreated"/>
 <DeliveryWorkflowDrawer v-model:open="deliveryOpen" :application-id="deliveryApplicationID" :application-name="applications.find(item=>item.id===deliveryApplicationID)?.name" :initial-name="deliveryWorkflowName" :initial-kind="typeof route.query.delivery_kind==='string'?route.query.delivery_kind as DeliveryKind:undefined" :initial-cluster="typeof route.query.cluster==='string'?route.query.cluster:undefined" :initial-namespace="typeof route.query.namespace==='string'?route.query.namespace:undefined" :initial-workload="typeof route.query.workload==='string'?route.query.workload:undefined" :initial-container="typeof route.query.container==='string'?route.query.container:undefined" @created="deliveryCreated"/>
 <DeploymentRollbackModal v-model:open="rollbackDialog.open" :sourceID="rollbackDialog.sourceID" :records="deployments" :canExecute="canReadDeployments&&canControlDeployments" @accepted="acceptRollbackRecord" @completed="completeRollbackRecord"/>

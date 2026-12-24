@@ -242,14 +242,24 @@ func TestApplicationDomainHTTPPermissionsAndLifetime(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := "/applications/" + shared
-	request(userCookie, http.MethodGet, base+"/domain", nil, http.StatusForbidden)
-	request(userCookie, http.MethodPut, base+"/lifetime", input, http.StatusForbidden)
-	request(userCookie, http.MethodGet, base+"/workflows/"+wf.ID+"/domains", nil, http.StatusForbidden)
-	request(userCookie, http.MethodDelete, base+"/domain", map[string]string{"id": uuid.NewString()}, http.StatusForbidden)
-	request(f.cookie, http.MethodPut, base+"/lifetime", input, http.StatusConflict)
+	request(userCookie, http.MethodGet, base+"/domain", nil, http.StatusNotFound)
+	request(userCookie, http.MethodPut, base+"/lifetime", input, http.StatusNotFound)
+	request(userCookie, http.MethodGet, base+"/workflows/"+wf.ID+"/domains", nil, http.StatusNotFound)
+	request(userCookie, http.MethodDelete, base+"/domain", map[string]string{"id": uuid.NewString()}, http.StatusNotFound)
+	request(f.cookie, http.MethodPut, base+"/lifetime", input, http.StatusNotFound)
+	saveLifetime := func(want int) {
+		t.Helper()
+		response := deliveryVariableProjectRequest(t, stream, f.cookie, http.MethodPut, base+"/lifetime", database.GlobalDefaultProjectID(), input)
+		if response.Code != want {
+			t.Fatalf("原项目更新生命周期失败: got=%d want=%d body=%s", response.Code, want, response.Body.String())
+		}
+		assertOperationsRedacted(t, response, "mock-api-token", "mock-admin-key", "mock-webhook-secret", "mock-signing-key", "SQLSTATE", "record not found")
+	}
+	saveLifetime(http.StatusConflict)
 	ownerChannel := f.createChannel(t, "owner-channel")
 	input.ChannelIDs = []string{ownerChannel}
-	request(f.cookie, http.MethodPut, base+"/lifetime", input, http.StatusOK)
+	request(f.cookie, http.MethodPut, base+"/lifetime", input, http.StatusNotFound)
+	saveLifetime(http.StatusOK)
 	var saved model.ApplicationLifetime
 	if err := f.db.First(&saved, "application_id = ?", shared).Error; err != nil || saved.ProjectID != database.GlobalDefaultProjectID() || saved.UpdatedBy != admin.ID {
 		t.Fatalf("超管未写入应用原件: %+v %v", saved, err)

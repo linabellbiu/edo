@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ownsProjectApplication } from '@/utils/applicationProject'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { message, Modal } from 'ant-design-vue'
@@ -169,7 +170,7 @@ async function openLink(row: Row) {
     const { data } = await client.get<{ applications: Application[] }>('/applications', options(context, signal))
     if (!current(context) || signal.aborted) return
     linkChoices.value = (data.applications || []).filter(app =>
-      !app.is_shared && (app.owner_project_id || app.project_id) === value.project_id && !value.applications.has(app.id),
+      ownsProjectApplication(app, value.project_id) && !value.applications.has(app.id),
     )
   } catch (cause) {
     if (!signal.aborted && current(context)) linkError.value = apiErrorMessage(cause)
@@ -279,7 +280,7 @@ async function refresh() {
       options(context, signal),
     )
     if (!signal.aborted && request === revision && current(context))
-      entries.value = data.workflows || []
+      entries.value = (data.workflows || []).filter(item => item.project_id === selectedProject.value)
   } catch (cause) {
     if (!signal.aborted && request === revision && current(context)) {
       clear()

@@ -42,6 +42,11 @@ func projectScope(service *access.Service, logger *slog.Logger) gin.HandlerFunc 
 		domainList := path == "/dns/domains" && c.Request.Method == http.MethodGet && id != ""
 		business := registration || domainList || sharedCreate || path == "/sql-changes" || strings.HasPrefix(path, "/sql-changes/") || path == "/delivery-variables" || strings.HasPrefix(path, "/delivery-variables/") || path == "/application-databases" || strings.HasPrefix(path, "/application-databases/") || path == "/environment-policies" || strings.HasPrefix(path, "/environment-policies/")
 		business = business || path == "/project-resource-transfers" || strings.HasPrefix(path, "/project-resource-transfers/") || path == "/hosts/workflows"
+		// 项目目录和关联操作使用当前项目；项目列表、授权等管理入口仍保留平台上下文。
+		switch strings.TrimPrefix(c.FullPath(), "/api/v1") {
+		case projectResourcesPath, projectResourceAssociationPath:
+			business = true
+		}
 		for _, prefix := range []string{"/settings/build-agents", "/delivery-defaults", "/git-credentials", "/repositories", "/applications", "/workflows", "/workflow-templates", "/workflow-presets", "/workflow-runtime-versions", "/build-plans", "/image-registries", "/deployment-plans", "/release-plans", "/pipeline-runs", "/artifacts", "/deployments", "/notification-channels", "/notifications", "/schedules", "/tasks", "/events", "/assistant"} {
 			if path == prefix || strings.HasPrefix(path, prefix+"/") {
 				business = true

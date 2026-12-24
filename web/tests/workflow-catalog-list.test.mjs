@@ -187,6 +187,18 @@ test('默认列出所有可见模板及应用流水线，仅调用流水线查�
     h.requests.every((r) => r.options.headers['X-EDO-Project-ID'] === 'a'),
   )
 })
+test('超管在当前项目只看到本项目流水线，外项目关联记录不进入应用列表', async t => {
+  const h = harness({get: () => ({data: {workflows: [
+    template,
+    {...template, project_id: 'b', id: 'foreign'},
+    {...application, project_id: 'b', id: 'foreign-linked', workflow_template_id: template.id},
+  ]}})})
+  t.after(h.stop)
+  h.auth.user.is_superuser = true
+  await h.state.refresh()
+  assert.deepEqual(h.state.rows.value.map(row => row.resource_id), [template.id])
+  assert.equal(h.state.rows.value[0].applications.size, 0)
+})
 test('同一流水线按标识聚合多个应用，按第二个应用搜索仍然编辑同一份定义', async t => {
   const h = harness()
   t.after(h.stop)
@@ -210,6 +222,7 @@ test('批量关联只提交同项目未关联应用，保留原始版本，切�
     return { data: { applications: [
       { id: 'app', project_id: 'a' }, { id: 'other', project_id: 'b' },
       { id: 'assigned', project_id: 'a', owner_project_id: 'b', is_shared: true },
+      { id: 'stale', project_id:'a', access_project_id:'b' },
       { id: 'second', project_id: 'a' }, { id: 'third', project_id: 'a' },
     ] } }
   } })

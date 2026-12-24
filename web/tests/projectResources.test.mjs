@@ -8,9 +8,9 @@ const settle = async () => { await vue.nextTick(); await new Promise(resolve => 
 const deferred = () => { let resolve; const promise = new Promise(yes => { resolve = yes }); return { promise, resolve } }
 const item = (overrides = {}) => ({ kind: 'application', id: 'app-a', name: '订单应用', owner_project_id: 'default-project', association: 'owned', revision: 'revision-a', can_change: true, ...overrides })
 const snapshot = (overrides = {}) => ({ project_id: 'default-project', kinds: [{ kind: 'application', label: '应用', count: 1 }], resources: [item()], total: 1, page: 1, page_size: 10, ...overrides })
-async function harness(t, { get, put, superuser = false, translate = key => key } = {}) {
- const requests = [], events = [], notifications = [], unmounts = [], window = new EventTarget(), storage = { project: 'current-project' }
- const auth = vue.reactive({ authorizationState: 'ready', user: { id: 'operator', department_id: 'department-a', project_id: 'current-project', is_superuser: superuser, permissions: [] }, canAny() { return this.user?.is_superuser } })
+async function harness(t, { get, put, superuser = false, selected = 'default-project', translate = key => key } = {}) {
+ const requests = [], events = [], notifications = [], unmounts = [], window = new EventTarget(), storage = { project: selected }
+ const auth = vue.reactive({ authorizationState: 'ready', user: { id: 'operator', department_id: 'department-a', project_id: selected, is_superuser: superuser, permissions: ['project.resource.read'] }, canAny(codes) { return this.user?.is_superuser || codes.some(code => this.user.permissions.includes(code)) } })
  const props = vue.reactive({ open: true, project: { id: 'default-project', name: '默认项目' } })
  const client = {
   async get(path, options) { requests.push({ method: 'get', path, options }); return get ? get(path, options) : { data: snapshot() } },
@@ -29,13 +29,21 @@ async function harness(t, { get, put, superuser = false, translate = key => key 
  return { state, props, auth, requests, events, notifications, storage, window, stop }
 }
 const writes = h => h.requests.filter(request => request.method === 'put')
-test('默认项目按准确目标读取并取消关联，当前项目权限不误拦其他项目且不迁移或删除资源', async t => {
+test('切到其他项目后不得读取默认项目资源，超管也需要切换项目', async t => {
+ const h = await harness(t, { superuser: true, selected:'other' })
+ await h.state.load()
+ assert.deepEqual(h.requests, [])
+ assert.deepEqual(h.state.rows.value, [])
+})
+test('默认项目按当前身份读取并取消关联，不迁移或删除资源', async t => {
  const h = await harness(t)
  assert.equal(h.requests[0].path, '/projects/default-project/resources'); assert.equal(h.requests.length, 1)
  h.state.requestAssociation(h.state.rows.value[0]); assert.equal(h.state.confirmation.value.projectName, '默认项目'); assert.equal(writes(h).length, 0)
  await h.state.saveAssociation()
  assert.equal(writes(h)[0].path, '/projects/default-project/resources/application/app-a/association')
- assert.deepEqual(writes(h)[0].body, { associated: false, revision: 'revision-a' }); assert.equal(h.auth.user.project_id, 'current-project'); assert.equal(h.storage.project, 'current-project')
+ assert.equal(h.requests[0].options.headers['X-EDO-Project-ID'], 'default-project')
+ assert.equal(writes(h)[0].options.headers['X-EDO-Project-ID'], 'default-project')
+ assert.deepEqual(writes(h)[0].body, { associated: false, revision: 'revision-a' }); assert.equal(h.auth.user.project_id, 'default-project'); assert.equal(h.storage.project, 'default-project')
  assert.deepEqual(h.notifications, ['projectResources.removedSuccess']); assert.deepEqual(h.events.find(x => x.name === 'changed'), { name: 'changed', value: 'default-project' })
 })
 test('恢复和取消额外分配都固定准确关联，服务端无修改权限的行不能发请求', async t => {
@@ -83,7 +91,7 @@ test('身份、目标项目、全局范围、关闭和卸载取消旧读写，�
 })
 test('等价身份同步不清理确认，响应项目不匹配时不显示其他项目数据', async t => {
  const h = await harness(t); h.state.requestAssociation(h.state.rows.value[0]); const before = h.requests.length
- h.auth.user = { ...h.auth.user, permissions: [] }; h.window.dispatchEvent(new Event('edo:projects-changed')); await settle()
+ h.auth.user = { ...h.auth.user, permissions: [...h.auth.user.permissions] }; h.window.dispatchEvent(new Event('edo:projects-changed')); await settle()
  assert.equal(h.props.open,true); assert.ok(h.state.confirmation.value); assert.equal(h.requests.length,before)
  const invalid = await harness(t, { get: async () => ({ data: snapshot({ project_id: 'wrong' }) }) }); assert.equal(invalid.state.rows.value.length,0); assert.equal(invalid.state.error.value,'projectResources.contextChanged')
 })

@@ -3,6 +3,8 @@ package httpapi
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"edo/internal/database"
@@ -119,5 +121,71 @@ func TestWorkflowAssociationHTTP(t *testing.T) {
 	create("fifth", http.StatusCreated)
 	if err := db.First(&independent, "uuid = ?", independent.ID).Error; err != nil || independent.WorkflowTemplateID == "" || independent.WorkflowTemplateID == definition {
 		t.Fatal("新建应用关联错误", err)
+	}
+}
+
+// 同一超管会话同时有两个项目的管理权限，资源范围仍取本次请求选中的项目。
+func TestProjectWorkflowScopeWithAssignedApplication(t *testing.T) {
+	f, admin, defaultProject := newApplicationSharingFixture(t)
+	call := func(project, method, path string, input any, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		response := deliveryVariableProjectRequest(t, f, admin, method, path, project, input)
+		if response.Code != want {
+			t.Fatalf("%s %s project=%s got=%d want=%d %.240s", method, path, project, response.Code, want, response.Body.String())
+		}
+		return response
+	}
+	type resources struct{ project, repo, app, template string }
+	create := func(project, name string) resources {
+		t.Helper()
+		repo := operationsID(t, call(project, http.MethodPost, "/repositories", map[string]any{
+			"name": name, "provider": "generic", "clone_url": "https://git.example.com/" + name + ".git", "auth_type": "none",
+		}, http.StatusCreated), "repository")
+		app := operationsID(t, call(project, http.MethodPost, "/applications", map[string]any{
+			"name": name, "repository_id": repo, "poll_interval_seconds": 60,
+		}, http.StatusCreated), "application")
+		template := operationsID(t, call(project, http.MethodPost, "/workflow-templates", workflowTemplateRequest{
+			SchemaVersion: model.WorkflowSchemaVersion, Name: name, Activate: true,
+			Source: model.WorkflowNode{ID: "source", Type: model.WorkflowNodeTrigger, Name: "代码源", Config: model.WorkflowNodeConfig{Events: []string{"manual"}}},
+			Stages: []model.WorkflowStage{{ID: "check", Name: "审核", Tasks: []model.WorkflowNode{{ID: "manual", Type: model.WorkflowNodeManual, Name: "人工放行"}}}},
+		}, http.StatusCreated), "workflow_template")
+		return resources{project, repo, app, template}
+	}
+	primary := create(defaultProject, "default_scope")
+	other := create(f.project.ID, "ordinary_scope")
+	assignApplicationInputFixture(t, f, sharedApplicationInputContext(f, defaultProject), primary.app)
+	check := func(current, foreign resources) {
+		t.Helper()
+		link := func(template, app string, want int) {
+			t.Helper()
+			call(current.project, http.MethodPost, "/workflows/"+template+"/applications", map[string]any{
+				"application_ids": []string{app}, "revision": 1,
+			}, want)
+		}
+		link(foreign.template, current.app, http.StatusNotFound)
+		link(current.template, foreign.app, http.StatusNotFound)
+		call(current.project, http.MethodPost, "/applications", map[string]any{
+			"name": "cross_project_creation", "repository_id": current.repo, "source_workflow": map[string]any{"id": foreign.template, "revision": 1},
+		}, http.StatusNotFound)
+		link(current.template, current.app, http.StatusOK)
+		for _, path := range []string{"/workflow-templates", "/workflows", "/applications"} {
+			data := call(current.project, http.MethodGet, path, nil, http.StatusOK).Body.String()
+			if !strings.Contains(data, current.template) || strings.Contains(data, foreign.template) || strings.Contains(data, foreign.repo) || strings.Contains(data, "cross_project_creation") {
+				t.Fatalf("%s 返回的流水线或仓库超出当前项目 %s", path, current.project)
+			}
+		}
+		call(current.project, http.MethodGet, "/workflow-templates/"+current.template, nil, http.StatusOK)
+		call(current.project, http.MethodGet, "/workflow-templates/"+foreign.template, nil, http.StatusNotFound)
+		call(current.project, http.MethodGet, "/applications/"+foreign.app+"/workflows", nil, http.StatusNotFound)
+		call(current.project, http.MethodPost, "/applications/"+current.app+"/workflows", workflowCreateRequest{WorkflowTemplateID: foreign.template, ExpectedTemplateRevision: 1}, http.StatusNotFound)
+	}
+	check(primary, other)
+	check(other, primary)
+	for _, expected := range []resources{primary, other} {
+		var bindings []model.ReleaseWorkflow
+		if err := f.db.Where("workflow_template_id = ?", expected.template).Find(&bindings).Error; err != nil || len(bindings) != 1 ||
+			bindings[0].ProjectID != expected.project || bindings[0].ApplicationID != expected.app {
+			t.Fatalf("流水线关联未限定在原项目: %s %v", expected.project, err)
+		}
 	}
 }

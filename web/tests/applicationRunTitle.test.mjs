@@ -78,10 +78,10 @@ function mount(t, locale, run) {
       'vue-i18n': { useI18n: () => translations.global },
       '@/utils/deploymentInstances': loadFrontend('../src/utils/deploymentInstances.ts'),
       '@/utils/gitReference': loadFrontend('../src/utils/gitReference.ts'),
-    }, globals: { document: { hidden: true } },
+    }, globals: { localStorage: { getItem: () => 'project-a' }, document: { hidden: true } },
   })
   t.after(h.stop)
-  h.state.applications.value = [{ id: 'app-current', name: '应用', workflows: [{ id: 'flow-current', name: '准确流水线', source: { type: 'trigger', config: { branch: 'main', events: ['manual'] } }, stages: [], is_active: true }], is_active: true, sync_status: 'synced' }]
+  h.state.applications.value = [{ id: 'app-current', project_id: 'project-a', name: '应用', workflows: [{ id: 'flow-current', name: '准确流水线', source: { type: 'trigger', config: { branch: 'main', events: ['manual'] } }, stages: [], is_active: true }], is_active: true, sync_status: 'synced' }]
   h.state.runs.value = run ? [{ id: 'older', application_id: 'app-current', created_at: '2026-10-01T00:00:00Z', status: 'failed', commit_message: '旧运行不能被选中' }, run] : []
   const root = element('root'), app = renderer.createApp(Host, { state: h.state })
   app.component('a-table', { props: ['columns', 'dataSource'], setup: (p, { slots }) => () => vue.h('table', p.dataSource.map(record => vue.h('tr', { 'data-application': record.application.id }, p.columns.map(column => vue.h('td', slots.bodyCell({ column, record })))))) })

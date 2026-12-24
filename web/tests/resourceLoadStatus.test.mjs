@@ -61,11 +61,7 @@ test('DevOps 工作区把读取错误保留在工具栏；应用将诊断合并�
   assert.ok(refresh.node.props.some(prop=>prop.type===7&&prop.name==='bind'&&prop.arg?.content===key&&prop.exp?.content===value),`刷新菜单保留真实 ${key}`)
  }
  assert.ok(refresh.node.props.some(prop=>prop.type===7&&prop.name==='on'&&prop.arg?.content==='retry'&&prop.exp?.content==='retryResourceReads'),'重试仍按准确资源范围执行')
- assert.equal(ownerEntries.length,1)
- const ownerEntry=ownerEntries[0]
- assert.ok(ownerEntry.node.props.some(prop=>prop.type===7&&prop.name==='if'&&prop.exp?.content==='applicationOwnerEditing'))
- assert.ok(ownerEntry.parents.some(parent=>parent.type===1&&parent.tag==='a-drawer'))
- assert.ok(ownerEntry.parents.some(parent=>parent.type===1&&parent.tag==='header'))
+ assert.equal(ownerEntries.length,0,'应用编辑不再读取其他项目的资源目录')
  for(const file of ['BuildPlanWorkspace','ReleasePlanWorkspace']){
   const workspace=readFileSync(new URL(`../src/components/${file}.vue`,import.meta.url),'utf8')
   assert.match(workspace,/<PageToolbar>\s*<slot name="toolbar-status"\s*\/>/)

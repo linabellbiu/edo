@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ownsProjectApplication } from '@/utils/applicationProject'
 import {computed,onBeforeUnmount,onMounted,reactive,ref,watch} from 'vue'
 import {useI18n} from 'vue-i18n'
 import {message} from 'ant-design-vue'
@@ -143,7 +144,7 @@ async function load(){
  try{
   const [d,p,w,b,a,infra]=await Promise.all([getDeliveryDefaults(options),client.get<{deployment_plans:DeliveryPlan[]}>('/deployment-plans',options),client.get<{workflow_templates:DeliveryTemplate[]}>('/workflow-templates',options),client.get<{build_plans:typeof builds.value}>('/build-plans',options),props.applicationId?Promise.resolve({data:{applications:[]}}):client.get<{applications:typeof applications.value}>('/applications',options),deploymentInfrastructureOptions(options.signal)])
   if(disposed||request!==epoch||scope!==identity()||!props.open)return
-  defaults.value=d;plans.value=p.data.deployment_plans;templates.value=w.data.workflow_templates;builds.value=b.data.build_plans;applications.value=a.data.applications;environments.value=infra.environments;hosts.value=infra.hosts;clusters.value=infra.clusters
+  defaults.value=d;plans.value=p.data.deployment_plans;templates.value=w.data.workflow_templates;builds.value=b.data.build_plans;applications.value=a.data.applications.filter(app=>ownsProjectApplication(app,project));environments.value=infra.environments;hosts.value=infra.hosts;clusters.value=infra.clusters
   const resourceName=props.applicationName?kubernetesResourceName(props.applicationName):''
   Object.assign(form,{application:props.applicationId||'',kind:props.initialKind&&deliveryKinds.includes(props.initialKind)?props.initialKind:'docker',name:props.initialName||'',environment:'',namespace:props.initialNamespace||'default',workload:props.initialWorkload||resourceName,container:props.initialContainer||resourceName,directory:''})
   selectKind();form.cluster=props.initialCluster||''

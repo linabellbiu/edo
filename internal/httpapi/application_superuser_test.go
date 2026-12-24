@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +16,7 @@ import (
 	"edo/internal/pipeline"
 )
 
-func TestSuperuserApplicationHTTPKeepsOwnerOperationsInAssignedProject(t *testing.T) {
+func TestSuperuserApplicationHTTPRequiresSwitchToOwnerProject(t *testing.T) {
 	f, admin, owner := newApplicationSharingFixture(t)
 	repositoryID := createRepositoryForDepartmentTest(t, f.router, admin, "superuser-owner-repository")
 	alternateRepositoryID := createRepositoryForDepartmentTest(t, f.router, admin, "superuser-alternate-repository")
@@ -27,12 +26,17 @@ func TestSuperuserApplicationHTTPKeepsOwnerOperationsInAssignedProject(t *testin
 		t.Fatal(err)
 	}
 	request := func(method, path string, payload any) *httptest.ResponseRecorder {
-		return deliveryVariableProjectRequest(t, f, admin, method, path, f.project.ID, payload)
+		t.Helper()
+		target := deliveryVariableProjectRequest(t, f, admin, method, path, f.project.ID, payload)
+		if target.Code != http.StatusNotFound {
+			t.Fatalf("分配应用后超管仍能跨项目操作: %s %s 状态 %d", method, path, target.Code)
+		}
+		return deliveryVariableProjectRequest(t, f, admin, method, path, owner, payload)
 	}
 	assertStatus := func(response *httptest.ResponseRecorder, expected int) {
 		t.Helper()
 		if response.Code != expected {
-			t.Fatalf("超管跨项目操作失败: got=%d want=%d body=%s", response.Code, expected, response.Body.String())
+			t.Fatalf("超管切回来源项目后操作失败: got=%d want=%d body=%s", response.Code, expected, response.Body.String())
 		}
 	}
 	path := "/applications/" + applicationID
@@ -65,7 +69,7 @@ func TestSuperuserApplicationHTTPKeepsOwnerOperationsInAssignedProject(t *testin
 		t.Fatalf("构建方案响应无效: %s err=%v", buildResponse.Body.String(), err)
 	}
 	created := request(http.MethodPost, path+"/delivery-workflows", map[string]any{
-		"kind": "script", "name": "超管跨项目新增关联", "build_plan_id": build.BuildPlan.ID,
+		"kind": "script", "name": "超管在本项目新增关联", "build_plan_id": build.BuildPlan.ID,
 		"target": map[string]any{"name": "超管部署位置", "platform": "ssh", "environment_id": "httpapi-deployment-environment", "host_id": "httpapi-deployment-host"},
 	})
 	assertStatus(created, http.StatusCreated)
@@ -82,23 +86,26 @@ func TestSuperuserApplicationHTTPKeepsOwnerOperationsInAssignedProject(t *testin
 		t.Fatal(err)
 	}
 	var metadata map[string]any
-	if err := json.Unmarshal(deletion.Metadata, &metadata); err != nil || deletion.ProjectID != f.project.ID || deletion.ActorUserID == nil || *deletion.ActorUserID != f.admin.ID || metadata["owner_project_id"] != owner || metadata["access_project_id"] != f.project.ID {
-		t.Fatalf("超管跨项目审计丢失实际访问范围: %+v metadata=%+v err=%v", deletion, metadata, err)
+	if err := json.Unmarshal(deletion.Metadata, &metadata); err != nil || deletion.ProjectID != owner || deletion.ActorUserID == nil || *deletion.ActorUserID != f.admin.ID || metadata["owner_project_id"] != owner || metadata["access_project_id"] != owner {
+		t.Fatalf("超管删除应用审计丢失实际访问范围: %+v metadata=%+v err=%v", deletion, metadata, err)
 	}
 }
 
 func TestSuperuserApplicationAuthorizationRejectsRevokedIdentity(t *testing.T) {
 	for _, revoke := range []string{"is_superuser", "is_active"} {
 		t.Run(revoke, func(t *testing.T) {
-			f, admin, _ := newApplicationSharingFixture(t)
+			f, admin, owner := newApplicationSharingFixture(t)
 			repositoryID := createRepositoryForDepartmentTest(t, f.router, admin, "superuser-revocation-repository")
 			applicationID := createApplicationForDepartmentTest(t, f.router, admin, "superuser_revocation", repositoryID)
-			ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{
-				UserID: f.admin.ID, ProjectID: f.project.ID, DepartmentID: f.project.DepartmentID,
+			if response := deliveryVariableProjectRequest(t, f, admin, http.MethodGet, "/applications/"+applicationID+"/workflows", f.project.ID, nil); response.Code != http.StatusNotFound {
+				t.Fatalf("超管未切换到来源项目即读取了未分配应用: %d", response.Code)
+			}
+			ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{
+				UserID: f.admin.ID, ProjectID: owner, DepartmentID: f.admin.DepartmentID, AllDepartments: true,
 			})
 			resource, err := f.deps.Pipelines.ResolveApplicationResourceAccess(ctx, applicationID)
 			if err != nil || !resource.Superuser {
-				t.Fatalf("超管无需项目分配即可解析准确应用: %+v err=%v", resource, err)
+				t.Fatalf("超管在来源项目解析应用失败: %+v err=%v", resource, err)
 			}
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
 			c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/applications/"+applicationID+"/workflows", nil).WithContext(ctx)
@@ -118,7 +125,7 @@ func TestSuperuserApplicationAuthorizationRejectsRevokedIdentity(t *testing.T) {
 			if err := authorized(ctx); err == nil {
 				t.Fatal("撤权后仍允许先前打开的持续授权入口")
 			}
-			response := deliveryVariableProjectRequest(t, f, admin, http.MethodDelete, "/applications/"+applicationID, f.project.ID, nil)
+			response := deliveryVariableProjectRequest(t, f, admin, http.MethodDelete, "/applications/"+applicationID, owner, nil)
 			if response.Code != http.StatusUnauthorized && response.Code != http.StatusForbidden && response.Code != http.StatusNotFound {
 				t.Fatalf("撤权后旧会话仍允许删除: %d %s", response.Code, response.Body.String())
 			}

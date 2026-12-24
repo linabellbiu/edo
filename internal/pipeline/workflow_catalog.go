@@ -12,7 +12,7 @@ import (
 
 var ErrWorkflowCatalogUnavailable = errors.New("读取流水线列表失败，请稍后重试")
 
-// WorkflowCatalogEntry 统一呈现当前项目内可查看的共用方案和应用流水线。
+// WorkflowCatalogEntry 统一呈现当前项目的流水线定义与应用关联记录。
 type WorkflowCatalogEntry struct {
 	ID                 string                `json:"id"`
 	Kind               string                `json:"kind"`

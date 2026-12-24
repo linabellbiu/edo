@@ -23,6 +23,8 @@ type sharedArtifactFixture struct {
 	ownerProject string
 	application  string
 	assignment   applicationassignment.Snapshot
+	sourceUserID string
+	sourceCookie *http.Cookie
 }
 
 func newSharedArtifactFixture(t *testing.T) *sharedArtifactFixture {
@@ -38,6 +40,7 @@ func newSharedArtifactFixture(t *testing.T) *sharedArtifactFixture {
 		streamBoundaryFixture: f, adminCookie: admin, ownerProject: database.DefaultProjectID(f.admin.DepartmentID),
 		application: createApplicationForDepartmentTest(t, f.router, admin, "shared_artifact_app", repo),
 	}
+	result.sourceUserID, result.sourceCookie = newSourceApplicationMember(t, f, admin, role)
 	response := deliveryVariableProjectRequest(t, f, admin, http.MethodGet, result.assignmentPath(), result.ownerProject, nil)
 	assertSharedArtifactStatus(t, response, http.StatusOK)
 	if err := json.Unmarshal(response.Body.Bytes(), &result.assignment); err != nil || result.assignment.Revision == "" {
@@ -68,7 +71,7 @@ func (f *sharedArtifactFixture) setAssignment(t *testing.T, projectIDs []string)
 func assertSharedArtifactStatus(t *testing.T, response *httptest.ResponseRecorder, want int) {
 	t.Helper()
 	if response.Code != want {
-		t.Fatalf("共享制品接口状态错误: got=%d want=%d body=%s", response.Code, want, response.Body.String())
+		t.Fatalf("制品接口状态错误: got=%d want=%d body=%s", response.Code, want, response.Body.String())
 	}
 }
 
@@ -100,7 +103,7 @@ func decodeCreatedSharedArtifact(t *testing.T, response *httptest.ResponseRecord
 	return payload.Artifact
 }
 
-func TestSharedApplicationArtifactsStayInOwnerProjectAndRevokePrecisely(t *testing.T) {
+func TestAssignedApplicationArtifactsStayInOwnerProjectAndRevokePrecisely(t *testing.T) {
 	f := newSharedArtifactFixture(t)
 	owner := func(method, path string) *httptest.ResponseRecorder {
 		return deliveryVariableProjectRequest(t, f.streamBoundaryFixture, f.adminCookie, method, path, f.ownerProject, nil)
@@ -114,40 +117,49 @@ func TestSharedApplicationArtifactsStayInOwnerProjectAndRevokePrecisely(t *testi
 	hiddenApp := createApplicationForDepartmentTest(t, f.router, f.adminCookie, "isolated_artifact_app", hiddenRepo)
 	hidden := decodeCreatedSharedArtifact(t, performArtifactUpload(t, f.router, "/api/v1/applications/"+hiddenApp+"/artifacts/upload", "private.bin", []byte("其他应用制品"), f.adminCookie))
 
-	listed := target(http.MethodGet, f.artifactsPath())
+	listed := owner(http.MethodGet, f.artifactsPath())
 	assertSharedArtifactStatus(t, listed, http.StatusOK)
 	var list struct{ Artifacts []model.Artifact }
 	if err := json.Unmarshal(listed.Body.Bytes(), &list); err != nil || len(list.Artifacts) != 1 || list.Artifacts[0].ID != shared.ID {
-		t.Fatalf("共享列表没有限定同一应用: %s err=%v", listed.Body.String(), err)
+		t.Fatalf("来源项目制品列表没有限定同一应用: %s err=%v", listed.Body.String(), err)
 	}
-	assertSharedArtifactStatus(t, target(http.MethodGet, "/artifacts/"+shared.ID), http.StatusOK)
+	assertSharedArtifactStatus(t, owner(http.MethodGet, "/artifacts/"+shared.ID), http.StatusOK)
 	downloadPath := "/artifacts/" + shared.ID + "/download"
-	downloaded := target(http.MethodGet, downloadPath)
+	downloaded := owner(http.MethodGet, downloadPath)
 	assertSharedArtifactStatus(t, downloaded, http.StatusOK)
 	if !bytes.Equal(downloaded.Body.Bytes(), original) || downloaded.Header().Get("Digest") != shared.Digest {
-		t.Fatal("共享下载未返回原项目的制品正文或摘要")
+		t.Fatal("来源项目下载未返回制品正文或摘要")
 	}
-	for _, path := range []string{"/applications/" + hiddenApp + "/artifacts", "/artifacts/" + hidden.ID, "/artifacts/" + hidden.ID + "/download"} {
+	for _, path := range []string{f.artifactsPath(), "/artifacts/" + shared.ID, downloadPath, "/applications/" + hiddenApp + "/artifacts", "/artifacts/" + hidden.ID, "/artifacts/" + hidden.ID + "/download"} {
 		assertSharedArtifactStatus(t, target(http.MethodGet, path), http.StatusNotFound)
+		assertSharedArtifactStatus(t, deliveryVariableProjectRequest(t, f.streamBoundaryFixture, f.adminCookie, http.MethodGet, path, f.project.ID, nil), http.StatusNotFound)
 	}
 
-	raw, contentType, _ := sharedArtifactMultipart(t, []byte("分配项目成员上传的原项目制品"))
-	request := httptest.NewRequest(http.MethodPost, "/api/v1"+f.artifactsPath()+"/upload", bytes.NewReader(raw))
-	request.AddCookie(f.cookie)
-	request.Header.Set("X-EDO-Project-ID", f.project.ID)
-	request.Header.Set("Content-Type", contentType)
-	response := httptest.NewRecorder()
-	f.router.ServeHTTP(response, request)
-	uploaded := decodeCreatedSharedArtifact(t, response)
+	raw, contentType, _ := sharedArtifactMultipart(t, []byte("来源项目成员上传的制品"))
+	upload := func(cookie *http.Cookie, project string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/api/v1"+f.artifactsPath()+"/upload", bytes.NewReader(raw))
+		request.AddCookie(cookie)
+		request.Header.Set("X-EDO-Project-ID", project)
+		request.Header.Set("Content-Type", contentType)
+		response := httptest.NewRecorder()
+		f.router.ServeHTTP(response, request)
+		return response
+	}
+	assertSharedArtifactStatus(t, upload(f.cookie, f.project.ID), http.StatusNotFound)
+	var count int64
+	if err := f.db.Model(&model.Artifact{}).Where("application_id = ?", f.application).Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("拒绝跨项目上传后制品数量错误: %d %v", count, err)
+	}
+	uploaded := decodeCreatedSharedArtifact(t, upload(f.sourceCookie, f.ownerProject))
 	var stored model.Artifact
 	if err := f.db.First(&stored, "uuid = ?", uploaded.ID).Error; err != nil || stored.ApplicationID != f.application ||
-		stored.ProjectID != f.ownerProject || stored.DepartmentID != f.admin.DepartmentID || stored.CreatedBy != f.user.ID {
-		t.Fatalf("共享上传没有按应用原归属和真实成员入库: %+v err=%v", stored, err)
+		stored.ProjectID != f.ownerProject || stored.DepartmentID != f.admin.DepartmentID || stored.CreatedBy != f.sourceUserID {
+		t.Fatalf("来源项目上传没有按应用原归属和真实成员入库: %+v err=%v", stored, err)
 	}
 	var build model.BuildRun
 	if err := f.db.First(&build, "uuid = ?", uploaded.BuildRunID).Error; err != nil || build.ApplicationID != f.application ||
-		build.ProjectID != f.ownerProject || build.DepartmentID != f.admin.DepartmentID || build.CreatedBy != f.user.ID {
-		t.Fatalf("共享上传的构建记录归属或成员不准确: %+v err=%v", build, err)
+		build.ProjectID != f.ownerProject || build.DepartmentID != f.admin.DepartmentID || build.CreatedBy != f.sourceUserID {
+		t.Fatalf("来源项目上传的构建记录归属或成员不准确: %+v err=%v", build, err)
 	}
 
 	projectPath := "/projects/" + f.project.ID
@@ -183,7 +195,7 @@ func TestSharedApplicationArtifactsStayInOwnerProjectAndRevokePrecisely(t *testi
 }
 
 func TestSharedArtifactUploadCancelOrRevocationLeavesNoRows(t *testing.T) {
-	for _, trigger := range []string{"取消请求", "撤销应用分配"} {
+	for _, trigger := range []string{"取消请求", "撤销上传权限"} {
 		t.Run(trigger, func(t *testing.T) {
 			f := newSharedArtifactFixture(t)
 			type state struct {
@@ -209,8 +221,8 @@ func TestSharedArtifactUploadCancelOrRevocationLeavesNoRows(t *testing.T) {
 				entered: make(chan struct{}), release: make(chan struct{}), closed: make(chan struct{}), ctx: ctx}
 			req := httptest.NewRequest(http.MethodPost, "/api/v1"+f.artifactsPath()+"/upload", body).WithContext(ctx)
 			req.ContentLength = int64(len(raw))
-			req.AddCookie(f.cookie)
-			req.Header.Set("X-EDO-Project-ID", f.project.ID)
+			req.AddCookie(f.sourceCookie)
+			req.Header.Set("X-EDO-Project-ID", f.ownerProject)
 			req.Header.Set("Content-Type", contentType)
 			response, done := httptest.NewRecorder(), make(chan struct{})
 			go func() {
@@ -222,7 +234,7 @@ func TestSharedArtifactUploadCancelOrRevocationLeavesNoRows(t *testing.T) {
 				select {
 				case <-done:
 				case <-time.After(3 * time.Second):
-					t.Error("共享上传请求没有按期退出")
+					t.Error("来源项目上传请求没有按期退出")
 				}
 			}()
 			select {
@@ -232,18 +244,20 @@ func TestSharedArtifactUploadCancelOrRevocationLeavesNoRows(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal("等待上传前缀超时")
 			}
-			if trigger == "撤销应用分配" {
-				f.setAssignment(t, []string{})
+			if trigger == "撤销上传权限" {
+				if err := f.deps.Access.SetUserRoles(t.Context(), f.sourceUserID, nil); err != nil {
+					t.Fatal(err)
+				}
 			} else {
 				cancel()
 			}
 			select {
 			case <-done:
 			case <-time.After(5 * time.Second):
-				t.Fatal("取消或撤销分配后上传仍在接收文件")
+				t.Fatal("取消或撤销权限后上传仍在接收文件")
 			}
-			if trigger == "撤销应用分配" && (response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "permission_denied") || ctx.Err() != nil) {
-				t.Fatalf("撤销分配未中止当前有效会话的上传: status=%d body=%s err=%v", response.Code, response.Body.String(), ctx.Err())
+			if trigger == "撤销上传权限" && (response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "permission_denied") || ctx.Err() != nil) {
+				t.Fatalf("撤销权限未中止当前有效会话的上传: status=%d body=%s err=%v", response.Code, response.Body.String(), ctx.Err())
 			}
 			if response.Code == http.StatusCreated || !reflect.DeepEqual(snapshot(), before) {
 				t.Fatalf("被中止的上传仍新增了制品或构建记录: status=%d", response.Code)

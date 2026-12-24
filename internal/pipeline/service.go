@@ -190,7 +190,7 @@ func (s *Service) ConfigureNotifications(notifications workflowNotificationEnque
 
 func (s *Service) ListApplications(ctx context.Context) ([]model.Application, error) {
 	var applications []model.Application
-	err := visibleApplicationRows(ctx, s.db.WithContext(ctx), "applications", "applications.uuid").
+	err := visibleApplicationRows(ctx, s.db.WithContext(ctx), "applications.uuid").
 		Preload("Repository").
 		Preload("Workflows", func(db *gorm.DB) *gorm.DB { return db.Order("id ASC") }).
 		Preload("Workflows.WorkflowTemplate").
@@ -324,11 +324,6 @@ func (s *Service) UpdateApplication(ctx context.Context, id string, input Applic
 	if err != nil {
 		return nil, err
 	}
-	shared := access.ApplicationExecutionAccessFromContext(ctx) != (access.ApplicationExecutionAccess{})
-	if shared && (strings.TrimSpace(input.RepositoryID) != existing.RepositoryID || strings.TrimSpace(input.WorkflowTemplateID) != "") {
-		s.logger.WarnContext(ctx, "共享应用不能变更仓库或模板关联", "operation", "shared_application_repository_update", "application_id", id, "err", ErrAssignedApplicationResource)
-		return nil, ErrAssignedApplicationResource
-	}
 	if err := s.ValidateApplicationProjectResourceInputs(ctx, id, map[string][]string{"repository": {strings.TrimSpace(input.RepositoryID)}, "workflow_template": {strings.TrimSpace(input.WorkflowTemplateID)}}); err != nil {
 		return nil, err
 	}
@@ -346,7 +341,7 @@ func (s *Service) UpdateApplication(ctx context.Context, id string, input Applic
 		if err := lockWorkflowApplication(tx, id); err != nil {
 			return err
 		}
-		if err := s.authorizeAssignedApplicationMutation(ctx, tx, id, scope.UserID, "application.update"); err != nil {
+		if err := s.authorizeApplicationMutation(ctx, tx, id, scope.UserID, "application.update"); err != nil {
 			return err
 		}
 		var current model.Application
@@ -354,10 +349,6 @@ func (s *Service) UpdateApplication(ctx context.Context, id string, input Applic
 			return err
 		}
 		if current.RepositoryID != input.RepositoryID {
-			if shared {
-				s.logger.WarnContext(ctx, "共享应用仓库关联已变化", "operation", "shared_application_repository_changed", "application_id", id, "err", ErrAssignedApplicationResource)
-				return ErrAssignedApplicationResource
-			}
 			updates["sync_status"] = model.ApplicationSyncIdle
 			updates["sync_message"] = ""
 			updates["last_checked_at"] = nil
@@ -399,7 +390,7 @@ func (s *Service) SetApplicationActive(ctx context.Context, id string, active bo
 		if err := lockWorkflowApplication(tx, id); err != nil {
 			return err
 		}
-		if err := s.authorizeAssignedApplicationMutation(ctx, tx, id, scope.UserID, "application.update"); err != nil {
+		if err := s.authorizeApplicationMutation(ctx, tx, id, scope.UserID, "application.update"); err != nil {
 			return err
 		}
 		if active {
@@ -1548,7 +1539,7 @@ func (s *Service) createPendingRun(ctx context.Context, application *model.Appli
 		if err := lockWorkflowApplication(tx, application.ID); err != nil {
 			return err
 		}
-		if err := s.bindApplicationExecutionGrant(ctx, tx, run, actorID); err != nil {
+		if err := s.checkRunApplicationRequest(ctx, tx, *run, actorID, "pipeline_run.execute"); err != nil {
 			return err
 		}
 		if err := tx.Create(run).Error; err != nil {
@@ -1572,14 +1563,8 @@ func (s *Service) SyncApplication(ctx context.Context, applicationID, trigger st
 		return application, nil, ErrApplicationNotFound
 	}
 	actorID := "system"
-	if grant := access.ApplicationExecutionAccessFromContext(ctx); grant != (access.ApplicationExecutionAccess{}) {
-		scope, _ := database.DepartmentScopeFromContext(ctx)
-		actorID = scope.UserID
-		for _, permission := range []string{"application.execute", "pipeline_run.execute"} {
-			if err := s.checkApplicationExecutionGrant(ctx, s.db, application.ID, actorID, permission, grant); err != nil {
-				return nil, nil, err
-			}
-		}
+	if err := s.rejectDelegatedExecution(ctx, application.ID, actorID, "application.execute", access.ApplicationExecutionAccessFromContext(ctx)); err != nil {
+		return nil, nil, err
 	}
 	now := time.Now().UTC()
 	_ = s.db.WithContext(ctx).Model(&model.Application{}).Where("uuid = ?", application.ID).
@@ -1862,7 +1847,7 @@ func (s *Service) createObservedRun(
 		if err := lockWorkflowApplication(tx, application.ID); err != nil {
 			return err
 		}
-		if err := s.bindApplicationExecutionGrant(ctx, tx, run, actorID); err != nil {
+		if err := s.checkRunApplicationRequest(ctx, tx, *run, actorID, "pipeline_run.execute"); err != nil {
 			return err
 		}
 		if candidate.Event == "tag" && candidate.RawTagOID != "" {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"testing"
 	"time"
 
@@ -16,13 +15,13 @@ import (
 	"edo/internal/model"
 )
 
-func TestSharedApplicationLocationsOnlyCurrentAuthorizedRuntime(t *testing.T) {
+func TestAssignedApplicationDoesNotGrantOwnerDeployments(t *testing.T) {
 	s, db, endpoint := newDeploymentTestService(t)
 	const actor = "shared-viewer"
 	const target = "shared-project"
 	const dept = database.DefaultDepartmentID
 	role := configureDeploymentAuthorizationTestActor(t, db, target, dept, actor, "application.read", access.PermissionDeploymentRead, access.PermissionClusterRead, "kubernetes.workload.read")
-	ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{ProjectID: target, DepartmentID: dept, UserID: actor})
+	ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{ProjectID: target, DepartmentID: dept, UserID: actor})
 	app := model.Application{ID: "shared-app", Name: "shared_app", RepositoryID: "shared-repo", IsActive: true}
 	assignment := model.ApplicationProjectAssignment{ID: "shared-assignment", TargetProjectID: target, ApplicationID: app.ID}
 	cluster := model.KubernetesCluster{ID: "shared-cluster", Name: "shared_cluster", IsActive: true}
@@ -49,37 +48,44 @@ func TestSharedApplicationLocationsOnlyCurrentAuthorizedRuntime(t *testing.T) {
 	var viewer model.User
 	must(db.First(&viewer, "uuid = ?", actor).Error)
 	ctx = WithLocationReader(ctx, &viewer)
-	check := func(ids ...string) {
+	// 目标项目有自己的位置。同一账号即使有两个项目的权限，当前项目也只能返回自己的记录。
+	configureDeploymentAuthorizationTestActor(t, db, app.ProjectID, dept, actor, "application.read", access.PermissionDeploymentRead, access.PermissionClusterRead, "kubernetes.workload.read")
+	owner := WithLocationReader(database.WithDepartmentScope(t.Context(), database.DepartmentScope{ProjectID: app.ProjectID, DepartmentID: dept, UserID: actor}), &viewer)
+	local := model.DeploymentRecord{ID: "local-instance", ProjectID: target, DepartmentID: dept, ApplicationID: "local-app", PipelineRunID: "local-run", DeploymentPlanID: "local-plan", TargetID: "local-target", Status: model.DeploymentSucceeded}
+	must(db.WithContext(ctx).Create(&local).Error)
+	check := func() {
 		t.Helper()
 		rows, err := s.ListApplicationLocations(ctx)
 		must(err)
-		var got []string
-		for _, r := range rows {
-			if !r.SharedReadOnly || r.ApplicationID != app.ID || r.ProjectID != app.ProjectID || r.WorkflowID != flow.ID || r.PipelineRunID != run.ID || r.ErrorMessage != "" || r.CommandScript != "" || r.KubernetesUID != "" {
-				t.Fatalf("共享实例身份或字段不正确: %s", r.ID)
-			}
-			got = append(got, r.ID)
-		}
-		if !slices.Equal(got, ids) {
-			t.Fatalf("共享位置 %v，期望 %v", got, ids)
+		if len(rows) != 1 || rows[0].ID != local.ID || rows[0].ProjectID != target {
+			t.Fatalf("目标项目应只显示自己的部署位置，实际 %+v", rows)
 		}
 	}
 	denied := func(id string) {
 		t.Helper()
 		if state, _, err := s.CachedRuntimeState(ctx, id); !errors.Is(err, ErrDeploymentNotFound) || state != nil {
-			t.Fatalf("未授权运行状态 %s: %+v %v", id, state, err)
+			t.Fatalf("目标项目读到原项目运行状态 %s: %+v %v", id, state, err)
 		}
 	}
-	check(docker.ID, k8s.ID)
-	must(db.Model(&viewer).Update("auth_version", viewer.AuthVersion+1).Error)
 	check()
+	denied(docker.ID)
 	denied(k8s.ID)
-	ctx = WithLocationReader(ctx, &viewer)
-	check(docker.ID, k8s.ID)
-	owner := database.WithDepartmentScope(context.Background(), database.DepartmentScope{ProjectID: app.ProjectID, DepartmentID: dept, UserID: "operator"})
+	for _, reader := range []context.Context{owner, ctx} {
+		records, err := s.ListForPipelineRun(reader, run.ID, 20)
+		must(err)
+		scope, _ := database.DepartmentScopeFromContext(reader)
+		if scope.ProjectID == target && len(records) != 0 || scope.ProjectID == app.ProjectID && len(records) != 2 {
+			t.Fatalf("项目 %s 的运行记录隔离错误，返回 %d 条", scope.ProjectID, len(records))
+		}
+	}
 	original, err := s.ListApplicationLocations(owner)
-	if err != nil || len(original) != 2 || original[0].SharedReadOnly || original[1].SharedReadOnly {
-		t.Fatalf("原项目记录不应被标为共享: %d %v", len(original), err)
+	if err != nil || len(original) != 2 || original[0].ID != docker.ID || original[1].ID != k8s.ID {
+		t.Fatalf("原项目应显示 Docker 和 Kubernetes 位置: %d %v", len(original), err)
+	}
+	for _, row := range original {
+		if row.ApplicationID != app.ID || row.ProjectID != app.ProjectID || row.WorkflowID != flow.ID || row.PipelineRunID != run.ID || row.CommandScript != "" {
+			t.Fatalf("原项目实例身份或字段不正确: %s", row.ID)
+		}
 	}
 	if _, err := s.currentDeployment(ctx, docker.ID); !errors.Is(err, ErrDeploymentNotFound) {
 		t.Fatalf("不得扩展实例操作入口: %v", err)
@@ -87,24 +93,50 @@ func TestSharedApplicationLocationsOnlyCurrentAuthorizedRuntime(t *testing.T) {
 	if _, err := s.LocationObservation(ctx, k8s.ID); !errors.Is(err, ErrDeploymentNotFound) {
 		t.Fatalf("不得扩展历史入口: %v", err)
 	}
-	if state, status, err := s.CachedRuntimeState(ctx, k8s.ID); err != nil || state != nil || status.State != cache.SnapshotUnavailable {
-		t.Fatalf("无工作负载 UID 时只能显示不可用: %+v %+v %v", state, status, err)
+	if preview, err := s.RollbackPreview(ctx, k8s.ID); !errors.Is(err, ErrDeploymentNotFound) || preview != nil {
+		t.Fatalf("目标项目不能预览原项目的镜像版本: %+v %v", preview, err)
 	}
-	key, err := s.runtimeSnapshotKey(ctx, &docker)
+	if targets, err := s.ListTargets(ctx); err != nil || len(targets) != 0 {
+		t.Fatalf("目标项目不能查看原项目部署目标: %+v %v", targets, err)
+	}
+	if targets, err := s.ListTargets(owner); err != nil || len(targets) != 1 || targets[0].ID != kubeTarget.ID {
+		t.Fatalf("原项目应能查看自己的部署目标: %+v %v", targets, err)
+	}
+	if targets, err := s.ListTargets(t.Context()); !errors.Is(err, database.ErrProjectScope) || targets != nil {
+		t.Fatalf("未选择项目时不应读取部署目标: %+v %v", targets, err)
+	}
+	if rows, err := s.ListApplicationLocations(t.Context()); !errors.Is(err, database.ErrProjectScope) || rows != nil {
+		t.Fatalf("未选择项目时不应读取位置: %+v %v", rows, err)
+	}
+	if _, err := s.LocationObservation(t.Context(), k8s.ID); !errors.Is(err, ErrDeploymentNotFound) {
+		t.Fatalf("未选择项目时不应读取历史: %v", err)
+	}
+	key, err := s.runtimeSnapshotKey(owner, &docker)
 	must(err)
-	cached := &RuntimeState{Kind: "docker", Running: true, State: "running", Output: "hidden", StopConfigured: true, ResourceID: "private", usageContainers: []string{"private"}}
+	cached := &RuntimeState{DeploymentID: docker.ID, Kind: "docker", Running: true, State: "running", Output: "hidden", StopConfigured: true, ResourceID: "private", usageContainers: []string{"private"}}
 	s.runtimeSnapshots.Put(key, cached, time.Now().UTC())
 	s.saveUsage(dockerUsageKey(key, cached), model.RuntimeUsageSample{At: time.Now(), CPUMillicores: 15}, time.Now())
-	if state, status, err := s.CachedRuntimeState(ctx, docker.ID); err != nil || state == nil || status.State != cache.SnapshotOK || !state.Running || state.Output != "" || state.StopConfigured || state.DeploymentID != docker.ID ||
-		state.ResourceID != "" || state.Usage == nil || len(state.Usage.Samples) != 1 || state.Usage.Samples[0].CPUMillicores != 15 {
-		t.Fatalf("仅共享运行摘要: %+v %+v %v", state, status, err)
+	if state, status, err := s.CachedRuntimeState(owner, docker.ID); err != nil || state == nil || status.State != cache.SnapshotOK || !state.Running || state.Output != cached.Output || !state.StopConfigured || state.DeploymentID != docker.ID ||
+		state.ResourceID != cached.ResourceID || state.Usage == nil || len(state.Usage.Samples) != 1 || state.Usage.Samples[0].CPUMillicores != 15 {
+		t.Fatalf("原项目未返回已授权的实例和用量: %+v %+v %v", state, status, err)
 	}
-	if state, _, err := s.CachedRuntimeStateForUsage(ctx, docker.ID, 60); err != nil || state == nil || state.ResourceID != "" ||
-		state.StopConfigured || state.Output != "" || state.Usage == nil || state.Usage.To.Sub(state.Usage.From) != time.Hour || len(state.Usage.Samples) != 1 {
-		t.Fatalf("共享位置展开图表只能读取当前授权的用量: %+v %v", state, err)
+	if state, _, err := s.CachedRuntimeStateForUsage(owner, docker.ID, 60); err != nil || state == nil || state.Usage == nil || state.Usage.To.Sub(state.Usage.From) != time.Hour || len(state.Usage.Samples) != 1 {
+		t.Fatalf("原项目展开图表未返回已授权的用量: %+v %v", state, err)
 	}
+	for _, reader := range []context.Context{ctx, t.Context(), database.WithDepartmentScope(ctx, database.DepartmentScope{ProjectID: target, DepartmentID: dept, UserID: actor, AllDepartments: true})} {
+		if state, _, err := s.CachedRuntimeStateForUsage(reader, docker.ID, 60); !errors.Is(err, ErrDeploymentNotFound) || state != nil {
+			t.Fatalf("错误项目读到已缓存的实例用量: %+v %v", state, err)
+		}
+	}
+	must(db.Model(&viewer).Update("auth_version", viewer.AuthVersion+1).Error)
+	if state, _, err := s.CachedRuntimeState(owner, docker.ID); err != nil || state == nil || state.Usage != nil {
+		t.Fatalf("身份失效后仍能读取用量: %+v %v", state, err)
+	}
+	ctx = WithLocationReader(ctx, &viewer)
+	check()
+	denied(k8s.ID)
 	must(db.Model(&model.Host{}).Where("uuid = ?", dockerTestHostID).Update("department_id", "other").Error)
-	check(k8s.ID)
+	check()
 	denied(docker.ID)
 	if state, _, err := s.CachedRuntimeStateForUsage(ctx, docker.ID, 60); !errors.Is(err, ErrDeploymentNotFound) || state != nil {
 		t.Fatalf("目标主机移出授权范围后仍能展开历史: %+v %v", state, err)
@@ -117,13 +149,13 @@ func TestSharedApplicationLocationsOnlyCurrentAuthorizedRuntime(t *testing.T) {
 	check()
 	denied(k8s.ID)
 	must(db.Model(&grant).Where("project_id = ?", target).Select("Namespaces").Updates(model.ProjectInfrastructureClusterGrant{Namespaces: []string{k8s.Namespace}}).Error)
-	check(k8s.ID)
+	check()
 	rbac := model.KubernetesRBACPolicy{ID: "shared-policy", ClusterID: cluster.ID, ProjectID: cluster.ProjectID, DepartmentID: dept, Enabled: true, DesiredEnabled: true, Status: "synced"}
 	must(db.Create(&rbac).Error)
 	check()
 	denied(k8s.ID)
 	must(db.Delete(&rbac).Error)
-	check(k8s.ID)
+	check()
 
 	for _, permission := range []string{"kubernetes.workload.read", access.PermissionClusterRead, access.PermissionDeploymentRead, "application.read"} {
 		must(db.Where("role_id = ? AND permission = ?", role, permission).Delete(&model.RolePermission{}).Error)
@@ -131,7 +163,7 @@ func TestSharedApplicationLocationsOnlyCurrentAuthorizedRuntime(t *testing.T) {
 		denied(k8s.ID)
 		must(db.Create(&model.RolePermission{RoleID: role, Permission: permission}).Error)
 	}
-	check(k8s.ID)
+	check()
 	for _, change := range []struct {
 		query          *gorm.DB
 		field          string
@@ -149,22 +181,32 @@ func TestSharedApplicationLocationsOnlyCurrentAuthorizedRuntime(t *testing.T) {
 		check()
 		denied(k8s.ID)
 		must(change.query.Session(&gorm.Session{}).Update(change.field, change.valid).Error)
-		check(k8s.ID)
+		check()
 	}
 	must(db.Delete(&assignment).Error)
 	check()
 	denied(k8s.ID)
 	must(db.Create(&assignment).Error)
-	check(k8s.ID)
+	check()
 	newer := k8s
 	newer.ID, newer.RowID, newer.ApplicationID = "shared-newer", 0, app.ID
 	must(db.Create(&newer).Error)
-	check(newer.ID)
+	check()
 	denied(k8s.ID)
+	denied(newer.ID)
+	if _, err := s.currentDeployment(owner, k8s.ID); !errors.Is(err, ErrDeploymentNotCurrent) {
+		t.Fatalf("已有新版后仍能操作旧实例: %v", err)
+	}
+	if _, err := s.currentDeployment(owner, newer.ID); err != nil {
+		t.Fatalf("原项目应能操作新实例: %v", err)
+	}
 	must(db.Model(&newer).Update("runtime_deleted_at", time.Now().UTC()).Error)
 	check()
 	denied(k8s.ID)
 	denied(newer.ID)
+	if _, err := s.currentDeployment(owner, newer.ID); !errors.Is(err, ErrRuntimeInstanceRemoved) {
+		t.Fatalf("已删除实例仍可操作: %v", err)
+	}
 
 	t.Run("批量复核多个流水线的覆盖方案", func(t *testing.T) {
 		const callback = "test:shared_location_queries"
@@ -173,8 +215,9 @@ func TestSharedApplicationLocationsOnlyCurrentAuthorizedRuntime(t *testing.T) {
 		t.Cleanup(func() { _ = db.Callback().Query().Remove(callback) })
 		count := func(expected int) int {
 			t.Helper()
+			check()
 			queries = 0
-			rows, err := s.ListApplicationLocations(ctx)
+			rows, err := s.ListApplicationLocations(owner)
 			if err != nil || len(rows) != expected {
 				t.Fatalf("读取 %d 个部署位置得到 %d 个: %v", expected, len(rows), err)
 			}
@@ -193,10 +236,10 @@ func TestSharedApplicationLocationsOnlyCurrentAuthorizedRuntime(t *testing.T) {
 			must(db.Create(&pipeline).Error)
 			must(db.Create(&record).Error)
 			if i == 0 {
-				baseline = count(1)
+				baseline = count(len(original) + 1)
 			}
 		}
-		if got := count(12); got != baseline || baseline == 0 {
+		if got := count(len(original) + 12); got != baseline || baseline == 0 {
 			t.Fatalf("位置查询应按批读取，单条 %d 次，多条 %d 次", baseline, got)
 		}
 	})

@@ -765,7 +765,7 @@ func TestPublicWorkflowTemplateSyncsLinkedApplications(t *testing.T) {
 	if err := service.DeleteWorkflowTemplate(ctx, unused.WorkflowTemplate.ID); err != nil {
 		t.Fatalf("删除未使用流水线方案失败: %v", err)
 	}
-	if _, err := service.GetWorkflowTemplate(ctx, unused.WorkflowTemplate.ID); !errors.Is(err, ErrWorkflowTemplateNotFound) {
+	if _, err := service.GetWorkflowTemplate(deliveryTestContext(), unused.WorkflowTemplate.ID); !errors.Is(err, ErrWorkflowTemplateNotFound) {
 		t.Fatalf("已删除的流水线方案仍可读取: %v", err)
 	}
 }

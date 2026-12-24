@@ -23,51 +23,27 @@ func (s *Service) CachedRuntimeState(ctx context.Context, id string) (*RuntimeSt
 	return s.CachedRuntimeStateForUsage(ctx, id, DefaultRuntimeUsageMinutes)
 }
 
-// CachedRuntimeStateForUsage 只改变返回的用量时间范围，沿用当前项目和共享位置的访问校验。
+// CachedRuntimeStateForUsage 只改变返回的用量时间范围，仅允许读取当前项目的部署记录。
 func (s *Service) CachedRuntimeStateForUsage(ctx context.Context, id string, minutes int) (*RuntimeState, cache.SnapshotStatus, error) {
 	if minutes < 1 || minutes > 7*24*60 || !monitoringrange.Valid(minutes*60) {
 		s.logger.WarnContext(ctx, "运行实例用量时间范围无效", "operation", "deployment_runtime_usage_range", "deployment_id", id, "err", ErrRuntimeUsageMinutes)
 		return nil, cache.SnapshotStatus{}, ErrRuntimeUsageMinutes
 	}
+	if err := s.requireReadScope(ctx, "deployment_runtime_snapshot"); err != nil {
+		return nil, cache.SnapshotStatus{}, ErrDeploymentNotFound
+	}
 	id = strings.TrimSpace(id)
 	record, err := s.currentDeployment(ctx, id)
-	if errors.Is(err, ErrDeploymentNotFound) && id != "" && len(id) <= 36 {
-		rows, readErr := s.sharedApplicationLocations(ctx, id)
-		if readErr != nil {
-			return nil, cache.SnapshotStatus{}, readErr
-		}
-		if len(rows) == 1 {
-			shared := &rows[0].DeploymentRecord
-			if shared.Platform == model.DeploymentKubernetes && (s.kube == nil || shared.KubernetesUID == "") {
-				return nil, cache.SnapshotStatus{State: cache.SnapshotUnavailable}, nil
-			}
-			state, status, err := s.cachedRuntimeState(ctx, shared, true, minutes)
-			if err != nil || state == nil {
-				return nil, status, err
-			}
-			// 不向分配项目传递实例操作配置、命令输出或同一主机上的其他服务。
-			return &RuntimeState{
-				DeploymentID: id, Kind: state.Kind, State: state.State, Running: state.Running, Count: state.Count, Usage: state.Usage,
-				Replicas: state.Replicas, ReadyReplicas: state.ReadyReplicas,
-				AvailableReplicas: state.AvailableReplicas, UnavailableReplicas: state.UnavailableReplicas,
-			}, status, nil
-		}
-	}
 	if err != nil {
 		return nil, cache.SnapshotStatus{}, err
 	}
-	return s.cachedRuntimeState(ctx, record, false, minutes)
-}
-
-func (s *Service) cachedRuntimeState(ctx context.Context, record *model.DeploymentRecord, shared bool, minutes int) (*RuntimeState, cache.SnapshotStatus, error) {
-	id := record.ID
 	if record.Platform == model.DeploymentKubernetes && s.kube != nil {
 		state, stamp, err := s.kube.CachedDeploymentState(ctx, record.RuntimeID, record.Namespace, record.WorkloadName, record.KubernetesUID)
 		if err != nil || state == nil {
 			return nil, stamp, err
 		}
 		view := kubernetesRuntimeState(id, *state)
-		if state.UsageReadable && (shared || s.canReadRuntimeUsage(ctx, record)) {
+		if state.UsageReadable && s.canReadRuntimeUsage(ctx, record) {
 			view.Usage = s.runtimeUsageWindow(ctx, kubernetesUsageKey(record, state), stamp.State, minutes, time.Now().UTC())
 		}
 		return view, stamp, nil
@@ -78,7 +54,7 @@ func (s *Service) cachedRuntimeState(ctx context.Context, record *model.Deployme
 		return nil, cache.SnapshotStatus{State: cache.SnapshotUnavailable}, nil
 	}
 	state, status := s.runtimeSnapshots.Get(key, time.Now())
-	if state != nil && len(state.usageContainers) > 0 && (shared || s.canReadRuntimeUsage(ctx, record)) {
+	if state != nil && len(state.usageContainers) > 0 && s.canReadRuntimeUsage(ctx, record) {
 		view := *state
 		view.Usage = s.runtimeUsageWindow(ctx, dockerUsageKey(key, state), status.State, minutes, time.Now().UTC())
 		return &view, status, nil
@@ -262,6 +238,9 @@ type LocationObservation struct {
 
 // LocationObservation 只返回成功采集并持久化的最小历史摘要，不启动运行检查。
 func (s *Service) LocationObservation(ctx context.Context, id string) (LocationObservation, error) {
+	if err := s.requireReadScope(ctx, "deployment_location_observation"); err != nil {
+		return LocationObservation{}, ErrDeploymentNotFound
+	}
 	var record model.DeploymentRecord
 	if err := s.db.WithContext(ctx).Where("uuid = ? AND status = ? AND pipeline_run_id <> '' AND deployment_plan_id <> ''", id, model.DeploymentSucceeded).First(&record).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {

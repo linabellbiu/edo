@@ -191,11 +191,6 @@ func (h pipelineHandler) updateApplication(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "invalid_application", pipeline.ErrInvalidApplication.Error())
 		return
 	}
-	if resource, assigned := assignedApplication(c); assigned && (request.RepositoryID != resource.RepositoryID || request.WorkflowTemplateID != "") {
-		h.logger.WarnContext(c.Request.Context(), "共享应用不能替换原项目仓库或模板关联", "operation", "shared_application_binding_update", "application_id", resource.ApplicationID, "access_project_id", resource.AccessProjectID)
-		writeError(c, http.StatusForbidden, "application_owner_required", "请在应用所属项目修改仓库和模板关联")
-		return
-	}
 	application, err := h.service.UpdateApplication(pipelineRequestContext(c), c.Param("id"), toApplicationInput(request))
 	if err != nil {
 		h.writeError(c, "application_update", err)
@@ -281,11 +276,6 @@ func (h pipelineHandler) createWorkflow(c *gin.Context) {
 		return
 	}
 	actor, _ := currentUser(c)
-	if _, shared := assignedApplication(c); shared && request.WorkflowTemplateID != "" {
-		h.logger.WarnContext(c.Request.Context(), "共享应用不能新增所属项目模板关联", "operation", "shared_workflow_template_binding", "application_id", c.Param("id"))
-		writeError(c, http.StatusForbidden, "application_owner_required", "请在应用所属项目配置模板关联")
-		return
-	}
 	result, err := h.service.CreateApplicationWorkflow(pipelineRequestContext(c), c.Param("id"), actor.ID, pipeline.WorkflowCreateInput{
 		Name: request.Name, WorkflowTemplateID: request.WorkflowTemplateID, PresetKey: request.PresetKey,
 		Draft: request.Draft, ComposePath: request.ComposePath, ExpectedTemplateRevision: request.ExpectedTemplateRevision,
@@ -312,12 +302,6 @@ func (h pipelineHandler) validateWorkflow(c *gin.Context) {
 	if err := c.ShouldBindJSON(&request); err != nil {
 		writeError(c, http.StatusBadRequest, "invalid_workflow", pipeline.ErrInvalidWorkflow.Error())
 		return
-	}
-	if _, shared := assignedApplication(c); shared {
-		if err := h.service.ValidateAssignedWorkflowResources(pipelineRequestContext(c), c.Param("id"), request.Source, request.Stages); err != nil {
-			h.writeError(c, "shared_workflow_validate_resources", err)
-			return
-		}
 	}
 	result, err := h.service.ValidateApplicationWorkflow(pipelineRequestContext(c), c.Param("id"), c.Param("workflow_id"), toWorkflowInput(request))
 	if err != nil {

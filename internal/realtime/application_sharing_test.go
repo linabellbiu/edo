@@ -80,6 +80,16 @@ func newApplicationNotificationFixture(t *testing.T) *applicationNotificationFix
 
 func (f *applicationNotificationFixture) expect(t *testing.T, resource string, sharedTargets ...string) {
 	t.Helper()
+	f.receive(t, resource, sharedTargets...)
+	select {
+	case message := <-f.messages:
+		t.Fatalf("无关、停用或已撤销项目收到了额外通知: %+v", message)
+	case <-time.After(30 * time.Millisecond):
+	}
+}
+
+func (f *applicationNotificationFixture) receive(t *testing.T, resource string, sharedTargets ...string) {
+	t.Helper()
 	wanted := map[string]bool{
 		f.bus.prefix + "project:" + f.app.ProjectID:       true,
 		f.bus.prefix + "department:" + f.app.DepartmentID: true,
@@ -101,14 +111,9 @@ func (f *applicationNotificationFixture) expect(t *testing.T, resource string, s
 			t.Fatalf("缺少预期通知: %+v", wanted)
 		}
 	}
-	select {
-	case message := <-f.messages:
-		t.Fatalf("无关、停用或已撤销项目收到了额外通知: %+v", message)
-	case <-time.After(30 * time.Millisecond):
-	}
 }
 
-func TestApplicationNotificationsFanOutOnlyToCurrentAssignedProjects(t *testing.T) {
+func TestAssignedProjectsOnlyReceiveApplicationChanges(t *testing.T) {
 	f := newApplicationNotificationFixture(t)
 	var targetQueries atomic.Int32
 	callback := "test:count_application_notification_targets"
@@ -120,21 +125,27 @@ func TestApplicationNotificationsFanOutOnlyToCurrentAssignedProjects(t *testing.
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = f.db.Callback().Query().Remove(callback) })
+	f.bus.publishChanged(f.owner, "applications", f.app.ID)
+	f.expect(t, "applications", f.targets[0].ID, f.targets[1].ID)
+	if got := targetQueries.Swap(0); got != 1 {
+		t.Fatalf("应用变更应批量读取访问项目一次，实际=%d", got)
+	}
 	for _, item := range []struct{ resource, id string }{
-		{"applications", f.app.ID}, {"application_sync", f.app.ID}, {"pipeline_runs", f.run.ID}, {"deployments", f.deployment.ID},
+		{"application_sync", f.app.ID}, {"pipeline_runs", f.run.ID}, {"deployments", f.deployment.ID},
 	} {
-		targetQueries.Store(0)
 		f.bus.publishChanged(f.owner, item.resource, item.id)
-		f.expect(t, item.resource, f.targets[0].ID, f.targets[1].ID)
-		if got := targetQueries.Load(); got != 1 {
-			t.Fatalf("%s 应批量读取访问项目一次，实际=%d", item.resource, got)
+		f.expect(t, item.resource)
+		if got := targetQueries.Load(); got != 0 {
+			t.Fatalf("%s 不应读取应用分配关系，实际=%d", item.resource, got)
 		}
 	}
 	if err := f.db.Delete(&model.ApplicationProjectAssignment{}, "uuid = ?", f.assignments[1].ID).Error; err != nil {
 		t.Fatal(err)
 	}
+	f.bus.publishChanged(f.owner, "applications", f.app.ID)
+	f.expect(t, "applications", f.targets[0].ID)
 	f.bus.publishChanged(f.owner, "pipeline_runs", f.run.ID)
-	f.expect(t, "pipeline_runs", f.targets[0].ID)
+	f.expect(t, "pipeline_runs")
 	if err := f.db.WithContext(f.owner).Delete(&model.Application{}, "uuid = ?", f.app.ID).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -180,16 +191,6 @@ func TestApplicationNotificationTargetLookupDoesNotBlockChanged(t *testing.T) {
 		t.Fatal("访问项目读取阻塞了其他业务的通知入口")
 	}
 	unblock()
-	deadline := time.NewTimer(time.Second)
-	defer deadline.Stop()
-	for range 10 {
-		select {
-		case message := <-f.messages:
-			if message == nil || message.Payload != "applications" && message.Payload != "pipeline_runs" {
-				t.Fatalf("异步通知载荷错误: %+v", message)
-			}
-		case <-deadline.C:
-			t.Fatal("解除读取阻塞后通知未完成")
-		}
-	}
+	f.receive(t, "applications", f.targets[0].ID, f.targets[1].ID)
+	f.expect(t, "pipeline_runs")
 }

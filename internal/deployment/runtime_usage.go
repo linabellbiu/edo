@@ -48,7 +48,27 @@ func dockerSnapshotState(record *model.DeploymentRecord, input dockerengine.Runt
 	return state
 }
 
-// 共享项目已在 sharedApplicationLocations 复核访问者与目标。原项目读取也要实时检查独立授权。
+type locationReaderKey struct{}
+
+type locationReader struct {
+	id, departmentID string
+	version          uint64
+	superuser        bool
+}
+
+func locationIdentity(user *model.User) locationReader {
+	if user == nil || !user.IsActive {
+		return locationReader{}
+	}
+	return locationReader{user.ID, user.DepartmentID, user.AuthVersion, user.IsSuperuser}
+}
+
+// WithLocationReader 固定本次登录身份，防止身份变化后继续读取实例用量。
+func WithLocationReader(ctx context.Context, actor *model.User) context.Context {
+	return context.WithValue(ctx, locationReaderKey{}, locationIdentity(actor))
+}
+
+// 当前项目的实例用量仍需实时核对基础设施授权。
 func (s *Service) canReadRuntimeUsage(ctx context.Context, record *model.DeploymentRecord) bool {
 	scope, ok := database.DepartmentScopeFromContext(ctx)
 	if !ok || scope.ProjectID != record.ProjectID || scope.UserID == "" {

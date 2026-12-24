@@ -15,7 +15,7 @@ async function harness(t) {
   document.createElement = () => ({ click() { downloads.push('click') }, set href(value) { downloads.push(value) }, set download(value) { downloads.push(value) } })
   window.setTimeout = () => 1
   const controls = { list: null, upload: null, download: null }
-  const records = { applications: [{ id: 'app-a', name: 'app_a', is_active: true, workflows: [] }], build_plans: [{ id: 'plan-a', name: '构建方案', is_active: true, kind: 'script', script: 'true' }] }
+  const records = { applications: [{ id: 'app-a', project_id:'project-a', name: 'app_a', is_active: true, workflows: [] }], build_plans: [{ id: 'plan-a', name: '构建方案', is_active: true, kind: 'script', script: 'true' }] }
   const client = {
     async get(path, options) {
       calls.push({ method: 'get', path, options })

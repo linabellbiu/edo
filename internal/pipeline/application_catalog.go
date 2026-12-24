@@ -537,78 +537,6 @@ func variableMatchesReference(v model.DeliveryVariable, ref applicationVariableR
 	return !configfile.ValidKind(v.Kind) && v.Name == ref.name && v.Usage == ref.usage && (v.EnvironmentID == "" || v.EnvironmentID == ref.environmentID)
 }
 
-// ValidateAssignedWorkflowResources 允许新增内联参数，但其中的外部资源仍须来自应用当前的准确关联。
-func (s *Service) ValidateAssignedWorkflowResources(ctx context.Context, appID string, source model.WorkflowNode, stages []model.WorkflowStage) (err error) {
-	if access.ApplicationExecutionAccessFromContext(ctx) == (access.ApplicationExecutionAccess{}) {
-		return nil
-	}
-	defer func() {
-		if err != nil {
-			s.catalogError(ctx, appID, "validate_assigned_workflow_resources", err)
-		}
-	}()
-	if _, err = s.applicationCatalogAuthorization(ctx, appID); err != nil {
-		return err
-	}
-	existing, err := s.applicationResourceSnapshot(ctx, appID)
-	if err != nil {
-		return err
-	}
-	proposed := newApplicationReferences()
-	if err = proposed.workflow(source, stages); err != nil {
-		return err
-	}
-	for kind, ids := range proposed.ids {
-		for id := range ids {
-			if !existing.allowed[kind][id] {
-				return ErrAssignedApplicationResource
-			}
-		}
-	}
-	for _, target := range proposed.targets {
-		if target.Platform == model.DeploymentKubernetes || target.EnvironmentID == "" || target.HostID != "" || len(target.HostIDs) != 0 || target.RuntimeID != "" {
-			continue
-		}
-		// 仅给出分组会在执行时解析主机；新配置不能借目录祖先隐式取得其他主机。
-		if !slices.ContainsFunc(existing.refs.targets, func(saved model.DeploymentTarget) bool {
-			return saved.Platform == target.Platform && saved.EnvironmentID == target.EnvironmentID && saved.HostID == "" && len(saved.HostIDs) == 0 && saved.RuntimeID == ""
-		}) {
-			return ErrAssignedApplicationResource
-		}
-	}
-	savedRefs := existing.refs
-	existing.refs = proposed
-	existing.resolveVariableEnvironments()
-	existing.refs = savedRefs
-	var candidates []model.DeliveryVariable
-	if len(proposed.variables) > 0 {
-		names := make([]string, 0, len(proposed.variables))
-		for _, ref := range proposed.variables {
-			names = append(names, ref.name)
-		}
-		if err := s.db.WithContext(ctx).Select("uuid", "name", "kind", "usage", "environment_id", "application_id").
-			Where("application_id IN ? AND name IN ?", []string{"", appID}, names).Find(&candidates).Error; err != nil {
-			return err
-		}
-	}
-	for _, ref := range proposed.variables {
-		found := false
-		for _, v := range candidates {
-			if variableMatchesReference(v, ref) {
-				// 同名环境覆盖也属于准确资源，不能借已关联的全局名称读取其他环境值。
-				if !existing.allowed["delivery_variable"][v.ID] {
-					return ErrAssignedApplicationResource
-				}
-				found = true
-			}
-		}
-		if !found {
-			return ErrAssignedApplicationResource
-		}
-	}
-	return nil
-}
-
 func (s *Service) ListApplicationOperationResources(ctx context.Context, appID string) (result ApplicationOperationResources, err error) {
 	result = ApplicationOperationResources{ApplicationID: appID, Repositories: []map[string]any{}, BuildPlans: []map[string]any{}, ImageRegistries: []map[string]any{}, DeploymentPlans: []map[string]any{}, Environments: []map[string]any{}, Clusters: []map[string]any{}, DeliveryVariables: []map[string]any{}, Databases: []map[string]any{}, Hosts: []map[string]any{}, NotificationChannels: []map[string]any{}, DockerEndpoints: []map[string]any{}}
 	defer func() {
@@ -626,12 +554,6 @@ func (s *Service) ListApplicationOperationResources(ctx context.Context, appID s
 	}
 	result.OwnerProjectID = d.app.ProjectID
 	result.AccessProjectID = d.app.ProjectID
-	if grant := access.ApplicationExecutionAccessFromContext(ctx); grant.ProjectID != "" {
-		result.AccessProjectID = grant.ProjectID
-	}
-	if resource, superuser := ctx.Value(applicationSuperuserKey{}).(ApplicationResourceAccess); superuser {
-		result.AccessProjectID = resource.AccessProjectID
-	}
 	scope, _ := database.DepartmentScopeFromContext(ctx)
 	infrastructurePolicy, err := infrastructure.LoadUsePolicy(s.db, ctx, d.app.ProjectID, scope.UserID)
 	if err != nil {
@@ -782,7 +704,7 @@ func (s *Service) decorateApplicationOperationAssociations(ctx context.Context, 
 	for kind, rows := range groups {
 		for _, row := range rows {
 			id, _ := row["id"].(string)
-			row["project_associated"] = result.OwnerProjectID == result.AccessProjectID && !removed[kind][id]
+			row["project_associated"] = !removed[kind][id]
 		}
 	}
 	return nil
