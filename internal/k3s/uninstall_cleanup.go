@@ -125,8 +125,8 @@ func (s *Service) cleanupUninstallRecords(ctx context.Context, record model.K3sI
 			if connection.ID != current.ClusterID || cluster != nil && clusterDigest(cluster) != connection.Digest {
 				return ErrUninstallChanged
 			}
-		} else if cluster != nil && (!completed || cluster.UpdatedAt.After(*current.FinishedAt)) {
-			// 旧成功任务没有连接快照；确认连接在卸载结束后未被重新配置，才能补处理。
+		} else if cluster != nil && (!completed || !cluster.UpdatedAt.Before(*current.FinishedAt)) {
+			// 旧任务没有连接快照。数据库时间精度有限，同一时刻无法确认连接变更早于卸载完成。
 			return ErrUninstallChanged
 		}
 		var host model.Host
@@ -138,7 +138,7 @@ func (s *Service) cleanupUninstallRecords(ctx context.Context, record model.K3sI
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
-		if err == nil && (link.RuntimeID != current.ClusterID || completed && link.UpdatedAt.After(*current.FinishedAt)) {
+		if err == nil && (link.RuntimeID != current.ClusterID || completed && !link.UpdatedAt.Before(*current.FinishedAt)) {
 			return ErrUninstallChanged
 		}
 		var active int64

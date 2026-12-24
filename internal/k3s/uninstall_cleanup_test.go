@@ -218,37 +218,52 @@ func TestUninstallCompletedLegacyCleanupIsIdempotentAndNeverContactsHost(t *test
 }
 
 func TestUninstallCompletedCleanupRejectsChangedIdentityScopeAndPermission(t *testing.T) {
-	for _, scenario := range []string{"connection", "certificate", "host-association", "permission", "department", "cluster-scope", "busy-host", "not-succeeded"} {
+	for _, scenario := range []string{"connection", "connection-same-time", "certificate", "host-association", "host-association-same-time", "permission", "department", "cluster-scope", "busy-host", "not-succeeded"} {
 		t.Run(scenario, func(t *testing.T) {
 			f, source, transport := uninstallFixture(t)
 			cluster := seedUninstallConnection(t, f, source)
 			plan := completedLegacyUninstall(t, f, source)
 			ctx := f.ctx
+			// 从数据库读回完成时间，避免不同数据库的时间精度影响边界用例。
+			var task model.K3sInstallation
+			if err := f.db.Select("finished_at").First(&task, "uuid = ?", plan.ID).Error; err != nil || task.FinishedAt == nil {
+				t.Fatalf("获取卸载完成时间失败: %v", err)
+			}
+			var change *gorm.DB
 			switch scenario {
-			case "connection":
-				f.db.Model(&cluster).Update("api_server", "https://192.0.2.20:6443")
+			case "connection", "connection-same-time":
+				updated := *task.FinishedAt
+				if scenario == "connection" {
+					updated = updated.Add(time.Second)
+				}
+				change = f.db.Model(&cluster).Updates(map[string]any{"api_server": "https://192.0.2.20:6443", "updated_at": updated})
 			case "certificate":
 				seedUninstallCertificate(t, f, cluster)
 			case "host-association":
-				f.db.Model(&model.HostCapability{}).Where("host_id = ? AND kind = ?", f.host.ID, model.HostCapabilityKubernetes).Update("runtime_id", uuid.NewString())
+				change = f.db.Model(&model.HostCapability{}).Where("host_id = ? AND kind = ?", f.host.ID, model.HostCapabilityKubernetes).Update("runtime_id", uuid.NewString())
+			case "host-association-same-time":
+				change = f.db.Model(&model.HostCapability{}).Where("host_id = ? AND kind = ?", f.host.ID, model.HostCapabilityKubernetes).Update("updated_at", *task.FinishedAt)
 			case "permission":
 				f.auth.denied = true
 			case "department":
 				ctx = database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: f.actor.ID, DepartmentID: uuid.NewString()})
 			case "cluster-scope":
-				f.db.Model(&cluster).Update("department_id", uuid.NewString())
+				change = f.db.Model(&cluster).Update("department_id", uuid.NewString())
 			case "busy-host":
-				f.db.Create(&model.K3sInstallationHostLock{HostID: f.host.ID, InstallationID: uuid.NewString(), ProjectID: f.host.ProjectID, DepartmentID: f.host.DepartmentID, ExpiresAt: time.Now().Add(time.Hour)})
+				change = f.db.Create(&model.K3sInstallationHostLock{HostID: f.host.ID, InstallationID: uuid.NewString(), ProjectID: f.host.ProjectID, DepartmentID: f.host.DepartmentID, ExpiresAt: time.Now().Add(time.Hour)})
 			case "not-succeeded":
-				f.db.Model(&model.K3sInstallation{}).Where("uuid = ?", plan.ID).Update("status", "failed")
+				change = f.db.Model(&model.K3sInstallation{}).Where("uuid = ?", plan.ID).Update("status", "failed")
+			}
+			if change != nil && (change.Error != nil || change.RowsAffected != 1) {
+				t.Fatalf("准备卸载变更场景失败: rows=%d err=%v", change.RowsAffected, change.Error)
 			}
 			if err := f.service.CleanupCompletedUninstall(ctx, f.actor.ID, plan.ID); err == nil {
 				t.Fatal("unsafe cleanup accepted")
 			}
-			if scenario == "certificate" {
+			if scenario != "host-association" {
 				assertUninstallCount(t, f, &model.HostCapability{}, "runtime_id = ?", cluster.ID, 1)
-				assertUninstallCount(t, f, &model.KubernetesRBACPolicy{}, "cluster_id = ?", cluster.ID, 1)
 			}
+			assertUninstallCount(t, f, &model.KubernetesRBACPolicy{}, "cluster_id = ?", cluster.ID, 1)
 			assertUninstallCount(t, f, &model.KubernetesCluster{}, "uuid = ?", cluster.ID, 1)
 			if len(transport.runs) != 0 {
 				t.Fatal("cleanup ran uninstall")
