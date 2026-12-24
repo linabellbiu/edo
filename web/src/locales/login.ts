@@ -17,7 +17,7 @@ export const loginZh = {
   usernamePlaceholder: '请输入用户名', passwordPlaceholder: '请输入密码', credentialsRequired: '请输入用户名和密码。',
   emailAddress: '邮箱', emailPlaceholder: '请输入邮箱地址', code: '验证码', codePlaceholder: '六位数字验证码', sendCode: '获取验证码', resend: '{seconds} 秒后重发',
   emailRequired: '请输入邮箱和六位验证码。', emailAddressRequired: '请输入邮箱地址。', codeSent: '若该邮箱符合登录条件，验证码已发送，请查收。',
-  unavailable: '登录服务暂时不可用，请稍后重试。', statusUnavailable: '暂时无法读取登录状态，请确认 EDO 服务已启动。',
+  unavailable: '登录服务暂时不可用，请稍后重试。', statusUnavailable: '暂时无法读取登录状态。', retry: '重试',
   externalFailed: '外部登录失败，请重新尝试。', expired: '登录请求已过期，请重新开始。', notBound: '该账户尚未绑定，请联系管理员。', cancelled: '已取消授权登录。', unverified: '外部账户邮箱尚未验证。',
 }
 
@@ -40,6 +40,6 @@ export const loginEn: Record<keyof typeof loginZh, string> = {
   usernamePlaceholder: 'Enter your username', passwordPlaceholder: 'Enter your password', credentialsRequired: 'Enter your username and password.',
   emailAddress: 'Email', emailPlaceholder: 'Enter your email', code: 'Verification code', codePlaceholder: 'Six-digit code', sendCode: 'Send code', resend: 'Resend in {seconds}s',
   emailRequired: 'Enter your email and six-digit code.', emailAddressRequired: 'Enter your email.', codeSent: 'If your email is eligible, a code has been sent. Check your inbox.',
-  unavailable: 'Login is temporarily unavailable. Try again later.', statusUnavailable: 'Unable to load your session. Check that EDO is running.',
+  unavailable: 'Login is temporarily unavailable. Try again later.', statusUnavailable: 'Unable to load your session.', retry: 'Retry',
   externalFailed: 'External login failed. Please try again.', expired: 'The login request expired. Please start again.', notBound: 'This account is not bound. Contact an administrator.', cancelled: 'Authorization was cancelled.', unverified: 'The external account email is not verified.',
 }

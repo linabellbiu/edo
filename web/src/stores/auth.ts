@@ -58,6 +58,7 @@ export const useAuthStore = defineStore('auth', () => {
     permissionRevision++
     authorizationState.value = 'checking'
     loadPromise = null
+    loadFailed.value = false
     refresh = undefined
     clearAuditPositions()
     user.value = null
@@ -86,7 +87,8 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function ensureLoaded() {
-    if (loaded.value) return
+    // 网络失败不代表已退出，允许下一次只读核验复用正在进行的请求。
+    if (loaded.value && !loadFailed.value) return
     if (loadPromise) return loadPromise
 
     const request = revision

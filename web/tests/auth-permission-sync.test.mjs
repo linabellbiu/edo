@@ -34,6 +34,46 @@ function harness({ getProjects } = {}) {
   return { store, requests, intervals, timeouts, window, document, events, sockets, freshness, select: value => { project = value }, advance: value => { now += value }, denied: value => window.dispatchEvent(new CustomEvent('edo:permissions-stale', { detail: { project: value ?? project } })) }
 }
 
+test('项目目录短暂不可用后允许重读，合并并发核验并缓存明确的未登录结果', async () => {
+  let reads = 0
+  const second = deferred()
+  const h = harness({ getProjects: async () => {
+    reads++
+    if (reads === 1) throw new axios.AxiosError('网关不可用', undefined, undefined, undefined, { status: 502 })
+    return second.promise
+  } })
+  h.store.user.value = null
+  h.store.loaded.value = false
+  await h.store.ensureLoaded()
+  assert.equal(h.store.loadFailed.value, true)
+  const a = h.store.ensureLoaded(), b = h.store.ensureLoaded()
+  assert.equal(reads, 2)
+  second.reject(new axios.AxiosError('未登录', undefined, undefined, undefined, { status: 401 }))
+  await Promise.all([a, b])
+  assert.equal(h.store.user.value, null)
+  assert.equal(h.store.loadFailed.value, false)
+  await h.store.ensureLoaded()
+  assert.equal(reads, 2)
+  assert.equal(h.requests.length, 0)
+})
+
+test('会话恢复期间主动登录，迟到的旧身份不得覆盖新用户', async () => {
+  const h = harness()
+  h.store.user.value = null
+  h.store.loadFailed.value = true
+  const retry = h.store.ensureLoaded()
+  await tick()
+  const login = h.store.login('operator', 'synthetic-password')
+  await tick()
+  assert.equal(h.requests.length, 2)
+  h.requests[1].resolve(profile([], { id: 'operator' }))
+  await login
+  h.requests[0].resolve(profile())
+  await retry
+  assert.equal(h.store.user.value.id, 'operator')
+  assert.equal(h.store.loadFailed.value, false)
+})
+
 test('首登待改密时项目目录403仍加载身份，并保留改密页所需的访问', async () => {
   const h = harness({ getProjects: async () => {
     throw new axios.AxiosError('需要修改初始密码', undefined, undefined, undefined, { status: 403, data: { code: 'password_change_required' } })

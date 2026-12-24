@@ -23,6 +23,11 @@ const error = ref('')
 const email = ref(''), code = ref(''), sendingCode = ref(false), codeMessage = ref('')
 const resendAt = ref(0), now = ref(Date.now())
 let timer: ReturnType<typeof setInterval> | undefined
+const checkingSession = ref(false)
+const retryDelays = [2000, 5000, 10000, 20000, 30000]
+let retryTimer: ReturnType<typeof setTimeout> | undefined
+let initialProviders: Promise<boolean>
+let stopped = false
 
 const ldapProviders = computed(() => providers.value.filter((item) => item.type === 'ldap'))
 const emailProviders = computed(() => providers.value.filter(item => item.type === 'email'))
@@ -48,12 +53,56 @@ function safeRedirect(value: unknown) {
   return typeof value === 'string' && value.startsWith('/') && !value.startsWith('//') && !value.includes('\\') ? value : '/'
 }
 
+function stopRecovery() {
+  stopped = true
+  clearTimeout(retryTimer)
+}
+
+async function loadProviders() {
+  try {
+    providers.value = await getLoginProviders()
+    return true
+  } catch {
+    return false
+  }
+}
+
+// 旧链接只触发核验，错误是否仍存在以当前会话请求为准。只重读，不重放登录。
+async function checkSession(attempt = 0) {
+  if (stopped || checkingSession.value || loading.value) return
+  clearTimeout(retryTimer)
+  checkingSession.value = true
+  try {
+    await auth.ensureLoaded()
+    if (stopped) return
+    if (auth.loadFailed) {
+      if (attempt < retryDelays.length) {
+        retryTimer = setTimeout(() => void checkSession(attempt + 1), retryDelays[attempt])
+      }
+      return
+    }
+    if (auth.user) {
+      await router.replace(safeRedirect(route.query.redirect))
+      return
+    }
+    if (route.query.reason === 'unavailable') {
+      const query = { ...route.query }
+      delete query.reason
+      await router.replace({ path: route.path, query, hash: route.hash })
+    }
+    if (!(await initialProviders) && !stopped) void loadProviders()
+  } finally {
+    checkingSession.value = false
+  }
+}
+
 async function submit() {
   if (loading.value) return
   if (isEmail.value ? !email.value.trim() || !/^\d{6}$/.test(code.value) : !username.value.trim() || !password.value) {
     error.value = t(isEmail.value ? 'loginAuth.emailRequired' : 'loginAuth.credentialsRequired')
     return
   }
+  stopRecovery()
   loading.value = true
   error.value = ''
   try {
@@ -71,20 +120,25 @@ async function submit() {
 }
 
 function externalLogin(item: LoginProvider) {
+  stopRecovery()
   const returnTo = safeRedirect(route.query.redirect)
   window.location.assign(`/api/v1/auth/oauth/${encodeURIComponent(item.id)}/start?return_to=${encodeURIComponent(returnTo)}`)
 }
 
-onMounted(async () => {
+onMounted(() => {
   timer = setInterval(() => { now.value = Date.now() }, 1000)
-  try { providers.value = await getLoginProviders() } catch { providers.value = [] }
-  if (route.query.reason === 'unavailable') error.value = t('loginAuth.statusUnavailable')
+  initialProviders = loadProviders()
   if (route.query.external_error) {
     const errors: Record<string, string> = { expired: 'expired', not_bound: 'notBound', cancelled: 'cancelled', email_unverified: 'unverified' }
     error.value = t(`loginAuth.${errors[String(route.query.external_error)] || 'externalFailed'}`)
+  } else if (route.query.reason === 'unavailable' || auth.loadFailed) {
+    void checkSession()
   }
 })
-onUnmounted(() => { if (timer) clearInterval(timer) })
+onUnmounted(() => {
+  stopRecovery()
+  if (timer) clearInterval(timer)
+})
 </script>
 
 <template>
@@ -105,6 +159,9 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
       <form class="login-card" @submit.prevent="submit">
         <div class="login-card-head"><h2>{{ t('loginAuth.welcome') }}</h2><p>{{ t('loginAuth.welcomeHint') }}</p></div>
         <a-alert v-if="error" type="error" show-icon :message="error" />
+        <a-alert v-else-if="auth.loadFailed && !loading" type="error" show-icon :message="t('loginAuth.statusUnavailable')">
+          <template #action><a-button type="link" size="small" html-type="button" :loading="checkingSession" @click="checkSession()">{{ t('loginAuth.retry') }}</a-button></template>
+        </a-alert>
         <a-select v-if="formOptions.length > 1" v-model:value="provider" size="large" :aria-label="t('loginAuth.title')" :options="formOptions" />
         <template v-if="isEmail">
           <a-alert v-if="codeMessage" type="success" show-icon :message="codeMessage" />
