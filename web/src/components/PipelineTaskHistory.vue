@@ -6,9 +6,10 @@ import client from '@/api/client'
 import { apiErrorMessage } from '@/api/resources'
 import { pipelineRunProgress, pipelineTriggerKey } from '@/utils/pipelineRunProgress'
 import PipelineRunGraph from './PipelineRunGraph.vue'
+import PipelineTriggerInfo from './PipelineTriggerInfo.vue'
 import SessionPopoutLink from './SessionPopoutLink.vue'
-import type { PipelineExecutionGraph, PipelineRunGraphNode } from '@/types/pipeline'
-const props=defineProps<{runId:string;updatedAt?:string;graph?:PipelineExecutionGraph;currentNodeId?:string;status:string;stage?:string;trigger?:string}>()
+import type { PipelineExecutionGraph, PipelineRunGraphNode, PipelineTriggerInfo as TriggerInfo } from '@/types/pipeline'
+const props=defineProps<{runId:string;updatedAt?:string;graph?:PipelineExecutionGraph;currentNodeId?:string;status:string;stage?:string;triggerRun?: TriggerInfo & {id:string}}>()
 const { t } = useI18n()
 const emit=defineEmits<{'task-logs':[node:Pick<PipelineRunGraphNode,'id'|'name'>]}>()
 interface Task {id:string;node_id:string;name:string;status:string;stage:string;message:string;started_at?:string;finished_at?:string}
@@ -16,7 +17,8 @@ interface Finding {file:string;line:number;rule:string;severity:string;message:s
 interface Report {id:string;node_id:string;name:string;kind:string;status:string;summary:string;findings:string}
 const deliveries=ref<Array<{id:string;status:string;state:string;attempts:number;message:string}>>([])
 const tasks=ref<Task[]>([]),reports=ref<Report[]>([])
-// 代码源属于运行快照，不占执行项，也没有独立的任务日志。
+// 代码源不占执行项，日志使用本次运行快照中的真实节点 ID。
+const triggerInfo = computed(() => props.triggerRun?.id === props.runId ? props.triggerRun : undefined)
 const taskRows = computed(() => {
  const source = props.graph?.source
  if (!source?.id || source.type !== 'trigger') return tasks.value
@@ -25,9 +27,9 @@ const taskRows = computed(() => {
  const atSource = props.currentNodeId === source.id || (!props.currentNodeId && props.stage === 'trigger')
  const progress = atSource ? pipelineRunProgress({ id: props.runId, status: props.status, stage: props.stage }) : null
  return [{
-  id: `trigger:${source.id}`, isTrigger: true, name: t('pipelineRunGraph.node.trigger'),
+  id: `trigger:${source.id}`, node_id: source.id, isTrigger: true, name: t('pipelineRunGraph.node.trigger'),
   status: progress?.state ?? 'triggered', statusLabel: progress?.label ?? t('pipelineRunGraph.triggered'),
-  stage: source.name || '—', message: props.trigger ? t(pipelineTriggerKey(props.trigger)) : '—',
+  stage: source.name || '—', message: triggerInfo.value ? t(pipelineTriggerKey(triggerInfo.value.trigger)) : '—',
  }, ...tasks.value]
 })
 type Section='tasks'|'reports'|'deliveries'
@@ -85,11 +87,16 @@ function color(status:string){return ({triggered:'green',succeeded:'green',passe
   <a-table v-if="taskRows.length" size="small" bordered :data-source="taskRows" :pagination="false" row-key="id" :columns="[{title:'任务',dataIndex:'name'},{title:'状态',key:'status'},{title:'当前阶段',key:'stage'},{title:'说明',dataIndex:'message'}]">
    <template #bodyCell="{column,record}">
     <template v-if="column.dataIndex==='name'">
-     <span v-if="record.isTrigger" class="edo-meta task-trigger"><GitBranch :size="14" aria-hidden="true"/>{{record.name}}</span>
-     <template v-else>
-      <button type="button" class="task-log-link" :aria-label="`查看任务日志：${record.name}`" @click="emit('task-logs',{id:record.node_id,name:record.name})">{{record.name}}</button>
+     <span class="edo-meta task-actions">
+      <button type="button" class="task-log-link" :aria-label="record.node_id===graph?.source.id?t('pipelineRunGraph.triggerDetails.log'):`查看任务日志：${record.name}`" @click="emit('task-logs',{id:record.node_id,name:record.name})">
+       <GitBranch v-if="record.node_id===graph?.source.id" :size="14" aria-hidden="true"/>{{record.name}}
+      </button>
       <SessionPopoutLink kind="pipeline-log" :run-i-d="runId" :node-i-d="record.node_id" :title="`任务日志：${record.name}`" />
-     </template>
+     </span>
+    </template>
+    <template v-else-if="column.dataIndex==='message' && record.node_id===graph?.source.id && triggerInfo">
+     <PipelineTriggerInfo :record="triggerInfo"/>
+     <span v-if="!record.isTrigger && record.message">{{record.message}}</span>
     </template>
     <a-tag v-else-if="column.key==='status'" :color="color(record.status)">{{record.statusLabel ?? (record.status==='running'&&record.stage==='queued'?'排队中':label(record.status))}}</a-tag>
     <template v-else-if="column.key==='stage'">{{record.isTrigger ? record.stage : stageLabel(record.stage)}}</template>
@@ -116,6 +123,22 @@ function color(status:string){return ({triggered:'green',succeeded:'green',passe
 </template>
 <style scoped>
 .task-history :deep(.ant-table-thead th){white-space:nowrap}
-.task-trigger{flex-wrap:nowrap;white-space:nowrap}
-.task-trigger svg{color:var(--edo-primary)}
+.task-history{min-width:0;container-type:inline-size}
+@container (max-width:560px) {
+ .task-history :deep(.ant-table-thead){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ .task-history :deep(.ant-table-content table),.task-history :deep(.ant-table-tbody){display:block}
+ .task-history :deep(.ant-table-tbody>tr.ant-table-row){
+  display:grid;grid-template-columns:minmax(0,1fr) 5em 25%;align-items:center;
+  gap:5px 8px;padding:10px 12px;border-inline-end:1px solid var(--edo-border);border-bottom:1px solid var(--edo-border)
+ }
+ .task-history :deep(.ant-table-tbody>tr.ant-table-row>td.ant-table-cell){padding:0;border:0!important;min-width:0;overflow-wrap:anywhere}
+ .task-history :deep(.ant-table-row>td:nth-child(2)){text-align:center}
+ .task-history :deep(.ant-table-row .ant-tag){margin-inline-end:0}
+ .task-history :deep(.ant-table-row>td:nth-child(3)){text-align:end;color:var(--edo-muted)}
+ .task-history :deep(.ant-table-row>td:last-child){grid-column:1 / -1}
+ .task-actions{max-width:100%}
+}
+.task-actions,.task-log-link{display:inline-flex;flex-wrap:nowrap;align-items:center;gap:5px}
+.task-log-link svg{flex:none}
+.task-log-link{overflow-wrap:anywhere}
 .task-log-link{padding:2px 0;border:0;background:none;color:var(--edo-primary);font:inherit;text-align:left;cursor:pointer}.task-log-link:hover{text-decoration:underline}.task-log-link:focus-visible{outline:2px solid var(--edo-primary);outline-offset:2px}.task-history-loading{color:var(--edo-muted);font-size:12px}.task-history{display:grid;gap:16px}.finding-message{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0}.task-history :deep(.ant-table-wrapper){overflow:auto}</style>

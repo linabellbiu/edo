@@ -239,7 +239,29 @@ export interface PipelineExecutionGraph {
   stages: PipelineExecutionStage[]
 }
 
-export interface ApplicationWorkflowRunRecord {
+export interface PipelineTriggerInfo {
+  trigger: string
+  ref: string
+  commit_sha: string
+  commit_message?: string
+  commit_author?: string
+  created_at: string
+  created_by?: string
+  retry_of_id?: string
+  release_plan_execution_id?: string
+  workflow_revision?: number
+  trigger_action?: string
+  source_branch?: string
+  target_branch?: string
+}
+
+export interface PipelineLogTrigger extends PipelineTriggerInfo {
+  run_id: string
+  node_id: string
+  message?: string
+}
+
+export interface ApplicationWorkflowRunRecord extends PipelineTriggerInfo {
   id: string
   row_id?: number
   application_id: string
@@ -249,14 +271,8 @@ export interface ApplicationWorkflowRunRecord {
   current_node_id?: string
   execution_graph?: PipelineExecutionGraph
   timing?: PipelineStageTiming
-  created_at: string
   updated_at?: string
-  ref: string
-  commit_sha: string
-  commit_message?: string
-  commit_author?: string
   message?: string
-  trigger: string
 }
 
 export type PipelineStageDraft = WorkflowStage

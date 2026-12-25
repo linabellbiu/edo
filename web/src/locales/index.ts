@@ -258,6 +258,11 @@ export const messages = {
       ariaLabel: '流水线只读执行拓扑', title: '执行拓扑', nodeCount: '执行项：{count}', empty: '暂无可展示的执行任务',
       node: { trigger: '代码触发', build: '构建制品', shell: 'Shell 脚本', manual: '人工放行', approval: '发布审核', deploy: '部署', register_domain: '注册域名' },
       triggered: '已触发',
+      triggerDetails: {
+        log: '查看触发日志', snapshot: '运行快照', createdAt: '创建时间', author: '提交人', creator: '创建账号 ID', system: '系统',
+        retryOf: '原运行 ID', release: '发布计划执行 ID', revision: '流水线版本', history: '本次运行未记录独立的触发日志',
+        branch: '分支', tag: 'Tag', pr: 'PR', commit: '提交', ref: '版本',
+      },
       origin: { manual: '手动触发', retry: '重新执行', releasePlan: '发布计划', tag: 'Tag 触发', push: '代码提交', pr: '合并请求', webhook: 'Webhook', other: '代码事件' },
       state: {
         succeeded: '执行完成', failed: '执行失败', skipped: '条件不匹配，后续已跳过', canceled: '已取消', blocked: '等待计划调度', awaitingApproval: '等待审核', awaitingManual: '等待放行',
@@ -562,6 +567,11 @@ export const messages = {
       ariaLabel: 'Read-only pipeline execution graph', title: 'Execution graph', nodeCount: 'Executions: {count}', empty: 'No execution tasks to display',
       node: { trigger: 'Code trigger', build: 'Build artifact', shell: 'Shell script', manual: 'Manual gate', approval: 'Approval', deploy: 'Deploy', register_domain: 'Register domain' },
       triggered: 'Triggered',
+      triggerDetails: {
+        log: 'View trigger logs', snapshot: 'Run snapshot', createdAt: 'Created', author: 'Commit author', creator: 'Creator ID', system: 'System',
+        retryOf: 'Original run ID', release: 'Release execution ID', revision: 'Workflow version', history: 'No separate trigger logs were recorded for this run',
+        branch: 'Branch', tag: 'Tag', pr: 'PR', commit: 'Commit', ref: 'Ref',
+      },
       origin: { manual: 'Manual', retry: 'Retry', releasePlan: 'Release plan', tag: 'Tag', push: 'Code push', pr: 'Pull request', webhook: 'Webhook', other: 'Code event' },
       state: {
         succeeded: 'Completed', failed: 'Failed', skipped: 'Condition not matched; downstream tasks skipped', canceled: 'Canceled', blocked: 'Waiting for plan scheduling', awaitingApproval: 'Awaiting approval', awaitingManual: 'Awaiting release',

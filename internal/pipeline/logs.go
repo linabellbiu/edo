@@ -106,41 +106,67 @@ func (s *Service) ListRunLogs(
 
 // ListNodeRunLogs 按运行快照中的任务 ID 读取；空任务 ID 表示整个运行。
 func (s *Service) ListNodeRunLogs(ctx context.Context, runID, nodeID string, afterID uint64, limit int) ([]model.PipelineRunLog, model.PipelineRunStatus, error) {
+	page, err := s.ReadRunLogPage(ctx, runID, nodeID, afterID, limit)
+	return page.Logs, page.Status, err
+}
+
+type RunLogPage struct {
+	Logs    []model.PipelineRunLog
+	Status  model.PipelineRunStatus
+	Trigger *RunTriggerSnapshot
+}
+
+func (s *Service) ReadRunLogPage(ctx context.Context, runID, nodeID string, afterID uint64, limit int) (RunLogPage, error) {
 	if limit < 1 || limit > 500 {
 		limit = 200
 	}
+	var page RunLogPage
 	var run model.PipelineRun
-	if err := s.db.WithContext(ctx).Select("uuid", "status", "workflow_snapshot").First(&run, "uuid = ?", strings.TrimSpace(runID)).Error; err != nil {
+	fields := []string{"uuid", "status"}
+	if nodeID != "" {
+		fields = append(fields, "workflow_snapshot", "current_node_id", "stage", "trigger", "trigger_action",
+			"source_branch", "target_branch", "ref", "commit_sha", "commit_message", "created_at", "created_by",
+			"retry_of_id", "release_plan_execution_id", "workflow_revision", "message")
+	}
+	if err := s.db.WithContext(ctx).Select(fields).First(&run, "uuid = ?", strings.TrimSpace(runID)).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, "", ErrPipelineRunNotFound
+			return page, ErrPipelineRunNotFound
 		}
-		return nil, "", err
+		return page, err
 	}
 	query := s.db.WithContext(ctx).Where("pipeline_run_id = ? AND id > ?", run.ID, afterID)
 	if nodeID != "" {
 		snapshot, err := parseWorkflowSnapshot(&run)
 		if err != nil {
-			return nil, "", err
+			return page, err
 		}
 		if _, found := workflowFindNode(snapshot.Source, snapshot.Stages, nodeID); !found {
-			return nil, "", ErrPipelineLogNodeNotFound
+			return page, ErrPipelineLogNodeNotFound
 		}
 		query = query.Where("node_id = ?", nodeID)
 		var task model.PipelineNodeRun
 		err = s.db.WithContext(ctx).Select("status").Where("pipeline_run_id = ? AND node_id = ?", run.ID, nodeID).First(&task).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, "", err
+			return page, err
+		}
+		if snapshot.Source.ID == nodeID {
+			page.Trigger = triggerSnapshot(&run, nodeID)
+			// 代码源通常没有执行任务记录，进入下游后不继承下游任务的状态。
+			if errors.Is(err, gorm.ErrRecordNotFound) && run.CurrentNodeID != nodeID &&
+				(run.CurrentNodeID != "" || run.Stage != string(model.WorkflowNodeTrigger)) {
+				run.Status = model.PipelineRunSucceeded
+			}
 		}
 		if err == nil && (nodeFinished(task.Status) || !nodeFinished(run.Status)) {
 			run.Status = task.Status
 		}
 	}
-	var logs []model.PipelineRunLog
 	if err := query.
-		Order("id ASC").Limit(limit).Find(&logs).Error; err != nil {
-		return nil, "", err
+		Order("id ASC").Limit(limit).Find(&page.Logs).Error; err != nil {
+		return RunLogPage{}, err
 	}
-	return logs, run.Status, nil
+	page.Status = run.Status
+	return page, nil
 }
 
 func (s *Service) appendRunLog(ctx context.Context, runID, stage, level, message string) {

@@ -271,6 +271,9 @@ func (s *Service) ExecuteRunSelection(ctx context.Context, runID, actorID, ref, 
 		if result.RowsAffected != 1 {
 			return ErrInvalidWorkflowTransition
 		}
+		if err := s.appendTriggerLog(ctx, tx, prepared, source.ID); err != nil {
+			return err
+		}
 		if err := tx.Where("pipeline_run_id = ?", run.ID).Delete(&model.PipelineRunRepository{}).Error; err != nil {
 			return err
 		}

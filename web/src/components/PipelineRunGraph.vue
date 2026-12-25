@@ -72,6 +72,7 @@ function nodeDisplayName(node: PipelineRunGraphNode) {
   return node.execution_task_name || node.name
 }
 function nodeDescription(node: PipelineRunGraphNode) {
+  if (node.type === 'trigger') return t('pipelineRunGraph.node.trigger')
   return node.execution_host_name
     ? `${nodeDisplayName(node)}（执行主机：${node.execution_host_name}）`
     : node.name
@@ -106,12 +107,16 @@ watch(() => [props.currentNodeId, nodes.value.length], async () => {
     </header>
     <div v-if="nodes.length" ref="viewport" class="topology-viewport">
       <div class="topology-flow">
-        <article
-          v-if="graph?.source"
-          class="run-node source"
+        <div v-if="graph?.source?.id" class="task-log-entry">
+         <button
+          type="button"
+          class="run-node source task-log-button"
           :class="nodeClasses(graph.source)"
           :style="{ '--node-color': nodeMeta[graph.source.type]?.color || '#718096' }"
           :aria-current="graph.source.id === currentNodeId ? 'step' : undefined"
+          :aria-label="t('pipelineRunGraph.triggerDetails.log')"
+          :title="t('pipelineRunGraph.triggerDetails.log')"
+          @click="openTaskLogs(graph.source)"
         >
           <span class="node-icon"><component :is="nodeMeta[graph.source.type]?.icon || CircleDot" :size="17" /></span>
           <span class="node-copy"><small>{{ nodeMeta[graph.source.type]?.label }}</small><strong>{{ graph.source.name }}</strong></span>
@@ -119,7 +124,9 @@ watch(() => [props.currentNodeId, nodes.value.length], async () => {
             <i v-if="currentState.key === 'running'" class="node-breathing-light" aria-hidden="true" />
             <component v-else :is="currentState.icon" :size="13" />
           </span>
-        </article>
+         </button>
+         <SessionPopoutLink v-if="runId" kind="pipeline-log" :run-i-d="runId" :node-i-d="graph.source.id" :title="`任务日志：${nodeDescription(graph.source)}`" />
+        </div>
         <ChevronRight v-if="graph?.stages?.length" class="stage-arrow" :size="20" />
         <template v-for="(pipelineStage, stageIndex) in graph?.stages || []" :key="pipelineStage.id">
           <section class="run-stage">

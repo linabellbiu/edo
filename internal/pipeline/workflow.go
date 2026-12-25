@@ -2735,6 +2735,9 @@ func (s *Service) retryRun(ctx context.Context, runID, actorID string, artifactI
 		if err := tx.Create(run).Error; err != nil {
 			return err
 		}
+		if err := s.appendTriggerLog(ctx, tx, run, source.ID); err != nil {
+			return err
+		}
 		if err := createPipelineRunRepositories(tx, application, components); err != nil {
 			return err
 		}

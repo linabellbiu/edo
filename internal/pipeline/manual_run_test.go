@@ -84,6 +84,17 @@ func TestExecuteManualRunStartsFromManualCodeTrigger(t *testing.T) {
 		run.Stage != "queued" || run.ExecutionJobID == "" {
 		t.Fatalf("手动运行没有从代码触发节点进入构建任务: %+v", run)
 	}
+	page, err := service.ReadRunLogPage(t.Context(), run.ID, triggerID, 0, 10)
+	if err != nil || page.Status != model.PipelineRunSucceeded || page.Trigger == nil ||
+		page.Trigger.Trigger != "manual" || page.Trigger.CommitSHA != commitSHA || page.Trigger.Message != "" ||
+		len(page.Logs) != 1 || page.Logs[0].Stage != "trigger" || page.Logs[0].NodeID != triggerID ||
+		!strings.Contains(page.Logs[0].Message, run.ShortCommitSHA()) {
+		t.Fatalf("手动触发日志或快照不正确: %+v %v", page, err)
+	}
+	next, err := service.ReadRunLogPage(t.Context(), run.ID, triggerID, page.Logs[0].ID, 10)
+	if err != nil || len(next.Logs) != 0 {
+		t.Fatalf("从触发游标继续读取时不应重复返回日志: %v", err)
+	}
 	assertPipelineBuildJob(t, db, run.ExecutionJobID)
 }
 
@@ -463,6 +474,12 @@ func TestRetryFailedRunCreatesNewAuditedExecution(t *testing.T) {
 	}
 	if retried.Status != model.PipelineRunRunning || retried.ExecutionJobID == "" {
 		t.Fatalf("重新执行没有提交新的真实任务: %+v", retried)
+	}
+	sourceID := application.Workflow.Source.ID
+	page, err := service.ReadRunLogPage(t.Context(), retried.ID, sourceID, 0, 10)
+	if err != nil || page.Trigger == nil || page.Trigger.RetryOfID != failed.ID || page.Trigger.CreatedBy != "operator" ||
+		len(page.Logs) != 1 || page.Logs[0].PipelineRunID != retried.ID || !strings.Contains(page.Logs[0].Message, "重试") {
+		t.Fatalf("重试触发应单独记录并保留原运行身份: %+v %v", page, err)
 	}
 	var original model.PipelineRun
 	if err := db.First(&original, "uuid = ?", failed.ID).Error; err != nil {

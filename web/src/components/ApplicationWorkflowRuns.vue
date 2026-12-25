@@ -304,7 +304,7 @@ onBeforeUnmount(() => {
         <p v-if="selectedRun.message" class="workflow-run-detail-message">{{ selectedRun.message }}</p>
         <PipelineTaskHistory
           :run-id="selectedRun.id" :updated-at="selectedRun.updated_at" :graph="selectedRun.execution_graph"
-          :current-node-id="selectedRun.current_node_id" :status="selectedRun.status" :stage="selectedRun.stage" :trigger="selectedRun.trigger"
+          :current-node-id="selectedRun.current_node_id" :status="selectedRun.status" :stage="selectedRun.stage" :trigger-run="selectedRun"
           @task-logs="node => selectedRun && emit('task-logs', selectedRun, node)"/>
       </section>
     </template>

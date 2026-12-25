@@ -45,6 +45,26 @@ test('同一次运行切换任务取消旧请求、重置日志与游标，并�
  assert.match(h.sockets[1].options.path,/after_id=2&node_id=one/)
 })
 
+test('代码触发快照独立于真实输出，切换后仅接受当前运行和节点的触发信息',async t=>{
+ const h=harness(t)
+ const source={run_id:'run-a',node_id:'one',trigger:'retry',retry_of_id:'previous',ref:'refs/tags/v1.2',commit_sha:'abc'}
+ h.pending[0].resolve({data:{logs:[],trigger:source,status:'succeeded',next_after_id:0}})
+ await h.flush()
+ assert.equal(h.state.trigger.value.retry_of_id,'previous')
+ assert.equal(h.state.logs.value.length,0)
+ h.props.nodeID='two';await h.flush()
+ assert.equal(h.state.trigger.value,undefined)
+ await h.resolve(1)
+ const socket=h.sockets[1].options
+ socket.onEvent({type:'status',trigger:source})
+ socket.onEvent({type:'status',trigger:{...source,node_id:'two',run_id:'run-b'}})
+ assert.equal(h.state.trigger.value,undefined)
+ socket.onEvent({type:'logs',trigger:{...source,node_id:'two'},logs:[{id:5,node_id:'two',stage:'trigger',message:'流水线重试'}]})
+ assert.equal(h.state.trigger.value.ref,'refs/tags/v1.2')
+ assert.deepEqual(h.state.logs.value.map(row=>row.message),['流水线重试'])
+ assert.match(socket.path,/after_id=5&node_id=two/)
+})
+
 test('整条运行入口不带任务过滤，关闭后迟到数据不能重连',async t=>{
  const h=harness(t)
  h.props.nodeID='';await h.flush()

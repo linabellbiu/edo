@@ -45,6 +45,7 @@ function harness(t) {
     '@/utils/pipelineLogHighlight': {highlightPipelineLogs: logs => logs},
     '@/components/SessionPanel.vue': {default: {}},
     '@/components/SessionPopoutLink.vue': {default: {}},
+    '@/components/PipelineTriggerInfo.vue': {default: {}},
   }
   const module = {exports: {}}
   new Function('require', 'module', 'exports', 'document', 'HTMLElement', compiled)(

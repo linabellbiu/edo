@@ -487,6 +487,9 @@ func (s *Service) assistantRun(ctx context.Context, actor string, input Assistan
 		if err := tx.Create(run).Error; err != nil {
 			return err
 		}
+		if err := s.appendTriggerLog(ctx, tx, run, source.ID); err != nil {
+			return err
+		}
 		return createPipelineRunRepositories(tx, application, components)
 	}); err != nil {
 		return nil, err

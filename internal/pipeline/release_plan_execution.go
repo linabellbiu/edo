@@ -238,6 +238,9 @@ func (s *Service) CreateReleasePlanExecution(
 			if err := tx.Create(&item.run).Error; err != nil {
 				return err
 			}
+			if err := s.appendTriggerLog(ctx, tx, &item.run, item.item.SourceNodeID); err != nil {
+				return err
+			}
 			if len(item.components) > 0 {
 				if err := tx.Create(&item.components).Error; err != nil {
 					return err

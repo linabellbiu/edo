@@ -1878,6 +1878,9 @@ func (s *Service) createObservedRun(
 		if result.RowsAffected == 0 {
 			return nil
 		}
+		if err := s.appendTriggerLog(ctx, tx, run, source.ID); err != nil {
+			return err
+		}
 		created = true
 		return createPipelineRunRepositories(tx, application, []model.PipelineRunRepository{component})
 	}); err != nil {

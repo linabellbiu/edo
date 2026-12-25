@@ -18,10 +18,11 @@ import (
 const pipelineLogSubprotocol = "edo-pipeline-logs-v1"
 
 type pipelineLogEvent struct {
-	Type    string                  `json:"type"`
-	Logs    []model.PipelineRunLog  `json:"logs,omitempty"`
-	Status  model.PipelineRunStatus `json:"status,omitempty"`
-	Message string                  `json:"message,omitempty"`
+	Type    string                       `json:"type"`
+	Logs    []model.PipelineRunLog       `json:"logs,omitempty"`
+	Trigger *pipeline.RunTriggerSnapshot `json:"trigger,omitempty"`
+	Status  model.PipelineRunStatus      `json:"status,omitempty"`
+	Message string                       `json:"message,omitempty"`
 }
 
 func (h pipelineHandler) listRunLogs(c *gin.Context) {
@@ -31,7 +32,7 @@ func (h pipelineHandler) listRunLogs(c *gin.Context) {
 		return
 	}
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "200"))
-	logs, status, err := h.service.ListNodeRunLogs(pipelineRequestContext(c), c.Param("id"), c.Query("node_id"), afterID, limit)
+	page, err := h.service.ReadRunLogPage(pipelineRequestContext(c), c.Param("id"), c.Query("node_id"), afterID, limit)
 	if err != nil {
 		h.logger.Error("读取流水线执行日志失败", "operation", "pipeline_log_list", "request_id", requestIDFrom(c), "pipeline_run_id", c.Param("id"), "node_id", c.Query("node_id"), "err", err)
 		if errors.Is(err, pipeline.ErrPipelineLogNodeNotFound) {
@@ -45,7 +46,11 @@ func (h pipelineHandler) listRunLogs(c *gin.Context) {
 		writeInternalError(c)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"logs": logs, "status": status, "next_after_id": lastPipelineLogID(logs, afterID)})
+	response := gin.H{"logs": page.Logs, "status": page.Status, "next_after_id": lastPipelineLogID(page.Logs, afterID)}
+	if page.Trigger != nil {
+		response["trigger"] = page.Trigger
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 func (h pipelineHandler) listExecutionLogs(c *gin.Context) {
@@ -162,19 +167,20 @@ func (h pipelineHandler) streamRunLogs(c *gin.Context) {
 			closeSocketPolicy(connection)
 			return
 		}
-		logs, status, readErr := h.service.ListNodeRunLogs(pipelineRequestContext(c), c.Param("id"), c.Query("node_id"), afterID, 200)
+		page, readErr := h.service.ReadRunLogPage(pipelineRequestContext(c), c.Param("id"), c.Query("node_id"), afterID, 200)
 		if readErr != nil {
 			h.logger.Error("推送流水线执行日志失败", "operation", "pipeline_log_stream", "request_id", requestIDFrom(c), "pipeline_run_id", c.Param("id"), "node_id", c.Query("node_id"), "err", readErr)
 			_ = write(pipelineLogEvent{Type: "error", Message: "读取流水线日志失败，请稍后重试"})
 			return
 		}
+		logs, status := page.Logs, page.Status
 		if len(logs) > 0 {
 			afterID = lastPipelineLogID(logs, afterID)
-			if err := write(pipelineLogEvent{Type: "logs", Logs: logs, Status: status}); err != nil {
+			if err := write(pipelineLogEvent{Type: "logs", Logs: logs, Status: status, Trigger: page.Trigger}); err != nil {
 				return
 			}
 		} else if previousStatus != status {
-			if err := write(pipelineLogEvent{Type: "status", Status: status}); err != nil {
+			if err := write(pipelineLogEvent{Type: "status", Status: status, Trigger: page.Trigger}); err != nil {
 				return
 			}
 		}

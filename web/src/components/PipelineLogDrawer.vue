@@ -6,6 +6,8 @@ import { openLiveSocket } from '@/utils/liveSocket'
 import { highlightPipelineLogs } from '@/utils/pipelineLogHighlight'
 import SessionPanel from '@/components/SessionPanel.vue'
 import SessionPopoutLink from '@/components/SessionPopoutLink.vue'
+import PipelineTriggerInfo from '@/components/PipelineTriggerInfo.vue'
+import type { PipelineLogTrigger } from '@/types/pipeline'
 
 interface PipelineLog{id:number;node_id?:string;stage:string;level:string;message:string;created_at:string}
 const props=defineProps<{open:boolean;runID:string;nodeID?:string;title:string;initialStatus:string;standalone?:boolean}>(),emit=defineEmits<{'update:open':[value:boolean]}>()
@@ -13,6 +15,7 @@ const logs=ref<PipelineLog[]>([]),status=ref(''),connection=ref<'connecting'|'co
 // 日志抽屉会复用首次挂载的位置，根层和遮罩都要高于后来打开的执行详情。
 const { token } = theme.useToken()
 const highlightedLogs=computed(()=>highlightPipelineLogs(logs.value))
+const trigger = ref<PipelineLogTrigger>()
 let dispose:undefined|(()=>void)
 let focusOrigin: HTMLElement | null = null
 watch(() => props.open, open => {
@@ -38,6 +41,10 @@ function afterOpenChange(open: boolean) {
 async function connect() {
   dispose?.()
   const runID = props.runID, nodeID = props.nodeID || ''
+  trigger.value = undefined
+  const readTrigger = (record?: PipelineLogTrigger) => {
+    if (nodeID && record?.run_id === runID && record.node_id === nodeID) trigger.value = record
+  }
   const nodeQuery = nodeID ? `&node_id=${encodeURIComponent(nodeID)}` : ''
   const controller = new AbortController()
   let closed = false
@@ -47,10 +54,11 @@ async function connect() {
   dispose = () => { closed = true; controller.abort(); stopSocket?.() }
   logs.value = []; status.value = props.initialStatus; error.value = ''; connection.value = 'connecting'
   try {
-    const history = (await client.get<{logs: PipelineLog[]; status: string; next_after_id: number}>(
+    const history = (await client.get<{logs: PipelineLog[]; status: string; next_after_id: number; trigger?: PipelineLogTrigger}>(
       `/pipeline-runs/${encodeURIComponent(runID)}/logs?limit=500${nodeQuery}`, {signal: controller.signal},
     )).data
     if (closed) return
+    readTrigger(history.trigger)
     logs.value = (history.logs || []).filter(log => !nodeID || log.node_id === nodeID); status.value = history.status || props.initialStatus; afterID = history.next_after_id || 0
   } catch { /* 历史请求失败时仍尝试由日志连接按游标补齐。 */ }
   if (closed) return
@@ -65,7 +73,8 @@ async function connect() {
     onDenied: () => { if (closed) return; connection.value = 'error'; error.value = '登录或权限已变化，请重新登录' },
     onEvent: data => {
       if (closed) return false
-      const payload = data as {type: string; logs?: PipelineLog[]; status?: string; message?: string}
+      const payload = data as {type: string; logs?: PipelineLog[]; status?: string; message?: string; trigger?: PipelineLogTrigger}
+      readTrigger(payload.trigger)
       if (payload.status) status.value = payload.status
       if (payload.logs?.length) {
         const fresh = payload.logs.filter(log => log.id > afterID && (!nodeID || log.node_id === nodeID))
@@ -81,7 +90,12 @@ async function connect() {
 watch(()=>[props.open,props.runID,props.nodeID],()=>{if(props.open&&props.runID)void connect();else{dispose?.();dispose=undefined}},{immediate:true})
 onBeforeUnmount(()=>{focusOrigin=null;dispose?.()})
 </script>
-<template><SessionPanel :open="open" :title="title" :standalone="standalone" width="min(920px,94vw)" root-class-name="pipeline-log-drawer" :root-style="{ zIndex: token.zIndexPopupBase + 10 }" :body-style="{ display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }" @close="emit('update:open',false)" @after-open-change="afterOpenChange"><template #extra><a-tag :color="connection==='connected'?'processing':connection==='complete'?'success':'error'">{{ connection==='connected'?'实时连接':connection==='complete'?'执行结束':connection==='connecting'?'连接中':'连接异常' }}</a-tag><SessionPopoutLink v-if="!standalone" kind="pipeline-log" :run-i-d="runID" :node-i-d="nodeID" :title="title" /></template><div class="log-meta"><span>运行 ID：<code>{{ runID }}</code></span><span>状态：{{ status }}</span><span>{{ logs.length }} 条</span><b v-if="error">{{ error }}</b></div><div ref="viewport" class="log-viewport" role="region" :aria-label="title" tabindex="0"><div v-for="log in highlightedLogs" :key="log.id" :class="`log-line level-${log.level}`"><time>{{ new Date(log.created_at).toLocaleTimeString('zh-CN',{hour12:false}) }}</time><span>{{ log.stage||'pipeline' }}<small v-if="log.level==='stderr'" class="log-channel" title="标准错误输出流，不等于任务失败">stderr</small></span><code><span v-for="(line,index) in log.lines" :key="index" class="log-text-line" :class="`tone-${line.tone}`" :style="line.style">{{ line.text }}</span></code></div><a-empty v-if="!logs.length" :description="connection==='complete'?(nodeID?'该任务暂无日志':'本次运行暂无日志'):(nodeID?'等待该任务输出日志…':'等待流水线输出日志…')"/></div></SessionPanel></template>
+<template><SessionPanel :open="open" :title="title" :standalone="standalone" width="min(920px,94vw)" root-class-name="pipeline-log-drawer" :root-style="{ zIndex: token.zIndexPopupBase + 10 }" :body-style="{ display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }" @close="emit('update:open',false)" @after-open-change="afterOpenChange"><template #extra><a-tag :color="connection==='connected'?'processing':connection==='complete'?'success':'error'">{{ connection==='connected'?'实时连接':connection==='complete'?'执行结束':connection==='connecting'?'连接中':'连接异常' }}</a-tag><SessionPopoutLink v-if="!standalone" kind="pipeline-log" :run-i-d="runID" :node-i-d="nodeID" :title="title" /></template><div class="log-meta"><span>运行 ID：<code>{{ runID }}</code></span><span>状态：{{ trigger && status==='succeeded' ? $t('pipelineRunGraph.triggered') : status }}</span><span>{{ logs.length }} 条</span><b v-if="error">{{ error }}</b></div><div ref="viewport" class="log-viewport" role="region" :aria-label="title" tabindex="0">
+  <PipelineTriggerInfo v-if="trigger" :record="trigger" detailed :no-logs="!logs.length && connection==='complete'">
+    <div v-if="trigger.message">{{ trigger.message }}</div>
+  </PipelineTriggerInfo>
+  <div v-for="log in highlightedLogs" :key="log.id" :class="`log-line level-${log.level}`"><time>{{ new Date(log.created_at).toLocaleTimeString('zh-CN',{hour12:false}) }}</time><span>{{ log.stage||'pipeline' }}<small v-if="log.level==='stderr'" class="log-channel" title="标准错误输出流，不等于任务失败">stderr</small></span><code><span v-for="(line,index) in log.lines" :key="index" class="log-text-line" :class="`tone-${line.tone}`" :style="line.style">{{ line.text }}</span></code></div>
+  <a-empty v-if="!logs.length && !trigger" :description="connection==='complete'?(nodeID?'该任务暂无日志':'本次运行暂无日志'):(nodeID?'等待该任务输出日志…':'等待流水线输出日志…')"/></div></SessionPanel></template>
 <style scoped>
 .log-meta{flex:none;display:flex;flex-wrap:wrap;gap:14px;margin-bottom:10px;color:var(--edo-muted);font-size:12px}
 .log-meta > span{min-width:0}

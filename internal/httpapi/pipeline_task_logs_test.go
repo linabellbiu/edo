@@ -12,6 +12,53 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestHistoricalTriggerLogSnapshotIsScopedWithoutInventedOutput(t *testing.T) {
+	var db *gorm.DB
+	router, cleanup := newAuthTestRouter(t, func(_ *Dependencies, value *gorm.DB) { db = value })
+	defer cleanup()
+	run := seedRealtimeRun(t, db, model.PipelineRunFailed)
+	snapshot := `{"schema_version":1,"source":{"id":"git-entry","type":"trigger"},"stages":[{"id":"build","tasks":[{"id":"image","type":"build"}]}]}`
+	if err := db.Model(&run).Updates(map[string]any{
+		"workflow_snapshot": snapshot, "current_node_id": "image", "trigger": "poll_tag",
+		"ref": "refs/tags/v2", "commit_sha": "abcd1234", "message": "构建失败",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.PipelineRunLog{PipelineRunID: run.ID, NodeID: "image", Stage: "build", Message: "下游输出"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	cookie := realtimeLogin(t, router)
+	path := "/api/v1/pipeline-runs/" + run.ID + "/logs"
+	check := func(event pipelineLogEvent) {
+		t.Helper()
+		if event.Status != model.PipelineRunSucceeded || len(event.Logs) != 0 || event.Trigger == nil ||
+			event.Trigger.RunID != run.ID || event.Trigger.NodeID != "git-entry" || event.Trigger.Ref != "refs/tags/v2" ||
+			event.Trigger.CommitSHA != "abcd1234" || event.Trigger.Trigger != "poll_tag" || event.Trigger.Message != "" {
+			t.Fatalf("触发信息缺失或混入下游日志: %+v", event)
+		}
+	}
+	result := performJSONRequest(t, router, http.MethodGet, path+"?node_id=git-entry", nil, cookie)
+	var event pipelineLogEvent
+	if result.Code != http.StatusOK || json.Unmarshal(result.Body.Bytes(), &event) != nil {
+		t.Fatalf("读取触发历史失败: %d", result.Code)
+	}
+	check(event)
+	server := httptest.NewServer(router)
+	defer server.Close()
+	connection := dialRealtime(t, server.URL, path+"/ws?node_id=git-entry", pipelineLogSubprotocol, cookie)
+	defer connection.Close()
+	var live pipelineLogEvent
+	if err := connection.ReadJSON(&live); err != nil {
+		t.Fatal(err)
+	}
+	check(live)
+	var task pipelineLogEvent
+	result = performJSONRequest(t, router, http.MethodGet, path+"?node_id=image", nil, cookie)
+	if json.Unmarshal(result.Body.Bytes(), &task) != nil || task.Trigger != nil || len(task.Logs) != 1 || task.Status != model.PipelineRunFailed {
+		t.Fatal("触发快照不能出现在其他任务中")
+	}
+}
+
 func TestPipelineTaskLogsHTTPAndWebSocketFilterBeforePaging(t *testing.T) {
 	var db *gorm.DB
 	router, cleanup := newAuthTestRouter(t, func(_ *Dependencies, value *gorm.DB) { db = value })

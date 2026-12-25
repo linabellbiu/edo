@@ -71,7 +71,13 @@ client.defaults.adapter = async config => {
     if (record && resource === 'check-deliveries') data = { deliveries: [] }
     if (record && resource === 'logs') {
       const node = new URL(config.url, location.origin).searchParams.get('node_id') || 'publish'
-      data = { logs: [{ id: 1, node_id: node, stage: node === 'api' ? 'build' : 'deploy', level: 'stderr', message: `模拟日志 ${record.id} ${node}`, created_at: record.created_at }], status: record.status, next_after_id: 1 }
+      if (node === source.id) {
+        const { trigger, ref, commit_sha, commit_message, created_at } = record
+        const logs = query.has('legacy') ? [] : [{ id: 1, node_id: node, stage: 'trigger', level: 'info', message: '手动执行，流水线版本 2，固定提交 aaaaaaaaaaaa', created_at }]
+        data = { trigger: {run_id:id,node_id:node,trigger,ref,commit_sha,commit_message,created_at,workflow_revision:2}, logs, status:'succeeded', next_after_id:logs.length }
+      } else {
+        data = { logs: [{ id: 1, node_id: node, stage: node === 'api' ? 'build' : 'deploy', level: 'stderr', message: `模拟日志 ${record.id} ${node}`, created_at: record.created_at }], status: record.status, next_after_id: 1 }
+      }
     }
   }
   if (!data) throw new Error(`隔离验收未登记请求：${config.url}`)

@@ -23,7 +23,7 @@ function kindFromTrigger(trigger?: string): GitReferenceKind | undefined {
   return undefined
 }
 
-function parseGitReference(input: GitReferenceInput): ParsedGitReference {
+export function parseGitReference(input: GitReferenceInput): ParsedGitReference {
   const ref = input.ref?.trim() || input.name?.trim() || ''
   if (ref.startsWith('refs/heads/')) return { kind: 'branch', name: ref.slice('refs/heads/'.length) }
   if (ref.startsWith('refs/tags/')) return { kind: 'tag', name: ref.slice('refs/tags/'.length) }

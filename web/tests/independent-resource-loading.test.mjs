@@ -170,20 +170,25 @@ function history(t){
 
 test('代码触发在任务首行独立展示，不计入执行任务，也不继承下游失败',async t=>{
  const h=history(t)
- Object.assign(h.props,{graph:{source:{id:'git-entry',type:'trigger',name:'服务代码'},stages:[]},trigger:'retry',currentNodeId:'image',status:'failed',stage:'failed'})
+ const triggerRun={id:h.props.runId,trigger:'retry',ref:'refs/tags/v1.2',commit_sha:'a'.repeat(40),created_at:'2026-12-24T08:10:00Z',retry_of_id:'run-original'}
+ Object.assign(h.props,{graph:{source:{id:'git-entry',type:'trigger',name:'服务代码'},stages:[]},triggerRun,currentNodeId:'image',status:'failed',stage:'failed'})
  const rows=()=>h.state.taskRows.value
  assert.equal(rows().length,1)
  assert.equal(rows()[0].name,'pipelineRunGraph.node.trigger')
  assert.equal(rows()[0].stage,'服务代码')
  assert.equal(rows()[0].message,'pipelineRunGraph.origin.retry')
  assert.equal(rows()[0].status,'triggered')
- assert.equal(rows()[0].node_id,undefined)
+ assert.equal(rows()[0].node_id,'git-entry')
+ assert.equal(h.state.triggerInfo.value.ref,'refs/tags/v1.2')
+ assert.equal(h.state.triggerInfo.value.retry_of_id,'run-original')
  const build={id:'task-1',node_id:'image',name:'镜像构建',status:'failed',stage:'failed'}
  h.pending.find(p=>p.path.endsWith('/tasks')).resolve({data:{tasks:[build]}})
  await settle()
  assert.deepEqual(h.state.tasks.value,[build])
  assert.deepEqual(rows().map(row=>row.status),['triggered','failed'])
  assert.equal(rows()[1].node_id,'image')
+ h.props.triggerRun={...triggerRun,id:'other-run'}
+ assert.equal(h.state.triggerInfo.value,undefined)
  h.props.graph=undefined
  assert.deepEqual(rows(),[build])
 })
@@ -191,7 +196,7 @@ test('代码触发在任务首行独立展示，不计入执行任务，也不�
 test('代码源排队和失败沿用实际运行状态，已有节点记录时不重复展示',async t=>{
  const h=history(t)
  const source={id:'entry',type:'trigger',name:'代码源'}
- Object.assign(h.props,{graph:{source,stages:[]},trigger:'poll_tag',currentNodeId:source.id,stage:'workflow_waiting'})
+ Object.assign(h.props,{graph:{source,stages:[]},triggerRun:{id:h.props.runId,trigger:'poll_tag',ref:'refs/tags/v2'},currentNodeId:source.id,stage:'workflow_waiting'})
  const rows=()=>h.state.taskRows.value
  assert.equal(rows()[0].statusLabel,'等待前次运行')
  assert.equal(rows()[0].message,'pipelineRunGraph.origin.tag')
