@@ -132,7 +132,7 @@ func TestLoadDoesNotSwitchLegacyFileToDefaultPostgres(t *testing.T) {
 }
 
 func TestLoadRejectsRetiredDatabaseDriver(t *testing.T) {
-	t.Setenv("EDO_DATABASE_DRIVER", "sqlite")
+	t.Setenv("EDO_DATABASE_DRIVER", "file")
 	t.Setenv("EDO_DATABASE_DSN", "data/edo.db")
 	if _, err := Load(); err == nil {
 		t.Fatal("不应打开旧文件或自动切换数据库")

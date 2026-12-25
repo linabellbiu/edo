@@ -73,9 +73,9 @@ for file in secrets-key postgres-password postgres-dsn initialized; do
   [ ! -e "$state/$file" ] || [ -f "$state/$file" ] || fail "配置文件类型无效：$file"
 done
 
-# 旧 SQLite 不自动迁入 PostgreSQL，已有数据库或初始化记录也不允许静默补生密钥。
+# 已有数据时不自动改连空库，也不重新生成密钥。
 if [ -s "$data/edo.db" ] && [ "${EDO_DATABASE_DRIVER:-postgres}" = postgres ] && [ -z "${EDO_DATABASE_DSN:-}" ]; then
-  fail '检测到已有 SQLite 数据，请先将数据迁移至 PostgreSQL 或 MySQL，不会自动切换数据库'
+  fail '检测到旧数据库文件，请先迁移数据并配置 PostgreSQL 或 MySQL 连接'
 fi
 if postgres_data_present "$data/postgres"; then
   fail '检测到原目录中的 PostgreSQL 数据，请保留原数据挂载或明确恢复备份，不自动改用新数据库卷'

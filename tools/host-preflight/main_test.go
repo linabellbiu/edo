@@ -189,7 +189,7 @@ func TestPreflightRejectsFileDatabase(t *testing.T) {
 	o := fixtureOptions()
 	o.workingDirectory = t.TempDir()
 	o.envFile = filepath.Join(o.workingDirectory, "runtime.env")
-	if err := os.WriteFile(o.envFile, []byte("EDO_DATABASE_DRIVER=sqlite\nEDO_DATABASE_DSN=missing.db\nEDO_SECRETS_KEY=fixture-only-key\n"), 0600); err != nil {
+	if err := os.WriteFile(o.envFile, []byte("EDO_DATABASE_DRIVER=file\nEDO_DATABASE_DSN=missing.db\nEDO_SECRETS_KEY=fixture-only-key\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := readConfiguration(o); err == nil {
@@ -204,7 +204,7 @@ func TestConfigurationOnlyUsesExplicitFileAndRejectsInvalidDriver(t *testing.T) 
 	o := fixtureOptions()
 	o.workingDirectory = t.TempDir()
 	o.envFile = filepath.Join(o.workingDirectory, "runtime.env")
-	t.Setenv("EDO_DATABASE_DRIVER", "sqlite")
+	t.Setenv("EDO_DATABASE_DRIVER", "file")
 	if err := os.WriteFile(o.envFile, []byte("EDO_DATABASE_DRIVER=postgres\nEDO_DATABASE_DSN=fixture-only-dsn\nEDO_SECRETS_KEY=fixture-only-key\n"), 0600); err != nil {
 		t.Fatal(err)
 	}

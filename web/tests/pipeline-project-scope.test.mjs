@@ -252,6 +252,16 @@ test('403或卸载中止所有编辑请求，不保留受限图/脚本/内联输
   late.resolve({data:{workflow:graph(),issues:[]}});assert.equal(await saving,false);assert.deepEqual(unmounted.notifications,[])
 })
 
+test('SQL 检查仅展示支持的方言，已有未知方言待用户重新选择',async t=>{
+  const h=await harness({task:true});t.after(h.stop)
+  assert.deepEqual(h.state.sqlDialects.map(item=>item.value),['mysql','postgres','ansi','tsql','bigquery','snowflake','oracle'])
+  h.props.node.config.check={tool:'sqlfluff',dialect:'unsupported',path:'sql'}
+  assert.equal(h.state.selectedDialect.value,undefined)
+  assert.equal(h.props.node.config.check.dialect,'unsupported')
+  h.props.node.config.check.dialect='postgres'
+  assert.equal(h.state.selectedDialect.value,'postgres')
+})
+
 test('任务引用只保留当前项目名称，不在内存中保留变量内容',async t=>{
   const h=await harness({task:true});t.after(h.stop)
   assert.deepEqual(h.state.variables.value,[{name:'KEY_project-a',is_secret:true}]);assert.deepEqual(h.state.variableOptions.value[0],{value:'KEY_project-a',label:'KEY_project-a',secret:true,format:undefined})

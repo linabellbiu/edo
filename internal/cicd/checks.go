@@ -24,7 +24,7 @@ func PrepareCheck(node *model.WorkflowNode) error {
 	switch c.Tool {
 	case "sqlfluff":
 		switch c.Dialect {
-		case "mysql", "postgres", "sqlite", "ansi", "tsql", "bigquery", "snowflake", "oracle":
+		case "mysql", "postgres", "ansi", "tsql", "bigquery", "snowflake", "oracle":
 		default:
 			return ErrInvalidCheck
 		}

@@ -33,10 +33,10 @@
 - HTTP 测试使用两个应用、两个主机组和五个独立普通账号。SQLite、MySQL 分别验证配置目录与原文权限。另有回归覆盖同名变量跨项目隔离、受保护版本、版本冻结、日志脱敏和重启时读取最新配置。
 - 部署测试实际保存方案、生成运行快照、解析配置，在临时目录执行 EDO 的文件生成脚本，并用 Docker Compose 启动本地容器核对结果。未连接远程主机，未验证真实 SSH、Kubernetes 发布或生产集群。
 
-本机准备好 Docker Compose 和 `alpine:3.22` 镜像后，可单独运行新增测试。容器使用独立项目名和临时目录，测试结束后清理。
+按[测试指南](../testing.md)配置独立 PostgreSQL 测试库，并准备好 Docker Compose 和 `alpine:3.22` 镜像后，可单独运行新增测试。容器使用独立项目名和临时目录，测试结束后清理。
 
 ```sh
-EDO_TEST_BUSINESS_DRIVER=sqlite EDO_TEST_DOCKER_INTEGRATION=1 \
+EDO_TEST_BUSINESS_DRIVER=postgres EDO_TEST_DOCKER_INTEGRATION=1 \
   go test -count=1 -timeout=8m ./internal/httpapi ./internal/pipeline -run '^TestAppConfig'
 ```
 

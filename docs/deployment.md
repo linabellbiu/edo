@@ -158,7 +158,7 @@ docker compose run --rm --no-deps --user 0 --entrypoint tar -v "$PWD:/backup" po
 
 ## 数据库 DSN 示例
 
-首次初始化可使用内置 PostgreSQL 或指定外部数据库。原先使用 SQLite 的安装须在升级前自行迁移数据并配置目标连接。EDO 会保留原文件，不会自动搬迁数据。
+首次初始化默认使用内置 PostgreSQL，也可接入外部 PostgreSQL 或 MySQL。使用旧数据库文件的安装须在升级前迁移数据并配置目标连接。EDO 会保留原文件，不会自动搬迁数据。
 
 ```text
 # 外部 PostgreSQL

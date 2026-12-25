@@ -62,4 +62,9 @@ func TestSQLAndSecurityToolsProduceFixedCommands(t *testing.T) {
 	if err := PrepareCheck(&node); !errors.Is(err, ErrInvalidCheck) {
 		t.Fatal("检查路径越界被接受")
 	}
+	node.Config.Check.Path = "sql"
+	node.Config.Check.Dialect = "unsupported"
+	if err := PrepareCheck(&node); !errors.Is(err, ErrInvalidCheck) || node.Config.Script != "" {
+		t.Fatal("不支持的 SQL 方言不得生成检查命令")
+	}
 }

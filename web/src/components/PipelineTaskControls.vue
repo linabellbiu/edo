@@ -59,6 +59,8 @@ const variableOptions=computed(()=>{
  }))
 })
 const tool=computed(()=>props.node.config.migration?'migration':props.node.config.check?.tool||'script')
+const sqlDialects=['mysql','postgres','ansi','tsql','bigquery','snowflake','oracle'].map(value=>({value,label:value}))
+const selectedDialect=computed(()=>sqlDialects.find(item=>item.value===props.node.config.check?.dialect)?.value)
 function chooseTool(value:string){
  if(value==='migration'){change({check:undefined,cache:undefined,variable_names:[],toolchain_language:undefined,toolchain_version:undefined,migration:{database_id:'',directory:'migrations'},reports:[],script:'echo 数据库迁移由 EDO 执行',runtime_image:'alpine:3.22',timeout_seconds:600});return}
  const images:Record<string,string>={sqlfluff:'sqlfluff/sqlfluff:4.4.0',trivy:'aquasec/trivy:0.76.1',gitleaks:'zricethezav/gitleaks:v8.30.1'}
@@ -73,7 +75,7 @@ function updateCache(update:Record<string,unknown>){change({cache:{key:'dependen
   <template v-if="node.type==='shell'">
    <a-form-item label="任务用途"><a-select :value="tool" :disabled="!canEdit" :options="[{value:'script',label:'自定义脚本'},{value:'sqlfluff',label:'SQL 质量检查'},{value:'trivy',label:'漏洞与配置扫描'},{value:'gitleaks',label:'密钥泄漏扫描'},{value:'migration',label:'数据库变更'}]" @update:value="chooseTool(String($event))"/></a-form-item>
    <template v-if="node.config.check">
-    <a-form-item v-if="tool==='sqlfluff'" label="SQL 方言"><a-select :value="node.config.check.dialect" :disabled="!canEdit" :options="['mysql','postgres','sqlite','ansi','tsql','bigquery','snowflake','oracle'].map(value=>({value,label:value}))" @update:value="change({check:{...node.config.check,dialect:String($event)}})"/></a-form-item>
+    <a-form-item v-if="tool==='sqlfluff'" label="SQL 方言"><a-select :value="selectedDialect" placeholder="请选择 SQL 方言" :disabled="!canEdit" :options="sqlDialects" @update:value="change({check:{...node.config.check,dialect:String($event)}})"/></a-form-item>
     <a-form-item label="检查路径"><a-input :value="node.config.check.path" :disabled="!canEdit" placeholder="仓库内目录或文件，例如 sql" @update:value="change({check:{...node.config.check,path:String($event)}})"/></a-form-item>
     <a-form-item v-if="tool!=='trivy'" label="规则配置文件（可选）"><a-input :value="node.config.check.config_path" :disabled="!canEdit" @update:value="change({check:{...node.config.check,config_path:String($event)}})"/></a-form-item>
     <p>使用固定版本的检查工具。发现问题后会保存报告，未通过时停止后续阶段。</p>

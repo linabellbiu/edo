@@ -139,7 +139,7 @@ func TestPostgresMigrationIsIdempotent(t *testing.T) {
 }
 
 func TestRetiredDatabaseDriverRejected(t *testing.T) {
-	if _, _, err := makeDialector(config.Database{Driver: "sqlite"}); err == nil {
+	if _, _, err := makeDialector(config.Database{Driver: "file"}); err == nil {
 		t.Fatal("已移除的驱动仍然可用")
 	}
 }
