@@ -1,4 +1,4 @@
-import type { ComposeContainerState, ComposeServiceState } from '@/utils/composeRuntime'
+import type { ComposeContainerState, ComposeServiceState, ContainerPlatform } from '@/utils/composeRuntime'
 import type { ResourceSnapshot } from './resourceSnapshot'
 
 export type ContainerControlAction = 'restart' | 'stop' | 'recreate'
@@ -17,7 +17,8 @@ export interface ContainerControlPreview {
   service: string; action: ContainerControlAction; container_id: string; digest: string
   run_to_completion: boolean; containers: ComposeContainerState[]
 }
-export interface DeploymentRuntimeState {
+export interface DeploymentRuntimeState extends ContainerPlatform {
+  terminal_unavailable_reason?: string
   usage?: RuntimeUsage
   runtime_id?: string; services?: ComposeServiceState[]; deployment_id: string; kind: string
   resource_id?: string; name: string; namespace?: string; state: string; running: boolean; count?: number

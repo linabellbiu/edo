@@ -5,11 +5,22 @@ import (
 	"strings"
 	"testing"
 
+	"edo/internal/dockerengine"
 	terminalservice "edo/internal/terminal"
 )
 
 func TestTerminalDockerConditionMessageNeverExposesInternalError(t *testing.T) {
 	private := errors.New("private infrastructure fixture")
+	for _, reason := range []error{
+		dockerengine.ErrTerminalInit, dockerengine.ErrTerminalPID, dockerengine.ErrTerminalPaused,
+		dockerengine.ErrTerminalRestarting, dockerengine.ErrTerminalStopped,
+		terminalservice.ErrDockerImagePlatform, terminalservice.ErrDockerHostPlatform, terminalservice.ErrDockerImageInspect,
+		terminalservice.ErrDockerInspect, terminalservice.ErrDockerExecCreate, terminalservice.ErrDockerHandshake,
+	} {
+		if got := terminalOpenErrorMessage(errors.Join(reason, terminalservice.ErrDockerTerminalConditions, private)); got != reason.Error() {
+			t.Errorf("没有优先展示安全的具体诊断 %q: %q", reason, got)
+		}
+	}
 	for _, diagnostic := range []error{terminalservice.ErrDockerHelperConnection, terminalservice.ErrDockerHelperTimeout, terminalservice.ErrDockerHelperWriteDenied, terminalservice.ErrDockerHelperReadOnly, terminalservice.ErrDockerHelperUnavailable} {
 		if got := terminalOpenErrorMessage(errors.Join(diagnostic, private)); got != diagnostic.Error() {
 			t.Fatal("终端准备错误未安全区分诊断类别", got)

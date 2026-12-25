@@ -190,14 +190,15 @@ func (s *Service) syncContainerSnapshot(ctx context.Context, work containerSnaps
 	}
 	request, cancel := context.WithTimeout(scoped, containerSnapshotTimeout)
 	defer cancel()
-	items, err := s.collectContainers(request, current)
+	previous, _ := s.containerSnapshots.Get(key, time.Now())
+	items, err := s.collectContainers(request, current, previous)
 	if ctx.Err() != nil {
 		return
 	}
 	if err == nil {
 		var size int
 		for _, item := range items {
-			size += 256 + len(item.ID) + len(item.Image) + len(item.ImageDisplay) + len(item.ImageID) + len(item.Command) + len(item.State) + len(item.Status)
+			size += 256 + len(item.ID) + len(item.Image) + len(item.ImageDisplay) + len(item.ImageID) + len(item.Command) + len(item.State) + len(item.Status) + len(item.ImageArchitecture) + len(item.HostArchitecture)
 			for _, name := range item.Names {
 				size += 24 + len(name)
 			}
@@ -214,7 +215,7 @@ func (s *Service) syncContainerSnapshot(ctx context.Context, work containerSnaps
 	s.containerSnapshots.Put(key, items, time.Now())
 }
 
-func (s *Service) collectContainers(ctx context.Context, endpoint *model.DockerEndpoint) ([]Container, error) {
+func (s *Service) collectContainers(ctx context.Context, endpoint *model.DockerEndpoint, previous []Container) ([]Container, error) {
 	var apiClient *client.Client
 	var err error
 	if IsLocalEndpointID(endpoint.ID) {
@@ -226,5 +227,9 @@ func (s *Service) collectContainers(ctx context.Context, endpoint *model.DockerE
 		return nil, err
 	}
 	defer apiClient.Close()
-	return listContainers(ctx, apiClient, true)
+	items, err := listContainers(ctx, apiClient, true)
+	if err == nil && len(items) > 0 {
+		collectContainerPlatforms(ctx, apiClient, endpoint.ID, items, previous)
+	}
+	return items, err
 }

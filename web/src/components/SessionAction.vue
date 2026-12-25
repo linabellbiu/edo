@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { ArrowUpRight } from 'lucide-vue-next'
 import { sessionPopoutURL, type SessionTarget } from '@/utils/sessionPopout'
 
-const props = defineProps<SessionTarget & { disabled?: boolean }>()
+const props = defineProps<SessionTarget & { disabled?: boolean; disabledReason?: string }>()
 const url = computed(() => sessionPopoutURL(props))
 const available = computed(() => !props.disabled && Boolean(url.value))
 const noun = computed(() => props.kind === 'terminal' ? '终端' : '日志')
@@ -30,7 +30,9 @@ function interceptContextMenu(event: MouseEvent) {
 </script>
 
 <template>
-  <span class="session-action" :class="{ 'is-disabled': !available }" :title="available ? hint : undefined" @click.capture="intercept" @contextmenu.capture="interceptContextMenu">
+  <span class="session-action" :class="{ 'is-disabled': !available }" :title="available ? hint : disabledReason"
+    :tabindex="!available && disabledReason ? 0 : undefined" :aria-label="!available && disabledReason ? disabledReason : undefined"
+    @click.capture="intercept" @contextmenu.capture="interceptContextMenu">
     <slot />
     <a
       v-if="available"

@@ -173,23 +173,20 @@ func (s *Service) prepareDockerHelper(ctx context.Context, api *client.Client, i
 	}
 	image, err := api.ImageInspect(ctx, imageID)
 	if err != nil {
-		return "", err
+		return "", errors.Join(ErrDockerImageInspect, err)
 	}
-	if image.Os != "linux" {
-		return "", errors.New("容器终端仅支持 Linux 镜像")
-	}
-	if _, ok := model.NormalizeHostArchitecture(image.Architecture); !ok {
-		return "", errors.New("目标镜像架构不受支持")
+	if _, ok := model.NormalizeHostArchitecture(image.Architecture); image.Os != "linux" || !ok {
+		return "", ErrDockerImagePlatform
 	}
 	// 跨架构容器的 Shell 可以由模拟器执行，但静态工具的进程追踪和
 	// 系统调用过滤必须使用目标 Docker 所在主机的原生 ABI。
 	server, err := api.ServerVersion(ctx, client.ServerVersionOptions{})
 	if err != nil {
-		return "", err
+		return "", errors.Join(ErrDockerHostPlatform, err)
 	}
 	native, ok := model.NormalizeHostArchitecture(server.Arch)
 	if server.Os != "linux" || !ok {
-		return "", errors.New("无法确认 Docker 主机的受控终端运行架构")
+		return "", ErrDockerHostPlatform
 	}
 	architecture := string(native)
 	content, digest, err := readDockerHelper(s.helperDirectory, architecture)
@@ -348,6 +345,11 @@ func (s *Service) dockerPreparationError(ctx context.Context, id string, err err
 	}
 	if dockerHelperTransportInterrupted(err) {
 		return ErrDockerHelperConnection
+	}
+	for _, diagnostic := range []error{ErrDockerImageInspect, ErrDockerImagePlatform, ErrDockerHostPlatform} {
+		if errors.Is(err, diagnostic) {
+			return diagnostic
+		}
 	}
 	return ErrDockerHelperUnavailable
 }

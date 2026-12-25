@@ -38,6 +38,9 @@ type RuntimeControlInput struct {
 }
 
 type RuntimeState struct {
+	dockerengine.ContainerPlatform
+	TerminalUnavailableReason string `json:"terminal_unavailable_reason,omitempty"`
+
 	RuntimeID           string                             `json:"runtime_id,omitempty"`
 	DeploymentID        string                             `json:"deployment_id"`
 	Kind                string                             `json:"kind"`
@@ -591,6 +594,7 @@ func (s *Service) currentDeployment(ctx context.Context, deploymentID string) (*
 
 func dockerRuntimeState(deploymentID string, input dockerengine.RuntimeState) *RuntimeState {
 	return &RuntimeState{
+		ContainerPlatform: input.ContainerPlatform, TerminalUnavailableReason: input.TerminalUnavailableReason,
 		DeploymentID: deploymentID, Kind: input.Kind, ResourceID: input.ResourceID, RuntimeID: input.RuntimeID,
 		Name: input.Name, State: input.State, Running: input.Running, Count: input.Count, Services: input.Services,
 	}

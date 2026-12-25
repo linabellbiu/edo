@@ -81,6 +81,7 @@ type Input struct {
 }
 
 type Container struct {
+	ContainerPlatform
 	ID           string   `json:"id"`
 	Names        []string `json:"names"`
 	Image        string   `json:"image"`
@@ -345,7 +346,8 @@ func listContainers(ctx context.Context, apiClient *client.Client, all bool) ([]
 			imageDisplay = compactContainerImageReference(item.Image)
 		}
 		containers = append(containers, Container{
-			ID: item.ID, Names: item.Names, Image: item.Image, ImageDisplay: imageDisplay, ImageID: item.ImageID,
+			ContainerPlatform: manifestPlatform(item.ImageManifestDescriptor),
+			ID:                item.ID, Names: item.Names, Image: item.Image, ImageDisplay: imageDisplay, ImageID: item.ImageID,
 			Command: item.Command, Created: item.Created, State: string(item.State), Status: item.Status,
 		})
 	}

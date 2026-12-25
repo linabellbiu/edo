@@ -43,6 +43,7 @@ type ComposeServiceState struct {
 
 // ComposeContainerState 只包含容器基本信息，不返回环境变量、命令、挂载或完整标签。
 type ComposeContainerState struct {
+	ContainerPlatform
 	ConfigurationHash         string                    `json:"-"`
 	ConfigurationRevision     string                    `json:"-"`
 	ID                        string                    `json:"id"`
@@ -348,7 +349,8 @@ func inspectComposeProjectContainer(ctx context.Context, apiClient *client.Clien
 		}
 	}
 	detail := ComposeContainerState{
-		ID: id, Name: strings.TrimPrefix(c.Name, "/"), Image: c.Config.Image,
+		ContainerPlatform: manifestPlatform(c.ImageManifestDescriptor),
+		ID:                id, Name: strings.TrimPrefix(c.Name, "/"), Image: c.Config.Image,
 		ConfigurationRevision: c.Config.Labels[ConfigurationRevisionLabel], ConfigurationHash: c.Config.Labels["com.docker.compose.config-hash"],
 		ImageDisplay: compactContainerImageReference(c.Config.Image), ImageID: c.Image,
 		State: state, Running: c.State.Running, CreatedAt: composeContainerTime(c.Created),
@@ -362,9 +364,7 @@ func inspectComposeProjectContainer(ctx context.Context, apiClient *client.Clien
 	if c.HostConfig != nil {
 		detail.RestartPolicy = string(c.HostConfig.RestartPolicy.Name)
 	}
-	if c.HostConfig == nil || c.HostConfig.Init == nil || !*c.HostConfig.Init || !c.HostConfig.PidMode.IsPrivate() {
-		detail.TerminalUnavailableReason = "容器终端需要启用 init 并使用独立 PID 命名空间"
-	}
+	detail.TerminalUnavailableReason = containerTerminalReason(c)
 	if c.NetworkSettings != nil {
 		for port, bindings := range c.NetworkSettings.Ports {
 			if len(bindings) == 0 {

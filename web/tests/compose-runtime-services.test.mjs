@@ -17,6 +17,12 @@ function harness(canLogs=true,canTerminal=true){
   const state=module.exports.default.setup(props,{expose(){},emit:(...event)=>events.push(event)})
   return {state,props,events,containers}
 }
+test('多副本按真实架构归并，混合架构和未知镜像不被主机或默认值覆盖',()=>{
+  const amd={image_architecture:'amd64',host_architecture:'arm64'}
+  const arm={image_architecture:'arm64',host_architecture:'arm64'}
+  const unknown={image_architecture:undefined,host_architecture:'arm64'}
+  assert.deepEqual(compose.servicePlatforms([{containers:[amd,amd]},{containers:[arm,unknown]},{}]),[amd,arm,unknown])
+})
 test('逐容器展示多副本，不把创建时间、重启次数聚合成服务的虚假值',()=>{
   const {state,props,containers}=harness()
   assert.deepEqual(state.rows.value.map(row=>[row.service.name,row.container.id,row.container.restart_count]),[['api',containers[0].id,0],['api',containers[1].id,3],['setup','c'.repeat(64),0]])

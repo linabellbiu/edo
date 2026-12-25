@@ -33,6 +33,7 @@ import ResourceRowActions from '@/components/ResourceRowActions.vue'
 import SessionAction from '@/components/SessionAction.vue'
 import ContainerLogDrawer from '@/components/ContainerLogDrawer.vue'
 import ComposeRuntimeServices from '@/components/ComposeRuntimeServices.vue'
+import ContainerArchitecture from '@/components/ContainerArchitecture.vue'
 import DeploymentComposeResources from '@/components/DeploymentComposeResources.vue'
 import ComposeContainerControlModal from '@/components/ComposeContainerControlModal.vue'
 import GitCredentialDrawer from '@/components/GitCredentialDrawer.vue'
@@ -67,7 +68,7 @@ import type { RollbackRecord } from '@/types/deploymentRollback'
 import type { PipelineRunApproval } from '@/types/pipelineApproval'
 import { deploymentRollbackEn, deploymentRollbackZh } from '@/locales/deploymentRollback'
 import { formatDateTime, formatElapsedTime, formatRelativeTime } from '@/utils/time'
-import { composeRuntimeStatus, composeContainerCanTerminal } from '@/utils/composeRuntime'
+import { composeRuntimeStatus, composeContainerCanTerminal, servicePlatforms, type ContainerPlatform } from '@/utils/composeRuntime'
 import type { ContainerControlAction, DeploymentRuntimeResponse, DeploymentRuntimeState } from '@/types/deploymentRuntime'
 import type { ResourceSnapshot } from '@/types/resourceSnapshot'
 import { parsePipelineRunFilters, pipelineRunDateBounds, pipelineRunDateRange, pipelineRunRequestParams, pipelineRunRouteQuery, type PipelineRunFilters } from '@/utils/pipelineRunFilters'
@@ -115,7 +116,7 @@ interface Run extends ResourceRecord,PipelineRunProgressRecord{retry_allowed?:bo
 interface DeploymentTarget extends ResourceRecord{id:string;platform:string;environment_id:string;host_ids?:string[]|null;host_id:string;runtime_id:string;namespace?:string;workload_name?:string;container_name?:string}
 interface DeploymentPlan extends ResourceRecord{id:string;kind?:string;service_name?:string;deployment_target_id:string;deployment_target?:DeploymentTarget}
 interface DeploymentRecord extends ResourceRecord,ApplicationWorkload{id:string;row_id?:number;project_id?:string;pipeline_run_id?:string;application_id?:string;workflow_id?:string;workflow_name?:string;task_name?:string;host_name?:string;compose_project?:string;target_id:string;target_name:string;platform:string;environment_id:string;host_id:string;deployment_plan_id?:string;deployment_plan_kind?:string;compose_service?:string;operation:string;image:string;image_display?:string;status:string;error_message?:string;runtime_deleted_at?:string;created_at:string;updated_at:string;finished_at?:string}
-interface DockerContainerRecord extends ResourceRecord{id:string;names:string[];state:string;status:string}
+interface DockerContainerRecord extends ResourceRecord, ContainerPlatform{id:string;names:string[];state:string;status:string}
 interface ShellControlConfiguration{deployment_id:string;restart_script:string;stop_script:string;timeout_seconds:number}
 type StatusTone='neutral'|'info'|'success'|'warning'|'danger'
 interface StatusMeta{tone:StatusTone;label:string;live:boolean}
@@ -1239,6 +1240,24 @@ function dockerContainerForDeployment(record:DeploymentRecord){
  if(!name)return undefined
  return containers.find(container=>container.id===name||(container.names||[]).some(item=>normalizeContainerName(item)===name))
 }
+function instancePlatforms(record:DeploymentRecord):ContainerPlatform[]{
+ if(record.shared_read_only)return []
+ const runtime=deploymentRuntimeStates.value[record.id]
+ if(runtime?.services?.length)return servicePlatforms(runtime.services)
+ if(!usesProjectDocker(record))return []
+ const container=dockerContainerForDeployment(record)
+ return [{
+  image_architecture:runtime?.image_architecture || container?.image_architecture,
+  host_architecture:runtime?.host_architecture || container?.host_architecture,
+ }]
+}
+function dockerTerminalReason(record:DeploymentRecord){
+ const container=dockerContainerForDeployment(record)
+ if(!container)return t('applicationCard.terminalRunningOnly')
+ const runtime=deploymentRuntimeStates.value[record.id]
+ if(runtime?.resource_id===container.id&&runtime.terminal_unavailable_reason)return runtime.terminal_unavailable_reason
+ return container.state==='running'?'':t('applicationCard.terminalRunningOnly')
+}
 function dockerContainerState(record:DeploymentRecord){
  if(!canReadContainerLogs.value)return t('applicationCard.containerState.noPermission')
  if(dockerRuntimeErrors.value[record.runtime_id]||dockerRuntimeSnapshots.value[record.runtime_id]?.state==='unavailable')return t('applicationCard.containerState.unavailable')
@@ -1308,7 +1327,8 @@ async function openDeploymentTerminal(record:DeploymentRecord){
  await loadDockerRuntime(record.runtime_id,true)
  const container=dockerContainerForDeployment(record)
  if(!container){message.warning('未在当前 Docker 运行时中找到对应容器');return}
- if(container.state!=='running'){message.warning('容器当前未运行，不能打开终端');return}
+ const reason=dockerTerminalReason(record)
+ if(reason){message.warning(reason);return}
  composeStream.value=null
  terminal.value={
   open:true,
@@ -3210,6 +3230,10 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
             </div>
             <div class="application-deployment-inline">
               <dl class="application-instance-meta">
+                <div v-if="usesProjectDocker(record)||(!record.shared_read_only&&deploymentRuntimeStates[record.id]?.services?.length)">
+                  <dt>镜像架构</dt>
+                  <dd><ContainerArchitecture :platforms="instancePlatforms(record)" show-host /></dd>
+                </div>
                 <div v-if="record.deployment_plan_kind==='compose_stack'&&deploymentRuntimeStates[record.id]?.kind==='compose'&&deploymentRuntimeStates[record.id]?.name"><dt>Compose 项目</dt><dd>{{ deploymentRuntimeStates[record.id]?.name }}</dd></div>
                 <div v-if="deploymentKind(record)==='kubernetes'&&record.namespace"><dt>命名空间</dt><dd>{{ record.namespace }}</dd></div>
                 <div v-if="deploymentKind(record)==='kubernetes'&&record.workload_name"><dt>工作负载</dt><dd>{{ record.workload_name }}</dd></div>
@@ -3226,7 +3250,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
                     :disabled="Boolean(deploymentRuntimeAction)" @saved="loadDeploymentRuntime(record,true)" />
                   <a-button v-if="canReadKubernetesWorkload&&deploymentKind(record)==='kubernetes'" size="small" :loading="kubernetesLogOpening===record.id" @click="openInstanceLogs(record)"><FileText/>日志</a-button>
                   <SessionAction v-if="deploymentKind(record)==='docker'&&canReadContainerLogs" kind="container-log" :path="deploymentStreamPath(record)" :title="`容器日志：${deploymentContainerName(record)}`" :disabled="dockerRuntimeLoading[record.runtime_id]||!dockerContainerForDeployment(record)" ><a-button v-if="deploymentKind(record)==='docker'&&canReadContainerLogs" size="small" :loading="dockerRuntimeLoading[record.runtime_id]" :disabled="!dockerContainerForDeployment(record)" @click="openDeploymentLogs(record)"><FileText/>{{ t('containerLogs.button') }}</a-button></SessionAction>
-                  <SessionAction v-if="deploymentKind(record)==='docker'&&canOpenContainerTerminal&&canReadContainerLogs" kind="terminal" :path="deploymentStreamPath(record,true)" :title="`容器终端：${deploymentContainerName(record)}`" :disabled="dockerRuntimeLoading[record.runtime_id]||dockerContainerForDeployment(record)?.state!=='running'" ><a-button v-if="deploymentKind(record)==='docker'&&canOpenContainerTerminal&&canReadContainerLogs" size="small" :disabled="dockerRuntimeLoading[record.runtime_id]||dockerContainerForDeployment(record)?.state!=='running'" :title="dockerContainerForDeployment(record)?.state==='running'?'':t('applicationCard.terminalRunningOnly')" @click="openDeploymentTerminal(record)"><TerminalSquare/>{{ t('applicationCard.terminal') }}</a-button></SessionAction>
+                  <SessionAction v-if="deploymentKind(record)==='docker'&&canOpenContainerTerminal&&canReadContainerLogs" kind="terminal" :path="deploymentStreamPath(record,true)" :disabled-reason="dockerTerminalReason(record)" :title="`容器终端：${deploymentContainerName(record)}`" :disabled="dockerRuntimeLoading[record.runtime_id]||!!dockerTerminalReason(record)" ><a-button v-if="deploymentKind(record)==='docker'&&canOpenContainerTerminal&&canReadContainerLogs" size="small" :disabled="dockerRuntimeLoading[record.runtime_id]||!!dockerTerminalReason(record)" :title="dockerTerminalReason(record)" @click="openDeploymentTerminal(record)"><TerminalSquare/>{{ t('applicationCard.terminal') }}</a-button></SessionAction>
                   <a-button v-if="canUpdateDeployments&&deploymentKind(record)==='script'&&deploymentRuntimeStates[record.id]?.kind!=='custom'" size="small" @click="openShellControlConfiguration(record)"><Settings2/>配置命令</a-button>
                   <a-button v-if="record.deployment_plan_kind==='docker'?canComposeContainerControl('stop'):canControlDeployments&&!['compose','compose_stack'].includes(record.deployment_plan_kind||'')&&deploymentRuntimeStates[record.id]?.kind!=='custom'" size="small" danger :loading="deploymentRuntimeAction===runtimeActionKey(record,'stop')" :disabled="Boolean(deploymentRuntimeAction)||!lifecycleScriptAvailable(record,'stop')||(record.deployment_plan_kind==='docker'&&!deploymentRuntimeStates[record.id]?.resource_id)" :title="lifecycleScriptAvailable(record,'stop')?'':deploymentKind(record)==='script'?'请先在该 Shell 部署实例中保存停止命令':'当前服务状态不完整，暂不可操作'" @click="confirmDeploymentRuntimeAction(record,'stop')"><Power/>停止</a-button>
                   <a-button v-if="record.deployment_plan_kind==='docker'?canComposeContainerControl('restart'):canControlDeployments&&!['compose','compose_stack'].includes(record.deployment_plan_kind||'')&&deploymentRuntimeStates[record.id]?.kind!=='custom'" size="small" :loading="deploymentRuntimeAction===runtimeActionKey(record,'restart')" :disabled="Boolean(deploymentRuntimeAction)||!lifecycleScriptAvailable(record,'restart')||(record.deployment_plan_kind==='docker'&&!deploymentRuntimeStates[record.id]?.resource_id)" :title="lifecycleScriptAvailable(record,'restart')?'':deploymentKind(record)==='script'?'请先在该 Shell 部署实例中保存重启命令':'当前服务状态不完整，暂不可操作'" @click="confirmDeploymentRuntimeAction(record,'restart')"><RotateCw/>重启</a-button>
@@ -3811,7 +3835,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
     <DeploymentComposeResources v-if="releasePlanResources.open&&deploymentKind(record)==='compose'" :key="`${resourceScopeKey()}:${releasePlanResources.pipelineRunID}:${record.id}`" :record="record" :scope-key="resourceScopeKey()" :project-id="planExecutionSelectedProject" />
     <div v-if="deploymentKind(record)==='docker'" class="release-plan-resource-actions">
      <SessionAction v-if="canReadContainerLogs" kind="container-log" :path="deploymentStreamPath(record)" :title="`容器日志：${deploymentContainerName(record)}`" :disabled="dockerRuntimeLoading[record.runtime_id]||!dockerContainerForDeployment(record)" ><a-button v-if="canReadContainerLogs" :loading="dockerRuntimeLoading[record.runtime_id]" :disabled="!dockerContainerForDeployment(record)" @click="openDeploymentLogs(record)"><FileText :size="14"/>查看日志</a-button></SessionAction>
-     <SessionAction v-if="canOpenContainerTerminal&&canReadContainerLogs" kind="terminal" :path="deploymentStreamPath(record,true)" :title="`容器终端：${deploymentContainerName(record)}`" :disabled="dockerRuntimeLoading[record.runtime_id]||dockerContainerForDeployment(record)?.state!=='running'" ><a-button v-if="canOpenContainerTerminal&&canReadContainerLogs" :disabled="dockerRuntimeLoading[record.runtime_id]||dockerContainerForDeployment(record)?.state!=='running'" :title="dockerContainerForDeployment(record)?.state==='running'?'':'容器只有在实时运行中才能打开终端'" @click="openDeploymentTerminal(record)"><TerminalSquare :size="14"/>打开终端</a-button></SessionAction>
+     <SessionAction v-if="canOpenContainerTerminal&&canReadContainerLogs" kind="terminal" :path="deploymentStreamPath(record,true)" :disabled-reason="dockerTerminalReason(record)" :title="`容器终端：${deploymentContainerName(record)}`" :disabled="dockerRuntimeLoading[record.runtime_id]||!!dockerTerminalReason(record)" ><a-button v-if="canOpenContainerTerminal&&canReadContainerLogs" :disabled="dockerRuntimeLoading[record.runtime_id]||!!dockerTerminalReason(record)" :title="dockerTerminalReason(record)" @click="openDeploymentTerminal(record)"><TerminalSquare :size="14"/>打开终端</a-button></SessionAction>
      <a-button v-if="canReadDeployments&&canControlDeployments" @click="openDeploymentRollback(record)"><RotateCw :size="14"/>{{ deploymentRollbackTitle(record) }}</a-button>
      <span v-if="!canReadContainerLogs" class="release-plan-resource-permission">没有 cluster.read 权限，无法读取容器实时状态和日志。</span>
      <span v-else-if="!canOpenContainerTerminal" class="release-plan-resource-permission">没有 terminal.open 权限，无法打开容器终端。</span>

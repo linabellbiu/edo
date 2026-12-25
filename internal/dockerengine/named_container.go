@@ -28,8 +28,7 @@ func (s *Service) NamedContainerState(ctx context.Context, endpoint, name string
 			view.State = view.Health
 		}
 	}
-	if !view.Running || c.State.Paused || c.State.Restarting {
-		view.TerminalUnavailableReason = "容器当前未运行或正在重启"
-	}
+	view.ContainerPlatform = manifestPlatform(c.ImageManifestDescriptor)
+	view.TerminalUnavailableReason = containerTerminalReason(c)
 	return view, map[string]string{"deployment_id": c.Config.Labels["edo.deployment.id"], "project": c.Config.Labels["com.docker.compose.project"]}, nil
 }

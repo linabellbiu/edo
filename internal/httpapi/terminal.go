@@ -16,6 +16,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"edo/internal/audit"
+	"edo/internal/dockerengine"
 	hostmanager "edo/internal/host"
 	"edo/internal/model"
 	terminalservice "edo/internal/terminal"
@@ -420,6 +421,11 @@ func requestedSubprotocol(request *http.Request) bool {
 
 func terminalOpenErrorMessage(err error) string {
 	for _, diagnostic := range []error{
+		dockerengine.ErrTerminalPaused, dockerengine.ErrTerminalRestarting, dockerengine.ErrTerminalStopped,
+		dockerengine.ErrTerminalInit, dockerengine.ErrTerminalPID,
+		terminalservice.ErrTargetNotReady, terminalservice.ErrDockerInspect, terminalservice.ErrDockerExecCreate,
+		terminalservice.ErrDockerImageInspect, terminalservice.ErrDockerImagePlatform, terminalservice.ErrDockerHostPlatform,
+		terminalservice.ErrDockerHandshake,
 		terminalservice.ErrDockerHelperConnection, terminalservice.ErrDockerHelperTimeout,
 		terminalservice.ErrDockerHelperWriteDenied, terminalservice.ErrDockerHelperReadOnly,
 		terminalservice.ErrDockerHelperUnavailable, terminalservice.ErrExecAuthorization,

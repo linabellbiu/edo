@@ -12,7 +12,7 @@ const arrow = { render: () => vue.h('svg', {'aria-hidden': 'true'}) }
 function loadSessionAction() {
   const source = readFileSync(new URL('../src/components/SessionAction.vue', import.meta.url), 'utf8')
     .replace("import { sessionPopoutURL, type SessionTarget } from '@/utils/sessionPopout'", "import { sessionPopoutURL } from '@/utils/sessionPopout'")
-    .replace('defineProps<SessionTarget & { disabled?: boolean }>()', "defineProps({ kind: String, path: String, title: String, runID: String, nodeID: String, installationID: String, sourceDeploymentID: String, query: String, level: String, channel: String, disabled: Boolean })")
+    .replace('defineProps<SessionTarget & { disabled?: boolean; disabledReason?: string }>()', "defineProps({ kind: String, path: String, title: String, runID: String, nodeID: String, installationID: String, sourceDeploymentID: String, query: String, level: String, channel: String, disabled: Boolean, disabledReason: String })")
   const script = compileScript(parse(source).descriptor, {id: 'session-action-test', inlineTemplate: true}).content
   const output = ts.transpileModule(script, {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true}}).outputText
   const module = {exports: {}}
@@ -110,6 +110,11 @@ test('禁用或目标无效时不提供角标与提示，按钮保持原状', t 
   const disabled = mount(t, {kind: 'container-log', path: logPath, disabled: true})
   assert.equal(disabled.corner, undefined)
   assert.equal(disabled.wrapper.props.title, undefined)
+  const paused = mount(t, {kind: 'terminal', path: terminalPath, disabled: true, disabledReason: '容器已暂停'})
+  assert.equal(paused.corner, undefined)
+  assert.equal(paused.wrapper.props.title, '容器已暂停')
+  assert.equal(paused.wrapper.props['aria-label'], '容器已暂停')
+  assert.equal(paused.wrapper.props.tabindex, 0)
   assert.equal(disabled.wrapper.props.onClickCapture, disabled.wrapper.props.onClickCapture)
   const invalid = mount(t, {kind: 'container-log', path: '/api/v1/unknown/target'})
   assert.equal(invalid.corner, undefined, '未登记路由不得生成新标签入口')

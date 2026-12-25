@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { FileText, TerminalSquare, MoreHorizontal } from 'lucide-vue-next'
 import type { ContainerControlAction } from '@/types/deploymentRuntime'
 import SessionAction from '@/components/SessionAction.vue'
+import ContainerArchitecture from '@/components/ContainerArchitecture.vue'
 import ResourceDetailDrawer from '@/components/ResourceDetailDrawer.vue'
 import { composeContainerCanTerminal, composePortLabel, composeRuntimeColor, composeRuntimeStatus, type ComposeContainerState, type ComposeServiceState } from '@/utils/composeRuntime'
 import { formatDateTime } from '@/utils/time'
@@ -61,10 +62,13 @@ function control(containerID: string, action: ContainerControlAction) { if (cont
             </td>
             <td class="status-cell"><a-badge :color="composeRuntimeColor(row.container.state) || 'var(--edo-muted)'" :text="composeRuntimeStatus(row.container.state, row.container.state === 'running').label"/></td>
             <td class="image-cell">
-              <a-tooltip v-if="row.container.image_display || row.container.image" :title="row.container.image_display || row.container.image" :trigger="['hover','focus']">
-                <span v-copy-full-text class="resource-text">{{ row.container.image_display || row.container.image }}</span>
-              </a-tooltip>
-              <span v-else>—</span>
+              <div class="image-meta">
+                <ContainerArchitecture :image="row.container.image_architecture" :host="row.container.host_architecture" />
+                <a-tooltip v-if="row.container.image_display || row.container.image" :title="row.container.image_display || row.container.image" :trigger="['hover','focus']">
+                  <span v-copy-full-text class="resource-text">{{ row.container.image_display || row.container.image }}</span>
+                </a-tooltip>
+                <span v-else>—</span>
+              </div>
             </td>
             <td class="time-cell"><time :datetime="row.container.created_at">{{ formatDateTime(row.container.created_at) }}</time></td>
             <td class="restart-cell">{{ row.container.restart_count ?? '—' }}</td>
@@ -77,6 +81,7 @@ function control(containerID: string, action: ContainerControlAction) { if (cont
                   </a-button>
                 </SessionAction>
                 <SessionAction v-if="canLogs && canTerminal" kind="terminal" :path="streamPath(row.container.id, true)" :sourceDeploymentID="sourceDeploymentID"
+                  :disabled-reason="row.container.terminal_unavailable_reason"
                   :title="`容器终端：${row.container.name || row.container.id}`" :disabled="opening || !composeContainerCanTerminal(row.container)">
                   <a-button size="small" :disabled="opening || !composeContainerCanTerminal(row.container)"
                     :title="composeContainerCanTerminal(row.container) ? '' : row.container.terminal_unavailable_reason || '容器当前未运行，不能打开终端'"
@@ -117,6 +122,7 @@ function control(containerID: string, action: ContainerControlAction) { if (cont
         <a-button size="small" :disabled="opening" @click="openStream(selectedContainer.id)"><FileText :size="14" aria-hidden="true"/>查看日志</a-button>
       </SessionAction>
       <SessionAction v-if="canLogs && canTerminal" kind="terminal" :path="streamPath(selectedContainer.id, true)" :sourceDeploymentID="sourceDeploymentID"
+        :disabled-reason="selectedContainer.terminal_unavailable_reason"
         :title="`容器终端：${selectedContainer.name || selectedContainer.id}`" :disabled="opening || !composeContainerCanTerminal(selectedContainer)">
         <a-button size="small" :disabled="opening || !composeContainerCanTerminal(selectedContainer)" @click="openStream(selectedContainer.id, true)"><TerminalSquare :size="14" aria-hidden="true"/>终端</a-button>
       </SessionAction>
@@ -128,6 +134,7 @@ function control(containerID: string, action: ContainerControlAction) { if (cont
         <div><dt>Compose 服务</dt><dd>{{ selected?.service.name }}</dd></div>
         <div><dt>运行状态</dt><dd class="status-cell"><a-badge :color="composeRuntimeColor(selectedContainer.state) || 'var(--edo-muted)'" :text="composeRuntimeStatus(selectedContainer.state, selectedContainer.state === 'running').label"/></dd></div>
         <div class="resource-facts-wide"><dt>镜像</dt><dd v-copy-full-text class="mono">{{ selectedContainer.image || '—' }}</dd></div>
+        <div class="resource-facts-wide"><dt>镜像架构</dt><dd><ContainerArchitecture :image="selectedContainer.image_architecture" :host="selectedContainer.host_architecture" show-host /></dd></div>
         <div class="resource-facts-wide"><dt>镜像 ID</dt><dd v-copy-full-text class="mono">{{ selectedContainer.image_id || '—' }}</dd></div>
         <div><dt>创建时间</dt><dd>{{ formatDateTime(selectedContainer.created_at) }}</dd></div>
         <div><dt>最近启动</dt><dd>{{ formatDateTime(selectedContainer.started_at) }}</dd></div>
@@ -173,6 +180,7 @@ function control(containerID: string, action: ContainerControlAction) { if (cont
 .status-cell, .time-cell { white-space: nowrap; }
 .status-cell :deep(.ant-badge-status-text) { margin-inline-start: 6px; font-size: 12px; }
 .image-cell { min-width: 112px; max-width: 230px; }
+.image-meta { display: flex; min-width: 0; align-items: center; gap: 6px; }
 .time-cell, .restart-cell { font-variant-numeric: tabular-nums; }
 .compose-runtime-services :is(th, td).restart-cell { text-align: center; }
 .compose-runtime-services :is(th, td).action-cell { width: 1%; text-align: end; }

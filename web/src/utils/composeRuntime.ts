@@ -1,5 +1,9 @@
 export interface ComposeContainerPort { container_port: string; host_ip?: string; host_port?: string }
-export interface ComposeContainerState {
+export interface ContainerPlatform {
+  image_architecture?: string
+  host_architecture?: string
+}
+export interface ComposeContainerState extends ContainerPlatform {
   id: string; name: string; image: string; image_display?: string; image_id: string
   state: string; running: boolean; health?: string
   created_at?: string; started_at?: string; finished_at?: string
@@ -10,6 +14,16 @@ export interface ComposeContainerState {
 export interface ComposeServiceState {
   name: string; state: string; count: number; ready_count: number; run_to_completion?: boolean
   containers?: ComposeContainerState[]
+}
+export function servicePlatforms(services: ComposeServiceState[]) {
+  const platforms = new Map<string, ContainerPlatform>()
+  for (const service of services) {
+    for (const container of service.containers ?? []) {
+      const { image_architecture, host_architecture } = container
+      platforms.set(`${image_architecture || ''}/${host_architecture || ''}`, { image_architecture, host_architecture })
+    }
+  }
+  return [...platforms.values()]
 }
 interface StatusMeta { tone: 'neutral' | 'info' | 'success' | 'warning' | 'danger'; label: string; live: boolean }
 

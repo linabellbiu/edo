@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"log/slog"
 	"strings"
 	"time"
 
+	"github.com/containerd/errdefs"
 	"github.com/moby/moby/client"
 
+	"edo/internal/dockerengine"
 	"edo/internal/terminalwire"
 )
 
@@ -29,23 +30,31 @@ func (s *Service) OpenDocker(ctx context.Context, endpointID, containerID, shell
 	}
 	api, err := s.docker.Client(ctx, endpointID)
 	if err != nil {
-		return nil, fmt.Errorf("创建 Docker 终端客户端失败: %w", err)
+		slog.WarnContext(ctx, "创建 Docker 终端客户端失败", "operation", "terminal_docker_client", "endpoint_id", endpointID, "err", err)
+		return nil, ErrDockerInspect
 	}
 	initial, err := api.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
 	if err != nil {
+		slog.WarnContext(ctx, "读取 Docker 容器状态失败", "operation", "terminal_docker_inspect", "container_id", containerID, "err", err)
 		api.Close()
-		return nil, fmt.Errorf("读取 Docker 容器状态失败: %w", err)
+		if errdefs.IsNotFound(err) {
+			return nil, ErrTargetNotReady
+		}
+		return nil, ErrDockerInspect
 	}
 	state := initial.Container.State
-	if initial.Container.ID != containerID || state == nil || !state.Running || state.Paused || state.Restarting {
+	if initial.Container.ID != containerID || state == nil || initial.Container.HostConfig == nil {
+		slog.WarnContext(ctx, "Docker 终端目标身份或状态不完整", "operation", "terminal_docker_preflight", "container_id", containerID)
 		api.Close()
 		return nil, ErrTargetNotReady
 	}
-	host := initial.Container.HostConfig
-	if host == nil || host.Init == nil || !*host.Init || !host.PidMode.IsPrivate() {
-		slog.WarnContext(ctx, "Docker 目标不满足受控终端运行条件", "operation", "terminal_docker_preflight", "endpoint_id", endpointID, "container_id", containerID)
+	if reason := dockerengine.ContainerTerminalCondition(initial.Container); reason != nil {
+		slog.WarnContext(ctx, "Docker 目标不满足受控终端运行条件", "operation", "terminal_docker_preflight", "endpoint_id", endpointID, "container_id", containerID, "err", reason)
 		api.Close()
-		return nil, ErrDockerTerminalConditions
+		if reason == dockerengine.ErrTerminalInit || reason == dockerengine.ErrTerminalPID {
+			return nil, errors.Join(reason, ErrDockerTerminalConditions)
+		}
+		return nil, errors.Join(reason, ErrTargetNotReady)
 	}
 	checkPreparation := func(probe context.Context) error {
 		if err := executionAuthorized(probe, true); err != nil {
@@ -82,8 +91,9 @@ func (s *Service) OpenDocker(ctx context.Context, endpointID, containerID, shell
 	// 外层仅传协议，PTY、尺寸和 Shell 由校验后的受控工具维护；不写入 Env 或提权。
 	created, err := api.ExecCreate(ctx, containerID, client.ExecCreateOptions{TTY: false, AttachStdin: true, AttachStderr: true, AttachStdout: true, Privileged: false, Cmd: []string{helperPath, "controller"}})
 	if err != nil {
+		slog.WarnContext(ctx, "创建 Docker 受控终端失败", "operation", "terminal_docker_exec_create", "container_id", containerID, "err", err)
 		api.Close()
-		return nil, fmt.Errorf("创建 Docker 受控终端失败: %w", err)
+		return nil, ErrDockerExecCreate
 	}
 	if _, err := hex.DecodeString(created.ID); err != nil || len(created.ID) != 64 {
 		slog.WarnContext(ctx, "Docker 返回的终端执行身份无效", "operation", "terminal_docker_exec_identity", "container_id", containerID)
@@ -107,7 +117,7 @@ func (s *Service) OpenDocker(ctx context.Context, endpointID, containerID, shell
 		if errors.Is(err, ErrDockerTerminalTimeout) {
 			return nil, ErrDockerTerminalTimeout
 		}
-		return nil, ErrDockerTerminalUnavailable
+		return nil, ErrDockerHandshake
 	}
 	if err := executionAuthorized(ctx, true); err != nil {
 		slog.WarnContext(ctx, "终端就绪时执行授权已失效", "operation", "terminal_docker_ready_authorization", "container_id", containerID, "err", err)

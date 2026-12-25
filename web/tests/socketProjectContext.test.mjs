@@ -123,6 +123,9 @@ test('Docker 与 Pod 终端携带相同项目、保留 shell 查询和终端协�
     assert.equal(socket.protocol, 'edo-terminal-v1')
     assert.equal(socket.binaryType, 'arraybuffer')
     socket.readyState = 1
+    terminals[0].input('握手前输入')
+    assert.equal(socket.sent.length, 0, 'WebSocket 已开通但受控终端尚未就绪，不能缓存或重放输入')
+    socket.onmessage({data: JSON.stringify({type: 'ready'})})
     terminals[0].input('验收输入')
     assert.equal(new TextDecoder().decode(socket.sent[0]), '验收输入')
     terminals[0].resize({ cols: 120, rows: 40 })

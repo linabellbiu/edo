@@ -138,6 +138,51 @@ test('失败或结束的连接不能被迟到ready显示为已连接',async t=>{
   }
 })
 
+test('Docker 会话保留握手失败原因，手动重试不复用或重放上次输入',async t=>{
+  const h=sessionHarness();t.after(h.stop)
+  h.props.path='/api/v1/terminals/docker/endpoint/containers/container/ws'
+  await h.mount()
+  const first=h.sockets.at(-1),view=h.terminals.at(-1)
+  first.readyState=1
+  first.onopen()
+  assert.match(h.state.diagnostic.value,/等待容器终端/)
+  view.input('before-ready')
+  const reason='等待容器终端工具就绪超时，请稍后重新连接'
+  first.onmessage({data:JSON.stringify({type:'error',message:reason})})
+  first.onerror()
+  first.onclose({code:1011})
+  assert.equal(h.state.diagnostic.value,reason)
+  assert.equal(h.state.state.value,'error')
+  assert.deepEqual(first.sent,[])
+  const count=h.sockets.length
+  h.state.retry()
+  await settle()
+  assert.equal(h.sockets.length,count+1)
+  assert.equal(view.disposed,true)
+  const second=h.sockets.at(-1)
+  second.readyState=1
+  second.onopen()
+  second.onmessage({data:'{"type":"ready"}'})
+  assert.equal(h.state.diagnostic.value,'')
+  assert.equal(h.state.state.value,'connected')
+  assert.deepEqual(second.sent,[])
+})
+
+test('终端区分 WebSocket 建连失败和就绪前断开，切换项目后不能用旧目标重试',async t=>{
+  for (const opened of [false,true]) {
+    const h=sessionHarness();t.after(h.stop);await h.mount()
+    const socket=h.sockets[0]
+    if (opened) socket.onopen()
+    socket.onerror()
+    socket.onclose({code:1006})
+    assert.match(h.state.diagnostic.value,opened?/就绪前/:/WebSocket/)
+    h.storage.project='other-project'
+    h.state.retry()
+    await settle()
+    assert.equal(h.sockets.length,1)
+  }
+})
+
 test('关闭CONNECTING会话也释放socket/observer，迟到回调不复活终端',async()=>{
   const h=sessionHarness();await h.mount();const socket=h.sockets[0],callback=socket.onmessage,view=h.terminals[0],before=view.output.length
   h.stop();assert.equal(socket.closes.length,1);assert.equal(view.disposed,true);assert.equal(h.observers[0].disconnected,true);assert.equal(h.listeners.size,0)

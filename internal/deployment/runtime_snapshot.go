@@ -11,6 +11,7 @@ import (
 
 	"edo/internal/cache"
 	"edo/internal/database"
+	"edo/internal/dockerengine"
 	"edo/internal/infrastructure"
 	"edo/internal/kube"
 	"edo/internal/model"
@@ -123,12 +124,53 @@ func (s *Service) RunRuntimeSnapshotSync(ctx context.Context) error {
 		if err != nil {
 			s.logger.WarnContext(request, "后台采集部署实例状态失败", "operation", "deployment_runtime_snapshot_collect", "deployment_id", record.ID, "err", err)
 			state = nil
+		} else if state != nil && (state.Kind == "docker" || len(state.Services) > 0) {
+			endpoint := state.RuntimeID
+			if endpoint == "" {
+				endpoint = record.RuntimeID
+			}
+			// 仅在后台合并同一连接的当前快照，不因展示架构再次请求远端 Docker。
+			snapshot, snapshotErr := s.docker.ContainerListSnapshot(database.WithDeploymentInfrastructure(request), endpoint, true)
+			if snapshotErr != nil {
+				s.logger.DebugContext(request, "读取实例架构快照失败", "operation", "deployment_platform_snapshot", "deployment_id", record.ID, "err", snapshotErr)
+			} else if snapshot.Snapshot.State == cache.SnapshotOK {
+				applyContainerPlatforms(state, snapshot.Containers)
+			}
 		}
 		if now, published := s.publishRuntimeSample(key, before, state); published {
 			s.saveObservation(request, &record, key, state, now)
 			s.collectDockerUsage(request, &record, key, state)
 		}
 	})
+}
+
+func applyContainerPlatforms(state *RuntimeState, items []dockerengine.Container) {
+	// 容器重建后同名实例不再共用架构。多服务分别匹配，不能把首个服务当成整组架构。
+	byID := make(map[string]*dockerengine.Container, len(items))
+	for i := range items {
+		if items[i].ID != "" {
+			byID[items[i].ID] = &items[i]
+		}
+	}
+	merge := func(platform *dockerengine.ContainerPlatform, id, imageID string) {
+		c := byID[id]
+		if c == nil || imageID != "" && c.ImageID != imageID {
+			return
+		}
+		if platform.ImageArchitecture == "" {
+			platform.ImageArchitecture = c.ImageArchitecture
+		}
+		platform.HostArchitecture = c.HostArchitecture
+	}
+	if state.Kind == "docker" {
+		merge(&state.ContainerPlatform, state.ResourceID, "")
+	}
+	for _, service := range state.Services {
+		for i := range service.Containers {
+			c := &service.Containers[i]
+			merge(&c.ContainerPlatform, c.ID, c.ImageID)
+		}
+	}
 }
 
 // 操作前固定展示范围，避免把旧主机的回执写入变更后的连接。快照不可用不影响原操作的权限与校验。

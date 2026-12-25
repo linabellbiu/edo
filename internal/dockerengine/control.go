@@ -19,6 +19,8 @@ var (
 )
 
 type RuntimeState struct {
+	ContainerPlatform
+	TerminalUnavailableReason     string                `json:"terminal_unavailable_reason,omitempty"`
 	RuntimeID                     string                `json:"runtime_id,omitempty"`
 	Kind                          string                `json:"kind"`
 	ResourceID                    string                `json:"resource_id,omitempty"`
@@ -194,7 +196,9 @@ func inspectContainerRuntimeState(ctx context.Context, apiClient *client.Client,
 		return RuntimeState{}, ErrRuntimeStateUnavailable
 	}
 	state := RuntimeState{
-		Kind: "docker", ResourceID: result.Container.ID, Name: strings.TrimPrefix(result.Container.Name, "/"),
+		ContainerPlatform:         manifestPlatform(result.Container.ImageManifestDescriptor),
+		TerminalUnavailableReason: containerTerminalReason(result.Container),
+		Kind:                      "docker", ResourceID: result.Container.ID, Name: strings.TrimPrefix(result.Container.Name, "/"),
 		State: string(result.Container.State.Status), Running: result.Container.State.Running, Count: 1,
 		usageStartedAt: composeContainerTime(result.Container.State.StartedAt), usageRestartCount: result.Container.RestartCount,
 	}
@@ -223,6 +227,8 @@ func inspectComposeRuntimeState(ctx context.Context, apiClient *client.Client, t
 		}
 		c := result.Container
 		detail := ComposeContainerState{ID: c.ID, Name: strings.TrimPrefix(c.Name, "/"), ImageID: c.Image, State: string(c.State.Status), Running: c.State.Running, CreatedAt: composeContainerTime(c.Created), StartedAt: composeContainerTime(c.State.StartedAt), RestartCount: c.RestartCount}
+		detail.ContainerPlatform = manifestPlatform(c.ImageManifestDescriptor)
+		detail.TerminalUnavailableReason = containerTerminalReason(c)
 		if c.State.Health != nil {
 			detail.Health = string(c.State.Health.Status)
 		}

@@ -9,6 +9,7 @@ import client from '@/api/client'
 import { listHosts, listHostStatuses, mergeHostStatuses, type HostCapability, type InfrastructureHost } from '@/api/infrastructure'
 import { apiErrorMessage, getResources, type ResourceRecord } from '@/api/resources'
 import SessionAction from '@/components/SessionAction.vue'
+import ContainerArchitecture from '@/components/ContainerArchitecture.vue'
 import ContainerLogDrawer from '@/components/ContainerLogDrawer.vue'
 import PageToolbar from '@/components/PageToolbar.vue'
 import ResourceTable from '@/components/ResourceTable.vue'
@@ -288,6 +289,9 @@ onBeforeUnmount(() => {
             <a-button v-if="auth.canAny(['cluster.execute'])" @click="ping('docker', selectedDockerID)">检查连接</a-button>
           </header>
           <ResourceTable :rows="containers" :columns="[{ key: 'names', label: '名称' }, { key: 'image_display', label: '镜像版本' }, { key: 'state', label: '状态' }, { key: 'status', label: '详情' }]" :loading="resourceLoading">
+            <template #cell-image_display="{ row }">
+              <span class="edo-meta"><ContainerArchitecture :image="row.image_architecture" :host="row.host_architecture" /><span>{{ row.image_display || row.image || '—' }}</span></span>
+            </template>
             <template #actions="{ row }">
               <SessionAction kind="container-log" :title="`容器日志：${containerName(row)}`" :path="`/api/v1/docker/endpoints/${encodeURIComponent(selectedDockerID)}/containers/${encodeURIComponent(String(row.id))}/logs/ws`"><a-button type="link" @click="openContainerLogs(row)"><FileText :size="15" />{{ t('containerLogs.button') }}</a-button></SessionAction>
               <SessionAction v-if="auth.canAny(['terminal.open']) && row.state === 'running'" kind="terminal" :title="`容器终端：${containerName(row)}`" :path="`/api/v1/terminals/docker/${encodeURIComponent(selectedDockerID)}/containers/${encodeURIComponent(String(row.id))}/ws`"><a-button type="link" @click="openTerminal(`容器终端：${containerName(row)}`, `/api/v1/terminals/docker/${encodeURIComponent(selectedDockerID)}/containers/${encodeURIComponent(String(row.id))}/ws`)"><TerminalSquare :size="15" />终端</a-button></SessionAction>
