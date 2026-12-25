@@ -3647,11 +3647,9 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 <a-modal :open="retryOpen" title="重新执行流水线" :confirm-loading="retrySubmitting" :cancel-button-props="{disabled:retrySubmitting}" :mask-closable="!retrySubmitting" :keyboard="!retrySubmitting" :ok-button-props="{disabled:retryLoading||!retryOptions||(retryMode==='artifact'&&(!retryOptions.build_nodes.length||retryOptions.build_nodes.some(group=>!retryArtifactChoices[group.node_id])))}" ok-text="确认执行" @ok="executeRetry" @cancel="resetRetry">
  <a-spin :spinning="retryLoading">
   <a-form v-if="retryOptions" layout="vertical">
-   <a-alert class="manual-release-note" type="info" show-icon message="重新执行沿用原运行固定的分支或 Tag 与 Commit。"/>
    <a-form-item label="固定代码版本"><a-input :value="formatGitReference({ref:retryOptions.ref,sha:retryOptions.commit_sha})" readonly/></a-form-item>
    <a-form-item label="执行方式"><a-radio-group v-model:value="retryMode" button-style="solid"><a-radio-button value="rebuild">按固定版本重新构建</a-radio-button><a-radio-button value="artifact" :disabled="!retryOptions.build_nodes.length">沿用历史构建制品</a-radio-button></a-radio-group></a-form-item>
    <template v-if="retryMode==='artifact'"><a-form-item v-for="group in retryOptions.build_nodes" :key="group.node_id" :label="group.node_name"><a-select v-model:value="retryArtifactChoices[group.node_id]" show-search option-filter-prop="label" :options="retryArtifactOptionsFor(group)"><template #option="{label,details}"><span class="resource-option"><strong>{{ label }}</strong><small v-for="detail in details" :key="detail">{{ detail }}</small></span></template></a-select></a-form-item></template>
-   <a-alert v-else-if="!retryOptions.build_nodes.length" type="info" show-icon message="该次运行固定的版本没有可沿用的可用制品，将使用原 Commit 重新构建。"/>
   </a-form>
  </a-spin>
 </a-modal>
