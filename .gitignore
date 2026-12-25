@@ -1,6 +1,7 @@
 /.idea/
 /.vscode/
 /.history/
+/.wrangler/
 AGENTS.md
 /.env
 /.env.runtime
