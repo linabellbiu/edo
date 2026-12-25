@@ -9,7 +9,10 @@ function harness(t) {
  const h=componentHarness('../src/components/PipelineLogDrawer.vue',{
   props,
   api:{get:(path,options)=>new Promise(resolve=>pending.push({path,options,resolve}))},
-  modules:{'@/utils/liveSocket':{openLiveSocket:options=>{const socket={options,closed:false};sockets.push(socket);return()=>{socket.closed=true}}}},
+  modules:{
+   'ant-design-vue':{theme:{useToken:()=>({token:vue.ref({zIndexPopupBase:1000})})}},
+   '@/utils/liveSocket':{openLiveSocket:options=>{const socket={options,closed:false};sockets.push(socket);return()=>{socket.closed=true}}},
+  },
   globals:{AbortController},
  })
  t.after(h.stop)

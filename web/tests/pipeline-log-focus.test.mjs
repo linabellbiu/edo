@@ -39,6 +39,7 @@ function harness(t) {
   let beforeUnmount
   const modules = {
     vue: {...vue, onBeforeUnmount: callback => { beforeUnmount = callback }},
+    'ant-design-vue': {theme: {useToken: () => ({token: vue.ref({zIndexPopupBase: 1500})})}},
     '@/api/client': {default: {get: async () => ({data: {logs: [], status: 'succeeded', next_after_id: 0}})}},
     '@/utils/liveSocket': {openLiveSocket: () => () => {}},
     '@/utils/pipelineLogHighlight': {highlightPipelineLogs: logs => logs},
@@ -77,6 +78,18 @@ test('日志抽屉使用公共关闭完成事件恢复焦点，不改变全站�
   const nativeDrawer = panel.template.ast.children.find(node => node.tag === 'a-drawer')
   assert.ok(nativeDrawer.props.some(prop => prop.name === 'on' && prop.arg?.content === 'after-open-change' && prop.exp?.content === "emit('after-open-change', $event)"))
   assert.ok(nativeDrawer.props.some(prop => prop.name === 'bind' && !prop.arg && prop.exp?.content === 'attrs'))
+})
+
+test('复用的流水线日志根层及遮罩高于后挂载的执行详情，并随主题层级变化', t => {
+  const { state } = harness(t)
+  const session = descriptor.template.ast.children.find(node => node.tag === 'SessionPanel')
+  const binding = session.props.find(prop => prop.name === 'bind' && prop.arg?.content === 'root-style')
+  assert.ok(binding, '只设置内容层的 z-index 无法让遮罩和日志一起覆盖详情')
+  const rootStyle = new Function('token', `return (${binding.exp.content})`)
+  const base = state.token.value.zIndexPopupBase
+  const offset = rootStyle(state.token.value).zIndex - base
+  assert.ok(offset > 0)
+  assert.equal(rootStyle({zIndexPopupBase: base + 500}).zIndex, base + 500 + offset)
 })
 
 test('正常键盘关闭后回到原按钮，且不滚动页面', async t => {

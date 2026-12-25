@@ -119,6 +119,7 @@ function logDrawerHarness() {
   const pending = [], connections = []
   let unmount
   const modules = {
+    'ant-design-vue': {theme: {useToken: () => ({token: vue.ref({zIndexPopupBase: 1000})})}},
     vue: {...vue, watch() {}, onBeforeUnmount: fn => { unmount = fn }},
     '@/api/client': {default: {get: (path, options) => new Promise(resolve => pending.push({path, options, resolve}))}},
     '@/utils/liveSocket': {openLiveSocket: options => { const entry = {options, stopped: false}; connections.push(entry); return () => { entry.stopped = true } }},

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { theme } from 'ant-design-vue'
 import client from '@/api/client'
 import { openLiveSocket } from '@/utils/liveSocket'
 import { highlightPipelineLogs } from '@/utils/pipelineLogHighlight'
@@ -9,6 +10,8 @@ import SessionPopoutLink from '@/components/SessionPopoutLink.vue'
 interface PipelineLog{id:number;node_id?:string;stage:string;level:string;message:string;created_at:string}
 const props=defineProps<{open:boolean;runID:string;nodeID?:string;title:string;initialStatus:string;standalone?:boolean}>(),emit=defineEmits<{'update:open':[value:boolean]}>()
 const logs=ref<PipelineLog[]>([]),status=ref(''),connection=ref<'connecting'|'connected'|'complete'|'error'>('connecting'),error=ref(''),viewport=ref<HTMLDivElement|null>(null)
+// 日志抽屉会复用首次挂载的位置，根层和遮罩都要高于后来打开的执行详情。
+const { token } = theme.useToken()
 const highlightedLogs=computed(()=>highlightPipelineLogs(logs.value))
 let dispose:undefined|(()=>void)
 let focusOrigin: HTMLElement | null = null
@@ -78,7 +81,7 @@ async function connect() {
 watch(()=>[props.open,props.runID,props.nodeID],()=>{if(props.open&&props.runID)void connect();else{dispose?.();dispose=undefined}},{immediate:true})
 onBeforeUnmount(()=>{focusOrigin=null;dispose?.()})
 </script>
-<template><SessionPanel :open="open" :title="title" :standalone="standalone" width="min(920px,94vw)" root-class-name="pipeline-log-drawer" :body-style="{ display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }" @close="emit('update:open',false)" @after-open-change="afterOpenChange"><template #extra><a-tag :color="connection==='connected'?'processing':connection==='complete'?'success':'error'">{{ connection==='connected'?'实时连接':connection==='complete'?'执行结束':connection==='connecting'?'连接中':'连接异常' }}</a-tag><SessionPopoutLink v-if="!standalone" kind="pipeline-log" :run-i-d="runID" :node-i-d="nodeID" :title="title" /></template><div class="log-meta"><span>运行 ID：<code>{{ runID }}</code></span><span>状态：{{ status }}</span><span>{{ logs.length }} 条</span><b v-if="error">{{ error }}</b></div><div ref="viewport" class="log-viewport" role="region" :aria-label="title" tabindex="0"><div v-for="log in highlightedLogs" :key="log.id" :class="`log-line level-${log.level}`"><time>{{ new Date(log.created_at).toLocaleTimeString('zh-CN',{hour12:false}) }}</time><span>{{ log.stage||'pipeline' }}<small v-if="log.level==='stderr'" class="log-channel" title="标准错误输出流，不等于任务失败">stderr</small></span><code><span v-for="(line,index) in log.lines" :key="index" class="log-text-line" :class="`tone-${line.tone}`" :style="line.style">{{ line.text }}</span></code></div><a-empty v-if="!logs.length" :description="connection==='complete'?(nodeID?'该任务暂无日志':'本次运行暂无日志'):(nodeID?'等待该任务输出日志…':'等待流水线输出日志…')"/></div></SessionPanel></template>
+<template><SessionPanel :open="open" :title="title" :standalone="standalone" width="min(920px,94vw)" root-class-name="pipeline-log-drawer" :root-style="{ zIndex: token.zIndexPopupBase + 10 }" :body-style="{ display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }" @close="emit('update:open',false)" @after-open-change="afterOpenChange"><template #extra><a-tag :color="connection==='connected'?'processing':connection==='complete'?'success':'error'">{{ connection==='connected'?'实时连接':connection==='complete'?'执行结束':connection==='connecting'?'连接中':'连接异常' }}</a-tag><SessionPopoutLink v-if="!standalone" kind="pipeline-log" :run-i-d="runID" :node-i-d="nodeID" :title="title" /></template><div class="log-meta"><span>运行 ID：<code>{{ runID }}</code></span><span>状态：{{ status }}</span><span>{{ logs.length }} 条</span><b v-if="error">{{ error }}</b></div><div ref="viewport" class="log-viewport" role="region" :aria-label="title" tabindex="0"><div v-for="log in highlightedLogs" :key="log.id" :class="`log-line level-${log.level}`"><time>{{ new Date(log.created_at).toLocaleTimeString('zh-CN',{hour12:false}) }}</time><span>{{ log.stage||'pipeline' }}<small v-if="log.level==='stderr'" class="log-channel" title="标准错误输出流，不等于任务失败">stderr</small></span><code><span v-for="(line,index) in log.lines" :key="index" class="log-text-line" :class="`tone-${line.tone}`" :style="line.style">{{ line.text }}</span></code></div><a-empty v-if="!logs.length" :description="connection==='complete'?(nodeID?'该任务暂无日志':'本次运行暂无日志'):(nodeID?'等待该任务输出日志…':'等待流水线输出日志…')"/></div></SessionPanel></template>
 <style scoped>
 .log-meta{flex:none;display:flex;flex-wrap:wrap;gap:14px;margin-bottom:10px;color:var(--edo-muted);font-size:12px}
 .log-meta > span{min-width:0}

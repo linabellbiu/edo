@@ -44,7 +44,7 @@ client.defaults.adapter = async config => {
   trace.push({ path: config.url, method: config.method, params: config.params })
   if (config.method !== 'get') throw new Error('隔离验收只允许读取')
   let data
-  if (config.url === '/applications') data = { applications: [application] }
+  if (config.url === '/applications') data = { applications: [{ ...application, project_id: project.value }] }
   else if(config.url==='/deployments/locations') data={deployments:showLocations?[priorLocation,...(['succeeded','failed'].includes(nextLocation.status)?[nextLocation]:[])]:[]}
   else if(config.url==='/hosts') data={hosts:[]}
   else if(config.url==='/kubernetes/clusters') data={clusters:[{id:'cluster-a',name:'上海集群'},{id:'cluster-b',name:'杭州集群'}]}
@@ -58,7 +58,8 @@ client.defaults.adapter = async config => {
     const records = status_group === 'finished'
       ? history.filter(record => record.workflow_id === workflow_id)
       : Array.from({ length: count }, (_, index) => run(`current-${index+1}`, workflow_id, 'running'))
-    data = { pipeline_runs: records }
+    const { page = 1, page_size = records.length } = config.params
+    data = { pipeline_runs: records.slice((page - 1) * page_size, page * page_size), total: records.length }
   } else {
     const [, id, resource] = config.url.match(/^\/pipeline-runs\/([^/]+)\/([^?]+)/) || []
     const record = history.find(value => value.id === id)
@@ -68,7 +69,10 @@ client.defaults.adapter = async config => {
     }))) }
     if (record && resource === 'check-reports') data = { reports: [] }
     if (record && resource === 'check-deliveries') data = { deliveries: [] }
-    if (record && resource === 'logs') data = { logs: [{ id: 1, node_id: 'publish', stage: 'deploy', level: 'stderr', message: `模拟日志 ${record.id}`, created_at: record.created_at }], status: record.status }
+    if (record && resource === 'logs') {
+      const node = new URL(config.url, location.origin).searchParams.get('node_id') || 'publish'
+      data = { logs: [{ id: 1, node_id: node, stage: node === 'api' ? 'build' : 'deploy', level: 'stderr', message: `模拟日志 ${record.id} ${node}`, created_at: record.created_at }], status: record.status, next_after_id: 1 }
+    }
   }
   if (!data) throw new Error(`隔离验收未登记请求：${config.url}`)
   return { data, status: 200, statusText: 'OK', headers: {}, config }
