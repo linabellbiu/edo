@@ -419,19 +419,16 @@ func requestedSubprotocol(request *http.Request) bool {
 }
 
 func terminalOpenErrorMessage(err error) string {
-	for _, diagnostic := range []error{terminalservice.ErrDockerHelperConnection, terminalservice.ErrDockerHelperTimeout, terminalservice.ErrDockerHelperWriteDenied, terminalservice.ErrDockerHelperReadOnly} {
+	for _, diagnostic := range []error{
+		terminalservice.ErrDockerHelperConnection, terminalservice.ErrDockerHelperTimeout,
+		terminalservice.ErrDockerHelperWriteDenied, terminalservice.ErrDockerHelperReadOnly,
+		terminalservice.ErrDockerHelperUnavailable, terminalservice.ErrExecAuthorization,
+		terminalservice.ErrDockerTerminalConditions, terminalservice.ErrDockerTerminalUnavailable,
+		terminalservice.ErrDockerTerminalTimeout,
+	} {
 		if errors.Is(err, diagnostic) {
 			return diagnostic.Error()
 		}
-	}
-	if errors.Is(err, terminalservice.ErrDockerHelperUnavailable) {
-		return terminalservice.ErrDockerHelperUnavailable.Error()
-	}
-	if errors.Is(err, terminalservice.ErrExecAuthorization) {
-		return terminalservice.ErrExecAuthorization.Error()
-	}
-	if errors.Is(err, terminalservice.ErrDockerTerminalUnavailable) {
-		return terminalservice.ErrDockerTerminalUnavailable.Error()
 	}
 	return "终端连接失败，请检查目标状态或联系管理员"
 }

@@ -13,7 +13,9 @@ import (
 var (
 	ErrInvalidRequest            = errors.New("终端连接参数无效")
 	ErrTargetNotReady            = errors.New("目标容器当前不可进入终端")
-	ErrDockerTerminalUnavailable = errors.New("目标容器需要启用 init 并使用独立 PID 命名空间，终端工具由 EDO 自动准备")
+	ErrDockerTerminalConditions  = errors.New("目标容器需要启用 init 并使用独立 PID 命名空间，终端工具由 EDO 自动准备")
+	ErrDockerTerminalUnavailable = errors.New("容器终端启动失败，请查看系统日志")
+	ErrDockerTerminalTimeout     = errors.New("容器终端启动超时，请稍后重新连接")
 	ErrDockerHelperUnavailable   = errors.New("自动准备终端工具失败，请查看系统日志中的具体原因")
 	ErrDockerHelperConnection    = errors.New("准备终端工具时 Docker 连接中断，请重新连接；详情请查看系统日志")
 	ErrDockerHelperTimeout       = errors.New("准备终端工具超时，请检查目标连接后重试")

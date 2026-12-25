@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import * as vue from 'vue'
 import * as pinia from 'pinia'
+import { AxiosError, isAxiosError } from 'axios'
 import { parse, compileScript, compileTemplate, compileStyle } from '@vue/compiler-sfc'
 import { loadFrontend } from './acceptanceHarness.mjs'
 
@@ -51,6 +52,7 @@ function browserHarness(codes, handlers={}) {
   class BrowserURL extends URL {static createObjectURL(){return'blob:preview'}static revokeObjectURL(){}}
   const props=vue.reactive({path:'/api/v1/terminals/hosts/host-a/ws?project_id=project-a'})
   const component=loadFrontend('../src/components/TerminalFileBrowser.vue',{
+    axios:{isAxiosError},
     vue:{...vue,onBeforeUnmount:fn=>unmounts.push(fn)},'@/stores/auth':{useAuthStore:()=>auth},'@/stores/hostTerminals':actor,'@/utils/terminalTarget':files,
     '@/api/client':{__esModule:true,default:{get:(path,options)=>request('get',path,undefined,options),put:(path,data,options)=>request('put',path,data,options),post:(path,data,options)=>request('post',path,data,options)}},
     '@/api/resources':{apiErrorMessage:error=>error.message??'安全错误'},'ant-design-vue':{Modal:{confirm:options=>{const instance={options,destroy(){options.afterClose?.()}};confirmations.push(instance);return instance}},message:Object.fromEntries(['error','success','warning'].map(kind=>[kind,text=>notifications.push({kind,text})]))},
@@ -179,6 +181,30 @@ test('上传与下载限制64MiB，下载为blob attachment，不将原文当HTM
   const h=browserHarness(['terminal.file.read','terminal.file.upload']);t.after(h.stop);await settle();const before=h.requests.length
   await h.selectUpload({target:{files:[{name:'huge',size:files.terminalTransferLimit+1}],value:''}});await h.state.download({...h.entry,size:files.terminalTransferLimit+1});assert.equal(h.requests.length,before)
   await h.state.download(h.entry);assert.equal(h.requests.at(-1).options.responseType,'blob');assert.deepEqual(h.downloads,['app.conf'])
+})
+
+test('Docker 目录与预览等待 Exec 排队，超时可重试，切换回主机后不改变默认时限',async t=>{
+  let timeout=true
+  const h=browserHarness(undefined,{get(path){
+    if(timeout && path.startsWith('/terminals/docker/'))throw new AxiosError('internal timeout','ECONNABORTED')
+  }})
+  t.after(h.stop)
+  await settle()
+  h.props.path='/api/v1/terminals/docker/engine/containers/container/ws?project_id=project-a'
+  await settle()
+  assert.equal(h.requests.at(-1).options.timeout,60_000)
+  assert.equal(h.state.error.value,'读取超时，请稍后重试')
+  assert.equal(h.state.loading.value,false)
+  timeout=false
+  await h.state.load('/')
+  assert.equal(h.state.error.value,'')
+  assert.ok(h.state.entries.value.length)
+  await h.state.preview(h.entry)
+  assert.equal(h.requests.at(-1).options.timeout,60_000)
+  assert.equal(h.requests.at(-1).options.headers['X-EDO-Project-ID'],'project-a')
+  h.props.path='/api/v1/terminals/hosts/host-b/ws?project_id=project-a'
+  await settle()
+  assert.equal(h.requests.at(-1).options.timeout,undefined)
 })
 
 test('文件目标或权限切换取消旧请求，迟到响应不覆盖新目录；卸载清理监听',async t=>{

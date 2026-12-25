@@ -104,7 +104,7 @@ func TestDockerControlledRejectsMissingInitAndSharedPIDWithoutExec(t *testing.T)
 			if session != nil {
 				_ = session.Close()
 			}
-			if err == nil || creates.Load() != 0 {
+			if !errors.Is(err, ErrDockerTerminalConditions) || creates.Load() != 0 {
 				t.Fatalf("不满足条件时必须在创建 exec 前失败：err=%v，creates=%d", err, creates.Load())
 			}
 		})

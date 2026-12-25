@@ -3,6 +3,7 @@ package terminal
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -44,7 +45,7 @@ func (s *Service) OpenDocker(ctx context.Context, endpointID, containerID, shell
 	if host == nil || host.Init == nil || !*host.Init || !host.PidMode.IsPrivate() {
 		slog.WarnContext(ctx, "Docker 目标不满足受控终端运行条件", "operation", "terminal_docker_preflight", "endpoint_id", endpointID, "container_id", containerID)
 		api.Close()
-		return nil, ErrDockerTerminalUnavailable
+		return nil, ErrDockerTerminalConditions
 	}
 	checkPreparation := func(probe context.Context) error {
 		if err := executionAuthorized(probe, true); err != nil {
@@ -103,7 +104,15 @@ func (s *Service) OpenDocker(ctx context.Context, endpointID, containerID, shell
 		if closeErr := session.Close(); closeErr != nil {
 			slog.WarnContext(context.WithoutCancel(ctx), "打开失败后的受控终端回收未确认", "operation", "terminal_docker_open_cleanup", "exec_id", created.ID, "err", closeErr)
 		}
+		if errors.Is(err, ErrDockerTerminalTimeout) {
+			return nil, ErrDockerTerminalTimeout
+		}
 		return nil, ErrDockerTerminalUnavailable
+	}
+	if err := executionAuthorized(ctx, true); err != nil {
+		slog.WarnContext(ctx, "终端就绪时执行授权已失效", "operation", "terminal_docker_ready_authorization", "container_id", containerID, "err", err)
+		_ = session.Close()
+		return nil, err
 	}
 	opened, err := api.ExecInspect(ctx, created.ID, client.ExecInspectOptions{})
 	if err != nil || opened.ID != created.ID || opened.ContainerID != containerID || !opened.Running {

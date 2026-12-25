@@ -48,6 +48,7 @@ type helperInstallFixture struct {
 	api                                *client.Client
 	ctx                                context.Context
 	directory                          string
+	serverOS, serverArch               string
 	mu                                 sync.Mutex
 	files                              map[string][]byte
 	copies                             int
@@ -69,7 +70,7 @@ type helperInstallFixture struct {
 
 func newHelperInstallFixture(t *testing.T, architecture string) *helperInstallFixture {
 	t.Helper()
-	f := &helperInstallFixture{directory: t.TempDir(), files: map[string][]byte{}, allowed: true}
+	f := &helperInstallFixture{directory: t.TempDir(), files: map[string][]byte{}, allowed: true, serverOS: "linux", serverArch: architecture}
 	for _, arch := range []string{"amd64", "arm64"} {
 		directory := filepath.Join(f.directory, "linux-"+arch)
 		if err := os.MkdirAll(directory, 0755); err != nil {
@@ -91,6 +92,10 @@ func newHelperInstallFixture(t *testing.T, architecture string) *helperInstallFi
 		}
 		if strings.Contains(r.URL.Path, "/images/") {
 			_ = json.NewEncoder(w).Encode(map[string]any{"Os": "linux", "Architecture": architecture})
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/version") {
+			_ = json.NewEncoder(w).Encode(map[string]string{"Os": f.serverOS, "Arch": f.serverArch})
 			return
 		}
 		if strings.Contains(r.URL.Path, "/volumes/") {
@@ -244,6 +249,42 @@ func newHelperInstallFixture(t *testing.T, architecture string) *helperInstallFi
 	}
 	t.Cleanup(func() { _ = f.api.Close() })
 	return f
+}
+
+func TestDockerHelperUsesNativeEngineABIForEmulatedImages(t *testing.T) {
+	for _, tc := range []struct{ image, server, native string }{
+		{"amd64", "aarch64", "arm64"},
+		{"arm64", "x86_64", "amd64"},
+	} {
+		t.Run(tc.image+"-on-"+tc.server, func(t *testing.T) {
+			f := newHelperInstallFixture(t, tc.image)
+			f.serverArch = tc.server
+			old := helperFixtureBinary(tc.image)
+			f.files[terminalwire.HelperPath] = old
+			file, err := f.prepare()
+			if err != nil || file == terminalwire.HelperPath || !bytes.Equal(f.files[file], helperFixtureBinary(tc.native)) {
+				t.Fatal("跨架构容器未采用 Docker 主机原生工具", err)
+			}
+			if !bytes.Equal(f.files[terminalwire.HelperPath], old) || len(f.events) != 1 || !f.events[0].Succeeded || f.events[0].Architecture != tc.native {
+				t.Fatal("覆盖了原有工具或未审计实际工具架构")
+			}
+			if again, err := f.prepare(); err != nil || again != file || f.copies != 1 {
+				t.Fatal("未复用已校验的主机原生工具", err)
+			}
+		})
+	}
+}
+
+func TestDockerHelperRejectsUnverifiedEngineBeforeWriting(t *testing.T) {
+	for _, tc := range []struct{ os, arch string }{{"linux", ""}, {"linux", "riscv64"}, {"windows", "amd64"}} {
+		t.Run(tc.os+"-"+tc.arch, func(t *testing.T) {
+			f := newHelperInstallFixture(t, "amd64")
+			f.serverOS, f.serverArch = tc.os, tc.arch
+			if _, err := f.prepare(); err == nil || f.copies != 0 || len(f.events) != 0 {
+				t.Fatal("主机架构未知或平台不受支持时不应按镜像猜测并安装")
+			}
+		})
+	}
 }
 
 func TestDockerHelperReusesMatchingPreinstalledToolOnReadOnlyTarget(t *testing.T) {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Modal, message } from 'ant-design-vue'
+import { isAxiosError } from 'axios'
 import { ArrowUp, ChevronRight, Download, File, Folder, Link, RefreshCw, Save, Upload } from 'lucide-vue-next'
 import client from '@/api/client'
 import { apiErrorMessage } from '@/api/resources'
@@ -30,7 +31,20 @@ const context = () => JSON.stringify([actor(), props.path])
 let frozenContext = context()
 const valid = (identity: string) => !disposed && identity === frozenContext && identity === context() && Boolean(target.value)
 function options(path: string, signal?: AbortSignal) {
-  return { params: { ...target.value?.parameters, path }, headers: { 'X-EDO-Project-ID': target.value?.parameters.project_id ?? (typeof localStorage === 'undefined' ? '' : localStorage.getItem('edo.project') ?? '') }, signal }
+  const current = target.value
+  return {
+    params: { ...current?.parameters, path },
+    headers: { 'X-EDO-Project-ID': current?.parameters.project_id ?? (typeof localStorage === 'undefined' ? '' : localStorage.getItem('edo.project') ?? '') },
+    // Docker 文件读取同样需要排队启动 Exec，上传和下载仍使用各自的传输时限。
+    ...(current?.base.startsWith('/terminals/docker/') ? { timeout: 60_000 } : {}),
+    signal,
+  }
+}
+function readError(err: unknown) {
+  if (isAxiosError(err) && !err.response && (err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT')) {
+    return '读取超时，请稍后重试'
+  }
+  return apiErrorMessage(err)
 }
 function reset() {
   cancelUploadSelection()
@@ -47,7 +61,7 @@ async function load(path = address.value) {
     const { data } = await client.get<{ directory: { path: string; entries: Entry[]; truncated: boolean } }>(target.value.base, options(path, controller.signal))
     if (!valid(identity) || request !== revision || !canRead.value) return
     directory.value = data.directory.path; address.value = data.directory.path; entries.value = data.directory.entries; truncated.value = data.directory.truncated
-  } catch (err) { if (valid(identity) && request === revision && !controller.signal.aborted) { entries.value = []; error.value = apiErrorMessage(err) } }
+  } catch (err) { if (valid(identity) && request === revision && !controller.signal.aborted) { entries.value = []; error.value = readError(err) } }
   finally { if (valid(identity) && request === revision) loading.value = false }
 }
 async function confirmDiscard() {
@@ -68,7 +82,7 @@ async function preview(entry: Entry) {
     const { data } = await client.get<{ file: Content }>(`${target.value.base}/content`, options(entry.path, controller.signal))
     if (!valid(identity) || request !== fileRevision || !canRead.value) return
     editor.value = data.file; draft.value = data.file.content
-  } catch (err) { if (valid(identity) && request === fileRevision && !controller.signal.aborted) error.value = apiErrorMessage(err) }
+  } catch (err) { if (valid(identity) && request === fileRevision && !controller.signal.aborted) error.value = readError(err) }
   finally { if (valid(identity) && request === fileRevision) reading.value = false }
 }
 async function save() {

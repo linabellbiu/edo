@@ -99,22 +99,28 @@ func (s *dockerSession) readOutput(data []byte) int {
 	return n
 }
 
-func (s *dockerSession) start(ctx context.Context, start terminalwire.Message) error {
-	if err := s.send(ctx, start, false); err != nil {
-		return err
-	}
-	timer := time.NewTimer(7 * time.Second)
+func (s *dockerSession) waitReady(ctx context.Context) error {
+	// Docker 先接通流，再排队启动 Exec。这个上限包含排队时间，
+	// 不改变容器内工具的握手时限、心跳租约或回收时限。
+	timer := time.NewTimer(time.Minute)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-timer.C:
-		return terminalwire.ErrProtocol
+		return ErrDockerTerminalTimeout
 	case <-s.done:
 		return terminalwire.ErrProtocol
 	case <-s.ready:
+		return s.failureValue()
 	}
-	if err := s.failureValue(); err != nil {
+}
+
+func (s *dockerSession) start(ctx context.Context, start terminalwire.Message) error {
+	if err := s.send(ctx, start, false); err != nil {
+		return err
+	}
+	if err := s.waitReady(ctx); err != nil {
 		return err
 	}
 	go func() {

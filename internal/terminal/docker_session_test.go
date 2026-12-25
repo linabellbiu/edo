@@ -11,12 +11,43 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/moby/moby/client"
 
 	"edo/internal/terminalwire"
 )
+
+func TestDockerWaitReadyWhileExecIsQueued(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &dockerSession{ready: make(chan struct{}), done: make(chan struct{})}
+		time.AfterFunc(31*time.Second, func() { close(s.ready) })
+		if err := s.waitReady(t.Context()); err != nil {
+			t.Fatal("Docker 排队超过原先的 7 秒后应能正常就绪", err)
+		}
+	})
+}
+
+func TestDockerWaitReadyStopsOnTimeoutCancellationOrExit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &dockerSession{ready: make(chan struct{}), done: make(chan struct{})}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		time.AfterFunc(time.Second, cancel)
+		if err := s.waitReady(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatal("取消后仍等待就绪", err)
+		}
+		start := time.Now()
+		if err := s.waitReady(t.Context()); !errors.Is(err, ErrDockerTerminalTimeout) || time.Since(start) != time.Minute {
+			t.Fatal("未按时限报告启动超时", err)
+		}
+		close(s.done)
+		if err := s.waitReady(t.Context()); !errors.Is(err, terminalwire.ErrProtocol) {
+			t.Fatal("握手前退出不应报告排队超时", err)
+		}
+	})
+}
 
 type controlledFixture struct {
 	trailing                                                             bool

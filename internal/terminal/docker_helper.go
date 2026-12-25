@@ -21,6 +21,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
+	"edo/internal/model"
 	"edo/internal/terminalassets"
 	"edo/internal/terminalwire"
 )
@@ -177,7 +178,21 @@ func (s *Service) prepareDockerHelper(ctx context.Context, api *client.Client, i
 	if image.Os != "linux" {
 		return "", errors.New("容器终端仅支持 Linux 镜像")
 	}
-	content, digest, err := readDockerHelper(s.helperDirectory, image.Architecture)
+	if _, ok := model.NormalizeHostArchitecture(image.Architecture); !ok {
+		return "", errors.New("目标镜像架构不受支持")
+	}
+	// 跨架构容器的 Shell 可以由模拟器执行，但静态工具的进程追踪和
+	// 系统调用过滤必须使用目标 Docker 所在主机的原生 ABI。
+	server, err := api.ServerVersion(ctx, client.ServerVersionOptions{})
+	if err != nil {
+		return "", err
+	}
+	native, ok := model.NormalizeHostArchitecture(server.Arch)
+	if server.Os != "linux" || !ok {
+		return "", errors.New("无法确认 Docker 主机的受控终端运行架构")
+	}
+	architecture := string(native)
+	content, digest, err := readDockerHelper(s.helperDirectory, architecture)
 	if err != nil {
 		return "", err
 	}
@@ -237,7 +252,7 @@ func (s *Service) prepareDockerHelper(ctx context.Context, api *client.Client, i
 	if err := check(ctx); err != nil {
 		return "", err
 	}
-	event := DockerPreparation{Architecture: image.Architecture, Path: file, Digest: digest, Volume: toolsVolume}
+	event := DockerPreparation{Architecture: architecture, Path: file, Digest: digest, Volume: toolsVolume}
 	defer func() {
 		if observer, ok := ctx.Value(dockerPreparationObserverKey{}).(func(DockerPreparation)); ok {
 			observer(event)
@@ -309,7 +324,7 @@ func (s *Service) prepareDockerHelper(ctx context.Context, api *client.Client, i
 		}
 	}
 	event.Succeeded = true
-	slog.InfoContext(ctx, "已自动准备容器终端工具", "operation", "terminal_helper_install", "container_id", id, "architecture", image.Architecture, "digest", digest, "attempts", event.Attempts)
+	slog.InfoContext(ctx, "已自动准备容器终端工具", "operation", "terminal_helper_install", "container_id", id, "architecture", architecture, "image_architecture", image.Architecture, "digest", digest, "attempts", event.Attempts)
 	return file, nil
 }
 
