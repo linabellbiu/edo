@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 
 	"edo/internal/artifact"
@@ -506,14 +507,14 @@ func newBuildExecutorTestRun(
 		t.Fatal(err)
 	}
 	run := model.PipelineRun{
-		ID: "run-" + current.ID, ApplicationID: application.ID, Trigger: "manual",
+		ID: uuid.NewString(), ApplicationID: application.ID, Trigger: "manual",
 		Ref: "refs/heads/main", CommitSHA: strings.Repeat("a", 40),
 		Status: model.PipelineRunRunning, Stage: "queued", CurrentNodeID: current.ID,
-		WorkflowSnapshot: string(snapshotJSON), ExecutionJobID: "job-" + current.ID,
+		WorkflowSnapshot: string(snapshotJSON), ExecutionJobID: uuid.NewString(),
 		CreatedBy: "admin", CreatedAt: now, UpdatedAt: now,
 	}
 	component := model.PipelineRunRepository{
-		ID: "component-" + current.ID, PipelineRunID: run.ID, RepositoryID: repositoryID,
+		ID: uuid.NewString(), PipelineRunID: run.ID, RepositoryID: repositoryID,
 		Ref: run.Ref, CommitSHA: run.CommitSHA, Status: model.PipelineRunRepositoryPending,
 		CreatedAt: now, UpdatedAt: now,
 	}
