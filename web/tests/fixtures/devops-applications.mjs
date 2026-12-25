@@ -16,13 +16,20 @@ const now = new Date().toISOString()
 const at = minutes => new Date(Date.now() - minutes * 60000).toISOString()
 const flow = { id: 'flow', name: '构建并部署', is_active: true, source: { id: 'source', type: 'trigger', config: { events: ['push'], branch: 'main' } }, stages: [] }
 const repository = { id: 'repo', name: 'edo-demo', default_branch: 'main', is_active: true, provider: 'github' }
-const app = { id: 'app', name: 'demo-web', description: '示例业务应用构建后部署到预览环境', repository_id: 'repo', repository, is_active: true, workflows: [flow], poll_interval_seconds: 60, sync_status: 'synced', last_checked_at: at(3), created_at: now, updated_at: now }
+const app = { id: 'app', project_id: project, name: 'demo-web', description: '示例业务应用构建后部署到预览环境', repository_id: 'repo', repository, is_active: true, workflows: [{ ...flow, id: 'verify', name: '集成测试' }, flow], poll_interval_seconds: 60, sync_status: 'synced', last_checked_at: at(3), created_at: now, updated_at: now }
 const apps = [
   app,
-  { ...app, id: 'api', name: 'demo-api', description: '后端 API 服务', workflows: [], sync_status: 'failed', sync_message: '仓库暂时不可访问', last_checked_at: at(42) },
+  { ...app, id: 'api', name: 'demo-api', description: '后端 API 服务', workflows: [{ ...flow, id: 'api-release', name: '后端发布' }], sync_status: 'failed', sync_message: '仓库暂时不可访问', last_checked_at: at(42) },
   { ...app, id: 'admin', name: 'legacy-admin', description: '历史管理后台', workflows: [], is_active: false, last_checked_at: at(600) },
 ]
-const runs = [{ id: 'run-1', application_id: 'app', workflow_id: 'flow', status: 'running', stage: 'building', ref: 'refs/heads/main', commit_sha: '3f9c2ab', commit_message: '修复登录页样式与部署脚本', created_at: at(6) }]
+const runs = [{
+  id: 'run-1', application_id: app.id, workflow_id: flow.id, status: 'running', stage: 'building', trigger: 'webhook',
+  ref: 'refs/heads/main', commit_sha: '3f9c2ab', commit_message: '修复登录页样式与部署脚本', created_at: at(6),
+  execution_graph: { source: flow.source, stages: [
+    { id: 'build', name: '构建', tasks: [], timing: { state: 'running', running: true, duration_ms: 42000 } },
+    { id: 'deploy', name: '部署', tasks: [], timing: { state: 'pending' } },
+  ] },
+}]
 const showDeployments = new URLSearchParams(location.search).has('deployments')
 const { planID, targetID } = workflowDeploymentIDs(flow.id, 'deploy')
 const images = ['a', 'b', 'c'].map(letter => `registry.example.com/demo/demo-web@sha256:${letter.repeat(64)}`)
@@ -36,15 +43,20 @@ if (showDeployments) flow.stages = [{ id: 'release', name: '部署', tasks: [{ i
 client.defaults.adapter = async config => {
   const path = config.url.split('?')[0], method = config.method || 'get'
   if (method !== 'get') throw new Error('本地预览不执行写入')
+  const { application_id, workflow_id, status_group } = config.params || {}
+  const active = runs.filter(run => status_group === 'active' && run.application_id === application_id && run.workflow_id === workflow_id)
   const data = ({
     '/applications': { applications: apps },
     '/repositories': { repositories: [repository] },
     '/git-credentials': { credentials: [] },
     '/build-plans': { build_plans: [] },
     '/image-registries': { image_registries: [] },
-    '/pipeline-runs': { pipeline_runs: runs },
+    '/pipeline-runs/latest-by-workflow': { pipeline_runs: runs },
+    '/pipeline-runs': { pipeline_runs: active, total: active.length },
     '/release-plans': { release_plans: [] },
-    '/deployments': { deployments: showDeployments ? records : [] },
+    '/deployments/locations': { deployments: showDeployments ? records : [] },
+    '/hosts': { hosts: [] },
+    '/kubernetes/clusters': { clusters: [] },
     '/deployments/preview-deploy-0/runtime': { runtime: { kind: 'kubernetes', state: 'running', running: true, replicas: 1, ready_replicas: 1, available_replicas: 1, unavailable_replicas: 0 } },
     '/deployments/preview-deploy-0/rollback-preview': { rollback: {
       ...records[0], cluster_name: '预览集群', can_rollback: true, reason: '', source_deployment_id: records[0].id,

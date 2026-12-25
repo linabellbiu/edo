@@ -665,6 +665,7 @@ const applicationCards=computed(()=>applications.value.map(application=>{
    source:workflowSourceLabel(workflow),
   }
  })
+ const currentWorkflow=run?workflowSummaries.find(item=>item.workflow.id===run.workflow_id)?.workflow:workflowSummaries[0]?.workflow
  const runIDs=new Set(related.map(item=>item.id))
  const records=assigned?[]:deployments.value.filter(record=>!record.shared_read_only&&
   (record.application_id?record.application_id===application.id:runIDs.has(record.pipeline_run_id||'')))
@@ -676,6 +677,7 @@ const applicationCards=computed(()=>applications.value.map(application=>{
  const countReady=!assigned&&resourceReady.value.deployments&&(!application.workflows?.some(workflow=>workflow.stages?.some(stage=>stage.tasks.some(task=>task.config?.deployment_plan_id)))||resourceReady.value['deployment-plans'])
  return {
   application,run,repository,workflowSummaries,deploymentInstances,locations,assigned,failed:failed.filter(record=>!pendingAttempts.has(record.id)),countReady,
+  latestWorkflowName:currentWorkflow?workflowDisplayName(currentWorkflow):run?.workflow_id?`${t('applicationCard.workflow')} ${run.workflow_id.slice(0,8)}`:'',
   enabledWorkflowCount:workflowSummaries.filter(item=>item.workflow.is_active).length,
   state:applicationRunStatus(run),sync:applicationSyncStatus(application.sync_status),
  }
@@ -721,10 +723,10 @@ const expandedApplicationIDs=computed(()=>visibleApplicationCards.value.filter(c
 const applicationColumns=computed(()=>[
  {key:'application',title:t('applicationWorkspace.columns.application'),width:134},
  {key:'repository',title:t('applicationCard.repository'),width:104},
- {key:'run',title:t('applicationCard.latestRun'),width:210},
+ {key:'run',title:t('applicationCard.latestRun'),width:268},
  {key:'status',title:t('applicationCard.currentNode'),width:90},
  {key:'sync',title:t('applicationCard.codeStatus'),width:86},
- {key:'resources',title:t('applicationWorkspace.columns.resources'),width:canReadApplicationConfiguration.value?218:170},
+ {key:'resources',title:t('applicationWorkspace.columns.resources'),width:canReadApplicationConfiguration.value?166:154},
  {key:'actions',title:t('applicationWorkspace.columns.actions'),width:canExecute.value?156:70,fixed:'right' as const,align:'right' as const},
 ].filter(column=>column.key!=='actions'||applications.value.some(item=>ownsApplication(item)&&(canExecute.value||canUpdate.value||canDelete.value||canAssignApplications.value))))
 const applicationWorkflowColumns=computed(()=>[
@@ -1421,7 +1423,6 @@ function openApplicationLink(card:(typeof applicationCards.value)[number]){
  void router.push('/repositories')
 }
 function openApplicationWorkflow(applicationID:string,workflowID:string){void router.push(`/pipeline-plans/editor?application=${applicationID}&workflow=${workflowID}`)}
-function applicationLatestWorkflowName(card:ApplicationCard){return card.workflowSummaries.find(item=>item.workflow.id===card.run?.workflow_id)?.workflow.name||t('applicationCard.workflow')}
 function editApplicationWorkflow(applicationID:string,workflowID:string){
  const app=editingApplication.value
  const linked=app?.workflows?.find(flow=>flow.id===workflowID)?.workflow_template_id
@@ -3090,7 +3091,18 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
       <span v-else-if="card.assigned">—</span>
       <a-tooltip v-else-if="column.key==='repository'" :title="card.repository?.name" :mouse-enter-delay="0.1"><button type="button" class="apps-link apps-repository" :disabled="!card.repository||!auth.canAny(['repository.read'])" @click="openApplicationLink(card)"><GitBranch :size="14"/><span>{{ card.repository?.name||(card.application.repository_id?t('applicationCard.repository'):t('applicationCard.unbound')) }}</span><ArrowUpRight v-if="card.repository&&auth.canAny(['repository.read'])" :size="12"/></button></a-tooltip>
       <template v-else-if="column.key==='run'">
-        <ApplicationLatestRun v-if="card.run" :run="card.run" :workflow="card.run.workflow_id?applicationLatestWorkflowName(card):''"
+        <div v-if="card.latestWorkflowName || card.workflowSummaries.length>1" class="apps-run-heading">
+          <template v-if="card.latestWorkflowName">
+            <Workflow :size="14" aria-hidden="true"/>
+            <span v-copy-full-text class="apps-run-name" :title="card.latestWorkflowName">{{ card.latestWorkflowName }}</span>
+          </template>
+          <button v-if="card.workflowSummaries.length>1" type="button" class="apps-run-more"
+            :aria-label="t('applicationCard.allWorkflows',{name:card.application.name,count:card.workflowSummaries.length})"
+            :aria-expanded="applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='workflows'"
+            :aria-controls="applicationDetailsOpen(card.application.id)?`application-details-${card.application.id}`:undefined"
+            @click="toggleApplicationDetails(card,'workflows')">{{ t('applicationCard.moreWorkflows') }}</button>
+        </div>
+        <ApplicationLatestRun v-if="card.run" :run="card.run" :workflow="card.latestWorkflowName"
           :reference="runReferenceLabel(card.run)" :time="formatApplicationTime(card.run.created_at)" />
         <span v-else class="apps-time">{{ t('applicationCard.noRun') }}</span>
       </template>
@@ -3102,11 +3114,43 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
         <a-tooltip :title="card.application.sync_message" :mouse-enter-delay="0.1"><span class="apps-status" :class="[`tone-${card.sync.tone}`,{'is-live':card.sync.live}]"><i/>{{ card.sync.label }}</span></a-tooltip>
         <a-tooltip :title="t('applicationCard.lastChecked')+'：'+formatApplicationTime(card.application.last_checked_at)" :mouse-enter-delay="0.1"><time class="apps-time" :datetime="card.application.last_checked_at">{{ card.application.last_checked_at?formatElapsedTime(card.application.last_checked_at,relativeTimeNow,locale):t('applicationCard.noTime') }}</time></a-tooltip>
       </div>
-      <div v-else-if="column.key==='resources'" class="apps-resource-switch">
-        <button type="button" :class="{'is-selected':applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='workflows'}" :aria-label="t('applicationCard.linkedWorkflows')+'：'+card.application.name" :aria-expanded="applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='workflows'" :aria-controls="applicationDetailsOpen(card.application.id)?`application-details-${card.application.id}`:undefined" @click="toggleApplicationDetails(card,'workflows')"><Workflow :size="14"/>{{ t('applicationCard.pipeline') }}<span class="apps-count">{{ card.workflowSummaries.length }}</span></button>
-        <button type="button" :class="{'is-selected':applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='deployments'}" :aria-label="t('applicationCard.deploymentInstances')+'：'+card.application.name" :aria-expanded="applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='deployments'" :aria-controls="applicationDetailsOpen(card.application.id)?`application-details-${card.application.id}`:undefined" @click="toggleApplicationDetails(card,'deployments')"><Boxes :size="14"/>{{ t('applicationWorkspace.instances') }}<span v-if="canReadDeployments" class="apps-count">{{ card.countReady?card.deploymentInstances.length:'—' }}</span></button>
-        <button v-if="canReadApplicationConfiguration" type="button" :class="{'is-selected':applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='environment'}" :aria-label="t('applicationWorkspace.environmentConfiguration')+'：'+card.application.name" :aria-expanded="applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='environment'" :aria-controls="applicationDetailsOpen(card.application.id)?`application-details-${card.application.id}`:undefined" @click="toggleApplicationDetails(card,'environment')"><Settings2 :size="14" aria-hidden="true"/>{{ t('applicationWorkspace.environmentVariables') }}</button>
-        <button v-if="canManageDomain(card.application)" type="button" :aria-label="t('applicationDomain.title')+' '+card.application.name" @click="openApplicationDomain(card.application)"><Globe2 :size="14" aria-hidden="true"/>{{ t('applicationDomain.title') }}</button>
+      <div v-else-if="column.key==='resources'" class="apps-resource-switch" :lang="locale">
+        <button type="button" :title="t('applicationCard.pipeline')"
+          :class="{'is-selected':applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='workflows'}"
+          :aria-label="t('applicationCard.linkedWorkflows')+'：'+card.application.name"
+          :aria-expanded="applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='workflows'"
+          :aria-controls="applicationDetailsOpen(card.application.id)?`application-details-${card.application.id}`:undefined"
+          @click="toggleApplicationDetails(card,'workflows')">
+          <Workflow :size="14" aria-hidden="true"/>
+          <span class="apps-resource-label">{{ t('applicationCard.pipeline') }}</span>
+          <span class="apps-count">{{ card.workflowSummaries.length }}</span>
+        </button>
+        <button type="button" :title="t('applicationWorkspace.instances')"
+          :class="{'is-selected':applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='deployments'}"
+          :aria-label="t('applicationCard.deploymentInstances')+'：'+card.application.name"
+          :aria-expanded="applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='deployments'"
+          :aria-controls="applicationDetailsOpen(card.application.id)?`application-details-${card.application.id}`:undefined"
+          @click="toggleApplicationDetails(card,'deployments')">
+          <Boxes :size="14" aria-hidden="true"/>
+          <span class="apps-resource-label">{{ t('applicationWorkspace.instances') }}</span>
+          <span v-if="canReadDeployments" class="apps-count">{{ card.countReady?card.deploymentInstances.length:'—' }}</span>
+        </button>
+        <button v-if="canReadApplicationConfiguration" type="button" :title="t('applicationWorkspace.environmentConfiguration')"
+          :class="{'is-selected':applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='environment'}"
+          :aria-label="t('applicationWorkspace.environmentConfiguration')+'：'+card.application.name"
+          :aria-expanded="applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='environment'"
+          :aria-controls="applicationDetailsOpen(card.application.id)?`application-details-${card.application.id}`:undefined"
+          @click="toggleApplicationDetails(card,'environment')">
+          <Settings2 :size="14" aria-hidden="true"/>
+          <span class="apps-resource-label">{{ t('applicationWorkspace.environmentVariables') }}</span>
+        </button>
+        <button v-if="canManageDomain(card.application)" type="button" :title="t('applicationDomain.title')"
+          :aria-label="t('applicationDomain.title')+' '+card.application.name"
+          @click="openApplicationDomain(card.application)">
+          <Globe2 :size="14" aria-hidden="true"/>
+          <span class="apps-resource-label apps-domain-full">{{ t('applicationDomain.title') }}</span>
+          <span class="apps-resource-label apps-domain-short">{{ t('applicationDomain.zone') }}</span>
+        </button>
       </div>
       <ResourceRowActions v-else-if="column.key==='actions'" :more="canReadVersions||canUpdate||canDeleteApplication(card.application)||canAssignApplication(card.application)" :loading="resourceMutationID===card.application.id">
         <a-button v-if="canExecute" size="small" :loading="checkingApplicationIDs[card.application.id]" :disabled="card.sync.live" @click="checkApplicationUpdates(card.application)">{{ t('applicationCard.checkUpdates') }}</a-button>

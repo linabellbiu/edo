@@ -431,7 +431,7 @@ test('应用摘要按运行时间选取最新记录，名称和入口定位该�
   assert.equal(card.run.id, 'latest')
   assert.equal(card.state.tone, 'success')
   assert.equal(card.repository.name, 'Platform')
-  assert.equal(state.applicationLatestWorkflowName(card), '生产发布')
+  assert.equal(card.latestWorkflowName, '生产发布')
   assert.equal(state.workflowDisplayName(card.workflowSummaries[1].workflow), '生产发布')
   state.openApplicationWorkflow(card.application.id, card.workflowSummaries[1].workflow.id)
   assert.equal(state.openApplicationLatestRun, undefined)
@@ -543,7 +543,7 @@ test('应用内流水线只保留名称跳转，摘要和整行没有重复编�
   assert.equal(workflowLinks[0].tag, 'button')
   assert.ok(hasClass(workflowLinks[0], 'apps-workflow-name'))
   const caption = elements.find(node => node.tag === 'ApplicationLatestRun')
-  assert.ok(caption.props.some(prop => prop.arg?.content === 'workflow' && prop.exp?.content.includes('applicationLatestWorkflowName(card)')))
+  assert.ok(caption.props.some(prop => prop.arg?.content === 'workflow' && prop.exp?.content === 'card.latestWorkflowName'))
   assert.equal(caption.props.some(prop => prop.type === 7 && prop.name === 'on'), false)
   assert.equal(elements.filter(node => hasClass(node, 'apps-table')).length, 1)
   assert.equal(elements.filter(node => hasClass(node, 'apps-workflow-table')).length, 1)
@@ -590,6 +590,7 @@ test('1280 像素展开侧栏时，发布成员的关联资源和固定操作列
   const columns = state.applicationColumns.value
   assert.deepEqual(columns.map(column => column.key), ['application', 'repository', 'run', 'status', 'sync', 'resources', 'actions'])
   assert.equal(columns.at(-1).fixed, 'right')
+  assert.ok(columns.find(column => column.key === 'run').width > columns.find(column => column.key === 'resources').width)
   // 展开侧栏、内容区两侧留白和表格边框占用的宽度。
   const available = 1280 - 224 - 2 * 18 - 2
   assert.ok(columns.reduce((width, column) => width + column.width, 0) <= available)

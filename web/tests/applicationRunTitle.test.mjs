@@ -42,7 +42,7 @@ const applicationColumns=[{key:'run'}], applicationPagination={current:1,pageSiz
 const applicationTableRow=(card:any)=>({id:'application-'+card.application.id})
 const applicationTableRowClass=()=>'', changeApplicationPage=()=>{}
 const t=props.state.t
-const applicationLatestWorkflowName=props.state.applicationLatestWorkflowName
+const {applicationDetailsOpen,applicationDetailTab,toggleApplicationDetails}=props.state
 const formatApplicationTime=props.state.formatApplicationTime,runReferenceLabel=props.state.runReferenceLabel
 </script><template>${tables[0].loc.source}</template>`
 const compiled = transpile(compileScript(parse(hostSource).descriptor, { id: 'application-run-title', inlineTemplate: true }).content)
@@ -88,7 +88,7 @@ const renderer = vue.createRenderer({
 })
 const walk = node => [node, ...node.children.flatMap(walk)]
 const text = node => node.tag === '#comment' ? '' : node.text + node.children.map(text).join('')
-function mount(t, locale, run) {
+function mount(t, locale, run, options = {}) {
   const translations = i18n.createI18n({ legacy: false, locale, fallbackLocale: 'zh-CN', messages })
   const h = componentHarness('../src/views/DevOpsView.vue', {
     props: { section: 'applications' }, codes: ['application.read', 'pipeline_run.read'],
@@ -100,18 +100,27 @@ function mount(t, locale, run) {
   })
   t.after(h.stop)
   h.state.applications.value = [{ id: 'app-current', project_id: 'project-a', name: '应用', workflows: [{ id: 'flow-current', name: '准确流水线', source: { type: 'trigger', config: { branch: 'main', events: ['manual'] } }, stages: [], is_active: true }], is_active: true, sync_status: 'synced' }]
+  const application = h.state.applications.value[0]
+  if (options.multiple) application.workflows.unshift({ ...application.workflows[0], id: 'flow-other', name: '另一条流水线' })
+  if (options.unlinked) application.workflows = []
+  if (options.assigned) application.project_id = 'another-project'
   h.state.runs.value = run ? [{ id: 'older', application_id: 'app-current', created_at: '2026-10-01T00:00:00Z', status: 'failed', commit_message: '旧运行不能被选中' }, run] : []
   const root = element('root'), app = renderer.createApp(Host, { state: h.state })
   app.component('a-table', { props: ['columns', 'dataSource'], setup: (p, { slots }) => () => vue.h('table', p.dataSource.map(record => vue.h('tr', { 'data-application': record.application.id }, p.columns.map(column => vue.h('td', slots.bodyCell({ column, record })))))) })
   app.use(translations)
+  app.directive('copy-full-text', {})
   app.component('ApplicationLatestRun', latest)
   app.component('a-tooltip', { inheritAttrs: false, setup: (_, { slots }) => () => vue.h('div', [slots.default?.(), vue.h('aside', slots.title?.())]) })
   for (const name of ['a-button', 'a-menu-item', 'Boxes', 'GitBranch', 'Power', 'ResourceRowActions', 'ApplicationDomainSummary', 'Settings2', 'Globe2', 'Trash2', 'FolderInput']) app.component(name, pass(name === 'a-button' || name === 'a-menu-item' ? 'button' : 'span'))
   app.mount(root); t.after(() => app.unmount())
   const nodes = walk(root)
-  assert.ok(!nodes.some(node => node.tag === 'button' || node.tag === 'a' || node.props.onClick), '最近运行只读，不能跳转')
+  const more = nodes.find(node => node.props.class === 'apps-run-more')
+  assert.equal(Boolean(more), Boolean(options.multiple && !options.assigned), '仅本项目关联多条流水线时显示更多')
+  assert.ok(!nodes.some(node => node !== more && (node.tag === 'button' || node.tag === 'a' || node.props.onClick)), '除更多外，最近运行只读，不能跳转')
   assert.deepEqual(h.replacements, [])
   return {
+    more, state: h.state, navigation: h.replacements,
+    workflowName: () => text(walk(root).find(node => node.props.class === 'apps-run-name') || element('span')),
     stepsDom: () => walk(root).filter(n => n.tag === 'li'),
     async refresh(next) {
       h.state.runs.value = [next]
@@ -156,11 +165,42 @@ test('最近运行仅向正在执行的节点流动，刷新复用原节点，�
   await h.refresh(run({ id: 'next' }))
   assert.equal(dot(h.stepsDom()[0]) === first, false)
 })
+test('跨项目分配的应用不显示流水线名称、更多或运行', t => {
+  const h = mount(t, 'zh-CN', run({}), { multiple: true, assigned: true })
+  assert.equal(h.cell, '—')
+})
+test('历史流水线已解除关联时不冒用其他流水线的名称', t => {
+  const h = mount(t, 'zh-CN', run({ workflow_id: 'previous-flow' }), { multiple: true })
+  assert.equal(h.workflowName(), '流水线 previous')
+  assert.doesNotMatch(h.cell, /准确流水线|另一条流水线/)
+})
 for (const [locale, empty, missing] of [['zh-CN', '还没有流水线运行', '未记录提交说明'], ['en-US', 'No pipeline runs yet', 'No commit message recorded']]) {
   test(locale + ' 无运行显示只读空态，不生成进度', t => {
-    const h = mount(t, locale)
+    const h = mount(t, locale, undefined, { unlinked: true })
     assert.equal(h.cell, empty)
     assert.deepEqual(h.steps, [])
+    const linked = mount(t, locale, undefined, { multiple: true })
+    assert.equal(linked.workflowName(), '另一条流水线')
+    assert.ok(linked.cell.includes(empty))
+    assert.deepEqual(linked.steps, [])
+  })
+  test(locale + ' 只展示当前流水线，更多原地打开本应用全部流水线，刷新后名称随运行变化', async t => {
+    const h = mount(t, locale, run({}), { multiple: true })
+    assert.equal(h.workflowName(), '准确流水线')
+    assert.doesNotMatch(h.cell, /另一条流水线/)
+    assert.equal(text(h.more), locale === 'zh-CN' ? '更多' : 'More')
+    assert.match(h.more.props['aria-label'], /2/)
+    assert.equal(h.more.props['aria-expanded'], false)
+    h.more.props.onClick()
+    await vue.nextTick()
+    assert.equal(h.state.applicationDrawerCard.value.application.id, 'app-current')
+    assert.equal(h.state.applicationDrawerTab.value, 'workflows')
+    assert.equal(h.state.applicationDrawerCard.value.workflowSummaries.length, 2)
+    assert.equal(h.more.props['aria-expanded'], true)
+    assert.equal(h.more.props['aria-controls'], 'application-details-app-current')
+    assert.deepEqual(h.navigation, [])
+    await h.refresh(run({ workflow_id: 'flow-other', id: 'run-other' }))
+    assert.equal(h.workflowName(), '另一条流水线')
   })
   for (const [name, value] of [['缺失', {}], ['空', { commit_message: '' }], ['空白', { commit_message: ' \t\n ' }]]) test(locale + ' ' + name + '说明只影响提示，不影响进度', t => {
     const h = mount(t, locale, run(value))
@@ -170,6 +210,7 @@ for (const [locale, empty, missing] of [['zh-CN', '还没有流水线运行', '�
   })
   test(locale + ' 直接展示最新运行和触发，不把 Git 提交信息当作标题', t => {
     const h = mount(t, locale, run({ commit_message: 'create 流水线.yml' }))
+    assert.equal(h.workflowName(), '准确流水线')
     assert.match(h.hint, /create 流水线.yml/)
     assert.equal(h.cell.replace(h.hint, '').includes('create 流水线.yml'), false)
     assert.doesNotMatch(h.cell, /旧运行不能被选中/)

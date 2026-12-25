@@ -10,7 +10,7 @@
 .apps-table { min-width: 0; overflow: hidden; border: 1px solid var(--edo-border); border-radius: 12px; background: var(--edo-surface); box-shadow: 0 1px 2px rgb(15 23 42 / 4%); }
 .apps-table :deep(.ant-table) { color: var(--edo-text); font-size: 13px; }
 .apps-table :deep(.ant-table-thead > tr > th) { height: 40px; padding: 9px 14px; border-bottom-color: var(--edo-border); color: var(--edo-muted); background: color-mix(in srgb, var(--edo-primary) 5%, var(--edo-surface)); font-size: 12px; font-weight: 600; white-space: nowrap; }
-.apps-table :deep(.apps-table-row > td) { height: 64px; padding: 10px 14px; border-bottom-color: var(--edo-border); vertical-align: middle; }
+.apps-table :deep(.ant-table-tbody > tr.apps-table-row > td) { height: 64px; padding: 6px 14px; border-bottom-color: var(--edo-border); vertical-align: middle; }
 .apps-table :deep(.ant-table-tbody > tr.apps-table-row:hover > td) { background: color-mix(in srgb, var(--edo-primary) 5%, var(--edo-surface)); }
 .apps-table :deep(.resource-row-actions > .ant-btn) { height: 28px; border-radius: 8px; }
 .apps-table :deep(.ant-pagination) { margin: 10px 14px; }
@@ -32,6 +32,11 @@
 .apps-link:hover:not(:disabled) span { text-decoration: underline; }
 .apps-link:disabled { color: var(--edo-muted); cursor: default; }
 .apps-cell-stack { display: flex; min-width: 0; flex-direction: column; align-items: flex-start; gap: 5px; }
+.apps-run-heading { display: flex; align-items: center; gap: 5px; min-width: 0; min-height: 20px; margin-bottom: 3px; line-height: 18px; }
+.apps-run-heading svg { flex: none; color: var(--edo-muted); }
+.apps-run-name { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.apps-run-more { flex: none; margin-left: auto; padding: 1px 6px; border: 0; border-radius: 5px; background: var(--edo-primary-soft); color: var(--edo-primary); cursor: pointer; font-size: 12px; line-height: 18px; }
+.apps-run-more:hover, .apps-run-more[aria-expanded="true"] { background: color-mix(in srgb, var(--edo-primary) 14%, var(--edo-surface)); }
 .apps-status { --apps-tone: var(--edo-muted); display: inline-flex; flex: 0 0 auto; align-items: center; gap: 6px; color: var(--apps-tone); font-size: 12px; font-weight: 500; white-space: nowrap; }
 .apps-status.tone-info { --apps-tone: var(--edo-primary); }
 .apps-status.tone-success { --apps-tone: var(--apps-success); }
@@ -45,21 +50,25 @@
 .apps-actions :deep(.ant-btn) { display: inline-flex; height: 28px; align-items: center; justify-content: center; gap: 5px; padding-inline: 8px; border-radius: 6px; font-size: 12px; box-shadow: none; }
 .apps-actions :deep(.ant-btn:last-child) { border-color: color-mix(in srgb, var(--edo-primary) 25%, var(--edo-border)); color: var(--edo-primary); background: var(--edo-primary-soft); }
 .apps-actions :deep(.ant-btn:disabled) { border-color: var(--edo-border); color: var(--edo-muted); background: var(--edo-surface-soft); }
-.apps-resource-switch { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.apps-resource-switch button { display: inline-flex; min-height: 30px; align-items: center; gap: 4px; padding: 4px 6px; border: 1px solid transparent; border-radius: 6px; color: var(--edo-muted); background: var(--edo-surface-soft); cursor: pointer; font-size: 12px; white-space: nowrap; transition: color 160ms ease, background 160ms ease; }
+.apps-resource-switch { container: app-resources / inline-size; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; max-width: 198px; }
+.apps-resource-switch button { display: inline-flex; min-height: 26px; align-items: center; gap: 4px; padding: 3px 6px; border: 1px solid transparent; border-radius: 6px; color: var(--edo-muted); background: var(--edo-surface-soft); cursor: pointer; font-size: 12px; white-space: nowrap; transition: color 160ms ease, background 160ms ease; }
+.apps-resource-switch svg { flex: none; }
+.apps-resource-label { overflow: hidden; text-overflow: ellipsis; }
+.apps-domain-short, .apps-resource-switch:lang(en) .apps-domain-full { display: none; }
+.apps-resource-switch:lang(en) .apps-domain-short { display: block; }
 .apps-resource-switch button:hover, .apps-resource-switch button.is-selected { color: var(--edo-primary); background: var(--edo-primary-soft); }
 .apps-resource-switch button.is-selected { border-color: color-mix(in srgb, var(--edo-primary) 30%, var(--edo-border)); }
-.apps-count { font-size: 12px; font-variant-numeric: tabular-nums; }
+.apps-count { flex: none; margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--edo-text); }
 .apps-table .apps-status, .apps-table .apps-cell-stack .apps-time { white-space: normal; }
-@container applications (max-width: 1440px) {
-  .apps-resource-switch:has(> button:nth-child(4)) { display: grid; grid-template-columns: repeat(2, minmax(0, max-content)); }
-  .apps-resource-switch:has(> button:nth-child(4)) button { white-space: normal; }
+@container app-resources (max-width: 185px) {
+  .apps-resource-switch button { gap: 2px; padding-inline: 3px; }
+  .apps-domain-full, .apps-resource-switch:lang(en) svg { display: none; }
+  .apps-domain-short { display: block; }
 }
 @container applications (max-width: 1280px) {
   .apps-table :deep(.ant-table-thead > tr > th),
   .apps-table :deep(.ant-table-tbody > tr.apps-table-row > td) { padding-inline: 8px; }
   .apps-mark { display: none; }
-  .apps-resource-switch button { gap: 2px; padding-inline: 4px; }
 }
 .apps-details-content { overflow: hidden; border: 1px solid var(--edo-border); border-radius: 7px; background: var(--edo-surface); }
 .apps-workflow-table :deep(.ant-table-thead > tr > th) { padding: 8px 12px; background: var(--edo-surface-soft); }
@@ -239,6 +248,11 @@
   .apps-filter-bar :deep(.page-toolbar-filters) { flex: none; width: 100%; }
   .apps-search { max-width: 100%; }
   .apps-status-filter { flex: 1 1 136px; }
+}
+@container applications (max-width: 448px) {
+  /* 屏幕容不下运行进度和固定操作列时，让操作列随表格一起滚动。 */
+  .apps-table :deep(.ant-table-cell-fix-right) { position: static !important; }
+  .apps-table :deep(.ant-table-cell-fix-right-first::after) { display: none; }
 }
 @container application-page (max-width: 600px) {
   :deep(.page-toolbar) { flex-direction: column; align-items: flex-start; gap: 10px; }
