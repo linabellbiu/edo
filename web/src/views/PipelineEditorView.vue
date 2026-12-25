@@ -2090,7 +2090,10 @@ onBeforeRouteLeave(async () => {
                           <span v-if="taskIssuesByID[task.id]?.length" class="task-card-issue"><CircleAlert :size="12" aria-hidden="true" />配置异常</span>
                           <button v-if="canUpdate" class="task-drag-handle" type="button" aria-label="拖动任务" @click.stop><GripVertical :size="14" /></button>
                           <span class="task-icon"><component :is="taskMeta[task.type as TaskNodeType]?.icon || CircleDot" :size="17" /></span>
-                          <span class="task-copy"><strong>{{ task.name }}</strong><small>{{ task.disabled ? '已关闭' : taskSummary(task) }}</small></span>
+                          <span class="task-copy">
+                            <strong :title="task.name">{{ task.name }}</strong>
+                            <small>{{ task.disabled ? '已关闭' : taskSummary(task) }}</small>
+                          </span>
                         </article>
                       </div>
                     </template>
@@ -2648,7 +2651,8 @@ onBeforeRouteLeave(async () => {
 .parallel-task-row::before { position: absolute; z-index: -1; top: 50%; right: 0; left: 0; height: 1px; background: var(--edo-border); content: ''; }
 .parallel-task-row:first-of-type::before,
 .pipeline-task-list:not(.show-parallel-entry) .parallel-task-row:last-of-type::before { content: none; }
-.pipeline-task-card { --task-color:var(--edo-primary); position: relative; z-index: 2; display: grid; width: 154px; min-width: 154px; min-height: 62px; align-items: center; grid-template-columns: 16px 32px minmax(0,1fr); gap: 6px; padding: 8px 9px 8px 5px; border: 1px solid var(--edo-border); border-radius: 7px; background: var(--edo-surface-soft); box-shadow: 0 3px 10px rgb(25 35 55 / 6%); cursor: pointer; }
+.pipeline-task-card { --task-color:var(--edo-primary); position: relative; z-index: 2; display: grid; width: min(100%, 224px); min-width: 0; min-height: 62px; align-items: center; grid-template-columns: max-content minmax(0, 1fr); gap: 8px; padding: 8px 11px; border: 1px solid var(--edo-border); border-radius: 7px; background: var(--edo-surface-soft); box-shadow: 0 3px 10px rgb(25 35 55 / 6%); cursor: pointer; }
+.pipeline-task-card:has(> .task-drag-handle) { grid-template-columns: max-content max-content minmax(0, 1fr); padding-left: 5px; }
 .pipeline-task-card:hover, .pipeline-task-card.selected { border-color: var(--task-color); background: var(--edo-surface); box-shadow: 0 0 0 2px color-mix(in srgb,var(--task-color) 12%,transparent); }
 .pipeline-task-card:focus-visible { outline: 2px solid var(--edo-primary); outline-offset: 2px; }
 .pipeline-task-card.disabled .task-icon { color: var(--edo-muted); background: var(--edo-surface-soft); }
@@ -2657,7 +2661,7 @@ onBeforeRouteLeave(async () => {
 .task-copy { min-width: 0; }
 .task-copy small, .task-copy strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-copy strong { font-size: 12.5px; }
-.task-copy small { margin-top: 4px; color: var(--edo-muted); font-size: 9.5px; }
+.task-copy small { margin-top: 4px; color: var(--edo-muted); font-size: 11px; }
 .new-parallel-task-slot { position: relative; z-index: 3; width: 142px; height: 36px; padding: 0 14px; border: 1px solid color-mix(in srgb,var(--edo-primary) 32%,var(--edo-border)); border-radius: 6px; color: var(--edo-primary); background: var(--edo-surface); box-shadow: 0 4px 12px rgb(25 35 55 / 8%); cursor: pointer; font-size: 11.5px; font-weight: 600; animation: parallel-entry-in .18s ease-out; }
 .new-parallel-task-slot:hover,.new-parallel-task-slot:focus-visible,.new-parallel-task-slot.active { outline: 0; border-color: var(--edo-primary); background: var(--edo-primary-soft); box-shadow: 0 0 0 2px color-mix(in srgb,var(--edo-primary) 10%,transparent),0 5px 14px rgb(25 35 55 / 10%); }
 .new-task-slot { position: relative; z-index: 2; display: flex; width: 154px; min-width: 154px; min-height: 62px; align-items: center; justify-content: center; gap: 7px; padding: 8px 12px; border: 1px dashed color-mix(in srgb,var(--edo-muted) 38%,var(--edo-border)); border-radius: 7px; color: var(--edo-muted); background: color-mix(in srgb,var(--edo-surface) 92%,transparent); cursor: pointer; transition: border-color .16s ease,color .16s ease,background-color .16s ease,box-shadow .16s ease; }
