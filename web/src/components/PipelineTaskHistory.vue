@@ -1,17 +1,35 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { GitBranch } from 'lucide-vue-next'
 import client from '@/api/client'
 import { apiErrorMessage } from '@/api/resources'
+import { pipelineRunProgress, pipelineTriggerKey } from '@/utils/pipelineRunProgress'
 import PipelineRunGraph from './PipelineRunGraph.vue'
 import SessionPopoutLink from './SessionPopoutLink.vue'
 import type { PipelineExecutionGraph, PipelineRunGraphNode } from '@/types/pipeline'
-const props=defineProps<{runId:string;updatedAt?:string;graph?:PipelineExecutionGraph;currentNodeId?:string;status:string;stage?:string}>()
+const props=defineProps<{runId:string;updatedAt?:string;graph?:PipelineExecutionGraph;currentNodeId?:string;status:string;stage?:string;trigger?:string}>()
+const { t } = useI18n()
 const emit=defineEmits<{'task-logs':[node:Pick<PipelineRunGraphNode,'id'|'name'>]}>()
 interface Task {id:string;node_id:string;name:string;status:string;stage:string;message:string;started_at?:string;finished_at?:string}
 interface Finding {file:string;line:number;rule:string;severity:string;message:string}
 interface Report {id:string;node_id:string;name:string;kind:string;status:string;summary:string;findings:string}
 const deliveries=ref<Array<{id:string;status:string;state:string;attempts:number;message:string}>>([])
 const tasks=ref<Task[]>([]),reports=ref<Report[]>([])
+// 代码源属于运行快照，不占执行项，也没有独立的任务日志。
+const taskRows = computed(() => {
+ const source = props.graph?.source
+ if (!source?.id || source.type !== 'trigger') return tasks.value
+ const recorded = tasks.value.find(task => task.node_id === source.id)
+ if (recorded) return [recorded, ...tasks.value.filter(task => task.node_id !== source.id)]
+ const atSource = props.currentNodeId === source.id || (!props.currentNodeId && props.stage === 'trigger')
+ const progress = atSource ? pipelineRunProgress({ id: props.runId, status: props.status, stage: props.stage }) : null
+ return [{
+  id: `trigger:${source.id}`, isTrigger: true, name: t('pipelineRunGraph.node.trigger'),
+  status: progress?.state ?? 'triggered', statusLabel: progress?.label ?? t('pipelineRunGraph.triggered'),
+  stage: source.name || '—', message: props.trigger ? t(pipelineTriggerKey(props.trigger)) : '—',
+ }, ...tasks.value]
+})
 type Section='tasks'|'reports'|'deliveries'
 const sectionLabels:Record<Section,string>={tasks:'任务状态',reports:'检查报告',deliveries:'检查结果回传'}
 const errors=ref<Partial<Record<Section,string>>>({}),loading=ref<Partial<Record<Section,boolean>>>({})
@@ -57,15 +75,25 @@ function summary(report:Report){
 }
 function label(status:string){return ({running:'执行中',succeeded:'成功',failed:'失败',skipped:'已跳过',canceled:'已停止',blocked:'等待放行',awaiting_approval:'等待审核',passed:'通过',invalid:'报告无效'} as Record<string,string>)[status]||status}
 function stageLabel(stage:string){return ({queued:'排队中',checkout:'准备代码',shell:'执行脚本',build:'构建',deploy:'部署',register_domain:'注册域名',database_migration:'数据库变更',completed:'完成',failed:'失败',canceled:'已停止',manual:'等待放行',approval:'等待审核',retrying:'等待重试'} as Record<string,string>)[stage]||'—'}
-function color(status:string){return ({succeeded:'green',passed:'green',failed:'red',invalid:'red',running:'blue',awaiting_approval:'gold',blocked:'gold'} as Record<string,string>)[status]||'default'}
+function color(status:string){return ({triggered:'green',succeeded:'green',passed:'green',failed:'red',invalid:'red',running:'blue',waiting:'gold',awaiting_approval:'gold',blocked:'gold'} as Record<string,string>)[status]||'default'}
 </script>
 <template>
  <div class="task-history">
   <PipelineRunGraph compact :run-id="runId" :graph="graph" :current-node-id="currentNodeId" :status="status" :stage="stage" :tasks="tasks" @task-logs="emit('task-logs',$event)"/>
   <a-alert v-for="(error,section) in errors" :key="section" type="error" show-icon :message="`${sectionLabels[section]}：${error}`"><template #action><a-button size="small" :loading="loading[section]" @click="loadSection(section)">重试</a-button></template></a-alert>
   <span v-if="loading.tasks" class="task-history-loading" role="status">{{tasks.length?'正在更新任务状态…':'正在读取任务状态…'}}</span>
-  <a-table v-if="tasks.length" size="small" bordered :data-source="tasks" :pagination="false" row-key="id" :columns="[{title:'任务',dataIndex:'name'},{title:'状态',key:'status'},{title:'当前阶段',key:'stage'},{title:'说明',dataIndex:'message'}]">
-   <template #bodyCell="{column,record}"><template v-if="column.dataIndex==='name'"><button type="button" class="task-log-link" :aria-label="`查看任务日志：${record.name}`" @click="emit('task-logs',{id:record.node_id,name:record.name})">{{record.name}}</button><SessionPopoutLink kind="pipeline-log" :run-i-d="runId" :node-i-d="record.node_id" :title="`任务日志：${record.name}`" /></template><template v-else-if="column.key==='status'"><a-tag :color="color(record.status)">{{record.status==='running'&&record.stage==='queued'?'排队中':label(record.status)}}</a-tag></template><template v-else-if="column.key==='stage'">{{stageLabel(record.stage)}}</template></template>
+  <a-table v-if="taskRows.length" size="small" bordered :data-source="taskRows" :pagination="false" row-key="id" :columns="[{title:'任务',dataIndex:'name'},{title:'状态',key:'status'},{title:'当前阶段',key:'stage'},{title:'说明',dataIndex:'message'}]">
+   <template #bodyCell="{column,record}">
+    <template v-if="column.dataIndex==='name'">
+     <span v-if="record.isTrigger" class="edo-meta task-trigger"><GitBranch :size="14" aria-hidden="true"/>{{record.name}}</span>
+     <template v-else>
+      <button type="button" class="task-log-link" :aria-label="`查看任务日志：${record.name}`" @click="emit('task-logs',{id:record.node_id,name:record.name})">{{record.name}}</button>
+      <SessionPopoutLink kind="pipeline-log" :run-i-d="runId" :node-i-d="record.node_id" :title="`任务日志：${record.name}`" />
+     </template>
+    </template>
+    <a-tag v-else-if="column.key==='status'" :color="color(record.status)">{{record.statusLabel ?? (record.status==='running'&&record.stage==='queued'?'排队中':label(record.status))}}</a-tag>
+    <template v-else-if="column.key==='stage'">{{record.isTrigger ? record.stage : stageLabel(record.stage)}}</template>
+   </template>
   </a-table>
   <a-alert v-for="delivery in deliveries.filter(v=>v.status!=='obsolete')" :key="delivery.id" :type="delivery.status==='delivered'?'success':delivery.status==='failed'?'warning':'info'" show-icon :message="`仓库检查结果：${delivery.message}（已尝试 ${delivery.attempts} 次）`"/>
   <span v-if="loading.reports&&!reports.length" class="task-history-loading" role="status">正在读取检查报告…</span>
@@ -86,4 +114,8 @@ function color(status:string){return ({succeeded:'green',passed:'green',failed:'
   </a-collapse>
  </div>
 </template>
-<style scoped>.task-log-link{padding:2px 0;border:0;background:none;color:var(--edo-primary);font:inherit;text-align:left;cursor:pointer}.task-log-link:hover{text-decoration:underline}.task-log-link:focus-visible{outline:2px solid var(--edo-primary);outline-offset:2px}.task-history-loading{color:var(--edo-muted);font-size:12px}.task-history{display:grid;gap:16px}.finding-message{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0}.task-history :deep(.ant-table-wrapper){overflow:auto}</style>
+<style scoped>
+.task-history :deep(.ant-table-thead th){white-space:nowrap}
+.task-trigger{flex-wrap:nowrap;white-space:nowrap}
+.task-trigger svg{color:var(--edo-primary)}
+.task-log-link{padding:2px 0;border:0;background:none;color:var(--edo-primary);font:inherit;text-align:left;cursor:pointer}.task-log-link:hover{text-decoration:underline}.task-log-link:focus-visible{outline:2px solid var(--edo-primary);outline-offset:2px}.task-history-loading{color:var(--edo-muted);font-size:12px}.task-history{display:grid;gap:16px}.finding-message{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0}.task-history :deep(.ant-table-wrapper){overflow:auto}</style>

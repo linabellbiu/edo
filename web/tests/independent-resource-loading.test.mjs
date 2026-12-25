@@ -156,11 +156,52 @@ test('运行分页授权校准后只重读一次，真实读取失败归入工�
 
 function history(t){
  const pending=[],unmounts=[],props=vue.reactive({runId:'run-a',status:'running',updatedAt:'1'})
- const component=loadFrontend('../src/components/PipelineTaskHistory.vue',{vue:{...vue,onBeforeUnmount:fn=>unmounts.push(fn)},'@/api/client':{__esModule:true,default:{get:(path,options)=>new Promise((resolve,reject)=>pending.push({path,options,resolve,reject}))}},'@/api/resources':{apiErrorMessage:error=>error.message}}).default
+ const component=loadFrontend('../src/components/PipelineTaskHistory.vue',{
+  vue:{...vue,onBeforeUnmount:fn=>unmounts.push(fn)},
+  'vue-i18n':{useI18n:()=>({t:key=>key})},
+  '@/utils/pipelineRunProgress':loadFrontend('../src/utils/pipelineRunProgress.ts'),
+  '@/api/client':{__esModule:true,default:{get:(path,options)=>new Promise((resolve,reject)=>pending.push({path,options,resolve,reject}))}},
+  '@/api/resources':{apiErrorMessage:error=>error.message},
+ }).default
  const scope=vue.effectScope(),state=scope.run(()=>component.setup(props,{expose(){}}))
  t.after(()=>{unmounts.forEach(fn=>fn());scope.stop()})
  return {state,props,pending}
 }
+
+test('代码触发在任务首行独立展示，不计入执行任务，也不继承下游失败',async t=>{
+ const h=history(t)
+ Object.assign(h.props,{graph:{source:{id:'git-entry',type:'trigger',name:'服务代码'},stages:[]},trigger:'retry',currentNodeId:'image',status:'failed',stage:'failed'})
+ const rows=()=>h.state.taskRows.value
+ assert.equal(rows().length,1)
+ assert.equal(rows()[0].name,'pipelineRunGraph.node.trigger')
+ assert.equal(rows()[0].stage,'服务代码')
+ assert.equal(rows()[0].message,'pipelineRunGraph.origin.retry')
+ assert.equal(rows()[0].status,'triggered')
+ assert.equal(rows()[0].node_id,undefined)
+ const build={id:'task-1',node_id:'image',name:'镜像构建',status:'failed',stage:'failed'}
+ h.pending.find(p=>p.path.endsWith('/tasks')).resolve({data:{tasks:[build]}})
+ await settle()
+ assert.deepEqual(h.state.tasks.value,[build])
+ assert.deepEqual(rows().map(row=>row.status),['triggered','failed'])
+ assert.equal(rows()[1].node_id,'image')
+ h.props.graph=undefined
+ assert.deepEqual(rows(),[build])
+})
+
+test('代码源排队和失败沿用实际运行状态，已有节点记录时不重复展示',async t=>{
+ const h=history(t)
+ const source={id:'entry',type:'trigger',name:'代码源'}
+ Object.assign(h.props,{graph:{source,stages:[]},trigger:'poll_tag',currentNodeId:source.id,stage:'workflow_waiting'})
+ const rows=()=>h.state.taskRows.value
+ assert.equal(rows()[0].statusLabel,'等待前次运行')
+ assert.equal(rows()[0].message,'pipelineRunGraph.origin.tag')
+ Object.assign(h.props,{status:'failed',stage:'failed'})
+ assert.equal(rows()[0].status,'failed')
+ const recorded={id:'record',node_id:source.id,name:'代码触发',status:'failed',stage:'failed'}
+ h.pending.find(p=>p.path.endsWith('/tasks')).resolve({data:{tasks:[recorded]}})
+ await settle()
+ assert.deepEqual(rows(),[recorded])
+})
 
 test('任务状态不等待检查报告，回传失败只影响回传区且可以独立重试',async t=>{
  const h=history(t)

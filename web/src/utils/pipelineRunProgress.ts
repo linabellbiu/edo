@@ -1,5 +1,18 @@
 import type { PipelineExecutionGraph, PipelineStageTiming } from '@/types/pipeline'
 
+export function pipelineTriggerKey(trigger?: string) {
+  switch (trigger) {
+    case 'manual': return 'pipelineRunGraph.origin.manual'
+    case 'retry': return 'pipelineRunGraph.origin.retry'
+    case 'release_plan': return 'pipelineRunGraph.origin.releasePlan'
+    case 'tag': case 'poll_tag': case 'tag_push': return 'pipelineRunGraph.origin.tag'
+    case 'push': case 'poll_push': case 'branch_push': return 'pipelineRunGraph.origin.push'
+    case 'pr': case 'poll_pr': case 'pull_request': return 'pipelineRunGraph.origin.pr'
+    case 'webhook': return 'pipelineRunGraph.origin.webhook'
+    default: return 'pipelineRunGraph.origin.other'
+  }
+}
+
 export interface PipelineRunProgressRecord {
   id: string
   status: string

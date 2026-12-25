@@ -3398,7 +3398,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
               <div class="run-detail-identity"><span class="run-detail-label">{{ selectedRunID===run.id?'当前查看':'运行详情' }}</span><time :datetime="run.created_at">{{ formatRunTime(run.created_at) }}</time><span class="run-detail-version">{{ runReferenceLabel(run) }}</span></div>
               <a-button size="small" @click="runDrawerOpen=false">关闭详情</a-button>
             </header>
-            <PipelineTaskHistory :key="run.id" :run-id="run.id" :updated-at="run.updated_at" :graph="run.execution_graph" :current-node-id="run.current_node_id" :status="run.status" :stage="run.stage" @task-logs="openTaskLogs(run,$event)"/>
+            <PipelineTaskHistory :key="run.id" :run-id="run.id" :updated-at="run.updated_at" :graph="run.execution_graph" :current-node-id="run.current_node_id" :status="run.status" :stage="run.stage" :trigger="run.trigger" @task-logs="openTaskLogs(run,$event)"/>
             <dl class="run-facts">
               <div><dt>发布应用</dt><dd>{{ applicationName(run) }}</dd></div>
               <div><dt>应用流水线</dt><dd>{{ runWorkflowName(run) }}</dd></div>

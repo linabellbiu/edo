@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { GitBranch, Tag, UserRound } from 'lucide-vue-next'
-import { pipelineRunProgress } from '@/utils/pipelineRunProgress'
+import { useI18n } from 'vue-i18n'
+import { pipelineRunProgress, pipelineTriggerKey } from '@/utils/pipelineRunProgress'
 import type { ApplicationWorkflowRunRecord } from '@/types/pipeline'
 import SessionAction from './SessionAction.vue'
 import PipelineRunStages from './PipelineRunStages.vue'
@@ -10,7 +11,8 @@ defineProps<{ run: ApplicationWorkflowRunRecord; compact?: boolean; showDetails?
 defineEmits<{ logs: [run: ApplicationWorkflowRunRecord]; details: [run: ApplicationWorkflowRunRecord, event: MouseEvent] }>()
 function reference(run: ApplicationWorkflowRunRecord) { return run.ref.replace(/^refs\/(heads|tags)\//, '') || '未记录版本' }
 function time(value: string) { const date = new Date(value); return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' }).format(date) : '—' }
-function trigger(value: string) { return ({ manual: '手动触发', retry: '重新执行', poll_tag: 'Tag 触发', tag_push: 'Tag 触发', poll_push: '代码提交', branch_push: '代码提交', poll_pr: '合并请求', pull_request: '合并请求' } as Record<string, string>)[value] || '代码事件' }
+const { t } = useI18n()
+function trigger(value: string) { return t(pipelineTriggerKey(value)) }
 </script>
 
 <template>

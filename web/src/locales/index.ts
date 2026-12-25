@@ -254,6 +254,8 @@ export const messages = {
     pipelineRunGraph: {
       ariaLabel: '流水线只读执行拓扑', title: '执行拓扑', nodeCount: '执行项：{count}', empty: '暂无可展示的执行任务',
       node: { trigger: '代码触发', build: '构建制品', shell: 'Shell 脚本', manual: '人工放行', approval: '发布审核', deploy: '部署', register_domain: '注册域名' },
+      triggered: '已触发',
+      origin: { manual: '手动触发', retry: '重新执行', releasePlan: '发布计划', tag: 'Tag 触发', push: '代码提交', pr: '合并请求', webhook: 'Webhook', other: '代码事件' },
       state: {
         succeeded: '执行完成', failed: '执行失败', skipped: '条件不匹配，后续已跳过', canceled: '已取消', blocked: '等待计划调度', awaitingApproval: '等待审核', awaitingManual: '等待放行',
         nodeSucceeded: '当前任务已完成', workflowWaiting: '等待前次运行', queued: '等待执行', running: '正在执行', detected: '已发现代码更新', ready: '准备执行', pending: '等待开始',
@@ -553,6 +555,8 @@ export const messages = {
     pipelineRunGraph: {
       ariaLabel: 'Read-only pipeline execution graph', title: 'Execution graph', nodeCount: 'Executions: {count}', empty: 'No execution tasks to display',
       node: { trigger: 'Code trigger', build: 'Build artifact', shell: 'Shell script', manual: 'Manual gate', approval: 'Approval', deploy: 'Deploy', register_domain: 'Register domain' },
+      triggered: 'Triggered',
+      origin: { manual: 'Manual', retry: 'Retry', releasePlan: 'Release plan', tag: 'Tag', push: 'Code push', pr: 'Pull request', webhook: 'Webhook', other: 'Code event' },
       state: {
         succeeded: 'Completed', failed: 'Failed', skipped: 'Condition not matched; downstream tasks skipped', canceled: 'Canceled', blocked: 'Waiting for plan scheduling', awaitingApproval: 'Awaiting approval', awaitingManual: 'Awaiting release',
         nodeSucceeded: 'Current task completed', workflowWaiting: 'Waiting for the previous run', queued: 'Queued', running: 'Running', detected: 'Code update detected', ready: 'Ready', pending: 'Not started',
