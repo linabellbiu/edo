@@ -9,7 +9,6 @@ import (
 
 	"gorm.io/gorm"
 
-	"edo/internal/access"
 	"edo/internal/database"
 	"edo/internal/model"
 	"edo/internal/pipeline"
@@ -60,45 +59,28 @@ func TestDeliveryPermissionMatrixHTTP(t *testing.T) {
 	type member struct {
 		id       string
 		cookie   *http.Cookie
-		projects map[string][]string
+		projects []string
 	}
 	members := map[string]member{}
-	newMember := func(name, department string, projects map[string][]string) member {
+	newMember := func(name, department string, roles []string, projects ...string) member {
 		t.Helper()
-		id := createUserForHTTPTest(t, router, admin, name, department, []string{basic})
-		for project := range projects {
+		id := createUserForHTTPTest(t, router, admin, name, department, append([]string{basic}, roles...))
+		for _, project := range projects {
 			call(admin, "", "PUT", "/projects/"+project+"/members/"+id, nil, 204)
 		}
 		m := member{id, loginForDepartmentTest(t, router, name), projects}
 		members[id] = m
 		return m
 	}
-	developer := newMember("matrix-developer", development, map[string][]string{origin: {read, edit}})
-	peer := newMember("matrix-peer", development, map[string][]string{origin: {read, edit}, review: {read}})
-	newMember("matrix-reviewer", development, map[string][]string{review: {read}})
-	publisher := newMember("matrix-publisher", operations, map[string][]string{release: {read, run}, review: {read}})
-	viewer := newMember("matrix-viewer", operations, map[string][]string{release: {read}})
-	other := newMember("matrix-other", operations, map[string][]string{control: {read, run}})
-	guest := newMember("matrix-guest", external, map[string][]string{release: {read, run}, isolated: {read}})
-	newMember("matrix-isolated", external, map[string][]string{isolated: {read}})
+	developer := newMember("matrix-developer", development, []string{read, edit}, origin)
+	peer := newMember("matrix-peer", development, []string{read, edit}, origin, review)
+	newMember("matrix-reviewer", development, []string{read}, review)
+	publisher := newMember("matrix-publisher", operations, []string{read, run}, release, review)
+	viewer := newMember("matrix-viewer", operations, []string{read}, release)
+	other := newMember("matrix-other", operations, []string{read, run}, control)
+	guest := newMember("matrix-guest", external, []string{read, run}, release, isolated)
+	newMember("matrix-isolated", external, []string{read}, isolated)
 	projects := []string{origin, review, release, control, isolated}
-	saveRoles := func(project string) {
-		t.Helper()
-		path := "/projects/" + project + "/authorization"
-		var preview access.ProjectAuthorizationView
-		if err := json.Unmarshal(call(admin, "", "GET", path, nil, 200).Body.Bytes(), &preview); err != nil {
-			t.Fatal(err)
-		}
-		for i := range preview.Members {
-			item := &preview.Members[i]
-			item.RoleIDs = members[item.UserID].projects[project]
-		}
-		input := access.ProjectAuthorizationInput{Revision: preview.Revision, Members: preview.Members}
-		call(admin, "", "PUT", path, input, 200)
-	}
-	for _, project := range projects {
-		saveRoles(project)
-	}
 
 	// 同名个人令牌随本人跨项目可见，项目令牌仅随项目成员资格可用。
 	createToken := func(scope string) string {
@@ -180,7 +162,7 @@ func TestDeliveryPermissionMatrixHTTP(t *testing.T) {
 	// 同一部门与跨部门都逐项目验证，明确区分无权进入、有权进入但无应用、已分配、来源项目。
 	for _, m := range members {
 		for _, project := range projects {
-			if _, ok := m.projects[project]; !ok {
+			if !slices.Contains(m.projects, project) {
 				call(m.cookie, project, "GET", "/applications", nil, 403)
 				continue
 			}
@@ -217,7 +199,7 @@ func TestDeliveryPermissionMatrixHTTP(t *testing.T) {
 	// 分配应用只展示基本信息，目标项目有编辑和执行权限也不能操作来源项目资源。
 	update := applicationRequest{Name: "shared_app", Description: "发布员复核", RepositoryID: teamRepo, PollIntervalSeconds: 60}
 	call(viewer.cookie, release, "PUT", path, update, 403)
-	call(publisher.cookie, review, "PUT", path, update, 403)
+	call(publisher.cookie, review, "PUT", path, update, 404)
 	call(publisher.cookie, release, "PUT", path, update, 404)
 	update.RepositoryID = privateRepo
 	call(publisher.cookie, release, "PUT", path, update, 404)
@@ -230,7 +212,7 @@ func TestDeliveryPermissionMatrixHTTP(t *testing.T) {
 	call(other.cookie, control, "POST", prepare, nil, 404)
 	call(viewer.cookie, release, "POST", prepare, nil, 403)
 	call(publisher.cookie, release, "POST", prepare, nil, 404)
-	call(publisher.cookie, review, "POST", prepare, nil, 403)
+	call(publisher.cookie, review, "POST", prepare, nil, 404)
 	call(publisher.cookie, release, "PUT", workflow, input, 403)
 	var count int64
 	if err := f.db.Model(&model.PipelineRun{}).Count(&count).Error; err != nil || count != 0 {
@@ -243,9 +225,8 @@ func TestDeliveryPermissionMatrixHTTP(t *testing.T) {
 	// 显式加入来源项目后仍须切换项目。三个用户保留目标项目权限，检验同一会话下的隔离。
 	for _, m := range []member{publisher, viewer, guest} {
 		call(admin, "", "PUT", "/projects/"+origin+"/members/"+m.id, nil, 204)
-		m.projects[origin] = m.projects[release]
+
 	}
-	saveRoles(origin)
 	update.RepositoryID = teamRepo
 	call(publisher.cookie, origin, "PUT", path, update, 200)
 	if err := f.db.Where("uuid = ?", app).Take(&saved).Error; err != nil || saved.Description != update.Description || saved.RepositoryID != teamRepo {
@@ -272,8 +253,8 @@ func TestDeliveryPermissionMatrixHTTP(t *testing.T) {
 	call(guest.cookie, origin, "GET", runPath, nil, 200)
 	call(guest.cookie, isolated, "GET", runPath, nil, 404)
 	// 仅撤回发起人的发布角色，同项目另一位发布员仍能停止任务。
-	publisher.projects[origin] = []string{read}
-	saveRoles(origin)
+	call(admin, "", "PUT", "/users/"+publisher.id+"/roles", map[string][]string{"role_ids": {basic, read}}, 204)
+	publisher.cookie = loginForDepartmentTest(t, router, "matrix-publisher")
 	call(publisher.cookie, origin, "POST", runPath+"/stop", nil, 403)
 	call(publisher.cookie, origin, "GET", runPath, nil, 200)
 	stopped := call(guest.cookie, origin, "POST", runPath+"/stop", nil, 200)

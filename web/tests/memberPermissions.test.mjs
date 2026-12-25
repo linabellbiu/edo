@@ -249,7 +249,7 @@ test('Esc 只关闭当前下拉，前一个菜单的延迟关闭不会影响新�
   assert.deepEqual(events, [{name:'projects', args:[]}])
 })
 
-test('项目重叠时单独撤销直授仍保留部门访问，移除最终来源才提示清除独立授权', t => {
+test('项目重叠时单独撤销直授仍保留部门访问，移除最终来源才提示失去资源访问', t => {
   const {props,state,events}=drawer(t,{
     member:{id:'member',username:'alice',role_ids:['dev'],inherited_project_ids:['project','hidden']},
     projectOptions:[{value:'project',label:'发布平台'},{value:'direct',label:'客户管理'}],

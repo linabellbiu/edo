@@ -8,7 +8,6 @@ import (
 
 	"gorm.io/gorm"
 
-	"edo/internal/database"
 	"edo/internal/model"
 )
 
@@ -73,7 +72,7 @@ func validateAccessDelegation(
 	if targetUserID != "" && storedActor.ID == targetUserID {
 		return ErrSelfAccessUpdate
 	}
-	effective, err := effectivePermissionSetFromDB(tx, storedActor.ID)
+	effective, err := platformPermissionSetFromDB(tx, storedActor.ID)
 	if err != nil {
 		return err
 	}
@@ -99,52 +98,6 @@ func validateAccessDelegation(
 		}
 	}
 	return nil
-}
-
-func effectivePermissionSetFromDB(tx *gorm.DB, userID string) (map[string]struct{}, error) {
-	result := make(map[string]struct{})
-	var rolePermissions []string
-	if err := tx.Model(&model.RolePermission{}).
-		Select("role_permissions.permission").
-		Joins("JOIN user_roles ON user_roles.role_id = role_permissions.role_id").
-		Where("user_roles.user_id = ?", userID).
-		Pluck("role_permissions.permission", &rolePermissions).Error; err != nil {
-		return nil, fmt.Errorf("查询操作者角色权限失败: %w", err)
-	}
-	for _, permission := range rolePermissions {
-		if !ProjectPermission(permission) {
-			result[permission] = struct{}{}
-		}
-	}
-	scope, _ := database.DepartmentScopeFromContext(tx.Statement.Context)
-	if scope.ProjectID != "" {
-		projectSet, err := projectPermissionSetFromDB(tx, userID, scope.ProjectID)
-		if err != nil {
-			return nil, err
-		}
-		for code := range projectSet {
-			result[code] = struct{}{}
-		}
-	}
-	var overrides []model.UserPermission
-	if err := tx.Where("user_id = ?", userID).Find(&overrides).Error; err != nil {
-		return nil, fmt.Errorf("查询操作者权限例外失败: %w", err)
-	}
-	for _, item := range overrides {
-		if item.Effect == model.PermissionAllow && !ProjectPermission(item.Permission) {
-			for _, code := range []string{item.Permission} {
-				result[code] = struct{}{}
-			}
-		}
-	}
-	for _, item := range overrides {
-		if item.Effect == model.PermissionDeny {
-			for _, code := range []string{item.Permission} {
-				delete(result, code)
-			}
-		}
-	}
-	return result, nil
 }
 
 // syncUserAccessOrDisable 处理数据库提交后的策略同步失败。

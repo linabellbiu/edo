@@ -145,7 +145,7 @@ onBeforeUnmount(() => controller?.abort())
     <a-empty v-else-if="!failure" :description="t(projects.length ? 'workspace.noProjectMatches' : 'workspace.noAssignableProjects')" />
     <div v-if="failure" class="project-error" role="alert">
       <span>{{ failure }}</span>
-      <a-button v-if="reloadRequired" size="small" :disabled="disabled || loading" @click="load">{{ t('projectAuthorization.reload') }}</a-button>
+      <a-button v-if="reloadRequired" size="small" :disabled="disabled || loading" @click="load">{{ t('workspace.refresh') }}</a-button>
     </div>
     <template #footer>
       <a-button :disabled="saving" @click="emit('close')">{{ t('workspace.cancel') }}</a-button>

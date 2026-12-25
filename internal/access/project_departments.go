@@ -3,7 +3,6 @@ package access
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -255,15 +254,6 @@ func revokeDepartmentProjects(tx *gorm.DB, departmentID string, projectIDs []str
 	}
 	if err := tx.Where("department_id = ? AND project_id IN ?", departmentID, projectIDs).Delete(&model.ProjectDepartment{}).Error; err != nil {
 		return err
-	}
-	// 每名用户只有一个直属部门。撤销后仍有个人直授的成员保留独立角色和例外。
-	for _, record := range []interface{ TableName() string }{&model.ProjectMemberRole{}, &model.ProjectMemberPermission{}} {
-		table := record.TableName()
-		if err := tx.Where("project_id IN ? AND user_id IN (?)", projectIDs, tx.Model(&model.User{}).Select("uuid").Where("department_id = ?", departmentID)).
-			Where("NOT EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = " + table + ".project_id AND pm.user_id = " + table + ".user_id)").
-			Delete(record).Error; err != nil {
-			return fmt.Errorf("清理已退出项目的部门成员授权失败: %w", err)
-		}
 	}
 	return nil
 }

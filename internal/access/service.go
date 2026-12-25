@@ -132,49 +132,32 @@ func (s *Service) HasPermission(ctx context.Context, user *model.User, permissio
 	if err != nil || !allowed {
 		return allowed, err
 	}
-	if ProjectPermission(permission) {
-		scope, _ := database.DepartmentScopeFromContext(ctx)
-		// 一次读取授权模式和有效成员，避免 Casbin 重载前继续沿用已失效的成员资格。
-		var state struct {
-			IsDefault     bool
-			Independent   bool
-			HasMembership bool
+	if !ProjectPermission(permission) {
+		if user.IsSuperuser {
+			return true, nil
 		}
-		// 普通项目的高频单点核验直接走两个唯一索引，默认项目仍由下方完整复核。
-		err := s.db.WithContext(ctx).Table("projects").
-			Select(`is_default,
-				EXISTS (SELECT 1 FROM project_authorizations a WHERE a.project_id = projects.uuid) AS independent,
-				(EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = projects.uuid AND m.user_id = ?)
-				OR EXISTS (SELECT 1 FROM project_departments pd
-					JOIN departments d ON d.uuid = pd.department_id AND d.is_active = TRUE
-					JOIN users u ON u.department_id = d.uuid
-					WHERE pd.project_id = projects.uuid AND u.uuid = ?)) AS has_membership`, user.ID, user.ID).
-			Where("projects.uuid = ?", scope.ProjectID).Take(&state).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return user.IsSuperuser && scope.ProjectID == "", nil
+		return s.currentAccountPermission(ctx, user, permission, "")
+	}
+	scope, _ := database.DepartmentScopeFromContext(ctx)
+	if scope.ProjectID == "" {
+		return user.IsSuperuser, nil
+	}
+	// 默认项目的兜底资格是动态的，跨部门范围仍需按操作者身份复核。
+	if scope.ProjectID == database.GlobalDefaultProjectID() || user.IsSuperuser {
+		fresh, err := FreshProjectPermissions(s.db, ctx, user.ID, scope.ProjectID)
+		if errors.Is(err, ErrAccessDelegationDenied) {
+			return false, nil
 		}
 		if err != nil {
-			return false, s.projectAuthorizationError(ctx, user, scope.ProjectID, "project_permission_mode", err)
+			s.logger.WarnContext(ctx, "复核项目访问范围失败", "operation", "project_access_recheck", "project_id", scope.ProjectID, "user_id", user.ID, "err", err)
+			return false, ErrProjectAuthorizationUnavailable
 		}
-		if state.Independent || state.IsDefault {
-			fresh, err := FreshProjectPermissions(s.db, ctx, user.ID, scope.ProjectID)
-			if errors.Is(err, ErrAccessDelegationDenied) {
-				return false, nil
-			}
-			if err != nil {
-				return false, s.projectAuthorizationError(ctx, user, scope.ProjectID, "project_permission_recheck", err)
-			}
-			if fresh.User.AuthVersion != user.AuthVersion || fresh.User.DepartmentID != user.DepartmentID || fresh.User.IsSuperuser != user.IsSuperuser {
-				return false, nil
-			}
-			return fresh.Permissions[permission], nil
+		if fresh.User.AuthVersion != user.AuthVersion || fresh.User.DepartmentID != user.DepartmentID || fresh.User.IsSuperuser != user.IsSuperuser {
+			return false, nil
 		}
-		return user.IsSuperuser || state.HasMembership, nil
+		return fresh.Permissions[permission], nil
 	}
-	if user.IsSuperuser {
-		return allowed, nil
-	}
-	return s.currentPlatformPermission(ctx, user, permission)
+	return s.currentAccountPermission(ctx, user, permission, scope.ProjectID)
 }
 
 // HasCasbinPermission 仅判定 Casbin 策略边界，供已在当前数据库事务内完成实时权限复核的调用方使用，
@@ -286,11 +269,6 @@ func (s *Service) roleMemberSummary(
 		}
 		usedRoleIDs = append(usedRoleIDs, grantRoles...)
 	}
-	var projectRoleIDs []string
-	if err := s.db.WithContext(ctx).Table("project_member_roles").Where("role_id IN ?", roleIDs).Distinct().Pluck("role_id", &projectRoleIDs).Error; err != nil {
-		return nil, nil, err
-	}
-	usedRoleIDs = append(usedRoleIDs, projectRoleIDs...)
 	for _, roleID := range usedRoleIDs {
 		inUse[roleID] = true
 	}
@@ -302,7 +280,7 @@ func (s *Service) roleMemberSummary(
 	// 以 users 为查询模型，使数据库层的 DepartmentScope 自动限制为当前调用者可见用户。
 	if err := s.db.WithContext(ctx).Model(&model.User{}).
 		Select("role_members.role_id AS role_id, COUNT(DISTINCT users.uuid) AS member_count").
-		Joins("JOIN (SELECT user_id, role_id FROM user_roles UNION SELECT user_id, role_id FROM project_member_roles) AS role_members ON role_members.user_id = users.uuid").
+		Joins("JOIN user_roles AS role_members ON role_members.user_id = users.uuid").
 		Where("role_members.role_id IN ?", roleIDs).
 		Group("role_members.role_id").
 		Scan(&rows).Error; err != nil {
@@ -547,12 +525,6 @@ func (s *Service) DeleteRole(ctx context.Context, roleID string) error {
 		if count > 0 {
 			return ErrRoleInUse
 		}
-		if err := tx.Table("project_member_roles").Where("role_id = ?", roleID).Count(&count).Error; err != nil {
-			return err
-		}
-		if count > 0 {
-			return ErrRoleInUse
-		}
 		// As in roleMemberSummary, this role reference is global. Using Table
 		// deliberately avoids project/department callbacks on the grant model.
 		if err := tx.Table("kubernetes_role_grants").Where("role_id = ?", roleID).Count(&count).Error; err != nil {
@@ -604,9 +576,6 @@ func (s *Service) DeleteUser(ctx context.Context, userID string) error {
 		}
 		if err := tx.Where("user_id = ?", user.ID).Delete(&model.UserPermission{}).Error; err != nil {
 			return fmt.Errorf("删除用户权限覆盖失败: %w", err)
-		}
-		if err := deleteProjectMemberAuthorization(tx, "", user.ID); err != nil {
-			return err
 		}
 		if err := tx.Where("user_id = ?", user.ID).Delete(&model.ProjectMember{}).Error; err != nil {
 			return fmt.Errorf("删除用户项目成员关系失败: %w", err)
@@ -1142,11 +1111,7 @@ func (s *Service) roleUserIDs(ctx context.Context, roleID string) ([]string, err
 	if err := s.db.WithContext(ctx).Model(&model.UserRole{}).Where("role_id = ?", roleID).Order("user_id ASC").Pluck("user_id", &ids).Error; err != nil {
 		return nil, fmt.Errorf("查询角色成员失败: %w", err)
 	}
-	var projectIDs []string
-	if err := s.db.WithContext(ctx).Table("project_member_roles").Where("role_id = ?", roleID).Distinct().Pluck("user_id", &projectIDs).Error; err != nil {
-		return nil, err
-	}
-	return uniqueSorted(append(ids, projectIDs...)), nil
+	return ids, nil
 }
 
 func uniqueSorted(values []string) []string {

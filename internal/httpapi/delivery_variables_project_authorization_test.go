@@ -216,9 +216,12 @@ func TestDeliveryVariableHTTPFreshAuthorizationRejectsStalePolicy(t *testing.T) 
 					}
 				}
 			}
-			allowed, err := f.deps.Access.HasPermission(f.scope(), f.user, "delivery_variable.update")
+			allowed, err := f.deps.Access.HasCasbinPermission(f.scope(), f.user, "delivery_variable.update")
 			if err != nil || !allowed {
 				t.Fatalf("用例未保留旧策略，无法验证实时授权: allowed=%v err=%v", allowed, err)
+			}
+			if current, err := f.deps.Access.HasPermission(f.scope(), f.user, "delivery_variable.update"); err != nil || current {
+				t.Fatal("账号权限已撤销，不能继续修改变量", err)
 			}
 			for _, test := range []struct {
 				method string
@@ -330,8 +333,11 @@ func TestDeliveryHTTPWriteMiddlewareRejectsStaleProjectRoleAndDeny(t *testing.T)
 				}
 			}
 			for _, permission := range writeCodes {
-				if allowed, err := f.deps.Access.HasPermission(f.scope(), f.user, permission); err != nil || !allowed {
+				if allowed, err := f.deps.Access.HasCasbinPermission(f.scope(), f.user, permission); err != nil || !allowed {
 					t.Fatalf("回归夹具没有保留过期动作: permission=%s allowed=%v err=%v", permission, allowed, err)
+				}
+				if current, err := f.deps.Access.HasPermission(f.scope(), f.user, permission); err != nil || current {
+					t.Fatalf("未拒绝已撤销的操作 %s %v", permission, err)
 				}
 			}
 			for _, action := range []struct {

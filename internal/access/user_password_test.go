@@ -61,14 +61,14 @@ func TestUserPasswordScopeAndDirectoryBatch(t *testing.T) {
 		!slices.Equal(rows[users[0].ID].ProjectIDs, []string{f.project.ID}) || !slices.Equal(rows[users[2].ID].Overrides.Allow, []string{"application.execute"}) {
 		t.Fatal("用户项目或继承权限在批量加载中混淆")
 	}
-	// 改为独立授权后，全局允许不再继承。只有取得对应项目例外的人能执行项目操作。
+	// 历史项目例外不能扩大或收紧账号权限，也不能改变改密范围。
 	add(&model.ProjectAuthorization{ID: uuid.NewString(), ProjectID: f.project.ID, Revision: uuid.NewString()})
 	add(&model.ProjectMemberPermission{ID: uuid.NewString(), ProjectID: f.project.ID, UserID: users[0].ID, Permission: "application.execute", Effect: model.PermissionAllow})
 	rows, _ = read(users)
-	if rows[users[0].ID].CanResetPassword || !rows[users[2].ID].CanResetPassword {
-		t.Fatal("改密范围未区分项目独立授权和全局允许")
+	if !rows[users[0].ID].CanResetPassword || rows[users[2].ID].CanResetPassword {
+		t.Fatal("历史项目例外干扰了账号改密范围")
 	}
-	for _, target := range users[:2] {
+	for _, target := range users[1:3] {
 		err := f.service.ResetUserPassword(ctx, f.user, target.ID, uuid.NewString(), audit.RecordInput{})
 		if !errors.Is(err, ErrUserPasswordDenied) {
 			t.Fatalf("写入时未阻止超出项目范围的改密: %v", err)

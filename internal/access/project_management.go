@@ -10,9 +10,47 @@ import (
 	"gorm.io/gorm"
 )
 
+var (
+	ErrProjectAuthorizationConflict    = errors.New("项目成员或授权已变化，请重新读取后确认")
+	ErrProjectAuthorizationUnavailable = errors.New("项目授权暂时不可用，请稍后重试")
+	ErrProjectAuthorizationSync        = errors.New("项目授权已保存，权限同步尚未完成，请刷新后查看")
+)
+
 var ErrProjectLastOwner = errors.New("请先指定另一名项目管理员，再移除或更改当前管理员")
 
-// 所有普通成员写入先锁默认项目，和默认独立授权保存共用边界。
+// 只复核平台成员管理权限，调用方还须在同一事务限定可管理项目。
+func (s *Service) projectMemberManager(tx *gorm.DB, actor *model.User) (*model.User, error) {
+	if actor == nil {
+		return nil, ErrAccessDelegationDenied
+	}
+	var current model.User
+	if err := tx.First(&current, "uuid = ?", actor.ID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrAccessDelegationDenied
+		}
+		return nil, err
+	}
+	if !current.IsActive || current.AuthVersion != actor.AuthVersion || current.IsSuperuser != actor.IsSuperuser || current.DepartmentID != actor.DepartmentID {
+		return nil, ErrAccessDelegationDenied
+	}
+	if current.IsSuperuser {
+		return &current, nil
+	}
+	permissions, err := platformPermissionSetFromDB(tx, current.ID)
+	if err != nil {
+		return nil, err
+	}
+	allowed, err := s.HasCasbinPermission(tx.Statement.Context, &current, "project.member.update")
+	if err != nil {
+		return nil, err
+	}
+	if !permissions["project.member.update"] || !allowed {
+		return nil, ErrAccessDelegationDenied
+	}
+	return &current, nil
+}
+
+// 所有普通成员写入先锁默认项目，保持兜底成员资格与普通项目分配一致。
 func lockDefaultProjectMembership(tx *gorm.DB) error {
 	return database.LockDefaultProjectMembership(tx)
 }

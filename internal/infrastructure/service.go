@@ -324,18 +324,6 @@ func authorizationMembers(q, memberQuery *gorm.DB, projectIDs []string) (state [
 	for _, user := range users {
 		memberIDs = append(memberIDs, user.ID)
 	}
-	var projectAuthorization []model.ProjectAuthorization
-	var projectRoles []model.ProjectMemberRole
-	var projectPermissions []model.ProjectMemberPermission
-	if err = q.Where("project_id IN ?", projectIDs).Order("project_id").Find(&projectAuthorization).Error; err != nil {
-		return nil, err
-	}
-	if err = q.Where("project_id IN ?", projectIDs).Order("project_id,user_id,role_id").Find(&projectRoles).Error; err != nil {
-		return nil, err
-	}
-	if err = q.Where("project_id IN ?", projectIDs).Order("project_id,user_id,permission").Find(&projectPermissions).Error; err != nil {
-		return nil, err
-	}
 	var userRoles []model.UserRole
 	var userPermissions []model.UserPermission
 	if len(memberIDs) > 0 {
@@ -354,19 +342,13 @@ func authorizationMembers(q, memberQuery *gorm.DB, projectIDs []string) (state [
 			roleIDs = append(roleIDs, r.RoleID)
 		}
 	}
-	for _, r := range projectRoles {
-		if !roleSet[r.RoleID] {
-			roleSet[r.RoleID] = true
-			roleIDs = append(roleIDs, r.RoleID)
-		}
-	}
 	var rolePermissions []model.RolePermission
 	if len(roleIDs) > 0 {
 		if err = q.Where("role_id IN ?", roleIDs).Order("role_id,permission").Find(&rolePermissions).Error; err != nil {
 			return nil, err
 		}
 	}
-	return []any{members, users, projectAuthorization, projectRoles, projectPermissions, userRoles, userPermissions, rolePermissions}, nil
+	return []any{members, users, userRoles, userPermissions, rolePermissions}, nil
 }
 
 func (s *Service) signPreview(parts ...any) (string, error) {

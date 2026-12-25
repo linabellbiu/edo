@@ -100,7 +100,7 @@ func (s *Service) executeDeployTask(ctx context.Context, payload DeployTaskPaylo
 	ctx = withExecutionDiagnosticRedactions(ctx, func() []string { return composeExecutionLogRedactions(prepared) })
 	failureState := failureStateForRun(prepared.run)
 	if err := s.requirePipelineExecutionPermission(ctx, prepared.run, prepared.snapshot); err != nil {
-		return s.failDeploymentExecution(ctx, failureState, "流水线执行授权已失效，请检查当前项目角色权限", err)
+		return s.failDeploymentExecution(ctx, failureState, "流水线执行授权已失效，请检查项目访问范围和账号权限", err)
 	}
 	// 队列只携带应用归属。镜像传输等部署准备也需要使用本次任务核验过的授权人。
 	scope, _ := database.DepartmentScopeFromContext(ctx)

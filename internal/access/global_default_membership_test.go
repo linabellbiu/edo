@@ -59,7 +59,7 @@ func TestGlobalDefaultMembershipQualificationAndFreshPermissions(t *testing.T) {
 	if err := s.UpdateProject(t.Context(), member, fallback.ID, "不允许修改", "", true); !errors.Is(err, ErrAccessDelegationDenied) {
 		t.Fatalf("普通成员修改默认: %v", err)
 	}
-	if _, err := s.ProjectAuthorization(t.Context(), member, fallback.ID); !errors.Is(err, ErrAccessDelegationDenied) {
+	if view, err := s.ProjectAccess(t.Context(), member, fallback.ID); err != nil || len(view.Users) != 0 || len(view.Departments) != 0 {
 		t.Fatalf("普通成员管理授权: %v", err)
 	}
 	if err := s.AddProjectMember(t.Context(), admin, fallback.ID, member.ID); !errors.Is(err, ErrProjectDefaultMembership) {
@@ -72,7 +72,7 @@ func TestGlobalDefaultMembershipQualificationAndFreshPermissions(t *testing.T) {
 	if err := s.UpdateProject(t.Context(), localManager, fallback.ID, "不允许同部门捷径", "", true); !errors.Is(err, ErrAccessDelegationDenied) {
 		t.Fatalf("默认元数据部门绕过管理边界: %v", err)
 	}
-	if _, err := s.ProjectAuthorization(t.Context(), localManager, fallback.ID); !errors.Is(err, ErrAccessDelegationDenied) {
+	if view, err := s.ProjectAccess(t.Context(), localManager, fallback.ID); err != nil || len(view.Users) != 0 || len(view.Departments) != 0 {
 		t.Fatalf("默认元数据部门绕过授权边界: %v", err)
 	}
 	// 历史默认行保留，但无法绕过普通成员关系；停用普通项目也不能恢复兜底。
@@ -126,29 +126,22 @@ func TestGlobalDefaultMembershipQualificationAndFreshPermissions(t *testing.T) {
 	}
 }
 
-func TestGlobalDefaultIndependentSnapshotAndDeny(t *testing.T) {
-	f := independentFixture(t)
+func TestGlobalDefaultAccountRoleAndDeny(t *testing.T) {
+	f := projectScopeFixture(t)
 	var fallback model.Project
 	if err := f.db.First(&fallback, "uuid = ?", database.GlobalDefaultProjectID()).Error; err != nil {
 		t.Fatal(err)
 	}
-	// 初始为普通成员，预览不应包含此人。
-	before, err := f.service.ProjectAuthorization(t.Context(), f.admin, fallback.ID)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := FreshProjectPermissions(f.db, projectContext(t.Context(), f.member, &fallback), f.member.ID, fallback.ID); !errors.Is(err, ErrAccessDelegationDenied) {
+		t.Fatalf("加入普通项目后不得访问默认项目: %v", err)
 	}
 	if err := f.db.Transaction(func(tx *gorm.DB) error { return f.service.replaceUserProjects(tx, f.member, nil) }); err != nil {
 		t.Fatal(err)
 	}
-	_, err = f.service.SetProjectAuthorization(t.Context(), f.admin, fallback.ID, ProjectAuthorizationInput{Revision: before.Revision, Members: before.Members})
-	if !errors.Is(err, ErrProjectAuthorizationConflict) {
-		t.Fatalf("动态成员变化未冲突: %v", err)
-	}
-	f.save(t, &fallback, f.reader.Role.ID)
 	ctx := projectContext(context.Background(), f.member, &fallback)
 	fresh, err := FreshProjectPermissions(f.db, ctx, f.member.ID, fallback.ID)
-	if err != nil || !fresh.Permissions["application.read"] || fresh.Permissions["application.update"] {
-		t.Fatalf("独立权限回落到全局: %+v %v", fresh, err)
+	if err != nil || !fresh.Permissions["application.read"] || !fresh.Permissions["application.update"] {
+		t.Fatalf("兜底项目未使用账号角色: %+v %v", fresh, err)
 	}
 	if err := f.db.Create(&model.UserPermission{UserID: f.member.ID, Permission: "application.read", Effect: model.PermissionDeny}).Error; err != nil {
 		t.Fatal(err)
@@ -163,11 +156,11 @@ func TestGlobalDefaultIndependentSnapshotAndDeny(t *testing.T) {
 	}
 	newcomerCtx := projectContext(context.Background(), newcomer, &fallback)
 	fresh, err = FreshProjectPermissions(f.db, newcomerCtx, newcomer.ID, fallback.ID)
-	if err != nil || len(fresh.Permissions) != 0 {
-		t.Fatalf("新动态成员继承全局权限: %+v %v", fresh, err)
+	if err != nil || !fresh.Permissions["application.update"] {
+		t.Fatalf("新动态成员未获得账号权限: %+v %v", fresh, err)
 	}
 	allowed, err := f.service.HasPermission(newcomerCtx, newcomer, "application.read")
-	if err != nil || allowed {
-		t.Fatalf("Casbin新成员独立隔离: %v %v", allowed, err)
+	if err != nil || !allowed {
+		t.Fatalf("Casbin未使用新成员的账号角色: %v %v", allowed, err)
 	}
 }

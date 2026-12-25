@@ -73,9 +73,12 @@ func (f *freshAssistantFixture) revokeWithoutReload(t *testing.T, permission, ch
 			t.Fatal(err)
 		}
 	}
-	stale, err := f.service.deps.Access.HasPermission(f.ctx, f.user, permission)
+	stale, err := f.service.deps.Access.HasCasbinPermission(f.ctx, f.user, permission)
 	if err != nil || !stale {
 		t.Fatalf("夹具未保留旧策略允许: permission=%s allowed=%v err=%v", permission, stale, err)
+	}
+	if allowed, err := f.service.deps.Access.HasPermission(f.ctx, f.user, permission); err != nil || allowed {
+		t.Fatal("请求鉴权未及时拒绝已撤销的账号权限", err)
 	}
 	scope, _ := database.DepartmentScopeFromContext(f.ctx)
 	fresh, err := access.FreshProjectPermissions(f.db, f.ctx, f.user.ID, scope.ProjectID)

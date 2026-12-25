@@ -26,7 +26,7 @@ func passwordResetTargets(tx *gorm.DB, actor *model.User, ids []string) ([]strin
 	if !actor.IsSuperuser {
 		// 管理用户密码属于平台操作，不能从当前业务项目取得额外权限。
 		ctx := database.WithDepartmentScope(tx.Statement.Context, database.DepartmentScope{UserID: actor.ID, DepartmentID: actor.DepartmentID})
-		permissions, err := effectivePermissionSetFromDB(tx.WithContext(ctx), actor.ID)
+		permissions, err := platformPermissionSetFromDB(tx.WithContext(ctx), actor.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -56,7 +56,7 @@ func passwordResetTargets(tx *gorm.DB, actor *model.User, ids []string) ([]strin
 		return targets, nil
 	}
 	// 改密后能够以目标身份登录，目标涉及的每个项目及其权限都必须在操作者范围内。
-	sets, err := memberProjectPermissions(tx, append(targets, actor.ID), nil, nil)
+	sets, err := memberProjectPermissions(tx, append(targets, actor.ID), nil)
 	if err != nil {
 		return nil, fmt.Errorf("核对改密用户的项目范围失败: %w", err)
 	}

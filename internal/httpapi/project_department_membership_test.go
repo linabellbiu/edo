@@ -332,10 +332,10 @@ func TestProjectDepartmentBatchScopeAndConflict(t *testing.T) {
 	assertDepartmentMemberProjects(t, f, member, database.GlobalDefaultProjectID())
 }
 
-func TestProjectDepartmentIndependentAuthorizationKeepsOnlyContinuousMembership(t *testing.T) {
+func TestProjectDepartmentMembershipRestoresAccountOperations(t *testing.T) {
 	f := newDeliveryVariableProjectFixture(t)
 	admin := loginForDepartmentTest(t, f.router, f.admin.Username)
-	dept := createDepartmentForHTTPTest(t, f.router, admin, "独立授权部门")
+	dept := createDepartmentForHTTPTest(t, f.router, admin, "成员所在部门")
 	base := "/projects/" + f.project.ID
 	grant := base + "/departments/" + dept
 	role := createRoleForHTTPTest(t, f.router, admin, "department-project-viewer", []string{"delivery_variable.read"})
@@ -343,16 +343,12 @@ func TestProjectDepartmentIndependentAuthorizationKeepsOnlyContinuousMembership(
 	moverID := createUserForHTTPTest(t, f.router, admin, "independent-mover", dept, []string{role})
 	member := loginForDepartmentTest(t, f.router, "independent-reader")
 	projectGrantRequest(t, f, admin, http.MethodPut, grant, nil, http.StatusNoContent, nil)
-	var preview access.ProjectAuthorizationView
-	projectGrantRequest(t, f, admin, http.MethodGet, base+"/authorization", nil, http.StatusOK, &preview)
-	input := access.ProjectAuthorizationInput{Revision: preview.Revision, Members: preview.Members}
-	projectGrantRequest(t, f, admin, http.MethodPut, base+"/authorization", input, http.StatusOK, nil)
 	check := func(actor *http.Cookie, want int) {
 		t.Helper()
 		assertDepartmentMemberProjects(t, f, actor, f.project.ID)
 		projectGrantRequest(t, f, actor, http.MethodGet, "/delivery-variables?project_id="+f.project.ID, nil, want, nil)
 	}
-	// 转入同样拥有此项目的部门，成员身份连续。转入未授权部门再调回，原独立授权不恢复。
+	// 转入同样拥有此项目的部门，成员身份连续。转入未授权部门再调回，继续使用账号权限。
 	other := createDepartmentForHTTPTest(t, f.router, admin, "并行授权部门")
 	projectGrantRequest(t, f, admin, http.MethodPut, base+"/departments/"+other, nil, http.StatusNoContent, nil)
 	move := func(target string) *http.Cookie {
@@ -362,23 +358,24 @@ func TestProjectDepartmentIndependentAuthorizationKeepsOnlyContinuousMembership(
 	}
 	check(move(other), http.StatusOK)
 	assertDepartmentMemberProjects(t, f, move(f.project.DepartmentID), database.GlobalDefaultProjectID())
-	check(move(dept), http.StatusForbidden)
+	check(move(dept), http.StatusOK)
 	check(member, http.StatusOK)
 	for _, via := range []string{base + "/members/" + id, grant} {
 		projectGrantRequest(t, f, admin, http.MethodPut, base+"/members/"+id, nil, http.StatusNoContent, nil)
 		projectGrantRequest(t, f, admin, http.MethodDelete, via, nil, http.StatusNoContent, nil)
 		check(member, http.StatusOK)
 	}
-	// 用户编辑页只取消个人直授，同样保留成员的独立授权。
+	// 用户编辑页只取消个人直授，仍通过部门加入项目。
 	projectGrantRequest(t, f, admin, http.MethodPut, grant, nil, http.StatusNoContent, nil)
 	edit := map[string][]string{"role_ids": {role}, "allow": {}, "deny": {}, "project_ids": {}}
 	projectGrantRequest(t, f, admin, http.MethodPut, "/users/"+id+"/access", edit, http.StatusNoContent, nil)
 	check(member, http.StatusOK)
-	// 失去最后一个来源后，新加入的独立项目成员不能自动拿回此前的独立角色。
+	// 失去最后一个来源立即失去项目访问，重新加入后恢复账号操作。
 	projectGrantRequest(t, f, admin, http.MethodDelete, grant, nil, http.StatusNoContent, nil)
 	assertDepartmentMemberProjects(t, f, member, database.GlobalDefaultProjectID())
+	projectGrantRequest(t, f, member, http.MethodGet, "/delivery-variables?project_id="+f.project.ID, nil, http.StatusForbidden, nil)
 	projectGrantRequest(t, f, admin, http.MethodPut, grant, nil, http.StatusNoContent, nil)
-	check(member, http.StatusForbidden)
+	check(member, http.StatusOK)
 }
 
 func TestProjectDepartmentRevokeClosesStateWebSocket(t *testing.T) {

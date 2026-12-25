@@ -76,13 +76,13 @@ func (f *freshSQLAuthorizationFixture) revokeWithoutReload(t *testing.T, actorID
 }
 
 func TestSQLChangeFreshAuthorizationPositiveLifecycleUsesRealCasbin(t *testing.T) {
-	for _, mode := range []string{"inherited", "independent"} {
+	for _, mode := range []string{"account", "legacy"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newFreshSQLAuthorizationFixture(t)
 			ctx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
 			defer cancel()
 			f.ctx = ctx
-			if mode == "independent" {
+			if mode == "legacy" {
 				scope, _ := scopeFrom(f.ctx)
 				if err := f.s.db.Create(&model.ProjectAuthorization{ID: uuid.NewString(), ProjectID: scope.ProjectID, Revision: uuid.NewString(), UpdatedAt: time.Now().UTC()}).Error; err != nil {
 					t.Fatal(err)
@@ -111,9 +111,8 @@ func TestSQLChangeFreshAuthorizationPositiveLifecycleUsesRealCasbin(t *testing.T
 			if f.runner.checks.Load() != 1 || f.runner.executions.Load() != 1 {
 				t.Fatalf("真实授权正向控制未完成正常检查和执行: checks=%d executions=%d", f.runner.checks.Load(), f.runner.executions.Load())
 			}
-			if mode == "independent" {
-				scope, _ := scopeFrom(f.ctx)
-				if err := f.s.db.Create(&model.ProjectMemberPermission{ID: uuid.NewString(), ProjectID: scope.ProjectID, UserID: f.reviewer, Permission: "sql_change.review", Effect: model.PermissionDeny, CreatedAt: time.Now().UTC()}).Error; err != nil {
+			if mode == "legacy" {
+				if err := f.s.db.Create(&model.UserPermission{UserID: f.reviewer, Permission: "sql_change.review", Effect: model.PermissionDeny, CreatedAt: time.Now().UTC()}).Error; err != nil {
 					t.Fatal(err)
 				}
 				var reviewer model.User
@@ -127,7 +126,7 @@ func TestSQLChangeFreshAuthorizationPositiveLifecycleUsesRealCasbin(t *testing.T
 					return f.s.requireCurrentPermissions(f.actor(f.reviewer), tx, &reviewer, "sql_change.review", "sql_change.read")
 				})
 				if !errors.Is(err, ErrForbidden) {
-					t.Fatalf("事务内必须复核项目个人拒绝，不能只认 Casbin 允许：%v", err)
+					t.Fatalf("事务内必须复核账号个人拒绝，不能只认 Casbin 允许：%v", err)
 				}
 			}
 		})

@@ -73,7 +73,7 @@ func (s *Service) requireKubernetesTemplatePermissions(ctx context.Context, db *
 	return nil
 }
 
-// 项目准入与基础设施动作分别复核；项目角色不能授予 Kubernetes 管理权限。
+// 项目准入与基础设施动作分别复核；项目成员资格不授予 Kubernetes 管理权限。
 func workflowInfrastructurePermissions(db *gorm.DB, ctx context.Context, userID string) (*access.FreshProjectAuthorization, error) {
 	project, err := access.FreshApplicationExecutionPermissions(db, ctx, userID, access.ApplicationExecutionAccessFromContext(ctx))
 	if err != nil {

@@ -15,16 +15,16 @@ const loadModule = (source, modules, globals = {}) => {
 }
 const { workspaceZh } = loadModule(readFileSync(new URL('../src/locales/workspace.ts', import.meta.url), 'utf8'), {})
 const translate = key => workspaceZh[key.replace('workspace.', '')] || key
-const detail = (permissions = ['project.member.update', 'application.read']) => ({
-  project: { id: 'project-a', name: '交付项目 A', description: '', is_active: true, can_view_resources: true }, permissions,
+const detail = () => ({
+  project: { id: 'project-a', name: '交付项目 A', description: '', is_active: true, can_view_resources: true },
   members: [{ user_id: 'member-b', direct_access: true, department_access: false, username: 'member_b', nickname: '现有成员' }],
   users: [{ id: 'member-a', username: 'member_a', nickname: '新增成员' }, { id: 'member-b', username: 'member_b', nickname: '现有成员' }],
-  roles: [{ id: 'reader', display_name: '只读角色', permissions: ['application.read'] }, { id: 'manager', display_name: '项目管理角色', permissions: ['project.member.update'] }], catalog: [],
+  departments: [],
 })
 
-async function harness(t, { fail = false, permissions, superuser = false, platformPermissions = [], storage = { getItem: () => 'project-a' } } = {}) {
+async function harness(t, { fail = false, permissions = ['project.member.update', 'application.read'], superuser = false, platformPermissions = [], storage = { getItem: () => 'project-a' } } = {}) {
   const requests = [], confirmations = [], buttons = [], errors = []
-  const value = detail(permissions), blank = { render: () => null }, icon = () => vue.h('span')
+  const value = detail(), blank = { render: () => null }, icon = () => vue.h('span')
   const table = { setup(props, { slots }) { return () => vue.h('div', (props.rows || []).map(row => vue.h('div', [slots['cell-name']?.({ row }), slots['cell-department_id']?.({ row }), slots['cell-role_name']?.({ row }), slots['cell-grant']?.({row}), slots.actions ? vue.h('div', {class: 'test-table-actions'}, slots.actions({ row })) : null]))) }, props: ['rows'] }
   const wrapper = { setup(_props, { slots }) { return () => vue.h('section', [slots.actions ? vue.h('div', {class: 'test-drawer-actions'}, slots.actions()) : null, slots.default?.()]) } }
   const mutation = async (method, path, body) => { requests.push({ method, path, body }); if (fail) throw new Error('当前无法更新成员'); return { data: {} } }
@@ -32,11 +32,11 @@ async function harness(t, { fail = false, permissions, superuser = false, platfo
   const modules = {
     vue: { ...vue, onMounted() {}, onBeforeUnmount() {} }, 'vue-i18n': { useI18n: () => ({ t: translate }) },
     'ant-design-vue': { Modal: { confirm: options => confirmations.push(options) }, message: { error: error => errors.push(error), success() {} } },
-    'lucide-vue-next': { FolderInput: icon, Plus: icon, RefreshCw: icon },
+    'lucide-vue-next': { X: icon, Building2: icon, FolderInput: icon, Plus: icon, RefreshCw: icon },
     '@/api/client': { __esModule: true, default: client }, '@/api/resources': { apiErrorMessage: error => error.message, isMutationAcknowledged: error => error?.code === 'EDO_MUTATION_ACKNOWLEDGED' },
-    '@/stores/auth': { useAuthStore: () => ({ authorizationState: 'ready', user: { id: 'operator', department_id: 'department-a', project_id: 'project-a', is_superuser: superuser }, canAny: codes => superuser || codes.some(code => platformPermissions.includes(code)) }) },
+    '@/stores/auth': { useAuthStore: () => ({ authorizationState: 'ready', user: { id: 'operator', department_id: 'department-a', project_id: 'project-a', is_superuser: superuser }, canAny: codes => superuser || codes.some(code => platformPermissions.includes(code) || permissions.includes(code)) }) },
     '@/components/PageToolbar.vue': { __esModule: true, default: wrapper }, '@/components/ResourceTable.vue': { __esModule: true, default: table },
-    '@/components/ResourceDetailDrawer.vue': { __esModule: true, default: wrapper }, '@/components/PermissionPreview.vue': { __esModule: true, default: blank },
+    '@/components/ResourceDetailDrawer.vue': { __esModule: true, default: wrapper },
     '@/components/projects/ProjectResourcesPanel.vue': { __esModule: true, default: { props: ['project'], setup(props) { return () => vue.h('section', { 'data-linked': props.project.id }) } } },
   }
   const descriptor = parse(readFileSync(new URL('../src/views/ProjectsView.vue', import.meta.url), 'utf8')).descriptor
@@ -56,7 +56,7 @@ async function harness(t, { fail = false, permissions, superuser = false, platfo
   }
   const observedButton = { ...Button, setup(props, context) {
     const render = Button.setup(props, context)
-    return () => { const node = render(); buttons.push({ node: nativeButton(node), label: context.slots.default?.().map(item => item.children || '').join('') }); return node }
+    return () => { const node = render(); buttons.push({ node: nativeButton(node), label: context.attrs['aria-label'] || context.slots.default?.().map(item => item.children || '').join('') }); return node }
   } }
   async function render() {
     buttons.length = 0
@@ -126,6 +126,7 @@ test('没有成员管理权限时真实模板不呈现成员变更按钮', async
 test('默认项目显示全局及原名称，普通兜底成员不显示管理工具栏或手动成员操作', async t => {
   const h = await harness(t, {permissions: ['project.update', 'project.member.update', 'project.resource.read']})
   h.state.selected.value.project.is_default = true
+  h.state.selected.value.project.can_view_resources = false
   h.state.selected.value.project.department_name = '旧元数据部门'
   const html = await h.render()
   assert.ok(html.includes('全局')); assert.ok(html.includes('交付项目 A')); assert.ok(html.includes('默认项目'))
@@ -158,12 +159,12 @@ test('项目选择存储不可用时仍可管理成员，不展示资源入口',
   assert.doesNotMatch(await h.render(), /projectResources\.title|data-linked/)
   assert.ok(h.buttons.some(item => item.label === '移除成员'))
 })
-test('超管可配置默认项目授权但也不能手动固化自动成员', async t => {
+test('超管可编辑默认项目但不能分配项目角色或手动固化自动成员', async t => {
   const h = await harness(t, {superuser: true})
   h.state.selected.value.project.is_default = true
   const html = await h.render()
   assert.ok(html.includes('test-drawer-actions'))
-  assert.ok(h.buttons.some(item => item.label === 'projectAuthorization.title'))
+  assert.doesNotMatch(html,/projectAuthorization|项目权限|我的有效权限/)
   assert.ok(h.buttons.some(item => item.label === '编辑'))
   assert.equal(h.buttons.some(item => ['添加成员', '移除成员'].includes(item.label)), false)
   h.state.member.user_id = 'member-a'; h.state.addMember(); h.state.removeMember('member-b')
@@ -198,7 +199,7 @@ test('分配和撤销部门分别确认项目与部门，通过部门接口操�
   assert.match(await h.contentText(add), /交付项目 A.*分部.*直属成员/)
   await add.onOk()
   assert.deepEqual(h.requests,[{method:'put',path:'/projects/project-a/departments/department%2Fc',body:undefined}])
-  await h.click('取消部门授权')
+  await h.click('取消部门授权 总部')
   const remove = h.confirmations[1]
   assert.equal(remove.okType,'danger')
   assert.match(await h.contentText(remove), /交付项目 A.*总部.*个人直授不受影响/)

@@ -114,7 +114,7 @@ func (h projectHandler) fail(c *gin.Context, operation string, err error) {
 		writeError(c, 404, "project_not_found", access.ErrProjectNotFound.Error())
 	case errors.Is(err, access.ErrProjectDepartmentSelf), errors.Is(err, access.ErrAccessDelegationDenied), errors.Is(err, access.ErrSelfAccessUpdate):
 		writeError(c, 403, "permission_denied", err.Error())
-	case errors.Is(err, access.ErrProjectDepartment), errors.Is(err, access.ErrProjectAuthorizationInvalid), errors.Is(err, access.ErrProjectInvalid), errors.Is(err, access.ErrProjectMember), errors.Is(err, access.ErrProjectDefaultMembership):
+	case errors.Is(err, access.ErrProjectDepartment), errors.Is(err, access.ErrProjectInvalid), errors.Is(err, access.ErrProjectMember), errors.Is(err, access.ErrProjectDefaultMembership):
 		writeError(c, 400, "invalid_project", err.Error())
 	case errors.Is(err, access.ErrProjectAuthorizationConflict), errors.Is(err, access.ErrProjectConflict), errors.Is(err, access.ErrProjectInUse), errors.Is(err, access.ErrProjectDefault), errors.Is(err, access.ErrProjectLastOwner):
 		writeError(c, 409, "project_conflict", err.Error())

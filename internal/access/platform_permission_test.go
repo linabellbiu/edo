@@ -121,10 +121,14 @@ func TestPlatformPermissionDoesNotExpandCasbinOrChangeProjectAndSuperuserPaths(t
 	queries := 0
 	const callback = "test:platform_candidate_query_count"
 	if err := f.db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+		// GORM 会在 DryRun 模式下构造 EXISTS 子查询，只有外层查询会访问数据库。
+		if tx.DryRun {
+			return
+		}
 		queries++
 		sql := tx.Statement.SQL.String()
-		if tx.Statement.Table != "projects" || !strings.Contains(sql, "project_authorizations") || !strings.Contains(sql, "project_members") || !strings.Contains(sql, "project_departments") || !strings.Contains(sql, "is_default") {
-			t.Errorf("未在同一条查询核对项目模式、默认标记、直授和部门成员资格: %s", sql)
+		if tx.Statement.Table != "users" || strings.Contains(sql, "project_authorizations") || !strings.Contains(sql, "role_permissions") || !strings.Contains(sql, "user_permissions") || !strings.Contains(sql, "project_members") || !strings.Contains(sql, "project_departments") || !strings.Contains(sql, "is_default") {
+			t.Errorf("未在同一条查询核对账号角色、个人例外、默认标记、直授和部门成员资格: %s", sql)
 		}
 	}); err != nil {
 		t.Fatal(err)
@@ -134,7 +138,7 @@ func TestPlatformPermissionDoesNotExpandCasbinOrChangeProjectAndSuperuserPaths(t
 		t.Fatal("新的存储授权不得绕过旧Casbin拒绝")
 	}
 	if allowed, err := f.service.HasPermission(f.ctx, f.user, "application.read"); err != nil || !allowed || queries != 1 {
-		t.Fatal("项目候选路径只能读取一次项目授权模式")
+		t.Fatal("应在一次查询内复核账号和资源范围")
 	}
 	admin := *f.user
 	admin.IsSuperuser = true
@@ -163,7 +167,7 @@ func TestPlatformPermissionCancellationAndStorageFailureAreSafe(t *testing.T) {
 	if allowed || err == nil || strings.Contains(err.Error(), marker) || queries != 1 {
 		t.Fatal("存储故障不得放行、泄漏诊断或多次读取")
 	}
-	if !strings.Contains(logs.String(), "platform_permission_recheck") || !strings.Contains(logs.String(), marker) || !strings.Contains(logs.String(), "permission_check_canceled") {
+	if !strings.Contains(logs.String(), "account_permission_recheck") || !strings.Contains(logs.String(), marker) || !strings.Contains(logs.String(), "permission_check_canceled") {
 		t.Fatal("故障缺少安全操作诊断")
 	}
 }

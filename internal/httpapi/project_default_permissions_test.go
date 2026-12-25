@@ -101,20 +101,20 @@ func TestGlobalDefaultProjectHTTPFallbackScopeAndManagement(t *testing.T) {
 	if all.Code != http.StatusOK || !bytes.Contains(all.Body.Bytes(), []byte(resource.Repository.ID)) || !bytes.Contains(all.Body.Bytes(), []byte(foreignResource.Repository.ID)) {
 		t.Fatalf("超管未能读取全局默认的所有部门资源: %d %s", all.Code, all.Body.String())
 	}
-	// 普通兜底成员可以查看自己的权限，但不能取得其他部门的成员目录或管理全局默认。
+	// 普通兜底成员不能取得其他部门的成员目录或管理全局默认。
 	detail := performJSONRequest(t, router, http.MethodGet, "/api/v1/projects/"+project, nil, member)
 	var view struct {
 		Members     []any
 		Users       []any
 		Permissions []string
 	}
-	if detail.Code != http.StatusOK || json.Unmarshal(detail.Body.Bytes(), &view) != nil || len(view.Members) != 0 || len(view.Users) != 0 || len(view.Permissions) == 0 {
+	if detail.Code != http.StatusOK || json.Unmarshal(detail.Body.Bytes(), &view) != nil || len(view.Members) != 0 || len(view.Users) != 0 || view.Permissions != nil {
 		t.Fatalf("默认权限读取或成员隐私异常: %d %s", detail.Code, detail.Body.String())
 	}
 	for _, path := range []string{"/api/v1/projects/" + project + "/authorization"} {
 		denied := performJSONRequest(t, router, http.MethodGet, path, nil, member)
-		if denied.Code != http.StatusForbidden {
-			t.Fatalf("普通成员可管理默认授权: %d %s", denied.Code, denied.Body.String())
+		if denied.Code != http.StatusNotFound {
+			t.Fatalf("默认项目仍开放授权接口: %d %s", denied.Code, denied.Body.String())
 		}
 	}
 	denied := performJSONRequest(t, router, http.MethodPut, "/api/v1/projects/"+project, map[string]any{"name": "不允许修改", "is_active": true}, member)

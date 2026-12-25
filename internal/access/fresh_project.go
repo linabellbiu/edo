@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"sort"
 
 	"gorm.io/gorm"
@@ -38,12 +39,6 @@ func (s *Service) HasCurrentProjectPermission(ctx context.Context, user *model.U
 		return false, err
 	}
 	return authorization.Permissions[permission], nil
-}
-
-// FreshProjectPermissions reuses the same current-DB permission calculation as
-// project delegation. It does not depend on an asynchronously reloaded enforcer.
-func FreshProjectPermissions(db *gorm.DB, ctx context.Context, userID, projectID string) (*FreshProjectAuthorization, error) {
-	return freshProjectPermissions(db, ctx, userID, projectID, false)
 }
 
 // FreshPlatformPermissions 实时从事务表复核操作者的有效身份、角色与全部平台权限（含基础设施与项目管理权限），
@@ -98,8 +93,46 @@ func FreshPlatformPermissions(db *gorm.DB, ctx context.Context, userID string) (
 	return result, nil
 }
 
-// 只有项目自身的管理操作允许复核停用项目，业务操作仍必须拒绝停用项目。
-func freshProjectPermissions(db *gorm.DB, ctx context.Context, userID, projectID string, allowInactive bool) (*FreshProjectAuthorization, error) {
+// 调用方已经在同一事务核对账号身份，此处只核对项目与成员范围。
+func checkProjectScope(tx *gorm.DB, scope database.DepartmentScope, user *model.User) error {
+	if scope.ProjectID == "" || scope.DepartmentID == "" {
+		return ErrAccessDelegationDenied
+	}
+	var project model.Project
+	projectQuery := tx
+	if scope.ProjectID == database.GlobalDefaultProjectID() {
+		// 默认项目的所属部门仅为历史信息，普通账号仍按自身部门隔离。
+		projectQuery = tx.WithContext(database.WithDepartmentScope(tx.Statement.Context, database.DepartmentScope{UserID: user.ID, AllDepartments: true}))
+	}
+	if err := projectQuery.First(&project, "uuid = ?", scope.ProjectID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrAccessDelegationDenied
+		}
+		return err
+	}
+	departmentID := project.DepartmentID
+	if project.IsDefault && !user.IsSuperuser {
+		if scope.AllDepartments {
+			return ErrAccessDelegationDenied
+		}
+		departmentID = user.DepartmentID
+	}
+	if !project.IsActive || departmentID != scope.DepartmentID {
+		return ErrAccessDelegationDenied
+	}
+	if user.IsSuperuser {
+		return nil
+	}
+	var member model.ProjectMember
+	err := database.EffectiveProjectMembers(tx).Where("project_id = ? AND user_id = ?", scope.ProjectID, user.ID).Take(&member).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrAccessDelegationDenied
+	}
+	return err
+}
+
+// FreshProjectPermissions 实时核对身份、项目成员资格及账号操作权限。
+func FreshProjectPermissions(db *gorm.DB, ctx context.Context, userID, projectID string) (*FreshProjectAuthorization, error) {
 	scope, ok := database.DepartmentScopeFromContext(ctx)
 	if !ok || scope.ProjectID == "" || scope.ProjectID != projectID || scope.DepartmentID == "" || userID == "" {
 		return nil, ErrAccessDelegationDenied
@@ -117,42 +150,11 @@ func freshProjectPermissions(db *gorm.DB, ctx context.Context, userID, projectID
 		if !result.User.IsActive {
 			return ErrAccessDelegationDenied
 		}
-		var project model.Project
-		projectQuery := tx
-		if projectID == database.GlobalDefaultProjectID() {
-			// 唯一默认项目的部门仅为历史元数据，不代表业务数据范围。
-			projectQuery = tx.WithContext(identityContext)
-		}
-		if err := projectQuery.First(&project, "uuid = ?", projectID).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrAccessDelegationDenied
-			}
+		if err := checkProjectScope(tx, scope, &result.User); err != nil {
 			return err
 		}
-		departmentID := project.DepartmentID
-		if project.IsDefault && !result.User.IsSuperuser {
-			departmentID = result.User.DepartmentID
-			if scope.AllDepartments {
-				return ErrAccessDelegationDenied
-			}
-		}
-		if (!project.IsActive && !allowInactive) || departmentID != scope.DepartmentID {
-			return ErrAccessDelegationDenied
-		}
-		var member model.ProjectMember
-		err := database.EffectiveProjectMembers(tx).Where("project_id = ? AND user_id = ?", projectID, userID).Take(&member).Error
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		if err := tx.Model(&model.UserRole{}).Where("user_id = ?", userID).Order("role_id ASC").Pluck("role_id", &result.Roles).Error; err != nil {
 			return err
-		}
-		if !result.User.IsSuperuser && err != nil {
-			return ErrAccessDelegationDenied
-		}
-		if err == nil {
-			var roleErr error
-			result.Roles, roleErr = projectRoleIDs(tx, userID, projectID)
-			if roleErr != nil {
-				return roleErr
-			}
 		}
 		if result.User.IsSuperuser {
 			for _, permission := range Catalog() {
@@ -162,10 +164,11 @@ func freshProjectPermissions(db *gorm.DB, ctx context.Context, userID, projectID
 			}
 		} else {
 			var err error
-			result.Permissions, err = projectPermissionSetFromDB(tx, userID, projectID)
+			result.Permissions, err = accountPermissionSetFromDB(tx, userID)
 			if err != nil {
 				return err
 			}
+			maps.DeleteFunc(result.Permissions, func(code string, _ bool) bool { return !ProjectPermission(code) })
 		}
 		return nil
 	})

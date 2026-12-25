@@ -39,7 +39,7 @@ type ProjectDepartment struct {
 func (ProjectDepartment) TableName() string { return "project_departments" }
 
 // ProjectMember 只保存用户的个人项目授权，部门继承不写入此表。
-// 继承模式使用全局授权，独立模式使用该项目的成员角色和例外；成员资格本身不授予业务权限。
+// 成员资格只划定资源范围，操作权限取自账号角色和个人规则。
 type ProjectMember struct {
 	RowID     uint64    `gorm:"column:id;primaryKey;autoIncrement" json:"row_id"`
 	ProjectID string    `gorm:"type:varchar(36);not null;uniqueIndex:ux_project_member_identity" json:"project_id"`

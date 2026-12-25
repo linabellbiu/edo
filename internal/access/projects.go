@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -294,11 +295,9 @@ type ProjectUserChoice struct {
 }
 type ProjectAccessView struct {
 	Departments []ProjectDepartmentChoice `json:"departments"`
-	Catalog     []Permission              `json:"catalog"`
 	Project     *model.Project            `json:"project"`
 	Members     []ProjectMemberView       `json:"members"`
 	Users       []ProjectUserChoice       `json:"users"`
-	Permissions []string                  `json:"permissions"`
 }
 
 func (s *Service) ProjectAccess(ctx context.Context, user *model.User, id string) (*ProjectAccessView, error) {
@@ -306,16 +305,7 @@ func (s *Service) ProjectAccess(ctx context.Context, user *model.User, id string
 	if err != nil {
 		return nil, err
 	}
-	permissions, err := s.UserPermissions(projectContext(ctx, user, project), user)
-	if err != nil {
-		return nil, err
-	}
-	result := &ProjectAccessView{Project: project, Members: []ProjectMemberView{}, Users: []ProjectUserChoice{}, Departments: []ProjectDepartmentChoice{}, Permissions: permissions}
-	for _, item := range Catalog() {
-		if ProjectPermission(item.Code) && !strings.HasPrefix(item.Code, "delivery.") {
-			result.Catalog = append(result.Catalog, item)
-		}
-	}
+	result := &ProjectAccessView{Project: project, Members: []ProjectMemberView{}, Users: []ProjectUserChoice{}, Departments: []ProjectDepartmentChoice{}}
 	allowed, err := s.HasPermission(ctx, user, "project.member.update")
 	if err != nil {
 		return nil, err
@@ -356,7 +346,6 @@ func (s *Service) ProjectAccess(ctx context.Context, user *model.User, id string
 }
 
 // AddProjectMember 只建立项目访问关系，不分配角色。
-// 独立模式中新成员需要显式授权；继承模式继续使用全局业务角色与个人例外。
 func (s *Service) AddProjectMember(ctx context.Context, user *model.User, projectID, userID string) error {
 	return s.changeProjectMember(ctx, user, projectID, userID, true)
 }
@@ -446,7 +435,7 @@ func (s *Service) changeProjectMember(ctx context.Context, user *model.User, pro
 					return err
 				}
 			}
-			return deleteProjectMemberAuthorization(tx, projectID, userID)
+			return nil
 		}
 		if !target.IsActive {
 			return ErrProjectMember
@@ -520,12 +509,6 @@ func (s *Service) DeleteProject(ctx context.Context, user *model.User, id string
 		if activeAssistant > 0 {
 			return ErrProjectInUse
 		}
-		if err := deleteProjectMemberAuthorization(tx, id, ""); err != nil {
-			return err
-		}
-		if err := tx.Where("project_id = ?", id).Delete(&model.ProjectAuthorization{}).Error; err != nil {
-			return err
-		}
 		if err := tx.Where("project_id = ?", id).Delete(&model.ProjectMember{}).Error; err != nil {
 			return err
 		}
@@ -564,6 +547,13 @@ func (s *Service) UpdateOrganization(ctx context.Context, name, description stri
 }
 
 func platformPermissionSetFromDB(tx *gorm.DB, userID string) (map[string]bool, error) {
+	set, err := accountPermissionSetFromDB(tx, userID)
+	maps.DeleteFunc(set, func(code string, _ bool) bool { return ProjectPermission(code) })
+	return set, err
+}
+
+// 这里只合并账号规则。使用交付动作前，调用方还须确认项目成员资格。
+func accountPermissionSetFromDB(tx *gorm.DB, userID string) (map[string]bool, error) {
 	result := make(map[string]bool)
 	if userID == "" {
 		return result, nil
@@ -572,19 +562,19 @@ func platformPermissionSetFromDB(tx *gorm.DB, userID string) (map[string]bool, e
 	if err := tx.Model(&model.RolePermission{}).Select("role_permissions.permission").
 		Joins("JOIN user_roles ON user_roles.role_id = role_permissions.role_id").
 		Where("user_roles.user_id = ?", userID).Pluck("role_permissions.permission", &codes).Error; err != nil {
-		return nil, fmt.Errorf("读取用户角色平台权限失败: %w", err)
+		return nil, fmt.Errorf("读取账号角色权限失败: %w", err)
 	}
 	for _, code := range codes {
-		if IsKnown(code) && !ProjectPermission(code) {
+		if IsKnown(code) {
 			result[code] = true
 		}
 	}
 	var overrides []model.UserPermission
 	if err := tx.Where("user_id = ?", userID).Find(&overrides).Error; err != nil {
-		return nil, fmt.Errorf("读取用户平台权限例外失败: %w", err)
+		return nil, fmt.Errorf("读取账号个人权限失败: %w", err)
 	}
 	for _, item := range overrides {
-		if item.Effect == model.PermissionAllow && IsKnown(item.Permission) && !ProjectPermission(item.Permission) {
+		if item.Effect == model.PermissionAllow && IsKnown(item.Permission) {
 			result[item.Permission] = true
 		}
 	}
@@ -594,15 +584,4 @@ func platformPermissionSetFromDB(tx *gorm.DB, userID string) (map[string]bool, e
 		}
 	}
 	return result, nil
-}
-
-func projectPermissionSetFromDB(tx *gorm.DB, userID, projectID string) (map[string]bool, error) {
-	sets, err := ProjectPermissionSetsFromDB(tx, userID, []string{projectID})
-	if err != nil {
-		return nil, err
-	}
-	if set := sets[projectID]; set != nil {
-		return set, nil
-	}
-	return map[string]bool{}, nil
 }

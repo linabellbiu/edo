@@ -44,9 +44,12 @@ func TestFreshProjectPermissionsBypassesStaleEnforcerAndHonorsDeny(t *testing.T)
 	if err := db.Where("role_id = ? AND permission = ?", role.ID, "application.read").Delete(&model.RolePermission{}).Error; err != nil {
 		t.Fatal(err)
 	}
-	stale, err := service.HasPermission(ctx, user, "application.read")
+	stale, err := service.HasCasbinPermission(ctx, user, "application.read")
 	if err != nil || !stale {
 		t.Fatal("fixture did not retain stale enforcer policy")
+	}
+	if allowed, err := service.HasPermission(ctx, user, "application.read"); err != nil || allowed {
+		t.Fatal("实时检查没有拒绝已撤销的角色动作", err)
 	}
 	after, err := FreshProjectPermissions(db, ctx, user.ID, project.ID)
 	if err != nil || after.Permissions["application.read"] || after.Digest == before.Digest {

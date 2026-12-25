@@ -45,7 +45,7 @@ function roleSources(roles: MemberRole[], ids: string[]) {
   return sources
 }
 
-// 仅预览账号配置。独立授权的项目还需按该项目的角色和个人设置判定。
+// 预览账号的操作权限。项目成员资格另行限定可访问的资源范围。
 export function permissionRows(
   catalog: MemberPermission[],
   roles: MemberRole[],

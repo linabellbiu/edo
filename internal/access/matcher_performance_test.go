@@ -40,12 +40,6 @@ func TestAuthorizationMatcherEnforcesPlatformAndProjectBoundaries(t *testing.T) 
 		{"user:denied", "project-member", "project-a"},
 		{"user:deny-other", "project-member", "project-a"},
 	}
-	// 此夹具表示尚未启用独立授权的旧项目，明确投影继承成员关系。
-	for _, group := range slices.Clone(groups) {
-		if group[1] == projectMembershipSubject {
-			groups = append(groups, []string{group[0], inheritedProjectMembershipSubject, group[2]})
-		}
-	}
 	cases := []struct {
 		name, user, permission, project string
 		want                            bool
@@ -134,7 +128,7 @@ func BenchmarkAuthorizationMatcher(b *testing.B) {
 		for user := range 20 {
 			users = append(users, &model.User{ID: fmt.Sprintf("user-%d", user), DepartmentID: "department-a", IsActive: true})
 			groups = append(groups, []string{userSubject(users[user].ID), roleSubject("role-0"), ""})
-			groups = append(groups, []string{userSubject(users[user].ID), inheritedProjectMembershipSubject, "project-a"})
+			groups = append(groups, []string{userSubject(users[user].ID), projectMembershipSubject, "project-a"})
 		}
 		for _, matcher := range []struct{ name, value string }{
 			{"permission_first", ""},

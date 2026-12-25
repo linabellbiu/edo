@@ -150,15 +150,7 @@ func (s *Service) replaceUserProjectsIfCurrent(tx *gorm.DB, user *model.User, pr
 	if len(lost) == 0 {
 		return nil
 	}
-	if err := preserveProjectManagers(allDeptTx, lost, user.ID); err != nil {
-		return err
-	}
-	for _, item := range []any{&model.ProjectMemberRole{}, &model.ProjectMemberPermission{}} {
-		if err := allDeptTx.Where("project_id IN ? AND user_id = ?", lost, user.ID).Delete(item).Error; err != nil {
-			return err
-		}
-	}
-	return nil
+	return preserveProjectManagers(allDeptTx, lost, user.ID)
 }
 
 // SetUserDepartment 复用账号调动事务及登录失效通知，随后刷新新部门的项目策略。

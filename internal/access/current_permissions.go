@@ -54,38 +54,23 @@ func (s *Service) CurrentUserPermissions(ctx context.Context, user *model.User) 
 		if !current.IsActive || current.AuthVersion != user.AuthVersion || current.DepartmentID != user.DepartmentID || current.IsSuperuser != user.IsSuperuser {
 			return ErrAccessDelegationDenied
 		}
-		var projectPermissions map[string]bool
 		if scope.ProjectID != "" {
-			// 沿用长连接及项目委派的实时成员核验，个人允许不能绕过项目成员资格。
-			fresh, err := FreshProjectPermissions(tx, ctx, user.ID, scope.ProjectID)
-			if err != nil {
+			if err := checkProjectScope(tx, scope, &current); err != nil {
 				return err
 			}
-			if fresh.User.AuthVersion != current.AuthVersion || fresh.User.DepartmentID != current.DepartmentID || fresh.User.IsSuperuser != current.IsSuperuser {
-				return ErrAccessDelegationDenied
-			}
-			projectPermissions = fresh.Permissions
 		}
 		if current.IsSuperuser {
 			permissions = []string{"*"}
 			return nil
 		}
-		// 平台角色不能自动向项目授予权限，项目部分只使用上面已复核的成员权限。
-		platformScope := scope
-		platformScope.DepartmentID = current.DepartmentID
-		platformScope.ProjectID = ""
-		platformContext := database.WithDepartmentScope(ctx, platformScope)
-		platformPermissions, err := effectivePermissionSetFromDB(tx.WithContext(platformContext), user.ID)
+		// 同一账号只读取一次角色与个人规则，未选择项目时不返回交付动作。
+		account, err := accountPermissionSetFromDB(tx.WithContext(identityContext), user.ID)
 		if err != nil {
 			return err
 		}
-		for _, permission := range candidates {
-			if ProjectPermission(permission) {
-				if projectPermissions[permission] {
-					permissions = append(permissions, permission)
-				}
-			} else if _, allowed := platformPermissions[permission]; allowed {
-				permissions = append(permissions, permission)
+		for _, code := range candidates {
+			if account[code] && (scope.ProjectID != "" || !ProjectPermission(code)) {
+				permissions = append(permissions, code)
 			}
 		}
 		return nil

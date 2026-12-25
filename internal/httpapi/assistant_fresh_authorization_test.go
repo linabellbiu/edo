@@ -131,9 +131,12 @@ func TestAssistantHTTPFreshResourceAuthorizationDuringEstablishedSSE(t *testing.
 					t.Fatal(err)
 				}
 			}
-			stale, err := f.deps.Access.HasPermission(ctx, &user, "repository.read")
+			stale, err := f.deps.Access.HasCasbinPermission(ctx, &user, "repository.read")
 			if err != nil || !stale {
 				t.Fatalf("夹具未保留旧 Casbin 允许: allowed=%v err=%v", stale, err)
+			}
+			if allowed, err := f.deps.Access.HasPermission(ctx, &user, "repository.read"); err != nil || allowed != (change == "current_grant") {
+				t.Fatal("访问请求未实时复核账号角色与个人拒绝", err)
 			}
 			fresh, err := access.FreshProjectPermissions(f.db, ctx, user.ID, projectID)
 			if err != nil || !fresh.Permissions["assistant.read"] || !fresh.Permissions["assistant.execute"] || fresh.Permissions["repository.read"] != (change == "current_grant") {

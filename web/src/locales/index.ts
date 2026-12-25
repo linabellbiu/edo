@@ -8,7 +8,6 @@ import { createI18n } from 'vue-i18n'
 import { workspaceZh, workspaceEn } from './workspace'
 import { applicationAssignmentZh, applicationAssignmentEn } from './applicationProjectAssignment'
 import { projectResourcesZh, projectResourcesEn } from './projectResources'
-import { projectAuthorizationZh, projectAuthorizationEn } from './projectAuthorization'
 import { resourceLoadStatusZh, resourceLoadStatusEn } from './resourceLoadStatus'
 import { kubernetesZh, kubernetesEn } from './kubernetes'
 import { kubernetesRolesZh, kubernetesRolesEn } from './kubernetesRoles'
@@ -44,7 +43,6 @@ export const messages = {
 	workspace: workspaceZh,
     applicationAssignment: applicationAssignmentZh,
     projectResources: projectResourcesZh,
-    projectAuthorization: projectAuthorizationZh,
     projectInfrastructureAuthorization: projectInfrastructureAuthorizationZh,
     resourceLoadStatus: resourceLoadStatusZh,
     registryEdit: {
@@ -353,7 +351,6 @@ export const messages = {
 	workspace: workspaceEn,
     applicationAssignment: applicationAssignmentEn,
     projectResources: projectResourcesEn,
-    projectAuthorization: projectAuthorizationEn,
     projectInfrastructureAuthorization: projectInfrastructureAuthorizationEn,
     resourceLoadStatus: resourceLoadStatusEn,
     registryEdit: {

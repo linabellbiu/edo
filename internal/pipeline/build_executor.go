@@ -91,7 +91,7 @@ func (s *Service) executeBuildTask(ctx context.Context, payload BuildTaskPayload
 	})
 	runningState := failureStateForRun(prepared.run)
 	if err := s.requirePipelineExecutionPermission(ctx, prepared.run, prepared.snapshot); err != nil {
-		return s.finishBuildTaskFailure(ctx, runningState, false, "流水线执行授权已失效，请检查当前项目角色权限", err)
+		return s.finishBuildTaskFailure(ctx, runningState, false, "流水线执行授权已失效，请检查项目访问范围和账号权限", err)
 	}
 	if prepared.node.Type == model.WorkflowNodeBuild {
 		recovered, recoverErr := s.recoverCompletedBuildArtifact(ctx, prepared)
@@ -143,7 +143,7 @@ func (s *Service) executeBuildTask(ctx context.Context, payload BuildTaskPayload
 		defer checkout.Release()
 		// 检出和工作区准备可能长时间等待，开始新的执行动作前重新核验冻结授权。
 		if err := s.requirePipelineExecutionPermission(ctx, prepared.run, prepared.snapshot); err != nil {
-			return s.finishBuildTaskFailure(ctx, runningState, false, "流水线执行授权已失效，请检查当前项目角色权限", err)
+			return s.finishBuildTaskFailure(ctx, runningState, false, "流水线执行授权已失效，请检查项目访问范围和账号权限", err)
 		}
 		workspace = checkout.Directory
 		if !checkout.RepositoryCached {
@@ -178,7 +178,7 @@ func (s *Service) executeBuildTask(ctx context.Context, payload BuildTaskPayload
 			return s.finishBuildTaskFailure(ctx, runningState, false, "项目构建器排队或执行失败，请检查构建日志", err)
 		}
 		if errors.Is(err, cicd.ErrExecutionAuthorization) {
-			return s.finishBuildTaskFailure(ctx, runningState, false, "流水线执行授权已失效，请检查当前项目角色权限", err)
+			return s.finishBuildTaskFailure(ctx, runningState, false, "流水线执行授权已失效，请检查项目访问范围和账号权限", err)
 		}
 		return s.finishBuildTaskFailure(ctx, runningState, buildTaskCanRetry(prepared),
 			"任务执行失败，请查看流水线日志", err)

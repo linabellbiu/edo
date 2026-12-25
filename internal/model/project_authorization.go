@@ -2,7 +2,7 @@ package model
 
 import "time"
 
-// ProjectAuthorization 仅在管理员明确确认后创建；没有记录的项目继续使用继承模式。
+// 以下旧表只为保留历史迁移与存量数据，运行时不再读取或写入。
 type ProjectAuthorization struct {
 	RowID     uint64    `gorm:"column:id;primaryKey;autoIncrement"`
 	ID        string    `gorm:"column:uuid;type:varchar(36);not null;uniqueIndex"`
@@ -13,7 +13,6 @@ type ProjectAuthorization struct {
 
 func (ProjectAuthorization) TableName() string { return "project_authorizations" }
 
-// ProjectMemberRole 复用角色定义，只将其中的项目业务权限授予指定项目成员。
 type ProjectMemberRole struct {
 	RowID     uint64    `gorm:"column:id;primaryKey;autoIncrement"`
 	ID        string    `gorm:"column:uuid;type:varchar(36);not null;uniqueIndex"`

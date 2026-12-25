@@ -217,10 +217,9 @@ function confirmRemoval() {
               <div class="access-help">
                 <div>{{ t('memberAccess.roleHint') }}</div>
                 <div>{{ t('memberAccess.scopeHint') }}</div>
-                <div>{{ t('memberAccess.diagnose') }}</div>
               </div>
             </template>
-            <a-button type="link" size="small">{{ t('memberAccess.diagnosis') }}</a-button>
+            <a-button type="link" size="small">{{ t('memberAccess.rules') }}</a-button>
           </a-popover>
         </div>
         <div v-if="assignmentChanged || newRisks.length || newDenials.length || liftedDenials.length" class="changes" aria-live="polite">

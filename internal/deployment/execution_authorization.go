@@ -13,7 +13,7 @@ import (
 	"edo/internal/model"
 )
 
-var ErrExecutionAuthorization = errors.New("发布执行授权已失效，请检查当前项目角色权限")
+var ErrExecutionAuthorization = errors.New("发布执行授权已失效，请检查项目访问范围和账号权限")
 
 func (s *Service) requireExecutionContext(ctx context.Context, deploymentID string) error {
 	scope, scoped := database.DepartmentScopeFromContext(ctx)

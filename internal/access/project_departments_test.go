@@ -43,7 +43,7 @@ func TestProjectDepartmentManagerAndStalePolicy(t *testing.T) {
 	if err := s.SetProjectDepartment(ctx, &operator, project.ID, team.ID, false); !errors.Is(err, ErrProjectLastOwner) {
 		t.Fatalf("没有保护最后一名管理员 %v", err)
 	}
-	if _, err := s.ProjectAuthorization(ctx, &member, project.ID); err != nil {
+	if _, err := s.ProjectAccess(ctx, &member, project.ID); err != nil {
 		t.Fatalf("未按继承关系核对授权管理访问 %v", err)
 	}
 	if err := s.AddProjectMember(ctx, &admin, project.ID, operator.ID); err != nil {

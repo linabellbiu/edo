@@ -10,9 +10,9 @@ import (
 	"edo/internal/model"
 )
 
-// currentPlatformPermission 只收紧已经被 Casbin 允许的平台权限，不生成新的授权。
+// currentAccountPermission 只收紧已经被 Casbin 允许的账号权限，项目资源还要核对实时成员资格。
 // 角色、个人允许/拒绝及当前身份在同一条参数化查询中判定，避免读取不同提交的组合。
-func (s *Service) currentPlatformPermission(ctx context.Context, user *model.User, permission string) (bool, error) {
+func (s *Service) currentAccountPermission(ctx context.Context, user *model.User, permission, projectID string) (bool, error) {
 	scope, _ := database.DepartmentScopeFromContext(ctx)
 	if scope.UserID != "" && scope.UserID != user.ID {
 		return false, nil
@@ -31,13 +31,25 @@ func (s *Service) currentPlatformPermission(ctx context.Context, user *model.Use
 		Joins("JOIN role_permissions ON role_permissions.role_id = user_roles.role_id").
 		Where("user_roles.user_id = users.uuid AND role_permissions.permission = ?", permission)
 	var count int64
-	err := query().Model(&model.User{}).
+	account := query().Model(&model.User{}).
 		Where("users.uuid = ? AND users.is_active = ? AND users.auth_version = ? AND users.department_id = ? AND users.is_superuser = ?", user.ID, true, user.AuthVersion, user.DepartmentID, false).
 		Where("NOT EXISTS (?)", deny).
-		Where("(EXISTS (?) OR EXISTS (?))", allow, role).
-		Count(&count).Error
+		Where("(EXISTS (?) OR EXISTS (?))", allow, role)
+	if projectID != "" {
+		// 项目归属部门与成员所属部门可以不同。只在这个项目检查个人直授和直属部门分配。
+		project := query().Table("projects").Select("1").
+			Where("projects.uuid = ? AND projects.is_active = TRUE AND projects.is_default = FALSE", projectID).
+			Where(`(EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = projects.uuid AND m.user_id = users.uuid)
+				OR EXISTS (SELECT 1 FROM project_departments pd JOIN departments d ON d.uuid = pd.department_id AND d.is_active = TRUE
+					WHERE pd.project_id = projects.uuid AND pd.department_id = users.department_id))`)
+		if scope.DepartmentID != "" {
+			project = project.Where("projects.department_id = ?", scope.DepartmentID)
+		}
+		account = account.Where("EXISTS (?)", project)
+	}
+	err := account.Count(&count).Error
 	if err != nil {
-		s.logger.ErrorContext(ctx, "复核平台权限失败", "operation", "platform_permission_recheck", "user_id", user.ID, "permission", permission, "err", err)
+		s.logger.ErrorContext(ctx, "复核账号权限失败", "operation", "account_permission_recheck", "project_id", projectID, "user_id", user.ID, "permission", permission, "err", err)
 		return false, errors.New("权限校验暂时不可用，请稍后重试")
 	}
 	return count == 1, nil
