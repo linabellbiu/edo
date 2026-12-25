@@ -17,6 +17,15 @@ var (
 	ErrRegistryCredentialRequired = errors.New("更换仓库地址、类型或用户名后，请重新填写密码或 Token")
 )
 
+// 仓库版本按 MySQL 的毫秒精度写入。同一毫秒内连续保存也必须使旧版本失效。
+func nextRegistryVersion(previous time.Time) time.Time {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	if now.After(previous) {
+		return now
+	}
+	return previous.UTC().Truncate(time.Millisecond).Add(time.Millisecond)
+}
+
 // 测试和保存共用同一份项目、版本及凭据校验，防止将已有凭据转发到新地址。
 func (s *Service) registryForEdit(ctx context.Context, id string, expected time.Time, input *RegistryInput, testing bool) (*model.ImageRegistry, error) {
 	scope, ok := database.DepartmentScopeFromContext(ctx)
@@ -64,7 +73,7 @@ func (s *Service) UpdateRegistry(ctx context.Context, id string, expected time.T
 	updates := map[string]any{
 		"name": input.Name, "provider": input.Provider, "endpoint": input.Endpoint,
 		"namespace": input.Namespace, "username": input.Username, "allow_insecure_http": input.AllowInsecureHTTP,
-		"updated_at": time.Now().UTC().Truncate(time.Microsecond),
+		"updated_at": nextRegistryVersion(current.UpdatedAt),
 	}
 	if input.Credential != nil && *input.Credential != "" {
 		ciphertext, err := s.encryptRegistryCredential(input)

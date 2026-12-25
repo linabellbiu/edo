@@ -53,6 +53,34 @@ func TestRegistryEditKeepsIdentityAndRotatesCredential(t *testing.T) {
 	}
 }
 
+func TestRegistryEditAdvancesVersionWhenClockIsBehind(t *testing.T) {
+	s, db, _, _ := newPipelineTestService(t)
+	ctx := deliveryTestContext()
+	input := RegistryInput{Name: "连续编辑", Provider: model.RegistryGeneric, Endpoint: "https://registry.example", Namespace: "app"}
+	row, err := s.CreateRegistry(ctx, "admin", input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.UpdatedAt != row.UpdatedAt.Truncate(time.Millisecond) {
+		t.Fatal("新建仓库的版本应与数据库的毫秒精度一致")
+	}
+	// 模拟上次写入的时钟快于本次写入，避免依赖测试机的执行速度。
+	previous := row.UpdatedAt.Add(time.Minute)
+	if err := db.Model(row).UpdateColumn("updated_at", previous).Error; err != nil {
+		t.Fatal(err)
+	}
+	edited, err := s.UpdateRegistry(ctx, row.ID, previous, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !edited.UpdatedAt.Equal(previous.Add(time.Millisecond)) {
+		t.Fatal("版本必须按数据库精度递增")
+	}
+	if _, err := s.UpdateRegistry(ctx, row.ID, previous, input); !errors.Is(err, ErrRegistryChanged) {
+		t.Fatalf("过期的仓库版本仍可提交: %v", err)
+	}
+}
+
 func TestRegistryEditGuardsProjectAndRevision(t *testing.T) {
 	s, _, _, _ := newPipelineTestService(t)
 	ctx := deliveryTestContext()

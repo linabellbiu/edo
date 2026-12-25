@@ -843,7 +843,7 @@ func (s *Service) CreateRegistry(ctx context.Context, actorID string, input Regi
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().UTC().Truncate(time.Microsecond)
+	now := nextRegistryVersion(time.Time{})
 	registry := &model.ImageRegistry{
 		ID: uuid.NewString(), Name: input.Name, Provider: input.Provider, Endpoint: strings.TrimSuffix(parsed.String(), "/"),
 		Namespace: input.Namespace, Username: input.Username, CredentialCiphertext: credentialCiphertext,
