@@ -5,7 +5,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/google/uuid"
@@ -13,15 +12,16 @@ import (
 
 	"edo/internal/config"
 	"edo/internal/model"
+	"edo/internal/testpg"
 )
 
-func TestSQLChangeSQLiteMigration(t *testing.T) {
-	exerciseSQLChangeMigration(t, "sqlite", filepath.Join(t.TempDir(), "sql-changes.db"))
+func TestSQLChangePostgresMigration(t *testing.T) {
+	exerciseSQLChangeMigration(t, "postgres", testpg.Empty(t))
 }
 
 func TestSQLChangeExternalMigration(t *testing.T) {
 	selected := os.Getenv("EDO_TEST_DATABASE_DRIVER")
-	if selected != "" && selected != "sqlite" && selected != "mysql" && selected != "postgres" {
+	if selected != "" && selected != "mysql" && selected != "postgres" {
 		t.Fatal("数据库测试驱动无效")
 	}
 	for _, target := range []struct{ driver, env string }{{"postgres", "EDO_TEST_POSTGRES_DSN"}, {"mysql", "EDO_TEST_MYSQL_DSN"}} {

@@ -19,7 +19,7 @@ func LockReference(tx *gorm.DB, id string) error {
 
 // LockReferenceWithCredentials 在同一次当前读中取得应用绑定所需的项目与凭据引用。
 func LockReferenceWithCredentials(tx *gorm.DB, id string) (*model.GitRepository, error) {
-	// 先写后读，兼容 SQLite 的写锁和 MySQL 的一致性读。
+	// 先写后读，避免读取 MySQL 旧快照。
 	if err := tx.Model(&model.GitRepository{}).Where("uuid = ?", id).
 		UpdateColumn("updated_at", gorm.Expr("updated_at")).Error; err != nil {
 		return nil, fmt.Errorf("锁定代码仓库引用失败: %w", err)

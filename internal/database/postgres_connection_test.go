@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
-	gormsqlite "gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
 	"edo/internal/config"
@@ -169,13 +168,13 @@ func mockConnectionDialect(t *testing.T, driver string) (*sql.DB, sqlmock.Sqlmoc
 	case "mysql":
 		return pool, mock, mysql.New(mysql.Config{Conn: pool, SkipInitializeWithVersion: true})
 	default:
-		mock.ExpectQuery("select sqlite_version").WillReturnRows(sqlmock.NewRows([]string{"version"}).AddRow("3.45.1"))
-		return pool, mock, pureGoSQLiteDialector{Dialector: &gormsqlite.Dialector{DriverName: "sqlite", Conn: pool}}
+		t.Fatalf("未知测试驱动 %s", driver)
+		return nil, nil, nil
 	}
 }
 
 func TestOpenConnectionPoolLifecycle(t *testing.T) {
-	for _, driver := range []string{"postgres", "mysql", "sqlite"} {
+	for _, driver := range []string{"postgres", "mysql"} {
 		for _, scenario := range []string{"success", "ping-failure", "canceled", "deadline"} {
 			t.Run(driver+"/"+scenario, func(t *testing.T) {
 				pool, mock, dialect := mockConnectionDialect(t, driver)

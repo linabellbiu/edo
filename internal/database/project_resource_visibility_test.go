@@ -10,8 +10,6 @@ import (
 	"testing"
 
 	"gorm.io/gorm"
-
-	"edo/internal/config"
 )
 
 type visibilityRepository struct {
@@ -46,7 +44,7 @@ func (visibilityExclusion) TableName() string { return "project_resource_exclusi
 
 func visibilityDatabase(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := Open(t.Context(), config.Database{Driver: "sqlite", DSN: ":memory:", MaxOpenConns: 1, MaxIdleConns: 1}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	db, err := Open(t.Context(), emptyPostgresConfig(t), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +161,7 @@ func TestProjectResourceVisibilityRestrictsBodyReferencesWithoutChangingGrantedA
 }
 
 func TestProjectResourceVisibilityUsesDialectIdentifiersAndBoundValues(t *testing.T) {
-	for _, driver := range []string{"sqlite", "postgres", "mysql"} {
+	for _, driver := range []string{"postgres", "mysql"} {
 		t.Run(driver, func(t *testing.T) {
 			pool, mock, dialect := mockConnectionDialect(t, driver)
 			t.Cleanup(func() { _ = pool.Close() })

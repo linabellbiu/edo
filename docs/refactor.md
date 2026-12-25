@@ -10,7 +10,7 @@ EDO 采用前后端分离架构，由独立 Web 静态站点与单一 Go 后端�
 
 ## 数据、缓存与消息队列
 
-- **数据库**：支持 SQLite（单机/开发默认，单连接 WAL）、PostgreSQL 18（正式 Compose 默认）与 MySQL 8.4；同一套版本化 GORM 迁移覆盖三类引擎。
+- **数据库**使用 PostgreSQL 18（默认）或 MySQL 8.4，两者共用版本化 GORM 迁移。
 - **Redis（`go-redis/v9`）**：存储会话 Token SHA-256 摘要、登录失败锁定计数、分布式发布锁（`redislock`）、RBAC 多实例同步（Casbin Redis Watcher）、Pub/Sub 实时通知与 72 小时监控历史（Sorted Set）。
 - **NATS JetStream**：业务写入与 Outbox 同事务提交，按消息 ID 去重投递；常规任务默认最多尝试 4 次（含首次），发布/回滚类带副作用任务默认仅执行 1 次，耗尽后进入死信 Stream。
 

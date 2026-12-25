@@ -878,7 +878,7 @@ func TestRollbackRequiresImmutableImageIdentityAndIsIdempotent(t *testing.T) {
 	const concurrentRequests = 12
 	sqlDB, err := db.DB()
 	if err != nil {
-		t.Fatalf("读取 SQLite 连接池失败: %v", err)
+		t.Fatalf("读取测试数据库 连接池失败: %v", err)
 	}
 	sqlDB.SetMaxOpenConns(concurrentRequests)
 	sqlDB.SetMaxIdleConns(concurrentRequests)

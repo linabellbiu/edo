@@ -10,12 +10,11 @@ import (
 
 	"gorm.io/gorm"
 
-	"edo/internal/config"
 	"edo/internal/model"
 )
 
 func TestDepartmentScopeFiltersAndAssignsResources(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{Driver: "sqlite", DSN: ":memory:", MaxOpenConns: 1, MaxIdleConns: 1}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +99,7 @@ func TestDepartmentScopeFiltersAndAssignsResources(t *testing.T) {
 }
 
 func TestDeploymentInfrastructureReadsAreBoundToActorAndScope(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{Driver: "sqlite", DSN: ":memory:", MaxOpenConns: 1, MaxIdleConns: 1}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +147,7 @@ func TestDeploymentInfrastructureReadsAreBoundToActorAndScope(t *testing.T) {
 }
 
 func TestDepartmentScopeFailsClosedWithoutDepartment(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{Driver: "sqlite", DSN: ":memory:", MaxOpenConns: 1, MaxIdleConns: 1}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}

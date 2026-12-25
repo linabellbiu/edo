@@ -20,10 +20,9 @@
 
 升级保留资源标识的值，将字符串主键列改名为 `uuid`，再增加整数主键。新增行号按已有创建时间、资源标识依次生成；没有创建时间的关联表按原关联键生成。重复执行不会重排行号。
 
-- SQLite 在同一事务中重建主键，逐表检查记录数与全部原字段，保留索引、触发器和约束。
 - PostgreSQL 在事务内调整主键、约束和序列。
 - MySQL 将待恢复的外键定义写入临时升级记录。DDL 中途退出后，再次执行迁移会继续恢复约束，完成后移除临时记录。
 
-此处沿用项目已有的 GORM 和数据库驱动，没有增加依赖。SQLite 修改主键需要重建表；GORM 未导出该重建过程，升级代码只拆分并保留本次需要调整的建表定义。维护时需特别验证包含引号、默认值、组合唯一约束和外键的升级，以及三种数据库的重复执行和继续写入。
+MySQL 升级解析已有建表定义，保留引号、默认值、组合唯一约束和外键。两种数据库都需要验证重复执行和升级后继续写入。
 
-实现依据：[GORM 模型](https://gorm.io/docs/models.html)、[SQLite 表结构调整](https://www.sqlite.org/lang_altertable.html)、[PostgreSQL Identity Columns](https://www.postgresql.org/docs/current/ddl-identity-columns.html)。
+实现依据：[GORM 模型](https://gorm.io/docs/models.html)、[PostgreSQL Identity Columns](https://www.postgresql.org/docs/current/ddl-identity-columns.html)。

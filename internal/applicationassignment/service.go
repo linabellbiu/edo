@@ -126,7 +126,7 @@ func (s *Service) run(ctx context.Context, applicationID string, actor *model.Us
 		// 只在当前项目管理分配，超管也需先切至来源项目。
 		lookup := tx.WithContext(ctx)
 		if input != nil {
-			// 只锁准确应用，SQLite 在读取关联前也必须取得写锁。
+			// 在读取关联前锁定目标应用。
 			locked := lookup.Model(&model.Application{}).Where("uuid = ?", applicationID).
 				UpdateColumn("assignment_revision", gorm.Expr("assignment_revision"))
 			if locked.Error != nil {

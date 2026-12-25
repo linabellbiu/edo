@@ -904,9 +904,7 @@ func (s *Service) createRollbackAttempt(
 	var selected *model.DeploymentRecord
 	created := false
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// 在读取最近尝试之前先用不改变值的 UPDATE 获取写锁。PostgreSQL/MySQL
-		// 只锁定来源行；SQLite 没有行锁，但提前取得写锁可避免多个读事务随后
-		// 同时升级为写事务。幂等键唯一索引仍是最后一道并发保护。
+		// 读取最近尝试前锁定来源行，幂等键唯一索引继续提供并发保护。
 		if err := tx.Model(&model.DeploymentRecord{}).Where("uuid = ?", source.ID).
 			UpdateColumn("updated_at", gorm.Expr("updated_at")).Error; err != nil {
 			return fmt.Errorf("锁定回滚来源发布记录失败: %w", err)

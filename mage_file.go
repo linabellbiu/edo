@@ -487,7 +487,7 @@ func migrateFromSource(ctx context.Context) error {
 
 func startDevelopmentDependencies(ctx context.Context) error {
 	// 之前通过 --docker 启动的 api/web 不会被 compose up redis nats 自动停止，会与本机
-	// go run 竞争同一 NATS Consumer，并发访问同一 SQLite 文件。开发模式必须先收敛为单后端。
+	// go run 竞争同一 NATS Consumer，并发处理同一数据库的任务。开发模式必须先收敛为单后端。
 	if err := runCommand(
 		ctx,
 		"docker",

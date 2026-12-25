@@ -3,16 +3,11 @@ package legacyimport
 import (
 	"context"
 	"encoding/base64"
-	"io"
-	"log/slog"
+	"strings"
 	"testing"
-	"time"
 
 	"gorm.io/gorm"
 
-	"strings"
-
-	"edo/internal/config"
 	"edo/internal/database"
 	"edo/internal/model"
 	"edo/internal/secret"
@@ -109,20 +104,10 @@ func TestImporterRequiresEncryptionKeyForConfigurations(t *testing.T) {
 
 func openTestDatabase(t *testing.T, suffix string) *gorm.DB {
 	t.Helper()
-	// 导入源固定复现 SQLite 文件，目标使用本轮业务测试选定的数据库。
 	if strings.HasSuffix(suffix, "destination") {
 		return testutil.NewDatabase(t)
 	}
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	db, err := database.Open(context.Background(), config.Database{
-		Driver: "sqlite", DSN: "file:" + t.Name() + "-" + suffix + "?mode=memory&cache=shared",
-		MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
-	}, logger)
-	if err != nil {
-		t.Fatalf("打开测试数据库失败: %v", err)
-	}
-	t.Cleanup(func() { _ = database.Close(db) })
-	return db
+	return testutil.NewEmptyDatabase(t)
 }
 
 func createLegacyFixture(t *testing.T, db *gorm.DB) {
@@ -140,10 +125,10 @@ func createLegacyFixture(t *testing.T, db *gorm.DB) {
 		`CREATE TABLE tasks (id INTEGER PRIMARY KEY)`,
 		`CREATE TABLE detections (id INTEGER PRIMARY KEY)`,
 		`CREATE TABLE deploys (id INTEGER PRIMARY KEY)`,
-		`INSERT INTO users VALUES (1, 'Admin', '旧管理员', 'pbkdf2_sha256$legacy', 1, 1, '2025-01-02 03:04:05', '2024-01-01 00:00:00', NULL)`,
+		`INSERT INTO users VALUES (1, 'Admin', '旧管理员', 'pbkdf2_sha256$legacy', TRUE, TRUE, '2025-01-02 03:04:05', '2024-01-01 00:00:00', NULL)`,
 		`INSERT INTO roles VALUES (2, '运维管理员', '旧角色', '{"deploy":{"view":["read"]}}', NULL, NULL, '2024-01-01 00:00:00')`,
 		`INSERT INTO user_role_rel VALUES (1, 1, 2)`,
-		`INSERT INTO environments VALUES (3, '生产', 'prod', 1)`,
+		`INSERT INTO environments VALUES (3, '生产', 'prod', TRUE)`,
 		`INSERT INTO apps VALUES (4, 'checkout-api')`,
 		`INSERT INTO services VALUES (5, 'shared')`,
 		`INSERT INTO configs VALUES (6, 'app', 4, '_EDO_DATABASE_URL', 3, 'legacy-secret', '2025-01-01 00:00:00', 1)`,
@@ -154,6 +139,9 @@ func createLegacyFixture(t *testing.T, db *gorm.DB) {
 		`INSERT INTO deploys VALUES (1)`,
 	}
 	for _, statement := range statements {
+		for _, field := range []string{"desc", "key"} {
+			statement = strings.ReplaceAll(statement, " "+field+" TEXT", " "+db.Statement.Quote(field)+" TEXT")
+		}
 		if err := db.Exec(statement).Error; err != nil {
 			t.Fatalf("构造旧数据库失败: %v", err)
 		}

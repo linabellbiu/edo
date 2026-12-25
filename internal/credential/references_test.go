@@ -9,7 +9,6 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
@@ -40,7 +39,7 @@ func TestReferenceLockFailureRollsBackWithoutContinuing(t *testing.T) {
 }
 
 func TestReferenceChecksUseCurrentRowReadAcrossDialects(t *testing.T) {
-	for _, dialect := range []string{"sqlite", "postgres", "mysql"} {
+	for _, dialect := range []string{"postgres", "mysql"} {
 		t.Run(dialect, func(t *testing.T) {
 			var actual string
 			conn, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherFunc(func(_, query string) error { actual = query; return nil })))
@@ -58,9 +57,6 @@ func TestReferenceChecksUseCurrentRowReadAcrossDialects(t *testing.T) {
 			})
 			var driver gorm.Dialector
 			switch dialect {
-			case "sqlite":
-				mock.ExpectQuery("sqlite_version").WillReturnRows(sqlmock.NewRows([]string{"sqlite_version()"}).AddRow("3.45.0"))
-				driver = sqlite.New(sqlite.Config{Conn: conn})
 			case "postgres":
 				driver = postgres.New(postgres.Config{Conn: conn})
 			case "mysql":
@@ -71,23 +67,15 @@ func TestReferenceChecksUseCurrentRowReadAcrossDialects(t *testing.T) {
 				t.Fatal(err)
 			}
 			query := mock.ExpectQuery("current-reference-read")
-			if dialect == "sqlite" {
-				// SQLite 方言将 LIMIT 1 写为字面量，另两种方言绑定为第四个参数。
-				query.WithArgs("selected", "selected", "department")
-			} else {
-				query.WithArgs("selected", "selected", "department", 1)
-			}
+			query.WithArgs("selected", "selected", "department", 1)
 			query.WillReturnRows(sqlmock.NewRows([]string{"uuid"}).AddRow("repo"))
 			used, err := ReferencesInUse(db, []string{"selected"}, "department")
 			upper := strings.ToUpper(actual)
 			if err != nil || !used || strings.Contains(upper, "COUNT(") || !strings.Contains(upper, "LIMIT") || strings.Contains(upper, "PROJECT_ID") {
 				t.Fatalf("引用查询不是有界当前行读取: dialect=%s used=%t sql=%q err=%v", dialect, used, actual, err)
 			}
-			if strings.Contains(upper, "FOR UPDATE") != (dialect != "sqlite") {
+			if !strings.Contains(upper, "FOR UPDATE") {
 				t.Fatalf("方言锁语句错误: dialect=%s sql=%q", dialect, actual)
-			}
-			if dialect == "sqlite" && !regexp.MustCompile(`\bLIMIT\s+1\b`).MatchString(upper) {
-				t.Fatalf("SQLite 当前行查询没有准确限制一条: sql=%q", actual)
 			}
 			for _, predicate := range []string{`(?i)\bdeleted_at\s+IS\s+NULL`, `(?i)\bcredential_id\s+IN\s*\(`, `(?i)\bOR\s+api_credential_id\s+IN\s*\(`, `(?i)\bAND\s+department_id\s*=`} {
 				if !regexp.MustCompile(predicate).MatchString(actual) {

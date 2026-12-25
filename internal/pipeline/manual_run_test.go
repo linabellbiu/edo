@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
 	"edo/internal/credential"
@@ -138,7 +139,7 @@ func TestExecuteManualRunCanSelectPreviousArtifact(t *testing.T) {
 		t.Fatalf("流水线运行没有明确返回本次选择的已有制品: %+v", found.SelectedArtifact)
 	}
 	var jobs int64
-	if err := db.Model(&model.Job{}).Where("payload LIKE ?", "%"+run.ID+"%").Count(&jobs).Error; err != nil || jobs != 0 {
+	if err := db.Model(&model.Job{}).Where(datatypes.JSONQuery("payload").Equals(run.ID, "pipeline_run_id")).Count(&jobs).Error; err != nil || jobs != 0 {
 		t.Fatalf("选择历史制品后仍创建了构建任务: count=%d err=%v", jobs, err)
 	}
 }
@@ -536,7 +537,7 @@ func TestRetryFailedRunReusesArtifactsBuiltForFixedVersion(t *testing.T) {
 		t.Fatalf("沿用制品重试没有跳过构建并保留固定代码版本: %+v", retried)
 	}
 	var jobs int64
-	if err := db.Model(&model.Job{}).Where("payload LIKE ?", "%"+retried.ID+"%").Count(&jobs).Error; err != nil || jobs != 0 {
+	if err := db.Model(&model.Job{}).Where(datatypes.JSONQuery("payload").Equals(retried.ID, "pipeline_run_id")).Count(&jobs).Error; err != nil || jobs != 0 {
 		t.Fatalf("沿用制品重试后仍创建了构建任务: count=%d err=%v", jobs, err)
 	}
 	// 其他提交的制品不属于该固定版本，不能沿用。

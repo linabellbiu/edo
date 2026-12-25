@@ -11,7 +11,7 @@ import (
 )
 
 // DefaultDepartmentID 是旧数据迁移和首次安装使用的确定性默认部门。
-// 使用固定值可以让 SQLite、PostgreSQL、MySQL 以及数据库转移得到一致结果。
+// 使用固定值可以让 PostgreSQL 和 MySQL得到一致结果。
 const DefaultDepartmentID = "00000000-0000-0000-0000-000000000001"
 
 var ErrDepartmentScopeRequired = errors.New("当前账户尚未分配部门")

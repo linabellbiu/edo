@@ -29,7 +29,7 @@ type BuildRun struct {
 	RepositoryID   string `gorm:"type:varchar(36);not null;default:'';index" json:"repository_id,omitempty"`
 	WorkflowNodeID string `gorm:"type:varchar(64);not null;default:'';index" json:"workflow_node_id,omitempty"`
 	// IdempotencyKey 只在 PipelineRunID 与 WorkflowNodeID 均非空时写入。
-	// NULL 可跨 SQLite、PostgreSQL 和 MySQL 重复，非 NULL 值则由唯一索引阻止节点重投重复登记。
+	// NULL 可在 PostgreSQL 和 MySQL 中 重复，非 NULL 值则由唯一索引阻止节点重投重复登记。
 	IdempotencyKey *string              `gorm:"type:varchar(160);uniqueIndex" json:"-"`
 	BuildPlanID    string               `gorm:"type:varchar(36);not null;default:'';index" json:"build_plan_id,omitempty"`
 	ProducerKind   BuildRunProducerKind `gorm:"type:varchar(16);not null;index" json:"producer_kind"`

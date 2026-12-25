@@ -13,7 +13,6 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
@@ -34,7 +33,7 @@ func TestWorkflowNameLockNoopZeroRowsUsesCurrentRead(t *testing.T) {
 }
 
 func TestWorkflowNameLockCurrentNameAcrossDialects(t *testing.T) {
-	for _, dialect := range []string{"sqlite", "postgres", "mysql"} {
+	for _, dialect := range []string{"postgres", "mysql"} {
 		t.Run(dialect, func(t *testing.T) {
 			var actual string
 			conn, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherFunc(func(_, query string) error { actual = query; return nil })))
@@ -52,9 +51,6 @@ func TestWorkflowNameLockCurrentNameAcrossDialects(t *testing.T) {
 			})
 			var driver gorm.Dialector
 			switch dialect {
-			case "sqlite":
-				mock.ExpectQuery("sqlite_version").WillReturnRows(sqlmock.NewRows([]string{"sqlite_version()"}).AddRow("3.45.0"))
-				driver = sqlite.New(sqlite.Config{Conn: conn})
 			case "postgres":
 				driver = postgres.New(postgres.Config{Conn: conn})
 			case "mysql":
@@ -65,15 +61,11 @@ func TestWorkflowNameLockCurrentNameAcrossDialects(t *testing.T) {
 				t.Fatal(err)
 			}
 			query := mock.ExpectQuery("current-name")
-			if dialect == "sqlite" {
-				query.WithArgs("app", "name", "self")
-			} else {
-				query.WithArgs("app", "name", "self", 1)
-			}
+			query.WithArgs("app", "name", "self", 1)
 			query.WillReturnRows(sqlmock.NewRows([]string{"uuid"}))
 			err = workflowNameAvailable(db, "app", "self", "name")
 			upper := strings.ToUpper(actual)
-			if err != nil || strings.Contains(upper, "COUNT(") || !strings.Contains(upper, "LIMIT") || strings.Contains(upper, "FOR UPDATE") != (dialect != "sqlite") {
+			if err != nil || strings.Contains(upper, "COUNT(") || !strings.Contains(upper, "LIMIT") || !strings.Contains(upper, "FOR UPDATE") {
 				t.Fatalf("不是方言当前行读取: dialect=%s sql=%q err=%v", dialect, actual, err)
 			}
 			for _, predicate := range []string{"application_id =", "name =", "uuid <>", "deleted_at"} {

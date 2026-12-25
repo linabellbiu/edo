@@ -11,13 +11,17 @@ go install github.com/magefile/mage@v1.17.2
 export PATH="$(go env GOPATH)/bin:$PATH"
 ```
 
-本地开发默认使用 SQLite，首次配置需准备 `.env` 并写入 32 字节 Base64 `EDO_SECRETS_KEY`（已有配置直接保留，不要覆盖）：
+开发环境需准备独立的 PostgreSQL 18 或 MySQL 8.4 数据库。首次配置时在 `.env` 中设置 32 字节 Base64 密钥 `EDO_SECRETS_KEY`，已有密钥请保留。
 
 ```bash
 test -e .env || cp .env.example .env
 chmod 600 .env
 openssl rand -base64 32
 ```
+
+`mage start --dev` 使用宿主机连接。默认连接 `127.0.0.1:5432` 上的 `edo` 库，用户为 `edo`。可用 `EDO_DATABASE_DRIVER` 和 `EDO_DATABASE_DSN` 指定其他开发库。
+
+`mage start --docker` 需要容器可达的数据库。请在 `.env` 设置 `EDO_DEV_COMPOSE_DATABASE_DRIVER` 和 `EDO_DEV_COMPOSE_DATABASE_DSN`，格式见[数据库 DSN 示例](deployment.md#数据库-dsn-示例)。开发容器不会创建数据库。
 
 正式 Compose（项目 `edo`）与本地开发（项目 `edo-dev`）应使用独立数据目录；同目录切换前先停止正式 Compose。
 

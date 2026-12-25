@@ -20,7 +20,7 @@ func TestComposeBootstrapFilesystem(t *testing.T) {
 	}
 	// Docker 卷保留真实 Linux UID/GID，避免 Docker Desktop 的宿主机身份映射干扰权限断言。
 	data := "edo-compose-bootstrap-test-" + time.Now().Format("20060102150405.000000000")
-	var postgresLayout string
+	postgresLayout := t.TempDir()
 	if output, err := exec.Command("docker", "volume", "create", data).CombinedOutput(); err != nil {
 		t.Fatalf("创建独立测试卷失败：%v，日志：%s", err, output)
 	}
@@ -52,6 +52,9 @@ func TestComposeBootstrapFilesystem(t *testing.T) {
 		return output
 	}
 	initialize := func() (string, error) { return run("0:0", nil, "sh", "/init.sh") }
+	if output, err := run("0:0", []string{"EDO_DATABASE_DRIVER=sqlite", "EDO_DATABASE_DSN=/app/data/edo.db"}, "sh", "/init.sh"); err == nil || !strings.Contains(output, "仅支持 PostgreSQL 和 MySQL") {
+		t.Fatal("必须在初始化前拒绝文件数据库配置")
+	}
 	// 应用配置缺失时，任一已有 PostgreSQL 布局都必须阻止生成新密钥。
 	for _, layout := range []struct{ marker, version string }{
 		{"PG_VERSION", "17"},

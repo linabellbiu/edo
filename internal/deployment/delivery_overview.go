@@ -43,10 +43,8 @@ func deliveryDurationSQL(db *gorm.DB) string {
 	switch db.Dialector.Name() {
 	case "postgres":
 		return "EXTRACT(EPOCH FROM (finished_at - started_at)) * 1000"
-	case "mysql":
-		return "TIMESTAMPDIFF(MICROSECOND, started_at, finished_at) / 1000.0"
 	default:
-		return "ROUND((" + deliverymetrics.SQLiteDay("finished_at") + " - " + deliverymetrics.SQLiteDay("started_at") + ") * 86400000)"
+		return "TIMESTAMPDIFF(MICROSECOND, started_at, finished_at) / 1000.0"
 	}
 }
 

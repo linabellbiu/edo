@@ -13,6 +13,7 @@ import (
 
 	"edo/internal/config"
 	"edo/internal/model"
+	"edo/internal/testpg"
 )
 
 type legacyRepositoryObservationEnvironment struct {
@@ -39,17 +40,16 @@ func (legacyDeploymentRecordEnvironmentForTest) TableName() string {
 	return "deployment_records"
 }
 
-func TestSQLiteMigrationIsIdempotent(t *testing.T) {
-	cfg := config.Database{
-		Driver:          "sqlite",
-		DSN:             "file::memory:?cache=shared",
-		MaxOpenConns:    1,
-		MaxIdleConns:    1,
-		ConnMaxLifetime: time.Minute,
-	}
+func emptyPostgresConfig(t testing.TB) config.Database {
+	t.Helper()
+	return config.Database{Driver: "postgres", DSN: testpg.Empty(t), MaxOpenConns: 4, MaxIdleConns: 2, ConnMaxLifetime: time.Minute}
+}
+
+func TestPostgresMigrationIsIdempotent(t *testing.T) {
+	cfg := emptyPostgresConfig(t)
 	db, err := Open(context.Background(), cfg, slog.Default())
 	if err != nil {
-		t.Fatalf("打开 SQLite 失败: %v", err)
+		t.Fatalf("打开 Postgres 失败: %v", err)
 	}
 	defer Close(db)
 
@@ -134,25 +134,25 @@ func TestSQLiteMigrationIsIdempotent(t *testing.T) {
 		!db.Migrator().HasIndex(&model.GitRepository{}, "APICredentialID") {
 		t.Fatal("代码仓库平台 API 令牌引用字段或索引未创建")
 	}
-	assertStructuredWorkflowSchema(t, db, "SQLite")
+	assertStructuredWorkflowSchema(t, db, "Postgres")
 	exerciseDeploymentObservationUpgrade(t, context.Background(), db)
 }
 
-func TestSQLiteUsesPureGoDriver(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{
-		Driver:          "sqlite",
-		DSN:             ":memory:",
-		MaxOpenConns:    1,
-		MaxIdleConns:    1,
-		ConnMaxLifetime: time.Minute,
-	}, slog.Default())
+func TestRetiredDatabaseDriverRejected(t *testing.T) {
+	if _, _, err := makeDialector(config.Database{Driver: "sqlite"}); err == nil {
+		t.Fatal("已移除的驱动仍然可用")
+	}
+}
+
+func TestPostgresUniqueConstraintTranslation(t *testing.T) {
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.Default())
 	if err != nil {
-		t.Fatalf("打开 SQLite 失败: %v", err)
+		t.Fatalf("打开 Postgres 失败: %v", err)
 	}
 	defer Close(db)
 
 	var foreignKeys int
-	if err := db.Raw("PRAGMA foreign_keys").Scan(&foreignKeys).Error; err != nil {
+	if err := db.Raw("SELECT (current_setting('session_replication_role') = 'origin')::int").Scan(&foreignKeys).Error; err != nil {
 		t.Fatalf("读取 foreign_keys 失败: %v", err)
 	}
 	if foreignKeys != 1 {
@@ -175,12 +175,9 @@ func TestSQLiteUsesPureGoDriver(t *testing.T) {
 }
 
 func TestDepartmentScopedUniqueIndexMigration(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{
-		Driver: "sqlite", DSN: "file:department_unique_index_upgrade?mode=memory&cache=shared",
-		MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
-	}, slog.Default())
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.Default())
 	if err != nil {
-		t.Fatalf("打开 SQLite 失败: %v", err)
+		t.Fatalf("打开 Postgres 失败: %v", err)
 	}
 	defer Close(db)
 	if err := Migrate(context.Background(), db); err != nil {
@@ -239,12 +236,9 @@ func TestDepartmentScopedUniqueIndexMigration(t *testing.T) {
 }
 
 func TestRepeatableReleasePlanExecutionMigration(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{
-		Driver: "sqlite", DSN: "file:repeatable_release_plan_upgrade?mode=memory&cache=shared",
-		MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
-	}, slog.Default())
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.Default())
 	if err != nil {
-		t.Fatalf("打开 SQLite 失败: %v", err)
+		t.Fatalf("打开 Postgres 失败: %v", err)
 	}
 	defer Close(db)
 	if err := Migrate(context.Background(), db); err != nil {
@@ -302,12 +296,9 @@ func TestRepeatableReleasePlanExecutionMigration(t *testing.T) {
 }
 
 func TestLinkedWorkflowNameMigrationUsesTemplateName(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{
-		Driver: "sqlite", DSN: "file:linked_workflow_name_upgrade?mode=memory&cache=shared",
-		MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
-	}, slog.Default())
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.Default())
 	if err != nil {
-		t.Fatalf("打开 SQLite 失败: %v", err)
+		t.Fatalf("打开 Postgres 失败: %v", err)
 	}
 	defer Close(db)
 	if err := Migrate(context.Background(), db); err != nil {
@@ -382,15 +373,9 @@ func TestLinkedWorkflowNameMigrationUsesTemplateName(t *testing.T) {
 }
 
 func TestDeploymentEnvironmentMigrationRemovesLegacyColumns(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{
-		Driver:          "sqlite",
-		DSN:             "file:deployment_environment_upgrade?mode=memory&cache=shared",
-		MaxOpenConns:    1,
-		MaxIdleConns:    1,
-		ConnMaxLifetime: time.Minute,
-	}, slog.Default())
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.Default())
 	if err != nil {
-		t.Fatalf("打开 SQLite 失败: %v", err)
+		t.Fatalf("打开 Postgres 失败: %v", err)
 	}
 	defer Close(db)
 	if err := Migrate(context.Background(), db); err != nil {
@@ -474,15 +459,9 @@ func TestDeploymentEnvironmentMigrationRemovesLegacyColumns(t *testing.T) {
 }
 
 func TestImageRegistryProviderMigrationRepairsConflictingRows(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{
-		Driver:          "sqlite",
-		DSN:             "file:image_registry_provider_upgrade?mode=memory&cache=shared",
-		MaxOpenConns:    1,
-		MaxIdleConns:    1,
-		ConnMaxLifetime: time.Minute,
-	}, slog.Default())
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.Default())
 	if err != nil {
-		t.Fatalf("打开 SQLite 失败: %v", err)
+		t.Fatalf("打开 Postgres 失败: %v", err)
 	}
 	defer Close(db)
 	if err := Migrate(context.Background(), db); err != nil {
@@ -525,16 +504,10 @@ func TestImageRegistryProviderMigrationRepairsConflictingRows(t *testing.T) {
 	}
 }
 
-func TestSQLiteRepositoryObservationUpgradeRebuildsWorkflowScopedCursor(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{
-		Driver:          "sqlite",
-		DSN:             "file:repository_observation_upgrade?mode=memory&cache=shared",
-		MaxOpenConns:    1,
-		MaxIdleConns:    1,
-		ConnMaxLifetime: time.Minute,
-	}, slog.Default())
+func TestPostgresRepositoryObservationUpgradeRebuildsWorkflowScopedCursor(t *testing.T) {
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.Default())
 	if err != nil {
-		t.Fatalf("打开 SQLite 失败: %v", err)
+		t.Fatalf("打开 Postgres 失败: %v", err)
 	}
 	defer Close(db)
 	if err := Migrate(context.Background(), db); err != nil {
@@ -555,9 +528,9 @@ func TestSQLiteRepositoryObservationUpgradeRebuildsWorkflowScopedCursor(t *testi
 		"environment" varchar(16) NOT NULL,
 		ref varchar(512) NOT NULL DEFAULT '',
 		commit_sha varchar(64) NOT NULL DEFAULT '',
-		last_checked_at datetime,
-		created_at datetime NOT NULL,
-		updated_at datetime NOT NULL,
+		last_checked_at timestamptz,
+		created_at timestamptz NOT NULL,
+		updated_at timestamptz NOT NULL,
 		watch_key varchar(64) NOT NULL DEFAULT '',
 		source_node_id varchar(64) NOT NULL DEFAULT '',
 		event varchar(16) NOT NULL DEFAULT '',
@@ -600,14 +573,10 @@ func TestSQLiteRepositoryObservationUpgradeRebuildsWorkflowScopedCursor(t *testi
 		t.Fatalf("升级旧仓库监听表失败: %v", err)
 	}
 	if db.Migrator().HasColumn(&model.ApplicationRepositoryObservation{}, "environment") {
-		var ddl string
-		_ = db.Raw("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", "application_repository_observations").Scan(&ddl).Error
-		t.Fatalf("升级后仍保留旧环境字段: %s", ddl)
+		t.Fatal("升级后仍保留旧环境字段")
 	}
 	if db.Migrator().HasColumn(&legacyApplicationWorkflowTemplateColumn{}, "WorkflowTemplateID") {
-		var ddl string
-		_ = db.Raw("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", "applications").Scan(&ddl).Error
-		t.Fatalf("升级后 applications 仍保留唯一流水线方案字段: %s", ddl)
+		t.Fatal("升级后 applications 仍保留唯一流水线方案字段")
 	}
 	var observation model.ApplicationRepositoryObservation
 	if err := db.First(&observation, "uuid = ?", "observation-legacy").Error; !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -625,10 +594,7 @@ func TestSQLiteRepositoryObservationUpgradeRebuildsWorkflowScopedCursor(t *testi
 }
 
 func TestRepositoryAPICredentialMigrationPreservesLegacyRepositories(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{
-		Driver: "sqlite", DSN: "file:repository_api_credential_upgrade?mode=memory&cache=shared",
-		MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
-	}, slog.Default())
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -653,10 +619,7 @@ func TestRepositoryAPICredentialMigrationPreservesLegacyRepositories(t *testing.
 }
 
 func TestDeploymentIdempotencyMigrationPreservesLegacyRecords(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{
-		Driver: "sqlite", DSN: "file:deployment_idempotency_upgrade?mode=memory&cache=shared",
-		MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
-	}, slog.Default())
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -690,10 +653,7 @@ func TestDeploymentIdempotencyMigrationPreservesLegacyRecords(t *testing.T) {
 }
 
 func TestDeploymentRollbackAttemptMigrationPreservesLegacyRecords(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{
-		Driver: "sqlite", DSN: "file:deployment_rollback_attempt_upgrade?mode=memory&cache=shared",
-		MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
-	}, slog.Default())
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -727,10 +687,7 @@ func TestDeploymentRollbackAttemptMigrationPreservesLegacyRecords(t *testing.T) 
 }
 
 func TestDeploymentPlanLifecycleMigrationPreservesLegacyPlans(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{
-		Driver: "sqlite", DSN: "file:deployment_plan_lifecycle_upgrade?mode=memory&cache=shared",
-		MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
-	}, slog.Default())
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -770,11 +727,8 @@ func TestDeploymentPlanLifecycleMigrationPreservesLegacyPlans(t *testing.T) {
 	}
 }
 
-func TestExecutionConfigMigrationsUpgradeNonemptySQLiteTables(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{
-		Driver: "sqlite", DSN: "file:execution_config_upgrade?mode=memory&cache=shared",
-		MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
-	}, slog.Default())
+func TestExecutionConfigMigrationsUpgradeNonemptyPostgresTables(t *testing.T) {
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -893,10 +847,7 @@ func assertNotNullWithoutDefault(t *testing.T, db *gorm.DB, value any, column st
 }
 
 func TestDockerSSHMigrationUpgradesExistingDatabase(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{
-		Driver: "sqlite", DSN: "file:docker_ssh_upgrade?mode=memory&cache=shared",
-		MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
-	}, slog.Default())
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -908,8 +859,8 @@ func TestDockerSSHMigrationUpgradesExistingDatabase(t *testing.T) {
 	legacyStatements := []string{
 		`CREATE TABLE docker_endpoints (
 			id varchar(36) PRIMARY KEY, name varchar(128) NOT NULL, host varchar(1024) NOT NULL,
-			tls_ciphertext text NOT NULL, is_active numeric NOT NULL DEFAULT 1,
-			created_by varchar(36) NOT NULL, created_at datetime NOT NULL, updated_at datetime NOT NULL
+			tls_ciphertext text NOT NULL, is_active boolean NOT NULL DEFAULT TRUE,
+			created_by varchar(36) NOT NULL, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL
 		)`,
 		`CREATE UNIQUE INDEX idx_docker_endpoints_name ON docker_endpoints(name)`,
 		`CREATE TABLE deployment_targets (
@@ -917,8 +868,8 @@ func TestDockerSSHMigrationUpgradesExistingDatabase(t *testing.T) {
 			environment varchar(16) NOT NULL, runtime_id varchar(36) NOT NULL,
 			namespace varchar(253) NOT NULL DEFAULT '', workload_name varchar(253) NOT NULL,
 			container_name varchar(253) NOT NULL DEFAULT '', rollout_timeout integer NOT NULL DEFAULT 300,
-			is_active numeric NOT NULL DEFAULT 1, created_by varchar(36) NOT NULL,
-			created_at datetime NOT NULL, updated_at datetime NOT NULL
+			is_active boolean NOT NULL DEFAULT TRUE, created_by varchar(36) NOT NULL,
+			created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL
 		)`,
 		`CREATE UNIQUE INDEX idx_deployment_targets_name ON deployment_targets(name)`,
 	}
@@ -970,10 +921,7 @@ func TestDockerSSHMigrationUpgradesExistingDatabase(t *testing.T) {
 }
 
 func TestHostMigrationBackfillsLegacySSHDockerEndpoints(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{
-		Driver: "sqlite", DSN: "file:host_upgrade?mode=memory&cache=shared",
-		MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
-	}, slog.Default())
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -983,8 +931,8 @@ func TestHostMigrationBackfillsLegacySSHDockerEndpoints(t *testing.T) {
 		id varchar(36) PRIMARY KEY, name varchar(128) NOT NULL, host varchar(1024) NOT NULL,
 		tls_ciphertext text NOT NULL, ssh_credential_ciphertext text NOT NULL,
 		ssh_host_key_fingerprint varchar(128) NOT NULL DEFAULT '',
-		is_active numeric NOT NULL DEFAULT 1, created_by varchar(36) NOT NULL,
-		created_at datetime NOT NULL, updated_at datetime NOT NULL
+		is_active boolean NOT NULL DEFAULT TRUE, created_by varchar(36) NOT NULL,
+		created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL
 	)`).Error; err != nil {
 		t.Fatalf("创建旧 Docker 连接表失败: %v", err)
 	}
@@ -1098,10 +1046,7 @@ func TestHostMigrationBackfillsLegacySSHDockerEndpoints(t *testing.T) {
 }
 
 func TestHostMigrationKeepsDisabledBuiltinCapabilities(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{
-		Driver: "sqlite", DSN: "file:host_builtin_capability_upgrade?mode=memory&cache=shared",
-		MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
-	}, slog.Default())
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1157,10 +1102,7 @@ func TestHostMigrationKeepsDisabledBuiltinCapabilities(t *testing.T) {
 }
 
 func TestEnvironmentHostMigrationBackfillsLegacyMembership(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{
-		Driver: "sqlite", DSN: "file:environment_host_upgrade?mode=memory&cache=shared",
-		MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
-	}, slog.Default())
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1207,9 +1149,9 @@ func TestEnvironmentHostMigrationBackfillsLegacyMembership(t *testing.T) {
 func TestExternalDatabaseMigration(t *testing.T) {
 	selected := os.Getenv("EDO_TEST_DATABASE_DRIVER")
 	switch selected {
-	case "", "sqlite", "postgres", "mysql":
+	case "", "postgres", "mysql":
 	default:
-		t.Fatal("数据库测试驱动必须为 sqlite、postgres 或 mysql")
+		t.Fatal("数据库测试驱动必须为 postgres 或 mysql")
 	}
 	tests := []struct {
 		name   string

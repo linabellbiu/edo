@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -16,6 +15,7 @@ import (
 
 	"edo/internal/config"
 	"edo/internal/model"
+	"edo/internal/testpg"
 )
 
 func identityTestDatabase(t *testing.T) *gorm.DB {
@@ -23,10 +23,10 @@ func identityTestDatabase(t *testing.T) *gorm.DB {
 	driver := os.Getenv("EDO_ID_TEST_DRIVER")
 	dsn := os.Getenv("EDO_ID_TEST_DSN")
 	if driver == "" {
-		driver = "sqlite"
-		dsn = filepath.Join(t.TempDir(), "identity.db")
+		driver = "postgres"
+		dsn = testpg.Empty(t)
 	}
-	if driver != "sqlite" && dsn == "" {
+	if dsn == "" {
 		t.Fatal("独立数据库主键测试缺少连接配置")
 	}
 	db, err := Open(context.Background(), config.Database{Driver: driver, DSN: dsn, MaxOpenConns: 4, MaxIdleConns: 2, ConnMaxLifetime: time.Hour}, slog.Default())
@@ -38,10 +38,8 @@ func identityTestDatabase(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range tables {
-		if !strings.HasPrefix(table, "sqlite_") {
-			t.Fatalf("主键测试必须使用空的独立数据库，发现数据表 %s", table)
-		}
+	if len(tables) > 0 {
+		t.Fatalf("主键测试必须使用空的独立数据库，发现数据表 %s", tables[0])
 	}
 	return db
 }

@@ -7,7 +7,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,10 +19,10 @@ import (
 	"gorm.io/gorm"
 
 	"edo/internal/audit"
-	"edo/internal/config"
 	"edo/internal/database"
 	"edo/internal/dockerengine"
 	"edo/internal/model"
+	"edo/internal/testutil"
 )
 
 type silentLogCloseSource struct {
@@ -65,19 +64,14 @@ func TestContainerLogSilentFollowClientCloseProtocol(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	for _, audited := range []bool{false, true} {
-		t.Run(fmt.Sprintf("sqlite_audit_%t", audited), func(t *testing.T) {
+		t.Run(fmt.Sprintf("audit_%t", audited), func(t *testing.T) {
 			var audits *audit.Service
 			var db *gorm.DB
 			actor := &model.User{ID: uuid.NewString(), DepartmentID: "00000000-0000-0000-0000-000000000001"}
 			scopeValues := database.DepartmentScope{UserID: actor.ID, DepartmentID: actor.DepartmentID, ProjectID: uuid.NewString()}
 			scope := database.WithDepartmentScope(context.Background(), scopeValues)
 			if audited {
-				var err error
-				db, err = database.Open(context.Background(), config.Database{Driver: "sqlite", DSN: filepath.Join(t.TempDir(), "audit.db"), MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Hour}, logger)
-				if err != nil {
-					t.Fatalf("无法打开独立审计测试库: %v", err)
-				}
-				t.Cleanup(func() { _ = database.Close(db) })
+				db = testutil.NewEmptyDatabase(t)
 				if err := db.AutoMigrate(&model.AuditLog{}); err != nil {
 					t.Fatalf("无法迁移独立审计测试表: %v", err)
 				}

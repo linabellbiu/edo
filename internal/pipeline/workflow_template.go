@@ -221,7 +221,7 @@ func (s *Service) SaveWorkflowTemplate(ctx context.Context, id, actorID string, 
 	var saved model.ReleaseWorkflowTemplate
 	var reusablePlanID string
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// 与应用名称锁相同：SQLite先取得写锁，其他方言锁定本模板后再读取当前版本。
+		// 锁定本模板后再读取当前版本。
 		if err := tx.Model(&model.ReleaseWorkflowTemplate{}).Where("uuid = ?", id).
 			UpdateColumn("updated_at", gorm.Expr("updated_at")).Error; err != nil {
 			return err

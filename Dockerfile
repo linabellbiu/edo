@@ -71,8 +71,7 @@ COPY --from=api-binaries --chown=edo:edo /out/terminal-tools /app/terminal-tools
 COPY --chmod=0555 deploy/docker-entrypoint.sh /app/docker-entrypoint.sh
 # 应用配置和本地部署目录使用既有数据卷，不能落到只读的 /app 根目录。
 ENV HOME=/app/data \
-    EDO_DATABASE_DRIVER=sqlite \
-    EDO_DATABASE_DSN=/app/data/edo.db
+    EDO_DATABASE_DRIVER=postgres
 USER 10001:10001
 EXPOSE 8080
 ENTRYPOINT ["/app/docker-entrypoint.sh"]

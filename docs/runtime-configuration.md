@@ -28,7 +28,7 @@
 | `EDO_DOCKER_CLI_IMAGE`、`EDO_GO_BUILD_IMAGE`、`EDO_API_BASE_IMAGE`、`EDO_NODE_BUILD_IMAGE`、`EDO_WEB_BASE_IMAGE` | 本地源码构建基础镜像覆盖 |
 | `EDO_GO_PROXY`、`EDO_ALPINE_MIRROR`、`EDO_NPM_REGISTRY` | 构建依赖下载源 |
 | `EDO_COMPOSE_DATABASE_DRIVER`、`EDO_COMPOSE_DATABASE_DSN` | 默认 `postgres`，DSN 从持久化连接文件读取 |
-| `EDO_DEV_COMPOSE_DATABASE_DRIVER`、`EDO_DEV_COMPOSE_DATABASE_DSN` | 开发 Compose 数据库配置（默认 SQLite `/app/data/edo.db`） |
+| `EDO_DEV_COMPOSE_DATABASE_DRIVER`、`EDO_DEV_COMPOSE_DATABASE_DSN` | 开发容器的驱动和连接，未设置时沿用 `EDO_COMPOSE_DATABASE_*`。默认驱动为 `postgres`，必须提供容器可达的 DSN |
 | `EDO_COMPOSE_REDIS_URL`、`EDO_COMPOSE_NATS_URL` | `redis://redis:6379/0`、`nats://nats:4222` |
 | `EDO_SECRETS_KEY` | 32 字节 Base64 加密密钥（正式 Compose 首次自动生成） |
 | `EDO_AUTH_COOKIE_SECURE` | 默认 `false`，HTTPS 部署设为 `true` |
@@ -47,8 +47,8 @@
 | `EDO_SERVER_READ_TIMEOUT`、`WRITE_TIMEOUT`、`IDLE_TIMEOUT`、`SHUTDOWN_TIMEOUT` | `15s`、`30s`、`60s`、`15s` |
 | `EDO_AUTH_SESSION_TTL`、`EDO_AUTH_COOKIE_NAME`、`EDO_AUTH_COOKIE_SECURE` | `8h`、`edo_session`、宿主机生产模式 `true` |
 | `EDO_AUTH_LOGIN_MAX_FAILURE`、`EDO_AUTH_LOGIN_WINDOW` | `5`、`15m` |
-| `EDO_DATABASE_DRIVER`、`EDO_DATABASE_DSN` | 宿主机默认 `sqlite`、`data/edo.db` |
-| `EDO_DATABASE_MAX_OPEN_CONNS`、`MAX_IDLE_CONNS`、`CONN_MAX_LIFETIME` | `25`、`5`、`1h`（SQLite 单连接） |
+| `EDO_DATABASE_DRIVER`、`EDO_DATABASE_DSN` | 宿主机默认 `postgres`、`host=127.0.0.1 port=5432 user=edo dbname=edo sslmode=disable`。MySQL 使用 `mysql` 及对应 DSN |
+| `EDO_DATABASE_MAX_OPEN_CONNS`、`MAX_IDLE_CONNS`、`CONN_MAX_LIFETIME` | `25`、`5`、`1h` |
 | `EDO_REDIS_URL`、`EDO_REDIS_KEY_PREFIX`、`EDO_REDIS_TIMEOUT` | `redis://127.0.0.1:6379/0`、`edo:`、`3s` |
 | `EDO_NATS_URL`、`EDO_NATS_TIMEOUT`、`EDO_NATS_MAX_ATTEMPTS` | `nats://127.0.0.1:4222`、`5s`、`4` |
 | `EDO_NATS_STREAM`、`DEAD_STREAM`、`SUBJECT_PREFIX`、`DEAD_SUBJECT` | `edo_tasks`、`edo_dead`、`edo.task`、`edo.dead.task.v1` |

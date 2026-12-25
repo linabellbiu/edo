@@ -26,7 +26,7 @@ func normalizedReferenceIDs(input normalizedInput) []string {
 }
 
 func lockRepositoryMutation(tx *gorm.DB, expected *model.GitRepository) error {
-	// 无最终凭据的更新也先写后读，避免 SQLite 的读事务升级及 MySQL 旧快照。
+	// 无最终凭据的更新也先写后读，避免 读取 MySQL 旧快照。
 	if err := tx.Model(&model.GitRepository{}).Where("uuid = ?", expected.ID).
 		UpdateColumn("updated_at", gorm.Expr("updated_at")).Error; err != nil {
 		return fmt.Errorf("锁定待修改代码仓库失败: %w", err)

@@ -49,9 +49,25 @@ jobs:
       fail-fast: false
       matrix:
         suite: [core, infrastructure, pipeline, httpapi-a, httpapi-b, kube, repository]
-        driver: [sqlite, mysql]
-    # 每个业务用例都要在独立库中重建表。仅将临时 MySQL 数据放到限额内存盘，避免大量 DDL 等待磁盘同步。
+        driver: [postgres, mysql]
+    # 每个业务用例都要在独立库中重建表。仅将临时数据库文件放到限额内存盘，避免大量 DDL 等待磁盘同步。
     services:
+      postgres:
+        image: ${{ matrix.driver == 'postgres' && 'postgres:18-bookworm' || '' }}
+        env:
+          POSTGRES_USER: edo
+          POSTGRES_PASSWORD: edo_test
+          POSTGRES_DB: edo_test_template
+          TZ: Asia/Shanghai
+          PGTZ: Asia/Shanghai
+        ports:
+          - 5432:5432
+        options: >-
+          --tmpfs /var/lib/postgresql:rw,nosuid,nodev,noexec,size=2g
+          --health-cmd "pg_isready -U edo -d edo_test_template"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
       mysql:
         image: ${{ matrix.driver == 'mysql' && 'mysql:8.4' || '' }}
         env:
@@ -76,8 +92,14 @@ jobs:
         env:
           SUITE: ${{ matrix.suite }}
           EDO_TEST_BUSINESS_DRIVER: ${{ matrix.driver }}
+          EDO_TEST_POSTGRES_ADMIN_DSN: ${{ matrix.driver == 'postgres' && 'postgresql://edo:edo_test@127.0.0.1:5432/postgres?sslmode=disable' || '' }}
+          EDO_TEST_POSTGRES_TEMPLATE: edo_test_template
           EDO_TEST_MYSQL_ADMIN_DSN: ${{ matrix.driver == 'mysql' && 'root:edo_test@tcp(127.0.0.1:3306)/?charset=utf8mb4' || '' }}
         run: |
+          if [[ "$EDO_TEST_BUSINESS_DRIVER" == postgres ]]; then
+            EDO_DATABASE_DRIVER=postgres EDO_DATABASE_DSN="postgresql://edo:edo_test@127.0.0.1:5432/edo_test_template?sslmode=disable" \
+              EDO_SECRETS_KEY="$(openssl rand -base64 32)" go run ./cmd/edo migrate
+          fi
           args=()
           # 耗时最长的两个包先并行启动。其余新增包自动归到 core。
           infrastructure=(k3s deployment access dockerengine sqlchange)
@@ -104,7 +126,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        driver: [sqlite, postgres, mysql]
+        driver: [postgres, mysql]
     # 空镜像表示当前迁移分片不需要该服务。
     # 使用 Runner 临时存储和专用测试凭据，绝不连接开发或生产数据库。
     services:
@@ -147,20 +169,19 @@ jobs:
         shell: bash
         env:
           EDO_TEST_DATABASE_DRIVER: ${{ matrix.driver }}
+          EDO_TEST_POSTGRES_ADMIN_DSN: ${{ matrix.driver == 'postgres' && 'postgresql://edo:edo_test@127.0.0.1:5432/postgres?sslmode=disable' || '' }}
           EDO_TEST_POSTGRES_DSN: ${{ matrix.driver == 'postgres' && 'host=127.0.0.1 port=5432 user=edo password=edo_test dbname=edo sslmode=disable TimeZone=Asia/Shanghai' || '' }}
           EDO_TEST_MYSQL_DSN: ${{ matrix.driver == 'mysql' && 'root:edo_test@tcp(127.0.0.1:3306)/edo?charset=utf8mb4&parseTime=True&loc=Asia%2FShanghai' || '' }}
         run: |
-          if [[ "$EDO_TEST_DATABASE_DRIVER" == sqlite ]]; then
-            go test -race -count=1 -timeout=20m ./internal/database
-          else
-            go test -race -count=1 -timeout=20m ./internal/database -run '^TestExternal(Database|Assistant)Migration$|^TestSQLChangeExternalMigration$|^TestExternal(Postgres|MySQL)SessionTimezoneAndScanning$'
-            # 先完成迁移，再验证真实方言下的窗口查询及项目范围，不能与建表并行。
-            go test -race -count=1 -timeout=20m ./internal/pipeline -run '^TestLatestReleasePlanExecutionsExternalDatabases$'
-            go test -race -count=1 -timeout=10m ./internal/department -run '^TestDepartmentQueriesExternalDatabases$'
+          if [[ "$EDO_TEST_DATABASE_DRIVER" == postgres ]]; then
+            env -u EDO_TEST_POSTGRES_DSN -u EDO_TEST_DATABASE_DRIVER go test -race -count=1 -timeout=20m ./internal/database
           fi
+          go test -race -count=1 -timeout=20m ./internal/database -run '^TestExternal(Database|Assistant)Migration$|^TestSQLChangeExternalMigration$|^TestExternal(Postgres|MySQL)SessionTimezoneAndScanning$'
+          # 先完成迁移，再验证真实方言下的窗口查询及项目范围，不能与建表并行。
+          go test -race -count=1 -timeout=20m ./internal/pipeline -run '^TestLatestReleasePlanExecutionsExternalDatabases$'
+          go test -race -count=1 -timeout=10m ./internal/department -run '^TestDepartmentQueriesExternalDatabases$'
 
       - name: 自增行号新库与升级验证
-        if: ${{ matrix.driver != 'sqlite' }}
         shell: bash
         env:
           EDO_ID_TEST_DRIVER: ${{ matrix.driver }}
@@ -187,7 +208,6 @@ jobs:
           done
 
       - name: 应用数据库迁移、脚本摘要与防重复执行
-        if: ${{ matrix.driver != 'sqlite' }}
         shell: bash
         env:
           EDO_APP_DB_TEST_DRIVER: ${{ matrix.driver }}
@@ -280,12 +300,36 @@ jobs:
     name: Docker 真实构建与发布链路
     runs-on: ubuntu-latest
     timeout-minutes: 65
+    services:
+      postgres:
+        image: postgres:18-bookworm
+        env:
+          POSTGRES_USER: edo
+          POSTGRES_PASSWORD: edo_test
+          POSTGRES_DB: edo_test_template
+          TZ: Asia/Shanghai
+          PGTZ: Asia/Shanghai
+        ports:
+          - 5432:5432
+        options: >-
+          --tmpfs /var/lib/postgresql:rw,nosuid,nodev,noexec,size=2g
+          --health-cmd "pg_isready -U edo -d edo_test_template"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      EDO_TEST_POSTGRES_ADMIN_DSN: postgresql://edo:edo_test@127.0.0.1:5432/postgres?sslmode=disable
+      EDO_TEST_POSTGRES_TEMPLATE: edo_test_template
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
+      - name: 准备隔离业务测试模板
+        run: |
+          EDO_DATABASE_DRIVER=postgres EDO_DATABASE_DSN="postgresql://edo:edo_test@127.0.0.1:5432/edo_test_template?sslmode=disable" \
+              EDO_SECRETS_KEY="$(openssl rand -base64 32)" go run ./cmd/edo migrate
       - name: 准备独立集成测试基础镜像
         timeout-minutes: 5
         # Compose 和停止测试只使用预先取得的镜像，不把下载时间计入操作耗时。

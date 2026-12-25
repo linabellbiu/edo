@@ -199,6 +199,19 @@ func Load() (Config, error) {
 	); err != nil {
 		return Config{}, err
 	}
+	// 旧安装可能只依赖原文件默认值，不能在没有显式连接时切入空库。
+	if values["EDO_DATABASE_DSN"] == "" {
+		dir := containerDirectory
+		if dir == "" {
+			dir = "data"
+		}
+		if _, err := os.Lstat(filepath.Join(dir, "edo.db")); err == nil {
+			return Config{}, errors.New("检测到旧数据库文件，请先迁移数据并配置 PostgreSQL 或 MySQL 连接")
+		} else if !errors.Is(err, os.ErrNotExist) {
+			slog.Error("检查旧数据库文件失败", "operation", "database_legacy_check", "err", err)
+			return Config{}, errors.New("无法检查原数据库，请核对数据目录权限")
+		}
+	}
 	probe := struct {
 		Environment string `env:"EDO_ENV" envDefault:"development"`
 	}{}
@@ -234,8 +247,8 @@ func Load() (Config, error) {
 			LoginWindow:     15 * time.Minute,
 		},
 		Database: Database{
-			Driver:          "sqlite",
-			DSN:             "data/edo.db",
+			Driver:          "postgres",
+			DSN:             "host=127.0.0.1 port=5432 user=edo dbname=edo sslmode=disable",
 			MaxOpenConns:    25,
 			MaxIdleConns:    5,
 			ConnMaxLifetime: time.Hour,
@@ -290,10 +303,6 @@ func Load() (Config, error) {
 	}
 	cfg.normalizeStrings()
 
-	if cfg.Database.Driver == "sqlite" {
-		cfg.Database.MaxOpenConns = 1
-		cfg.Database.MaxIdleConns = 1
-	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -311,9 +320,9 @@ func rejectExplicitEmptyValues(values map[string]string, keys ...string) error {
 
 func (c Config) Validate() error {
 	switch c.Database.Driver {
-	case "sqlite", "postgres", "mysql":
+	case "postgres", "mysql":
 	default:
-		return fmt.Errorf("不支持的数据库驱动 %q", c.Database.Driver)
+		return errors.New("数据库仅支持 PostgreSQL 和 MySQL")
 	}
 	if strings.TrimSpace(c.Database.DSN) == "" {
 		return errors.New("数据库连接配置不能为空")

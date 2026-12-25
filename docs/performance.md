@@ -63,7 +63,7 @@ go test -run '^$' -bench '^BenchmarkLatestReleasePlanExecutions$' -benchmem ./in
 go test -race -count=1 -timeout=20m ./internal/repository ./internal/dns ./internal/logging ./internal/kube ./internal/pipeline ./internal/httpapi
 ```
 
-窗口查询已在独立 SQLite、PostgreSQL 18 和 MySQL 8.4 中实际验证。CI 的真实数据库任务在迁移完成后顺序执行该查询的范围隔离与排序测试。
+窗口查询已在独立 PostgreSQL 18 和 MySQL 8.4 中实际验证。CI 的真实数据库任务在迁移完成后顺序执行该查询的范围隔离与排序测试。
 
 ## 第二轮：EDO 自身用量与分配峰值
 

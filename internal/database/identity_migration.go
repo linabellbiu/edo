@@ -18,8 +18,8 @@ type identityTable struct {
 	hasID   bool
 }
 
-// migrateRowIdentities 必须早于模型 AutoMigrate：SQLite 不能直接追加自增主键，
-// 字符串主键也不能先被 ORM 当成整数改写。已有资源标识只改列名，不改值。
+// migrateRowIdentities 必须早于模型 AutoMigrate，避免 ORM 将字符串主键改写为整数。
+// 已有资源标识只改列名，不改值。
 func migrateRowIdentities(ctx context.Context, db *gorm.DB) (err error) {
 	defer func() {
 		if err != nil {
@@ -71,29 +71,6 @@ func migrateRowIdentities(ctx context.Context, db *gorm.DB) (err error) {
 				}
 			}
 
-			if conn.Dialector.Name() == "sqlite" {
-				var info []struct {
-					Name string
-					PK   int `gorm:"column:pk"`
-				}
-				if err := conn.Raw("PRAGMA table_info(" + quoteIdentity(conn, table.name) + ")").Scan(&info).Error; err != nil {
-					return err
-				}
-				table.keys = nil
-				complete = false
-				for _, field := range info {
-					if field.PK > 0 {
-						table.keys = append(table.keys, field.Name)
-					}
-					if field.Name == "id" && field.PK > 0 {
-						for _, column := range columns {
-							if column.Name() == "id" {
-								complete = strings.Contains(strings.ToLower(column.DatabaseTypeName()), "int")
-							}
-						}
-					}
-				}
-			}
 			if complete {
 				continue
 			}
@@ -114,8 +91,6 @@ func migrateRowIdentities(ctx context.Context, db *gorm.DB) (err error) {
 		slog.InfoContext(ctx, "开始升级数据库行号与资源标识", "operation", "database_identity_migrate", "driver", db.Dialector.Name(), "tables", len(tables))
 		var err error
 		switch conn.Dialector.Name() {
-		case "sqlite":
-			err = migrateSQLiteIdentities(conn, tables)
 		case "postgres", "mysql":
 			err = migrateServerIdentities(conn, tables)
 		default:
@@ -223,12 +198,6 @@ func verifyRowIdentities(db *gorm.DB) error {
 func verifyIdentityGeneration(db *gorm.DB, table string) error {
 	var generated bool
 	switch db.Dialector.Name() {
-	case "sqlite":
-		var ddl string
-		if err := db.Raw("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?", table).Scan(&ddl).Error; err != nil {
-			return err
-		}
-		generated = identityAutoIncrement.MatchString(ddl)
 	case "postgres":
 		if err := db.Raw("SELECT pg_get_serial_sequence(?, 'id') IS NOT NULL", table).Scan(&generated).Error; err != nil {
 			return err

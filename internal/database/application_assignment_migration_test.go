@@ -2,11 +2,9 @@ package database
 
 import (
 	"log/slog"
-	"path/filepath"
 	"testing"
 	"time"
 
-	"edo/internal/config"
 	"edo/internal/model"
 )
 
@@ -32,7 +30,7 @@ type assignmentLegacyRun struct {
 func (assignmentLegacyRun) TableName() string { return "pipeline_runs" }
 
 func TestApplicationAssignmentMigrationPreservesOwnersAndHistory(t *testing.T) {
-	db, err := Open(t.Context(), config.Database{Driver: "sqlite", DSN: filepath.Join(t.TempDir(), "assignment-upgrade.db"), MaxOpenConns: 1, MaxIdleConns: 1}, slog.Default())
+	db, err := Open(t.Context(), emptyPostgresConfig(t), slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}

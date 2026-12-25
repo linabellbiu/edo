@@ -5,28 +5,29 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
 	"edo/internal/config"
 	"edo/internal/model"
+	"edo/internal/testpg"
+
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
 // 与其他真实迁移测试相同，此用例只能连接独立、可丢弃的测试数据库。
 func TestProjectAuthorizationSchemaUpgrade(t *testing.T) {
-	for _, target := range []struct{ driver, env string }{{"sqlite", ""}, {"postgres", "EDO_TEST_POSTGRES_DSN"}, {"mysql", "EDO_TEST_MYSQL_DSN"}} {
+	for _, target := range []struct{ driver, env string }{{"postgres", "EDO_TEST_POSTGRES_DSN"}, {"mysql", "EDO_TEST_MYSQL_DSN"}} {
 		t.Run(target.driver, func(t *testing.T) {
 			selected := os.Getenv("EDO_TEST_DATABASE_DRIVER")
 			if selected != "" && selected != target.driver {
 				t.Skip("当前任务验证其他数据库")
 			}
 			dsn := os.Getenv(target.env)
-			if target.driver == "sqlite" {
-				dsn = filepath.Join(t.TempDir(), "authorization.db")
+			if target.driver == "postgres" && selected == "" && dsn == "" {
+				dsn = testpg.Empty(t)
 			} else if dsn == "" {
 				if selected == target.driver {
 					t.Fatal("已选择真实数据库测试，但连接配置缺失")

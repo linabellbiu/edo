@@ -3,13 +3,11 @@ package database
 import (
 	"context"
 	"log/slog"
-	"path/filepath"
 	"testing"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"edo/internal/config"
 	"edo/internal/model"
 )
 
@@ -19,10 +17,8 @@ type narrowPipelineStatus struct {
 
 func (narrowPipelineStatus) TableName() string { return "pipeline_runs" }
 
-func TestSQLitePipelineStatusUpgrade(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{
-		Driver: "sqlite", DSN: filepath.Join(t.TempDir(), "status.db"), MaxOpenConns: 1, MaxIdleConns: 1,
-	}, slog.Default())
+func TestPostgresPipelineStatusUpgrade(t *testing.T) {
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}

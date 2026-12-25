@@ -8,16 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"edo/internal/config"
 	"edo/internal/model"
 )
 
 func TestRepositoryWebhookPermissionRemovedOnUpgrade(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(ctx, config.Database{
-		Driver: "sqlite", DSN: "file:repository_webhook_permission_upgrade?mode=memory&cache=shared",
-		MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
-	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	db, err := Open(ctx, emptyPostgresConfig(t), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,10 +54,7 @@ func TestRepositoryWebhookPermissionRemovedOnUpgrade(t *testing.T) {
 }
 
 func TestLegacyManagePermissionsExpandAndDisappear(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{
-		Driver: "sqlite", DSN: "file:legacy_permission_expansion?mode=memory&cache=shared",
-		MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
-	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatalf("打开测试数据库失败: %v", err)
 	}

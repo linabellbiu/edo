@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
-	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,10 +19,9 @@ import (
 	"github.com/google/uuid"
 	"go.yaml.in/yaml/v3"
 
-	"edo/internal/config"
-	"edo/internal/database"
 	"edo/internal/model"
 	"edo/internal/secret"
+	"edo/internal/testutil"
 )
 
 func sourceFixtureOptions() options {
@@ -105,12 +103,8 @@ func TestNativeSourceBindingRequiresFailedOwnedNativeInstallationAndIsReadOnly(t
 			o.hostID = b.HostID
 			key := base64.StdEncoding.EncodeToString(make([]byte, 32))
 			manager, _ := secret.New(key)
-			dbPath := filepath.Join(t.TempDir(), "fixture.db")
-			cfg := config.Database{Driver: "sqlite", DSN: dbPath, MaxOpenConns: 1}
-			db, err := database.Open(context.Background(), cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			if err != nil {
-				t.Fatal(err)
-			}
+			db := testutil.NewEmptyDatabase(t)
+			cfg := testutil.DatabaseConfig(t, db)
 			if err := db.AutoMigrate(&model.Host{}, &model.HostCapability{}, &model.KubernetesCluster{}, &model.K3sInstallation{}, &model.K3sInstallationHostLock{}); err != nil {
 				t.Fatal(err)
 			}
@@ -128,7 +122,7 @@ func TestNativeSourceBindingRequiresFailedOwnedNativeInstallationAndIsReadOnly(t
 			}
 			plain, _ := json.Marshal(map[string]any{"input": input})
 			cipher, _ := manager.Encrypt(string(plain), []byte("k3s-installation:"+o.nativeInstallationID))
-			record := model.K3sInstallation{ID: o.nativeInstallationID, Action: "create", Status: "failed", ClusterID: o.nativeClusterID, ProjectID: project, DepartmentID: department, InputCiphertext: cipher, Preview: []byte("{}"), Hosts: []byte("[]")}
+			record := model.K3sInstallation{ExpiresAt: time.Now().Add(time.Hour), ID: o.nativeInstallationID, Action: "create", Status: "failed", ClusterID: o.nativeClusterID, ProjectID: project, DepartmentID: department, InputCiphertext: cipher, Preview: []byte("{}"), Hosts: []byte("[]")}
 			if mode == "running" {
 				record.Status = "running"
 			}
@@ -150,28 +144,17 @@ func TestNativeSourceBindingRequiresFailedOwnedNativeInstallationAndIsReadOnly(t
 				}
 			}
 			if mode == "active-lock" {
-				if err := db.Create(&model.K3sInstallationHostLock{HostID: host.ID, InstallationID: record.ID, ProjectID: record.ProjectID, DepartmentID: record.DepartmentID}).Error; err != nil {
+				if err := db.Create(&model.K3sInstallationHostLock{ExpiresAt: time.Now().Add(time.Hour), HostID: host.ID, InstallationID: record.ID, ProjectID: record.ProjectID, DepartmentID: record.DepartmentID}).Error; err != nil {
 					t.Fatal(err)
 				}
 			}
-			if err := database.Close(db); err != nil {
-				t.Fatal(err)
-			}
-			before, _ := os.ReadFile(dbPath)
-			cfg.DSN, err = readOnlySQLiteDSN(dbPath, filepath.Dir(dbPath))
-			if err != nil {
-				t.Fatal(err)
-			}
+			verifyPreflightUnchanged(t, db, &model.Host{}, &model.HostCapability{}, &model.KubernetesCluster{}, &model.K3sInstallation{}, &model.K3sInstallationHostLock{})
 			binding, err := loadNativeSourceBinding(context.Background(), o, cfg, key, host)
 			if (err == nil) != (mode == "success") {
 				t.Fatalf("安装范围检查错误 %s: %v", mode, err)
 			}
 			if err == nil && (binding.InstallationID != record.ID || binding.Version != b.Version) {
 				t.Fatal("绑定未冻结")
-			}
-			after, _ := os.ReadFile(dbPath)
-			if !bytes.Equal(before, after) {
-				t.Fatal("维护查询修改业务数据库")
 			}
 		})
 	}

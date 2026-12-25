@@ -2,15 +2,15 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -18,12 +18,13 @@ import (
 
 	"github.com/google/uuid"
 
-	"edo/internal/config"
-	"edo/internal/database"
 	"edo/internal/hostcredential"
 	"edo/internal/model"
 	"edo/internal/secret"
 	"edo/internal/sshclient"
+	"edo/internal/testutil"
+
+	"gorm.io/gorm"
 )
 
 func fixtureOptions() options {
@@ -148,11 +149,8 @@ func TestBackupRunRequiresPersistedSudoBeforeConnecting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(o.workingDirectory, "fixture.db")
-	db, err := database.Open(context.Background(), config.Database{Driver: "sqlite", DSN: path, MaxOpenConns: 1}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := testutil.NewEmptyDatabase(t)
+	cfg := testutil.DatabaseConfig(t, db)
 	if err := db.AutoMigrate(&model.Host{}, &model.HostCapability{}); err != nil {
 		t.Fatal(err)
 	}
@@ -163,10 +161,7 @@ func TestBackupRunRequiresPersistedSudoBeforeConnecting(t *testing.T) {
 	if err := db.Create(&model.HostCapability{HostID: host.ID, Kind: model.HostCapabilitySSH, Status: model.HostCapabilityReady}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := database.Close(db); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(o.envFile, []byte("EDO_DATABASE_DRIVER=sqlite\nEDO_DATABASE_DSN="+path+"\nEDO_SECRETS_KEY="+key+"\n"), 0600); err != nil {
+	if err := os.WriteFile(o.envFile, []byte("EDO_DATABASE_DRIVER="+cfg.Driver+"\nEDO_DATABASE_DSN="+cfg.DSN+"\nEDO_SECRETS_KEY="+key+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	stage := ""
@@ -190,25 +185,18 @@ func TestBackupRunRequiresPersistedSudoBeforeConnecting(t *testing.T) {
 	}
 }
 
-func TestSQLiteReadOnlyAddressNeverCreatesMissingDatabase(t *testing.T) {
-	directory := t.TempDir()
-	path := filepath.Join(directory, "fixture.db")
-	if err := os.WriteFile(path, nil, 0600); err != nil {
+func TestPreflightRejectsFileDatabase(t *testing.T) {
+	o := fixtureOptions()
+	o.workingDirectory = t.TempDir()
+	o.envFile = filepath.Join(o.workingDirectory, "runtime.env")
+	if err := os.WriteFile(o.envFile, []byte("EDO_DATABASE_DRIVER=sqlite\nEDO_DATABASE_DSN=missing.db\nEDO_SECRETS_KEY=fixture-only-key\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, dsn := range []string{"fixture.db", "file:" + path, "file://" + path + "?mode=ro"} {
-		value, err := readOnlySQLiteDSN(dsn, directory)
-		if err != nil || !strings.Contains(value, "mode=ro") || !strings.Contains(value, "query_only%281%29") {
-			t.Fatalf("未强制只读: %q %v", value, err)
-		}
+	if _, _, err := readConfiguration(o); err == nil {
+		t.Fatal("预检接受了已移除的数据库驱动")
 	}
-	for _, dsn := range []string{"missing.db", ":memory:", "file::memory:?cache=shared", "file:" + path + "?mode=rw", "file:" + path + "?mode=memory"} {
-		if _, err := readOnlySQLiteDSN(dsn, directory); err == nil {
-			t.Fatalf("接受非持久只读文件: %q", dsn)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(directory, "missing.db")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("创建了缺失数据库")
+	if _, err := os.Stat(filepath.Join(o.workingDirectory, "missing.db")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("预检创建了文件数据库")
 	}
 }
 
@@ -232,14 +220,9 @@ func TestConfigurationOnlyUsesExplicitFileAndRejectsInvalidDriver(t *testing.T) 
 	}
 }
 
-func TestSavedCredentialReadIsBoundToTargetAndDoesNotChangeSQLite(t *testing.T) {
-	directory := t.TempDir()
-	path := filepath.Join(directory, "fixture.db")
-	cfg := config.Database{Driver: "sqlite", DSN: path, MaxOpenConns: 1, MaxIdleConns: 0, ConnMaxLifetime: time.Minute}
-	db, err := database.Open(context.Background(), cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestSavedCredentialReadIsBoundToTargetAndReadOnly(t *testing.T) {
+	db := testutil.NewEmptyDatabase(t)
+	cfg := testutil.DatabaseConfig(t, db)
 	if err := db.AutoMigrate(&model.Host{}, &model.HostCapability{}); err != nil {
 		t.Fatal(err)
 	}
@@ -258,17 +241,7 @@ func TestSavedCredentialReadIsBoundToTargetAndDoesNotChangeSQLite(t *testing.T) 
 	if err := db.Create(&model.HostCapability{HostID: host.ID, Kind: model.HostCapabilitySSH, Status: model.HostCapabilityReady}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := database.Close(db); err != nil {
-		t.Fatal(err)
-	}
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.DSN, err = readOnlySQLiteDSN(path, directory)
-	if err != nil {
-		t.Fatal(err)
-	}
+	verifyPreflightUnchanged(t, db, &model.Host{}, &model.HostCapability{})
 	loaded, bundle, err := loadTarget(context.Background(), o, cfg, key)
 	if err != nil || loaded.ID != host.ID || bundle.Password != "fixture-ssh-password" {
 		t.Fatalf("未按AAD读取固定目标: %v", err)
@@ -280,17 +253,32 @@ func TestSavedCredentialReadIsBoundToTargetAndDoesNotChangeSQLite(t *testing.T) 
 			t.Fatal("目标变化仍可取得凭据")
 		}
 	}
-	after, err := os.ReadFile(path)
-	if err != nil || sha256.Sum256(before) != sha256.Sum256(after) {
-		t.Fatal("只读预检修改了数据库文件")
+	readOnly := db.Begin(&sql.TxOptions{ReadOnly: true})
+	if readOnly.Error != nil {
+		t.Fatal(readOnly.Error)
 	}
-	readOnly, err := database.Open(context.Background(), cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close(readOnly)
+	defer readOnly.Rollback()
 	if err := readOnly.Model(&model.Host{}).Where(&model.Host{ID: host.ID}).Update("name", "must-not-write").Error; err == nil {
 		t.Fatal("只读连接允许写入")
+	}
+}
+
+func verifyPreflightUnchanged(t *testing.T, db *gorm.DB, tables ...any) {
+	t.Helper()
+	for _, table := range tables {
+		snapshot := func() []map[string]any {
+			var rows []map[string]any
+			if err := db.Model(table).Unscoped().Find(&rows).Error; err != nil {
+				t.Fatal(err)
+			}
+			return rows
+		}
+		before := snapshot()
+		t.Cleanup(func() {
+			if !reflect.DeepEqual(before, snapshot()) {
+				t.Errorf("只读预检修改了 %T 数据", table)
+			}
+		})
 	}
 }
 

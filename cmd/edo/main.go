@@ -306,6 +306,10 @@ func runLegacyImport(ctx context.Context, cfg config.Config, logger *slog.Logger
 	if sourceDriver == "" || sourceDSN == "" {
 		return errors.New("请通过 EDO_LEGACY_DATABASE_DRIVER 和 EDO_LEGACY_DATABASE_DSN 配置只读来源数据库")
 	}
+	if sourceDriver != "postgres" && sourceDriver != "mysql" {
+		logger.Error("不支持旧数据来源类型", "operation", "legacy_import_source_driver")
+		return errors.New("旧数据来源仅支持 PostgreSQL 和 MySQL")
+	}
 	if sameDatabase(sourceDriver, sourceDSN, cfg.Database.Driver, cfg.Database.DSN) {
 		return errors.New("旧数据来源数据库不能与 EDO 目标数据库相同")
 	}
@@ -326,14 +330,6 @@ func runLegacyImport(ctx context.Context, cfg config.Config, logger *slog.Logger
 	sourceConfig := cfg.Database
 	sourceConfig.Driver = sourceDriver
 	sourceConfig.DSN = sourceDSN
-	if sourceDriver == "sqlite" {
-		var err error
-		sourceConfig.DSN, err = readOnlySQLiteDSN(sourceDSN)
-		if err != nil {
-			return err
-		}
-		sourceConfig.MaxOpenConns, sourceConfig.MaxIdleConns = 1, 1
-	}
 	source, err := database.Open(ctx, sourceConfig, logger)
 	if err != nil {
 		logger.Error("打开旧数据来源数据库失败", "operation", "legacy_import_source_open", "driver", sourceDriver, "err", err)
@@ -372,52 +368,7 @@ func runLegacyImport(ctx context.Context, cfg config.Config, logger *slog.Logger
 }
 
 func sameDatabase(sourceDriver, sourceDSN, destinationDriver, destinationDSN string) bool {
-	if sourceDriver != destinationDriver {
-		return false
-	}
-	if sourceDriver != "sqlite" {
-		return strings.TrimSpace(sourceDSN) == strings.TrimSpace(destinationDSN)
-	}
-	sourcePath, sourceOK := sqliteFilePath(sourceDSN)
-	destinationPath, destinationOK := sqliteFilePath(destinationDSN)
-	return sourceOK && destinationOK && sourcePath == destinationPath
-}
-
-func sqliteFilePath(dsn string) (string, bool) {
-	value := strings.TrimSpace(dsn)
-	if value == "" || value == ":memory:" || strings.Contains(value, "mode=memory") {
-		return value, value != ""
-	}
-	value = strings.TrimPrefix(value, "file:")
-	if index := strings.IndexByte(value, '?'); index >= 0 {
-		value = value[:index]
-	}
-	absolute, err := filepath.Abs(value)
-	if err != nil {
-		return "", false
-	}
-	return filepath.Clean(absolute), true
-}
-
-func readOnlySQLiteDSN(dsn string) (string, error) {
-	value := strings.TrimSpace(dsn)
-	if value == "" || value == ":memory:" || strings.Contains(value, "mode=memory") {
-		return "", errors.New("SQLite 旧数据来源必须是已有的数据库文件")
-	}
-	if strings.Contains(value, "mode=") && !strings.Contains(value, "mode=ro") {
-		return "", errors.New("SQLite 旧数据来源必须使用只读 mode=ro")
-	}
-	if !strings.HasPrefix(value, "file:") {
-		value = "file:" + value
-	}
-	if !strings.Contains(value, "mode=ro") {
-		separator := "?"
-		if strings.Contains(value, "?") {
-			separator = "&"
-		}
-		value += separator + "mode=ro"
-	}
-	return value, nil
+	return sourceDriver == destinationDriver && strings.TrimSpace(sourceDSN) == strings.TrimSpace(destinationDSN)
 }
 
 func readAdminPassword() (string, error) {
@@ -630,7 +581,7 @@ func runServer(ctx context.Context, cfg config.Config, logger *slog.Logger, runt
 	k3sService := k3s.NewService(resources.Database, secretManager, kubernetesService, accessService, cfg.Runtime).WithConcurrency(cfg.Worker.Concurrency)
 	sshDeploymentService := sshdeploy.NewService(resources.Database, secretManager, cfg.Runtime)
 	hostService := hostmanager.NewService(resources.Database, secretManager, dockerService, kubernetesService)
-	hostService.ConfigureProtectedPaths(localHostProtectedPaths(cfg))
+	hostService.ConfigureProtectedPaths(localHostProtectedPaths())
 	deploymentService := deployment.NewService(
 		resources.Database,
 		dockerService,
@@ -1121,20 +1072,15 @@ func newRepositoryService(
 }
 
 // localHostProtectedPaths 列出"本地主机"终端文件接口禁止访问的目录：加密密钥文件、
-// 数据库连接配置文件所在目录，以及使用 SQLite 时数据库文件本身所在目录。
+// 数据库连接配置文件所在目录。
 // 路径统一转换为绝对路径，与终端文件接口清洗后的路径比较；无法解析的路径直接忽略而不是放行。
-func localHostProtectedPaths(cfg config.Config) []string {
+func localHostProtectedPaths() []string {
 	var sources []string
 	if value := strings.TrimSpace(os.Getenv("EDO_SECRETS_KEY_FILE")); value != "" {
 		sources = append(sources, value)
 	}
 	if value := strings.TrimSpace(os.Getenv("EDO_DATABASE_DSN_FILE")); value != "" {
 		sources = append(sources, value)
-	}
-	if cfg.Database.Driver == "sqlite" {
-		if value := strings.TrimSpace(cfg.Database.DSN); value != "" {
-			sources = append(sources, value)
-		}
 	}
 	paths := make([]string, 0, len(sources))
 	for _, source := range sources {

@@ -12,7 +12,7 @@ import (
 
 // LockUser 必须在调用方事务内使用，与用户删除、调部门及新增个人凭据共享写锁。
 func LockUser(tx *gorm.DB, userID string) (*model.User, error) {
-	// 沿用项目成员锁：SQLite 先取得写锁，其他方言锁定用户行，不改变更新时间。
+	// 沿用项目成员锁，锁定用户行并保留原更新时间。
 	if err := tx.Model(&model.User{}).Where("uuid = ?", userID).
 		UpdateColumn("updated_at", gorm.Expr("updated_at")).Error; err != nil {
 		slog.ErrorContext(tx.Statement.Context, "锁定用户失败", "operation", "user_reference_lock", "user_id", userID, "err", err)

@@ -12,7 +12,7 @@ import (
 
 const MaxSQLBytes = 16 * 1024
 
-// Base64 和加密封装后仍需适配三种数据库共同支持的 TEXT 容量。
+// Base64 和加密封装后仍需适配两种数据库共同支持的 TEXT 容量。
 const maxCheckReportBytes = 32 * 1024
 
 var (

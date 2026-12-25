@@ -7,7 +7,7 @@
 3. 对 EDO 目标库先执行 `edo migrate`。
 4. 设置固定且已备份的 `EDO_SECRETS_KEY`。迁移的配置值会使用该密钥加密，丢失密钥无法恢复。
 
-来源和目标数据库必须不同。来源支持 SQLite、PostgreSQL、MySQL，具体驱动与 DSN 通过以下临时环境变量传入，避免凭据进入命令历史参数：
+来源和目标数据库必须不同，均只支持 PostgreSQL 和 MySQL。用以下临时环境变量传入来源驱动与 DSN，避免凭据进入命令历史。
 
 ```text
 EDO_LEGACY_DATABASE_DRIVER

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -36,7 +37,7 @@ func TestLoadComposeRuntimeUsesCodeDefaultsAndExplicitOverrides(t *testing.T) {
 }
 
 func TestLoadRejectsExplicitEmptyDatabaseConfig(t *testing.T) {
-	t.Setenv("EDO_DATABASE_DRIVER", "sqlite")
+	t.Setenv("EDO_DATABASE_DRIVER", "postgres")
 	t.Setenv("EDO_DATABASE_DSN", "")
 	if _, err := Load(); err == nil {
 		t.Fatal("显式空数据库配置应返回错误")
@@ -92,12 +93,49 @@ func TestLoadRejectsInvalidBoolean(t *testing.T) {
 }
 
 func TestValidateSupportedDatabases(t *testing.T) {
-	for _, driver := range []string{"sqlite", "postgres", "mysql"} {
+	for _, driver := range []string{"postgres", "mysql"} {
 		cfg := validConfig()
 		cfg.Database.Driver = driver
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("数据库 %s 应被支持: %v", driver, err)
 		}
+	}
+}
+
+func TestLoadDoesNotSwitchLegacyFileToDefaultPostgres(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("EDO_CONTAINER_DATA_DIRECTORY", dir)
+	for _, k := range []string{"EDO_DATABASE_DRIVER", "EDO_DATABASE_DSN"} {
+		t.Setenv(k, "")
+		if err := os.Unsetenv(k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := Load()
+	if err != nil || cfg.Database.Driver != "postgres" {
+		t.Fatalf("全新配置应默认使用 PostgreSQL: %v", err)
+	}
+	path := filepath.Join(dir, "edo.db")
+	if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(); err == nil {
+		t.Fatal("不应自动切换旧数据库")
+	}
+	t.Setenv("EDO_DATABASE_DSN", "host=localhost dbname=edo")
+	if _, err := Load(); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "original" {
+		t.Fatal("不应修改原数据文件")
+	}
+}
+
+func TestLoadRejectsRetiredDatabaseDriver(t *testing.T) {
+	t.Setenv("EDO_DATABASE_DRIVER", "sqlite")
+	t.Setenv("EDO_DATABASE_DSN", "data/edo.db")
+	if _, err := Load(); err == nil {
+		t.Fatal("不应打开旧文件或自动切换数据库")
 	}
 }
 
@@ -240,7 +278,7 @@ func validConfig() Config {
 			SessionTTL: time.Hour, CookieName: "edo_session",
 			LoginMaxFailure: 5, LoginWindow: time.Minute,
 		},
-		Database: Database{Driver: "sqlite", DSN: "data/edo.db", MaxOpenConns: 1, MaxIdleConns: 1},
+		Database: Database{Driver: "postgres", DSN: "host=localhost dbname=edo", MaxOpenConns: 1, MaxIdleConns: 1},
 		Redis:    Redis{KeyPrefix: "edo:", Timeout: time.Second},
 		NATS: NATS{
 			Stream:        "edo_tasks",

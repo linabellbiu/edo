@@ -86,12 +86,8 @@ var migratedMySQL = sync.OnceValues(func() (tables []mysqlTemplateTable, resultE
 	return tables, nil
 })
 
-func openMySQLFixture(t testing.TB) (*gorm.DB, error) {
+func openMySQLFixture(t testing.TB, migrate bool) (*gorm.DB, error) {
 	t.Helper()
-	tables, err := migratedMySQL()
-	if err != nil {
-		return nil, err
-	}
 	db, cleanup, err := createMySQLDatabase()
 	if err != nil {
 		return nil, err
@@ -104,6 +100,13 @@ func openMySQLFixture(t testing.TB) (*gorm.DB, error) {
 			t.Errorf("清理 MySQL 测试数据库失败: %v", err)
 		}
 	})
+	if !migrate {
+		return db, nil
+	}
+	tables, err := migratedMySQL()
+	if err != nil {
+		return nil, err
+	}
 	pool, err := db.DB()
 	if err != nil {
 		return nil, err

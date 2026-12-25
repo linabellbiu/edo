@@ -4,20 +4,20 @@ import (
 	"context"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
 	"edo/internal/config"
 	"edo/internal/model"
+
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
 func openGlobalDefaultProjectDatabase(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := Open(context.Background(), config.Database{Driver: "sqlite", DSN: filepath.Join(t.TempDir(), "global-project.db"), MaxOpenConns: 1, MaxIdleConns: 1}, slog.Default())
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestFixedGlobalDefaultProjectUpgrade(t *testing.T) {
 // 外部数据库必须是独立空库；显式选择驱动后缺少配置直接失败。
 func TestGlobalDefaultProjectMigrationOnSelectedDatabase(t *testing.T) {
 	driver := os.Getenv("EDO_TEST_DATABASE_DRIVER")
-	if driver == "" || driver == "sqlite" {
+	if driver == "" {
 		verifyGlobalDefaultProjectUpgrade(t, openGlobalDefaultProjectDatabase(t))
 		return
 	}

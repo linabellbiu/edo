@@ -17,7 +17,7 @@ var errWorkflowMutationFailed = errors.New("保存应用流水线失败，请稍
 
 // lockWorkflowApplication 在名称查询前取得应用写锁，写入不得依赖锁前的名称或版本快照。
 func lockWorkflowApplication(tx *gorm.DB, applicationID string) error {
-	// 沿用用户/项目成员锁：SQLite先取写锁；MySQL no-op零changed rows不能代表不存在。
+	// 沿用项目成员锁。MySQL 的更新行数为零时，记录可能仍然存在。
 	if err := tx.Model(&model.Application{}).Where("uuid = ?", applicationID).
 		UpdateColumn("updated_at", gorm.Expr("updated_at")).Error; err != nil {
 		return err

@@ -5,7 +5,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +14,7 @@ import (
 
 	"edo/internal/config"
 	"edo/internal/model"
+	"edo/internal/testpg"
 )
 
 const assistantMigrationVersion = "202610240068"
@@ -26,17 +26,17 @@ type assistantMigrationFixture struct {
 	action       model.AssistantAction
 }
 
-func TestAssistantSQLiteMigration(t *testing.T) {
-	db := openAssistantMigrationDatabase(t, "sqlite", filepath.Join(t.TempDir(), "assistant.db"))
+func TestAssistantPostgresMigration(t *testing.T) {
+	db := openAssistantMigrationDatabase(t, "postgres", testpg.Empty(t))
 	exerciseAssistantMigration(t, db)
 }
 
 func TestExternalAssistantMigration(t *testing.T) {
 	selected := os.Getenv("EDO_TEST_DATABASE_DRIVER")
 	switch selected {
-	case "", "sqlite", "postgres", "mysql":
+	case "", "postgres", "mysql":
 	default:
-		t.Fatal("数据库测试驱动必须为 sqlite、postgres 或 mysql")
+		t.Fatal("数据库测试驱动必须为 postgres 或 mysql")
 	}
 	for _, item := range []struct{ name, driver, env string }{
 		{"PostgreSQL", "postgres", "EDO_TEST_POSTGRES_DSN"},
@@ -63,11 +63,7 @@ func TestExternalAssistantMigration(t *testing.T) {
 func openAssistantMigrationDatabase(t *testing.T, driver, dsn string) *gorm.DB {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	connections := 1
-	if driver != "sqlite" {
-		// MySQL 的迁移器会在事务之外借用连接，单连接池会阻塞结构迁移。
-		connections = 4
-	}
+	connections := 4
 	db, err := Open(context.Background(), config.Database{
 		Driver: driver, DSN: dsn, MaxOpenConns: connections, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
 	}, logger)

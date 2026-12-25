@@ -15,7 +15,7 @@ import (
 
 func TestDepartmentQueriesExternalDatabases(t *testing.T) {
 	selected := os.Getenv("EDO_TEST_DATABASE_DRIVER")
-	if selected != "" && selected != "sqlite" && selected != "mysql" && selected != "postgres" {
+	if selected != "" && selected != "mysql" && selected != "postgres" {
 		t.Fatal("数据库测试驱动无效")
 	}
 	for _, target := range []struct{ driver, variable string }{

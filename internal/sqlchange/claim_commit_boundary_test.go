@@ -11,14 +11,15 @@ import (
 	"edo/internal/model"
 	"edo/internal/task"
 	"edo/internal/worker"
+
 	"gorm.io/gorm"
 )
 
 var errClaimCommitReplyLost = errors.New("合成认领事务提交回执丢失")
 
-// 测试只包装真实 SQLite 事务；数据提交和查询仍由原 database/sql 连接完成。
+// 测试只包装真实事务；数据提交和查询仍由原 database/sql 连接完成。
 type claimCommitFault struct {
-	db                    *sql.DB
+	db                    *gorm.DB
 	changeID, executionID string
 	injected              atomic.Int32
 	confirmed             bool
@@ -64,9 +65,9 @@ func (tx *claimCommitTx) Commit() error {
 	var execution, change string
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	err = tx.fault.db.QueryRowContext(ctx, "SELECT status FROM sql_change_executions WHERE uuid = ?", tx.fault.executionID).Scan(&execution)
+	err = tx.fault.db.WithContext(ctx).Raw("SELECT status FROM sql_change_executions WHERE uuid = ?", tx.fault.executionID).Row().Scan(&execution)
 	if err == nil {
-		err = tx.fault.db.QueryRowContext(ctx, "SELECT status FROM sql_changes WHERE uuid = ?", tx.fault.changeID).Scan(&change)
+		err = tx.fault.db.WithContext(ctx).Raw("SELECT status FROM sql_changes WHERE uuid = ?", tx.fault.changeID).Row().Scan(&change)
 	}
 	tx.fault.proofErr = err
 	tx.fault.confirmed = err == nil && execution == want && change == want
@@ -88,9 +89,6 @@ func TestSQLChangeClaimRollbackCannotReportTaskSuccess(t *testing.T) {
 func testSQLChangeClaimFailure(t *testing.T, registered, rollback bool) {
 	t.Helper()
 	f := fixture(t)
-	if f.s.db.Dialector.Name() != "sqlite" {
-		t.Skip("此用例只包装独立 SQLite 的真实提交边界")
-	}
 	d := f.approved(t)
 	d, err := f.s.Execute(f.ctx, f.owner, d.Change.ID, ActionInput{ExpectedVersion: d.Change.Version, ConfirmDigest: d.Change.Digest})
 	if err != nil {
@@ -106,7 +104,7 @@ func testSQLChangeClaimFailure(t *testing.T, registered, rollback bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fault := &claimCommitFault{db: db, changeID: d.Change.ID, executionID: record.ID, rollback: rollback}
+	fault := &claimCommitFault{db: base, changeID: d.Change.ID, executionID: record.ID, rollback: rollback}
 	pool := &claimCommitPool{DB: db, fault: fault}
 	wrapped := base.Session(&gorm.Session{NewDB: true, Context: context.Background()})
 	wrapped.Config.ConnPool, wrapped.Statement.ConnPool = pool, pool
@@ -144,7 +142,7 @@ func testSQLChangeClaimFailure(t *testing.T, registered, rollback bool) {
 		executionErr = f.s.HandleExecute(context.Background(), message)
 	}
 	if fault.injected.Load() != 1 || !fault.confirmed || fault.proofErr != nil {
-		t.Fatal("未在真实事务结束并独立回读成功后注入一次失败")
+		t.Fatalf("未在真实事务结束并独立回读成功后注入一次失败: count=%d confirmed=%v err=%v", fault.injected.Load(), fault.confirmed, fault.proofErr)
 	}
 	if f.runner.executions.Load() != 0 {
 		t.Fatal("认领结果不明确时调用了业务 SQL 执行器")

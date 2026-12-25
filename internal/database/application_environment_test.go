@@ -5,28 +5,28 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"edo/internal/config"
 	"edo/internal/model"
+	"edo/internal/testpg"
 )
 
 func TestApplicationEnvironmentMigration(t *testing.T) {
 	selected := os.Getenv("EDO_TEST_DATABASE_DRIVER")
-	if selected != "" && selected != "sqlite" && selected != "mysql" && selected != "postgres" {
+	if selected != "" && selected != "mysql" && selected != "postgres" {
 		t.Fatal("数据库测试驱动无效")
 	}
-	for _, target := range []struct{ driver, env string }{{"sqlite", ""}, {"postgres", "EDO_TEST_POSTGRES_DSN"}, {"mysql", "EDO_TEST_MYSQL_DSN"}} {
+	for _, target := range []struct{ driver, env string }{{"postgres", "EDO_TEST_POSTGRES_DSN"}, {"mysql", "EDO_TEST_MYSQL_DSN"}} {
 		t.Run(target.driver, func(t *testing.T) {
 			if selected != "" && selected != target.driver {
 				t.Skip("当前任务验证其他数据库")
 			}
 			dsn := os.Getenv(target.env)
-			if target.driver == "sqlite" {
-				dsn = filepath.Join(t.TempDir(), "environment.db")
+			if target.driver == "postgres" && selected == "" && dsn == "" {
+				dsn = testpg.Empty(t)
 			} else if dsn == "" {
 				if os.Getenv("EDO_TEST_DATABASE_DRIVER") == target.driver {
 					t.Fatal("已选择真实数据库测试，但连接配置缺失")

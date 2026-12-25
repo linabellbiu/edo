@@ -3,13 +3,10 @@ package database
 import (
 	"context"
 	"log/slog"
-	"path/filepath"
 	"testing"
-	"time"
 
 	"gorm.io/gorm"
 
-	"edo/internal/config"
 	"edo/internal/model"
 )
 
@@ -23,7 +20,7 @@ type legacyKubernetesIdentityRecord struct {
 func (legacyKubernetesIdentityRecord) TableName() string { return "deployment_records" }
 
 func TestKubernetesDeploymentIdentityUpgradePreservesHistory(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{Driver: "sqlite", DSN: filepath.Join(t.TempDir(), "identity.db"), MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute}, slog.Default())
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +28,7 @@ func TestKubernetesDeploymentIdentityUpgradePreservesHistory(t *testing.T) {
 	if err := db.AutoMigrate(&legacyKubernetesIdentityRecord{}); err != nil {
 		t.Fatal(err)
 	}
-	exerciseKubernetesIdentityColumnUpgrade(t, db, "SQLite")
+	exerciseKubernetesIdentityColumnUpgrade(t, db, "Postgres")
 }
 
 // 外部数据库矩阵同时调用本断言，验证真实旧表升级且不回填历史身份。

@@ -94,8 +94,8 @@ curl --fail http://localhost:8080/api/v1/health/ready
 | `EDO_HTTP_BIND` | `0.0.0.0` | Web 监听地址（仅本机代理可设 `127.0.0.1`） |
 | `EDO_HTTP_PORT` | `8080` | Web 对外端口 |
 | `EDO_AUTH_COOKIE_SECURE` | `false` | 启用 HTTPS 代理后改为 `true` |
-| `EDO_COMPOSE_DATABASE_DRIVER` | `postgres` | 首次初始化数据库类型 |
-| `EDO_COMPOSE_DATABASE_DSN` | 留空 | 留空使用内置 PG；外部库或旧 SQLite 填实际 DSN |
+| `EDO_COMPOSE_DATABASE_DRIVER` | `postgres` | 首次可选 `postgres` 或 `mysql` |
+| `EDO_COMPOSE_DATABASE_DSN` | 留空 | 内置 PostgreSQL 留空，外部数据库必须填实际 DSN |
 | `EDO_SECRETS_KEY` | 留空 | 正式 Compose 首次自动生成；已有部署可提供原密钥 |
 
 - **部署文件目录**：默认挂载宿主机 `~/edo/deply` 到容器 `/app/data/edo/deply`，可通过 `EDO_DEPLOY_HOST_DIRECTORY` 修改。
@@ -158,7 +158,7 @@ docker compose run --rm --no-deps --user 0 --entrypoint tar -v "$PWD:/backup" po
 
 ## 数据库 DSN 示例
 
-仅支持首次初始化时选择数据库，不支持运行后跨库切换。
+首次初始化可使用内置 PostgreSQL 或指定外部数据库。原先使用 SQLite 的安装须在升级前自行迁移数据并配置目标连接。EDO 会保留原文件，不会自动搬迁数据。
 
 ```text
 # 外部 PostgreSQL
@@ -166,10 +166,6 @@ postgres://edo:password@postgres.example.com:5432/edo?sslmode=require&TimeZone=A
 
 # 外部 MySQL（服务器需预装 Asia/Shanghai 时区表）
 edo:password@tcp(mysql.example.com:3306)/edo?charset=utf8mb4&parseTime=True&loc=Asia%2FShanghai&tls=true
-
-# 保留原 Compose SQLite
-EDO_COMPOSE_DATABASE_DRIVER=sqlite
-EDO_COMPOSE_DATABASE_DSN=/app/data/edo.db
 ```
 
 ## 主机 SSH 私钥

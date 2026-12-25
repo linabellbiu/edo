@@ -379,7 +379,7 @@ var migrations = []migration{
 			&model.ApplicationDatabase{}, &model.ApplicationDatabaseMigration{}, &model.RepositoryCheckDelivery{})
 	}},
 	{version: "202610240072", up: func(tx *gorm.DB) error {
-		// 扩展状态字段并保留 SQLite 重建表后的索引，不递归调整关联表。
+		// 扩展状态字段并保留索引，不递归调整关联表。
 		migrationDB := tx.Session(&gorm.Session{})
 		migrationConfig := *tx.Config
 		migrationConfig.IgnoreRelationshipsWhenMigrating = true
@@ -600,7 +600,7 @@ func migrateDepartmentScopedUniqueIndexes(tx *gorm.DB) error {
 		if !tx.Migrator().HasTable(item.model) || tx.Migrator().HasIndex(item.model, item.newIndex) {
 			continue
 		}
-		// 使用模型中显式命名的组合索引，让 GORM 为 SQLite、PostgreSQL 和 MySQL
+		// 使用模型中显式命名的组合索引，让 GORM 为 PostgreSQL 和 MySQL
 		// 分别生成正确的标识符引用与建索引语句。
 		if err := tx.Migrator().CreateIndex(item.model, item.newIndex); err != nil {
 			return fmt.Errorf("创建%s部门唯一索引失败: %w", item.description, err)
@@ -853,16 +853,7 @@ func migrateApplicationWorkflowsOneToMany(tx *gorm.DB) error {
 	}
 	legacyApplication := &legacyApplicationWorkflowTemplateColumn{}
 	if tx.Migrator().HasTable(legacyApplication) && tx.Migrator().HasColumn(legacyApplication, "WorkflowTemplateID") {
-		var err error
-		if tx.Dialector.Name() == "sqlite" {
-			// GORM 的 SQLite DropColumn 会重建 applications，入站外键会阻止删除
-			// 原表。当前 SQLite 已原生支持 DROP COLUMN，先移除旧字段索引即可原位完成。
-			if err = tx.Exec(`DROP INDEX IF EXISTS "idx_applications_workflow_template_id"`).Error; err == nil {
-				err = tx.Exec(`ALTER TABLE "applications" DROP COLUMN "workflow_template_id"`).Error
-			}
-		} else {
-			err = tx.Migrator().DropColumn(legacyApplication, "WorkflowTemplateID")
-		}
+		err := tx.Migrator().DropColumn(legacyApplication, "WorkflowTemplateID")
 		if err != nil {
 			return fmt.Errorf("移除应用唯一流水线方案字段失败: %w", err)
 		}
@@ -895,8 +886,7 @@ func (nullableReleasePlanExecutionItemWorkflowColumn) TableName() string {
 	return "release_plan_execution_items"
 }
 
-// GORM 的 SQLite Migrator 删除列时需要从模型 Schema 中解析字段；直接传表名会
-// 触发空 Schema。这个最小旧模型只用于安全移除已经退出正式 Application 模型的列。
+// 用旧模型定位已经退出正式 Application 模型的列。
 type legacyApplicationWorkflowTemplateColumn struct {
 	WorkflowTemplateID string `gorm:"column:workflow_template_id;type:varchar(36);not null;default:''"`
 }
@@ -922,7 +912,7 @@ func (legacyDeploymentRecordEnvironmentColumn) TableName() string {
 }
 
 // 这些仅用于先创建可回填的 NULL 列。回填完成后，迁移会依据正式模型收紧为
-// NOT NULL；不能直接用正式模型 AddColumn，否则非空 SQLite 表会拒绝新增列。
+// NOT NULL；不能直接用正式模型 AddColumn，否则非空表可能拒绝新增列。
 type nullableDeploymentPlanExecutionColumns struct {
 	ComposeYAML  *string `gorm:"type:text"`
 	DockerConfig *string `gorm:"type:text"`
@@ -1003,7 +993,7 @@ func migrateBuildExecutionConfig(tx *gorm.DB) error {
 }
 
 // addBackfilledNotNullColumn 使用“先允许 NULL、回填历史行、再收紧约束”的顺序，
-// 同时兼容 SQLite 重建表、PostgreSQL ALTER COLUMN 和 MySQL MODIFY COLUMN。
+// 同时兼容 PostgreSQL ALTER COLUMN 和 MySQL MODIFY COLUMN。
 // 正式结构不保留数据库默认值，后续零值仍由 Go 显式写入。
 func addBackfilledNotNullColumn(
 	tx *gorm.DB,
@@ -1078,7 +1068,7 @@ func migrateRepositoryAPICredential(tx *gorm.DB) error {
 
 func migrateDeploymentPlanLifecycle(tx *gorm.DB) error {
 	// deleted_at 保持 NULL 表示可见方案；不为历史行制造删除时间，也不为
-	// SQLite、PostgreSQL 或 MySQL 的时间列配置字面量默认值。
+	// PostgreSQL 或 MySQL 的时间列配置字面量默认值。
 	if err := addColumns(tx, &model.DeploymentPlan{}, []string{"DeletedAt"}); err != nil {
 		return err
 	}
@@ -1086,7 +1076,7 @@ func migrateDeploymentPlanLifecycle(tx *gorm.DB) error {
 }
 
 func migrateDeploymentIdempotency(tx *gorm.DB) error {
-	// 历史发布及非流水线发布保持 NULL；SQLite、PostgreSQL 和 MySQL 的唯一索引
+	// 历史发布及非流水线发布保持 NULL；PostgreSQL 和 MySQL 的唯一索引
 	// 都允许多条 NULL，因此无需制造无法追溯的历史幂等标识。
 	if err := addColumns(tx, &model.DeploymentRecord{}, []string{"IdempotencyKey"}); err != nil {
 		return err
@@ -1141,7 +1131,7 @@ func migrateRepositoryObservationWatchSchema(tx *gorm.DB) error {
 		}
 	}
 	// 下一版本会按多流水线维度重建监听游标；这里不能用已经包含 workflow_id
-	// 的正式模型 AutoMigrate 非空旧表，否则 SQLite 会在新增 NOT NULL 列时失败。
+	// 的正式模型 AutoMigrate 非空旧表，否则可能在新增 NOT NULL 列时失败。
 	return nil
 }
 
@@ -1214,7 +1204,7 @@ func migrateDeploymentPlanTargets(tx *gorm.DB) error {
 }
 
 func migrateSSHDeploymentTargets(tx *gorm.DB) error {
-	// 旧版本的 SQLite 表可能保留与当前模型不同的列约束。这里仅添加本次功能需要的列，
+	// 旧表可能保留与当前模型不同的列约束。这里仅添加本次功能需要的列，
 	// 避免 AutoMigrate 重建整表时因历史脏数据或旧默认值导致升级失败。
 	if err := addColumns(tx, &model.DeploymentTarget{}, []string{
 		"EnvironmentID", "HostID", "WorkingDirectory",
@@ -1397,7 +1387,7 @@ func migrateDeploymentEnvironmentFields(tx *gorm.DB) error {
 	if err := migrateDockerSSHCredentialColumn(tx); err != nil {
 		return err
 	}
-	// 仅补新增字段，避免 SQLite 因历史字段类型差异重建整表。
+	// 仅补新增字段，保留历史字段类型。
 	columns := []struct {
 		model any
 		field string
@@ -1421,25 +1411,19 @@ func migrateLegacyDeploymentEnvironmentColumns(tx *gorm.DB) error {
 	// 旧列没有默认值，若只从 Go 模型删除它，升级后的数据库会拒绝所有不再写入
 	// environment 的发布目标和发布记录，因此必须从物理表结构中一并移除。
 	columns := []struct {
-		value         any
-		index         string
-		dropIndexSQL  string
-		dropColumnSQL string
-		label         string
+		value any
+		index string
+		label string
 	}{
 		{
-			value:         &legacyDeploymentTargetEnvironmentColumn{},
-			index:         "idx_deployment_targets_environment",
-			dropIndexSQL:  `DROP INDEX IF EXISTS "idx_deployment_targets_environment"`,
-			dropColumnSQL: `ALTER TABLE "deployment_targets" DROP COLUMN "environment"`,
-			label:         "部署目标",
+			value: &legacyDeploymentTargetEnvironmentColumn{},
+			index: "idx_deployment_targets_environment",
+			label: "部署目标",
 		},
 		{
-			value:         &legacyDeploymentRecordEnvironmentColumn{},
-			index:         "idx_deployment_records_environment",
-			dropIndexSQL:  `DROP INDEX IF EXISTS "idx_deployment_records_environment"`,
-			dropColumnSQL: `ALTER TABLE "deployment_records" DROP COLUMN "environment"`,
-			label:         "发布记录",
+			value: &legacyDeploymentRecordEnvironmentColumn{},
+			index: "idx_deployment_records_environment",
+			label: "发布记录",
 		},
 	}
 	for _, column := range columns {
@@ -1451,17 +1435,6 @@ func migrateLegacyDeploymentEnvironmentColumns(tx *gorm.DB) error {
 			return err
 		}
 		if !exists {
-			continue
-		}
-		if tx.Dialector.Name() == "sqlite" {
-			// 当前 SQLite 已支持原生 DROP COLUMN。原位删除可避免 GORM 重建表时
-			// 受到入站外键影响，并完整保留现有发布审计记录及其索引。
-			if err := tx.Exec(column.dropIndexSQL).Error; err != nil {
-				return fmt.Errorf("删除%s旧环境索引失败: %w", column.label, err)
-			}
-			if err := tx.Exec(column.dropColumnSQL).Error; err != nil {
-				return fmt.Errorf("删除%s旧环境字段失败: %w", column.label, err)
-			}
 			continue
 		}
 		if tx.Migrator().HasIndex(column.value, column.index) {
@@ -1480,9 +1453,6 @@ func migrateDockerSSHCredentialColumn(tx *gorm.DB) error {
 	const column = "ssh_credential_ciphertext"
 	if !tx.Migrator().HasColumn(&model.DockerEndpoint{}, column) {
 		switch tx.Dialector.Name() {
-		case "sqlite":
-			// SQLite 给已有表新增非空列时必须提供默认值；该默认值仅属于旧库升级结构。
-			return tx.Exec("ALTER TABLE docker_endpoints ADD COLUMN ssh_credential_ciphertext text NOT NULL DEFAULT ''").Error
 		case "mysql", "postgres":
 			// 先允许 NULL，避免已有连接记录导致新增非空列失败，随后统一回填并收紧约束。
 			if err := tx.Exec("ALTER TABLE docker_endpoints ADD COLUMN ssh_credential_ciphertext text NULL").Error; err != nil {
@@ -1514,7 +1484,7 @@ func migrateReleasePlanning(tx *gorm.DB) error {
 		if err := tx.Migrator().RenameTable("release_plans", "deployment_plans"); err != nil {
 			return err
 		}
-		// PostgreSQL 和 SQLite 改表名后会保留旧索引名；先同步索引名，避免新发布计划表创建同名索引失败。
+		// PostgreSQL 改表名后会保留旧索引名；先同步索引名，避免新发布计划表创建同名索引失败。
 		for _, suffix := range []string{"name", "kind", "is_active", "created_by"} {
 			oldName, newName := "idx_release_plans_"+suffix, "idx_deployment_plans_"+suffix
 			if !tx.Migrator().HasIndex("deployment_plans", oldName) {

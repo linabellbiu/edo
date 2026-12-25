@@ -232,44 +232,10 @@ func readConfiguration(o options) (config.Database, string, error) {
 	}
 	switch cfg.Driver {
 	case "postgres", "mysql":
-	case "sqlite":
-		cfg.DSN, err = readOnlySQLiteDSN(cfg.DSN, o.workingDirectory)
-		if err != nil {
-			return cfg, "", err
-		}
 	default:
 		return cfg, "", errors.New("数据库类型无效")
 	}
 	return cfg, values["EDO_SECRETS_KEY"], nil
-}
-
-func readOnlySQLiteDSN(dsn, workingDirectory string) (string, error) {
-	path, query, _ := strings.Cut(strings.TrimPrefix(dsn, "file:"), "?")
-	values, err := url.ParseQuery(query)
-	if err != nil || path == "" || strings.Contains(path, ":memory:") || (values.Get("mode") != "" && values.Get("mode") != "ro") {
-		return "", errors.New("SQLite 连接不支持只读预检")
-	}
-	if strings.HasPrefix(path, "//") {
-		u, err := url.Parse("file:" + path)
-		if err != nil || u.Host != "" {
-			return "", errors.New("SQLite 文件地址无效")
-		}
-		path, err = url.PathUnescape(u.EscapedPath())
-		if err != nil {
-			return "", errors.New("SQLite 文件地址无效")
-		}
-	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(workingDirectory, path)
-	}
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return "", errors.New("SQLite 数据文件不存在或不可用")
-	}
-	// 只保留文件地址，不能让应用 DSN 中的可写模式或其他 PRAGMA 放宽只读保护。
-	u := url.URL{Scheme: "file", Path: path}
-	u.RawQuery = url.Values{"mode": {"ro"}, "_pragma": {"query_only(1)"}}.Encode()
-	return u.String(), nil
 }
 
 func loadTarget(ctx context.Context, o options, cfg config.Database, key string) (model.Host, sshclient.Bundle, error) {

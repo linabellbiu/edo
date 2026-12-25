@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -15,9 +14,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"edo/internal/config"
-	"edo/internal/database"
 )
 
 func backupFixtureOptions() backupStopOptions {
@@ -152,21 +148,13 @@ func TestBackupStopShellValidatesBeforeStopAndPreservesFailedScene(t *testing.T)
 						t.Fatal(err)
 					}
 					databasePath := filepath.Join(server, "db", "state.db")
-					db, err := database.Open(context.Background(), config.Database{Driver: "sqlite", DSN: databasePath, MaxOpenConns: 1}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+					// K3s 的原始数据文件只按字节归档，独立于 EDO 的数据库驱动。
+					fixture, err := os.ReadFile("testdata/k3s-state.bin")
 					if err != nil {
 						t.Fatal(err)
 					}
-					if err := db.Exec("CREATE TABLE backup_fixture (id INTEGER PRIMARY KEY, value TEXT NOT NULL)").Error; err != nil {
-						t.Fatal(err)
-					}
-					if err := db.Exec("INSERT INTO backup_fixture(id,value) VALUES(1,?)", "fixture-data").Error; err != nil {
-						t.Fatal(err)
-					}
-					if err := database.Close(db); err != nil {
-						t.Fatal(err)
-					}
-					expectedDatabase, err = os.ReadFile(databasePath)
-					if err != nil {
+					expectedDatabase = fixture
+					if err := os.WriteFile(databasePath, fixture, 0600); err != nil {
 						t.Fatal(err)
 					}
 					token := filepath.Join(server, "token")

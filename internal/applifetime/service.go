@@ -151,12 +151,7 @@ func deadlines(start time.Time, term string) (*time.Time, *time.Time, error) {
 
 func lockApplication(tx *gorm.DB, projectID, applicationID string) (model.Application, error) {
 	var app model.Application
-	// 与应用启停和删除使用同一行写锁。SQLite 在首次读取前取得写锁。
-	if tx.Dialector.Name() == "sqlite" {
-		if err := tx.Model(&model.Application{}).Where("project_id = ? AND uuid = ?", projectID, applicationID).UpdateColumn("updated_at", gorm.Expr("updated_at")).Error; err != nil {
-			return app, err
-		}
-	}
+	// 与应用启停和删除使用同一行写锁。
 	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("uuid", "project_id", "department_id", "name", "is_active").Take(&app, "project_id = ? AND uuid = ?", projectID, applicationID).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		err = ErrNotFound

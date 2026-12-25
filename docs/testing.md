@@ -3,8 +3,8 @@
 ## 测试分层
 
 - **单元测试**：使用 `internal/testutil.NewSQLMock`（`go-sqlmock`）验证参数校验、默认值与错误分支。
-- **业务集成测试**：使用真实 SQLite 或 MySQL 8.4（`EDO_TEST_BUSINESS_DRIVER` 切换，默认 SQLite），每用例独立数据库与完整权限回调。
-- **数据库兼容与迁移测试**：`internal/database` 在独立空库上分别验证 SQLite、PostgreSQL 18、MySQL 8.4 的全新建库、重复迁移与升级。
+- **业务集成测试**：使用真实 PostgreSQL 18 或 MySQL 8.4（`EDO_TEST_BUSINESS_DRIVER` 切换，默认 PostgreSQL），每用例独立数据库与完整权限回调。
+- **数据库兼容与迁移测试**：`internal/database` 在独立空库上分别验证 PostgreSQL 18 和 MySQL 8.4 的全新建库、重复迁移与升级。
 - **Docker 链路测试**：验证真实构建、缓存、发布与停止回收（`EDO_TEST_DOCKER_INTEGRATION=1` / `EDO_TEST_DOCKER_STOP=1`）。
 
 ## CI 流水线
@@ -13,8 +13,8 @@
 
 `.github/workflows/ci.yml` 包含五类独立任务，汇总到 `test` 门禁检查：
 
-1. **业务测试**：SQLite 与 MySQL 分别并行运行核心、基础设施、流水线、HTTP 接口、Kubernetes 和仓库测试（`-race`，单包超时 20m）。HTTP 接口按同一正则的匹配与补集分成两组。临时 MySQL 使用上限为 2 GiB 的内存盘，仍为每个用例单独建库。
-2. **真实数据库**：SQLite、PostgreSQL 18、MySQL 8.4 迁移、升级与行标识测试。
+1. **业务测试**：PostgreSQL 与 MySQL 分别并行运行核心、基础设施、流水线、HTTP 接口、Kubernetes 和仓库测试（`-race`，单包超时 20m）。HTTP 接口按同一正则的匹配与补集分成两组。临时业务库使用上限为 2 GiB 的内存盘，仍为每个用例单独建库。
+2. **真实数据库**：PostgreSQL 18 和 MySQL 8.4 迁移、升级与行标识测试。
 3. **Go 检查**：`go vet`、全量构建、Docker 打包契约测试与 `mage_file.go` 检查。
 4. **前端**：Node 回归测试、类型检查与生产构建。
 5. **Docker**：真实构建、缓存与发布链路回归。
@@ -36,10 +36,18 @@ bash website/container/test.sh
 
 ## 本地常用验证命令
 
-基础回归（无需外部数据库）：
+基础回归需要一个独立、可丢弃的 PostgreSQL 18 实例。测试管理连接只能指向该实例的 `postgres` 库，需要建库权限。每个用例创建独立随机库，结束后清理。以下示例假设本地测试实例已为当前用户配置认证。
 
 ```sh
-go test -race -count=1 -timeout=20m ./...
+export EDO_TEST_POSTGRES_ADMIN_DSN='postgresql://edo@127.0.0.1:5432/postgres?sslmode=disable'
+
+# 可选加速。在全新的测试实例上预迁移一次，测试期间不要占用模板连接。
+createdb --maintenance-db="$EDO_TEST_POSTGRES_ADMIN_DSN" edo_test_template
+EDO_DATABASE_DRIVER=postgres EDO_DATABASE_DSN="${EDO_TEST_POSTGRES_ADMIN_DSN%/*}/edo_test_template?sslmode=disable" \
+  EDO_SECRETS_KEY="$(openssl rand -base64 32)" go run ./cmd/edo migrate
+export EDO_TEST_POSTGRES_TEMPLATE=edo_test_template
+
+go test -race -p 2 -count=1 -timeout=20m ./...
 go vet ./...
 go vet -tags mage mage_file.go
 node --test web/tests/*.test.mjs
@@ -51,7 +59,7 @@ npm run build --prefix web
 MySQL 业务集成（需独立可丢弃 MySQL 8.4 及管理 DSN `EDO_TEST_MYSQL_ADMIN_DSN`）：
 
 ```sh
-EDO_TEST_BUSINESS_DRIVER=mysql go test -race -p 2 -count=1 -timeout=20m ./...
+EDO_TEST_BUSINESS_DRIVER=mysql go test -race -p 2 -count=1 -timeout=20m $(go list ./... | grep -v '^edo/internal/database$')
 ```
 
 外部数据库迁移与行标识测试（**必须使用独立空库，切勿指向开发或生产库**）：

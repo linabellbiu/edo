@@ -212,7 +212,7 @@ func openAccountTestDatabase(t *testing.T, name string) *gorm.DB {
 	t.Helper()
 	db, err := testutil.OpenDatabase(t)
 	if err != nil {
-		t.Fatalf("打开 SQLite 失败: %v", err)
+		t.Fatalf("打开测试数据库 失败: %v", err)
 	}
 	t.Cleanup(func() { _ = database.Close(db) })
 	if err := database.Migrate(context.Background(), db); err != nil {

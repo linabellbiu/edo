@@ -44,6 +44,14 @@ prepare_deployment_directory() {
   fi
 }
 
+if [ "${1:-}" != --deployment-directory-only ]; then
+  case "${EDO_DATABASE_DRIVER:-postgres}" in
+    postgres) ;;
+    mysql) [ -n "${EDO_DATABASE_DSN:-}" ] || fail '使用 MySQL 时必须填写数据库连接配置' ;;
+    *) fail '数据库仅支持 PostgreSQL 和 MySQL' ;;
+  esac
+fi
+
 prepare_deployment_directory
 # 已有安装升级目录映射时单独使用，不读取或修改数据库、密钥及初始化标记。
 if [ "${1:-}" = --deployment-directory-only ]; then
@@ -67,7 +75,7 @@ done
 
 # 旧 SQLite 不自动迁入 PostgreSQL，已有数据库或初始化记录也不允许静默补生密钥。
 if [ -s "$data/edo.db" ] && [ "${EDO_DATABASE_DRIVER:-postgres}" = postgres ] && [ -z "${EDO_DATABASE_DSN:-}" ]; then
-  fail '检测到已有 SQLite 数据，请恢复原数据库配置；不支持自动切换数据库'
+  fail '检测到已有 SQLite 数据，请先将数据迁移至 PostgreSQL 或 MySQL，不会自动切换数据库'
 fi
 if postgres_data_present "$data/postgres"; then
   fail '检测到原目录中的 PostgreSQL 数据，请保留原数据挂载或明确恢复备份，不自动改用新数据库卷'

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
 	"edo/internal/model"
@@ -193,7 +194,7 @@ func TestRetryLetsUserChooseHistoryArtifactsPerBuildNode(t *testing.T) {
 	assertSkippedNodeArtifact(t, db, chosen.ID, "build-api", olderAPI.ID)
 	assertSkippedNodeArtifact(t, db, chosen.ID, "build-web", olderWeb.ID)
 	var jobs int64
-	if err := db.Model(&model.Job{}).Where("payload LIKE ?", "%"+chosen.ID+"%").Count(&jobs).Error; err != nil || jobs != 0 {
+	if err := db.Model(&model.Job{}).Where(datatypes.JSONQuery("payload").Equals(chosen.ID, "pipeline_run_id")).Count(&jobs).Error; err != nil || jobs != 0 {
 		t.Fatalf("沿用制品后仍创建了构建任务: count=%d err=%v", jobs, err)
 	}
 	// 同一构建节点只能选一个；其他版本的制品不属于该固定版本。

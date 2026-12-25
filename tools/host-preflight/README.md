@@ -16,7 +16,7 @@ go build -o /tmp/edo-host-preflight ./tools/host-preflight
   --expect-fingerprint '<已核验的完整 SHA256 指纹>'
 ```
 
-支持 PostgreSQL、MySQL 与现有 SQLite 文件，只读取环境文件中的数据库和加密密钥配置。SQLite 相对路径严格按 `--working-directory` 解析，不会创建缺失数据库；使用只读 URI、`query_only` 和只读事务。目标 UUID、IP、端口、用户、完整指纹及启用状态任一不符即退出，不能临时提供密码或替换密钥。
+支持 PostgreSQL 和 MySQL。仅读取指定环境文件中的数据库连接与加密密钥，在只读事务中查询主机信息。目标 UUID、IP、端口、用户、完整指纹及启用状态任一不符即退出，不能临时提供密码或替换密钥。
 
 SSH 凭据只在服务器进程内存及必要的 SSH/sudo 标准输入中使用，不输出、不写文件。非 root 需要已保存 sudo 授权；不修改 sudoers 或禁用认证策略。固定脚本不接受外部脚本、命令或 Docker 地址；Docker 只访问所选主机的 `/var/run/docker.sock`，不继承 Context、TLS 或远端 daemon 环境。
 

@@ -2,16 +2,14 @@ package database
 
 import (
 	"log/slog"
-	"path/filepath"
 	"testing"
 	"time"
 
-	"edo/internal/config"
 	"edo/internal/model"
 )
 
 func TestProjectResourceAssociationMigrationPreservesExistingOwnership(t *testing.T) {
-	db, err := Open(t.Context(), config.Database{Driver: "sqlite", DSN: filepath.Join(t.TempDir(), "resource-association-upgrade.db"), MaxOpenConns: 1, MaxIdleConns: 1}, slog.Default())
+	db, err := Open(t.Context(), emptyPostgresConfig(t), slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}

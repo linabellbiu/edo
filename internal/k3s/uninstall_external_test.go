@@ -19,19 +19,23 @@ import (
 	"edo/internal/testutil"
 )
 
-// 三库验证真实 JSON 路径等值和过滤后分页；Mock 不能替代数据库方言验证。
+// 双库验证真实 JSON 路径等值和过滤后分页；Mock 不能替代数据库方言验证。
 func TestUninstallHistoryHostFilterExternalDatabases(t *testing.T) {
 	selected := os.Getenv("EDO_TEST_DATABASE_DRIVER")
-	if selected != "" && selected != "sqlite" && selected != "postgres" && selected != "mysql" {
+	if selected != "" && selected != "postgres" && selected != "mysql" {
 		t.Fatal("数据库测试驱动无效")
 	}
-	for _, target := range []struct{ driver, variable string }{{"sqlite", ""}, {"postgres", "EDO_TEST_POSTGRES_DSN"}, {"mysql", "EDO_TEST_MYSQL_DSN"}} {
+	fixtureDriver := os.Getenv("EDO_TEST_BUSINESS_DRIVER")
+	if fixtureDriver == "" {
+		fixtureDriver = "postgres"
+	}
+	for _, target := range []struct{ driver, variable string }{{"postgres", "EDO_TEST_POSTGRES_DSN"}, {"mysql", "EDO_TEST_MYSQL_DSN"}} {
 		t.Run(target.driver, func(t *testing.T) {
 			if selected != "" && selected != target.driver {
 				t.Skip("当前任务验证其他数据库")
 			}
 			var db *gorm.DB
-			if target.driver == "sqlite" {
+			if selected == "" && os.Getenv(target.variable) == "" && target.driver == fixtureDriver {
 				db = testutil.NewDatabase(t)
 			} else {
 				dsn := os.Getenv(target.variable)

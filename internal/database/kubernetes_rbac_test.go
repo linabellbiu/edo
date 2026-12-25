@@ -4,16 +4,13 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"path/filepath"
 	"testing"
-	"time"
 
-	"edo/internal/config"
 	"edo/internal/model"
 )
 
 func TestKubernetesRBACMigrationCreatesNoAutomaticAuthorization(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{Driver: "sqlite", DSN: filepath.Join(t.TempDir(), "rbac.db"), MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}

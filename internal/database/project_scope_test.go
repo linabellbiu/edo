@@ -4,17 +4,15 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"path/filepath"
 	"testing"
-	"time"
 
-	"edo/internal/config"
 	"edo/internal/model"
+
 	"gorm.io/gorm"
 )
 
 func TestProjectScopeCRUDAndDerivedRecords(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{Driver: "sqlite", DSN: filepath.Join(t.TempDir(), "projects.db"), MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute}, slog.Default())
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +75,7 @@ func TestProjectScopeCRUDAndDerivedRecords(t *testing.T) {
 }
 
 func TestProjectSchemaDoesNotAdoptHistoricalResources(t *testing.T) {
-	db, err := Open(context.Background(), config.Database{Driver: "sqlite", DSN: filepath.Join(t.TempDir(), "upgrade.db"), MaxOpenConns: 1, MaxIdleConns: 1, ConnMaxLifetime: time.Minute}, slog.Default())
+	db, err := Open(context.Background(), emptyPostgresConfig(t), slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}

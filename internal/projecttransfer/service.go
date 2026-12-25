@@ -211,7 +211,7 @@ func checkProjects(tx *gorm.DB, plan *Plan, lock bool) error {
 	slices.Sort(ids)
 	var projects []model.Project
 	if lock {
-		// 先写后读取得 SQLite 写锁，也防止两个项目之间相向移动的锁顺序不同。
+		// 先按固定顺序加锁，避免两个项目之间相向移动的锁顺序不同。
 		for _, id := range ids {
 			if err := tx.Model(&model.Project{}).Where("uuid = ?", id).UpdateColumn("updated_at", gorm.Expr("updated_at")).Error; err != nil {
 				return err

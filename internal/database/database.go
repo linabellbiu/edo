@@ -8,16 +8,12 @@ import (
 	"io"
 	"log"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
-	gormsqlite "gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
-	moderncsqlite "modernc.org/sqlite"
 
 	"edo/internal/config"
 )
@@ -101,14 +97,6 @@ func Close(db *gorm.DB) error {
 
 func makeDialector(cfg config.Database) (gorm.Dialector, *sql.DB, error) {
 	switch cfg.Driver {
-	case "sqlite":
-		dsn, err := sqliteDSN(cfg.DSN)
-		if err != nil {
-			return nil, nil, err
-		}
-		return pureGoSQLiteDialector{
-			Dialector: &gormsqlite.Dialector{DriverName: "sqlite", DSN: dsn},
-		}, nil, nil
 	case "postgres":
 		return postgresDialector(cfg.DSN)
 	case "mysql":
@@ -119,7 +107,7 @@ func makeDialector(cfg config.Database) (gorm.Dialector, *sql.DB, error) {
 }
 
 func logConnectionFailure(ctx context.Context, logger *slog.Logger, operation, driver string, err error) {
-	if driver != "sqlite" && driver != "postgres" && driver != "mysql" {
+	if driver != "postgres" && driver != "mysql" {
 		driver = "invalid"
 	}
 	// 驱动解析错误及其 cause 可能含完整 DSN；只记录原错误类型和安全分类。
@@ -137,60 +125,6 @@ func logConnectionFailure(ctx context.Context, logger *slog.Logger, operation, d
 		attributes = append(attributes, "reason", "canceled")
 	}
 	logger.ErrorContext(ctx, "数据库连接操作失败", attributes...)
-}
-
-type pureGoSQLiteDialector struct {
-	*gormsqlite.Dialector
-}
-
-func (pureGoSQLiteDialector) Translate(err error) error {
-	var sqliteErr *moderncsqlite.Error
-	if !errors.As(err, &sqliteErr) {
-		return err
-	}
-	switch sqliteErr.Code() {
-	case 1555, 2067:
-		return gorm.ErrDuplicatedKey
-	case 787:
-		return gorm.ErrForeignKeyViolated
-	default:
-		return err
-	}
-}
-
-func sqliteDSN(dsn string) (string, error) {
-	if dsn == ":memory:" {
-		return dsn + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)", nil
-	}
-	if strings.HasPrefix(dsn, "file:") {
-		return appendSQLitePragmas(dsn, false), nil
-	}
-	dir := filepath.Dir(dsn)
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return "", fmt.Errorf("创建 SQLite 数据目录失败: %w", err)
-	}
-	return appendSQLitePragmas("file:"+dsn, true), nil
-}
-
-func appendSQLitePragmas(dsn string, wal bool) string {
-	separator := "?"
-	if strings.Contains(dsn, "?") {
-		separator = "&"
-	}
-	pragmas := make([]string, 0, 3)
-	if !strings.Contains(dsn, "_pragma=foreign_keys") {
-		pragmas = append(pragmas, "_pragma=foreign_keys(1)")
-	}
-	if !strings.Contains(dsn, "_pragma=busy_timeout") {
-		pragmas = append(pragmas, "_pragma=busy_timeout(5000)")
-	}
-	if wal && !strings.Contains(dsn, "_pragma=journal_mode") {
-		pragmas = append(pragmas, "_pragma=journal_mode(WAL)")
-	}
-	if len(pragmas) == 0 {
-		return dsn
-	}
-	return dsn + separator + strings.Join(pragmas, "&")
 }
 
 type logWriter struct {
