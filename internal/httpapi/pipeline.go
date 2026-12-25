@@ -121,6 +121,7 @@ type buildPlanRequest struct {
 }
 
 type registryRequest struct {
+	ExpectedUpdatedAt time.Time              `json:"expected_updated_at"`
 	Name              string                 `json:"name" binding:"required,max=128"`
 	Provider          model.RegistryProvider `json:"provider" binding:"required,max=24"`
 	Endpoint          string                 `json:"endpoint" binding:"max=1024"`
@@ -699,13 +700,38 @@ func (h pipelineHandler) createRegistry(c *gin.Context) {
 	c.JSON(http.StatusCreated, gin.H{"image_registry": imageRegistryResponse{ImageRegistry: *registry, HasCredential: registry.CredentialCiphertext != ""}})
 }
 
-func (h pipelineHandler) testRegistry(c *gin.Context) {
+func (h pipelineHandler) updateRegistry(c *gin.Context) {
 	var request registryRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
+		h.logger.Warn("修改镜像仓库参数无效", "operation", "image_registry_update_bind", "resource_id", c.Param("id"), "err", err)
 		writeError(c, http.StatusBadRequest, "invalid_image_registry", pipeline.ErrInvalidRegistry.Error())
 		return
 	}
-	if err := h.service.TestRegistry(pipelineRequestContext(c), toRegistryInput(request)); err != nil {
+	registry, err := h.service.UpdateRegistry(pipelineRequestContext(c), c.Param("id"), request.ExpectedUpdatedAt, toRegistryInput(request))
+	if err != nil {
+		h.writeError(c, "image_registry_update", err)
+		return
+	}
+	setAuditResourceID(c, registry.ID)
+	c.JSON(http.StatusOK, gin.H{"image_registry": imageRegistryResponse{ImageRegistry: *registry, HasCredential: registry.CredentialCiphertext != ""}})
+}
+
+func (h pipelineHandler) testRegistry(c *gin.Context) {
+	var request registryRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		h.logger.Warn("测试镜像仓库参数无效", "operation", "image_registry_test_bind", "resource_id", c.Param("id"), "err", err)
+		writeError(c, http.StatusBadRequest, "invalid_image_registry", pipeline.ErrInvalidRegistry.Error())
+		return
+	}
+	ctx, input := pipelineRequestContext(c), toRegistryInput(request)
+	var err error
+	if id := c.Param("id"); id != "" {
+		setAuditResourceID(c, id)
+		err = h.service.TestRegistryEdit(ctx, id, request.ExpectedUpdatedAt, input)
+	} else {
+		err = h.service.TestRegistry(ctx, input)
+	}
+	if err != nil {
 		h.writeError(c, "image_registry_test", err)
 		return
 	}
@@ -903,6 +929,12 @@ func (h pipelineHandler) writeError(c *gin.Context, operation string, err error)
 		writeError(c, http.StatusBadRequest, "invalid_release_plan", err.Error())
 	case errors.Is(err, pipeline.ErrReleasePlanExecutionTemporarilyFailed):
 		writeError(c, http.StatusServiceUnavailable, "release_plan_execution_unavailable", err.Error())
+	case errors.Is(err, pipeline.ErrRegistryNotFound):
+		writeError(c, http.StatusNotFound, "image_registry_not_found", pipeline.ErrRegistryNotFound.Error())
+	case errors.Is(err, pipeline.ErrRegistryChanged):
+		writeError(c, http.StatusConflict, "image_registry_changed", pipeline.ErrRegistryChanged.Error())
+	case errors.Is(err, pipeline.ErrRegistryCredentialRequired):
+		writeError(c, http.StatusBadRequest, "image_registry_credential_required", pipeline.ErrRegistryCredentialRequired.Error())
 	case errors.Is(err, pipeline.ErrRegistryLoginFailed):
 		writeError(c, http.StatusUnprocessableEntity, "image_registry_login_failed", pipeline.ErrRegistryLoginFailed.Error())
 	case errors.Is(err, pipeline.ErrRegistryConnectionFailed):

@@ -62,7 +62,7 @@ func TestPermissionCatalogContainsOnlyImplementedCapabilities(t *testing.T) {
 		"application.read", "application.create", "application.update", "application.delete", "application.execute", PermissionApplicationAssign,
 		"workflow.read", "workflow.create", "workflow.update", "workflow.delete", "workflow.execute",
 		"build_plan.read", "build_plan.create", "build_plan.update", "build_plan.delete",
-		"image_registry.read", "image_registry.create", "image_registry.execute",
+		"image_registry.read", "image_registry.create", "image_registry.update", "image_registry.execute",
 		"deployment_plan.read", "deployment_plan.create", "deployment_plan.update", "deployment_plan.delete",
 		"release_plan.read", "release_plan.create", "release_plan.update", "release_plan.delete", "release_plan.execute",
 		"pipeline_run.read", "pipeline_run.execute", "artifact.read", "artifact.create")

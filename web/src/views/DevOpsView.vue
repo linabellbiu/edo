@@ -104,7 +104,7 @@ function consumeDeliveryRequest(){
 interface Repository extends ResourceRecord{id:string;name:string;provider:string;clone_url:string;default_branch:string;is_active:boolean;auth_type:string;username?:string;allow_insecure_http:boolean;has_credential?:boolean;credential_id?:string;api_credential_id?:string}
 interface BuildPlan extends ResourceRecord{id:string;name:string;kind:'dockerfile'|'script';description:string;script?:string;dockerfile_path?:string;context_path:string;working_directory:string;artifact_path?:string;runtime_image?:string;image_registry_id?:string;pull:boolean;cache_enabled:boolean;build_args:Record<string,string>;environment_variables:Record<string,string>;timeout_seconds:number;is_active:boolean;created_at:string;updated_at:string;image_registry?:Registry}
 type RegistryProvider='harbor'|'docker_hub'|'generic'
-interface Registry extends ResourceRecord{id:string;name:string;provider:RegistryProvider;endpoint:string;namespace:string;has_credential:boolean;is_active:boolean}
+interface Registry extends ResourceRecord{id:string;name:string;provider:RegistryProvider;endpoint:string;namespace:string;username?:string;allow_insecure_http:boolean;has_credential:boolean;is_active:boolean;updated_at:string}
 interface Artifact extends ResourceRecord{id:string;application_id:string;build_run_id:string;pipeline_run_id?:string;kind:'oci_image'|'file_bundle';status:'available'|'expired'|'corrupt';name:string;original_name?:string;media_type?:string;digest:string;size_bytes:number;storage_kind:'local_file'|'registry'|'docker_daemon';image_ref?:string;created_at:string;updated_at:string}
 interface ApplicationWorkflow extends PipelineWorkflow{workflow_template?:{id:string;name:string}}
 interface WorkflowSource {id:string;application_id:string;revision:number}
@@ -260,6 +260,14 @@ const formSection=computed(()=>creatingApplicationRepository.value?'repositories
 const formEditingID=computed(()=>creatingApplicationRepository.value?'':editingID.value)
 const buildForm=reactive({name:'',kind:'dockerfile' as 'dockerfile'|'script',description:'',script:'',dockerfile_path:'Dockerfile',context_path:'.',working_directory:'.',artifact_path:'',runtime_image:DEFAULT_RUNTIME_IMAGE,image_registry_id:'',target_stage:'',platform:'linux/amd64',pull:false,cache_enabled:true,timeout_seconds:1800})
 const registryForm=reactive({name:'',provider:'generic' as RegistryProvider,endpoint:'https://',namespace:'',username:'',credential:'',allow_insecure_http:false})
+const originalRegistry=ref<Registry>()
+const registryCredentialRequired=computed(()=>{
+ const original=originalRegistry.value
+ return Boolean(original?.has_credential && (original.provider!==registryForm.provider
+  || (original.username||'')!==registryForm.username.trim()
+  || (registryForm.provider!=='docker_hub' && original.endpoint!==registryForm.endpoint.trim().replace(/\/$/,''))))
+})
+const missingRegistryCredential=computed(()=>registryCredentialRequired.value&&!registryForm.credential)
 const buildPlanNameError=computed(()=>{
  // 与服务端 strings.TrimSpace 和 validResourceName 一致，按 Unicode 字符计数。
  const name=buildForm.name.replace(/^\p{White_Space}+|\p{White_Space}+$/gu,'')
@@ -1638,7 +1646,10 @@ async function refresh(){
  resourceLoadingScope=primaryReadRequested?scope:'';loading.value=true
  if(!primaryReadRequested)resourceLoadedScope=''
  // 每类数据独立回填；页面主体不等待候选项、运行资源或其他区域。
- const requests=new Map(Object.entries(resourceReaders).filter(([key])=>key!=='pipeline-runs'||section!=='release-plans'||view!=='runs').map(([key,read])=>[key,read()]))
+ const requests=new Map(Object.entries(resourceReaders).filter(([key])=>{
+  if(section==='image-registries')return key===section
+  return key!=='pipeline-runs'||section!=='release-plans'||view!=='runs'
+ }).map(([key,read])=>[key,read()]))
  try{
   if(section==='release-plans'&&view==='runs')await loadRunPage()
   else await requests.get(section)
@@ -1715,6 +1726,7 @@ function parseVariableText(source:string,label:string){
 }
 function resetForms(){
  initialRepositoryForm=undefined
+ originalRegistry.value=undefined
  workflowDraftOpen.value=false
  workflowDraft.value=undefined
 	 credentialCreation.open=false
@@ -1777,6 +1789,7 @@ function repositoryCredentialSaved(credential:Credential){
 function edit(row:ResourceRecord){
  if(saving.value||testing.value||!canOpenResourceForm(true))return
  if(props.section==='applications'&&!ownsApplication(row as Application))return
+ if(props.section==='image-registries'&&(!row.id||!row.updated_at||row.project_id!==auth.user?.project_id))return
  resetResourceForm()
  editingID.value=String(row.id)
  selectedWorkflowTemplateID.value=''
@@ -1789,6 +1802,12 @@ function edit(row:ResourceRecord){
   const item=row as Repository
 	  Object.assign(repoForm,{name:item.name,provider:item.provider,clone_url:item.clone_url,default_branch:item.default_branch,auth_type:item.auth_type,username:item.username||'',credential_id:item.credential_id||'',api_credential_id:item.api_credential_id||'',allow_insecure_http:item.allow_insecure_http})
   initialRepositoryForm={...repoForm}
+ }
+ if(props.section==='image-registries'){
+  const item=row as Registry
+  originalRegistry.value={...item}
+  Object.assign(registryForm,{name:item.name,provider:item.provider,endpoint:item.provider==='docker_hub'?'':item.endpoint,
+   namespace:item.namespace,username:item.username||'',credential:'',allow_insecure_http:item.allow_insecure_http})
  }
  if(props.section==='build-plans'){
   const item=row as BuildPlan
@@ -1821,6 +1840,7 @@ async function createSavedApplicationWorkflowDraft(app:Application|undefined,dra
 }
 async function save(){
  if(saving.value||testing.value||credentialCreation.open||workflowDraftOpen.value||!formOpen.value||!canUseResourceForm())return
+ if(missingRegistryCredential.value)return
  if(formSection.value==='repositories'&&repositoryAuthError.value)return
  const draft=formSection.value==='applications'?workflowDraft.value:undefined
  if(draft&&!canDraftWorkflow.value){message.error(t('applicationForm.draftUnavailable'));return}
@@ -1877,7 +1897,9 @@ async function save(){
    method=editingID.value?'put':'post'
   }
   if(props.section==='image-registries'){
-   endpoint='/image-registries';payload=registryRequestPayload()
+   endpoint=registryEndpoint()
+   method=resourceID?'put':'post'
+   payload=registryRequestPayload()
   }
   const creatingDeliveryApplication=section==='applications'&&!editingID.value&&!appForm.workflow_template_id&&!draft
   const response=await client[method](endpoint,payload,request.options)
@@ -1975,7 +1997,13 @@ function removeApplicationWorkflow(workflow:ApplicationWorkflow){
 }
 function registryProviderLabel(provider:RegistryProvider){return ({harbor:'Harbor',docker_hub:'Docker Hub',generic:'通用 Registry'} as const)[provider]||provider}
 function registryEndpointLabel(registry:Registry){return registry.provider==='docker_hub'?'docker.io（系统固定）':registry.endpoint}
-function registryRequestPayload(){return {...registryForm,endpoint:dockerHubRegistry.value?'':registryForm.endpoint,allow_insecure_http:dockerHubRegistry.value?false:registryForm.allow_insecure_http,credential:registryForm.credential||null}}
+function registryEndpoint(){return formEditingID.value?'/image-registries/'+encodeURIComponent(formEditingID.value):'/image-registries'}
+function registryRequestPayload(){
+ return {...registryForm,endpoint:dockerHubRegistry.value?'':registryForm.endpoint,
+  allow_insecure_http:dockerHubRegistry.value?false:registryForm.allow_insecure_http,
+  credential:registryForm.credential||null,
+  ...(originalRegistry.value?{expected_updated_at:originalRegistry.value.updated_at}:{})}
+}
 type ArtifactRequestKind='list'|'upload'|'download'
 const artifactRequests=new Map<ArtifactRequestKind,AbortController>()
 const artifactIdentity=computed(()=>JSON.stringify([auth.user?.id,auth.user?.department_id,auth.user?.project_id,auth.user?.is_superuser,planExecutionSelectedProject.value,props.section]))
@@ -2191,7 +2219,18 @@ async function testRepository(){
  }catch(error){if(request.current())message.error(apiErrorMessage(error))}finally{finishResourceFormRequest(request.controller)}
 }
 async function testStoredRepository(repository:Repository){repositoryTestingID.value=repository.id;try{const result=await client.post<RefResult>(`/repositories/${repository.id}/test`,undefined,{timeout:35000});message.success(`连接成功：${result.data.branches?.length||0} 个分支，${result.data.tags?.length||0} 个标签`);await refresh()}catch(error){message.error(apiErrorMessage(error))}finally{repositoryTestingID.value=''}}
-async function testRegistry(){if(testing.value||saving.value||!formOpen.value||!canUseResourceForm()||!auth.canAny(['image_registry.execute']))return;const request=startResourceFormRequest('image_registry.execute'),payload=registryRequestPayload(),snapshot=JSON.stringify(payload);testing.value=true;registryTested.value=false;try{await client.post('/image-registries/test',payload,{...request.options,timeout:35000});if(!request.current()||snapshot!==JSON.stringify(registryRequestPayload()))return;registryTested.value=true;message.success('镜像仓库登录成功')}catch(error){if(request.current()&&snapshot===JSON.stringify(registryRequestPayload()))message.error(apiErrorMessage(error))}finally{finishResourceFormRequest(request.controller)}}
+async function testRegistry(){
+ if(testing.value||saving.value||missingRegistryCredential.value||!formOpen.value||!canUseResourceForm()||!auth.canAny(['image_registry.execute']))return
+ const request=startResourceFormRequest('image_registry.execute'),payload=registryRequestPayload(),snapshot=JSON.stringify(payload)
+ testing.value=true;registryTested.value=false
+ try{
+  await client.post(registryEndpoint()+'/test',payload,{...request.options,timeout:35000})
+  if(!request.current()||snapshot!==JSON.stringify(registryRequestPayload()))return
+  registryTested.value=true
+ }catch(error){
+  if(request.current()&&snapshot===JSON.stringify(registryRequestPayload()))message.error(apiErrorMessage(error))
+ }finally{finishResourceFormRequest(request.controller)}
+}
 async function action(path:string){try{await client.post(path,undefined,{timeout:35000});await refresh()}catch(error){message.error(apiErrorMessage(error))}}
 function canStopRun(run:Run){return ['detected','ready','blocked','awaiting_approval','running'].includes(run.status)}
 function confirmStopRun(run:Run){
@@ -3287,7 +3326,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 <div v-else-if="props.section!=='release-plans'" class="resource-section-stack">
  <div class="vben-card resources-list-card">
   <PageToolbar><ResourceLoadStatus :errors="resourceStatusErrors" :pending="resourceStatusPending" :labels="resourceLabels" @retry="retryResourceReads" /><a-button :loading="loading" @click="refresh"><RefreshCw :size="15"/>刷新</a-button><a-button v-if="canCreate" type="primary" @click="create"><Plus :size="15"/>新建</a-button></PageToolbar>
-  <ResourceTable :rows="activeRows" :columns="activeColumns" :loading="loading&&!activeRows.length" :active-row-key="activeResourceID">
+  <ResourceTable :class="{'registry-table':props.section==='image-registries'}" :rows="activeRows" :columns="activeColumns" :loading="loading&&!activeRows.length" :active-row-key="activeResourceID">
    <template #cell-sync_status="{value}"><a-tag :color="value==='changed'?'warning':value==='synced'?'success':'default'">{{ value }}</a-tag></template>
    <template #cell-provider="{value}"><a-tag>{{ registryProviderLabel(value as RegistryProvider) }}</a-tag></template>
    <template #cell-endpoint="{row}">{{ registryEndpointLabel(row as Registry) }}</template>
@@ -3297,6 +3336,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
    <template #cell-description="{value}"><span :title="String(value||'')">{{ value||'—' }}</span></template>
    <template #cell-timeout_seconds="{value}">{{ value }} 秒</template>
    <template #actions="{row}">
+    <a-button v-if="props.section==='image-registries'&&canUpdate" size="small" :disabled="saving||testing" @click="edit(row)">{{ t('planList.edit') }}</a-button>
     <ResourceRowActions v-if="props.section==='repositories'" :more="canUpdate||canDelete" :loading="resourceMutationID===String(row.id)">
      <a-button v-if="canExecute" type="link" :loading="repositoryTestingID===String(row.id)" :disabled="Boolean(repositoryTestingID)&&repositoryTestingID!==String(row.id)" @click="testStoredRepository(row as Repository)">测试</a-button>
      <template #more>
@@ -3467,7 +3507,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 ><template #toolbar-status><ResourceLoadStatus :errors="resourceStatusErrors" :pending="resourceStatusPending" :labels="resourceLabels" @retry="retryResourceReads" /></template></ReleasePlanWorkspace>
 
 </template>
-<a-drawer :open="formOpen" :title="creatingApplicationRepository?t('applicationForm.createRepository'):createOnly?t('resourceCreate.'+props.section):props.section==='applications'?(editingID?'编辑应用':'创建应用'):(editingID?'编辑配置':'新建配置')" width="min(700px, 100vw)" :closable="!saving&&!testing" :mask-closable="!saving&&!testing" :keyboard="!saving&&!testing" @close="closeForm"><a-form layout="vertical">
+<a-drawer :open="formOpen" :title="formSection==='image-registries' ? t(editingID?'registryEdit.title':'resourceCreate.image-registries') : creatingApplicationRepository?t('applicationForm.createRepository'):createOnly?t('resourceCreate.'+props.section):props.section==='applications'?(editingID?'编辑应用':'创建应用'):(editingID?'编辑配置':'新建配置')" width="min(700px, 100vw)" :closable="!saving&&!testing" :mask-closable="!saving&&!testing" :keyboard="!saving&&!testing" @close="closeForm"><a-form layout="vertical">
 <template v-if="formSection==='applications'">
  <section class="application-form-section">
   <header><strong>应用信息</strong></header>
@@ -3594,7 +3634,9 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
   <a-form-item v-else class="span2" label="地址" required><a-input v-model:value="registryForm.endpoint" placeholder="例如 https://registry.cn-shenzhen.aliyuncs.com"/><small class="field-hint">填写 OCI Registry 服务地址，不要填写具体镜像仓库或镜像名称。</small></a-form-item>
   <a-form-item label="命名空间" required><a-input v-model:value="registryForm.namespace" :placeholder="dockerHubRegistry?'用户名或组织名':'例如 linabellbiu'"/></a-form-item>
   <a-form-item label="用户名"><a-input v-model:value="registryForm.username"/></a-form-item>
-  <a-form-item class="span2" label="密码或 Token"><a-input-password v-model:value="registryForm.credential"/></a-form-item>
+  <a-form-item class="span2" label="密码或 Token" :required="registryCredentialRequired" :validate-status="missingRegistryCredential?'error':undefined" :help="missingRegistryCredential?t('registryEdit.credentialRequired'):undefined">
+   <a-input-password v-model:value="registryForm.credential" autocomplete="new-password" :placeholder="originalRegistry?.has_credential&&!registryCredentialRequired?t('registryEdit.keepCredential'):undefined"/>
+  </a-form-item>
   <a-checkbox v-if="!dockerHubRegistry" v-model:checked="registryForm.allow_insecure_http">允许 HTTP（仅可信内网）</a-checkbox>
  </div>
  <a-alert v-if="registryTested" type="success" show-icon message="镜像仓库登录测试成功"/>
@@ -3604,8 +3646,8 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
  <div class="drawer-actions">
   <a-button :disabled="saving||testing" @click="closeForm">{{ creatingApplicationRepository?t('applicationForm.backToApplication'):'取消' }}</a-button>
   <a-button v-if="formSection==='repositories'&&auth.canAny(['repository.execute'])" :loading="testing" :disabled="saving||!!repositoryAuthError" @click="testRepository">测试连接</a-button>
-  <a-button v-if="formSection==='image-registries'&&canExecute" :loading="testing" :disabled="saving" @click="testRegistry">测试登录</a-button>
-  <a-button v-if="canSaveCurrent" type="primary" :loading="saving" :disabled="testing||(formSection==='repositories'&&!!repositoryAuthError)" @click="save">保存</a-button>
+  <a-button v-if="formSection==='image-registries'&&canExecute" :loading="testing" :disabled="saving||missingRegistryCredential" @click="testRegistry">测试登录</a-button>
+  <a-button v-if="canSaveCurrent" type="primary" :loading="saving" :disabled="testing||missingRegistryCredential||(formSection==='repositories'&&!!repositoryAuthError)" @click="save">保存</a-button>
  </div>
 </template>
 </a-drawer>
@@ -3802,6 +3844,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 .lifecycle-command-output{max-height:420px;margin:0;overflow:auto;padding:12px;border-radius:9px;color:var(--edo-text);background:#111827;font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word}
 .release-plan-resource-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;color:var(--edo-muted);font-size:11px}.release-plan-resource-toolbar :deep(.ant-btn),.release-plan-resource-actions :deep(.ant-btn){display:inline-flex;align-items:center;gap:5px}.release-plan-resource-list{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}.release-plan-resource-item{min-width:0;padding:13px;border:1px solid var(--edo-border);border-radius:12px;background:var(--edo-surface-soft)}.release-plan-resource-item>header{display:grid;align-items:center;grid-template-columns:36px minmax(0,1fr) auto;gap:10px}.release-plan-resource-copy{min-width:0}.release-plan-resource-copy strong,.release-plan-resource-copy small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.release-plan-resource-copy strong{font-size:13px}.release-plan-resource-copy small{margin-top:2px;color:var(--edo-muted);font-size:10px}.release-plan-resource-item>dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin:11px 0 0}.release-plan-resource-item>dl>div{min-width:0;padding:8px 9px;border-radius:8px;background:var(--edo-surface)}.release-plan-resource-item dt{color:var(--edo-muted);font-size:9px}.release-plan-resource-item dd{overflow:hidden;margin:3px 0 0;text-overflow:ellipsis;white-space:nowrap;font-size:11px}.release-plan-resource-actions{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin-top:10px}.release-plan-resource-permission,.release-plan-resource-hint{color:var(--edo-muted);font-size:10px}.release-plan-resource-hint{display:block;margin-top:9px}
 .resource-section-stack{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+.resources-list-card :deep(.registry-table .table-scroll){border-bottom:1px solid var(--edo-border)}
 .build-form-section,.application-form-section{margin-bottom:16px;padding:15px 15px 0;border:1px solid var(--edo-border);border-radius:12px;background:var(--edo-surface-soft)}.build-form-section>header,.application-form-section>header{margin-bottom:13px}.build-form-section>header strong,.build-form-section>header small,.application-form-section>header strong,.application-form-section>header small{display:block}.build-form-section>header strong,.application-form-section>header strong{font-size:14px}.build-form-section>header small,.application-form-section>header small{margin-top:3px;color:var(--edo-muted);font-size:11px}.resource-picker{display:flex;align-items:stretch;gap:8px}.resource-picker :deep(.ant-select){min-width:0;flex:1}.resource-create{width:34px;flex:0 0 34px;padding:0}.build-advanced{margin-bottom:12px;border:1px solid var(--edo-border);border-radius:12px;background:var(--edo-surface-soft)}.build-advanced :deep(.ant-collapse-header){align-items:center!important}.build-advanced :deep(.ant-collapse-content-box){padding-top:4px!important}.build-advanced-title{display:flex;align-items:baseline;gap:9px}.build-advanced-title small,.field-hint{color:var(--edo-muted);font-size:11px}.field-hint{display:block;margin-top:5px}.build-form-section :deep(.ant-alert),.application-form-section :deep(.ant-alert){margin-bottom:16px}
 .application-workflow-association>header{display:flex;align-items:center;justify-content:space-between;gap:12px}.application-workflow-association>header .workflow-association-heading{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.workflow-association-count{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:20px;padding:0 7px;border-radius:10px;background:var(--edo-primary-soft);color:var(--edo-primary);font-size:12px;font-weight:500}.workflow-association-list{display:grid;gap:8px;margin-bottom:14px}.workflow-association-add{margin-top:12px;padding-top:12px;border-top:1px solid var(--edo-border)}.workflow-association-add>header{display:flex;align-items:center;gap:8px;margin-bottom:10px;font-size:13px}.workflow-association-add>header>.ant-btn{margin-left:auto}.application-workflow-association>header>.ant-btn{display:inline-flex;align-items:center;gap:4px;flex-shrink:0}.workflow-association-add :deep(.ant-form-item){margin-bottom:12px}.workflow-association-item{display:grid;min-width:0;align-items:center;grid-template-columns:34px minmax(0,1fr) auto;gap:9px;padding:9px;border:1px solid var(--edo-border);border-radius:10px;background:var(--edo-surface)}.workflow-association-icon{display:grid;width:34px;height:34px;place-items:center;border-radius:9px;color:var(--edo-primary);background:var(--edo-primary-soft)}.workflow-association-icon svg{width:17px}.workflow-association-copy{min-width:0}.workflow-association-copy strong,.workflow-association-copy small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.workflow-association-copy strong{font-size:13px}.workflow-association-copy small{margin-top:2px;color:var(--edo-muted);font-size:11px}.workflow-association-actions{display:flex;align-items:center;gap:6px}.workflow-association-actions :deep(.ant-tag){margin-inline-end:0}.workflow-association-actions :deep(.ant-btn){display:inline-flex;align-items:center;gap:4px}.workflow-association-actions svg{width:13px}.workflow-association-empty{margin-bottom:16px;padding:15px;border:1px dashed var(--edo-border);border-radius:10px;color:var(--edo-muted);background:var(--edo-surface);text-align:center}.application-workflow-association .resource-picker :deep(.ant-btn){display:inline-flex;align-items:center;gap:5px}.application-workflow-association .resource-picker svg{width:14px}@media(max-width:560px){.workflow-association-item{grid-template-columns:34px minmax(0,1fr)}.workflow-association-actions{grid-column:2;flex-wrap:wrap}}
 .image-path-preview{margin:0 0 16px;overflow-wrap:anywhere;color:var(--edo-muted);font-size:12px;line-height:1.6}.image-path-preview code{color:inherit;background:transparent;font-size:inherit}.application-deployment-icon{display:grid;width:30px;height:30px;place-items:center;border-radius:8px;color:var(--edo-primary);background:var(--edo-primary-soft)}.application-deployment-icon svg{width:15px}.application-deployment-state{display:grid;min-width:70px;grid-template-columns:7px auto;align-items:center;column-gap:5px;color:#949aa5}.application-deployment-state>i{width:6px;height:6px;border-radius:50%;background:currentColor}.application-deployment-state strong{font-size:10px;white-space:nowrap}.application-deployment-state time{grid-column:1/-1;margin-top:2px;color:var(--edo-muted);font-size:9px;white-space:nowrap}.application-deployment-state.tone-info{color:#4f7df3}.application-deployment-state.tone-success{color:#2ab573}.application-deployment-state.tone-warning{color:#dfa126}.application-deployment-state.tone-danger{color:#ed5965}.application-deployment-state.is-live>i{animation:application-pulse 2s ease-out infinite}.application-deployment-icon.kind-compose{color:#1677ff;background:color-mix(in srgb,#1677ff 10%,var(--edo-surface))}.application-deployment-icon.kind-kubernetes{color:#326ce5;background:color-mix(in srgb,#326ce5 10%,var(--edo-surface))}.application-deployment-icon.kind-script{color:#596273;background:color-mix(in srgb,#596273 10%,var(--edo-surface))}

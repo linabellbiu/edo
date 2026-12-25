@@ -333,6 +333,8 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	protected.POST("/workflows/deployment-script/check", requirePermission(deps.Access, deps.Logger, "workflow.update"), pipelineAPI.checkDeploymentScript)
 	protected.GET("/image-registries", requirePermission(deps.Access, deps.Logger, "image_registry.read"), pipelineAPI.listRegistries)
 	protected.POST("/image-registries", auditAction(deps.Audits, deps.Logger, "image_registry.create", "image_registry"), requirePermission(deps.Access, deps.Logger, "image_registry.create"), pipelineAPI.createRegistry)
+	protected.PUT("/image-registries/:id", auditAction(deps.Audits, deps.Logger, "image_registry.update", "image_registry"), requirePermission(deps.Access, deps.Logger, "image_registry.update"), pipelineAPI.updateRegistry)
+	protected.POST("/image-registries/:id/test", auditAction(deps.Audits, deps.Logger, "image_registry.test", "image_registry"), requirePermission(deps.Access, deps.Logger, "image_registry.read"), requirePermission(deps.Access, deps.Logger, "image_registry.execute"), pipelineAPI.testRegistry)
 	protected.GET("/image-registries/:id/deployment-options", requirePermission(deps.Access, deps.Logger, "image_registry.read"), requirePermission(deps.Access, deps.Logger, "image_registry.execute"), pipelineAPI.deploymentRegistryOptions)
 	protected.POST("/image-registries/test", auditAction(deps.Audits, deps.Logger, "image_registry.test", "image_registry"), requirePermission(deps.Access, deps.Logger, "image_registry.execute"), pipelineAPI.testRegistry)
 	protected.POST("/deployment-plans/script/check", requireAnyPermission(deps.Access, deps.Logger, "deployment_plan.create", "deployment_plan.update"), pipelineAPI.checkDeploymentScript)

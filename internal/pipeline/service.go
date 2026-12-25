@@ -839,14 +839,11 @@ func (s *Service) CreateRegistry(ctx context.Context, actorID string, input Regi
 	if err != nil {
 		return nil, err
 	}
-	credentialCiphertext := ""
-	if input.Credential != nil && *input.Credential != "" {
-		credentialCiphertext, err = s.secrets.Encrypt(*input.Credential, []byte("image_registry:"+input.Name+":credential"))
-		if err != nil {
-			return nil, fmt.Errorf("加密镜像仓库凭据失败: %w", err)
-		}
+	credentialCiphertext, err := s.encryptRegistryCredential(input)
+	if err != nil {
+		return nil, err
 	}
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	registry := &model.ImageRegistry{
 		ID: uuid.NewString(), Name: input.Name, Provider: input.Provider, Endpoint: strings.TrimSuffix(parsed.String(), "/"),
 		Namespace: input.Namespace, Username: input.Username, CredentialCiphertext: credentialCiphertext,
@@ -861,12 +858,27 @@ func (s *Service) CreateRegistry(ctx context.Context, actorID string, input Regi
 	return registry, nil
 }
 
+func (s *Service) encryptRegistryCredential(input RegistryInput) (string, error) {
+	if input.Credential == nil || *input.Credential == "" {
+		return "", nil
+	}
+	ciphertext, err := s.secrets.Encrypt(*input.Credential, []byte("image_registry:"+input.Name+":credential"))
+	if err != nil {
+		return "", fmt.Errorf("加密镜像仓库凭据失败: %w", err)
+	}
+	return ciphertext, nil
+}
+
 // TestRegistry 使用与创建相同的配置校验，但不会持久化配置或凭据。
 func (s *Service) TestRegistry(ctx context.Context, input RegistryInput) error {
 	input, parsed, err := normalizeRegistryInput(input)
 	if err != nil {
 		return err
 	}
+	return testRegistryLogin(ctx, input, parsed)
+}
+
+func testRegistryLogin(ctx context.Context, input RegistryInput, parsed *url.URL) error {
 	tlsConfig := registryconfig.TLSEnabled
 	if parsed.Scheme == "http" {
 		tlsConfig = registryconfig.TLSDisabled

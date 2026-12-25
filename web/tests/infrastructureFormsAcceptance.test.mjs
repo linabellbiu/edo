@@ -172,6 +172,55 @@ test('镜像仓库执行权限不能替代创建权限',async t=>{
   assert.equal(writes(h).length,0)
 })
 
+const savedRegistry={id:'registry-a',project_id:'project-a',name:'项目仓库',provider:'generic',endpoint:'https://registry.example',namespace:'team',username:'robot',has_credential:true,allow_insecure_http:false,updated_at:'2026-12-24T10:15:12.123456Z'}
+
+test('镜像仓库编辑保留关联和原始版本，保存无需执行权限',async t=>{
+  const h=registryDrawer(t,['image_registry.read','image_registry.update'])
+  h.state.edit({...savedRegistry,project_id:'another-project'})
+  assert.equal(h.state.formOpen.value,false)
+  h.state.edit(savedRegistry)
+  assert.equal(h.state.formOpen.value,true)
+  assert.equal(h.state.registryForm.username,'robot')
+  assert.equal(h.state.registryForm.credential,'')
+  h.state.registries.value=[{...savedRegistry,updated_at:'2026-12-24T10:20:00Z'}]
+  h.state.registryForm.name='新名称'
+  await h.state.testRegistry()
+  await h.state.save()
+  assert.deepEqual(writes(h).map(r=>[r.method,r.path,r.options.headers['X-EDO-Project-ID']]),[['put','/image-registries/registry-a','project-a']])
+  const {body}=writes(h)[0]
+  assert.equal(body.credential,null)
+  assert.equal(body.expected_updated_at,savedRegistry.updated_at)
+  assert.equal(body.name,'新名称')
+  assert.equal(h.state.formOpen.value,false)
+})
+
+test('镜像仓库编辑测试使用原仓库，更改地址后只允许使用新密码',async t=>{
+  const h=registryDrawer(t,['image_registry.read','image_registry.update','image_registry.execute'])
+  h.state.edit(savedRegistry)
+  await h.state.testRegistry()
+  assert.equal(writes(h)[0].path,'/image-registries/registry-a/test')
+  assert.equal(writes(h)[0].body.credential,null)
+  h.state.registryForm.endpoint='https://other.example'
+  await vue.nextTick()
+  assert.equal(h.state.registryTested.value,false)
+  assert.equal(h.state.missingRegistryCredential.value,true)
+  await h.state.testRegistry()
+  await h.state.save()
+  assert.equal(writes(h).length,1)
+  h.state.registryForm.credential='synthetic-replacement'
+  await h.state.save()
+  assert.equal(writes(h)[1].body.credential,'synthetic-replacement')
+  assert.equal(h.state.registryForm.credential,'')
+})
+
+test('镜像仓库只有创建与执行权限时不能进入编辑或覆盖原仓库',t=>{
+  const h=registryDrawer(t,['image_registry.read','image_registry.create','image_registry.execute'])
+  h.state.closeForm()
+  h.state.edit(savedRegistry)
+  assert.equal(h.state.formOpen.value,false)
+  assert.equal(h.state.editingID.value,'')
+})
+
 test('Docker Hub 登录测试可选，地址固定且不允许 HTTP，修改字段清除测试结果后仍可保存',async t=>{
   const h=registryDrawer(t,['image_registry.read','image_registry.create','image_registry.execute'])
   Object.assign(h.state.registryForm,{name:'镜像仓库',provider:'docker_hub',endpoint:'https://not-used.example',namespace:'team',username:'test-user',credential:'synthetic-registry-token',allow_insecure_http:true})
