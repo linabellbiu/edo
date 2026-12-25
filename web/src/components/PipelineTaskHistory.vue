@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { GitBranch } from 'lucide-vue-next'
 import client from '@/api/client'
 import { apiErrorMessage } from '@/api/resources'
-import { pipelineRunProgress, pipelineTriggerKey } from '@/utils/pipelineRunProgress'
+import { pipelineTriggerProgress, pipelineTriggerKey } from '@/utils/pipelineRunProgress'
 import PipelineRunGraph from './PipelineRunGraph.vue'
 import PipelineTriggerInfo from './PipelineTriggerInfo.vue'
 import SessionPopoutLink from './SessionPopoutLink.vue'
@@ -17,15 +17,14 @@ interface Finding {file:string;line:number;rule:string;severity:string;message:s
 interface Report {id:string;node_id:string;name:string;kind:string;status:string;summary:string;findings:string}
 const deliveries=ref<Array<{id:string;status:string;state:string;attempts:number;message:string}>>([])
 const tasks=ref<Task[]>([]),reports=ref<Report[]>([])
-// 代码源不占执行项，日志使用本次运行快照中的真实节点 ID。
+// 触发始终是首个任务，已有节点记录时复用该记录和原日志身份。
 const triggerInfo = computed(() => props.triggerRun?.id === props.runId ? props.triggerRun : undefined)
 const taskRows = computed(() => {
  const source = props.graph?.source
  if (!source?.id || source.type !== 'trigger') return tasks.value
  const recorded = tasks.value.find(task => task.node_id === source.id)
  if (recorded) return [recorded, ...tasks.value.filter(task => task.node_id !== source.id)]
- const atSource = props.currentNodeId === source.id || (!props.currentNodeId && props.stage === 'trigger')
- const progress = atSource ? pipelineRunProgress({ id: props.runId, status: props.status, stage: props.stage }) : null
+ const progress = pipelineTriggerProgress({ id: props.runId, status: props.status, stage: props.stage, current_node_id: props.currentNodeId, execution_graph: props.graph })
  return [{
   id: `trigger:${source.id}`, node_id: source.id, isTrigger: true, name: t('pipelineRunGraph.node.trigger'),
   status: progress?.state ?? 'triggered', statusLabel: progress?.label ?? t('pipelineRunGraph.triggered'),
@@ -81,7 +80,7 @@ function color(status:string){return ({triggered:'green',succeeded:'green',passe
 </script>
 <template>
  <div class="task-history">
-  <PipelineRunGraph compact :run-id="runId" :graph="graph" :current-node-id="currentNodeId" :status="status" :stage="stage" :tasks="tasks" @task-logs="emit('task-logs',$event)"/>
+  <PipelineRunGraph compact :run-id="runId" :graph="graph" :current-node-id="currentNodeId" :status="status" :stage="stage" :tasks="taskRows" @task-logs="emit('task-logs',$event)"/>
   <a-alert v-for="(error,section) in errors" :key="section" type="error" show-icon :message="`${sectionLabels[section]}：${error}`"><template #action><a-button size="small" :loading="loading[section]" @click="loadSection(section)">重试</a-button></template></a-alert>
   <span v-if="loading.tasks" class="task-history-loading" role="status">{{tasks.length?'正在更新任务状态…':'正在读取任务状态…'}}</span>
   <a-table v-if="taskRows.length" size="small" bordered :data-source="taskRows" :pagination="false" row-key="id" :columns="[{title:'任务',dataIndex:'name'},{title:'状态',key:'status'},{title:'当前阶段',key:'stage'},{title:'说明',dataIndex:'message'}]">

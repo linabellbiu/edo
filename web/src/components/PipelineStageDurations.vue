@@ -4,7 +4,7 @@ import type { PipelineExecutionStage } from '@/types/pipeline'
 import { stageDurationParts } from '@/utils/pipelineStageTiming'
 
 const props = withDefaults(
-  defineProps<{ stages?: PipelineExecutionStage[]; showName?: boolean }>(),
+  defineProps<{ stages?: PipelineExecutionStage[]; showName?: boolean; compact?: boolean; locale?: string }>(),
   { showName: true },
 )
 const elapsed = ref(0)
@@ -37,7 +37,7 @@ const rows = computed(() =>
     id: stage.id,
     name: stage.name,
     state: stage.timing?.state,
-    ...stageDurationParts(stage.timing, elapsed.value),
+    ...stageDurationParts(stage.timing, elapsed.value, props.locale, props.compact),
   })),
 )
 </script>
@@ -53,7 +53,7 @@ const rows = computed(() =>
     >
       <span v-if="showName" class="stage-duration-name">{{ row.name }}</span>
       <span class="stage-duration-value">{{ row.label }}</span>
-      <span v-if="row.status" class="edo-tag" :data-tone="row.state==='failed' ? 'danger' : row.state==='running' ? 'info' : row.state==='canceled' ? undefined : 'warning'">{{ row.status }}</span>
+      <span v-if="row.status && !compact" class="edo-tag" :data-tone="row.state==='failed' ? 'danger' : row.state==='running' ? 'info' : row.state==='canceled' ? undefined : 'warning'">{{ row.status }}</span>
     </div>
   </div>
 </template>

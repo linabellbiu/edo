@@ -55,11 +55,13 @@ const nodes = computed(() => {
   for (const stage of props.graph?.stages || []) result.push(...(stage.tasks || []))
   return result
 })
-const executionCount = computed(() => props.graph?.stages.reduce((count, stage) => count + stage.tasks.length, 0) || 0)
+const executionCount = computed(() => nodes.value.length)
 
 function nodeState(node:PipelineRunGraphNode){
  const task=props.tasks?.find(item=>item.node_id===node.id)
  if(!task)return node.id===props.currentNodeId?currentState.value:null
+ if(task.status==='triggered')return {key:'succeeded',label:t('pipelineRunGraph.triggered'),icon:Check}
+ if(node.type==='trigger' && (task.status==='waiting'||task.status==='pending'))return currentState.value
  const meta:Record<string,{key:string;label:string;icon:typeof Check}>={succeeded:{key:'succeeded',label:'成功',icon:Check},failed:{key:'failed',label:'失败',icon:X},canceled:{key:'canceled',label:'已停止',icon:X},skipped:{key:'canceled',label:'已跳过',icon:Check},running:{key:task.stage==='queued'?'waiting':'running',label:task.stage==='queued'?'排队中':'执行中',icon:CircleDot},awaiting_approval:{key:'waiting',label:'等待审核',icon:Clock3},blocked:{key:'waiting',label:'等待放行',icon:Clock3}}
  return meta[task.status]||null
 }
@@ -84,7 +86,7 @@ function openTaskLogs(node: PipelineRunGraphNode) {
 watch(() => [props.currentNodeId, nodes.value.length], async () => {
   await nextTick()
   const container = viewport.value
-  const current = container?.querySelector<HTMLElement>('.run-node.current')
+  const current = container?.querySelector<HTMLElement>('.run-node[aria-current="step"]') ?? container?.querySelector<HTMLElement>('.run-node.current')
   if (!container || !current) return
   const containerRect = container.getBoundingClientRect()
   const currentRect = current.getBoundingClientRect()
@@ -120,9 +122,9 @@ watch(() => [props.currentNodeId, nodes.value.length], async () => {
         >
           <span class="node-icon"><component :is="nodeMeta[graph.source.type]?.icon || CircleDot" :size="17" /></span>
           <span class="node-copy"><small>{{ nodeMeta[graph.source.type]?.label }}</small><strong>{{ graph.source.name }}</strong></span>
-          <span v-if="graph.source.id === currentNodeId" class="node-state">
-            <i v-if="currentState.key === 'running'" class="node-breathing-light" aria-hidden="true" />
-            <component v-else :is="currentState.icon" :size="13" />
+          <span v-if="nodeState(graph.source)" class="node-state" :title="nodeState(graph.source)?.label">
+            <i v-if="nodeState(graph.source)?.key === 'running'" class="node-breathing-light" aria-hidden="true" />
+            <component v-else :is="nodeState(graph.source)?.icon" :size="13" />
           </span>
          </button>
          <SessionPopoutLink v-if="runId" kind="pipeline-log" :run-i-d="runId" :node-i-d="graph.source.id" :title="`任务日志：${nodeDescription(graph.source)}`" />

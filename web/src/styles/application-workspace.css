@@ -39,19 +39,7 @@
 .apps-status.tone-warning { --apps-tone: var(--apps-warning); }
 .apps-status i { width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: currentColor; }
 .apps-status.is-live i { animation: apps-status-pulse 2s ease-in-out infinite; }
-.apps-run { min-width: 0; }
-.apps-run-title { display: flex; width: 100%; align-items: center; gap: 6px; overflow: hidden; padding: 1px 0; border: 0; color: var(--edo-text); background: transparent; cursor: pointer; font-size: 13px; font-weight: 600; text-align: left; }
-.apps-run-title > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.apps-run-title svg { flex: 0 0 13px; color: var(--edo-muted); opacity: 0; transition: opacity 160ms ease; }
-.apps-run-title:hover:not(:disabled), .apps-run-title:focus-visible { color: var(--edo-primary); }
-.apps-run-title:hover svg, .apps-run-title:focus-visible svg { opacity: 1; }
-.apps-run-title:disabled { color: var(--edo-muted); cursor: default; font-weight: 400; }
-.apps-reference, .apps-node { display: block; max-width: 100%; overflow: hidden; color: var(--edo-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.apps-reference { margin-top: 2px; }
-.apps-run-context { display: flex; min-width: 0; align-items: center; gap: 12px; margin-top: 3px; }
-.apps-workflow-caption { display: inline-flex; min-width: 0; align-items: center; gap: 5px; color: var(--edo-muted); font-size: 12px; }
-.apps-workflow-caption > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.apps-workflow-caption svg { flex-shrink: 0; }
+.apps-node { display: block; max-width: 100%; overflow: hidden; color: var(--edo-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .apps-time { display: inline-block; flex-shrink: 0; color: var(--edo-muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .apps-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; white-space: nowrap; }
 .apps-actions :deep(.ant-btn) { display: inline-flex; height: 28px; align-items: center; justify-content: center; gap: 5px; padding-inline: 8px; border-radius: 6px; font-size: 12px; box-shadow: none; }
@@ -72,7 +60,6 @@
   .apps-table :deep(.ant-table-tbody > tr.apps-table-row > td) { padding-inline: 8px; }
   .apps-mark { display: none; }
   .apps-resource-switch button { gap: 2px; padding-inline: 4px; }
-  .apps-run-context { gap: 6px; }
 }
 .apps-details-content { overflow: hidden; border: 1px solid var(--edo-border); border-radius: 7px; background: var(--edo-surface); }
 .apps-workflow-table :deep(.ant-table-thead > tr > th) { padding: 8px 12px; background: var(--edo-surface-soft); }
@@ -98,7 +85,7 @@
 .apps-enabled { color: var(--apps-success); font-size: 12px; white-space: nowrap; }
 .apps-enabled.is-inactive { color: var(--edo-muted); }
 .apps-cell-ellipsis { display: block; overflow: hidden; color: var(--edo-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.apps-workflow-facts { display: flex; align-items: center; gap: 10px; color: var(--edo-muted); font-size: 12px; white-space: nowrap; }
+.apps-workflow-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--edo-muted); font-size: 12px; white-space: nowrap; }
 .apps-instance-section { container: application-instances / inline-size; padding: 0; }
 .apps-workflow-facts-mobile { color:var(--edo-muted); font-size:12px; }
 .apps-workflow-facts-mobile summary { cursor:pointer; }

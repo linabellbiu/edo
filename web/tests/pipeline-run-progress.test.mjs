@@ -11,6 +11,19 @@ const graph = () => ({ source: { id: 'source', name: '代码源' }, stages: [
 ] })
 const run = () => ({ id: 'run', status: 'running', stage: 'build', current_node_id: 'one', execution_graph: graph(), timing: { state: 'running', duration_ms: 65000, running: true } })
 
+test('触发是首个任务，按实际任务数统计，排队与下游状态分开', () => {
+  const record = run()
+  assert.equal(progress.pipelineTaskCount(record.execution_graph), 4)
+  assert.equal(progress.pipelineTriggerProgress(record), null)
+  record.current_node_id = 'source'
+  record.stage = 'workflow_waiting'
+  assert.equal(progress.pipelineTriggerProgress(record).label, '等待前次运行')
+  record.current_node_id = 'one'
+  record.status = 'failed'
+  assert.equal(progress.pipelineTriggerProgress(record), null)
+  assert.equal(progress.pipelineTaskCount({ stages: graph().stages }), 3)
+})
+
 test('运行显示黄色呼吸状态和真实当前阶段，不将并行任务作为不同阶段', () => {
   const record = run()
   assert.deepEqual(progress.pipelineRunProgress(record), { state: 'running', label: '运行中', breathing: true, stageName: '构建与推送镜像' })

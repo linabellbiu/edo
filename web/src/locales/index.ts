@@ -228,7 +228,7 @@ export const messages = {
       currentRun: '当前运行', linkedWorkflows: '关联流水线', enabledWorkflowCount: '{enabled}/{total} 条启用', noWorkflows: '尚未配置流水线', createWorkflow: '创建流水线',
       history: '历史记录', historyShort: '历史', historyFor: '{name} 的历史记录', historyMore: '加载更多', historyEmpty: '暂无历史执行', historyLoading: '正在读取历史记录…',
       historyRetry: '重试', runDetails: '执行详情', historyBack: '返回历史记录',
-      taskCount: '{count} 个任务', buildCount: '{count} 构建', deployCount: '{count} 部署', deploymentInstances: '部署实例', deploymentCount: '{count} 个运行位置', deploymentSummary: 'Docker、Docker Compose 或 Kubernetes',
+      taskCount: '{count} 个任务', triggerCount: '{count} 触发', buildCount: '{count} 构建', deployCount: '{count} 部署', deploymentInstances: '部署实例', deploymentCount: '{count} 个运行位置', deploymentSummary: 'Docker、Docker Compose 或 Kubernetes',
       deploymentPermissionDenied: '无权查看部署记录', noDeployments: '尚无已部署实例', unknownInstance: '未记录实例名称', noImage: '未记录镜像',
       noRun: '还没有流水线运行', noCommitMessage: '未记录提交说明', noRef: '未选择分支', noTime: '尚无记录', notStarted: '尚未开始', finished: '流程结束', stopped: '执行停止', empty: '还没有应用',
       trigger: { push: 'Push', pr: 'PR / MR', tag: 'Tag', manual: '手动', none: '未配置触发' },
@@ -253,7 +253,8 @@ export const messages = {
     pipelineReview: {title:'驳回「{name}」的发布申请？',hint:'本次运行将结束，后续任务不会执行。已完成的部署保持不变。',reject:'驳回',cancel:'取消',rejected:'已驳回'},
     pipelineStop: {title:'停止这次流水线运行？',hint:'将中断当前任务并停止后续节点，保留已有日志和制品。已经提交的部署操作可能已生效，不会自动回滚；停止流水线不等于停止已部署的应用。',confirm:'停止流水线',cancel:'返回',stopping:'停止中',stopped:'已停止',accepted:'已请求停止，正在等待当前任务退出'},
     pipelineRunGraph: {
-      ariaLabel: '流水线只读执行拓扑', title: '执行拓扑', nodeCount: '执行项：{count}', empty: '暂无可展示的执行任务',
+      ariaLabel: '流水线只读执行拓扑', title: '执行拓扑', nodeCount: '任务：{count}', empty: '暂无可展示的执行任务',
+      trigger: '触发', progress: '阶段进度', noStages: '暂无阶段记录',
       node: { trigger: '代码触发', build: '构建制品', shell: 'Shell 脚本', manual: '人工放行', approval: '发布审核', deploy: '部署', register_domain: '注册域名' },
       triggered: '已触发',
       triggerDetails: {
@@ -536,7 +537,7 @@ export const messages = {
       currentRun: 'Current run', linkedWorkflows: 'Linked pipelines', enabledWorkflowCount: '{enabled}/{total} enabled', noWorkflows: 'No pipelines configured', createWorkflow: 'Create pipeline',
       history: 'History', historyShort: 'History', historyFor: 'History for {name}', historyMore: 'Load more', historyEmpty: 'No past runs', historyLoading: 'Loading run history…',
       historyRetry: 'Retry', runDetails: 'Run details', historyBack: 'Back to history',
-      taskCount: '{count} tasks', buildCount: '{count} builds', deployCount: '{count} deploys', deploymentInstances: 'Deployment instances', deploymentCount: '{count} locations', deploymentSummary: 'Containers, Docker Compose services, and workloads',
+      taskCount: '{count} tasks', triggerCount: '{count} trigger', buildCount: '{count} builds', deployCount: '{count} deploys', deploymentInstances: 'Deployment instances', deploymentCount: '{count} locations', deploymentSummary: 'Containers, Docker Compose services, and workloads',
       deploymentPermissionDenied: 'No permission to view deployment records', noDeployments: 'No deployed instances yet', unknownInstance: 'Unnamed instance', noImage: 'No image recorded',
       noRun: 'No pipeline runs yet', noCommitMessage: 'No commit message recorded', noRef: 'No branch selected', noTime: 'No record', notStarted: 'Not started', finished: 'Pipeline finished', stopped: 'Execution stopped', empty: 'No applications yet',
       trigger: { push: 'Push', pr: 'PR / MR', tag: 'Tag', manual: 'Manual', none: 'No trigger configured' },
@@ -561,7 +562,8 @@ export const messages = {
     pipelineReview: {title:'Reject the release of {name}?',hint:'This run will end and subsequent tasks will be skipped. Completed deployments will stay in place.',reject:'Reject',cancel:'Cancel',rejected:'Rejected'},
     pipelineStop: {title:'Stop this pipeline run?',hint:'Interrupt the current task and prevent subsequent tasks. Existing logs and artifacts are retained. Submitted deployments may already have taken effect and will not be rolled back. This does not stop the deployed application.',confirm:'Stop pipeline',cancel:'Back',stopping:'Stopping',stopped:'Stopped',accepted:'Stop requested; waiting for the current task to exit'},
     pipelineRunGraph: {
-      ariaLabel: 'Read-only pipeline execution graph', title: 'Execution graph', nodeCount: 'Executions: {count}', empty: 'No execution tasks to display',
+      ariaLabel: 'Read-only pipeline execution graph', title: 'Execution graph', nodeCount: 'Tasks: {count}', empty: 'No execution tasks to display',
+      trigger: 'Trigger', progress: 'Stage progress', noStages: 'No stages recorded',
       node: { trigger: 'Code trigger', build: 'Build artifact', shell: 'Shell script', manual: 'Manual gate', approval: 'Approval', deploy: 'Deploy', register_domain: 'Register domain' },
       triggered: 'Triggered',
       triggerDetails: {

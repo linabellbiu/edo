@@ -19,7 +19,8 @@ import { oneDeliveryTask } from '@/api/delivery'
 import WorkflowPresetModal from '@/components/WorkflowPresetModal.vue'
 import { useAuthStore } from '@/stores/auth'
 import { subscribeDeliveryEvents } from '@/utils/deliveryEvents'
-import type { WorkflowCatalogEntry, WorkflowStage } from '@/types/pipeline'
+import type { WorkflowCatalogEntry } from '@/types/pipeline'
+import { pipelineTaskCount } from '@/utils/pipelineRunProgress'
 
 type Application = { id: string; name: string; project_id: string; owner_project_id?: string; is_shared?: boolean }
 type LatestCommit = { row_id: number; project_id: string; application_id: string; workflow_id: string; commit_message?: string }
@@ -617,13 +618,7 @@ async function openCreatedTemplate(
             >第 {{ record.revision }} 版</template
           >
           <template v-else-if="column.key === 'scale'"
-            >阶段：{{ record.stages.length }}；任务：{{
-              record.stages.reduce(
-                (total: number, stage: WorkflowStage) =>
-                  total + stage.tasks.length,
-                0,
-              )
-            }}</template
+            >阶段：{{ record.stages.length }}；任务：{{ pipelineTaskCount(record) }}</template
           >
           <template v-else-if="column.key === 'application'">
             <button v-if="record.applications.size" type="button" class="pipeline-apps"
@@ -756,13 +751,7 @@ async function openCreatedTemplate(
           <div>
             <dt>阶段 / 任务</dt>
             <dd>
-              {{ selected.stages.length }} /
-              {{
-                selected.stages.reduce(
-                  (count, stage) => count + stage.tasks.length,
-                  0,
-                )
-              }}
+              {{ selected.stages.length }} / {{ pipelineTaskCount(selected) }}
             </dd>
           </div>
           <div class="resource-facts-wide">
@@ -785,7 +774,7 @@ async function openCreatedTemplate(
       <section v-if="selected" class="resource-detail-section">
         <h4>执行顺序</h4>
         <div class="pipeline-detail-stage">
-          <strong>代码源</strong
+          <strong>{{ t('pipelineRunGraph.trigger') }}</strong
           ><span>{{ selected.source.name || '应用入口' }}</span>
         </div>
         <div

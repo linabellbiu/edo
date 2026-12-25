@@ -434,8 +434,8 @@ test('应用摘要按运行时间选取最新记录，名称和入口定位该�
   assert.equal(state.applicationLatestWorkflowName(card), '生产发布')
   assert.equal(state.workflowDisplayName(card.workflowSummaries[1].workflow), '生产发布')
   state.openApplicationWorkflow(card.application.id, card.workflowSummaries[1].workflow.id)
-  state.openApplicationLatestRun(card)
-  assert.deepEqual(navigation, ['/pipeline-plans/editor?application=api&workflow=second', { path: '/release-plans', query: { view: 'runs', run: 'latest' } }])
+  assert.equal(state.openApplicationLatestRun, undefined)
+  assert.deepEqual(navigation, ['/pipeline-plans/editor?application=api&workflow=second'])
 })
 
 test('搜索覆盖应用、仓库和流水线，状态筛选与数量联动', () => {
@@ -542,8 +542,8 @@ test('应用内流水线只保留名称跳转，摘要和整行没有重复编�
   assert.equal(workflowLinks.length, 1)
   assert.equal(workflowLinks[0].tag, 'button')
   assert.ok(hasClass(workflowLinks[0], 'apps-workflow-name'))
-  const caption = elements.find(node => hasClass(node, 'apps-workflow-caption'))
-  assert.equal(caption.tag, 'span')
+  const caption = elements.find(node => node.tag === 'ApplicationLatestRun')
+  assert.ok(caption.props.some(prop => prop.arg?.content === 'workflow' && prop.exp?.content.includes('applicationLatestWorkflowName(card)')))
   assert.equal(caption.props.some(prop => prop.type === 7 && prop.name === 'on'), false)
   assert.equal(elements.filter(node => hasClass(node, 'apps-table')).length, 1)
   assert.equal(elements.filter(node => hasClass(node, 'apps-workflow-table')).length, 1)

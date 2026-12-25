@@ -8,6 +8,16 @@ const { stageDurationParts } = timingModule
 const stageDurationLabel = (...args) => stageDurationParts(...args).label
 const completed = { state: 'succeeded', duration_ms: 65000, running: false }
 
+test('紧凑阶段图保留真实秒数，长耗时与英文也不挤占其他阶段', () => {
+  const compact = (ms, locale = 'zh-CN') => stageDurationParts({ ...completed, duration_ms: ms }, 0, locale, true).label
+  assert.equal(compact(42053), '42 秒')
+  assert.equal(compact(20932, 'en-US'), '20s')
+  assert.equal(compact(55), '55ms')
+  assert.equal(compact(65000), '01:05')
+  assert.equal(compact(3723000), '01:02:03')
+  assert.equal(compact(null), '耗时未知')
+})
+
 test('阶段耗时保留毫秒并正确显示分钟、小时，完成后不继续累计', () => {
   assert.equal(
     stageDurationLabel({ ...completed, duration_ms: 150 }),

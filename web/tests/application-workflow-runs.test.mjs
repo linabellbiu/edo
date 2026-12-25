@@ -323,19 +323,31 @@ test('应用关联流水线自动展示当前执行，操作列箭头在当前�
   assert.ok(runs.indexOf('v-for="run in history"') < runs.indexOf('<a-drawer'))
 })
 
-test('进度只展示运行快照的阶段，保留未知与失败，不用任务名或总状态补造阶段成功', () => {
-  const component = loadFrontend('../src/components/PipelineRunStages.vue', { vue }).default
-  const props = vue.reactive({ status: 'running', stages: [
+test('进度从触发开始，按快照合并并行任务，保留未知与失败，不用总状态补造阶段成功', () => {
+  const component = loadFrontend('../src/components/PipelineRunStages.vue', {
+    vue, 'vue-i18n': { useI18n: () => ({ t: key => key, locale: vue.ref('zh-CN') }) },
+    '@/utils/pipelineRunProgress': loadFrontend('../src/utils/pipelineRunProgress.ts'),
+    '@/utils/pipelineStageTiming': loadFrontend('../src/utils/pipelineStageTiming.ts'),
+  }).default
+  const record = vue.reactive(run('latest', { status: 'running', current_node_id: 'a', execution_graph: { source: { id: 'event', type: 'trigger' }, stages: [
     { id: 'build', name: '构建', tasks: [{ id: 'a', name: 'api' }, { id: 'b', name: 'web' }], timing: { state: 'running', running: true, duration_ms: 1000 } },
     { id: 'deploy', name: '发布', tasks: [{ id: 'c', name: '主机' }] },
-  ] })
-  const state = component.setup(props, { expose() {} })
-  assert.equal(state.rows.value.length, 2)
-  assert.equal(state.rows.value[0].live, true)
-  assert.equal(state.rows.value[1].label, '状态未知')
-  props.status = 'failed'
-  assert.equal(state.rows.value[0].live, false)
-  assert.equal(state.rows.value[0].label, '状态未知')
-  props.stages[0].timing = { state: 'failed', running: false, duration_ms: 1500 }
-  assert.equal(state.rows.value[0].label, '失败')
+  ] } }))
+  const { rows } = component.setup({ run: record }, { expose() {} })
+  assert.deepEqual(rows.value.map(step => step.key), ['trigger', 'stage:build', 'stage:deploy'])
+  assert.equal(rows.value[0].caption, 'pipelineRunGraph.origin.tag')
+  assert.equal(rows.value[1].live, true)
+  assert.equal(rows.value[2].label, '状态未知')
+  record.status = 'failed'
+  assert.equal(rows.value[1].live, false)
+  assert.equal(rows.value[1].label, '状态未知')
+  record.execution_graph.stages[0].timing = { state: 'failed', running: false, duration_ms: 1500 }
+  assert.equal(rows.value[1].label, '失败')
+  assert.equal(rows.value[0].state, 'triggered')
+  record.current_node_id = 'event'
+  assert.equal(rows.value[0].state, 'failed')
+  record.execution_graph = undefined
+  assert.deepEqual(rows.value.map(step => step.key), ['trigger'])
+  record.trigger = ''
+  assert.deepEqual(rows.value, [])
 })

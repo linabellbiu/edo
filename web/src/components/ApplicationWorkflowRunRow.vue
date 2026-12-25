@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { GitBranch, Tag, UserRound } from 'lucide-vue-next'
-import { useI18n } from 'vue-i18n'
-import { pipelineRunProgress, pipelineTriggerKey } from '@/utils/pipelineRunProgress'
+import { pipelineRunProgress } from '@/utils/pipelineRunProgress'
 import type { ApplicationWorkflowRunRecord } from '@/types/pipeline'
 import SessionAction from './SessionAction.vue'
 import PipelineRunStages from './PipelineRunStages.vue'
@@ -11,17 +10,15 @@ defineProps<{ run: ApplicationWorkflowRunRecord; compact?: boolean; showDetails?
 defineEmits<{ logs: [run: ApplicationWorkflowRunRecord]; details: [run: ApplicationWorkflowRunRecord, event: MouseEvent] }>()
 function reference(run: ApplicationWorkflowRunRecord) { return run.ref.replace(/^refs\/(heads|tags)\//, '') || '未记录版本' }
 function time(value: string) { const date = new Date(value); return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' }).format(date) : '—' }
-const { t } = useI18n()
-function trigger(value: string) { return t(pipelineTriggerKey(value)) }
 </script>
 
 <template>
   <article class="workflow-run" :class="{ 'is-compact': compact }" :aria-label="`执行记录：${run.commit_message||run.id}`">
     <div class="workflow-run-copy">
       <div class="workflow-run-title"><span class="workflow-run-status" :data-state="pipelineRunProgress(run).state"><i aria-hidden="true"/>{{ pipelineRunProgress(run).label }}</span><span v-if="run.row_id" class="workflow-run-number">#{{ run.row_id }}</span><strong>{{ run.commit_message||'未记录提交说明' }}</strong></div>
-      <div class="workflow-run-meta"><span class="workflow-run-ref" :title="run.ref"><Tag v-if="run.ref.startsWith('refs/tags/')" :size="13" aria-hidden="true"/><GitBranch v-else :size="13" aria-hidden="true"/>{{ reference(run) }}</span><span>{{ trigger(run.trigger) }}</span><span class="workflow-run-author" :aria-label="`提交人：${run.commit_author||'未记录'}`"><UserRound :size="13" aria-hidden="true"/>{{ run.commit_author||'未记录提交人' }}</span><time :datetime="run.created_at">{{ time(run.created_at) }}</time><PipelineRunProgress :run="run" duration-only/></div>
+      <div class="workflow-run-meta"><span class="workflow-run-ref" :title="run.ref"><Tag v-if="run.ref.startsWith('refs/tags/')" :size="13" aria-hidden="true"/><GitBranch v-else :size="13" aria-hidden="true"/>{{ reference(run) }}</span><span class="workflow-run-author" :aria-label="`提交人：${run.commit_author||'未记录'}`"><UserRound :size="13" aria-hidden="true"/>{{ run.commit_author||'未记录提交人' }}</span><time :datetime="run.created_at">{{ time(run.created_at) }}</time><PipelineRunProgress :run="run" duration-only/></div>
     </div>
-    <PipelineRunStages :stages="run.execution_graph?.stages" :status="run.status"/>
+    <PipelineRunStages :run="run"/>
     <div class="workflow-run-actions">
       <a-button v-if="showDetails" size="small" @click="$emit('details',run,$event)">详情</a-button>
       <SessionAction kind="pipeline-log" :runID="run.id" :title="`流水线日志：${run.commit_message || run.id}`"><a-button size="small" @click="$emit('logs',run)">日志</a-button></SessionAction>

@@ -50,9 +50,10 @@ import ApplicationProjectAssignmentModal from '@/components/ApplicationProjectAs
 import type { ApplicationProjectAssignmentResult } from '@/types/applicationProjectAssignment'
 import PipelineLogDrawer from '@/components/PipelineLogDrawer.vue'
 import PipelineTaskHistory from '@/components/PipelineTaskHistory.vue'
+import ApplicationLatestRun from '@/components/ApplicationLatestRun.vue'
 import PipelineRunProgress from '@/components/PipelineRunProgress.vue'
 import ApplicationWorkflowRuns from '@/components/ApplicationWorkflowRuns.vue'
-import type { PipelineRunProgressRecord } from '@/utils/pipelineRunProgress'
+import { pipelineTaskCount, type PipelineRunProgressRecord } from '@/utils/pipelineRunProgress'
 import ReleasePlanEditorDrawer from '@/components/ReleasePlanEditorDrawer.vue'
 import ReleasePlanExecuteModal from '@/components/ReleasePlanExecuteModal.vue'
 import ReleasePlanWorkspace from '@/components/ReleasePlanWorkspace.vue'
@@ -659,7 +660,6 @@ const applicationCards=computed(()=>applications.value.map(application=>{
    workflow,
    latestRun,
    state:applicationRunStatus(latestRun),
-   taskCount:tasks.length,
    buildCount:tasks.filter(task=>task.type==='build').length,
    deployCount:tasks.filter(task=>task.type==='deploy').length,
    source:workflowSourceLabel(workflow),
@@ -1422,7 +1422,6 @@ function openApplicationLink(card:(typeof applicationCards.value)[number]){
 }
 function openApplicationWorkflow(applicationID:string,workflowID:string){void router.push(`/pipeline-plans/editor?application=${applicationID}&workflow=${workflowID}`)}
 function applicationLatestWorkflowName(card:ApplicationCard){return card.workflowSummaries.find(item=>item.workflow.id===card.run?.workflow_id)?.workflow.name||t('applicationCard.workflow')}
-function openApplicationLatestRun(card:ApplicationCard){if(card.run)void router.push({path:'/release-plans',query:{view:'runs',run:card.run.id}})}
 function editApplicationWorkflow(applicationID:string,workflowID:string){
  const app=editingApplication.value
  const linked=app?.workflows?.find(flow=>flow.id===workflowID)?.workflow_template_id
@@ -3090,14 +3089,11 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
       </div>
       <span v-else-if="card.assigned">—</span>
       <a-tooltip v-else-if="column.key==='repository'" :title="card.repository?.name" :mouse-enter-delay="0.1"><button type="button" class="apps-link apps-repository" :disabled="!card.repository||!auth.canAny(['repository.read'])" @click="openApplicationLink(card)"><GitBranch :size="14"/><span>{{ card.repository?.name||(card.application.repository_id?t('applicationCard.repository'):t('applicationCard.unbound')) }}</span><ArrowUpRight v-if="card.repository&&auth.canAny(['repository.read'])" :size="12"/></button></a-tooltip>
-      <div v-else-if="column.key==='run'" class="apps-run">
-        <a-tooltip :title="card.run?.commit_message" :mouse-enter-delay="0.1"><button type="button" class="apps-run-title" :disabled="!card.run" @click="openApplicationLatestRun(card)"><span>{{ card.run ? (card.run.commit_message?.trim() || t('applicationCard.noCommitMessage')) : t('applicationCard.noRun') }}</span><ArrowUpRight v-if="card.run" :size="13"/></button></a-tooltip>
-        <a-tooltip v-if="card.run" :title="runReferenceLabel(card.run)" :mouse-enter-delay="0.1"><div class="apps-reference">{{ runReferenceLabel(card.run) }}</div></a-tooltip>
-        <div v-if="card.run" class="apps-run-context">
-          <a-tooltip v-if="card.run.workflow_id" :title="applicationLatestWorkflowName(card)" :mouse-enter-delay="0.1"><span class="apps-workflow-caption"><Workflow :size="12"/><span>{{ applicationLatestWorkflowName(card) }}</span></span></a-tooltip>
-          <time class="apps-time" :datetime="card.run.created_at">{{ formatApplicationTime(card.run.created_at) }}</time>
-        </div>
-      </div>
+      <template v-else-if="column.key==='run'">
+        <ApplicationLatestRun v-if="card.run" :run="card.run" :workflow="card.run.workflow_id?applicationLatestWorkflowName(card):''"
+          :reference="runReferenceLabel(card.run)" :time="formatApplicationTime(card.run.created_at)" />
+        <span v-else class="apps-time">{{ t('applicationCard.noRun') }}</span>
+      </template>
       <div v-else-if="column.key==='status'" class="apps-cell-stack">
         <span class="apps-status" :class="[`tone-${card.state.tone}`,{'is-live':card.state.live}]"><i/>{{ card.state.label }}</span>
         <a-tooltip :title="applicationCurrentNode(card.run)" :mouse-enter-delay="0.1"><span class="apps-node">{{ applicationCurrentNode(card.run) }}</span></a-tooltip>
@@ -3158,7 +3154,8 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
                   </span></p>
                   <p>{{ item.source }}</p>
                   <p><span class="edo-meta">
-                    <span class="edo-tag">{{ t('applicationCard.taskCount',{count:item.taskCount}) }}</span>
+                    <span class="edo-tag">{{ t('applicationCard.taskCount',{count:pipelineTaskCount(item.workflow)}) }}</span>
+                    <span v-if="item.workflow.source?.id" class="edo-tag">{{ t('applicationCard.triggerCount',{count:1}) }}</span>
                     <span class="edo-tag">{{ t('applicationCard.buildCount',{count:item.buildCount}) }}</span>
                     <span class="edo-tag">{{ t('applicationCard.deployCount',{count:item.deployCount}) }}</span>
                   </span></p>
@@ -3166,7 +3163,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
               </template>
               <span v-else-if="workflowColumn.key==='enabled'" class="apps-enabled" :class="{'is-inactive':!item.workflow.is_active}">{{ item.workflow.is_active?t('applicationCard.active'):t('applicationCard.inactive') }}</span>
               <a-tooltip v-else-if="workflowColumn.key==='source'" :title="item.source" :mouse-enter-delay="0.1"><span class="apps-cell-ellipsis">{{ item.source }}</span></a-tooltip>
-              <span v-else-if="workflowColumn.key==='tasks'" class="apps-workflow-facts"><span>{{ t('applicationCard.taskCount',{count:item.taskCount}) }}</span><span>{{ t('applicationCard.buildCount',{count:item.buildCount}) }}</span><span>{{ t('applicationCard.deployCount',{count:item.deployCount}) }}</span></span>
+              <span v-else-if="workflowColumn.key==='tasks'" class="apps-workflow-facts"><span>{{ t('applicationCard.taskCount',{count:pipelineTaskCount(item.workflow)}) }}</span><span v-if="item.workflow.source?.id">{{ t('applicationCard.triggerCount',{count:1}) }}</span><span>{{ t('applicationCard.buildCount',{count:item.buildCount}) }}</span><span>{{ t('applicationCard.deployCount',{count:item.deployCount}) }}</span></span>
               <span v-else-if="workflowColumn.key==='status'" class="apps-status" :class="[`tone-${item.state.tone}`,{'is-live':item.state.live}]"><i/>{{ item.state.label }}</span>
               <time v-else-if="workflowColumn.key==='time'" class="apps-time">{{ formatApplicationTime(item.latestRun?.created_at) }}</time>
               <ResourceRowActions v-else-if="workflowColumn.key==='actions'" :more="compactWorkflows&&Boolean(item.latestRun&&canRetryRun(item.latestRun))">

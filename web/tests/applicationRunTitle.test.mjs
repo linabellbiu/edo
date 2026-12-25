@@ -41,7 +41,7 @@ const visibleApplicationCards=computed(()=>props.state.applicationCards.value)
 const applicationColumns=[{key:'run'}], applicationPagination={current:1,pageSize:10}
 const applicationTableRow=(card:any)=>({id:'application-'+card.application.id})
 const applicationTableRowClass=()=>'', changeApplicationPage=()=>{}
-const t=props.state.t,openApplicationLatestRun=props.state.openApplicationLatestRun
+const t=props.state.t
 const applicationLatestWorkflowName=props.state.applicationLatestWorkflowName
 const formatApplicationTime=props.state.formatApplicationTime,runReferenceLabel=props.state.runReferenceLabel
 </script><template>${tables[0].loc.source}</template>`
@@ -54,6 +54,24 @@ new Function('require', 'module', 'exports', compiled)(name => {
   return { ArrowUpRight: pass('i'), Workflow: pass('i') }
 }, module, module.exports)
 const Host = module.exports.default
+// 用真实最近运行、阶段图和计时组件渲染表格。提示内容与常显内容分开断言。
+function component(name, modules = {}) {
+  const descriptor = parse(read('../src/components/' + name + '.vue')).descriptor
+  const code = transpile(compileScript(descriptor, { id: name, inlineTemplate: true }).content)
+  const mod = { exports: {} }
+  new Function('require', 'module', 'exports', code)(key => {
+    if (key === 'vue') return vue
+    if (key === 'vue-i18n') return i18n
+    if (key === 'lucide-vue-next') return new Proxy({}, { get: () => pass('i') })
+    if (key === '@/directives/copyFullText') return { vCopyFullText: {} }
+    if (key.startsWith('@/utils/')) return loadFrontend('../src/' + key.slice(2) + '.ts')
+    assert.ok(modules[key], key)
+    return modules[key]
+  }, mod, mod.exports)
+  return mod.exports
+}
+const stages = component('PipelineRunStages', { './PipelineStageDurations.vue': component('PipelineStageDurations') })
+const latest = component('ApplicationLatestRun', { './PipelineRunStages.vue': stages }).default
 const element = (tag, text = '') => ({ tag, text, props: {}, children: [], parent: null })
 const renderer = vue.createRenderer({
   createElement: tag => element(tag), createText: text => element('#text', text), createComment: () => element('#comment'),
@@ -85,35 +103,84 @@ function mount(t, locale, run) {
   h.state.runs.value = run ? [{ id: 'older', application_id: 'app-current', created_at: '2026-10-01T00:00:00Z', status: 'failed', commit_message: '旧运行不能被选中' }, run] : []
   const root = element('root'), app = renderer.createApp(Host, { state: h.state })
   app.component('a-table', { props: ['columns', 'dataSource'], setup: (p, { slots }) => () => vue.h('table', p.dataSource.map(record => vue.h('tr', { 'data-application': record.application.id }, p.columns.map(column => vue.h('td', slots.bodyCell({ column, record })))))) })
-  for (const name of ['a-tooltip', 'a-button', 'a-menu-item', 'Boxes', 'GitBranch', 'Power', 'ResourceRowActions']) app.component(name, pass(name === 'a-button' || name === 'a-menu-item' ? 'button' : 'span'))
+  app.use(translations)
+  app.component('ApplicationLatestRun', latest)
+  app.component('a-tooltip', { inheritAttrs: false, setup: (_, { slots }) => () => vue.h('div', [slots.default?.(), vue.h('aside', slots.title?.())]) })
+  for (const name of ['a-button', 'a-menu-item', 'Boxes', 'GitBranch', 'Power', 'ResourceRowActions', 'ApplicationDomainSummary', 'Settings2', 'Globe2', 'Trash2', 'FolderInput']) app.component(name, pass(name === 'a-button' || name === 'a-menu-item' ? 'button' : 'span'))
   app.mount(root); t.after(() => app.unmount())
-  const buttons = walk(root).filter(node => node.tag === 'button' && node.props.class === 'apps-run-title')
-  assert.equal(buttons.length, 1)
-  return { button: buttons[0], root, navigation: h.replacements, title: () => text(buttons[0]), cell: () => text(root) }
+  const nodes = walk(root)
+  assert.ok(!nodes.some(node => node.tag === 'button' || node.tag === 'a' || node.props.onClick), '最近运行只读，不能跳转')
+  assert.deepEqual(h.replacements, [])
+  return {
+    stepsDom: () => walk(root).filter(n => n.tag === 'li'),
+    async refresh(next) {
+      h.state.runs.value = [next]
+      await vue.nextTick()
+    },
+    hint: text(nodes.find(n => n.tag === 'aside') || element('aside')),
+    meta: text(nodes.find(n => n.props.class === 'run-meta') || element('div')),
+    steps: nodes.filter(n => n.tag === 'li').map(text),
+    cell: text(root),
+  }
 }
-const run = extra => ({ id: 'run-exact', application_id: 'app-current', workflow_id: 'flow-current', created_at: '2026-11-01T00:00:00Z', status: 'succeeded', trigger: 'manual', ref: 'refs/heads/main', commit_sha: '1234567890abcdef', ...extra })
-
+const run = extra => ({
+  id: 'run-exact', application_id: 'app-current', workflow_id: 'flow-current', created_at: '2026-11-01T00:00:00Z',
+  status: 'succeeded', trigger: 'retry', ref: 'refs/tags/v1', commit_sha: '1234567890abcdef',
+  execution_graph: {
+    source: { id: 'git', type: 'trigger', name: '代码源' },
+    stages: [
+      { id: 'build', name: '构建', tasks: [], timing: { state: 'succeeded', duration_ms: 42053 } },
+      { id: 'deploy', name: '部署', tasks: [], timing: { state: 'succeeded', duration_ms: 20932 } },
+    ],
+  }, ...extra,
+})
+test('最近运行仅向正在执行的节点流动，刷新复用原节点，结束后停住', async t => {
+  const inProgress = run({ status: 'running', current_node_id: 'deploy' })
+  inProgress.execution_graph.stages[1].timing = { state: 'running', running: true, duration_ms: 18000 }
+  const h = mount(t, 'zh-CN', inProgress)
+  const [trigger, build, deploy] = h.stepsDom()
+  const links = step => walk(step).filter(n => n.props.class?.includes('is-flowing'))
+  assert.equal(links(trigger).length, 0)
+  assert.equal(links(build).length, 1)
+  assert.equal(links(deploy).length, 1)
+  assert.equal(deploy.props['aria-current'], 'step')
+  const dot = step => walk(step).find(n => n.props.class?.includes('pipeline-stage-dot'))
+  const first = dot(trigger), live = dot(deploy)
+  await h.refresh(structuredClone(inProgress))
+  assert.equal(dot(h.stepsDom()[0]) === first, true)
+  assert.equal(dot(h.stepsDom()[2]) === live, true)
+  await h.refresh(run({}))
+  assert.equal(dot(h.stepsDom()[0]) === first, true)
+  assert.equal(h.stepsDom().flatMap(links).length, 0)
+  assert.equal(h.stepsDom().some(step => dot(step).props.class.includes('is-live')), false)
+  await h.refresh(run({ id: 'next' }))
+  assert.equal(dot(h.stepsDom()[0]) === first, false)
+})
 for (const [locale, empty, missing] of [['zh-CN', '还没有流水线运行', '未记录提交说明'], ['en-US', 'No pipeline runs yet', 'No commit message recorded']]) {
-  test(`${locale} 真实模板仅在无运行时显示空态并禁用`, t => {
+  test(locale + ' 无运行显示只读空态，不生成进度', t => {
     const h = mount(t, locale)
-    assert.equal(h.title(), empty); assert.equal(h.button.props.disabled, true); assert.deepEqual(h.navigation, [])
+    assert.equal(h.cell, empty)
+    assert.deepEqual(h.steps, [])
   })
-  for (const [name, value] of [['缺失', {}], ['空', { commit_message: '' }], ['空白', { commit_message: ' \t\n ' }]]) test(`${locale} 有运行但${name}说明仍渲染准确可点击标题`, t => {
+  for (const [name, value] of [['缺失', {}], ['空', { commit_message: '' }], ['空白', { commit_message: ' \t\n ' }]]) test(locale + ' ' + name + '说明只影响提示，不影响进度', t => {
     const h = mount(t, locale, run(value))
-    assert.equal(h.title(), missing); assert.equal(h.button.props.disabled, false)
-    h.button.props.onClick()
-    assert.deepEqual(h.navigation, [{ path: '/release-plans', query: { view: 'runs', run: 'run-exact' } }])
-    assert.match(h.cell(), /准确流水线/)
+    assert.ok(h.hint.includes(missing))
+    assert.match(h.hint, /准确流水线/)
+    assert.equal(h.steps.length, 3)
   })
-  test(`${locale} 正常说明保留文本并跳到准确最新运行`, t => {
-    const h = mount(t, locale, run({ commit_message: '修复功能' }))
-    assert.equal(h.title(), '修复功能'); assert.equal(h.button.props.disabled, false)
-    h.button.props.onClick(); assert.equal(h.navigation[0].query.run, 'run-exact')
+  test(locale + ' 直接展示最新运行和触发，不把 Git 提交信息当作标题', t => {
+    const h = mount(t, locale, run({ commit_message: 'create 流水线.yml' }))
+    assert.match(h.hint, /create 流水线.yml/)
+    assert.equal(h.cell.replace(h.hint, '').includes('create 流水线.yml'), false)
+    assert.doesNotMatch(h.cell, /旧运行不能被选中/)
+    assert.match(h.meta, /v1.*12345678/)
+    assert.deepEqual(h.steps, locale === 'zh-CN' ? ['触发重新执行', '构建42 秒', '部署20 秒'] : ['TriggerRetry', '构建42s', '部署20s'])
   })
-  test(`${locale} 制品运行无说明不冒充无运行且不混淆来源ID`, t => {
+  test(locale + ' 制品运行保留版本和来源，提交说明缺失不冒充无运行', t => {
     const h = mount(t, locale, run({ artifact_id: 'artifact-selected', selected_artifact: { id: 'artifact-selected', name: 'public:artifact', kind: 'oci_image', digest: 'sha256:public' } }))
-    assert.equal(h.title(), missing); assert.equal(h.button.props.disabled, false)
-    assert.match(h.cell(), /public:artifact/)
-    h.button.props.onClick(); assert.equal(h.navigation[0].query.run, 'run-exact')
+    assert.ok(h.hint.includes(missing))
+    assert.match(h.meta, /public:artifact/)
+    assert.match(h.hint, /v1/)
+    assert.equal(h.steps.length, 3)
   })
 }

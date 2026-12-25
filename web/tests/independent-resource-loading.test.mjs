@@ -168,7 +168,7 @@ function history(t){
  return {state,props,pending}
 }
 
-test('代码触发在任务首行独立展示，不计入执行任务，也不继承下游失败',async t=>{
+test('代码触发是首个任务，保留准确日志身份且不继承下游失败',async t=>{
  const h=history(t)
  const triggerRun={id:h.props.runId,trigger:'retry',ref:'refs/tags/v1.2',commit_sha:'a'.repeat(40),created_at:'2026-12-24T08:10:00Z',retry_of_id:'run-original'}
  Object.assign(h.props,{graph:{source:{id:'git-entry',type:'trigger',name:'服务代码'},stages:[]},triggerRun,currentNodeId:'image',status:'failed',stage:'failed'})

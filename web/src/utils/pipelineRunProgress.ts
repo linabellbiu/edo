@@ -1,5 +1,10 @@
 import type { PipelineExecutionGraph, PipelineStageTiming } from '@/types/pipeline'
 
+// 触发在快照中单独存放，计入任务总数，但不改变配置的阶段数。
+export function pipelineTaskCount(flow: Pick<PipelineExecutionGraph, 'source' | 'stages'>) {
+  return (flow.stages || []).reduce((total, stage) => total + stage.tasks.length, flow.source?.id ? 1 : 0)
+}
+
 export function pipelineTriggerKey(trigger?: string) {
   switch (trigger) {
     case 'manual': return 'pipelineRunGraph.origin.manual'
@@ -22,13 +27,21 @@ export interface PipelineRunProgressRecord {
   timing?: PipelineStageTiming
 }
 
+// 只有运行仍停留在触发节点时，整条流水线的状态才属于触发任务。
+export function pipelineTriggerProgress(run: PipelineRunProgressRecord) {
+  const atSource = run.current_node_id
+    ? run.current_node_id === run.execution_graph?.source?.id
+    : run.stage === 'trigger'
+  return atSource ? pipelineRunProgress(run) : null
+}
+
 export function pipelineRunProgress(run: PipelineRunProgressRecord) {
   const stages = run.execution_graph?.stages || []
   const current = stages.find(stage => (stage.tasks || []).some(task => task.id === run.current_node_id))
   const failed = stages.find(stage => stage.timing?.state === 'failed')
   const active = stages.filter(stage => stage.timing?.running)
   const executed = stages.filter(stage => stage.timing && !['pending', 'not_executed', 'unavailable', 'skipped'].includes(stage.timing.state))
-  const source = run.current_node_id && run.current_node_id === run.execution_graph?.source.id ? run.execution_graph.source.name : ''
+  const source = run.current_node_id && run.current_node_id === run.execution_graph?.source?.id ? run.execution_graph.source.name : ''
   const phase = ({ checkout: '拉取代码', build: '构建', deploy: '部署', register_domain: '注册域名', approval: '审核', manual: '人工放行' } as Record<string, string>)[run.stage || '']
   let label = '等待执行', state = 'pending', breathing = false
   if (run.status === 'succeeded') { label = '成功'; state = 'succeeded' }
