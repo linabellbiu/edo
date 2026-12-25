@@ -3,6 +3,8 @@ package dockerengine
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -11,6 +13,7 @@ import (
 const (
 	dockerImagePlaceholder         = "${EDO_IMAGE}"
 	dockerContainerNamePlaceholder = "${EDO_CONTAINER_NAME}"
+	dockerContainerIDPlaceholder   = "${EDO_CONTAINER_ID}"
 )
 
 type dockerCommandStep struct {
@@ -20,6 +23,7 @@ type dockerCommandStep struct {
 }
 
 type dockerRunTemplate struct {
+	update     bool
 	steps      []dockerCommandStep
 	runIndex   int
 	imageIndex int
@@ -30,17 +34,21 @@ type dockerRunTemplate struct {
 }
 
 func parseDockerRunTemplate(value string) (dockerRunTemplate, error) {
+	return parseDockerCommand(value, false)
+}
+
+func parseDockerCommand(value string, update bool) (dockerRunTemplate, error) {
 	file, err := syntax.NewParser(syntax.Variant(syntax.LangPOSIX)).Parse(strings.NewReader(value), "docker-run")
 	if err != nil {
 		return dockerRunTemplate{}, ErrInvalidContainerConfig
 	}
-	parsed := dockerRunTemplate{runIndex: -1, imageIndex: -1}
+	parsed := dockerRunTemplate{runIndex: -1, imageIndex: -1, update: update}
 	for _, stmt := range file.Stmts {
 		if err := parsed.appendStatement(stmt, 0); err != nil {
 			return dockerRunTemplate{}, err
 		}
 	}
-	if parsed.runIndex < 0 {
+	if len(parsed.steps) == 0 || !update && parsed.runIndex < 0 {
 		return dockerRunTemplate{}, ErrInvalidContainerConfig
 	}
 	return parsed, nil
@@ -66,7 +74,7 @@ func (parsed *dockerRunTemplate) appendStatement(stmt *syntax.Stmt, operator syn
 	}
 	args := make([]string, 0, len(call.Args))
 	for _, word := range call.Args {
-		arg, err := dockerCommandWord(word)
+		arg, err := dockerCommandWord(word, parsed.update)
 		if err != nil || strings.ContainsAny(arg, "\x00\r\n") {
 			return ErrInvalidContainerConfig
 		}
@@ -75,9 +83,12 @@ func (parsed *dockerRunTemplate) appendStatement(stmt *syntax.Stmt, operator syn
 	if args[0] == "" || strings.Contains(args[0], "$") {
 		return ErrInvalidContainerConfig
 	}
+	if parsed.update && len(args) > 2 && args[0] == "docker" && args[1] == "container" {
+		args = append(args[:1], args[2:]...)
+	}
 	managed := args[0] == "docker" && len(args) > 1 && args[1] == "run"
 	if managed {
-		if parsed.runIndex >= 0 {
+		if parsed.update || parsed.runIndex >= 0 {
 			return ErrInvalidContainerConfig
 		}
 		parsed.runIndex = len(parsed.steps)
@@ -94,11 +105,67 @@ func (parsed *dockerRunTemplate) appendStatement(stmt *syntax.Stmt, operator syn
 		if parsed.imageIndex < 2 || parsed.validateOptions(args) != nil {
 			return ErrInvalidContainerConfig
 		}
+	} else if parsed.update && args[0] == "docker" {
+		if !bindOldContainer(args) {
+			return ErrInvalidContainerConfig
+		}
 	} else if args[0] == "docker" && !validDockerCompanion(args) {
 		return ErrInvalidContainerConfig
 	}
 	parsed.steps = append(parsed.steps, dockerCommandStep{operator: operator, arguments: args, managed: managed})
 	return nil
+}
+
+// 更新前的 Docker 操作只能命中已核实的旧容器。即使命令使用名称，也按不可变 ID 执行。
+func bindOldContainer(args []string) bool {
+	if len(args) < 3 {
+		return validDockerCompanion(args)
+	}
+	index := len(args) - 1
+	switch args[1] {
+	case "rm":
+		if len(args) != 3 && !(len(args) == 4 && (args[2] == "-f" || args[2] == "--force")) {
+			return false
+		}
+	case "stop", "restart":
+		if len(args) > 3 {
+			var seconds string
+			switch {
+			case len(args) == 5 && slices.Contains([]string{"-t", "--time", "--timeout"}, args[2]):
+				seconds = args[3]
+			case len(args) == 4:
+				flag, value, ok := strings.Cut(args[2], "=")
+				if !ok || !slices.Contains([]string{"-t", "--time", "--timeout"}, flag) {
+					return false
+				}
+				seconds = value
+			}
+			if n, err := strconv.Atoi(seconds); err != nil || n < -1 || n > 3600 {
+				return false
+			}
+		}
+	case "kill", "start":
+		if len(args) != 3 {
+			return false
+		}
+	case "exec", "inspect", "logs", "port", "top", "stats":
+		if args[1] == "exec" {
+			index = 2
+		}
+		if args[index] == dockerContainerIDPlaceholder {
+			args[index] = dockerContainerNamePlaceholder
+		}
+		if !validDockerCompanion(args) {
+			return false
+		}
+	default:
+		return validDockerCompanion(args)
+	}
+	if args[index] != dockerContainerIDPlaceholder && args[index] != dockerContainerNamePlaceholder {
+		return false
+	}
+	args[index] = dockerContainerIDPlaceholder
+	return true
 }
 
 // 附加的 Docker 操作不能切换端点、读取 CLI 所在机器的文件或另起部署容器。
@@ -138,20 +205,20 @@ func validDockerCompanion(args []string) bool {
 	return false
 }
 
-func dockerCommandWord(word *syntax.Word) (string, error) {
+func dockerCommandWord(word *syntax.Word, update bool) (string, error) {
 	if word == nil || len(word.Parts) == 0 {
 		return "", ErrInvalidContainerConfig
 	}
 	var value strings.Builder
 	for _, part := range word.Parts {
-		if err := appendDockerCommandWordPart(&value, part); err != nil {
+		if err := appendDockerCommandWordPart(&value, part, update); err != nil {
 			return "", err
 		}
 	}
 	return value.String(), nil
 }
 
-func appendDockerCommandWordPart(value *strings.Builder, part syntax.WordPart) error {
+func appendDockerCommandWordPart(value *strings.Builder, part syntax.WordPart, update bool) error {
 	switch typed := part.(type) {
 	case *syntax.Lit:
 		value.WriteString(typed.Value)
@@ -165,7 +232,7 @@ func appendDockerCommandWordPart(value *strings.Builder, part syntax.WordPart) e
 			return ErrInvalidContainerConfig
 		}
 		for _, nested := range typed.Parts {
-			if err := appendDockerCommandWordPart(value, nested); err != nil {
+			if err := appendDockerCommandWordPart(value, nested, update); err != nil {
 				return err
 			}
 		}
@@ -180,6 +247,11 @@ func appendDockerCommandWordPart(value *strings.Builder, part syntax.WordPart) e
 			value.WriteString(dockerImagePlaceholder)
 		case "EDO_CONTAINER_NAME":
 			value.WriteString(dockerContainerNamePlaceholder)
+		case "EDO_CONTAINER_ID", "EDO_PREVIOUS_IMAGE", "EDO_APPLICATION_ID", "EDO_DEPLOYMENT_ID", "EDO_DEPLOYMENT_TARGET_ID":
+			if !update {
+				return ErrInvalidContainerConfig
+			}
+			value.WriteString("${" + typed.Param.Value + "}")
 		default:
 			return ErrInvalidContainerConfig
 		}
@@ -252,6 +324,24 @@ func (parsed *dockerRunTemplate) validateOptions(args []string) error {
 	return nil
 }
 
+func dockerUpdateCommandArguments(
+	template, image, containerName, targetID, deploymentID, applicationID, oldID, oldImage string,
+) ([]dockerCommandStep, error) {
+	parsed, err := parseDockerCommand(template, true)
+	if err != nil || oldID == "" || applicationID == "" || image == "" || containerName == "" {
+		return nil, ErrInvalidContainerConfig
+	}
+	expand := strings.NewReplacer(dockerContainerNamePlaceholder, containerName, dockerImagePlaceholder, image,
+		dockerContainerIDPlaceholder, oldID, "${EDO_PREVIOUS_IMAGE}", oldImage, "${EDO_APPLICATION_ID}", applicationID,
+		"${EDO_DEPLOYMENT_ID}", deploymentID, "${EDO_DEPLOYMENT_TARGET_ID}", targetID)
+	for _, step := range parsed.steps {
+		for i, arg := range step.arguments {
+			step.arguments[i] = expand.Replace(arg)
+		}
+	}
+	return parsed.steps, nil
+}
+
 func dockerRunCommandArguments(
 	template, image, imageDisplay, containerName, targetID, deploymentID string,
 ) ([]dockerCommandStep, error) {
@@ -292,10 +382,15 @@ func dockerRunCommandArguments(
 // 即使后续命令成功，也不能把跳过或失败的受管容器创建记为成功。
 func executeDockerSteps(ctx context.Context, steps []dockerCommandStep, execute func([]string) error) error {
 	var last, runErr error
+	hasRun := slices.ContainsFunc(steps, func(step dockerCommandStep) bool { return step.managed })
 	ran := false
 	for i, step := range steps {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		// 更新前命令失败时只能由显式的 || 分支处理，不能让后续普通命令覆盖失败。
+		if !hasRun && last != nil && step.operator == 0 {
+			return last
 		}
 		if step.operator == syntax.AndStmt && last != nil || step.operator == syntax.OrStmt && last == nil {
 			continue
@@ -317,7 +412,7 @@ func executeDockerSteps(ctx context.Context, steps []dockerCommandStep, execute 
 	if last != nil {
 		return last
 	}
-	if !ran {
+	if !ran && hasRun {
 		return fmt.Errorf("未执行创建容器的 docker run 命令")
 	}
 	return ctx.Err()

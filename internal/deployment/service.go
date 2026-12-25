@@ -1276,6 +1276,7 @@ func (s *Service) run(ctx context.Context, deploymentID, expectedImageID string,
 			if err := s.requireExecutionPermission(ctx, &record); err != nil {
 				return s.failExecutionAuthorization(ctx, &record, err)
 			}
+			ctx = dockerengine.WithContainerDeployment(ctx, &record)
 			if expectedImageID == "" {
 				previous, deployWarning, deployErr := s.docker.DeployContainer(
 					ctx, record.RuntimeID, record.TargetID, record.WorkloadName, record.Image, record.ImageDisplay,
@@ -1419,6 +1420,8 @@ func dockerContainerFailureDetails(err error) (string, string) {
 		return "docker_container_start_failed", "Docker 容器启动失败：目标 Docker 拒绝启动请求，请检查端口、网络和运行配置"
 	case errors.Is(err, dockerengine.ErrContainerCommandFailed):
 		return "docker_command_failed", "Docker 容器部署失败：自定义 Docker 部署命令执行失败，请查看部署控制台输出"
+	case errors.Is(err, dockerengine.ErrContainerUpdateCommandFailed):
+		return "docker_update_command_failed", "自定义更新命令执行失败，未继续部署，请查看命令输出"
 	case errors.Is(err, dockerengine.ErrContainerInspectFailed):
 		return "docker_container_inspect_failed", "Docker 容器部署失败：无法读取目标容器状态，请检查 Docker 服务和目标主机连接"
 	case errors.Is(err, dockerengine.ErrContainerReplaceFailed):

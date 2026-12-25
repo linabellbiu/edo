@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { deploymentInfrastructureOptions } from '@/api/projectInfrastructureAuthorization'
 import KubernetesDeploymentTemplateFields from '@/components/KubernetesDeploymentTemplateFields.vue'
 import DeploymentExecutionFields from '@/components/DeploymentExecutionFields.vue'
@@ -13,6 +14,7 @@ import type { DeploymentCommandPlan } from '@/utils/deploymentCommandPreview'
 const props = defineProps<{ plan: WorkflowDeploymentPlan & { id: string; is_active?: boolean }; legacyConfig?: WorkflowNodeConfig; applicationID?: string; applicationName?: string }>()
 const registryHost=ref<HTMLElement>()
 const auth = useAuthStore()
+const { t } = useI18n()
 const environmentHosts=ref<Array<{id:string;name:string}>>([])
 const selectedHostNames=computed(()=>(target.value?.host_ids??(target.value?.host_id?[target.value.host_id]:[])).map(id=>environmentHosts.value.find(host=>host.id===id)?.name||'原执行主机不可用').join('、'))
 const environmentName = ref(''), environmentError = ref(''), loading = ref(false)
@@ -71,6 +73,8 @@ onBeforeUnmount(() => controller?.abort())
     </template>
     <template v-else-if="plan.kind === 'docker'">
       <a-form-item label="容器名称"><a-input :value="target?.workload_name || plan.service_name" placeholder="自动生成" disabled /></a-form-item>
+      <a-form-item v-if="docker.update_script" :label="t('dockerUpdate.command')"><a-textarea :value="docker.update_script" :auto-size="{ minRows: 2, maxRows: 8 }" disabled /></a-form-item>
+      <a-form-item :label="t('dockerUpdate.force')"><a-switch disabled :checked="docker.force_update ?? true" /></a-form-item>
       <a-form-item v-if="docker.deployment_script" label="自定义 Docker 命令"><a-textarea :value="docker.deployment_script" :auto-size="{ minRows: 3, maxRows: 12 }" disabled /></a-form-item>
       <template v-else>
         <div class="reference-grid">

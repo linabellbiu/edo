@@ -1,9 +1,25 @@
 <script setup lang="ts">
-import { Plus, Trash2 } from 'lucide-vue-next'
+import { ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { message } from 'ant-design-vue'
+import { Copy, Plus, Trash2 } from 'lucide-vue-next'
+import { selectAndCopyFullText } from '@/directives/copyFullText'
 import DeploymentFieldHelp from '@/components/DeploymentFieldHelp.vue'
 import { emptyDockerPort, type DockerDeploymentDraft } from '@/utils/dockerDeployment'
 
 const props = defineProps<{ form: DockerDeploymentDraft; disabled?: boolean }>()
+const { t } = useI18n()
+const updateVariables = [
+  ['${EDO_CONTAINER_ID}', 'target'], ['${EDO_CONTAINER_NAME}', 'name'],
+  ['${EDO_IMAGE}', 'image'], ['${EDO_PREVIOUS_IMAGE}', 'previous'],
+  ['${EDO_APPLICATION_ID}', 'app'], ['${EDO_DEPLOYMENT_ID}', 'release'], ['${EDO_DEPLOYMENT_TARGET_ID}', 'destination'],
+]
+const example = 'docker stop --timeout 20 "${EDO_CONTAINER_ID}"'
+const exampleElement = ref<HTMLElement>()
+async function copyExample() {
+  if (exampleElement.value && await selectAndCopyFullText(exampleElement.value)) message.success(t('dockerUpdate.copied'))
+  else message.warning(t('dockerUpdate.failed'))
+}
 
 function addDockerPort() {
   props.form.docker_port_mappings.push(emptyDockerPort())
@@ -40,6 +56,39 @@ function addDockerVolume() {
         <a-select :disabled="disabled" v-model:value="port.protocol" aria-label="协议" :options="[{ value: 'tcp', label: 'TCP' }, { value: 'udp', label: 'UDP' }]" />
         <a-button :disabled="disabled" type="text" danger aria-label="删除端口" @click="removeDockerPort(index)"><Trash2 :size="15" /></a-button>
       </div>
+    </div>
+
+    <div class="runtime-input-block update-settings">
+      <header>
+        <div class="update-title">
+          <strong>{{ t('dockerUpdate.force') }}</strong>
+          <DeploymentFieldHelp :text="t('dockerUpdate.forceHelp')" :label="t('dockerUpdate.force')" />
+          <a-switch :disabled="disabled" v-model:checked="form.docker_force_update" :aria-label="t('dockerUpdate.force')" />
+        </div>
+      </header>
+      <a-form-item>
+        <template #label>
+          <span>{{ t('dockerUpdate.command') }}
+            <a-popover :trigger="['hover','focus','click']" placement="top">
+              <template #content>
+                <div class="update-help">
+                  <p>{{ t('dockerUpdate.scope') }}</p>
+                  <dl><template v-for="[key, label] in updateVariables" :key="key">
+                    <dt><code>{{ key }}</code></dt><dd>{{ t('dockerUpdate.' + label) }}</dd>
+                  </template></dl>
+                  <header><strong>{{ t('dockerUpdate.sample') }}</strong>
+                    <a-button size="small" type="text" @click="copyExample"><Copy :size="13" />{{ t('dockerUpdate.copy') }}</a-button>
+                  </header>
+                  <pre ref="exampleElement">{{ example }}</pre>
+                  <p>{{ t('dockerUpdate.risk') }}</p>
+                </div>
+              </template>
+              <button type="button" class="update-help-trigger" :aria-label="t('dockerUpdate.help')" @click.stop>?</button>
+            </a-popover>
+          </span>
+        </template>
+        <a-textarea :disabled="disabled" v-model:value="form.docker_update_script" :aria-label="t('dockerUpdate.command')" :auto-size="{minRows: 2, maxRows: 8}" :placeholder="t('dockerUpdate.placeholder')" spellcheck="false" />
+      </a-form-item>
     </div>
 
     <a-collapse class="docker-advanced" :bordered="false">
@@ -104,6 +153,19 @@ function addDockerVolume() {
 .runtime-input-block>header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:10px}
 .runtime-input-block>header>.ant-btn{flex-shrink:0}
 .runtime-input-block>.ant-form-item{margin-bottom:12px}
+.update-title{display:flex;align-items:center;flex-wrap:wrap;row-gap:6px}
+.update-title .ant-switch{margin-left:10px}
+.update-settings textarea{font-family:var(--edo-font-mono,monospace);font-size:12px}
+.update-help-trigger{width:22px;height:22px;margin-left:4px;padding:0;border:1px solid var(--edo-border);border-radius:50%;background:transparent;color:var(--edo-muted);cursor:help}
+.update-help-trigger:is(:hover,:focus-visible){color:var(--edo-primary);border-color:currentColor}
+.update-help{display:grid;gap:8px;width:min(386px,calc(100vw - 54px));max-height:65vh;overflow:auto;font-size:12px;line-height:1.55;color:var(--edo-text)}
+.update-help p,.update-help dd,.update-help dl,.update-help pre{margin:0}
+.update-help dl{display:grid;grid-template-columns:minmax(0,max-content) minmax(66px,1fr);gap:4px 12px;align-items:center}
+.update-help dt,.update-help dd{min-width:0;overflow-wrap:anywhere}
+.update-help dd,.update-help p:last-child{color:var(--edo-muted)}
+.update-help header{display:flex;justify-content:space-between;align-items:center}
+.update-help code,.update-help pre{white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--edo-font-mono,monospace);user-select:text}
+.update-help pre{background:var(--edo-surface-soft);border-radius:6px;padding:8px}
 .docker-row{display:grid;align-items:center;gap:8px;margin-bottom:8px}
 .docker-port-input-row{grid-template-columns:minmax(0,1fr) 112px 112px 86px 32px}
 .docker-port-input-row :deep(.ant-input-number){width:100%}

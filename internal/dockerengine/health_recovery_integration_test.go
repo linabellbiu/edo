@@ -74,22 +74,33 @@ func (f recoveryImages) verify(t *testing.T, name, label string) string {
 	return c.ID
 }
 
-func TestDockerUnhealthyUpgradeRecoveryIntegration(t *testing.T) {
-	f := healthRecoveryImages(t)
+func (f recoveryImages) cleanupContainer(t *testing.T) {
+	t.Helper()
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), directContainerCleanupTimeout)
 		defer cancel()
-		if _, err := f.api.ContainerRemove(ctx, f.target, client.ContainerRemoveOptions{Force: true}); err != nil {
+		api, err := f.engine.builderExecutionClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer api.Close()
+		if _, err := api.ContainerRemove(ctx, f.target, client.ContainerRemoveOptions{Force: true}); err != nil {
 			t.Errorf("清理临时容器失败: %v", err)
 		}
 	})
+}
+
+func TestDockerUnhealthyUpgradeRecoveryIntegration(t *testing.T) {
+	f := healthRecoveryImages(t)
+	f.cleanupContainer(t)
 	deploy := func(ref, imageID, version string) (ImageSnapshot, error) {
 		t.Helper()
 		cfg := model.DockerContainerConfig{
 			Command:     []string{"sleep", "300"},
 			HealthCheck: model.DockerHealthCheck{Enabled: true, Command: []string{"grep", "-Fq", "3.20.", "/etc/alpine-release"}, IntervalSeconds: 2, TimeoutSeconds: 1, Retries: 1},
 		}
-		state, warning, err := f.engine.DeployPreparedContainer(t.Context(), LocalEndpointID, f.target, f.target, ref, ref, imageID, f.target+version, time.Minute, cfg, RegistryAuth{}, io.Discard, io.Discard)
+		// 覆盖停止请求超时后等待退出、启动新容器和实际健康检查的整个周期。
+		state, warning, err := f.engine.DeployPreparedContainer(t.Context(), LocalEndpointID, f.target, f.target, ref, ref, imageID, f.target+version, 3*time.Minute, cfg, RegistryAuth{}, io.Discard, io.Discard)
 		if warning != nil {
 			t.Fatal(warning)
 		}

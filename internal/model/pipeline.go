@@ -128,9 +128,16 @@ type DockerContainerConfig struct {
 	VolumeMounts         []DockerVolumeMount `json:"volume_mounts"`
 	Network              string              `json:"network"`
 	DeploymentScript     string              `json:"deployment_script,omitempty"`
-	Command              []string            `json:"command"`
-	HealthCheck          DockerHealthCheck   `json:"health_check"`
-	RestartPolicy        string              `json:"restart_policy"`
+	// 保留旧快照未设置时的 JSON 和摘要。只有显式关闭才禁止强制停止。
+	ForceUpdate   *bool             `json:"force_update,omitempty"`
+	UpdateScript  string            `json:"update_script,omitempty"`
+	Command       []string          `json:"command"`
+	HealthCheck   DockerHealthCheck `json:"health_check"`
+	RestartPolicy string            `json:"restart_policy"`
+}
+
+func (c DockerContainerConfig) ForceUpdateEnabled() bool {
+	return c.ForceUpdate == nil || *c.ForceUpdate
 }
 
 type DeploymentPlan struct {

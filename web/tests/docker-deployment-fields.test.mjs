@@ -167,6 +167,30 @@ for (const source of ['inline', 'plan']) test('Docker 任务保留来源和未�
   assert.equal(h.props.node.config.deployment_plan_id, source === 'plan' ? 'reusable' : undefined)
 })
 
+for (const source of ['plan', 'inline']) test(source+' 单容器默认强制更新，更新前命令与启动配置分开回填', async t => {
+  const h = await harness(t, {source})
+  const draft = h.state.dockerDraft.value
+  const {dockerDeploymentDraft, validateDockerConfig} = loadFrontend('../src/utils/dockerDeployment.ts')
+  assert.equal(draft.docker_force_update, true)
+  assert.equal(draft.docker_update_script, '')
+  draft.docker_force_update = false
+  draft.docker_update_script = 'docker stop --timeout 20 "${EDO_CONTAINER_ID}"'
+  await vue.nextTick()
+  const {docker_config: saved} = await h.applyLastChange()
+  assert.equal(saved.force_update, false)
+  assert.equal(saved.update_script, draft.docker_update_script)
+  assert.equal(saved.deployment_script, '')
+  assert.deepEqual(saved.command, ['serve'])
+  const reloaded = dockerDeploymentDraft(saved)
+  assert.equal(reloaded.docker_force_update, false)
+  assert.equal(reloaded.docker_update_script, saved.update_script)
+  reloaded.docker_update_script = 'docker run ${EDO_IMAGE}'
+  assert.match(validateDockerConfig(reloaded), /部署前/)
+  draft.docker_update_script = ''
+  await vue.nextTick()
+  assert.equal((await h.applyLastChange()).docker_config.update_script, '')
+})
+
 test('自定义 Docker 任务保存时完整保留串联命令、特权、主机网络和两种挂载', async t => {
   const h = await harness(t, {source: 'inline'})
   const script = [

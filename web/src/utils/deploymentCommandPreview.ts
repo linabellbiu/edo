@@ -8,6 +8,8 @@ export interface DeploymentCommandPlan {
   service_name?: string
   docker_config?: {
     deployment_script?: string
+    force_update?: boolean
+    update_script?: string
     network?: string
     restart_policy?: string
     port_mappings?: Array<{ host_ip?: string; host_port: number; container_port: number; protocol?: string }>

@@ -32,6 +32,8 @@ export interface DockerContainerConfig {
   volume_mounts: DockerVolumeMount[]
   network: string
   deployment_script?: string
+  force_update?: boolean
+  update_script?: string
   command?: string[]
   health_check: DockerHealthCheck
   restart_policy: string
@@ -43,6 +45,8 @@ export interface DockerDeploymentDraft {
   docker_volume_mounts: DockerVolumeMount[]
   docker_command: string[]
   docker_deployment_script: string
+  docker_force_update: boolean
+  docker_update_script: string
   docker_health_enabled: boolean
   docker_health_command: string
   docker_health_interval: number
@@ -77,6 +81,8 @@ export function dockerDeploymentDraft(dockerConfig?: DockerContainerConfig): Doc
     })),
     docker_command: [...(dockerConfig?.command || [])],
     docker_deployment_script: dockerConfig?.deployment_script || '',
+    docker_force_update: dockerConfig?.force_update ?? true,
+    docker_update_script: dockerConfig?.update_script || '',
     docker_health_enabled: healthCheck.enabled,
     docker_health_command: (healthCheck.command || []).join('\n'),
     docker_health_interval: healthCheck.interval_seconds || 30,
@@ -108,7 +114,14 @@ export function validateDockerConfig(form: DockerDeploymentDraft) {
     mountTargets.add(target)
   }
   const dockerCommand = form.docker_deployment_script.trim()
-  if (dockerCommand.length > 256 * 1024 || dockerCommand.includes('\0')) return '自定义 Docker 命令无效或超过 256 KiB'
+  const updateCommand = form.docker_update_script.trim()
+  if (/(?:^|[;&|\n])\s*docker\s+(?:container\s+)?run\b/.test(updateCommand)) {
+    return '更新命令只在部署前执行，docker run 请填写在自定义 Docker 命令中'
+  }
+  if (updateCommand.includes('\0') || new TextEncoder().encode(updateCommand + dockerCommand).length > 256 * 1024) {
+    return 'Docker 命令不能包含空字符，部署和更新命令合计不能超过 256 KiB'
+  }
+  if (dockerCommand.includes('\0')) return '自定义 Docker 命令不能包含空字符'
   if (dockerCommand && !dockerCommand.includes('${EDO_IMAGE}')) return '自定义 Docker 命令必须使用 ${EDO_IMAGE} 引用流水线镜像'
   if (dockerCommand && (ports.length || form.docker_environment_variables.length || form.docker_volume_mounts.length || form.docker_health_enabled)) {
     return '自定义 Docker 命令会替代容器参数，请清空端口、环境变量、命名卷和自定义健康检查'
@@ -138,6 +151,8 @@ export function dockerConfigPayload(form: DockerDeploymentDraft): DockerContaine
     })),
     network: 'bridge',
     deployment_script: form.docker_deployment_script.trim(),
+    force_update: form.docker_force_update,
+    update_script: form.docker_update_script.trim(),
     command: form.docker_deployment_script.trim() ? [] : [...form.docker_command],
     health_check: form.docker_health_enabled
       ? {

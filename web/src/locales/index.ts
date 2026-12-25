@@ -21,6 +21,13 @@ import { deploymentResourcesZh, deploymentResourcesEn } from './deploymentResour
 
 export const messages = {
   'zh-CN': {
+    dockerUpdate: {
+      force: '强制更新', forceHelp: '旧容器在 10 秒内未正常退出时，允许 Docker 强制停止。关闭后只等待正常退出。仅对内置更新生效。',
+      command: '自定义更新命令', help: '更新命令变量和示例', placeholder: '部署前执行，留空由 EDO 自动更新',
+      scope: '首次部署跳过。仅在同一主机找到该应用的 EDO 容器时执行。命令成功后继续部署，失败则中止。旧容器仍在运行时，EDO 按开关设置停止它。',
+      target: '旧容器 ID', name: '容器名称', image: '本次镜像 ID', previous: '旧镜像 ID', app: '应用 ID', release: '本次发布 ID', destination: '部署目标 ID',
+      sample: '停止旧容器', risk: '启动命令仍在部署配置中设置。建议只停止旧容器，手动删除后无法自动恢复。', copy: '复制示例', copied: '示例已复制', failed: '请选中示例后手动复制',
+    },
     applicationDomain: applicationDomainZh,
     refreshControl: refreshControlZh,
     monitorTimeRange: monitorTimeRangeZh,
@@ -330,6 +337,13 @@ export const messages = {
     },
   },
   'en-US': {
+    dockerUpdate: {
+      force: 'Force update', forceHelp: 'Allow Docker to force-stop the old container after 10 seconds. Turn off for graceful shutdown only. Applies to built-in updates.',
+      command: 'Custom update command', help: 'Update variables and example', placeholder: 'Runs before deployment. Leave empty for automatic updates.',
+      scope: 'Skipped on first deployment. Runs only for a matching EDO container of this application on the same host. Deployment continues on success and stops on failure. If the old container is still running, EDO applies the shutdown setting.',
+      target: 'Old container ID', name: 'Container name', image: 'New image ID', previous: 'Old image ID', app: 'Application ID', release: 'Deployment ID', destination: 'Target ID',
+      sample: 'Stop the old container', risk: 'Keep the startup command in the deployment settings. Removing the old container prevents automatic recovery.', copy: 'Copy example', copied: 'Example copied', failed: 'Select the example and copy it manually',
+    },
     applicationDomain: applicationDomainEn,
     refreshControl: refreshControlEn,
     monitorTimeRange: monitorTimeRangeEn,

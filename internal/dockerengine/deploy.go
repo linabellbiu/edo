@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/netip"
 	"slices"
 	"sort"
@@ -30,26 +31,27 @@ type ImageSnapshot struct {
 }
 
 var (
-	ErrContainerNotRunning         = errors.New("Docker 容器未保持运行")
-	ErrContainerRestarted          = errors.New("Docker 容器启动期间发生重启")
-	ErrContainerUnhealthy          = errors.New("Docker 容器健康检查失败")
-	ErrContainerReadinessTimeout   = errors.New("等待 Docker 容器就绪超时")
-	ErrContainerStopTimeout        = errors.New("停止旧 Docker 容器超时")
-	ErrContainerStopFailed         = errors.New("停止旧 Docker 容器失败")
-	ErrContainerRollbackFailed     = errors.New("恢复旧 Docker 容器失败")
-	ErrContainerPortAllocated      = errors.New("Docker 容器主机端口已被占用")
-	ErrContainerRuntimeUnavailable = errors.New("Docker 容器运行时不可用")
-	ErrContainerImageUnavailable   = errors.New("Docker 容器镜像不可用")
-	ErrContainerImageMismatch      = errors.New("Docker 容器镜像身份不一致")
-	ErrContainerConfigInvalid      = errors.New("Docker 容器发布配置无效")
-	ErrContainerOwnershipConflict  = errors.New("Docker 容器名称被其他资源占用")
-	ErrContainerVolumeFailed       = errors.New("Docker 容器卷准备失败")
-	ErrContainerCreateFailed       = errors.New("创建 Docker 容器失败")
-	ErrContainerStartFailed        = errors.New("启动 Docker 容器失败")
-	ErrContainerCommandFailed      = errors.New("Docker 自定义部署命令失败")
-	ErrContainerInspectFailed      = errors.New("读取 Docker 容器状态失败")
-	ErrContainerReplaceFailed      = errors.New("替换 Docker 容器失败")
-	ErrContainerVerificationFailed = errors.New("Docker 容器发布结果校验失败")
+	ErrContainerNotRunning          = errors.New("Docker 容器未保持运行")
+	ErrContainerRestarted           = errors.New("Docker 容器启动期间发生重启")
+	ErrContainerUnhealthy           = errors.New("Docker 容器健康检查失败")
+	ErrContainerReadinessTimeout    = errors.New("等待 Docker 容器就绪超时")
+	ErrContainerStopTimeout         = errors.New("停止旧 Docker 容器超时")
+	ErrContainerStopFailed          = errors.New("停止旧 Docker 容器失败")
+	ErrContainerRollbackFailed      = errors.New("恢复旧 Docker 容器失败")
+	ErrContainerPortAllocated       = errors.New("Docker 容器主机端口已被占用")
+	ErrContainerRuntimeUnavailable  = errors.New("Docker 容器运行时不可用")
+	ErrContainerImageUnavailable    = errors.New("Docker 容器镜像不可用")
+	ErrContainerImageMismatch       = errors.New("Docker 容器镜像身份不一致")
+	ErrContainerConfigInvalid       = errors.New("Docker 容器发布配置无效")
+	ErrContainerOwnershipConflict   = errors.New("Docker 容器名称被其他资源占用")
+	ErrContainerVolumeFailed        = errors.New("Docker 容器卷准备失败")
+	ErrContainerCreateFailed        = errors.New("创建 Docker 容器失败")
+	ErrContainerStartFailed         = errors.New("启动 Docker 容器失败")
+	ErrContainerCommandFailed       = errors.New("Docker 自定义部署命令失败")
+	ErrContainerUpdateCommandFailed = errors.New("Docker 自定义更新命令失败")
+	ErrContainerInspectFailed       = errors.New("读取 Docker 容器状态失败")
+	ErrContainerReplaceFailed       = errors.New("替换 Docker 容器失败")
+	ErrContainerVerificationFailed  = errors.New("Docker 容器发布结果校验失败")
 )
 
 const (
@@ -58,7 +60,9 @@ const (
 	directContainerStopGrace       = 10
 	directContainerStopRequestWait = 5 * time.Second
 	directContainerReconcileWait   = 5 * time.Second
-	directContainerRollbackTimeout = 45 * time.Second
+	// 强制清理仍需等待引擎释放容器名称。清理完成后才能恢复旧容器。
+	directContainerCleanupTimeout  = 90 * time.Second
+	directContainerRollbackTimeout = 75 * time.Second
 )
 
 type containerInspectFunc func(context.Context) (client.ContainerInspectResult, error)
@@ -156,52 +160,66 @@ func (s *Service) deployContainer(
 	if !IsValidImageID(localImage.ID) || (expectedImageID != "" && localImage.ID != expectedImageID) {
 		return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerImageMismatch, errors.New("目标主机上的 Docker 镜像与固定结果不一致"))
 	}
+	// 首次部署和更新共用同一次身份核对。查询失败绝不能当作首次部署。
+	inspect, err := apiClient.ContainerInspect(deployContext, containerName, client.ContainerInspectOptions{})
+	if current != nil && (err != nil || !matchesRollbackContainer(inspect.Container, *current)) {
+		return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerOwnershipConflict, errors.New("回退容器镜像或发布归属已变化"))
+	}
+	if err != nil && !errdefs.IsNotFound(err) {
+		return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerInspectFailed, fmt.Errorf("读取待更新 Docker 容器失败: %w", err))
+	}
+	exists := err == nil
+	old := inspect.Container
+	if current != nil {
+		// 显式回退及配置重载已有独立的身份校验，不重放发布前的用户命令。
+		configuration.UpdateScript = ""
+	}
+	if exists {
+		if err := s.verifyContainerOwner(deployContext, old, endpointID, targetID, containerName, configuration.UpdateScript != ""); err != nil {
+			return ImageSnapshot{}, nil, err
+		}
+		if configuration.DeploymentScript == "" && old.HostConfig == nil {
+			return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerConfigInvalid, errors.New("Docker 容器配置不完整"))
+		}
+	}
+	if configuration.DeploymentScript == "" {
+		configuration, err = prepareManagedContainerVolumes(deployContext, apiClient, targetID, configuration)
+		if err != nil {
+			return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerVolumeFailed, err)
+		}
+	}
+	var previousImage ImageSnapshot
+	if exists {
+		previousImage = ImageSnapshot{PreviousReference: old.Config.Image, PreviousID: old.Image}
+		if configuration.UpdateScript != "" {
+			old, err = s.runContainerUpdate(deployContext, apiClient, endpointID, old, localImage.ID, targetID, deploymentID, configuration.UpdateScript, stdout, stderr)
+			if err != nil {
+				return previousImage, nil, err
+			}
+		}
+	}
 	if configuration.DeploymentScript != "" {
 		return s.deployContainerWithHostCommand(
 			deployContext, apiClient, endpointID, targetID, containerName, localImage.ID, imageDisplay,
-			deploymentID, configuration.DeploymentScript, current, stdout, stderr,
+			deploymentID, configuration, old, previousImage, stdout, stderr,
 		)
 	}
 	if stdout != nil {
 		_, _ = fmt.Fprintln(stdout, "[EDO] 创建 Docker 容器时启用默认 init")
 	}
-	configuration, err = prepareManagedContainerVolumes(deployContext, apiClient, targetID, configuration)
-	if err != nil {
-		return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerVolumeFailed, err)
+	if old.ID == "" {
+		created, warning, err := createInitialContainer(deployContext, apiClient, targetID, containerName, executionImage, imageDisplay, deploymentID, localImage.ID, configuration)
+		previousImage.CurrentID = created.CurrentID
+		return previousImage, warning, err
 	}
-
-	inspect, err := apiClient.ContainerInspect(deployContext, containerName, client.ContainerInspectOptions{})
-	if err != nil {
-		if current != nil {
-			return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerOwnershipConflict, fmt.Errorf("读取回退容器失败: %w", err))
-		}
-		if errdefs.IsNotFound(err) {
-			return createInitialContainer(deployContext, apiClient, targetID, containerName, executionImage, imageDisplay, deploymentID, localImage.ID, configuration)
-		}
-		return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerInspectFailed, fmt.Errorf("读取待更新 Docker 容器失败: %w", err))
-	}
-	if inspect.Container.Config == nil || inspect.Container.HostConfig == nil {
-		return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerConfigInvalid, errors.New("Docker 容器配置不完整"))
-	}
-	if current != nil && !matchesRollbackContainer(inspect.Container, *current) {
-		return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerOwnershipConflict, errors.New("回退容器镜像或发布归属已变化"))
-	}
-	if inspect.Container.Config.Labels["edo.managed"] != "true" ||
-		inspect.Container.Config.Labels["edo.deployment.target.id"] != targetID {
-		return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerOwnershipConflict, errors.New("同名 Docker 容器不属于当前 EDO 部署目标"))
-	}
-	previousImage := ImageSnapshot{PreviousReference: inspect.Container.Config.Image, PreviousID: inspect.Container.Image}
-	oldID := inspect.Container.ID
-	canonicalName := strings.TrimPrefix(inspect.Container.Name, "/")
-	if canonicalName == "" {
-		canonicalName = strings.TrimPrefix(containerName, "/")
-	}
+	oldID := old.ID
+	canonicalName := strings.TrimPrefix(containerName, "/")
 	shortDeploymentID := strings.ReplaceAll(deploymentID, "-", "")
 	if len(shortDeploymentID) > 8 {
 		shortDeploymentID = shortDeploymentID[:8]
 	}
 	backupName := canonicalName + "-edo-backup-" + shortDeploymentID
-	if err := stopContainerForReplacement(deployContext, apiClient, oldID); err != nil {
+	if err := stopContainerForReplacement(deployContext, apiClient, old, configuration.ForceUpdateEnabled(), stdout); err != nil {
 		return previousImage, nil, err
 	}
 	oldStopped := true
@@ -239,7 +257,7 @@ func (s *Service) deployContainer(
 	newID := created.ID
 	newCreated := true
 	rollbackNew := func() error {
-		rollbackContext, rollbackCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		rollbackContext, rollbackCancel := context.WithTimeout(context.WithoutCancel(ctx), directContainerCleanupTimeout)
 		defer rollbackCancel()
 		var removeErr error
 		if newCreated {
@@ -266,32 +284,6 @@ func (s *Service) deployContainer(
 	newCreated = false
 	oldStopped = false
 	return previousImage, nil, nil
-}
-
-func stopContainerForReplacement(ctx context.Context, apiClient *client.Client, containerID string) error {
-	stopTimeout := directContainerStopGrace
-	stopContext, cancel := context.WithTimeout(
-		ctx,
-		time.Duration(directContainerStopGrace)*time.Second+directContainerStopRequestWait,
-	)
-	_, stopErr := apiClient.ContainerStop(stopContext, containerID, client.ContainerStopOptions{Timeout: &stopTimeout})
-	cancel()
-	if stopErr == nil {
-		return nil
-	}
-
-	// Docker 可能已经完成强制停止，但响应在超时边界上丢失。先重新读取真实状态，
-	// 避免把已经停止的容器误判为发布失败并中断替换流程。
-	reconcileContext, reconcileCancel := context.WithTimeout(context.WithoutCancel(ctx), directContainerReconcileWait)
-	defer reconcileCancel()
-	inspect, inspectErr := apiClient.ContainerInspect(reconcileContext, containerID, client.ContainerInspectOptions{})
-	if inspectErr == nil && inspect.Container.State != nil && !inspect.Container.State.Running && !inspect.Container.State.Restarting {
-		return nil
-	}
-	if errors.Is(stopErr, context.DeadlineExceeded) || errors.Is(stopErr, context.Canceled) {
-		return fmt.Errorf("%w: stop_error=%v inspect_error=%v", ErrContainerStopTimeout, stopErr, inspectErr)
-	}
-	return fmt.Errorf("%w: stop_error=%v inspect_error=%v", ErrContainerStopFailed, stopErr, inspectErr)
 }
 
 func restoreStoppedContainer(
@@ -355,12 +347,11 @@ func containerDeploymentError(category error, cause error) error {
 func (s *Service) deployContainerWithHostCommand(
 	ctx context.Context,
 	apiClient *client.Client,
-	endpointID, targetID, containerName, imageID, imageDisplay, deploymentID, commandTemplate string, current *ContainerRollbackIdentity,
+	endpointID, targetID, containerName, imageID, imageDisplay, deploymentID string, configuration model.DockerContainerConfig, old container.InspectResponse, previous ImageSnapshot,
 	stdout, stderr io.Writer,
 ) (ImageSnapshot, error, error) {
-	steps, err := dockerRunCommandArguments(
-		commandTemplate, imageID, imageDisplay, strings.TrimPrefix(containerName, "/"), targetID, deploymentID,
-	)
+	canonicalName := strings.TrimPrefix(containerName, "/")
+	steps, err := dockerRunCommandArguments(configuration.DeploymentScript, imageID, imageDisplay, canonicalName, targetID, deploymentID)
 	if err != nil {
 		return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerConfigInvalid, err)
 	}
@@ -380,24 +371,7 @@ func (s *Service) deployContainerWithHostCommand(
 		}
 	}
 
-	var previous ImageSnapshot
-	oldID := ""
-	canonicalName := strings.TrimPrefix(containerName, "/")
-	inspect, inspectErr := apiClient.ContainerInspect(ctx, canonicalName, client.ContainerInspectOptions{})
-	if current != nil && (inspectErr != nil || !matchesRollbackContainer(inspect.Container, *current)) {
-		return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerOwnershipConflict, errors.New("回退容器镜像或发布归属已变化"))
-	}
-	if inspectErr == nil {
-		if inspect.Container.Config == nil || inspect.Container.Config.Labels["edo.managed"] != "true" ||
-			inspect.Container.Config.Labels["edo.deployment.target.id"] != targetID {
-			return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerOwnershipConflict, errors.New("同名 Docker 容器不属于当前 EDO 部署目标"))
-		}
-		oldID = inspect.Container.ID
-		previous = ImageSnapshot{PreviousReference: inspect.Container.Config.Image, PreviousID: inspect.Container.Image}
-	} else if !errdefs.IsNotFound(inspectErr) {
-		return ImageSnapshot{}, nil, containerDeploymentError(ErrContainerInspectFailed, fmt.Errorf("读取待更新 Docker 容器失败: %w", inspectErr))
-	}
-
+	oldID := old.ID
 	backupName := ""
 	oldStopped := false
 	rollbackOld := func() error {
@@ -416,7 +390,7 @@ func (s *Service) deployContainerWithHostCommand(
 			shortID = shortID[:8]
 		}
 		backupName = canonicalName + "-edo-backup-" + shortID
-		if err := stopContainerForReplacement(ctx, apiClient, oldID); err != nil {
+		if err := stopContainerForReplacement(ctx, apiClient, old, configuration.ForceUpdateEnabled(), stdout); err != nil {
 			return previous, nil, err
 		}
 		oldStopped = true
@@ -428,7 +402,7 @@ func (s *Service) deployContainerWithHostCommand(
 	}
 
 	cleanupNew := func() error {
-		cleanupContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		cleanupContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), directContainerCleanupTimeout)
 		defer cancel()
 		created, createdErr := apiClient.ContainerInspect(cleanupContext, canonicalName, client.ContainerInspectOptions{})
 		if createdErr != nil {
@@ -437,7 +411,7 @@ func (s *Service) deployContainerWithHostCommand(
 			}
 			return fmt.Errorf("检查未就绪的新 Docker 容器失败: %w", createdErr)
 		}
-		if created.Container.Config != nil && created.Container.Config.Labels["edo.managed"] == "true" &&
+		if created.Container.ID != oldID && created.Container.Config != nil && created.Container.Config.Labels["edo.managed"] == "true" &&
 			created.Container.Config.Labels["edo.deployment.target.id"] == targetID && created.Container.Config.Labels["edo.deployment.id"] == deploymentID {
 			if _, err := apiClient.ContainerRemove(cleanupContext, created.Container.ID, client.ContainerRemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
 				return fmt.Errorf("清理未就绪的新 Docker 容器失败: %w", err)
@@ -461,7 +435,7 @@ func (s *Service) deployContainerWithHostCommand(
 		return previous, nil, deploymentErrorWithRollback(err, errors.Join(cleanupNew(), rollbackOld()))
 	}
 	previous.CurrentID = imageID
-	if oldID != "" {
+	if oldStopped {
 		if _, err := apiClient.ContainerRemove(ctx, oldID, client.ContainerRemoveOptions{}); err != nil {
 			oldStopped = false
 			return previous, fmt.Errorf("清理旧 Docker 容器失败: %w", err), nil
@@ -537,9 +511,11 @@ func createInitialContainer(
 	removeCreated := true
 	defer func() {
 		if removeCreated {
-			cleanupContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			cleanupContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), directContainerCleanupTimeout)
 			defer cancel()
-			_, _ = apiClient.ContainerRemove(cleanupContext, created.ID, client.ContainerRemoveOptions{Force: true})
+			if _, removeErr := apiClient.ContainerRemove(cleanupContext, created.ID, client.ContainerRemoveOptions{Force: true}); removeErr != nil && !errdefs.IsNotFound(removeErr) {
+				slog.ErrorContext(ctx, "清理首次部署失败的 Docker 容器失败", "operation", "docker_cleanup_initial", "container_id", created.ID, "err", removeErr)
+			}
 		}
 	}()
 	if _, err := apiClient.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {

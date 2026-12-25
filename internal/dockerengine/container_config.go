@@ -41,9 +41,13 @@ func NormalizeContainerConfig(input model.DockerContainerConfig) (model.DockerCo
 		VolumeMounts:         slices.Clone(input.VolumeMounts),
 		Network:              strings.TrimSpace(input.Network),
 		DeploymentScript:     strings.TrimSpace(input.DeploymentScript),
+		UpdateScript:         strings.TrimSpace(input.UpdateScript),
 		Command:              slices.Clone(input.Command),
 		HealthCheck:          input.HealthCheck,
 		RestartPolicy:        strings.TrimSpace(input.RestartPolicy),
+	}
+	if input.ForceUpdate != nil {
+		result.ForceUpdate = new(*input.ForceUpdate)
 	}
 	result.HealthCheck.Command = slices.Clone(input.HealthCheck.Command)
 	if result.Network == "" {
@@ -119,18 +123,24 @@ func NormalizeContainerConfig(input model.DockerContainerConfig) (model.DockerCo
 		}
 	}
 
-	if result.DeploymentScript != "" {
-		if len(result.DeploymentScript) > maximumDockerConfigBytes || !utf8.ValidString(result.DeploymentScript) ||
-			strings.ContainsRune(result.DeploymentScript, '\x00') {
+	for index, script := range []string{result.DeploymentScript, result.UpdateScript} {
+		if script == "" {
+			continue
+		}
+		valueBytes += len(script)
+		if valueBytes > maximumDockerConfigBytes || !utf8.ValidString(script) || strings.ContainsRune(script, '\x00') {
 			return input, ErrInvalidContainerConfig
 		}
-		if _, err := parseDockerRunTemplate(result.DeploymentScript); err != nil || len(result.PortMappings) > 0 ||
-			len(result.EnvironmentVariables) > 0 || len(result.VolumeMounts) > 0 || result.HealthCheck.Enabled {
+		if _, err := parseDockerCommand(script, index == 1); err != nil {
+			return input, ErrInvalidContainerConfig
+		}
+	}
+	if result.DeploymentScript != "" {
+		if len(result.PortMappings) > 0 || len(result.EnvironmentVariables) > 0 || len(result.VolumeMounts) > 0 || result.HealthCheck.Enabled {
 			return input, ErrInvalidContainerConfig
 		}
 		// 主机侧 Docker 命令完整替代结构化容器参数，不能与历史 Command 同时生效。
 		result.Command = nil
-		valueBytes += len(result.DeploymentScript)
 	} else {
 		for index := range result.Command {
 			result.Command[index] = strings.TrimSpace(result.Command[index])

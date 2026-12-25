@@ -258,6 +258,8 @@ func TestDockerDeploymentPlanReturnsPersistedConnectionOnUpdate(t *testing.T) {
 	}
 	input.DeploymentTarget.RuntimeID = endpoints[1].ID
 	input.DeploymentTarget.HostID = hosts[1].ID
+	input.DockerConfig.ForceUpdate = new(false)
+	input.DockerConfig.UpdateScript = `docker stop --timeout 20 "${EDO_CONTAINER_ID}"`
 	updated, err := service.UpdateDeploymentPlan(context.Background(), plan.ID, input)
 	if err != nil {
 		t.Fatal(err)
@@ -276,6 +278,9 @@ func TestDockerDeploymentPlanReturnsPersistedConnectionOnUpdate(t *testing.T) {
 	}
 	if len(plans) != 1 || plans[0].DeploymentTarget == nil || plans[0].DeploymentTarget.RuntimeID != endpoints[1].ID {
 		t.Fatalf("重新读取方案没有回填更新后的 Docker 连接: %+v", plans)
+	}
+	if plans[0].DockerConfig.ForceUpdateEnabled() || plans[0].DockerConfig.UpdateScript != input.DockerConfig.UpdateScript {
+		t.Fatal("重新读取方案时丢失了 Docker 更新设置")
 	}
 	if model.DockerContainerConfigDigest(plans[0].DockerConfig) != model.DockerContainerConfigDigest(updated.DockerConfig) {
 		t.Fatal("重新读取方案时 Docker 启动配置发生变化")

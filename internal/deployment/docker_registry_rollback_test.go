@@ -40,6 +40,7 @@ func TestRegistryDockerReleaseAndRollback(t *testing.T) {
 			var containerID, runningID string
 			resolvedID, repoDigest := newID, newRef
 			creates, pulls := 0, 0
+			stopped := false
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				defer mu.Unlock()
@@ -69,6 +70,7 @@ func TestRegistryDockerReleaseAndRollback(t *testing.T) {
 				case strings.HasSuffix(path, "/images/"+oldRef+"/json"), strings.HasSuffix(path, "/images/"+oldID+"/json"):
 					write(map[string]any{"Id": oldID, "RepoDigests": []string{oldRef}})
 				case strings.HasSuffix(path, "/containers/create"):
+					stopped = false
 					if err := json.NewDecoder(r.Body).Decode(&config); err != nil {
 						t.Error(err)
 					}
@@ -92,11 +94,21 @@ func TestRegistryDockerReleaseAndRollback(t *testing.T) {
 						absent()
 						return
 					}
+					state := map[string]any{"Status": "running", "Running": true, "Health": map[string]string{"Status": "healthy"}}
+					if stopped {
+						state = map[string]any{"Status": "exited", "Running": false}
+					}
 					write(map[string]any{
 						"Id": containerID, "Name": "/" + target.WorkloadName, "Image": runningID, "Config": config,
-						"HostConfig": map[string]any{}, "State": map[string]any{"Status": "running", "Running": true, "Health": map[string]string{"Status": "healthy"}},
+						"HostConfig": map[string]any{}, "State": state,
 					})
-				case strings.HasSuffix(path, "/start"), strings.HasSuffix(path, "/stop"), strings.HasSuffix(path, "/rename"), r.Method == http.MethodDelete:
+				case strings.HasSuffix(path, "/stop"):
+					if stopped || !strings.HasSuffix(path, "/containers/"+containerID+"/stop") || r.URL.Query().Get("t") != "10" {
+						t.Errorf("未按默认更新策略停止当前容器: %s", r.URL)
+					}
+					stopped = true
+					w.WriteHeader(http.StatusNoContent)
+				case strings.HasSuffix(path, "/start"), strings.HasSuffix(path, "/rename"), r.Method == http.MethodDelete:
 					w.WriteHeader(http.StatusNoContent)
 				default:
 					t.Errorf("意外 Docker 请求 %s %s", r.Method, path)

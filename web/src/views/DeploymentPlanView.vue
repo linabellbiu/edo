@@ -975,6 +975,13 @@ onBeforeUnmount(() => { disposed = true; resetMutation(); reset(); window.remove
           <div class="resource-facts-wide"><dt>{{ t('resourceList.description') }}</dt><dd>{{ detailPlan.description || '—' }}</dd></div>
         </dl>
       </section>
+      <section v-if="detailPlan?.kind==='docker'" class="resource-detail-section">
+        <div class="edo-meta"><strong>{{ t('dockerUpdate.force') }}</strong><a-switch disabled :checked="detailPlan.docker_config?.force_update ?? true" /></div>
+        <template v-if="detailPlan.docker_config?.update_script">
+          <h4>{{ t('dockerUpdate.command') }}</h4>
+          <pre class="resource-code">{{ detailPlan.docker_config.update_script }}</pre>
+        </template>
+      </section>
       <section v-if="detailPlan && (detailPlan.script || detailPlan.compose_yaml || detailPlan.execution_config?.compose_source)" class="resource-detail-section">
         <h4>{{ t('deploymentList.configuration') }}</h4>
         <YamlCodeEditor v-if="detailPlan.compose_yaml" :model-value="detailPlan.compose_yaml" readonly fullscreen collapsible default-collapsed label="compose.yaml"/>
