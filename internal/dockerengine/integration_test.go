@@ -204,8 +204,13 @@ func TestDockerBuildAndComposeIntegration(t *testing.T) {
 	if _, _, err := service.DeployPreparedContainer(
 		ctx, LocalEndpointID, "other-"+directTargetID, containerName, image, "integration:"+identity, imageID,
 		"deployment-other-"+identity, 90*time.Second, model.DockerContainerConfig{}, RegistryAuth{}, io.Discard, io.Discard,
-	); err == nil || !strings.Contains(err.Error(), "不属于当前 EDO 部署目标") {
-		t.Fatalf("其他部署目标仍可替换同名容器: %v", err)
+	); !errors.Is(err, ErrContainerOwnershipConflict) {
+		t.Fatalf("其他部署目标替换同名容器应返回归属冲突: %v", err)
+	}
+	afterConflict, err := apiClient.ContainerInspect(ctx, containerName, client.ContainerInspectOptions{})
+	if err != nil || afterConflict.Container.ID != restoredContainer.Container.ID ||
+		afterConflict.Container.State == nil || !afterConflict.Container.State.Running {
+		t.Fatalf("拒绝其他部署目标后原容器必须仍在运行: %v", err)
 	}
 	volume, err := apiClient.VolumeInspect(ctx, actualVolume, client.VolumeInspectOptions{})
 	if err != nil || volume.Volume.Labels["edo.managed"] != "true" ||
