@@ -450,7 +450,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	protected.PATCH("/hosts/:id/status", auditAction(deps.Audits, deps.Logger, "host.status.update", "host"), requirePermission(deps.Access, deps.Logger, access.PermissionClusterUpdate), hostAPI.setStatus)
 	protected.DELETE("/hosts/:id", auditAction(deps.Audits, deps.Logger, "host.delete", "host"), requirePermission(deps.Access, deps.Logger, access.PermissionClusterDelete), hostAPI.remove)
 
-	deploymentAPI := deploymentHandler{service: deps.Deployments, logger: deps.Logger}
+	deploymentAPI := deploymentHandler{service: deps.Deployments, logger: deps.Logger, access: deps.Access, pipelines: deps.Pipelines}
 	environmentAPI := environmentHandler{service: deps.Environments, hosts: deps.Hosts, logger: deps.Logger}
 	protected.GET("/environments", requireAnyPermission(deps.Access, deps.Logger, access.PermissionClusterRead, access.PermissionDeploymentRead), environmentAPI.list)
 	protected.GET("/environments/:id", requireAnyPermission(deps.Access, deps.Logger, access.PermissionClusterRead, access.PermissionDeploymentRead), environmentAPI.get)

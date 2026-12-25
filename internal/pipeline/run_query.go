@@ -38,10 +38,44 @@ type RunQueryResult struct {
 	PageSize int                 `json:"page_size"`
 }
 
+func (s *Service) latestWorkflowRunIDs(ctx context.Context) *gorm.DB {
+	db := s.db.WithContext(ctx)
+	return visibleApplicationRows(ctx, db.Model(&model.PipelineRun{}), "pipeline_runs.application_id").Select("MAX(id)").Group("project_id, department_id, application_id, workflow_id")
+}
+
+type WorkflowCommit struct {
+	RowID         uint64 `json:"row_id" gorm:"column:id"`
+	ProjectID     string `json:"project_id"`
+	ApplicationID string `json:"application_id"`
+	WorkflowID    string `json:"workflow_id"`
+	CommitMessage string `json:"commit_message,omitempty"`
+}
+
+// 流水线目录只读最近一次执行的提交说明，避免加载整个执行图和任务明细。
+func (s *Service) LatestWorkflowCommits(ctx context.Context) ([]WorkflowCommit, error) {
+	reader, err := s.applicationReadContext(ctx, "pipeline_run.read")
+	if err != nil {
+		return nil, err
+	}
+	return s.latestWorkflowCommits(reader)
+}
+
+func (s *Service) latestWorkflowCommits(ctx context.Context) ([]WorkflowCommit, error) {
+	var commits []WorkflowCommit
+	err := s.db.WithContext(ctx).Model(&model.PipelineRun{}).
+		Select("id, project_id, application_id, workflow_id, commit_message").
+		Where("id IN (?)", s.latestWorkflowRunIDs(ctx)).Find(&commits).Error
+	if err != nil {
+		slog.Default().ErrorContext(ctx, "查询流水线最近提交说明失败", "operation", "latest_workflow_commits", "err", err)
+		return nil, ErrRunQueryFailed
+	}
+	return commits, nil
+}
+
 // LatestWorkflowRuns 给应用列表返回各流水线最近一次执行，其他流水线的运行数量不影响结果。
 func (s *Service) LatestWorkflowRuns(ctx context.Context) ([]model.PipelineRun, error) {
 	db := s.db.WithContext(ctx)
-	latest := visibleApplicationRows(ctx, db.Model(&model.PipelineRun{}), "pipeline_runs.application_id").Select("MAX(id)").Group("project_id, department_id, application_id, workflow_id")
+	latest := s.latestWorkflowRunIDs(ctx)
 	var runs []model.PipelineRun
 	err := pipelineRunQuery(visibleApplicationRows(ctx, db, "pipeline_runs.application_id")).Where("id IN (?)", latest).Order("id DESC").Find(&runs).Error
 	if err == nil {

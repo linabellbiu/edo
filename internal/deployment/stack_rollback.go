@@ -311,6 +311,7 @@ func (s *Service) previewStackRollback(ctx context.Context, source *model.Deploy
 		return nil, s.rollbackValidationError(source, "compose_stack_rollback_preview", err)
 	}
 	preview.StackProject, preview.StackFingerprint, preview.StackPreviousID = plan.Project, plan.fingerprint(), plan.PreviousID
+	preview.StackPrevious = &RollbackVersion{CreatedAt: plan.previous.CreatedAt}
 	for _, change := range plan.Services {
 		if change.Current != change.Target {
 			preview.StackChanges = append(preview.StackChanges, change.StackImageChange)

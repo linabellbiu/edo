@@ -285,3 +285,40 @@ test('同名跨仓库、同标签不同 ID 及摘要前缀相同时，预览必�
   }
   assert.equal(rollback.rollbackImagePair({image:'web:2'},{image:''},true).length, 1)
 })
+
+test('同标签按不可变镜像匹配提交说明，当前、上一版和更早版本互不串用', async t => {
+  const h = harness()
+  t.after(h.stop)
+  const image = 'registry.invalid/team/api:latest'
+  const first = { id: 'one', image, expected_image_id: 'sha256:one', image_display: 'team/api:v1', created_at: '2026-10-01', commit_message: '初次发布' }
+  const second = { ...first, id: 'two', expected_image_id: 'sha256:two', image_display: 'team/api:v2', created_at: '2026-10-02', commit_message: '修复重试' }
+  const checked = preview({
+    platform: 'docker', current_image: image, current_image_id: 'sha256:three', target_image: image, target_image_id: second.expected_image_id,
+    current_version: { image_display: 'team/api:v3', created_at: '2026-10-03', commit_message: '添加监控' },
+    history: [first, second],
+  })
+  h.gets[0].resolve({ data: { rollback: checked } })
+  await flush()
+  assert.deepEqual(h.state.comparisons.value[0].versions.map(v => [v.label, v.message]), [['api:v3', '添加监控'], ['api:v2', '修复重试']])
+  assert.deepEqual(h.state.earlierHistory.value.map(v => [v.label, v.message]), [['api:v1', '初次发布']])
+  assert.equal(h.state.previous.value.id, 'two')
+  h.state.pickRollback(h.state.history.value[1])
+  assert.equal(h.state.canSubmit.value, false)
+  h.state.pickRollback(h.state.previous.value)
+  assert.equal(h.state.canSubmit.value, true)
+  assert.doesNotMatch(source.split('<template>')[1], /rollback\.(details|imageID|source|digest)|\{\{ (version|entry)\.(image|id) \}\}/)
+  assert.match(source, /\{\{ version\.message \}\}/)
+  assert.match(source, /\{\{ entry\.message \}\}/)
+})
+
+test('首版显示自己的提交说明，没有运行权限时不能借用本地历史的说明', async t => {
+  const h = harness()
+  t.after(h.stop)
+  const checked = preview({ can_rollback: false, target_image: '', current_version: { commit_message: '首次构建' }, history: [] })
+  h.gets[0].resolve({ data: { rollback: checked } })
+  await flush()
+  assert.deepEqual(h.state.comparisons.value[0].versions.map(v => v.message), ['首次构建'])
+  h.props.records = [{ id: checked.source_deployment_id, image: checked.current_image, commit_message: '越权说明' }]
+  h.state.preview.value = { ...checked, current_version: {} }
+  assert.equal(h.state.comparisons.value[0].versions[0].message, undefined)
+})

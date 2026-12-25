@@ -137,13 +137,14 @@ test('资源更新后重新打开，旧快照期间只读显示回执，等待�
 })
 
 test('回退弹窗先列历史版本，点击回退后再二次确认', () => {
-  assert.ok(rollbackModal.includes('rollback-history'))
+  assert.match(rollbackModal, /<details[^>]+earlierHistory\.length[\s\S]*?v-for="entry in earlierHistory"/)
   assert.ok(rollbackModal.includes('function pickRollback(entry: HistoryEntry)'))
   assert.ok(rollbackModal.includes("stage.value = 'confirm'"))
   assert.ok(rollbackModal.includes("stage === 'confirm'"))
   assert.ok(rollbackModal.includes('rollback-action') === false)
   assert.ok(rollbackModal.includes('!entry.rollbackable'), '只能回退服务端核对的上一镜像')
-  assert.ok(rollbackModal.includes('rollback.onlyPrevious'))
+  assert.match(rollbackModal, /@click="pickRollback\(previous\)"/)
+  assert.doesNotMatch(rollbackModal, /rollback\.onlyPrevious|@click="pickRollback\(entry\)"/, '更早的版本只读，保留明确的上一版操作')
 })
 
 test('行内条与空状态样式只作用于部署实例列表', () => {

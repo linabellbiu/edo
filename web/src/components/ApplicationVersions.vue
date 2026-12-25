@@ -33,6 +33,7 @@ interface Version {
   digest: string
   ref: string
   commit_sha: string
+  commit_message?: string
   created_at: string
   finished_at?: string
 }
@@ -177,6 +178,7 @@ void load()
         </div>
         <div class="version-data">
           <strong v-copy-full-text tabindex="0" :title="location(row)">{{ location(row) }}</strong>
+          <span v-if="row.commit_message" v-copy-full-text tabindex="0" :title="row.commit_message">{{ row.commit_message }}</span>
           <div class="edo-meta version-source">
             <span v-copy-full-text tabindex="0" :title="row.workflow_name">{{ row.workflow_name }}</span>
             <span class="edo-tag"><GitBranch :size="13" aria-hidden="true"/><span v-copy-full-text tabindex="0" :title="row.ref">{{ row.ref || '—' }}</span></span>

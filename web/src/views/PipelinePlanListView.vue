@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vCopyFullText } from '@/directives/copyFullText'
 import ResourceCreateButton from '@/components/ResourceCreateButton.vue'
 import type { CreatedResource } from '@/types/resourceCreation'
 import { ownsProjectApplication } from '@/utils/applicationProject'
@@ -21,7 +22,10 @@ import { subscribeDeliveryEvents } from '@/utils/deliveryEvents'
 import type { WorkflowCatalogEntry, WorkflowStage } from '@/types/pipeline'
 
 type Application = { id: string; name: string; project_id: string; owner_project_id?: string; is_shared?: boolean }
-type Row = WorkflowCatalogEntry & { resource_id: string; applications: Map<string, string>; aliases: string[] }
+type LatestCommit = { row_id: number; project_id: string; application_id: string; workflow_id: string; commit_message?: string }
+type Row = WorkflowCatalogEntry & { resource_id: string; applications: Map<string, string>; aliases: string[]; latest?: LatestCommit }
+const latestCommits = ref(new Map<string, LatestCommit>())
+const commitError = ref('')
 const { t } = useI18n(),
   route = useRoute(),
   router = useRouter(),
@@ -100,6 +104,8 @@ const rows = computed<Row[]>(() => {
     if (item.kind === 'application' && item.application_id) {
       row.applications.set(item.application_id, item.application_name || '应用不可用')
       if (item.name !== row.name) row.aliases.push(item.name)
+      const run = latestCommits.value.get(`${item.application_id}:${item.id}`)
+      if (run && (!row.latest || run.row_id > row.latest.row_id)) row.latest = run
     }
   }
   return [...grouped.values()]
@@ -266,12 +272,35 @@ function copyName(name: string) {
 function clear() {
   cancelLink()
   entries.value = []
+  latestCommits.value.clear()
+  commitError.value = ''
   detailOpen.value = false
   presetOpen.value = false
   defaultsOpen.value = false
   defaultWorkflowID.value = ''
   confirmation?.destroy()
   confirmation = undefined
+}
+async function refreshCommits(context: string, request: number, signal: AbortSignal) {
+  if (!allowed('pipeline_run.read')) return
+  const active = () => !signal.aborted && request === revision && current(context) && allowed('pipeline_run.read')
+  try {
+    const { data } = await client.get<{ pipeline_runs: LatestCommit[] }>('/pipeline-runs/latest-by-workflow', {
+      ...options(context, signal), params: { view: 'commits' },
+    })
+    if (!active()) return
+    const index = new Map<string, LatestCommit>()
+    for (const run of data.pipeline_runs || []) {
+      if (run.project_id === selectedProject.value && run.workflow_id)
+        index.set(`${run.application_id}:${run.workflow_id}`, run)
+    }
+    latestCommits.value = index
+    commitError.value = ''
+  } catch (cause) {
+    if (!active()) return
+    latestCommits.value.clear()
+    commitError.value = apiErrorMessage(cause)
+  }
 }
 async function refresh() {
   if (!canRead.value || readProject() !== selectedProject.value) return
@@ -280,6 +309,7 @@ async function refresh() {
   controller?.abort()
   controller = new AbortController()
   const signal = controller.signal
+  void refreshCommits(context, request, signal)
   loading.value = true
   error.value = ''
   try {
@@ -479,7 +509,7 @@ onMounted(async () => {
       if (
         event.type === 'resync' ||
         event.resources?.some((resource) =>
-          ['applications', 'workflows', 'workflow_templates'].includes(
+          ['applications', 'workflows', 'workflow_templates', 'pipeline_runs'].includes(
             resource,
           ),
         )
@@ -544,6 +574,7 @@ async function openCreatedTemplate(
             <template #prefix><Search :size="15" /></template>
           </a-input>
         </template>
+        <span v-if="commitError" role="status" :title="commitError">提交说明读取失败</span>
         <a-button :loading="loading" :disabled="!canRead" @click="refresh"><RefreshCw :size="15" />刷新</a-button>
         <a-button v-if="canDefaults" @click="openDefaults()">{{ t('delivery.defaults') }}</a-button>
         <a-button v-if="canCreate" type="primary" @click="presetOpen = true">新建流水线</a-button>
@@ -569,7 +600,11 @@ async function openCreatedTemplate(
                   <span>{{ record.is_active ? '已启用' : '草稿' }}</span>
                   <span>{{ record.applications.size ? record.applications.size + ' 个应用' : '未关联' }}</span>
                 </small>
-                <small v-else-if="record.description">{{ record.description }}</small>
+                <small v-if="record.latest?.commit_message">
+                  <span v-if="record.applications.size > 1" class="edo-tag">{{ record.applications.get(record.latest.application_id) }}</span>
+                  <span v-copy-full-text :title="record.latest.commit_message">{{ record.latest.commit_message }}</span>
+                </small>
+                <small v-else-if="!compact && record.description">{{ record.description }}</small>
               </div>
             </div>
           </template>

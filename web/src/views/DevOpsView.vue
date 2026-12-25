@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vCopyFullText } from '@/directives/copyFullText'
 import ResourceCreateButton from '@/components/ResourceCreateButton.vue'
 import type { CreatedResource } from '@/types/resourceCreation'
 import { ownsProjectApplication, assignedToProject } from '@/utils/applicationProject'
@@ -3129,6 +3130,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
             </template>
             <template #bodyCell="{column:workflowColumn,record:item}">
               <template v-if="workflowColumn.key==='name'"><a-tooltip :title="workflowDisplayName(item.workflow)" :mouse-enter-delay="0.1"><button type="button" class="apps-workflow-name" @click="openApplicationWorkflow(card.application.id,item.workflow.id)"><Workflow :size="15"/><span>{{ workflowDisplayName(item.workflow) }}</span></button></a-tooltip><span v-if="auth.canAny(['pipeline_run.read'])" class="apps-workflow-latest"><span class="apps-status" :class="[`tone-${item.state.tone}`,{'is-live':item.state.live}]"><i/>{{ item.state.label }}</span><time>{{ formatApplicationTime(item.latestRun?.created_at) }}</time></span><span v-else class="apps-workflow-latest">无权查看运行记录</span>
+               <span v-if="auth.canAny(['pipeline_run.read']) && item.latestRun?.commit_message" v-copy-full-text class="apps-cell-ellipsis" :title="item.latestRun.commit_message">{{ item.latestRun.commit_message }}</span>
                 <details v-if="compactWorkflows" class="apps-workflow-facts-mobile">
                   <summary>流水线信息</summary>
                   <p><span class="edo-meta">
@@ -3404,7 +3406,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
         <button type="button" class="run-resource-link run-workflow-link" :disabled="!record.application_id||!record.workflow_id" :title="runWorkflowName(record)" @click.stop="openApplicationWorkflow(record.application_id||'',record.workflow_id||'')">{{ runWorkflowName(record) }}</button>
       </template>
       <template v-else-if="column.key==='version'">
-        <button class="resource-name" @click="expandRunListEntry(true,record)">{{ record.commit_message||'未记录提交说明' }}</button>
+        <button class="resource-name" :title="record.commit_message" @click="expandRunListEntry(true,record)">{{ record.commit_message||'未记录提交说明' }}</button>
         <span class="run-cell-secondary" :title="runReferenceLabel(record)">{{ runReferenceLabel(record) }}</span>
       </template>
       <template v-else-if="column.key==='status'">
@@ -3689,7 +3691,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 <a-modal :open="retryOpen" title="重新执行流水线" :confirm-loading="retrySubmitting" :cancel-button-props="{disabled:retrySubmitting}" :mask-closable="!retrySubmitting" :keyboard="!retrySubmitting" :ok-button-props="{disabled:retryLoading||!retryOptions||(retryMode==='artifact'&&(!retryOptions.build_nodes.length||retryOptions.build_nodes.some(group=>!retryArtifactChoices[group.node_id])))}" ok-text="确认执行" @ok="executeRetry" @cancel="resetRetry">
  <a-spin :spinning="retryLoading">
   <a-form v-if="retryOptions" layout="vertical">
-   <a-form-item label="固定代码版本"><a-input :value="formatGitReference({ref:retryOptions.ref,sha:retryOptions.commit_sha})" readonly/></a-form-item>
+   <a-form-item label="固定代码版本"><a-input :value="formatGitReference({ref:retryOptions.ref,sha:retryOptions.commit_sha})" readonly/><div v-if="retryOptions.commit_message" v-copy-full-text class="retry-commit" :title="retryOptions.commit_message">{{ retryOptions.commit_message }}</div></a-form-item>
    <a-form-item label="执行方式"><a-radio-group v-model:value="retryMode" button-style="solid"><a-radio-button value="rebuild">按固定版本重新构建</a-radio-button><a-radio-button value="artifact" :disabled="!retryOptions.build_nodes.length">沿用历史构建制品</a-radio-button></a-radio-group></a-form-item>
    <template v-if="retryMode==='artifact'"><a-form-item v-for="group in retryOptions.build_nodes" :key="group.node_id" :label="group.node_name"><a-select v-model:value="retryArtifactChoices[group.node_id]" show-search option-filter-prop="label" :options="retryArtifactOptionsFor(group)"><template #option="{label,details}"><span class="resource-option"><strong>{{ label }}</strong><small v-for="detail in details" :key="detail">{{ detail }}</small></span></template></a-select></a-form-item></template>
   </a-form>
@@ -3865,6 +3867,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 .run-resource-link{display:-webkit-box;max-width:100%;overflow:hidden;padding:2px 0;border:0;color:var(--edo-primary);background:transparent;cursor:pointer;font:inherit;line-height:1.5;text-align:left;overflow-wrap:anywhere;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 .run-resource-link:hover{text-decoration:underline}.run-resource-link:disabled{color:var(--edo-muted);cursor:default;text-decoration:none}
 .run-workflow-link{display:block;overflow:visible;-webkit-line-clamp:unset;white-space:normal}
+.retry-commit{margin-top:5px;color:var(--edo-muted);font-size:13px;overflow-wrap:anywhere;white-space:pre-line}
 .run-cell-title,.run-cell-secondary{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.run-cell-title{font-weight:600}
 .run-cell-muted,.run-cell-secondary{color:var(--edo-muted);font-size:12px}.run-cell-secondary{margin-top:3px}.run-cell-time{white-space:nowrap;font-variant-numeric:tabular-nums}
 .run-detail{min-width:0;padding:12px;border:1px solid var(--edo-border);border-radius:8px;background:var(--edo-surface);box-shadow:var(--edo-shadow)}

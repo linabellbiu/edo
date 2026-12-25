@@ -49,6 +49,7 @@ type ApplicationVersion struct {
 	PreviousImage      string                    `json:"previous_image"`
 	Ref                string                    `json:"ref"`
 	CommitSHA          string                    `json:"commit_sha"`
+	CommitMessage      string                    `json:"commit_message,omitempty"`
 	CreatedAt          time.Time                 `json:"created_at"`
 	FinishedAt         *time.Time                `json:"finished_at"`
 }
@@ -56,12 +57,9 @@ type ApplicationVersion struct {
 func (s *Service) ListApplicationVersions(ctx context.Context, appID string, before uint64) ([]ApplicationVersion, uint64, error) {
 	const size = 30
 	// 外部关联只选择版本展示字段。旧记录靠原运行定位应用，回退不能冒用被回退版本的代码来源。
-	query := s.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
-		Joins("JOIN pipeline_runs r ON r.uuid = deployment_records.pipeline_run_id AND r.project_id = deployment_records.project_id AND r.department_id = deployment_records.department_id").
+	query := deploymentVersionRows(s.db.WithContext(ctx), appID).
 		Joins("LEFT JOIN release_workflows w ON w.uuid = r.workflow_id AND w.application_id = r.application_id AND w.project_id = r.project_id AND w.department_id = r.department_id").
-		Joins("LEFT JOIN artifacts a ON a.uuid = deployment_records.artifact_id AND a.application_id = r.application_id AND a.project_id = r.project_id AND a.department_id = r.department_id").
-		Joins("LEFT JOIN build_runs b ON b.uuid = a.build_run_id AND b.application_id = r.application_id AND b.project_id = r.project_id AND b.department_id = r.department_id").
-		Where("r.application_id = ? AND (deployment_records.application_id = ? OR deployment_records.application_id = '') AND deployment_records.status = ?", appID, appID, model.DeploymentSucceeded)
+		Where("deployment_records.status = ?", model.DeploymentSucceeded)
 	if before > 0 {
 		query = query.Where("deployment_records.id < ?", before)
 	}
@@ -76,7 +74,7 @@ func (s *Service) ListApplicationVersions(ctx context.Context, appID string, bef
 		COALESCE(NULLIF(deployment_records.previous_image_id, ''), deployment_records.previous_image) AS previous_image,
 		CASE WHEN deployment_records.operation = 'rollback' OR deployment_records.artifact_id <> '' THEN b.ref ELSE r.ref END AS ref,
 		CASE WHEN deployment_records.operation = 'rollback' OR deployment_records.artifact_id <> '' THEN b.commit_sha ELSE r.commit_sha END AS commit_sha,
-		deployment_records.created_at, deployment_records.finished_at`).
+		deployment_records.created_at, deployment_records.finished_at, ` + versionCommitMessage).
 		Order("deployment_records.id DESC").Limit(size + 1).Find(&items).Error
 	if err != nil {
 		s.logger.ErrorContext(ctx, "读取应用版本失败", "operation", "application_versions", "application_id", appID, "err", err)

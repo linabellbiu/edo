@@ -10,15 +10,19 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"edo/internal/access"
 	"edo/internal/deployment"
 	"edo/internal/dockerengine"
 	"edo/internal/kube"
 	"edo/internal/model"
+	"edo/internal/pipeline"
 )
 
 type deploymentHandler struct {
-	service *deployment.Service
-	logger  *slog.Logger
+	service   *deployment.Service
+	access    *access.Service
+	pipelines *pipeline.Service
+	logger    *slog.Logger
 }
 
 type deploymentTargetRequest struct {
@@ -101,6 +105,15 @@ func (h deploymentHandler) rollbackPreview(c *gin.Context) {
 	if err != nil {
 		h.writeDeploymentError(c, "deployment_rollback_preview", err)
 		return
+	}
+	// 部署查看权不包含运行记录查看权。辅助查询失败时仍保留原来的回退预检。
+	if actor, ok := currentUser(c); ok && h.pipelines != nil && h.access != nil && preview.ApplicationID != "" {
+		allowed, checkErr := requestPermission(c, h.access, actor, "pipeline_run.read")
+		if checkErr != nil {
+			h.logger.WarnContext(c.Request.Context(), "核对版本提交说明权限失败", "operation", "rollback_commit_access", "deployment_id", preview.SourceDeploymentID, "err", checkErr)
+		} else if allowed {
+			_ = h.pipelines.AttachRollbackCommits(c.Request.Context(), preview)
+		}
 	}
 	c.JSON(http.StatusOK, gin.H{"rollback": preview})
 }

@@ -26,6 +26,9 @@ type RollbackConfirmation struct {
 }
 
 type RollbackPreview struct {
+	ApplicationID      string                   `json:"-"`
+	CurrentVersion     RollbackVersion          `json:"current_version"`
+	StackPrevious      *RollbackVersion         `json:"stack_previous,omitempty"`
 	StackProject       string                   `json:"stack_project,omitempty"`
 	StackPreviousID    string                   `json:"stack_previous_id,omitempty"`
 	StackFingerprint   string                   `json:"stack_fingerprint,omitempty"`
@@ -50,10 +53,18 @@ type RollbackPreview struct {
 	History            []RollbackImage          `json:"history"`
 }
 
+// 版本说明只用于展示，不参与回退目标选择与确认。
+type RollbackVersion struct {
+	ImageDisplay  string    `json:"image_display,omitempty"`
+	CommitMessage string    `json:"commit_message,omitempty" gorm:"-"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
 type RollbackImage struct {
-	DeploymentID string    `json:"id"`
-	Image        string    `json:"image"`
-	CreatedAt    time.Time `json:"created_at"`
+	RollbackVersion
+	DeploymentID    string `json:"id"`
+	Image           string `json:"image"`
+	ExpectedImageID string `json:"expected_image_id,omitempty"`
 }
 
 func (s *Service) RollbackPreview(ctx context.Context, sourceID string) (*RollbackPreview, error) {
@@ -100,9 +111,11 @@ func (s *Service) RollbackPreview(ctx context.Context, sourceID string) (*Rollba
 			query = query.Where("kubernetes_uid = ?", source.KubernetesUID)
 		}
 	}
-	columns := "uuid AS deployment_id, image, created_at"
+	columns := "uuid AS deployment_id, image_display, expected_image_id, created_at, "
 	if source.DeploymentPlanKind == model.DeploymentPlanCompose {
-		columns = "uuid AS deployment_id, COALESCE(NULLIF(expected_image_id, ''), image) AS image, created_at"
+		columns += "COALESCE(NULLIF(expected_image_id, ''), image) AS image"
+	} else {
+		columns += "image"
 	}
 	if err = query.Select(columns).Order("id DESC").Limit(200).Scan(&preview.History).Error; err != nil {
 		return nil, s.rollbackValidationError(source, "deployment_rollback_history", err)
@@ -112,6 +125,7 @@ func (s *Service) RollbackPreview(ctx context.Context, sourceID string) (*Rollba
 
 func rollbackPreviewFor(source *model.DeploymentRecord) *RollbackPreview {
 	return &RollbackPreview{
+		ApplicationID: source.ApplicationID, CurrentVersion: RollbackVersion{ImageDisplay: source.ImageDisplay, CreatedAt: source.CreatedAt},
 		ComposeService: source.ComposeService, Platform: source.Platform, RuntimeName: source.TargetName, History: []RollbackImage{},
 		CurrentImageID: source.ExpectedImageID, TargetImageID: source.PreviousImageID,
 		SourceDeploymentID: source.ID, SourceUpdatedAt: source.UpdatedAt.Format(time.RFC3339Nano),
@@ -123,7 +137,7 @@ func rollbackPreviewFor(source *model.DeploymentRecord) *RollbackPreview {
 func (s *Service) validateDockerRollback(ctx context.Context, source *model.DeploymentRecord, inspectCompose bool) (string, error) {
 	compose := source.DeploymentPlanKind == model.DeploymentPlanCompose
 	if (!compose && source.DeploymentPlanKind != model.DeploymentPlanDocker) || source.Status != model.DeploymentSucceeded || source.PreviousImage == "" {
-		return "该发布记录没有可回退的上一镜像", nil
+		return "暂无可回退的上一版本", nil
 	}
 	if compose && !composeRollbackSnapshot(source) {
 		return "Compose 缺少完整发布快照或可回退的上一镜像", nil

@@ -324,3 +324,37 @@ test('缺少权限或项目不匹配不读取，关联权限不影响主列表',
     false,
   )
 })
+
+test('流水线目录独立读取最近执行说明，同名应用、多应用和迟到响应按权限与项目隔离', async t => {
+  let finish
+  const h = harness({
+    codes: ['workflow.read', 'pipeline_run.read'],
+    get: path => path === '/workflows' ? { data: { workflows: [
+      template, { ...application, id: 'pipeline-a', workflow_template_id: template.id },
+      { ...application, id: 'pipeline-b', application_id: 'second', workflow_template_id: template.id },
+    ] } } : new Promise(resolve => { finish = resolve }),
+  })
+  t.after(h.stop)
+  await h.state.refresh()
+  assert.equal(h.state.rows.value.length, 1)
+  assert.equal(h.state.loading.value, false)
+  assert.equal(h.state.rows.value[0].latest, undefined)
+  assert.equal(h.requests.find(r => r.path === '/pipeline-runs/latest-by-workflow').options.params.view, 'commits')
+  const latest = { project_id: 'a', application_id: 'second', workflow_id: 'pipeline-b', row_id: 30, commit_message: '实际执行的提交' }
+  const data = { pipeline_runs: [
+    latest,
+    { ...latest, project_id: 'b', row_id: 50, commit_message: '其他项目' },
+    { ...latest, application_id: 'app', row_id: 40, commit_message: '错误关联' },
+    { ...latest, application_id: 'app', workflow_id: 'pipeline-a', row_id: 10, commit_message: '较早的提交' },
+  ] }
+  finish({ data })
+  await settle()
+  assert.deepEqual(h.state.rows.value[0].latest, latest)
+  await h.state.refresh()
+  h.auth.user.permissions = ['workflow.read']
+  finish({ data })
+  await settle()
+  await h.state.refresh()
+  assert.equal(h.state.rows.value[0].latest, undefined)
+  assert.equal(h.requests.filter(r => r.path === '/pipeline-runs/latest-by-workflow').length, 2)
+})

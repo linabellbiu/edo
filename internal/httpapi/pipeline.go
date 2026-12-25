@@ -825,6 +825,15 @@ func (h pipelineHandler) deleteDeploymentPlan(c *gin.Context) {
 }
 
 func (h pipelineHandler) latestWorkflowRuns(c *gin.Context) {
+	if c.Query("view") == "commits" {
+		commits, err := h.service.LatestWorkflowCommits(c.Request.Context())
+		if err != nil {
+			h.writeError(c, "latest_workflow_commits", err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"pipeline_runs": commits})
+		return
+	}
 	runs, err := h.service.LatestAccessibleWorkflowRuns(c.Request.Context())
 	if err != nil {
 		h.writeError(c, "latest_workflow_runs", err)
