@@ -17,7 +17,7 @@ func TestProjectResourceAssociationMigrationPreservesExistingOwnership(t *testin
 	if err := db.AutoMigrate(&assignmentLegacyApplication{}); err != nil {
 		t.Fatal(err)
 	}
-	app := assignmentLegacyApplication{ID: "legacy-application", ProjectID: "default-owner-project", DepartmentID: "owner-department", UpdatedAt: time.Now().UTC()}
+	app := assignmentLegacyApplication{ID: "legacy-application", ProjectID: "default-owner-project", DepartmentID: "owner-department", UpdatedAt: time.Now().UTC().Truncate(time.Microsecond)}
 	if err := db.Create(&app).Error; err != nil {
 		t.Fatal(err)
 	}

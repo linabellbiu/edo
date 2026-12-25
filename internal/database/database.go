@@ -57,8 +57,13 @@ func openWithDialector(ctx context.Context, cfg config.Database, logger *slog.Lo
 		},
 	)
 	var err error
+	ormConfig := &gorm.Config{Logger: gormLog, TranslateError: true, DisableAutomaticPing: true}
+	if cfg.Driver == "postgres" {
+		// pgx 按微秒写入时间，保证自动时间戳在写入和读回时生成相同的运行快照键。
+		ormConfig.NowFunc = func() time.Time { return time.Now().Truncate(time.Microsecond) }
+	}
 	// 先设置连接池再做唯一一次有界 Ping，避免 GORM 使用 Background 连接。
-	db, err = gorm.Open(dialector, &gorm.Config{Logger: gormLog, TranslateError: true, DisableAutomaticPing: true})
+	db, err = gorm.Open(dialector, ormConfig)
 	if err != nil {
 		logConnectionFailure(ctx, logger, "database_open", cfg.Driver, err)
 		return db, errors.New("连接数据库失败，请检查数据库配置和服务状态")

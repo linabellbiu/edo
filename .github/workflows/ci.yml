@@ -127,6 +127,11 @@ jobs:
       fail-fast: false
       matrix:
         driver: [postgres, mysql]
+    # 平台迁移与应用库测试都需要按当前方言创建独立的 EDO 业务库。
+    env:
+      EDO_TEST_BUSINESS_DRIVER: ${{ matrix.driver }}
+      EDO_TEST_POSTGRES_ADMIN_DSN: ${{ matrix.driver == 'postgres' && 'postgresql://edo:edo_test@127.0.0.1:5432/postgres?sslmode=disable' || '' }}
+      EDO_TEST_MYSQL_ADMIN_DSN: ${{ matrix.driver == 'mysql' && 'root:edo_test@tcp(127.0.0.1:3306)/?charset=utf8mb4' || '' }}
     # 空镜像表示当前迁移分片不需要该服务。
     # 使用 Runner 临时存储和专用测试凭据，绝不连接开发或生产数据库。
     services:
@@ -169,7 +174,6 @@ jobs:
         shell: bash
         env:
           EDO_TEST_DATABASE_DRIVER: ${{ matrix.driver }}
-          EDO_TEST_POSTGRES_ADMIN_DSN: ${{ matrix.driver == 'postgres' && 'postgresql://edo:edo_test@127.0.0.1:5432/postgres?sslmode=disable' || '' }}
           EDO_TEST_POSTGRES_DSN: ${{ matrix.driver == 'postgres' && 'host=127.0.0.1 port=5432 user=edo password=edo_test dbname=edo sslmode=disable TimeZone=Asia/Shanghai' || '' }}
           EDO_TEST_MYSQL_DSN: ${{ matrix.driver == 'mysql' && 'root:edo_test@tcp(127.0.0.1:3306)/edo?charset=utf8mb4&parseTime=True&loc=Asia%2FShanghai' || '' }}
         run: |

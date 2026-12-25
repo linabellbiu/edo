@@ -38,7 +38,7 @@ func TestApplicationAssignmentMigrationPreservesOwnersAndHistory(t *testing.T) {
 	if err := db.AutoMigrate(&assignmentLegacyApplication{}, &assignmentLegacyRun{}); err != nil {
 		t.Fatal(err)
 	}
-	app := assignmentLegacyApplication{ID: "legacy-application", ProjectID: "owner-project", DepartmentID: "owner-department", UpdatedAt: time.Now().UTC()}
+	app := assignmentLegacyApplication{ID: "legacy-application", ProjectID: "owner-project", DepartmentID: "owner-department", UpdatedAt: time.Now().UTC().Truncate(time.Microsecond)}
 	run := assignmentLegacyRun{ID: "legacy-run", ApplicationID: app.ID, ProjectID: app.ProjectID, DepartmentID: app.DepartmentID, Status: "running"}
 	if err := db.Create(&app).Error; err != nil {
 		t.Fatal(err)
