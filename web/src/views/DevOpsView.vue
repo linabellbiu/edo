@@ -679,7 +679,6 @@ const applicationCards=computed(()=>applications.value.map(application=>{
  return {
   application,run,repository,workflowSummaries,deploymentInstances,locations,assigned,failed:failed.filter(record=>!pendingAttempts.has(record.id)),countReady,
   otherWorkflowCount:workflowSummaries.length-(currentWorkflow?1:0),
-  location:countReady&&canReadDeployments.value&&deploymentInstances.length?applicationLocation(deploymentInstances):undefined,
   latestWorkflowName:currentWorkflow?workflowDisplayName(currentWorkflow):run?.workflow_id?`${t('applicationCard.workflow')} ${run.workflow_id.slice(0,8)}`:'',
   enabledWorkflowCount:workflowSummaries.filter(item=>item.workflow.is_active).length,
   state:applicationRunStatus(run),sync:applicationSyncStatus(application.sync_status),
@@ -696,7 +695,7 @@ const searchedApplicationCards=computed(()=>{
  return applicationCards.value.filter(card=>!query||[
   card.application.name,card.application.description,...(applicationDomains.value[card.application.id]?.bindings??[]).map(item=>item.name),
   card.repository?.name,...card.workflowSummaries.map(item=>item.workflow.name),
-  ...(card.location?card.deploymentInstances.flatMap(record=>[instanceLocationName(record.location_label),...instanceResources(record)]):[]),
+  ...(card.countReady&&canReadDeployments.value?card.deploymentInstances.flatMap(record=>[instanceLocationName(record.location_label),...instanceResources(record)]):[]),
  ].some(value=>value?.toLocaleLowerCase().includes(query)))
 })
 const applicationFilters=computed(()=>APPLICATION_STATUS_FILTERS.map(key=>({key,label:t(`applicationWorkspace.filters.${key}`),count:searchedApplicationCards.value.filter(card=>matchesApplicationFilter(card,key)).length})))
@@ -732,7 +731,6 @@ const applicationColumns=computed(()=>[
  {key:'application',title:t('applicationWorkspace.columns.application'),width:164,minWidth:112},
  {key:'repository',title:t('applicationCard.repository'),width:156,minWidth:120},
  {key:'run',title:t('applicationCard.latestRun'),width:242,minWidth:170},
- {key:'location',title:t('applicationWorkspace.columns.location'),width:160,minWidth:108},
  {key:'resources',title:t('applicationWorkspace.columns.resources'),width:canReadApplicationConfiguration.value?144:112,minWidth:100},
  {key:'actions',title:t('applicationWorkspace.columns.actions'),width:canExecute.value?150:70,minWidth:canExecute.value?(locale.value==='en-US'?150:136):64,fixed:'right' as const,align:'right' as const},
 ].filter(column=>column.key!=='actions'||applications.value.some(item=>ownsApplication(item)&&(canExecute.value||canUpdate.value||canDelete.value||canAssignApplications.value))))
@@ -865,20 +863,18 @@ function instanceContext(record:DeploymentRecord){
  return [...instanceResources(record),targetInfrastructure(record,record.host_name)].filter(Boolean)
 }
 function instanceLocationName(label?:string){return label||t('applicationWorkspace.group.none')}
-// 位置由用户按实例指定。同一台主机可被多个部门用于不同业务。
-function applicationLocation(records:DeploymentRecord[]){
+const instanceGroup=ref<string>()
+const drawerInstances=computed(()=>canReadDeployments.value?applicationDrawerCard.value?.deploymentInstances||[]:[])
+// 只统计抽屉内的自定义位置。同一台主机可被多个部门用于不同业务。
+const instanceGroups=computed(()=>{
+ if(!applicationDrawerCard.value?.countReady)return []
  const counts=new Map<string,number>()
- for(const record of records){
+ for(const record of drawerInstances.value){
   const label=record.location_label||''
   counts.set(label,(counts.get(label)||0)+1)
  }
- const groups=Array.from(counts,([label,count])=>({label,count}))
- const hint=groups.map(group=>instanceLocationName(group.label)+' ('+group.count+')').join('\n')
- return {groups,hint}
-}
-const instanceGroup=ref<string>()
-const drawerInstances=computed(()=>canReadDeployments.value?applicationDrawerCard.value?.deploymentInstances||[]:[])
-const instanceGroups=computed(()=>applicationDrawerCard.value?.location?.groups||[])
+ return Array.from(counts,([label,count])=>({label,count}))
+})
 const groupOptions=computed(()=>instanceGroups.value.filter(group=>group.label).map(group=>({value:group.label})))
 const filteredInstances=computed(()=>instanceGroup.value===undefined?drawerInstances.value:
  drawerInstances.value.filter(record=>(record.location_label||'')===instanceGroup.value))
@@ -3234,24 +3230,6 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
           <span v-else-if="card.latestWorkflowName" class="apps-time">{{ t('applicationCard.noRun') }}</span>
         </button>
       </a-tooltip>
-      <template v-else-if="column.key==='location'">
-        <button v-if="canReadDeployments" type="button" class="apps-location" :title="card.location?.hint"
-          :aria-label="[t('applicationCard.deploymentInstances'),card.application.name,card.location?.hint].filter(Boolean).join(' ')"
-          :aria-expanded="applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='deployments'"
-          :aria-controls="applicationDetailsOpen(card.application.id)?`application-details-${card.application.id}`:undefined"
-          @click="toggleApplicationDetails(card,'deployments')">
-          <template v-if="card.location">
-            <span v-for="(group,index) in card.location.groups.slice(0,2)" :key="group.label" class="apps-location-name">
-              <Layers3 :size="14" aria-hidden="true"/>
-              <span :class="{'apps-time':!group.label}">{{ instanceLocationName(group.label) }}</span>
-              <span v-if="card.deploymentInstances.length>1" class="apps-count" :aria-label="t('applicationWorkspace.instanceCount',{count:group.count})">{{ group.count }}</span>
-              <span v-if="index===1&&card.location.groups.length>2" class="apps-time">+{{ card.location.groups.length-2 }}</span>
-            </span>
-          </template>
-          <span v-else class="apps-time">{{ card.countReady?t('applicationWorkspace.notDeployed'):'—' }}</span>
-        </button>
-        <span v-else>—</span>
-      </template>
       <div v-else-if="column.key==='resources'" class="apps-resource-switch" :lang="locale">
         <button v-if="canReadApplicationConfiguration" type="button" :title="t('applicationWorkspace.environmentConfiguration')"
           :class="{'is-selected':applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='environment'}"
