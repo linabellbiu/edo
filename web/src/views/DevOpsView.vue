@@ -114,7 +114,7 @@ interface ApplicationWorkflow extends PipelineWorkflow{workflow_template?:{id:st
 interface WorkflowSource {id:string;application_id:string;revision:number}
 interface WorkflowTemplate extends PipelineWorkflow{description?:string;sourceWorkflow?:WorkflowSource;applicationName?:string}
 interface Application extends ResourceRecord{id:string;name:string;project_id?:string;owner_project_id?:string;access_project_id?:string;is_shared?:boolean;description:string;repository_id:string;poll_interval_seconds:number;last_observed_commit?:string;sync_status:string;sync_message?:string;last_checked_at?:string;is_active:boolean;repository?:Repository;workflows:ApplicationWorkflow[]}
-interface Run extends ResourceRecord,PipelineRunProgressRecord{retry_allowed?:boolean;approval?:PipelineRunApproval;row_id?:number;id:string;application_id:string;workflow_id?:string;deployment_id?:string;release_plan_id?:string;release_plan_execution_id?:string;release_plan_execution_item_id?:string;retry_of_id?:string;artifact_id?:string;selected_artifact?:{id:string;name:string;kind:'oci_image'|'file_bundle';digest:string};selected_artifacts?:Array<{id:string;name:string;kind:'oci_image'|'file_bundle';digest:string}>;trigger:string;ref:string;commit_sha:string;commit_message?:string;status:string;stage:string;message?:string;created_at:string;updated_at?:string;application?:Application;environment?:string;current_node_id?:string;current_node_name?:string;created_by?:string;image?:string;execution_graph?:PipelineExecutionGraph}
+interface Run extends ResourceRecord,PipelineRunProgressRecord{retry_allowed?:boolean;approval?:PipelineRunApproval;row_id?:number;id:string;application_id:string;workflow_id?:string;deployment_id?:string;release_plan_id?:string;release_plan_execution_id?:string;release_plan_execution_item_id?:string;retry_of_id?:string;artifact_id?:string;selected_artifact?:{id:string;name:string;kind:'oci_image'|'file_bundle';digest:string};selected_artifacts?:Array<{id:string;name:string;kind:'oci_image'|'file_bundle';digest:string}>;trigger:string;ref:string;commit_sha:string;commit_message?:string;commit_message_full?:string;commit_author?:string;status:string;stage:string;message?:string;created_at:string;updated_at?:string;application?:Application;environment?:string;current_node_id?:string;current_node_name?:string;created_by?:string;image?:string;execution_graph?:PipelineExecutionGraph}
 interface DeploymentTarget extends ResourceRecord{id:string;platform:string;environment_id:string;host_ids?:string[]|null;host_id:string;runtime_id:string;namespace?:string;workload_name?:string;container_name?:string}
 interface DeploymentPlan extends ResourceRecord{id:string;kind?:string;service_name?:string;deployment_target_id:string;deployment_target?:DeploymentTarget}
 interface DeploymentRecord extends ResourceRecord,ApplicationWorkload{id:string;location_label?:string;row_id?:number;project_id?:string;pipeline_run_id?:string;application_id?:string;workflow_id?:string;workflow_name?:string;task_name?:string;host_name?:string;compose_project?:string;target_id:string;target_name:string;platform:string;environment_id:string;host_id:string;deployment_plan_id?:string;deployment_plan_kind?:string;compose_service?:string;operation:string;image:string;image_display?:string;status:string;error_message?:string;runtime_deleted_at?:string;created_at:string;updated_at:string;finished_at?:string}
@@ -3205,23 +3205,39 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
           </a-tooltip>
         </div>
       </div>
-      <button v-else-if="column.key==='run'" type="button" class="apps-run-open"
-        :aria-label="[card.latestWorkflowName,card.run?.status?card.state.label:'',t('applicationCard.allWorkflows',{name:card.application.name,count:card.workflowSummaries.length})].filter(Boolean).join(' ')"
-        :aria-expanded="applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='workflows'"
-        :aria-controls="applicationDetailsOpen(card.application.id)?`application-details-${card.application.id}`:undefined"
-        :aria-description="card.run?[runReferenceLabel(card.run),card.run.commit_message,formatApplicationTime(card.run.created_at)].filter(Boolean).join(' '):undefined"
-        @click="openApplicationRuns(card)">
-        <span class="apps-run-heading">
-          <span v-if="card.run" class="apps-status" :class="[`tone-${card.state.tone}`,{'is-live':card.state.live}]"><i/>{{ card.state.label }}</span>
-          <Workflow v-else :size="14" aria-hidden="true"/>
-          <span class="apps-run-name" :title="card.latestWorkflowName">{{ card.latestWorkflowName||t('applicationCard.noWorkflows') }}</span>
-          <span v-if="card.otherWorkflowCount" class="apps-run-count">+{{ card.otherWorkflowCount }}</span>
-          <ChevronRight :size="13" aria-hidden="true"/>
-        </span>
-        <ApplicationLatestRun v-if="card.run" :run="card.run" :workflow="card.latestWorkflowName"
-          :reference="runReferenceLabel(card.run)" :time="formatApplicationTime(card.run.created_at)" />
-        <span v-else-if="card.latestWorkflowName" class="apps-time">{{ t('applicationCard.noRun') }}</span>
-      </button>
+      <a-tooltip v-else-if="column.key==='run'" :trigger="['hover','focus']" :mouse-enter-delay="0.25"
+        :open="!card.run || applicationDetailsOpen(card.application.id) ? false : undefined"
+        :overlay-style="{maxWidth:'min(460px, calc(100vw - 24px))'}">
+        <template v-if="card.run" #title>
+          <div class="apps-run-hint">
+            <div class="apps-run-hint-meta">
+              <strong v-if="card.latestWorkflowName">{{ card.latestWorkflowName }}</strong>
+              <span v-if="card.run.commit_author?.trim()">{{ t('pipelineRunGraph.triggerDetails.author') }} {{ card.run.commit_author }}</span>
+            </div>
+            <div class="apps-run-message">{{ card.run.commit_message_full?.trim() || card.run.commit_message?.trim() || t('applicationCard.noCommitMessage') }}</div>
+            <div class="apps-run-hint-meta">
+              <span>{{ runReferenceLabel(card.run) }}</span>
+              <time :datetime="card.run.created_at">{{ formatApplicationTime(card.run.created_at) }}</time>
+            </div>
+          </div>
+        </template>
+        <button type="button" class="apps-run-open"
+          :aria-label="[card.latestWorkflowName,card.run?.status?card.state.label:'',t('applicationCard.allWorkflows',{name:card.application.name,count:card.workflowSummaries.length})].filter(Boolean).join(' ')"
+          :aria-expanded="applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='workflows'"
+          :aria-controls="applicationDetailsOpen(card.application.id)?`application-details-${card.application.id}`:undefined"
+          :aria-description="card.run?[runReferenceLabel(card.run),card.run.commit_author,card.run.commit_message_full||card.run.commit_message,formatApplicationTime(card.run.created_at)].filter(Boolean).join(' '):undefined"
+          @click="openApplicationRuns(card)">
+          <span class="apps-run-heading">
+            <span v-if="card.run" class="apps-status" :class="[`tone-${card.state.tone}`,{'is-live':card.state.live}]"><i/>{{ card.state.label }}</span>
+            <Workflow v-else :size="14" aria-hidden="true"/>
+            <span class="apps-run-name" :title="card.run?undefined:card.latestWorkflowName">{{ card.latestWorkflowName||t('applicationCard.noWorkflows') }}</span>
+            <span v-if="card.otherWorkflowCount" class="apps-run-count">+{{ card.otherWorkflowCount }}</span>
+            <ChevronRight :size="13" aria-hidden="true"/>
+          </span>
+          <ApplicationLatestRun v-if="card.run" :run="card.run" />
+          <span v-else-if="card.latestWorkflowName" class="apps-time">{{ t('applicationCard.noRun') }}</span>
+        </button>
+      </a-tooltip>
       <template v-else-if="column.key==='location'">
         <button v-if="canReadDeployments" type="button" class="apps-location" :title="card.location?.hint"
           :aria-label="[t('applicationCard.deploymentInstances'),card.application.name,card.location?.name,card.location?.detail,card.location?card.deploymentInstances.length:''].filter(Boolean).join(' ')"

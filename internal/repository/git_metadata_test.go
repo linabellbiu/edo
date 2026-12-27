@@ -89,7 +89,8 @@ func TestCachedCommitAuthorUsesFixedObjectWithoutNetworkOrCreatingCache(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	hash, err := worktree.Commit("固定作者", &git.CommitOptions{AllowEmptyCommits: true,
+	message := "固定作者\n\n" + strings.Repeat("保留多行提交正文\n", 120)
+	hash, err := worktree.Commit(message, &git.CommitOptions{AllowEmptyCommits: true,
 		Author:    &object.Signature{Name: "代码作者", Email: "author@example.invalid", When: time.Now()},
 		Committer: &object.Signature{Name: "发布机器人", Email: "bot@example.invalid", When: time.Now()},
 	})
@@ -109,15 +110,40 @@ func TestCachedCommitAuthorUsesFixedObjectWithoutNetworkOrCreatingCache(t *testi
 	if err != nil || author != "代码作者" {
 		t.Fatalf("必须读取固定对象的 Author，而不是 Committer 或触发人: author=%q err=%v", author, err)
 	}
+	metadata, err := client.CachedCommitMetadataAt(t.Context(), directory, hash.String())
+	if err != nil || metadata.Author != author || metadata.Message != strings.TrimSpace(message) {
+		t.Fatalf("离线读取应返回同一提交的作者与多行说明: author=%q bytes=%d err=%v", metadata.Author, len(metadata.Message), err)
+	}
 	if author, err := client.CachedCommitAuthorAt(context.Background(), directory, strings.Repeat("f", 40)); err != nil || author != "" {
 		t.Fatalf("未缓存对象不得发起下载: author=%q err=%v", author, err)
 	}
 	missing := filepath.Join(t.TempDir(), "missing")
+	if data, err := client.CachedCommitMetadataAt(t.Context(), missing, hash.String()); err != nil || data != (CommitMetadata{}) {
+		t.Fatalf("无缓存不能补写作者或提交信息: err=%v", err)
+	}
 	if author, err := client.CachedCommitAuthorAt(context.Background(), missing, hash.String()); err != nil || author != "" {
 		t.Fatalf("缓存缺失应保持未知: author=%q err=%v", author, err)
 	}
 	if _, err := os.Stat(missing); !os.IsNotExist(err) {
 		t.Fatalf("只读作者查询创建了缓存: %v", err)
+	}
+}
+
+func TestFullCommitMessageBoundsAndRedaction(t *testing.T) {
+	long := strings.Repeat("提交说明", 100)
+	if fullCommitMessage(long) != long || commitSubject(long) != strings.Repeat("提交说明", 63)+"提交说" {
+		t.Fatal("完整提交说明应保留 255 个字符后的内容，历史摘要长度不变")
+	}
+	atLimit := strings.Repeat("正文\n", maxFullCommitMessageBytes/7) + strings.Repeat("!", maxFullCommitMessageBytes%7)
+	if len(atLimit) != maxFullCommitMessageBytes || fullCommitMessage(atLimit) != atLimit {
+		t.Fatal("上限内的多行说明应完整保留")
+	}
+	if fullCommitMessage(atLimit+"超") != "" || fullCommitMessage("无效\xff") != "" {
+		t.Fatal("超限或无效编码时应保留原摘要，不返回部分正文")
+	}
+	redacted := fullCommitMessage("更新配置\n\npassword=example-secret\n保留说明")
+	if strings.Contains(redacted, "example-secret") || !strings.HasSuffix(redacted, "\n保留说明") {
+		t.Fatal("提交正文敏感值未脱敏或丢失普通说明")
 	}
 }
 

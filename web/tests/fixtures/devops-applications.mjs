@@ -25,7 +25,8 @@ const apps = [
 ]
 const runs = [{
   id: 'run-1', application_id: app.id, workflow_id: flow.id, status: 'running', stage: 'building', trigger: 'webhook',
-  ref: 'refs/heads/main', commit_sha: '3f9c2ab', commit_message: '修复登录页样式与部署脚本', created_at: at(6),
+  ref: 'refs/heads/main', commit_sha: '3f9c2ab', commit_author: '林舟', commit_message: '修复登录页样式与部署脚本，保留上次选择的项目并优化小屏布局', created_at: at(6),
+  commit_message_full: '修复登录页样式与部署脚本，保留上次选择的项目并优化小屏布局\n\n登录后恢复项目选择，切换账号时重新校验。',
   execution_graph: { source: flow.source, stages: [
     { id: 'build', name: '构建', tasks: [], timing: { state: 'running', running: true, duration_ms: 42000 } },
     { id: 'deploy', name: '部署', tasks: [], timing: { state: 'pending' } },

@@ -1264,7 +1264,7 @@ func (s *Service) ListRuns(ctx context.Context, limit int) ([]model.PipelineRun,
 		Order("id DESC").Limit(limit).Find(&runs).Error; err != nil {
 		return nil, fmt.Errorf("查询流水线运行失败: %w", err)
 	}
-	if err := s.enrichPipelineRuns(ctx, runs); err != nil {
+	if err := s.enrichPipelineRuns(ctx, runs, 0); err != nil {
 		return nil, err
 	}
 	return runs, nil
@@ -1279,7 +1279,7 @@ func (s *Service) FindRun(ctx context.Context, id string) (*model.PipelineRun, e
 		return nil, fmt.Errorf("读取流水线运行失败: %w", err)
 	}
 	runs := []model.PipelineRun{run}
-	if err := s.enrichPipelineRuns(ctx, runs); err != nil {
+	if err := s.enrichPipelineRuns(ctx, runs, 0); err != nil {
 		return nil, err
 	}
 	return &runs[0], nil
@@ -1292,8 +1292,8 @@ func pipelineRunQuery(db *gorm.DB) *gorm.DB {
 		Preload("Repositories.BuildPlan").Preload("Repositories.DeploymentPlan")
 }
 
-func (s *Service) enrichPipelineRuns(ctx context.Context, runs []model.PipelineRun) error {
-	s.attachRunCommitAuthors(ctx, runs)
+func (s *Service) enrichPipelineRuns(ctx context.Context, runs []model.PipelineRun, messageBudget int) error {
+	s.attachRunCommitMetadata(ctx, runs, messageBudget)
 	if err := s.attachRunRetryEligibility(ctx, runs); err != nil {
 		return err
 	}
@@ -1355,29 +1355,41 @@ func (s *Service) enrichPipelineRuns(ctx context.Context, runs []model.PipelineR
 	return s.attachRunStageTimings(ctx, runs)
 }
 
-func (s *Service) attachRunCommitAuthors(ctx context.Context, runs []model.PipelineRun) {
+func (s *Service) attachRunCommitMetadata(ctx context.Context, runs []model.PipelineRun, messageBudget int) {
 	if s.repositories == nil {
 		return
 	}
-	cache := make(map[string]string)
+	type commitKey struct {
+		projectID, departmentID, applicationID, repositoryID, sha string
+	}
+	cache := make(map[commitKey]repository.CommitMetadata)
 	for i := range runs {
 		if ctx.Err() != nil {
 			return
 		}
-		if len(runs[i].Repositories) == 0 || runs[i].CommitSHA == "" {
+		run := &runs[i]
+		if len(run.Repositories) == 0 || run.CommitSHA == "" {
 			continue
 		}
-		repositoryID := runs[i].Repositories[0].RepositoryID
+		repositoryID := run.Repositories[0].RepositoryID
 		if repositoryID == "" {
 			continue
 		}
-		key := repositoryID + ":" + runs[i].CommitSHA
-		author, seen := cache[key]
+		key := commitKey{run.ProjectID, run.DepartmentID, run.ApplicationID, repositoryID, run.CommitSHA}
+		metadata, seen := cache[key]
 		if !seen {
-			author, _ = s.repositories.CachedCommitAuthor(credential.WithApplicationID(ctx, runs[i].ApplicationID), repositoryID, runs[i].CommitSHA)
-			cache[key] = author
+			metadata, _ = s.repositories.CachedCommitMetadata(credential.WithApplicationID(ctx, run.ApplicationID), repositoryID, run.CommitSHA, messageBudget > 0)
+			if len(metadata.Message) > messageBudget {
+				metadata.Message = ""
+			}
+			cache[key] = metadata
 		}
-		runs[i].CommitAuthor = author
+		run.CommitAuthor = metadata.Author
+		// 同一提交可能用于多条流水线，每条响应都要单独计算正文开销。
+		if metadata.Message != "" && metadata.Message != run.CommitMessage && len(metadata.Message) <= messageBudget {
+			run.CommitMessageFull = metadata.Message
+			messageBudget -= len(metadata.Message)
+		}
 	}
 }
 

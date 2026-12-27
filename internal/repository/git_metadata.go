@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	git "github.com/go-git/go-git/v5"
 	gitconfig "github.com/go-git/go-git/v5/config"
@@ -14,6 +15,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/storage/filesystem"
 
+	"edo/internal/logredact"
 	"edo/internal/model"
 )
 
@@ -28,39 +30,75 @@ type cachedCommitAuthorClient interface {
 	CachedCommitAuthorAt(context.Context, string, string) (string, error)
 }
 
-// CachedCommitAuthorAt 只读取固定对象的作者，不访问远端，也不创建缓存。
+type CommitMetadata struct {
+	Author  string
+	Message string
+}
+
+type cachedCommitMetadataClient interface {
+	CachedCommitMetadataAt(context.Context, string, string) (CommitMetadata, error)
+}
+
 func (c *GitClient) CachedCommitAuthorAt(ctx context.Context, directory, commitSHA string) (string, error) {
-	if err := ctx.Err(); err != nil {
+	commit, err := cachedCommitObjectAt(ctx, directory, commitSHA)
+	if err != nil || commit == nil {
 		return "", err
 	}
+	return commitSubject(commit.Author.Name), nil
+}
+
+// CachedCommitMetadataAt 从同一个固定提交读取作者与完整说明，超限时由运行记录提供原摘要。
+func (c *GitClient) CachedCommitMetadataAt(ctx context.Context, directory, commitSHA string) (CommitMetadata, error) {
+	commit, err := cachedCommitObjectAt(ctx, directory, commitSHA)
+	if err != nil || commit == nil {
+		return CommitMetadata{}, err
+	}
+	return CommitMetadata{Author: commitSubject(commit.Author.Name), Message: fullCommitMessage(commit.Message)}, nil
+}
+
+const maxFullCommitMessageBytes = 64 << 10
+
+func fullCommitMessage(message string) string {
+	if len(message) > maxFullCommitMessageBytes || !utf8.ValidString(message) {
+		return ""
+	}
+	message = logredact.Text(strings.TrimSpace(message))
+	if len(message) > maxFullCommitMessageBytes {
+		return ""
+	}
+	return message
+}
+
+// 只读取固定对象，不访问远端，也不创建缓存。
+func cachedCommitObjectAt(ctx context.Context, directory, commitSHA string) (*object.Commit, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if directory == "" || !plumbing.IsHash(commitSHA) || plumbing.NewHash(commitSHA).IsZero() {
-		return "", nil
+		return nil, nil
 	}
 	opened, err := git.PlainOpen(directory)
 	if errors.Is(err, git.ErrRepositoryNotExists) || errors.Is(err, os.ErrNotExist) {
-		return "", nil
+		return nil, nil
 	}
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	storage, ok := opened.Storer.(*filesystem.Storage)
 	if !ok {
-		return "", errors.New("Git 元数据缓存存储类型不可用")
+		return nil, errors.New("Git 元数据缓存存储类型不可用")
 	}
 	bounded := filesystem.NewStorageWithOptions(storage.Filesystem(), cache.NewObjectLRU(metadataObjectCacheBytes), filesystem.Options{LargeObjectThreshold: 1 << 20})
 	defer bounded.Close()
 	objects, err := git.Open(bounded, nil)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	commit, err := pinnedCommitObject(objects, plumbing.NewHash(commitSHA))
 	if errors.Is(err, plumbing.ErrObjectNotFound) {
-		return "", nil
+		return nil, nil
 	}
-	if err != nil {
-		return "", err
-	}
-	return commitSubject(commit.Author.Name), nil
+	return commit, err
 }
 
 // CommitMessageCachedAt 与检出复用同一落盘对象库；调用方负责持有对应仓库缓存锁。

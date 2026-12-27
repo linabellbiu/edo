@@ -145,6 +145,7 @@ function mount(t, locale, run, options = {}) {
       await vue.nextTick()
     },
     hint: nodes.filter(n => n.tag === 'aside').map(text).join(''),
+    commit: text(nodes.find(n => n.props.class === 'run-commit') || element('span')),
     meta: text(nodes.find(n => n.props.class === 'run-meta') || element('div')),
     cell: text(root),
   }
@@ -251,15 +252,28 @@ for (const [locale, empty, missing] of [['zh-CN', '还没有流水线运行', '�
     assert.match(h.meta, /v1.*12345678/)
     assert.equal(mountStages(t, locale, run(value)).stepsDom().length, 3)
   })
-  test(locale + ' 主表保留最新运行摘要与提交提示，抽屉展示触发和阶段耗时', t => {
+  test(locale + ' 主表直接展示最新提交说明，抽屉展示触发和阶段耗时', t => {
     const record = run({ commit_message: 'create 流水线.yml' })
     const h = mount(t, locale, record)
     assert.equal(h.workflowName(), '准确流水线')
     assert.match(h.hint, /create 流水线.yml/)
-    assert.equal(h.cell.replace(h.hint, '').includes('create 流水线.yml'), false)
+    assert.equal(h.commit, record.commit_message)
     assert.doesNotMatch(h.cell, /旧运行不能被选中/)
     assert.match(h.meta, /v1.*12345678/)
     assert.deepEqual(mountStages(t, locale, record).stepsDom().map(text), locale === 'zh-CN' ? ['触发重新执行', '构建42 秒', '部署20 秒'] : ['TriggerRetry', '构建42s', '部署20s'])
+  })
+  test(locale + ' 主表展示 Git 作者，悬停和聚焦提供长提交全文，触发账号不冒充作者', t => {
+    const summary = '修复登录后项目切换'
+    const full = summary + '改动'.repeat(140) + '\n\n保留项目选择，切换账号重新校验。'
+    const h = mount(t, locale, run({ commit_author: '林舟', created_by: 'runner-id', commit_message: summary, commit_message_full: full }))
+    assert.ok(h.commit.includes('林舟'))
+    assert.ok(h.commit.includes(summary))
+    assert.ok(h.hint.includes('林舟') && h.hint.includes(full))
+    assert.ok(h.open.props['aria-description'].includes(full))
+    assert.doesNotMatch(h.cell, /runner-id/)
+    const unavailable = mount(t, locale, run({ created_by: 'runner-id', commit_author: ' ', commit_message: summary }))
+    assert.equal(unavailable.commit, summary)
+    assert.doesNotMatch(unavailable.cell, /runner-id/)
   })
   test(locale + ' 制品运行保留版本和来源，提交说明缺失不冒充无运行', t => {
     const record = run({ artifact_id: 'artifact-selected', selected_artifact: { id: 'artifact-selected', name: 'public:artifact', kind: 'oci_image', digest: 'sha256:public' } })

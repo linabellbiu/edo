@@ -263,6 +263,7 @@ export interface PipelineLogTrigger extends PipelineTriggerInfo {
 
 export interface ApplicationWorkflowRunRecord extends PipelineTriggerInfo {
   id: string
+  commit_message_full?: string
   row_id?: number
   application_id: string
   workflow_id?: string

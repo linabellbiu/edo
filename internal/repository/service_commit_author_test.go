@@ -22,6 +22,11 @@ func (c *cachedAuthorServiceClient) CachedCommitAuthorAt(ctx context.Context, di
 	return c.author(ctx, directory, sha)
 }
 
+func (c *cachedAuthorServiceClient) CachedCommitMetadataAt(ctx context.Context, directory, sha string) (CommitMetadata, error) {
+	author, err := c.author(ctx, directory, sha)
+	return CommitMetadata{Author: author, Message: "固定提交说明"}, err
+}
+
 func TestCachedCommitAuthorDoesNotWaitForCheckoutOrCleanup(t *testing.T) {
 	service, _ := newRepositoryTestService(t)
 	serviceMetadataDirectories(t, service)
@@ -79,6 +84,9 @@ func TestCachedCommitAuthorDoesNotWaitForCheckoutOrCleanup(t *testing.T) {
 		}
 	}
 	read(repo.ID, "")
+	if data, err := service.CachedCommitMetadata(ctx, repo.ID, strings.Repeat("a", 40), true); err != nil || data != (CommitMetadata{}) {
+		t.Fatalf("仓库写入期间应跳过完整说明查询: err=%v", err)
+	}
 	if calls.Load() != 0 {
 		t.Fatal("仓库写入期间绕过锁读取了缓存")
 	}
@@ -111,5 +119,8 @@ func TestCachedCommitAuthorPreservesProjectBoundary(t *testing.T) {
 	other := database.WithDepartmentScope(context.Background(), database.DepartmentScope{ProjectID: "project-b", DepartmentID: database.DefaultDepartmentID})
 	if author, err := service.CachedCommitAuthor(other, repo.ID, strings.Repeat("a", 40)); err == nil || author != "" || calls.Load() != 0 {
 		t.Fatalf("辅助读取绕过了项目范围: author=%q err=%v calls=%d", author, err, calls.Load())
+	}
+	if data, err := service.CachedCommitMetadata(other, repo.ID, strings.Repeat("a", 40), true); err == nil || data != (CommitMetadata{}) || calls.Load() != 0 {
+		t.Fatalf("完整说明读取绕过了项目范围: err=%v calls=%d", err, calls.Load())
 	}
 }

@@ -72,6 +72,9 @@ func (s *Service) latestWorkflowCommits(ctx context.Context) ([]WorkflowCommit, 
 	return commits, nil
 }
 
+// 应用列表按运行从新到旧补充完整提交说明，整批额外正文不超过 1 MiB。
+const latestRunMessageBudget = 1 << 20
+
 // LatestWorkflowRuns 给应用列表返回各流水线最近一次执行，其他流水线的运行数量不影响结果。
 func (s *Service) LatestWorkflowRuns(ctx context.Context) ([]model.PipelineRun, error) {
 	db := s.db.WithContext(ctx)
@@ -79,7 +82,7 @@ func (s *Service) LatestWorkflowRuns(ctx context.Context) ([]model.PipelineRun, 
 	var runs []model.PipelineRun
 	err := pipelineRunQuery(visibleApplicationRows(ctx, db, "pipeline_runs.application_id")).Where("id IN (?)", latest).Order("id DESC").Find(&runs).Error
 	if err == nil {
-		err = s.enrichPipelineRuns(ctx, runs)
+		err = s.enrichPipelineRuns(ctx, runs, latestRunMessageBudget)
 	}
 	if err != nil {
 		slog.Default().ErrorContext(ctx, "读取各流水线最近运行失败", "operation", "latest_workflow_runs", "err", err)
@@ -179,7 +182,7 @@ func (s *Service) QueryRuns(ctx context.Context, options RunQueryOptions) (RunQu
 		logger.ErrorContext(ctx, "查询流水线运行失败", "operation", "pipeline_run_query", "page", options.Page, "page_size", options.PageSize, "err", err)
 		return RunQueryResult{}, ErrRunQueryFailed
 	}
-	if err := s.enrichPipelineRuns(ctx, result.Runs); err != nil {
+	if err := s.enrichPipelineRuns(ctx, result.Runs, 0); err != nil {
 		logger.ErrorContext(ctx, "读取流水线运行关联信息失败", "operation", "pipeline_run_enrich", "err", err)
 		return RunQueryResult{}, ErrRunQueryFailed
 	}
