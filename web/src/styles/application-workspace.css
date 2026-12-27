@@ -44,7 +44,8 @@
 .apps-run-open:is(:hover,:focus-visible) .apps-run-name, .apps-location:is(:hover,:focus-visible) .apps-location-name { color: var(--edo-primary); }
 .apps-run-hint { max-height: min(48vh, 360px); overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain; }
 .apps-run-hint-meta { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: center; font-size: 12px; line-height: 18px; }
-.apps-run-message { margin: 5px 0; white-space: pre-wrap; user-select: text; }
+.apps-run-message { display: flex; align-items: flex-start; gap: 5px; margin: 5px 0; white-space: pre-wrap; user-select: text; }
+.apps-run-message svg { flex: none; margin-top: 0.25em; }
 .apps-run-count, .apps-count { flex: none; padding: 0 5px; border-radius: 4px; background: var(--edo-surface-soft); color: var(--edo-muted); font-size: 11px; font-variant-numeric: tabular-nums; line-height: 17px; }
 .apps-status { --apps-tone: var(--edo-muted); display: inline-flex; flex: 0 0 auto; align-items: center; gap: 6px; color: var(--apps-tone); font-size: 12px; font-weight: 500; white-space: nowrap; }
 .apps-status.tone-info { --apps-tone: var(--edo-primary); }

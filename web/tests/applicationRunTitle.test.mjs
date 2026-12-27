@@ -35,7 +35,7 @@ visit(parse(source).descriptor.template.ast)
 assert.equal(tables.length, 1, '必须渲染真实应用表格 bodyCell 和标题回调')
 const hostSource = `<script setup lang="ts">
 import {computed} from 'vue'
-import {ArrowUpRight,Workflow,ChevronRight,Layers3,Server} from 'lucide-vue-next'
+import {ArrowUpRight,Workflow,ChevronRight,Layers3,MessageSquareText,Server} from 'lucide-vue-next'
 const props=defineProps<{state:any}>()
 const visibleApplicationCards=computed(()=>props.state.applicationCards.value)
 const applicationColumns=[{key:'run'}], applicationPagination={current:1,pageSize:10}
@@ -145,6 +145,7 @@ function mount(t, locale, run, options = {}) {
       await vue.nextTick()
     },
     hint: nodes.filter(n => n.tag === 'aside').map(text).join(''),
+    message: nodes.find(n => n.props.class === 'run-message'),
     commit: text(nodes.find(n => n.props.class === 'run-commit') || element('span')),
     meta: text(nodes.find(n => n.props.class === 'run-meta') || element('div')),
     cell: text(root),
@@ -247,6 +248,7 @@ for (const [locale, empty, missing] of [['zh-CN', '还没有流水线运行', '�
   })
   for (const [name, value] of [['缺失', {}], ['空', { commit_message: '' }], ['空白', { commit_message: ' \t\n ' }]]) test(locale + ' ' + name + '说明只影响提示，不影响版本和抽屉进度', t => {
     const h = mount(t, locale, run(value))
+    assert.equal(h.message, undefined)
     assert.ok(h.hint.includes(missing))
     assert.match(h.hint, /准确流水线/)
     assert.match(h.meta, /v1.*12345678/)
@@ -258,6 +260,10 @@ for (const [locale, empty, missing] of [['zh-CN', '还没有流水线运行', '�
     assert.equal(h.workflowName(), '准确流水线')
     assert.match(h.hint, /create 流水线.yml/)
     assert.equal(h.commit, record.commit_message)
+    const [icon, content] = h.message.children
+    assert.equal(icon.tag, 'i')
+    assert.equal(icon.props['aria-label'], locale === 'zh-CN' ? 'Git 提交说明' : 'Git commit message')
+    assert.equal(text(content), record.commit_message)
     assert.doesNotMatch(h.cell, /旧运行不能被选中/)
     assert.match(h.meta, /v1.*12345678/)
     assert.deepEqual(mountStages(t, locale, record).stepsDom().map(text), locale === 'zh-CN' ? ['触发重新执行', '构建42 秒', '部署20 秒'] : ['TriggerRetry', '构建42s', '部署20s'])

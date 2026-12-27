@@ -13,7 +13,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { Modal, message } from 'ant-design-vue'
 import { isAxiosError } from 'axios'
 import { v4 as uuidv4 } from 'uuid'
-import { ArrowUpRight, Box, Boxes, ChevronDown, ChevronRight, Clock3, FileText, FolderInput, GitBranch, Globe2, Layers3, Minus, Pencil, Plus, Power, RefreshCw, RotateCw, Search, Server, Settings2, TerminalSquare, Trash2, Workflow } from 'lucide-vue-next'
+import { ArrowUpRight, Box, Boxes, ChevronDown, ChevronRight, Clock3, FileText, FolderInput, GitBranch, Globe2, Layers3, MessageSquareText, Minus, Pencil, Plus, Power, RefreshCw, RotateCw, Search, Server, Settings2, TerminalSquare, Trash2, Workflow } from 'lucide-vue-next'
 
 import client from '@/api/client'
 import { subscribeDeliveryEvents } from '@/utils/deliveryEvents'
@@ -3207,7 +3207,10 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
               <strong v-if="card.latestWorkflowName">{{ card.latestWorkflowName }}</strong>
               <span v-if="card.run.commit_author?.trim()">{{ t('pipelineRunGraph.triggerDetails.author') }} {{ card.run.commit_author }}</span>
             </div>
-            <div class="apps-run-message">{{ card.run.commit_message_full?.trim() || card.run.commit_message?.trim() || t('applicationCard.noCommitMessage') }}</div>
+            <div class="apps-run-message">
+              <MessageSquareText v-if="card.run.commit_message_full?.trim() || card.run.commit_message?.trim()" :size="14" aria-hidden="true"/>
+              <span>{{ card.run.commit_message_full?.trim() || card.run.commit_message?.trim() || t('applicationCard.noCommitMessage') }}</span>
+            </div>
             <div class="apps-run-hint-meta">
               <span>{{ runReferenceLabel(card.run) }}</span>
               <time :datetime="card.run.created_at">{{ formatApplicationTime(card.run.created_at) }}</time>

@@ -231,7 +231,7 @@ export const messages = {
     },
     applicationCard: {
       autoRefresh: '自动更新', active: '已启用', inactive: '已停用', noDescription: '暂无应用说明', currentPipeline: '当前流水线', latestRun: '最近运行',
-      currentNode: '当前任务', repository: '代码仓库', workflow: '流水线', commitMessage: 'Commit message：', codeStatus: '代码状态',
+      currentNode: '当前任务', repository: '代码仓库', workflow: '流水线', commitMessage: 'Git 提交说明', codeStatus: '代码状态',
       lastChecked: '最近检查', configure: '配置', modify: '修改', pipeline: '流水线', checkUpdates: '检查更新', unbound: '未绑定',
       delete: '删除应用', deleteTitle: '删除应用“{name}”？', deleteHint: '将移除应用及其流水线关联，释放自动注册的域名和网关路由。其他应用不受影响。已部署的服务会继续运行，历史记录和制品会保留。', deleted: '应用已删除',
       showDetails: '展开详情', hideDetails: '收起详情', image: '镜像', containerStatus: '容器状态', terminal: '终端', terminalRunningOnly: '容器运行时才能打开终端',
@@ -551,7 +551,7 @@ export const messages = {
     },
     applicationCard: {
       autoRefresh: 'Auto refresh', active: 'Enabled', inactive: 'Disabled', noDescription: 'No description', currentPipeline: 'Current pipeline', latestRun: 'Latest run',
-      currentNode: 'Current task', repository: 'Repository', workflow: 'Pipelines', commitMessage: 'Commit message: ', codeStatus: 'Code status',
+      currentNode: 'Current task', repository: 'Repository', workflow: 'Pipelines', commitMessage: 'Git commit message', codeStatus: 'Code status',
       lastChecked: 'Last checked', configure: 'Configure', modify: 'Edit', pipeline: 'Pipeline', checkUpdates: 'Check updates', unbound: 'Not linked',
       delete: 'Delete application', deleteTitle: 'Delete “{name}”?', deleteHint: 'The application and its pipeline links will be removed. Other applications will not be affected. Automatically registered domains and gateway routes will be released. Deployed services will continue running, and run history and artifacts will be retained.', deleted: 'Application deleted',
       showDetails: 'Show details', hideDetails: 'Hide details', image: 'Image', containerStatus: 'Container status', terminal: 'Terminal', terminalRunningOnly: 'The terminal is available only while the container is running',
