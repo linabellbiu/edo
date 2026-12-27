@@ -126,6 +126,22 @@ test('默认部门排在首位，切换部门后右侧显示直属成员并支�
   assert.equal(h.state.treeData.value[0].children.length,2)
 })
 
+test('所属部门只在可切换范围时提供筛选，选中后保留部门名并取消重复操作',t=>{
+  const {state}=harness(t,'../src/views/OrganizationView.vue',{codes:['department.read','user.read']})
+  const member={department_id:'team'}
+  state.rows.value=[{id:'team',name:'研发部'}]
+  assert.equal(state.canFilterByDepartment('team'),true)
+  assert.equal(state.canFilterByDepartment('missing'),false)
+  state.selectOrganizationNode(['team'])
+  assert.equal(state.canFilterByDepartment('team'),false)
+  assert.equal(state.memberDepartmentName(member),'研发部')
+  state.selectOrganizationNode(['company'])
+  assert.equal(state.canFilterByDepartment('team'),true)
+  const reader=harness(t,'../src/views/OrganizationView.vue',{codes:['user.read']})
+  assert.equal(reader.state.canFilterByDepartment('team'),false)
+  assert.equal(reader.state.memberDepartmentName({...member,department_name:'默认部门'}),'默认部门')
+})
+
 test('成员读取失败不影响部门树，无用户权限时不读取成员且不把缺失当作无人',async t=>{
   const department={id:'team',name:'研发部',parent_id:'',is_default:false,member_count:1}
   const reader=harness(t,'../src/views/OrganizationView.vue',{codes:['department.read'],api:{get:async()=>({data:{departments:[department]}})}})

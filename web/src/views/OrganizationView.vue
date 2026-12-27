@@ -148,6 +148,12 @@ function canRemoveUser(item:DepartmentMember){
 
 const departmentOptions=computed(()=>rows.value.filter(row=>row.is_active!==false).map(row=>({value:row.id,label:row.name})))
 const departmentNames=computed(()=>new Map(rows.value.map(row=>[row.id,row.name])))
+function canFilterByDepartment(id:string){
+ return canReadDepartments.value&&!selected.value&&departmentNames.value.has(id)
+}
+function memberDepartmentName(member:DepartmentMember){
+ return (canReadDepartments.value&&departmentNames.value.get(member.department_id))||member.department_name||''
+}
 const movableUserOptions=computed(()=>candidateUsers.value
  .filter(user=>!user.is_superuser&&user.department_id!==addUserForm.department_id)
  .map(user=>{
@@ -209,7 +215,7 @@ const filteredMembers=computed(()=>{
   if(userRoleID.value&&!(member.role_ids||[]).includes(userRoleID.value))return false
   if(!keyword)return true
   const roleText=(userRoleLabels.value.get(member.id)||[]).map(item=>item.name).join(' ')
-  const deptName=departmentNames.value.get(member.department_id)||member.department_name||''
+  const deptName=memberDepartmentName(member)
   return `${member.nickname} ${member.username} ${deptName} ${roleText}`.toLowerCase().includes(keyword)
  })
 })
@@ -726,8 +732,8 @@ onMounted(load)
    <template #bodyCell="{column,record}">
     <div v-if="column.key==='name'" class="directory-member" :data-member-id="record.id"><span class="directory-avatar" :class="{'is-disabled':record.is_active===false}" aria-hidden="true">{{memberInitial(record)}}</span><span><strong>{{record.nickname||record.username}}</strong><small>{{record.username}}</small></span></div>
     <template v-else-if="column.key==='department'">
-     <button v-if="canReadDepartments&&rows.some(row=>row.id===record.department_id)" type="button" class="directory-department-link" @click="selectOrganizationNode([record.department_id])">{{rows.find(row=>row.id===record.department_id)?.name}}</button>
-     <span v-else-if="record.department_name">{{record.department_name}}</span>
+     <button v-if="canFilterByDepartment(record.department_id)" type="button" class="directory-department" @click="selectOrganizationNode([record.department_id])">{{memberDepartmentName(record)}}</button>
+     <span v-else-if="memberDepartmentName(record)" class="directory-department">{{memberDepartmentName(record)}}</span>
      <span v-else class="directory-muted">{{t('workspace.parentUnavailable')}}</span>
     </template>
     <div v-else-if="column.key==='roles'" class="directory-role-tags">
@@ -879,8 +885,10 @@ onMounted(load)
 .directory-member strong,.directory-member small{display:block;overflow-wrap:anywhere}
 .directory-member strong{font-size:13px;font-weight:500;color:var(--edo-text)}
 .directory-member small{margin-top:2px;color:var(--edo-muted);font-size:12px}
-.directory-department-link{padding:0;border:0;background:transparent;color:var(--edo-primary);font-size:13px;cursor:pointer;overflow-wrap:anywhere;text-align:left}
-.directory-department-link:hover{text-decoration:underline}
+.directory-department{color:var(--edo-text);font-size:13px;overflow-wrap:anywhere}
+button.directory-department{padding:0;border:0;background:transparent;cursor:pointer;text-align:left}
+button.directory-department:hover{text-decoration:underline}
+button.directory-department:focus-visible{outline:2px solid var(--edo-primary);outline-offset:4px;border-radius:2px}
 .directory-role-tags{display:flex;flex-wrap:wrap;gap:4px}
 .directory-role-tags :deep(.ant-tag){margin-inline-end:0}
 .directory-perm-count .edo-tag{cursor:help;min-width:40px}
@@ -895,7 +903,6 @@ onMounted(load)
 .directory-empty{padding:38px 12px;color:var(--edo-muted);font-size:13px}
 .directory-empty svg{display:block;margin:0 auto 10px;opacity:.6}
 .directory-empty p{margin:0}
-.directory-department-link:focus-visible{outline:2px solid var(--edo-primary);outline-offset:4px;border-radius:2px}
 .drawer-alert{margin-bottom:16px}
 .drawer-actions{display:flex;justify-content:flex-end;gap:8px}
 @media(max-width:1050px){.directory-workspace{grid-template-columns:256px minmax(0,1fr)}.directory-member-toolbar{padding:12px 18px}.directory-member-table{padding:0 18px 18px}}
