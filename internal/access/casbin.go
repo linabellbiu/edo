@@ -72,7 +72,7 @@ func (a *policyAdapter) LoadPolicy(target casbinmodel.Model) error {
 	}
 
 	var userPermissions []model.UserPermission
-	if err := a.db.Order("user_id ASC, permission ASC").Find(&userPermissions).Error; err != nil {
+	if err := database.EffectiveUserPermissions(a.db).Order("user_id, permission, effect").Find(&userPermissions).Error; err != nil {
 		return fmt.Errorf("加载用户权限覆盖失败: %w", err)
 	}
 	for _, item := range userPermissions {
@@ -88,7 +88,7 @@ func (a *policyAdapter) LoadPolicy(target casbinmodel.Model) error {
 	}
 
 	var assignments []model.UserRole
-	if err := a.db.Order("user_id ASC, role_id ASC").Find(&assignments).Error; err != nil {
+	if err := database.EffectiveUserRoles(a.db).Order("user_id, role_id").Find(&assignments).Error; err != nil {
 		return fmt.Errorf("加载用户角色关系失败: %w", err)
 	}
 	for _, item := range assignments {

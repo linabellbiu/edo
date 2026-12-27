@@ -50,7 +50,7 @@ func memberProjectPermissions(tx *gorm.DB, userIDs, projectIDs []string) (map[me
 	}
 	var rules []struct{ UserID, Permission string }
 	if err := tx.Model(&model.RolePermission{}).Select("user_roles.user_id, role_permissions.permission").
-		Joins("JOIN user_roles ON user_roles.role_id = role_permissions.role_id").
+		Joins("JOIN (?) AS user_roles ON user_roles.role_id = role_permissions.role_id", database.EffectiveUserRoles(tx)).
 		Where("user_roles.user_id IN ?", userIDs).Find(&rules).Error; err != nil {
 		return nil, err
 	}
@@ -62,7 +62,7 @@ func memberProjectPermissions(tx *gorm.DB, userIDs, projectIDs []string) (map[me
 		}
 	}
 	var globalOverrides []model.UserPermission
-	if err := tx.Where("user_id IN ?", userIDs).Find(&globalOverrides).Error; err != nil {
+	if err := database.EffectiveUserPermissions(tx).Where("user_id IN ?", userIDs).Find(&globalOverrides).Error; err != nil {
 		return nil, err
 	}
 	for _, item := range globalOverrides {

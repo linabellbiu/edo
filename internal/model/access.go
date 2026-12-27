@@ -55,6 +55,27 @@ type UserPermission struct {
 
 func (UserPermission) TableName() string { return "user_permissions" }
 
+// 部门授权只保存绑定，成员按当前直属部门继承，不复制到个人授权。
+type DepartmentRole struct {
+	RowID        uint64    `gorm:"column:id;primaryKey;autoIncrement" json:"row_id"`
+	DepartmentID string    `gorm:"type:varchar(36);not null;uniqueIndex:ux_department_role_identity"`
+	RoleID       string    `gorm:"type:varchar(36);not null;uniqueIndex:ux_department_role_identity;index"`
+	CreatedAt    time.Time `gorm:"not null"`
+}
+
+func (DepartmentRole) TableName() string { return "department_roles" }
+
+type DepartmentPermission struct {
+	RowID        uint64           `gorm:"column:id;primaryKey;autoIncrement" json:"row_id"`
+	DepartmentID string           `gorm:"type:varchar(36);not null;uniqueIndex:ux_department_permission_identity"`
+	Permission   string           `gorm:"type:varchar(96);not null;uniqueIndex:ux_department_permission_identity"`
+	Effect       PermissionEffect `gorm:"type:varchar(8);not null;index"`
+	CreatedAt    time.Time        `gorm:"not null"`
+	UpdatedAt    time.Time        `gorm:"not null"`
+}
+
+func (DepartmentPermission) TableName() string { return "department_permissions" }
+
 type AuditResult string
 
 const (

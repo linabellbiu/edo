@@ -10,6 +10,8 @@ import (
 
 type UserDirectoryEntry struct {
 	RoleIDs             []string
+	InheritedRoleIDs    []string
+	InheritedOverrides  UserPermissionOverrides
 	ProjectIDs          []string
 	InheritedProjectIDs []string
 	Overrides           UserPermissionOverrides
@@ -23,7 +25,7 @@ func (s *Service) UserDirectoryAccess(ctx context.Context, actor *model.User, us
 	for i := range users {
 		id := users[i].ID
 		if entries[id] == nil {
-			entries[id] = &UserDirectoryEntry{RoleIDs: []string{}, ProjectIDs: []string{}, InheritedProjectIDs: []string{}}
+			entries[id] = &UserDirectoryEntry{RoleIDs: []string{}, InheritedRoleIDs: []string{}, ProjectIDs: []string{}, InheritedProjectIDs: []string{}}
 			ids = append(ids, id)
 		}
 	}
@@ -31,13 +33,20 @@ func (s *Service) UserDirectoryAccess(ctx context.Context, actor *model.User, us
 		return entries, nil
 	}
 	db := s.db.WithContext(ctx)
-	var roles []model.UserRole
-	if err := db.Select("user_id", "role_id").Where("user_id IN ?", ids).Order("role_id").Find(&roles).Error; err != nil {
+	var roles []struct {
+		UserID, RoleID string
+		Inherited      bool
+	}
+	if err := database.UserRoleSources(db).Where("user_id IN ?", ids).Order("role_id").Scan(&roles).Error; err != nil {
 		return nil, fmt.Errorf("查询用户角色失败: %w", err)
 	}
 	for _, row := range roles {
 		entry := entries[row.UserID]
-		entry.RoleIDs = append(entry.RoleIDs, row.RoleID)
+		if row.Inherited {
+			entry.InheritedRoleIDs = append(entry.InheritedRoleIDs, row.RoleID)
+		} else {
+			entry.RoleIDs = append(entry.RoleIDs, row.RoleID)
+		}
 	}
 	var members []struct {
 		UserID, ProjectID              string
@@ -58,16 +67,25 @@ func (s *Service) UserDirectoryAccess(ctx context.Context, actor *model.User, us
 			entry.InheritedProjectIDs = append(entry.InheritedProjectIDs, row.ProjectID)
 		}
 	}
-	var overrides []model.UserPermission
-	if err := db.Where("user_id IN ?", ids).Find(&overrides).Error; err != nil {
+	var overrides []struct {
+		model.UserPermission
+		Inherited bool
+	}
+	if err := database.UserPermissionSources(db).Where("user_id IN ?", ids).Scan(&overrides).Error; err != nil {
 		return nil, fmt.Errorf("查询用户权限覆盖失败: %w", err)
 	}
 	byUser := make(map[string][]model.UserPermission)
+	inherited := make(map[string][]model.UserPermission)
 	for _, item := range overrides {
-		byUser[item.UserID] = append(byUser[item.UserID], item)
+		source := byUser
+		if item.Inherited {
+			source = inherited
+		}
+		source[item.UserID] = append(source[item.UserID], item.UserPermission)
 	}
 	for id, entry := range entries {
 		entry.Overrides = userPermissionOverrides(byUser[id])
+		entry.InheritedOverrides = userPermissionOverrides(inherited[id])
 	}
 	allowed, err := s.HasPermission(ctx, actor, PermissionUserPasswordReset)
 	if err != nil {

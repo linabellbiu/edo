@@ -59,7 +59,7 @@ func FreshPlatformPermissions(db *gorm.DB, ctx context.Context, userID string) (
 		if !result.User.IsActive {
 			return ErrAccessDelegationDenied
 		}
-		if err := tx.Model(&model.UserRole{}).Where("user_id = ?", userID).Order("role_id ASC").Pluck("role_id", &result.Roles).Error; err != nil {
+		if err := database.EffectiveUserRoles(tx).Where("user_id = ?", userID).Order("role_id ASC").Pluck("role_id", &result.Roles).Error; err != nil {
 			return err
 		}
 		if result.User.IsSuperuser {
@@ -153,7 +153,7 @@ func FreshProjectPermissions(db *gorm.DB, ctx context.Context, userID, projectID
 		if err := checkProjectScope(tx, scope, &result.User); err != nil {
 			return err
 		}
-		if err := tx.Model(&model.UserRole{}).Where("user_id = ?", userID).Order("role_id ASC").Pluck("role_id", &result.Roles).Error; err != nil {
+		if err := database.EffectiveUserRoles(tx).Where("user_id = ?", userID).Order("role_id ASC").Pluck("role_id", &result.Roles).Error; err != nil {
 			return err
 		}
 		if result.User.IsSuperuser {

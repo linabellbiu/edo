@@ -173,6 +173,17 @@ test('成员勾选只提交与角色不同的规则，勾回原状态保留原�
   assert.equal(state.hasChanges.value,false)
 })
 
+test('部门继承可搜索，个人禁止撤销后恢复继承，批量勾选不能覆盖部门禁止', t => {
+  const original = {inherited_role_ids:['dev'],inherited_permission_overrides:{allow:['repo.write'],deny:['repo.delete']}}
+  const rows = permissionRows(catalog, roles, [], {'repo.read':'deny','repo.write':'deny'}, original)
+  const {state,events} = drawer(t,{member:original,rows})
+  assert.equal(state.matches(rows[0],'开发'),true)
+  assert.equal(state.canCheck('repo.delete'),false)
+  state.setEffect(rows[2],'allow')
+  state.togglePermissions(['repo.read','repo.write','repo.delete'],true)
+  assert.deepEqual(events,[{name:'effect',args:['repo.read','inherit']},{name:'effect',args:['repo.write','inherit']}])
+})
+
 test('成员批量选择不固定角色授权，不改筛选外、未知或不可委派权限，撤权后拒绝迟到事件', t => {
   const items = catalog.map(item=>({...item,group:'交付',resource:'repo'}))
   const rows = permissionRows(items,roles,['dev'],{'old.deny':'deny'},{role_ids:['dev']})

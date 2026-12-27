@@ -432,6 +432,54 @@ func TestRBACSyncMatchesDepartmentPreviewAcrossProjectChanges(t *testing.T) {
 	}
 }
 
+func TestRBACSyncInheritsDepartmentRoleAndRevokesBinding(t *testing.T) {
+	f := newRBACFixture(t)
+	db := f.service.db
+	binding := model.DepartmentRole{DepartmentID: f.cluster.DepartmentID, RoleID: f.roleID}
+	if err := db.Create(&binding).Error; err != nil {
+		t.Fatal(err)
+	}
+	preview, err := f.service.PreviewRoleGrant(f.adminCtx, f.adminID, f.cluster.ID, "", f.grantInput(0))
+	if err != nil || preview.AffectedUsers != 1 {
+		t.Fatalf("个人和部门角色重叠时只应预览一个成员: %+v %v", preview, err)
+	}
+	if err := db.Where("user_id = ?", f.userID).Delete(&model.UserRole{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.DepartmentPermission{DepartmentID: binding.DepartmentID, Permission: "kubernetes.workload.update", Effect: model.PermissionDeny}).Error; err != nil {
+		t.Fatal(err)
+	}
+	preview, err = f.service.PreviewRoleGrant(f.adminCtx, f.adminID, f.cluster.ID, "", f.grantInput(0))
+	if err != nil || preview.AffectedUsers != 1 || !strings.Contains(preview.Subjects[0], ":"+f.userID+":") {
+		t.Fatalf("仅通过部门继承的成员未进入预览: %+v %v", preview, err)
+	}
+	state := f.enable(t)
+	syncPolicy := func() {
+		t.Helper()
+		result, err := f.service.SyncClusterRBAC(f.adminCtx, f.adminID, f.cluster.ID, state.Revision)
+		if err != nil || result.Status != "synced" {
+			t.Fatalf("部门权限同步失败: %+v %v", result, err)
+		}
+	}
+	syncPolicy()
+	current, err := f.service.authorizationCurrent(f.userCtx, f.cluster)
+	if err != nil || !permissionSet(current.Permissions["test"])["kubernetes.workload.read"] || permissionSet(current.Permissions["test"])["kubernetes.workload.update"] {
+		t.Fatalf("部门角色或显式拒绝未同步: %+v %v", current, err)
+	}
+	if err := db.Delete(&binding).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.authorizationCurrent(f.userCtx, f.cluster); !errors.Is(err, ErrRBACForbidden) {
+		t.Fatalf("撤销部门角色后原生身份仍可使用: %v", err)
+	}
+	syncPolicy()
+	f.peer.mu.Lock()
+	defer f.peer.mu.Unlock()
+	if len(f.peer.objects) != 0 {
+		t.Fatalf("撤销部门角色后残留 %d 个授权对象", len(f.peer.objects))
+	}
+}
+
 func TestRBACSyncStopsIfMemberChangesDepartment(t *testing.T) {
 	f := newRBACFixture(t)
 	state := f.enable(t)

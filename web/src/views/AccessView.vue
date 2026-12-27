@@ -17,7 +17,7 @@ import ClusterRbacDrawer from '@/components/ClusterRbacDrawer.vue'
 import { useAuthStore } from '@/stores/auth'
 import PermissionCatalog from '@/components/PermissionCatalog.vue'
 import MemberAccessDrawer from '@/components/MemberAccessDrawer.vue'
-import { permissionRows } from '@/utils/memberPermissions'
+import { effectiveRoleIDs, permissionRows, type AccountAccess } from '@/utils/memberPermissions'
 import { directProjectChange, explicitProjectIDs, isUserProjectsConflict, projectSelectOptions, type ProjectOptionSource } from '@/utils/projectOptions'
 
 const {t}=useI18n()
@@ -45,7 +45,7 @@ interface Role extends ResourceRecord {
   updated_at: string
 }
 
-interface ManagedUser extends ResourceRecord {
+interface ManagedUser extends ResourceRecord, AccountAccess {
   id: string
   username: string
   nickname: string
@@ -274,7 +274,7 @@ const filteredRoles = computed(() => {
   return roles.value.filter((item) => `${item.display_name} ${item.name} ${item.description}`.toLocaleLowerCase().includes(keyword))
 })
 
-const associatedUsers = computed(() => users.value.filter((item) => item.role_ids.includes(memberContext.id)))
+const associatedUsers = computed(() => users.value.filter((item) => effectiveRoleIDs(item).includes(memberContext.id)))
 
 const accessRows = computed(() => permissionRows(
   permissions.value, roles.value, accessForm.role_ids, accessForm.effects, editingUser.value || {},
@@ -329,8 +329,8 @@ function canManageUserAccess(item: ManagedUser) {
   if (!authorizationReady.value) return false
   if (auth.user?.is_superuser) return true
   if (item.id === auth.user?.id) return false
-  const rolesDelegable = item.role_ids.every((id) => roleMap.value.get(id)?.permissions.every(canDelegatePermission))
-  return rolesDelegable && item.permission_overrides.allow.every(canDelegatePermission)
+  const rolesDelegable = effectiveRoleIDs(item).every((id) => roleMap.value.get(id)?.permissions.every(canDelegatePermission))
+  return rolesDelegable && [...item.permission_overrides.allow, ...(item.inherited_permission_overrides?.allow || [])].every(canDelegatePermission)
 }
 
 function canManageRolePermissions(item: Role) {
@@ -866,6 +866,7 @@ onMounted(() => {
           <span class="member-avatar"><UserRound :size="17" /></span>
           <div>
             <strong>{{ item.nickname || item.username }}</strong>
+            <span v-if="item.inherited_role_ids?.includes(memberContext.id)" class="edo-tag">{{ t(item.role_ids.includes(memberContext.id) ? 'memberAccess.both' : 'memberAccess.inherited') }}</span>
             <small><span class="edo-meta">{{ item.username }}<span class="edo-tag"><Building2 :size="13" aria-hidden="true" />{{ item.department_name || '未分配部门' }}</span></span></small>
           </div>
           <a-tag :color="item.is_active ? 'success' : 'default'">{{ item.is_active ? '启用' : '停用' }}</a-tag>

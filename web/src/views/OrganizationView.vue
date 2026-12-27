@@ -8,11 +8,12 @@ import { apiErrorMessage, isMutationAcknowledged, type ResourceRecord } from '@/
 import { useAuthStore } from '@/stores/auth'
 import MemberAccessDrawer from '@/components/MemberAccessDrawer.vue'
 import DepartmentProjectsModal from '@/components/projects/DepartmentProjectsModal.vue'
-import { permissionRows } from '@/utils/memberPermissions'
+import { effectiveRoleIDs, permissionRows, ruleEffects, type AccountAccess, type PermissionOverrides } from '@/utils/memberPermissions'
 import { directProjectChange, explicitProjectIDs, isUserProjectsConflict, projectSelectOptions, type ProjectOptionSource } from '@/utils/projectOptions'
 
 interface Department extends ResourceRecord { id:string; parent_id:string; name:string; description:string; member_count:number; is_default:boolean; is_active?:boolean }
-interface DepartmentMember {
+interface DepartmentAccess {role_ids:string[];permission_overrides:PermissionOverrides;revision:string}
+interface DepartmentMember extends AccountAccess {
  id:string
  username:string
  nickname:string
@@ -21,11 +22,9 @@ interface DepartmentMember {
  is_active:boolean
  is_superuser?:boolean
  can_reset_password?:boolean
- role_ids?:string[]
  project_ids?:string[]
  inherited_project_ids?:string[]
  role_names?:Record<string,string>
- permission_overrides?:{ allow:string[]; deny:string[] }
  last_login_at?:string
 }
 interface RoleOption { id:string; name?:string; display_name:string; permissions:string[] }
@@ -57,6 +56,13 @@ const userDepartmentForm=reactive({department_id:''})
 const passwordTarget=ref<{id:string;username:string;department_id:string;scope:string}|null>(null)
 const userPasswordForm=reactive({next:'',confirm:''})
 const editingUser=ref<DepartmentMember|null>(null)
+const accessDepartment=ref<Department|null>(null)
+const departmentAccess=ref<DepartmentAccess|null>(null)
+const departmentAccessLoading=ref(false)
+const canManageDepartmentAccess=computed(()=>authorizationAvailable()&&Boolean(auth.user?.is_superuser))
+const accessSubject=computed(()=>accessDepartment.value
+ ? {id:accessDepartment.value.id,name:accessDepartment.value.name,...departmentAccess.value}
+ : editingUser.value)
 const accessForm=reactive({role_ids:[] as string[],project_ids:[] as string[],effects:{} as Record<string,'inherit'|'allow'|'deny'>})
 const candidateUsers=ref<DepartmentMember[]>([]),candidatesLoading=ref(false),candidatesError=ref('')
 const roles=ref<RoleOption[]>([]),permissions=ref<PermissionCatalogItem[]>([]),rolesLoading=ref(false)
@@ -126,11 +132,11 @@ function canManageUserAccess(item:DepartmentMember){
  if(!authorizationAvailable()||!auth.canAny(['user.update'])||item.is_superuser||item.id===auth.user?.id)return false
  if(auth.user?.is_superuser)return true
  const roleByID=new Map(roles.value.map(role=>[role.id,role]))
- const roleOK=(item.role_ids||[]).every(id=>{
+ const roleOK=effectiveRoleIDs(item).every(id=>{
   const role=roleByID.get(id)
   return Boolean(role&&role.permissions.every(permission=>canDelegatePermission(permission)))
  })
- const allowOK=(item.permission_overrides?.allow||[]).every(permission=>canDelegatePermission(permission))
+ const allowOK=[...(item.permission_overrides?.allow||[]),...(item.inherited_permission_overrides?.allow||[])].every(canDelegatePermission)
  return roleOK&&allowOK
 }
 function canChangeUserDepartment(item:DepartmentMember){
@@ -167,7 +173,10 @@ const delegableRoleOptions=computed(()=>roles.value.map(item=>{
 }))
 const userRoleLabels=computed(()=>new Map(members.value.map(item=>[
  item.id,
- (item.role_ids||[]).map(id=>({id,name:item.role_names?.[id]?.trim()||t('workspace.unknownRole')})),
+ effectiveRoleIDs(item).map(id=>({
+  id,name:item.role_names?.[id]?.trim()||t('workspace.unknownRole'),
+  inherited:item.inherited_role_ids?.includes(id),direct:item.role_ids?.includes(id),
+ })),
 ])))
 const userRoleOptions=computed(()=>{
  const names=new Map<string,string>()
@@ -212,7 +221,7 @@ const filteredMembers=computed(()=>{
  return scopedMembers.value.filter(member=>{
   if(userStatus.value==='active'&&!member.is_active)return false
   if(userStatus.value==='inactive'&&member.is_active)return false
-  if(userRoleID.value&&!(member.role_ids||[]).includes(userRoleID.value))return false
+  if(userRoleID.value&&!userRoleLabels.value.get(member.id)?.some(role=>role.id===userRoleID.value))return false
   if(!keyword)return true
   const roleText=(userRoleLabels.value.get(member.id)||[]).map(item=>item.name).join(' ')
   const deptName=memberDepartmentName(member)
@@ -238,7 +247,7 @@ const userStatusTabs=computed(()=>[
 ])
 
 const accessRows = computed(() => permissionRows(
-  permissions.value, roles.value, accessForm.role_ids, accessForm.effects, editingUser.value || {},
+  permissions.value, roles.value, accessForm.role_ids, accessForm.effects, accessSubject.value || {},
 ))
 
 function targetTitle(action:string, name:string){
@@ -295,6 +304,7 @@ function mutationError(error:unknown,current:()=>boolean){
 function clearUserDrawers(){
  drawerRevision++
  projectDepartment.value=null
+ accessDepartment.value=null;departmentAccess.value=null;departmentAccessLoading.value=false
  addUserOpen.value=false;createUserOpen.value=false;userDepartmentOpen.value=false;accessOpen.value=false
  editingUser.value=null
  Object.assign(addUserForm,{department_id:'',user_ids:[]})
@@ -465,24 +475,60 @@ async function saveUserPassword(){
   saving.value=false
  }
 }
+function openDepartmentAccess(department:Department){
+ if(!canManageDepartmentAccess.value||loading.value||saving.value||!rows.value.some(row=>row.id===department.id&&row.is_active!==false))return
+ drawerRevision++
+ editingUser.value=null
+ accessDepartment.value=department
+ departmentAccess.value=null
+ permissions.value=[];roles.value=[]
+ accessForm.role_ids=[];accessForm.project_ids=[];accessForm.effects={}
+ accessOpen.value=true
+ reloadAccessCatalog()
+}
+async function loadDepartmentAccess(){
+ const id=accessDepartment.value?.id
+ if(!id||!canManageDepartmentAccess.value||departmentAccess.value)return
+ const revision=drawerRevision,scope=scopeIdentity()
+ const current=()=>!disposed&&revision===drawerRevision&&canManageDepartmentAccess.value&&scope===scopeIdentity()&&id===accessDepartment.value?.id
+ departmentAccessLoading.value=true
+ try{
+  const {data}=await client.get<DepartmentAccess>(`/departments/${encodeURIComponent(id)}/access`)
+  if(!current()||!data.revision)return
+  departmentAccess.value=data
+  accessForm.role_ids=[...(data.role_ids||[])]
+  accessForm.effects=ruleEffects(data.permission_overrides)
+ }catch(error){if(current())message.error(apiErrorMessage(error))}
+ finally{if(current())departmentAccessLoading.value=false}
+}
 function openAccess(item:DepartmentMember){
  if(!canManageUserAccess(item)||saving.value)return
  drawerRevision++
+ accessDepartment.value=null;departmentAccess.value=null;departmentAccessLoading.value=false
  editingUser.value=item
  accessForm.role_ids=[...(item.role_ids||[])]
  accessForm.project_ids=explicitProjectIDs(item.project_ids||[],assignableProjects.value)
- accessForm.effects={}
- for(const code of item.permission_overrides?.allow||[])accessForm.effects[code]='allow'
- for(const code of item.permission_overrides?.deny||[])accessForm.effects[code]='deny'
+ accessForm.effects=ruleEffects(item.permission_overrides)
  accessOpen.value=true
  if(accessForm.project_ids.length||item.inherited_project_ids?.length)void loadAssignableProjects()
  if(!permissions.value.length)reloadAccessCatalog()
 }
 function reloadAccessCatalog(){
  const revision=drawerRevision,scope=scopeIdentity()
- void loadAccessCatalog(()=>!disposed&&revision===drawerRevision&&authorizationAvailable()&&scope===scopeIdentity()&&accessOpen.value)
+ const current=()=>!disposed&&revision===drawerRevision&&authorizationAvailable()&&scope===scopeIdentity()&&accessOpen.value
+ if(accessDepartment.value)void loadDepartmentAccess()
+ void loadAccessCatalog(current)
 }
-function closeAccess(){if(!saving.value){drawerRevision++;accessOpen.value=false;editingUser.value=null;accessForm.role_ids=[];accessForm.project_ids=[];accessForm.effects={}}}
+function closeAccess(){
+ if(saving.value)return
+ resetAccess()
+}
+function resetAccess(){
+ rolesLoading.value=false
+ drawerRevision++;accessOpen.value=false;editingUser.value=null
+ accessDepartment.value=null;departmentAccess.value=null;departmentAccessLoading.value=false
+ accessForm.role_ids=[];accessForm.project_ids=[];accessForm.effects={}
+}
 
 async function submitAddUsers(){
  if(!authorizationAvailable()||!canAddUser.value||saving.value)return
@@ -567,30 +613,38 @@ async function saveUserDepartment(){
  }finally{saving.value=false}
 }
 async function saveAccess(){
- if(!authorizationAvailable()||!editingUser.value||saving.value)return
- const target=editingUser.value
+ if(!authorizationAvailable()||!accessSubject.value||saving.value)return
+ const target=editingUser.value,department=accessDepartment.value,revision=departmentAccess.value?.revision
+ if(department&&(!canManageDepartmentAccess.value||!revision||rolesLoading.value||!permissions.value.length))return
  const allow=Object.entries(accessForm.effects).filter(([,effect])=>effect==='allow').map(([code])=>code)
  const deny=Object.entries(accessForm.effects).filter(([,effect])=>effect==='deny').map(([code])=>code)
  const current=beginMutation()
  saving.value=true
  try{
-  const projects=directProjectChange(target.project_ids,accessForm.project_ids,assignableProjects.value)
-  await client.put(`/users/${encodeURIComponent(target.id)}/access`,{role_ids:[...accessForm.role_ids],...projects,allow,deny})
+  if(department){
+   await client.put(`/departments/${encodeURIComponent(department.id)}/access`,{role_ids:[...accessForm.role_ids],permission_overrides:{allow,deny},revision})
+  }else if(target){
+   const projects=directProjectChange(target.project_ids,accessForm.project_ids,assignableProjects.value)
+   await client.put(`/users/${encodeURIComponent(target.id)}/access`,{role_ids:[...accessForm.role_ids],...projects,allow,deny})
+  }
   if(!current())return
   message.success(t('workspace.accessSaved'))
-  accessOpen.value=false
-  editingUser.value=null
+  resetAccess()
   await load()
  }catch(error){
-  if(current()&&isUserProjectsConflict(error)){
-   accessOpen.value=false
-   editingUser.value=null
+  const code=(error as {response?:{data?:{code?:string}}}|null)?.response?.data?.code
+  if(department&&current()&&(code==='department_access_conflict'||code==='department_access_saved_members_disabled'||code==='department_access_saved_sync_unsafe')){
+   resetAccess()
+   if(code==='department_access_conflict')message.warning(t('memberAccess.departmentConflict'))
+   else message.error(apiErrorMessage(error))
+   await load()
+  }else if(!department&&current()&&isUserProjectsConflict(error)){
+   resetAccess()
    projectsRevision++;projectsLoading.value=false;assignableProjects.value=[]
    message.warning(t('memberAccess.projectsConflict'))
    await load()
   }else if(mutationError(error,current)&&current()){
-   accessOpen.value=false
-   editingUser.value=null
+   resetAccess()
   }
  }finally{saving.value=false}
 }
@@ -669,6 +723,10 @@ watch([()=>auth.authorizationState,scopeIdentity],([state,scope],[previous,oldSc
  }
  if(authorizationAvailable()&&(previous==='checking'||previous==='unavailable'||scopeChanged)){
   void load()
+  if(accessOpen.value&&accessDepartment.value&&!departmentAccess.value){
+   drawerRevision++
+   void loadDepartmentAccess()
+  }
   if(accessOpen.value&&(accessForm.project_ids.length||editingUser.value?.inherited_project_ids?.length))void loadAssignableProjects()
  }
 },{flush:'sync'})
@@ -698,6 +756,7 @@ onMounted(load)
         <template #overlay><a-menu>
          <a-menu-item v-if="node.department?auth.canAny(['department.update']):auth.canAny(['organization.update'])" key="edit" @click="node.department?edit(node.department):editCompany()">{{t('workspace.edit')}}</a-menu-item>
          <a-menu-item v-if="node.department&&canAssignProjects(node.department)" key="assign-projects" @click="openDepartmentProjects(node.department)">{{t('workspace.assignProjects')}}</a-menu-item>
+         <a-menu-item v-if="node.department&&node.department.is_active!==false&&canManageDepartmentAccess" key="department-access" @click="openDepartmentAccess(node.department)">{{t('memberAccess.departmentAccess')}}</a-menu-item>
          <a-menu-item v-if="node.department&&canAddUserToDepartment(node.department)" key="add-user" @click="openAddUser(node.department.id)">{{t('workspace.addUser')}}</a-menu-item>
          <a-menu-item v-if="node.department&&canCreateUserInDepartment(node.department)" key="create-user" @click="openCreateUser(node.department.id)">{{t('workspace.createUser')}}</a-menu-item>
          <a-menu-item v-if="node.department&&!node.department.is_default&&auth.canAny(['department.delete'])" key="remove" danger @click="remove(node.department)">{{t('workspace.remove')}}</a-menu-item>
@@ -738,7 +797,7 @@ onMounted(load)
     </template>
     <div v-else-if="column.key==='roles'" class="directory-role-tags">
      <a-tag v-if="record.is_superuser" color="blue">{{t('workspace.superuser')}}</a-tag>
-     <a-tag v-for="role in (userRoleLabels.get(record.id)||[])" :key="role.id">{{role.name}}</a-tag>
+     <a-tag v-for="role in (userRoleLabels.get(record.id)||[])" :key="role.id">{{role.name}}<small v-if="role.inherited"> {{t(role.direct?'memberAccess.both':'memberAccess.inherited')}}</small></a-tag>
      <span v-if="!record.is_superuser&&!(userRoleLabels.get(record.id)||[]).length" class="directory-muted">—</span>
     </div>
     <template v-else-if="column.key==='personal'">
@@ -824,11 +883,12 @@ onMounted(load)
  </a-form>
  <template #footer><div class="drawer-actions"><a-button :disabled="saving" @click="closeUserDepartment">{{t('workspace.cancel')}}</a-button><a-button type="primary" :loading="saving" :disabled="!authorizationAvailable()||!userDepartmentForm.department_id" @click="saveUserDepartment">{{t('workspace.save')}}</a-button></div></template>
 </a-drawer>
-<MemberAccessDrawer v-if="accessOpen && editingUser" :key="editingUser.id" :member="editingUser" :rows="accessRows"
+<MemberAccessDrawer v-if="accessOpen && accessSubject" :key="accessSubject.id" :member="accessSubject" :department-mode="!!accessDepartment" :rows="accessRows"
   v-model:role-ids="accessForm.role_ids" v-model:project-ids="accessForm.project_ids"
-  :original-projects="explicitProjectIDs(editingUser.project_ids || [], assignableProjects)"
+  :original-projects="explicitProjectIDs(editingUser?.project_ids || [], assignableProjects)"
   :role-options="delegableRoleOptions" :project-options="projectOptions" :can-delegate="canDelegatePermission"
-  :disabled="!authorizationAvailable()" :saving="saving" :loading="rolesLoading" :catalog-ready="permissions.length > 0"
+  :disabled="!authorizationAvailable()||!!accessDepartment&&!canManageDepartmentAccess" :saving="saving" :loading="rolesLoading||departmentAccessLoading"
+  :catalog-ready="permissions.length > 0 && (!accessDepartment || !!departmentAccess)"
   @effect="(code, effect) => { accessForm.effects[code] = effect }"
   :projects-loading="projectsLoading" @projects="loadAssignableProjects" @retry="reloadAccessCatalog" @close="closeAccess" @save="saveAccess" />
  <DepartmentProjectsModal v-if="projectDepartment" :key="projectDepartment.id" :department="projectDepartment"
@@ -891,6 +951,7 @@ button.directory-department:hover{text-decoration:underline}
 button.directory-department:focus-visible{outline:2px solid var(--edo-primary);outline-offset:4px;border-radius:2px}
 .directory-role-tags{display:flex;flex-wrap:wrap;gap:4px}
 .directory-role-tags :deep(.ant-tag){margin-inline-end:0}
+.directory-role-tags small{margin-inline-start:5px;color:var(--edo-muted)}
 .directory-perm-count .edo-tag{cursor:help;min-width:40px}
 .directory-time{font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .directory-row-actions{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}

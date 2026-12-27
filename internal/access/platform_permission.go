@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"edo/internal/database"
 	"edo/internal/model"
@@ -23,18 +24,10 @@ func (s *Service) currentAccountPermission(ctx context.Context, user *model.User
 	}
 	identityCtx := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: user.ID, AllDepartments: true})
 	query := func() *gorm.DB { return s.db.Session(&gorm.Session{NewDB: true}).WithContext(identityCtx) }
-	deny := query().Model(&model.UserPermission{}).Select("1").
-		Where("user_permissions.user_id = users.uuid AND user_permissions.permission = ? AND user_permissions.effect = ?", permission, model.PermissionDeny)
-	allow := query().Model(&model.UserPermission{}).Select("1").
-		Where("user_permissions.user_id = users.uuid AND user_permissions.permission = ? AND user_permissions.effect = ?", permission, model.PermissionAllow)
-	role := query().Model(&model.UserRole{}).Select("1").
-		Joins("JOIN role_permissions ON role_permissions.role_id = user_roles.role_id").
-		Where("user_roles.user_id = users.uuid AND role_permissions.permission = ?", permission)
 	var count int64
 	account := query().Model(&model.User{}).
 		Where("users.uuid = ? AND users.is_active = ? AND users.auth_version = ? AND users.department_id = ? AND users.is_superuser = ?", user.ID, true, user.AuthVersion, user.DepartmentID, false).
-		Where("NOT EXISTS (?)", deny).
-		Where("(EXISTS (?) OR EXISTS (?))", allow, role)
+		Where(accountPermissionPredicate(permission))
 	if projectID != "" {
 		// 项目归属部门与成员所属部门可以不同。只在这个项目检查个人直授和直属部门分配。
 		project := query().Table("projects").Select("1").
@@ -53,4 +46,21 @@ func (s *Service) currentAccountPermission(ctx context.Context, user *model.User
 		return false, errors.New("权限校验暂时不可用，请稍后重试")
 	}
 	return count == 1, nil
+}
+
+// 单项核验直接按用户与直属部门查索引，同时用于识别项目成员管理员。
+// 同一语句内检查两处禁止，再接受任意来源的允许。
+func accountPermissionPredicate(code string) clause.Expr {
+	return gorm.Expr(`(
+		NOT EXISTS (SELECT 1 FROM user_permissions p WHERE p.user_id = users.uuid AND p.permission = ? AND p.effect = ?)
+		AND NOT EXISTS (SELECT 1 FROM department_permissions p JOIN departments d ON d.uuid = p.department_id AND d.is_active = TRUE
+			WHERE p.department_id = users.department_id AND p.permission = ? AND p.effect = ?)
+		AND (EXISTS (SELECT 1 FROM user_permissions p WHERE p.user_id = users.uuid AND p.permission = ? AND p.effect = ?)
+			OR EXISTS (SELECT 1 FROM user_roles ur JOIN role_permissions r ON r.role_id = ur.role_id
+				WHERE ur.user_id = users.uuid AND r.permission = ?)
+			OR EXISTS (SELECT 1 FROM departments d WHERE d.uuid = users.department_id AND d.is_active = TRUE AND (
+				EXISTS (SELECT 1 FROM department_permissions p WHERE p.department_id = d.uuid AND p.permission = ? AND p.effect = ?)
+				OR EXISTS (SELECT 1 FROM department_roles dr JOIN role_permissions r ON r.role_id = dr.role_id
+					WHERE dr.department_id = d.uuid AND r.permission = ?))))
+	)`, code, model.PermissionDeny, code, model.PermissionDeny, code, model.PermissionAllow, code, code, model.PermissionAllow, code)
 }

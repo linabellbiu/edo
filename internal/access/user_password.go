@@ -42,10 +42,10 @@ func passwordResetTargets(tx *gorm.DB, actor *model.User, ids []string) ([]strin
 			}
 		}
 		if len(unavailable) > 0 {
-			query = query.Where(`NOT EXISTS (SELECT 1 FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id
-				WHERE ur.user_id = users.uuid AND rp.permission IN ?)`, unavailable).
-				Where(`NOT EXISTS (SELECT 1 FROM user_permissions up
-					WHERE up.user_id = users.uuid AND up.effect = ? AND up.permission IN ?)`, model.PermissionAllow, unavailable)
+			query = query.Where(`NOT EXISTS (SELECT 1 FROM (?) ur JOIN role_permissions rp ON rp.role_id = ur.role_id
+				WHERE ur.user_id = users.uuid AND rp.permission IN ?)`, database.EffectiveUserRoles(tx), unavailable).
+				Where(`NOT EXISTS (SELECT 1 FROM (?) up
+					WHERE up.user_id = users.uuid AND up.effect = ? AND up.permission IN ?)`, database.EffectiveUserPermissions(tx), model.PermissionAllow, unavailable)
 		}
 	}
 	var targets []string

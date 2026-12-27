@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -83,12 +84,14 @@ type listedRoleResponse struct {
 
 type managedUserResponse struct {
 	userResponse
-	IsActive             bool                           `json:"is_active"`
-	RoleIDs              []string                       `json:"role_ids"`
-	ProjectIDs           []string                       `json:"project_ids"`
-	InheritedProjectIDs  []string                       `json:"inherited_project_ids"`
-	PermissionOverrides  access.UserPermissionOverrides `json:"permission_overrides"`
-	EffectivePermissions []string                       `json:"effective_permissions"`
+	IsActive                     bool                           `json:"is_active"`
+	RoleIDs                      []string                       `json:"role_ids"`
+	InheritedRoleIDs             []string                       `json:"inherited_role_ids"`
+	InheritedPermissionOverrides access.UserPermissionOverrides `json:"inherited_permission_overrides"`
+	ProjectIDs                   []string                       `json:"project_ids"`
+	InheritedProjectIDs          []string                       `json:"inherited_project_ids"`
+	PermissionOverrides          access.UserPermissionOverrides `json:"permission_overrides"`
+	EffectivePermissions         []string                       `json:"effective_permissions"`
 }
 
 type listedUserResponse struct {
@@ -150,9 +153,10 @@ func (h accessHandler) listUsers(c *gin.Context) {
 		userView.DepartmentName = departmentNames[users[i].DepartmentID]
 		result = append(result, listedUserResponse{managedUserResponse: managedUserResponse{
 			userResponse: userView, IsActive: users[i].IsActive, RoleIDs: entry.RoleIDs, ProjectIDs: entry.ProjectIDs, InheritedProjectIDs: entry.InheritedProjectIDs,
+			InheritedRoleIDs: entry.InheritedRoleIDs, InheritedPermissionOverrides: entry.InheritedOverrides,
 			PermissionOverrides: entry.Overrides, EffectivePermissions: effective,
 		}, CanResetPassword: entry.CanResetPassword})
-		for _, roleID := range entry.RoleIDs {
+		for _, roleID := range slices.Concat(entry.RoleIDs, entry.InheritedRoleIDs) {
 			if !seenRoleIDs[roleID] {
 				seenRoleIDs[roleID] = true
 				roleIDsToLoad = append(roleIDsToLoad, roleID)
@@ -167,7 +171,7 @@ func (h accessHandler) listUsers(c *gin.Context) {
 	}
 	for i := range result {
 		result[i].RoleNames = make(map[string]string, len(result[i].RoleIDs))
-		for _, roleID := range result[i].RoleIDs {
+		for _, roleID := range slices.Concat(result[i].RoleIDs, result[i].InheritedRoleIDs) {
 			if name, ok := roleNames[roleID]; ok {
 				result[i].RoleNames[roleID] = name
 			}
@@ -234,6 +238,7 @@ func (h accessHandler) createUser(c *gin.Context) {
 			value.DepartmentName = departmentName
 			return value
 		}(), IsActive: created.IsActive, RoleIDs: request.RoleIDs, ProjectIDs: []string{}, InheritedProjectIDs: created.InheritedProjectIDs,
+		InheritedRoleIDs: created.InheritedRoleIDs, InheritedPermissionOverrides: created.InheritedOverrides,
 		PermissionOverrides: access.UserPermissionOverrides{Allow: []string{}, Deny: []string{}}, EffectivePermissions: []string{},
 	}}
 	if syncPending {

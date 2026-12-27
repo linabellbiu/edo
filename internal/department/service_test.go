@@ -16,6 +16,40 @@ func TestDepartmentMemberCountsAndScope(t *testing.T) {
 	assertDepartmentMemberCountsAndScope(t, testutil.NewDatabase(t))
 }
 
+func TestDeleteEmptyDepartmentClearsOnlyItsAccessBindings(t *testing.T) {
+	db := testutil.NewDatabase(t)
+	service := NewService(db)
+	ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{DepartmentID: database.DefaultDepartmentID, AllDepartments: true})
+	empty, err := service.Create(ctx, Input{Name: "预先配置授权的空部门"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	role := model.Role{ID: uuid.NewString(), Name: "department-role", DisplayName: "部门角色"}
+	if err := db.Create(&role).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{empty.ID, database.DefaultDepartmentID} {
+		if err := db.Create(&model.DepartmentRole{DepartmentID: id, RoleID: role.ID}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&model.DepartmentPermission{DepartmentID: id, Permission: "system.read", Effect: model.PermissionAllow}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := service.Delete(ctx, empty.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, binding := range []any{&model.DepartmentRole{}, &model.DepartmentPermission{}} {
+		var ids []string
+		if err := db.Model(binding).Pluck("department_id", &ids).Error; err != nil || len(ids) != 1 || ids[0] != database.DefaultDepartmentID {
+			t.Fatalf("空部门删除后授权关系错误: %T %v %v", binding, ids, err)
+		}
+	}
+	if err := db.First(&model.Role{}, "uuid = ?", role.ID).Error; err != nil {
+		t.Fatalf("不应删除角色本身: %v", err)
+	}
+}
+
 func assertDepartmentMemberCountsAndScope(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	tx := db.Begin()

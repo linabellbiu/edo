@@ -42,6 +42,8 @@ var persistedIdentityModels = []any{
 	&model.RolePermission{},
 	&model.UserRole{},
 	&model.UserPermission{},
+	&model.DepartmentRole{},
+	&model.DepartmentPermission{},
 	&model.AuditLog{},
 	&model.ReleasePlan{},
 	&model.ReleasePlanExecution{},

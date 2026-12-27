@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"gorm.io/gorm"
@@ -46,6 +47,23 @@ func validatedRolePermissionSet(tx *gorm.DB, roleIDs []string) (map[string]struc
 	return result, nil
 }
 
+// 仅将继承项加入委派校验，写入时仍只使用调用方提交的个人配置。
+func validateMemberAccess(tx *gorm.DB, actor, target *model.User, roleIDs, allow []string) error {
+	inherited, err := readDepartmentAccess(tx, target.DepartmentID)
+	if err != nil {
+		return fmt.Errorf("读取成员部门授权失败: %w", err)
+	}
+	return validateMemberGrants(tx, actor, PermissionUserUpdate, target.ID, roleIDs, allow, inherited)
+}
+
+func validateMemberGrants(tx *gorm.DB, actor *model.User, action, targetID string, roleIDs, allow []string, inherited *DepartmentAccess) error {
+	permissions, err := validatedRolePermissionSet(tx, uniqueSorted(slices.Concat(roleIDs, inherited.RoleIDs)))
+	if err != nil {
+		return err
+	}
+	return validateAccessDelegation(tx, actor, action, targetID, permissions, slices.Concat(allow, inherited.PermissionOverrides.Allow))
+}
+
 // validateAccessDelegation 从数据库读取当前权限，防止 Casbin 缓存尚未同步时越权授权。
 func validateAccessDelegation(
 	tx *gorm.DB,
@@ -65,6 +83,9 @@ func validateAccessDelegation(
 			return ErrAccessDelegationDenied
 		}
 		return fmt.Errorf("查询权限配置操作者失败: %w", err)
+	}
+	if !storedActor.IsActive {
+		return ErrAccessDelegationDenied
 	}
 	if storedActor.IsSuperuser {
 		return nil

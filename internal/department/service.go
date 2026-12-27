@@ -174,9 +174,11 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		if projects > 0 {
 			return ErrDepartmentInUse
 		}
-		// 空部门也可能预先分配了项目，删除时一并清除关系，保留项目和直授。
-		if err := tx.Table("project_departments").Where("department_id = ?", id).Delete(&model.ProjectDepartment{}).Error; err != nil {
-			return fmt.Errorf("清理已删除部门的项目关联失败: %w", err)
+		// 空部门也可能预先分配了项目、角色和权限。只删除部门绑定，保留资源及个人直授。
+		for _, binding := range []any{&model.ProjectDepartment{}, &model.DepartmentRole{}, &model.DepartmentPermission{}} {
+			if err := tx.Where("department_id = ?", id).Delete(binding).Error; err != nil {
+				return fmt.Errorf("清理部门授权失败: %w", err)
+			}
 		}
 		result := service.allowedDepartment(ctx, id).Delete(&model.Department{})
 		if result.Error != nil {

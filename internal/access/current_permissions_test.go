@@ -195,7 +195,7 @@ func TestCurrentUserPermissionsPreservesStorageFailure(t *testing.T) {
 					mock.ExpectQuery(`SELECT .* FROM "role_permissions"`).WillReturnError(storageErr)
 				} else {
 					mock.ExpectQuery(`SELECT .* FROM "role_permissions"`).WillReturnRows(sqlmock.NewRows([]string{"permission"}))
-					mock.ExpectQuery(`SELECT .* FROM "user_permissions"`).WillReturnError(storageErr)
+					mock.ExpectQuery(`SELECT .* FROM user_permissions UNION .* JOIN department_permissions`).WillReturnError(storageErr)
 				}
 			}
 			mock.ExpectRollback()

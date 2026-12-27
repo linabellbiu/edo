@@ -103,9 +103,12 @@ func registerDepartmentScope(db *gorm.DB) error {
 		if !scoped {
 			return
 		}
-		// 授权目标由项目成员管理显式选择，不从操作者的资源归属推断。
-		if scope.AllDepartments && tx.Statement.Table == "project_departments" {
-			return
+		// 这些关联的授权目标由管理员显式选择，不从操作者的资源归属推断。
+		if scope.AllDepartments {
+			switch tx.Statement.Table {
+			case "project_departments", "department_roles", "department_permissions":
+				return
+			}
 		}
 		if scope.DepartmentID == "" {
 			tx.AddError(ErrDepartmentScopeRequired)

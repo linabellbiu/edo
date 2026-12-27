@@ -305,27 +305,39 @@ func (s *Service) catalog(ctx context.Context, tx *gorm.DB, project model.Projec
 	return result, err
 }
 
-// 按项目批量读取授权影响范围，成员、角色或个人规则发生变化后需重新确认。
+// 按项目批量读取授权影响范围，成员、角色、部门或个人授权发生变化后需重新确认。
 func authorizationMembers(q, memberQuery *gorm.DB, projectIDs []string) (state []any, err error) {
 	var members []model.ProjectMember
 	if err = database.EffectiveProjectMembers(memberQuery).Where("project_id IN ?", projectIDs).Order("project_id,user_id").Find(&members).Error; err != nil {
 		return nil, err
 	}
-	var users []struct {
-		ID          string
-		IsActive    bool
-		AuthVersion uint64
+	memberIDs := make([]string, 0, len(members))
+	for _, member := range members {
+		memberIDs = append(memberIDs, member.UserID)
 	}
-	if err = q.Table("users").Select("uuid AS id, is_active, auth_version").Where("uuid IN (?)", database.EffectiveProjectMembers(memberQuery).Select("user_id").Where("project_id IN ?", projectIDs)).Order("uuid").Scan(&users).Error; err != nil {
+	sort.Strings(memberIDs)
+	memberIDs = slices.Compact(memberIDs)
+	var users []struct {
+		ID           string
+		DepartmentID string
+		IsActive     bool
+		IsSuperuser  bool
+		AuthVersion  uint64
+	}
+	if err = q.Table("users").Select("uuid AS id, department_id, is_active, is_superuser, auth_version").Where("uuid IN ?", memberIDs).Order("uuid").Scan(&users).Error; err != nil {
 		return nil, err
 	}
-	// 成员角色和个人拒绝也进入预览签名，角色配置变化后必须重新确认资源委派。
-	memberIDs := make([]string, 0, len(users))
+	// 保存时 q 携带写锁。分表读取原始绑定，避免对合并结果加锁，并保留授权来源变化。
+	departmentIDs := make([]string, 0, len(users))
 	for _, user := range users {
-		memberIDs = append(memberIDs, user.ID)
+		if !user.IsSuperuser {
+			departmentIDs = append(departmentIDs, user.DepartmentID)
+		}
 	}
 	var userRoles []model.UserRole
 	var userPermissions []model.UserPermission
+	var departmentRoles []model.DepartmentRole
+	var departmentPermissions []model.DepartmentPermission
 	if len(memberIDs) > 0 {
 		if err = q.Where("user_id IN ?", memberIDs).Order("user_id,role_id").Find(&userRoles).Error; err != nil {
 			return nil, err
@@ -334,21 +346,31 @@ func authorizationMembers(q, memberQuery *gorm.DB, projectIDs []string) (state [
 			return nil, err
 		}
 	}
-	roleSet := map[string]bool{}
-	roleIDs := []string{}
-	for _, r := range userRoles {
-		if !roleSet[r.RoleID] {
-			roleSet[r.RoleID] = true
-			roleIDs = append(roleIDs, r.RoleID)
+	if len(departmentIDs) > 0 {
+		sort.Strings(departmentIDs)
+		activeDepartments := memberQuery.Model(&model.Department{}).Select("uuid").Where("uuid IN ? AND is_active = ?", slices.Compact(departmentIDs), true)
+		if err = q.Where("department_id IN (?)", activeDepartments).Order("department_id,role_id").Find(&departmentRoles).Error; err != nil {
+			return nil, err
 		}
-	}
-	var rolePermissions []model.RolePermission
-	if len(roleIDs) > 0 {
-		if err = q.Where("role_id IN ?", roleIDs).Order("role_id,permission").Find(&rolePermissions).Error; err != nil {
+		if err = q.Where("department_id IN (?)", activeDepartments).Order("department_id,permission").Find(&departmentPermissions).Error; err != nil {
 			return nil, err
 		}
 	}
-	return []any{members, users, userRoles, userPermissions, rolePermissions}, nil
+	roleIDs := make([]string, 0, len(userRoles)+len(departmentRoles))
+	for _, r := range userRoles {
+		roleIDs = append(roleIDs, r.RoleID)
+	}
+	for _, r := range departmentRoles {
+		roleIDs = append(roleIDs, r.RoleID)
+	}
+	var rolePermissions []model.RolePermission
+	if len(roleIDs) > 0 {
+		sort.Strings(roleIDs)
+		if err = q.Where("role_id IN ?", slices.Compact(roleIDs)).Order("role_id,permission").Find(&rolePermissions).Error; err != nil {
+			return nil, err
+		}
+	}
+	return []any{members, users, userRoles, userPermissions, departmentRoles, departmentPermissions, rolePermissions}, nil
 }
 
 func (s *Service) signPreview(parts ...any) (string, error) {

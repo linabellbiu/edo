@@ -167,7 +167,7 @@ func (s *Service) rbacRoleUsers(ctx context.Context, cluster *model.KubernetesCl
 		return nil, nil
 	}
 	var ids []string
-	err := s.db.WithContext(ctx).Table("user_roles").
+	err := database.EffectiveUserRoles(s.db.WithContext(ctx)).
 		Joins("JOIN users ON users.uuid = user_roles.user_id").
 		Where("users.department_id = ? AND users.is_active = ? AND users.is_superuser = ?", cluster.DepartmentID, true, false).
 		Where("user_roles.role_id IN ?", roleIDs).

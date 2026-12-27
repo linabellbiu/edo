@@ -82,7 +82,7 @@ func (s *Service) CreateAs(ctx context.Context, actor *model.User, input Provide
 	}
 	var result *ProviderView
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := access.ValidateRoleDelegation(tx, actor, access.PermissionIdentityCreate, providerRoleIDs(input.DefaultRoleID)); err != nil {
+		if err := access.ValidateProvisioningDelegation(tx, actor, access.PermissionIdentityCreate, providerRoleIDs(input.DefaultRoleID), input.AutoCreate); err != nil {
 			return err
 		}
 		copy := *s
@@ -103,7 +103,7 @@ func (s *Service) UpdateAs(ctx context.Context, actor *model.User, id string, in
 	}
 	var result *ProviderView
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := access.ValidateRoleDelegation(tx, actor, access.PermissionIdentityUpdate, providerRoleIDs(input.DefaultRoleID)); err != nil {
+		if err := access.ValidateProvisioningDelegation(tx, actor, access.PermissionIdentityUpdate, providerRoleIDs(input.DefaultRoleID), input.AutoCreate); err != nil {
 			return err
 		}
 		copy := *s
@@ -134,7 +134,7 @@ func (s *Service) SetActiveAs(ctx context.Context, actor *model.User, id string,
 		if active {
 			roles = providerRoleIDs(provider.DefaultRoleID)
 		}
-		if err := access.ValidateRoleDelegation(tx, actor, access.PermissionIdentityUpdate, roles); err != nil {
+		if err := access.ValidateProvisioningDelegation(tx, actor, access.PermissionIdentityUpdate, roles, active && provider.AutoCreate); err != nil {
 			return err
 		}
 		copy := *s

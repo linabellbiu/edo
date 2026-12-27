@@ -259,6 +259,12 @@ func (s *Service) roleMemberSummary(
 		Pluck("role_id", &usedRoleIDs).Error; err != nil {
 		return nil, nil, fmt.Errorf("检查角色使用状态失败: %w", err)
 	}
+	// 空部门绑定的角色也不能删除。只读取是否占用，不披露部门。
+	var departmentRoles []string
+	if err := s.db.WithContext(ctx).Table("department_roles").Where("role_id IN ?", roleIDs).Distinct().Pluck("role_id", &departmentRoles).Error; err != nil {
+		return nil, nil, fmt.Errorf("检查部门角色使用状态失败: %w", err)
+	}
+	usedRoleIDs = append(usedRoleIDs, departmentRoles...)
 	if s.db.Migrator().HasTable(&model.KubernetesRoleGrant{}) {
 		var grantRoles []string
 		// Roles are global templates. Querying only their current-project model
@@ -280,7 +286,7 @@ func (s *Service) roleMemberSummary(
 	// 以 users 为查询模型，使数据库层的 DepartmentScope 自动限制为当前调用者可见用户。
 	if err := s.db.WithContext(ctx).Model(&model.User{}).
 		Select("role_members.role_id AS role_id, COUNT(DISTINCT users.uuid) AS member_count").
-		Joins("JOIN user_roles AS role_members ON role_members.user_id = users.uuid").
+		Joins("JOIN (?) AS role_members ON role_members.user_id = users.uuid", database.EffectiveUserRoles(s.db.WithContext(ctx))).
 		Where("role_members.role_id IN ?", roleIDs).
 		Group("role_members.role_id").
 		Scan(&rows).Error; err != nil {
@@ -525,6 +531,12 @@ func (s *Service) DeleteRole(ctx context.Context, roleID string) error {
 		if count > 0 {
 			return ErrRoleInUse
 		}
+		if err := tx.Table("department_roles").Where("role_id = ?", roleID).Count(&count).Error; err != nil {
+			return fmt.Errorf("检查部门角色使用状态失败: %w", err)
+		}
+		if count > 0 {
+			return ErrRoleInUse
+		}
 		// As in roleMemberSummary, this role reference is global. Using Table
 		// deliberately avoids project/department callbacks on the grant model.
 		if err := tx.Table("kubernetes_role_grants").Where("role_id = ?", roleID).Count(&count).Error; err != nil {
@@ -607,6 +619,9 @@ func (s *Service) SetUserRolesAs(ctx context.Context, actor *model.User, userID 
 func (s *Service) setUserRoles(ctx context.Context, actor *model.User, userID string, roleIDs []string) error {
 	roleIDs = uniqueSorted(roleIDs)
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockDefaultProjectMembership(tx); err != nil {
+			return err
+		}
 		var user model.User
 		if err := tx.First(&user, "uuid = ?", userID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -617,11 +632,7 @@ func (s *Service) setUserRoles(ctx context.Context, actor *model.User, userID st
 		if user.IsSuperuser {
 			return account.ErrSuperuserImmutable
 		}
-		rolePermissions, err := validatedRolePermissionSet(tx, roleIDs)
-		if err != nil {
-			return err
-		}
-		if err := validateAccessDelegation(tx, actor, PermissionUserUpdate, user.ID, rolePermissions, nil); err != nil {
+		if err := validateMemberAccess(tx, actor, &user, roleIDs, nil); err != nil {
 			return err
 		}
 		if err := tx.Where("user_id = ?", user.ID).Delete(&model.UserRole{}).Error; err != nil {
@@ -658,6 +669,9 @@ func (s *Service) setUserPermissions(ctx context.Context, actor *model.User, use
 		return err
 	}
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockDefaultProjectMembership(tx); err != nil {
+			return err
+		}
 		var user model.User
 		if err := tx.First(&user, "uuid = ?", userID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -672,11 +686,7 @@ func (s *Service) setUserPermissions(ctx context.Context, actor *model.User, use
 		if err := tx.Model(&model.UserRole{}).Where("user_id = ?", user.ID).Pluck("role_id", &currentRoleIDs).Error; err != nil {
 			return fmt.Errorf("查询用户当前角色失败: %w", err)
 		}
-		rolePermissions, err := validatedRolePermissionSet(tx, uniqueSorted(currentRoleIDs))
-		if err != nil {
-			return err
-		}
-		if err := validateAccessDelegation(tx, actor, PermissionUserUpdate, user.ID, rolePermissions, overrides.Allow); err != nil {
+		if err := validateMemberAccess(tx, actor, &user, uniqueSorted(currentRoleIDs), overrides.Allow); err != nil {
 			return err
 		}
 		if err := tx.Where("user_id = ?", userID).Delete(&model.UserPermission{}).Error; err != nil {
@@ -767,11 +777,7 @@ func (s *Service) SetUserAccessWithProjectSnapshotAs(
 		if user.IsSuperuser {
 			return account.ErrSuperuserImmutable
 		}
-		rolePermissions, err := validatedRolePermissionSet(tx, roleIDs)
-		if err != nil {
-			return err
-		}
-		if err := validateAccessDelegation(tx, actor, PermissionUserUpdate, user.ID, rolePermissions, overrides.Allow); err != nil {
+		if err := validateMemberAccess(tx, actor, &user, roleIDs, overrides.Allow); err != nil {
 			return err
 		}
 
@@ -888,6 +894,8 @@ func (s *Service) CreateUserInDepartment(
 
 type CreatedUser struct {
 	*model.User
+	InheritedRoleIDs    []string
+	InheritedOverrides  UserPermissionOverrides
 	InheritedProjectIDs []string
 }
 
@@ -911,11 +919,16 @@ func (s *Service) CreateUserInDepartmentAs(
 		if err := lockDefaultProjectMembership(tx); err != nil {
 			return err
 		}
-		rolePermissions, err := validatedRolePermissionSet(tx, roleIDs)
-		if err != nil {
-			return err
+		departmentID = strings.TrimSpace(departmentID)
+		if actor != nil && !actor.IsSuperuser && actor.DepartmentID != departmentID {
+			return ErrAccessDelegationDenied
 		}
-		if err := validateAccessDelegation(tx, actor, PermissionUserCreate, "", rolePermissions, nil); err != nil {
+		inherited, err := readDepartmentAccess(tx, departmentID)
+		if err != nil {
+			return fmt.Errorf("读取新成员部门授权失败: %w", err)
+		}
+		result.InheritedRoleIDs, result.InheritedOverrides = inherited.RoleIDs, inherited.PermissionOverrides
+		if err := validateMemberGrants(tx, actor, PermissionUserCreate, "", roleIDs, nil, inherited); err != nil {
 			return err
 		}
 		created, err := account.NewService(tx).CreateUserInDepartment(ctx, username, nickname, password, departmentID)
@@ -1108,7 +1121,7 @@ func (s *Service) syncPolicyAffecting(operation string, userIDs []string) error 
 // roleUserIDs 返回持有该角色的用户，用于只通知真正受影响的身份。
 func (s *Service) roleUserIDs(ctx context.Context, roleID string) ([]string, error) {
 	ids := make([]string, 0)
-	if err := s.db.WithContext(ctx).Model(&model.UserRole{}).Where("role_id = ?", roleID).Order("user_id ASC").Pluck("user_id", &ids).Error; err != nil {
+	if err := database.EffectiveUserRoles(s.db.WithContext(ctx)).Where("role_id = ?", roleID).Order("user_id ASC").Pluck("user_id", &ids).Error; err != nil {
 		return nil, fmt.Errorf("查询角色成员失败: %w", err)
 	}
 	return ids, nil

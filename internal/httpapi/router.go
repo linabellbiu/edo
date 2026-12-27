@@ -220,6 +220,8 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	), departmentAPI.list)
 	protected.POST("/departments", auditAction(deps.Audits, deps.Logger, "department.create", "department"), requirePermission(deps.Access, deps.Logger, access.PermissionDepartmentCreate), departmentAPI.create)
 	protected.PUT("/departments/:id", auditAction(deps.Audits, deps.Logger, "department.update", "department"), requirePermission(deps.Access, deps.Logger, access.PermissionDepartmentUpdate), departmentAPI.update)
+	protected.GET("/departments/:id/access", requireSuperuser(deps.Logger), accessAPI.departmentAccess)
+	protected.PUT("/departments/:id/access", auditAction(deps.Audits, deps.Logger, "department.access.update", "department"), requireSuperuser(deps.Logger), accessAPI.setDepartmentAccess)
 	protected.DELETE("/departments/:id", auditAction(deps.Audits, deps.Logger, "department.delete", "department"), requirePermission(deps.Access, deps.Logger, access.PermissionDepartmentDelete), departmentAPI.delete)
 	protected.GET("/audit-logs", requirePermission(deps.Access, deps.Logger, access.PermissionAuditRead), accessAPI.listAuditLogs)
 	credentialAPI := credentialHandler{service: deps.Credentials, logger: deps.Logger}

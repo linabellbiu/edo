@@ -177,6 +177,47 @@ func TestInfrastructurePreviewRevisionResourceMembershipAndAudit(t *testing.T) {
 		})
 	}
 }
+func TestInfrastructurePreviewTracksMemberDepartmentGrants(t *testing.T) {
+	f := newFixture(t)
+	// 资源所属部门与成员的直属部门可以不同。管理员本人的授权保持不变。
+	department := model.Department{ID: uuid.NewString(), Name: "成员部门", IsActive: true}
+	role := model.Role{ID: uuid.NewString(), Name: "member-deployer", DisplayName: "发布成员"}
+	for _, row := range []any{&department, &role} {
+		if err := f.db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.db.Model(&f.member).Update("department_id", department.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	preview := f.preview(t)
+	if err := f.db.Create(&model.DepartmentRole{DepartmentID: department.ID, RoleID: role.ID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	rejectStale := func() {
+		t.Helper()
+		input := Input{Revision: preview.Revision, Hosts: []string{f.host.ID}}
+		if err := f.service.Put(f.ctx, f.project, &f.actor, input, auditOK); !errors.Is(err, ErrConflict) {
+			t.Fatalf("变更成员部门授权后仍可提交旧预览: %v", err)
+		}
+	}
+	rejectStale()
+	preview = f.preview(t)
+	if err := f.db.Create(&model.RolePermission{RoleID: role.ID, Permission: access.PermissionDeploymentExecute}).Error; err != nil {
+		t.Fatal(err)
+	}
+	rejectStale()
+	projects := f.hostProjects(t)
+	if err := f.db.Create(&model.DepartmentPermission{DepartmentID: department.ID, Permission: access.PermissionDeploymentExecute, Effect: model.PermissionDeny}).Error; err != nil {
+		t.Fatal(err)
+	}
+	input := HostProjectInput{Revision: projects.Revision, Remove: []string{f.project}}
+	if err := f.service.PutHostProjects(f.ctx, f.host.ID, &f.actor, input, hostAuditOK); !errors.Is(err, ErrConflict) {
+		t.Fatalf("变更部门拒绝规则后仍可提交旧的主机预览: %v", err)
+	}
+	f.save(t, []string{f.host.ID}, nil)
+}
+
 func TestInfrastructureRejectsFalseIDsCrossDepartmentAndMalformedNamespaces(t *testing.T) {
 	f := newFixture(t)
 	foreign := model.Host{ID: uuid.NewString(), Name: "其他部门主机", DepartmentID: uuid.NewString(), IsActive: true}

@@ -76,19 +76,14 @@ func lockProjectMembers(tx *gorm.DB, id string) (*model.Project, error) {
 }
 
 // 个人和部门授权用同一套管理员条件，批量核对时不逐个读取用户角色。
-// 项目成员管理是平台权限，普通账号的个人拒绝优先于角色和个人允许。
 func activeMemberManagers(tx *gorm.DB) *gorm.DB {
-	const code = "project.member.update"
-	return tx.Table("users u").Select("u.uuid").Where("u.is_active = TRUE").Where(`u.is_superuser OR (
-        NOT EXISTS (SELECT 1 FROM user_permissions v WHERE v.user_id = u.uuid AND v.permission = ? AND v.effect = ?)
-        AND (EXISTS (SELECT 1 FROM user_permissions v WHERE v.user_id = u.uuid AND v.permission = ? AND v.effect = ?)
-        OR EXISTS (SELECT 1 FROM user_roles ur JOIN role_permissions r ON r.role_id = ur.role_id WHERE ur.user_id = u.uuid AND r.permission = ?))
-    )`, code, model.PermissionDeny, code, model.PermissionAllow, code)
+	return tx.Table("users").Select("users.uuid").Where("users.is_active = TRUE").
+		Where("(users.is_superuser OR ?)", accountPermissionPredicate("project.member.update"))
 }
 
 func usableProjectManager(tx *gorm.DB, userID string) (bool, error) {
 	var count int64
-	err := activeMemberManagers(tx).Where("u.uuid = ?", userID).Count(&count).Error
+	err := activeMemberManagers(tx).Where("users.uuid = ?", userID).Count(&count).Error
 	return count > 0, err
 }
 

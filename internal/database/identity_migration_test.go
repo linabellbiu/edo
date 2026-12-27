@@ -66,6 +66,8 @@ func frozenIdentityValue(value any) (any, error) {
 		"RolePermission": {"RoleID", "Permission"}, "UserRole": {"UserID", "RoleID"}, "UserPermission": {"UserID", "Permission"},
 		"EnvironmentHost": {"EnvironmentID", "HostID"}, "HostCapability": {"HostID", "Kind"}, "ProjectMember": {"ProjectID", "UserID"},
 		"ProjectDepartment":      {"ProjectID", "DepartmentID"},
+		"DepartmentRole":         {"DepartmentID", "RoleID"},
+		"DepartmentPermission":   {"DepartmentID", "Permission"},
 		"ReleaseGroupDependency": {"ReleaseGroupID", "DependsOnGroupID"}, "SchemaMigration": {"Version"},
 	}
 	var fields []reflect.StructField
@@ -144,6 +146,8 @@ func TestRowIdentitiesUpgrade(t *testing.T) {
 		&model.PipelineRun{ID: "ffffffff-0000-0000-0000-000000000103", ApplicationID: appID, ProjectID: DefaultProjectID(DefaultDepartmentID), Status: model.PipelineRunFailed, CreatedAt: now, UpdatedAt: now},
 		&model.PipelineRun{ID: "00000000-0000-0000-0000-000000000104", ApplicationID: appID, ProjectID: DefaultProjectID(DefaultDepartmentID), Status: model.PipelineRunSucceeded, CreatedAt: now.Add(time.Minute), UpdatedAt: now},
 		&model.RolePermission{RoleID: userID, Permission: "pipeline_run.read", CreatedAt: now},
+		&model.DepartmentRole{DepartmentID: DefaultDepartmentID, RoleID: userID, CreatedAt: now},
+		&model.DepartmentPermission{DepartmentID: DefaultDepartmentID, Permission: "audit.read", Effect: model.PermissionDeny, CreatedAt: now, UpdatedAt: now},
 	}
 	for _, value := range seed {
 		stmt := &gorm.Statement{DB: db}
@@ -204,6 +208,14 @@ func TestRowIdentitiesUpgrade(t *testing.T) {
 	var permission model.RolePermission
 	if err := db.First(&permission, "role_id = ? AND permission = ?", userID, "pipeline_run.read").Error; err != nil || permission.RowID == 0 {
 		t.Fatalf("关联表记录丢失: %+v %v", permission, err)
+	}
+	var binding model.DepartmentRole
+	if err := db.First(&binding, "department_id = ? AND role_id = ?", DefaultDepartmentID, userID).Error; err != nil || binding.RowID == 0 {
+		t.Fatalf("部门角色关联丢失: %+v %v", binding, err)
+	}
+	var rule model.DepartmentPermission
+	if err := db.First(&rule, "department_id = ? AND permission = ?", DefaultDepartmentID, "audit.read").Error; err != nil || rule.RowID == 0 || rule.Effect != model.PermissionDeny {
+		t.Fatalf("部门拒绝规则丢失: %+v %v", rule, err)
 	}
 	before := runs[1].RowID
 	if db.Dialector.Name() == "mysql" {

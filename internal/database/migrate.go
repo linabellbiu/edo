@@ -472,6 +472,9 @@ var migrations = []migration{
 	{version: "202612250098", up: func(tx *gorm.DB) error {
 		return tx.AutoMigrate(&model.DeploymentLocationLabel{})
 	}},
+	{version: "202612260099", up: func(tx *gorm.DB) error {
+		return tx.AutoMigrate(&model.DepartmentRole{}, &model.DepartmentPermission{})
+	}},
 }
 
 func migrateDomainCertificates(tx *gorm.DB) error {

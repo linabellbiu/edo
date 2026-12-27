@@ -560,8 +560,7 @@ func accountPermissionSetFromDB(tx *gorm.DB, userID string) (map[string]bool, er
 	}
 	var codes []string
 	if err := tx.Model(&model.RolePermission{}).Select("role_permissions.permission").
-		Joins("JOIN user_roles ON user_roles.role_id = role_permissions.role_id").
-		Where("user_roles.user_id = ?", userID).Pluck("role_permissions.permission", &codes).Error; err != nil {
+		Where("role_permissions.role_id IN (?)", database.EffectiveUserRoles(tx).Select("role_id").Where("user_id = ?", userID)).Pluck("role_permissions.permission", &codes).Error; err != nil {
 		return nil, fmt.Errorf("读取账号角色权限失败: %w", err)
 	}
 	for _, code := range codes {
@@ -570,8 +569,8 @@ func accountPermissionSetFromDB(tx *gorm.DB, userID string) (map[string]bool, er
 		}
 	}
 	var overrides []model.UserPermission
-	if err := tx.Where("user_id = ?", userID).Find(&overrides).Error; err != nil {
-		return nil, fmt.Errorf("读取账号个人权限失败: %w", err)
+	if err := database.EffectiveUserPermissions(tx).Where("user_id = ?", userID).Find(&overrides).Error; err != nil {
+		return nil, fmt.Errorf("读取账号权限规则失败: %w", err)
 	}
 	for _, item := range overrides {
 		if item.Effect == model.PermissionAllow && IsKnown(item.Permission) {

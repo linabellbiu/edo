@@ -20,11 +20,25 @@ export interface MemberRole {
 }
 
 export type Effect = 'inherit' | 'allow' | 'deny'
+export type PermissionOverrides = {allow: string[]; deny: string[]}
+export interface AccountAccess {
+  role_ids?: string[]
+  permission_overrides?: PermissionOverrides
+  inherited_role_ids?: string[]
+  inherited_permission_overrides?: PermissionOverrides
+}
+
+export function effectiveRoleIDs(account: AccountAccess) {
+  return [...new Set([...(account.role_ids || []), ...(account.inherited_role_ids || [])])]
+}
 
 export interface PermissionRow {
   item: MemberPermission
   roles: string[]
   beforeRoles: string[]
+  departmentRoles: string[]
+  departmentEffect: Effect
+  baseAllowed: boolean
   effect: Effect
   beforeEffect: Effect
   allowed: boolean
@@ -45,19 +59,26 @@ function roleSources(roles: MemberRole[], ids: string[]) {
   return sources
 }
 
-// 预览账号的操作权限。项目成员资格另行限定可访问的资源范围。
+export function ruleEffects(rules?: PermissionOverrides): Record<string, Effect> {
+  const effects: Record<string, Effect> = {}
+  for (const code of rules?.allow || []) effects[code] = 'allow'
+  for (const code of rules?.deny || []) effects[code] = 'deny'
+  return effects
+}
+
+// 部门继承项只用于计算预览，编辑与保存只处理目标自身的角色和规则。
 export function permissionRows(
   catalog: MemberPermission[],
   roles: MemberRole[],
   roleIds: string[],
   effects: Record<string, Effect>,
-  original: {role_ids?: string[]; permission_overrides?: {allow: string[]; deny: string[]}},
+  original: AccountAccess,
 ): PermissionRow[] {
   const before = roleSources(roles, original.role_ids || [])
   const current = roleSources(roles, roleIds)
-  const saved = new Map<string, Effect>()
-  for (const code of original.permission_overrides?.allow || []) saved.set(code, 'allow')
-  for (const code of original.permission_overrides?.deny || []) saved.set(code, 'deny')
+  const department = roleSources(roles, original.inherited_role_ids || [])
+  const departmentRules = new Map(Object.entries(ruleEffects(original.inherited_permission_overrides)))
+  const saved = new Map(Object.entries(ruleEffects(original.permission_overrides)))
   const draft = new Map(Object.entries(effects))
 
   // 目录外的既有授权和待撤销项也要可见，不能根据权限编码推断作用范围。
@@ -65,7 +86,7 @@ export function permissionRows(
   const include = (code: string) => {
     if (!items.has(code)) items.set(code, {code, unknown: true})
   }
-  for (const source of [before, current, saved]) {
+  for (const source of [before, current, saved, department, departmentRules]) {
     for (const code of source.keys()) include(code)
   }
   for (const [code, effect] of draft) {
@@ -77,14 +98,22 @@ export function permissionRows(
     const next = current.get(item.code) || new Map<string, string>()
     const beforeEffect = saved.get(item.code) || 'inherit'
     const effect = draft.get(item.code) || 'inherit'
+    const departmentRoles = [...new Set(department.get(item.code)?.values())]
+    const departmentEffect = departmentRules.get(item.code) || 'inherit'
+    const inherited = departmentRoles.length > 0 || departmentEffect === 'allow'
+    const allowed = (direct: Effect, roleCount: number) =>
+      departmentEffect !== 'deny' && direct !== 'deny' && (direct === 'allow' || inherited || roleCount > 0)
     return {
       item,
       roles: [...new Set(next.values())],
       beforeRoles: [...new Set(previous.values())],
+      departmentRoles,
+      departmentEffect,
+      baseAllowed: allowed('inherit', next.size),
       effect,
       beforeEffect,
-      allowed: effect === 'allow' || (effect === 'inherit' && next.size > 0),
-      beforeAllowed: beforeEffect === 'allow' || (beforeEffect === 'inherit' && previous.size > 0),
+      allowed: allowed(effect, next.size),
+      beforeAllowed: allowed(beforeEffect, previous.size),
       changed: beforeEffect !== effect || previous.size !== next.size || [...previous.keys()].some(id => !next.has(id)),
     }
   })
@@ -96,6 +125,6 @@ export function matchesPermission(row: PermissionRow, query: string): boolean {
   const {item} = row
   return [
     item.name, item.code, item.group, item.resource, item.resource_name, item.action, item.action_name,
-    item.description, ...row.roles, ...row.beforeRoles,
+    item.description, ...row.roles, ...row.beforeRoles, ...row.departmentRoles,
   ].some(value => value?.toLowerCase().includes(keyword))
 }

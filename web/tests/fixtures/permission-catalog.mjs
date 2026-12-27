@@ -28,9 +28,21 @@ for (let i = 0; i < 34; i++) {
 const role = { id: 'dev', name: 'developer', display_name: '项目开发成员', permissions: permissions.filter(p => !p.dangerous).slice(0, 45).map(p => p.code), visible_member_count: 1, in_use: true }
 const department = { id: 'dept', name: '产品研发', member_count: 1, is_default: true }
 const member = { id: 'member', username: 'tester', nickname: '测试成员', department_id: department.id, role_ids: [role.id], is_active: true,
-  permission_overrides: { allow: ['resource-0.sync'], deny: [] }, project_ids: [], inherited_project_ids: ['project'] }
+  role_names: { [role.id]: role.display_name }, permission_overrides: { allow: ['resource-0.sync'], deny: [] }, project_ids: [], inherited_project_ids: ['project'] }
+const reviewer = { id: 'reviewer', name: 'reviewer', display_name: '发布审核员', permissions: ['resource-2.sync'] }
+const departmentAccess = { role_ids: [], permission_overrides: {allow: [], deny: []}, revision: 'initial' }
+function setDepartmentAccess(data) {
+  Object.assign(departmentAccess, data)
+  member.inherited_role_ids = data.role_ids
+  member.inherited_permission_overrides = data.permission_overrides
+}
+if (params.has('department')) {
+  member.role_names[reviewer.id] = reviewer.display_name
+  setDepartmentAccess({ role_ids: [reviewer.id], permission_overrides: { allow: ['resource-0.delete'], deny: ['resource-0.sync'] } })
+}
 const requests = {
-  '/roles': { roles: [role] }, '/permissions': { permissions }, '/organization': { organization: { name: '示例公司' } },
+  '/departments/dept/access': departmentAccess,
+  '/roles': { roles: params.has('department') ? [role, reviewer] : [role] }, '/permissions': { permissions }, '/organization': { organization: { name: '示例公司' } },
   '/users': { users: [member] }, '/projects': { projects: [{ id: 'project', name: '测试项目' }] }, '/departments': { departments: [department] },
 }
 const saved = ref('')
@@ -38,6 +50,11 @@ client.defaults.adapter = async config => {
   const path = config.url.split('?')[0]
   let data
   if (config.method === 'get' && requests[path]) data = structuredClone(requests[path])
+  else if (config.method === 'put' && path === '/departments/dept/access') {
+    setDepartmentAccess(JSON.parse(config.data))
+    saved.value = config.data
+    data = structuredClone(departmentAccess)
+  }
   else if (config.method === 'put' && path === '/users/member/access') {
     const { allow, deny, role_ids, project_ids } = JSON.parse(config.data)
     Object.assign(member, { role_ids, permission_overrides: { allow, deny }, project_ids: project_ids ?? member.project_ids })
