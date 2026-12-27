@@ -11,7 +11,7 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vu
 import {
   ArrowUpRight, Bell, CheckCircle2, ChevronLeft, CircleAlert, CircleDot, GitBranch, Globe2, GripVertical, History, Layers3, LibraryBig,
   Maximize2, Minimize2, Package, Pencil, Plus, Rocket, Save, Scan, Search,
-  ShieldCheck, TerminalSquare, Trash2, X,
+  ShieldCheck, SlidersHorizontal, TerminalSquare, Trash2, X,
 } from 'lucide-vue-next'
 
 import client from '@/api/client'
@@ -2239,15 +2239,16 @@ onBeforeRouteLeave(async () => {
             <ul><li v-for="issue in selectedTaskIssues" :key="issue.message">{{ issue.message }}</li></ul>
           </section>
           <div class="panel-tabs edo-segmented-tabs" role="tablist" aria-label="任务配置分区">
-            <button type="button" class="edo-tab-item" role="tab" :aria-selected="propertyTab === 'common'" @click="propertyTab = 'common'">{{ selectedNode.type==='deploy' ? '部署配置' : '常规配置' }}</button>
+            <button type="button" class="edo-tab-item" role="tab" :aria-selected="propertyTab === 'common'" @click="propertyTab = 'common'">{{ selectedNode.type === 'deploy' ? '部署配置' : selectedNode.type === 'build' ? '构建配置' : '常规配置' }}</button>
             <button type="button" class="edo-tab-item" role="tab" :aria-selected="propertyTab === 'advanced'" @click="canLeaveDeploymentDraft() && (propertyTab = 'advanced')">{{ selectedNode.type==='deploy' ? '通知' : '通知及高级配置' }}</button>
           </div>
           <a-form v-if="propertyTab === 'common'" layout="vertical">
-            <h3 v-if="selectedNode.type === 'deploy'" class="task-section-heading"><CircleDot :size="15" aria-hidden="true" />基本信息</h3>
+            <h3 v-if="selectedNode.type === 'deploy' || selectedNode.type === 'build'" class="edo-drawer-section-heading with-icon"><CircleDot :size="15" aria-hidden="true" />基本信息</h3>
             <a-form-item :label="selectedNode.type === 'trigger' ? '来源名称' : '任务名称'">
               <a-input :value="selectedNode.name" :disabled="!canUpdate" @update:value="updateSelectedNode({ name: String($event) })" />
             </a-form-item>
             <div v-if="selectedNode.type === 'deploy'" ref="deploymentBasicInfo" class="deployment-basic-info" />
+            <h3 v-if="selectedNode.type === 'deploy' || selectedNode.type === 'build'" class="edo-drawer-section-heading with-icon"><Layers3 :size="15" aria-hidden="true" />任务信息</h3>
 
             <template v-if="selectedNode.type === 'trigger'">
               <a-form-item label="启动方式">
@@ -2330,7 +2331,6 @@ onBeforeRouteLeave(async () => {
             </template>
 
             <template v-else-if="selectedNode.type === 'deploy'">
-              <h3 class="task-section-heading"><Layers3 :size="15" aria-hidden="true" />任务信息</h3>
               <a-form-item label="配置来源"><a-radio-group :value="deploymentSource(selectedNode)" :disabled="!canEdit" :options="[{value:'inline',label:'自定义方案'},{value:'plan',label:'选择部署方案'}]" @update:value="changeDeploymentSource($event)"/></a-form-item>
               <template v-if="deploymentSource(selectedNode) === 'plan'">
                 <a-form-item><template #label><span class="linked-deployment-label">部署方案<a-button v-if="selectedNode.config.deployment_plan_id" type="link" size="small" :disabled="!canEdit||!canReadDeploymentPlan" @click="unlockDeploymentPlanSelection">更换方案</a-button><a v-if="canModifyDeploymentPlan" :href="'/deployment-plans?plan='+encodeURIComponent(selectedLibraryDeploymentPlan?.id||'')+'&amp;edit=1'" aria-label="修改通用部署方案" @click.prevent="modifyLinkedDeploymentPlan">修改方案</a></span></template><div class="edo-resource-picker"><a-select :value="selectedNode.config.deployment_plan_id||undefined" :options="deploymentPlanOptions(selectedNode.id)" :loading="resourceStates.deploymentPlans.loading" show-search option-filter-prop="label" :disabled="!canEdit||!canReadDeploymentPlan||!resourceChoicesReady('deploymentPlans')||Boolean(selectedNode.config.deployment_plan_id&&changingDeploymentPlanNodeID!==selectedNode.id)" placeholder="选择通用部署方案" @update:value="changeLibraryDeploymentPlan(String($event))">
@@ -2375,8 +2375,8 @@ onBeforeRouteLeave(async () => {
           </a-form>
           <a-form v-else layout="vertical">
             <section v-if="selectedTask" class="node-notification-section">
-              <header class="node-notification-header">
-                <span><Bell :size="16" /><strong>通知</strong><small>任务结束后发送</small></span>
+              <header class="edo-drawer-section-heading with-icon node-notification-header">
+                <Bell :size="15" aria-hidden="true" />通知<small>任务结束后发送</small>
                 <span>
                   <a-button v-if="canCreateNotificationChannels&&(!activeNotificationChannels.length||!selectedTask.config.notifications?.length)" type="link" size="small" @click="openNotificationChannelModal()"><Plus :size="14"/>新建渠道</a-button>
                   <a-button type="link" size="small" :disabled="!canEdit || !activeNotificationChannels.length || (selectedTask.config.notifications?.length || 0) >= 10" @click="addNotificationRule"><Plus :size="14" />添加</a-button>
@@ -2432,7 +2432,7 @@ onBeforeRouteLeave(async () => {
               <div v-else-if="canReadNotificationChannels && activeNotificationChannels.length" class="node-notification-empty">当前任务尚未配置通知；建议至少添加“失败”通知。</div>
             </section>
             <section v-if="selectedTask&&selectedNode.type==='build'&&selectedBuildPlan" class="build-advanced-fields">
-              <h3 class="task-section-heading">高级配置</h3>
+              <h3 class="edo-drawer-section-heading with-icon"><SlidersHorizontal :size="15" aria-hidden="true" />高级配置</h3>
               <template v-if="selectedBuildPlan.kind==='dockerfile'">
                 <a-form-item label="镜像名称"><a-input :value="selectedNode.config.image_name" :disabled="!canEdit" :placeholder="editorApplication?.name||'留空使用应用名'" aria-label="镜像名称" @update:value="updateSelectedNode({},{image_name:String($event||'')})"/></a-form-item>
                 <BuildPlanAdvancedFields :target="selectedBuildTarget" :platform="selectedBuildPlatform" :disabled="!canEdit" @change="updateSelectedBuildTarget" @platform-change="updateSelectedBuildPlatform"/>
@@ -2723,8 +2723,7 @@ onBeforeRouteLeave(async () => {
 @media (max-width: 559px) {
   .deployment-start-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr)); max-width: 400px; }
 }
-.task-section-heading { display: flex; align-items: center; gap: 8px; margin: 0 -16px 14px; padding: 10px 16px; border-top: 1px solid var(--edo-border); border-bottom: 1px solid var(--edo-border); background: color-mix(in srgb,var(--edo-primary) 6%,var(--edo-surface)); color: var(--edo-text); font-size: 14px; font-weight: 600; }
-.task-section-heading > svg { flex-shrink: 0; color: var(--edo-primary); }
+.pipeline-side-panel .edo-drawer-section-heading { margin-top: 0; }
 .deployment-basic-info :deep(.kubernetes-deployment-basics) { margin-bottom: 14px; }
 .panel-section { padding: 0 16px; }
 .panel-section h4 { display: flex; align-items: center; gap: 6px; margin: 0 -16px 14px; padding: 9px 16px; color: var(--edo-text); background: var(--edo-primary-soft); }
@@ -2738,10 +2737,10 @@ onBeforeRouteLeave(async () => {
 .resource-picker :deep(.ant-btn-link) { padding-inline: 4px; }
 .resource-create { width: 34px; flex: 0 0 34px; padding: 0; }
 .node-notification-section { margin: 0 -16px; }
-.node-notification-header { display: flex; min-height: 42px; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 16px; background: var(--edo-primary-soft); }
-.node-notification-header > span { display: flex; min-width: 0; align-items: center; gap: 7px; }
-.node-notification-header > span:first-child { color: var(--edo-text); }
-.node-notification-header small { color: var(--edo-muted); font-size: 10px; }
+.node-notification-section .node-notification-header { margin: 0; min-height: 43px; padding-block: 8px; flex-wrap: wrap; }
+.node-notification-header > span { display: flex; align-items: center; gap: 7px; margin-left: auto; }
+.node-notification-header small { color: var(--edo-muted); font-size: 11px; font-weight: 400; }
+.build-advanced-fields { margin-top: 14px; }
 .node-notification-alert { margin: 12px 16px 0; }
 .node-notification-list { display: grid; gap: 10px; padding: 12px 16px 0; }
 .node-notification-rule { padding: 11px 12px; border: 1px solid var(--edo-border); border-radius: 7px; background: var(--edo-surface-soft); }

@@ -109,12 +109,19 @@ test('部署任务通知分区只渲染通知，不再渲染部署参数编辑�
  assert.doesNotMatch(html,/task-controls|构建制品来源|部署脚本|额外引用共享变量|部署前下载/)
 })
 
+function assertTaskSections(html) {
+  const headings = html.matchAll(/<h3\b[^>]*class="[^"]*\bedo-drawer-section-heading\b[^"]*"[^>]*>(.*?)<\/h3>/gs)
+  assert.deepEqual(Array.from(headings, match => match[1].replace(/<[^>]*>/g, '').trim()), ['基本信息', '任务信息'])
+  assert.match(html, /基本信息.*?label="任务名称".*?任务信息.*?label="配置来源"/s)
+}
+
 test('内联与库构建均不显示镜像 Tag 输入，镜像名称仍保留在高级配置',async()=>{
  const find=node=>node.tag==='a-form'&&node.props?.some(prop=>prop.name==='if'&&prop.exp?.content==="propertyTab === 'common'")?node:node.children?.map(find).find(Boolean)
  const common=find(baseParse(editorTemplate)).loc.source
  for(const inline of [false,true])for(const kind of ['dockerfile','script']){
   const config=inline?{inline_build:{kind},image_tag:'${EDO_GIT_TAG}'}:{build_plan_id:'plan',image_tag:'release-v2'}
   const html=await render(common,{propertyTab:'common',editorApplication:{name:'demo_app'},selectedNode:{id:'build',type:'build',name:'构建',config},selectedBuildPlan:{id:'plan',kind},selectedLibraryBuildPlan:inline?undefined:{id:'plan',name:'通用构建',kind,is_active:true},buildSource:()=>inline?'inline':'plan',canReadBuildPlan:true,canModifyBuildPlan:false,changingBuildPlanNodeID:'',selectedBuildPlanOptions:[],canUpdate:true,canEdit:true,canCreateBuildPlan:false,buildPlanOptions:[],imageTagHelp:'服务端变量说明',updateSelectedNode(){}})
+  assertTaskSections(html)
   assert.doesNotMatch(html,/镜像 Tag|aria-label="镜像 Tag"/)
   assert.doesNotMatch(html,/label="镜像名称"/)
   assert.doesNotMatch(html,/Docker target/)
@@ -152,6 +159,7 @@ test('部署只配置镜像与 Tag，不渲染构建任务或服务镜像关联�
   const config=inline?{inline_deployment_plan:plan}:{deployment_plan_id:'plan'}
   const html=await render(common,{propertyTab:'common',selectedNode:{id:'deploy',type:'deploy',name:'部署',config},selectedLibraryDeploymentPlan:inline?undefined:plan,canUpdate:true,canEdit:true,canModifyDeploymentPlan:false,editorApplication:{name:'app'},applicationID:'app',sources:[],buildPlans:[],priorBuildTasks:()=>[],priorBuildTaskLabels:()=>({}),deploymentSource:node=>node.config.inline_deployment_plan?'inline':'plan',deploymentPlanOptions:()=>[],canReadDeploymentPlan:true,canCreateDeploymentPlan:false,changingDeploymentPlanNodeID:'',updateSelectedNode(){}},{PipelineImageBuildFields:removedSelector,PipelineDeployFields:passthrough,DeploymentPlanReferencePreview:passthrough})
   assert.doesNotMatch(html,/镜像构建任务|服务镜像关联/)
+  assertTaskSections(html)
   assert.match(html,/任务信息/)
  }
 })

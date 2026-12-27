@@ -1,4 +1,5 @@
 export const memberAccessZh = {
+  rolesAndProjects: '角色与项目', permissions: '操作权限',
   personal: '个人设置', follow: '继承', allow: '单独允许', deny: '单独禁止',
   allowCount: '单独允许 {count} 项', denyCount: '单独禁止 {count} 项', roles: '个人追加角色', projects: '个人直授项目',
   departmentAccess: '角色与权限', departmentRoles: '部门角色', departmentRules: '部门设置',
@@ -29,6 +30,7 @@ export const memberAccessZh = {
   catalogError: '权限目录未加载，请重试。', retry: '重试',
 }
 export const memberAccessEn: Record<keyof typeof memberAccessZh, string> = {
+  rolesAndProjects: 'Roles and projects', permissions: 'Action permissions',
   personal: 'Personal rules', follow: 'Inherit', allow: 'Allow', deny: 'Deny',
   allowCount: 'Allowed individually: {count}', denyCount: 'Denied individually: {count}', roles: 'Direct roles', projects: 'Direct project grants',
   departmentAccess: 'Roles and permissions', departmentRoles: 'Department roles', departmentRules: 'Department rules',

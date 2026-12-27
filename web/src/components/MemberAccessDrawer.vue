@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Building2, ChevronRight, UserRound } from 'lucide-vue-next'
+import { Building2, ChevronRight, CircleDot, ShieldCheck, UserRound } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import PermissionCatalog from '@/components/PermissionCatalog.vue'
 import { matchesPermission, type Effect, type PermissionRow } from '@/utils/memberPermissions'
@@ -191,6 +191,9 @@ function confirmRemoval() {
       </span>
     </template>
     <div class="member-editor" @keydown.capture="closeMenu">
+      <h3 class="edo-drawer-section-heading with-icon">
+        <CircleDot :size="15" aria-hidden="true" />{{ t(departmentMode ? 'drawerSection.basic' : 'memberAccess.rolesAndProjects') }}
+      </h3>
       <div class="assignments">
         <div :class="{ 'department-assignment': departmentMode }">
           <label for="member-roles">{{ t(departmentMode ? 'memberAccess.departmentRoles' : 'memberAccess.roles') }}</label>
@@ -216,6 +219,9 @@ function confirmRemoval() {
         </div>
       </div>
       <p v-if="member.is_active === false" class="warning">{{ t('memberAccess.inactive') }}</p>
+      <h3 class="edo-drawer-section-heading with-icon">
+        <ShieldCheck :size="15" aria-hidden="true" />{{ t('memberAccess.permissions') }}
+      </h3>
       <div v-if="!catalogReady && loading"><a-skeleton active :paragraph="{rows:4}" /></div>
       <div v-else-if="!catalogReady" role="alert">
         {{ t('memberAccess.catalogError') }}
@@ -312,10 +318,10 @@ function confirmRemoval() {
 </template>
 
 <style scoped>
-.member-editor, .preview { display: flex; flex-direction: column; gap: 10px; }
+.member-editor, .preview { display: flex; flex-direction: column; }
 .member-editor { height: 100%; }
-.preview { flex: 1; min-height: 256px; border-top: 1px solid var(--edo-border); padding-top: 10px; }
-.assignments { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 14px; }
+.preview { flex: 1; min-height: 256px; gap: 10px; }
+.assignments { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 14px; margin-bottom: 14px; }
 .department-assignment { grid-column: 1 / -1; }
 .assignments label { font-size: 13px; font-weight: 500; color: var(--edo-text); }
 .assignments .ant-select { width: 100%; margin-top: 4px; }
