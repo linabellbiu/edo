@@ -152,6 +152,17 @@ test('选中与悬停使用品牌浅靛蓝，不再用中性灰，且选中比�
   }
 })
 
+test('侧栏和折叠子菜单防止拖动误选，正文仍可选择复制', () => {
+  for (const selector of ['.vben-sidebar', '.ant-menu-submenu-popup']) {
+    const rules = rulesFor(selector)
+    assert.equal(rules['user-select'], 'none', selector)
+    assert.equal(rules['-webkit-user-select'], 'none', selector)
+  }
+  for (const selector of ['body', '.vben-app', '.vben-main']) {
+    assert.notEqual(rulesFor(selector)['user-select'], 'none', selector)
+  }
+})
+
 test('条目左右留白对称、8px 圆角，图标统一线宽与次要色，折叠弹层沿用同一规范', () => {
   const margins = rulesFor('.vben-navigation .ant-menu:not(.ant-menu-inline-collapsed) .ant-menu-item')
   assert.equal(margins.margin, '2px 4px', '左右外边距必须对称，避免选中块贴左')

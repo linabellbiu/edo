@@ -83,6 +83,8 @@ button { color: inherit; }
 .vben-app { display: grid; min-height: 100vh; grid-template-columns: 224px minmax(0, 1fr); background: var(--edo-bg); transition: grid-template-columns 220ms cubic-bezier(.2,0,0,1); }
 .vben-app.sidebar-collapsed { grid-template-columns: 64px minmax(0,1fr); }
 .vben-sidebar { position: sticky; top: 0; z-index: 40; display: flex; width: 100%; height: 100vh; flex-direction: column; overflow: hidden; border-right: 1px solid var(--edo-border); background: var(--edo-surface); }
+/* 折叠时子菜单挂在侧栏外，拖动经过两种菜单都不应选中文字。 */
+.vben-sidebar, .ant-menu-submenu-popup { -webkit-user-select: none; user-select: none; }
 .vben-sidebar.collapsed { width: 100%; }
 .vben-logo { display: flex; height: 52px; flex: 0 0 52px; align-items: center; overflow: hidden; padding: 0 16px; border: 0; border-bottom: 1px solid var(--edo-border); background: transparent; cursor: pointer; }
 .vben-logo img { display: block; }
