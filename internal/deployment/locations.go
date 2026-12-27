@@ -13,13 +13,11 @@ import (
 
 type LocationRecord struct {
 	model.DeploymentRecord
-	WorkflowID        string `json:"workflow_id,omitempty"`
-	WorkflowName      string `json:"workflow_name,omitempty"`
-	TaskName          string `json:"task_name,omitempty"`
-	HostName          string `json:"host_name,omitempty"`
-	ComposeProject    string `json:"compose_project,omitempty"`
-	LocationDirectory string `json:"-"`
-	LocationLabel     string `gorm:"-" json:"location_label"`
+	WorkflowID     string `json:"workflow_id,omitempty"`
+	WorkflowName   string `json:"workflow_name,omitempty"`
+	TaskName       string `json:"task_name,omitempty"`
+	HostName       string `json:"host_name,omitempty"`
+	ComposeProject string `json:"compose_project,omitempty"`
 }
 
 // ListApplicationLocations 每个实际位置只返回最近成功和最近尝试，删除标记同样参与选择。
@@ -43,13 +41,10 @@ func (s *Service) ListApplicationLocations(ctx context.Context) ([]LocationRecor
 		Joins(runJoin).
 		Joins("LEFT JOIN release_workflows AS w ON w.uuid = r.workflow_id AND w.application_id = r.application_id AND w.project_id = r.project_id AND w.department_id = r.department_id").
 		Joins("LEFT JOIN pipeline_node_runs AS n ON n.pipeline_run_id = r.uuid AND n.node_id = deployment_records.workflow_node_id AND n.project_id = r.project_id AND n.department_id = r.department_id").
-		Select(columns + ", " + app + " AS application_id, deployment_records.working_directory AS location_directory, r.workflow_id, w.name AS workflow_name, n.name AS task_name").
+		Select(columns + ", " + app + " AS application_id, r.workflow_id, w.name AS workflow_name, n.name AS task_name").
 		Order("deployment_records.id DESC").Find(&rows).Error
 	if err == nil {
 		err = s.attachLocationNames(ctx, rows)
-	}
-	if err == nil {
-		err = s.attachLocationLabels(ctx, rows)
 	}
 	if err != nil {
 		s.logger.ErrorContext(ctx, "读取应用部署位置失败", "operation", "application_deployment_locations", "err", err)

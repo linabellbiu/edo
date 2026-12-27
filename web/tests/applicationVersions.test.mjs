@@ -33,12 +33,17 @@ const row={id:'release',number:6,artifact_id:'asset',digest:'sha256:original',co
 const preview={artifact_id:row.artifact_id,digest:row.digest,confirmation:'snapshot',targets:[{id:'other'}]}
 const flush=()=>new Promise(resolve=>setImmediate(resolve))
 
-test('只有当前版本显示实例分组，同名旧目标和版本比较保持原始位置',t=>{
+test('当前版本按部署记录识别，同名旧版本与版本比较均展示真实目标',t=>{
   const {props,state}=setup(t)
-  props.instances[0].location_label='A 测试'
-  assert.equal(state.displayLocation(row),'A 测试 / 测试环境')
-  assert.equal(state.displayLocation({...row,id:'older'}),'测试环境')
-  assert.equal(state.facts(row).部署位置,'测试环境')
+  const target={...row,namespace:'test',workload_name:'api',container_name:'web'}
+  const older={...target,id:'older'}
+  assert.equal(state.current.value.has(target.id),true)
+  assert.equal(state.current.value.has(older.id),false)
+  assert.equal(state.displayLocation(target),'测试环境 / test / api / web')
+  assert.equal(state.displayLocation(older),state.displayLocation(target))
+  assert.equal(state.facts(target).部署位置,state.displayLocation(target))
+  props.instances=[]
+  assert.equal(state.current.value.has(target.id),false)
 })
 
 test('发布版本基于成功部署分页，可跨页比较制品、来源和目标',async t=>{

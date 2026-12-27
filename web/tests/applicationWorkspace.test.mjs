@@ -89,7 +89,8 @@ test('分配项目不展示原项目流水线、运行、仓库和实例，含�
   state.runs.value=[{id:'run',application_id:app.id,workflow_id:flow.id,project_id:'owner'}]
   assert.equal(card().assigned,true)
   assert.equal(card().countReady,false)
-  assert.deepEqual(state.instanceGroups.value,[])
+  state.toggleApplicationDetails(card(),'deployments')
+  assert.equal(state.applicationDrawerOpen.value,false)
   assert.equal(card().run,undefined)
   assert.equal(card().repository,undefined)
   assert.deepEqual(card().workflowSummaries,[])
@@ -569,13 +570,12 @@ test('应用详情工具栏可切回配置，配置和发布版本独立鉴权�
   const click = node => node.props.find(prop => prop.type === 7 && prop.name === 'on' && prop.arg?.content === 'click')?.exp?.content
   assert.deepEqual(buttons.map(click), [
     "toggleApplicationDetails(applicationDrawerCard,'workflows')",
-    "toggleApplicationDetails(applicationDrawerCard,'deployments')",
     "toggleApplicationDetails(applicationDrawerCard,'environment')",
     "toggleApplicationDetails(applicationDrawerCard,'versions')",
   ])
-  assert.ok(buttons[2].props.some(prop => prop.type === 7 && prop.name === 'if' && prop.exp?.content === 'canReadApplicationConfiguration'))
-  assert.ok(buttons[3].props.some(prop => prop.type === 7 && prop.name === 'if' && prop.exp?.content === 'canReadVersions'))
-  for (const [index, tab] of ['workflows', 'deployments', 'environment', 'versions'].entries()) {
+  assert.ok(buttons[1].props.some(prop => prop.type === 7 && prop.name === 'if' && prop.exp?.content === 'canReadApplicationConfiguration'))
+  assert.ok(buttons[2].props.some(prop => prop.type === 7 && prop.name === 'if' && prop.exp?.content === 'canReadVersions'))
+  for (const [index, tab] of ['workflows', 'environment', 'versions'].entries()) {
     const pressed = buttons[index].props.find(prop => prop.type === 7 && prop.name === 'bind' && prop.arg?.content === 'aria-pressed')
     assert.equal(pressed?.exp.content, `applicationDrawerTab==='${tab}'`)
   }
@@ -604,7 +604,7 @@ test('1280 像素展开侧栏时，发布成员的关联资源和固定操作列
   }
 })
 
-test('环境变量入口位于关联资源并保留权限和展开状态，操作列不再提供重复详情入口', () => {
+test('部署实例和环境变量入口位于关联资源并保留权限和展开状态，操作列不再提供重复详情入口', () => {
   const elements = []
   function walk(node, output = elements) {
     if (node.type === 1) output.push(node)
@@ -634,7 +634,12 @@ test('环境变量入口位于关联资源并保留权限和展开状态，操�
   const repo = elements.find(node => directive(node, 'else-if') === "column.key==='repository'")
   assert.ok(repo.children.some(node => node.type === 1 && hasClass(node, 'apps-sync')))
   assert.ok(!elements.some(node => hasClass(node, 'apps-location') || directive(node, 'else-if') === "column.key==='location'"))
-  assert.ok(elements.some(node => node.tag === 'a-button' && directive(node, 'on', 'click') === "toggleApplicationDetails(applicationDrawerCard,'deployments')"))
+  const deployments = resources.children.find(node => node.tag === 'button' && directive(node, 'on', 'click') === "toggleApplicationDetails(card,'deployments')")
+  assert.ok(deployments)
+  assert.equal(directive(deployments, 'if'), 'canReadDeployments')
+  assert.match(directive(deployments, 'bind', 'aria-expanded'), /applicationDetailTab\(card.application.id\)==='deployments'/)
+  assert.match(deployments.loc.source, /card.countReady\?card.deploymentInstances.length:'—'/)
+  assert.ok(!elements.some(node => directive(node, 'on', 'click') === "toggleApplicationDetails(applicationDrawerCard,'deployments')"))
   const variablesView = elements.find(node => node.tag === 'DeliveryVariablesView')
   assert.equal(directive(variablesView, 'else-if'), "applicationDetailTab(card.application.id)==='environment'")
   assert.equal(directive(variablesView, 'bind', 'application-id'), 'card.application.id')
@@ -773,7 +778,7 @@ test('仅刷新当前抽屉的部署资源，筛选列表不影响详情，关�
   assert.equal(requests.length, closed, '关闭抽屉后不继续请求资源')
 })
 
-test('失败部署与当前成功实例分开展示，回退保留来源运行、筛选及应用抽屉上下文', () => {
+test('失败记录不混入当前部署实例，回退保留来源运行、筛选及应用抽屉上下文', () => {
   const { state, navigation, submissions } = harness()
   const target = { id: 'target', platform: 'kubernetes', runtime_id: 'cluster', namespace: 'test', workload_name: 'api', container_name: 'api' }
   state.deploymentPlans.value = [{ id: 'plan', kind: 'kubernetes', deployment_target: target }]
@@ -788,7 +793,9 @@ test('失败部署与当前成功实例分开展示，回退保留来源运行�
   state.applicationSearch.value = 'web'
   state.applicationPageState.current = 2
   assert.deepEqual(card.deploymentInstances.map(item => item.id), ['good'])
-  assert.deepEqual(card.failed.map(item => item.id), ['failed'])
+  assert.ok(!('failed' in card))
+  assert.deepEqual(card.locations.waiting, [])
+  assert.ok(!source.includes('application-failed-deployments'))
   state.openDeploymentRollback(failed)
   assert.equal(state.rollbackDialog.sourceID, 'failed')
   assert.equal(state.rollbackDialog.pipelineRunID, 'failed-run')
@@ -1017,97 +1024,38 @@ test('被分配应用在当前项目不可管理域名，自有应用需同时�
   assert.equal(state.canManageDomain(app),false)
 })
 
-async function groupedApplication({ sharedHost = false } = {}) {
+test('同一主机的实例独立展示，主机改名不改变实例归属，撤权后无法按实例查找', async () => {
   const context = harness({logsAllowed:false}), {state,auth} = context
   auth.user = {id:'user',project_id:'project-a'}
   auth.authorizationReady = true
   const app = state.applications.value[0], flow = app.workflows[0]
   const tasks = [], records = []
   for (const [index, name] of ['A', 'B'].entries()) {
-    const host = sharedHost ? 'shared' : name
+    const host = 'shared'
     const target = { platform:'docker', host_id:'host-'+host, runtime_id:'runtime-'+host }
     const {planID,targetID} = instances.workflowDeploymentIDs(flow.id,name)
     tasks.push({id:name,type:'deploy',config:{inline_deployment_plan:{kind:'docker',deployment_target:target}}})
     records.push({...target, id:'instance-'+name, row_id:2-index, application_id:app.id, pipeline_run_id:'run',
-      deployment_plan_id:planID, target_id:targetID, deployment_plan_kind:'docker', container_name:name, status:'succeeded',
-      host_name:'主机'+host, location_label:name+' 测试'})
+      deployment_plan_id:planID, target_id:targetID, deployment_plan_kind:'docker', container_name:'service-'+name, status:'succeeded', host_name:'主机'+host})
   }
   flow.stages = [{tasks}]
   await state.resourceReaders.applications()
   state.resourceReady.value.deployments = true
   state.deployments.value = records
   state.toggleApplicationDetails(state.applicationCards.value[0],'deployments')
-  return context
-}
-
-test('部署实例抽屉只展示自定义分组和实例数，实际主机独立展示且受读取权限限制', async () => {
-  const {state,auth} = await groupedApplication()
-  assert.deepEqual(state.instanceGroups.value,[{label:'A 测试',count:1},{label:'B 测试',count:1}])
-  assert.deepEqual(state.instanceContext(state.drawerInstances.value[0]),['A','applicationWorkspace.host 主机A'])
-  state.instanceGroup.value = 'B 测试'
-  assert.deepEqual(state.filteredInstances.value.map(item=>item.id),['instance-B'])
-  state.applicationSearch.value = 'B 测试'
-  assert.equal(state.visibleApplicationCards.value.length,1)
+  const current = () => state.applicationDrawerCard.value.deploymentInstances
+  assert.deepEqual(current().map(row => row.id), ['instance-A','instance-B'])
+  assert.deepEqual(state.instanceContext(current()[0]), ['service-A','applicationWorkspace.host 主机shared'])
+  state.locationHosts.value = [{id:'host-shared',name:'新主机名'}]
+  assert.deepEqual(current().map(row => row.id), ['instance-A','instance-B'])
+  assert.equal(state.infrastructureName(current()[1]), '新主机名')
+  state.applicationSearch.value = 'service-B'
+  assert.equal(state.visibleApplicationCards.value.length, 1)
   auth.canAny = codes => !codes.includes('deployment.read')
-  assert.deepEqual(state.visibleApplicationCards.value,[])
-  assert.deepEqual(state.instanceGroups.value,[])
+  assert.deepEqual(state.visibleApplicationCards.value, [])
 })
 
-test('同一主机上的实例按业务位置分别统计，主机改名或位置清空不改变归属', async () => {
-  const {state} = await groupedApplication({sharedHost:true})
-  assert.deepEqual(state.instanceGroups.value,[{label:'A 测试',count:1},{label:'B 测试',count:1}])
-  state.locationHosts.value = [{id:'host-shared',name:'共用服务器'}]
-  assert.deepEqual(state.instanceGroups.value,[{label:'A 测试',count:1},{label:'B 测试',count:1}])
-  assert.deepEqual(state.drawerInstances.value.map(row => state.infrastructureName(row)),['共用服务器','共用服务器'])
-  state.deployments.value[1].location_label = ''
-  state.deployments.value[1].target_name = '不能用目标名称代替位置'
-  assert.deepEqual(state.instanceGroups.value,[{label:'A 测试',count:1},{label:'',count:1}])
-  assert.equal(state.instanceLocationName(state.instanceGroups.value[1].label),'applicationWorkspace.group.none')
-  state.instanceGroup.value = ''
-  assert.deepEqual(state.filteredInstances.value.map(row=>row.id),['instance-B'])
-})
-
-test('分组写入固定项目和实例，可共用、清空，重复点击只发一次', async () => {
-  const {state,pending,submissions} = await groupedApplication()
-  state.editInstanceGroup(state.drawerInstances.value[1])
-  state.groupDraft.value.value = ' A 测试 '
-  const save = state.saveInstanceGroup()
-  await state.saveInstanceGroup()
-  assert.deepEqual(submissions,[{path:'/deployments/instance-B/location-label',
-    payload:{location_label:'A 测试',previous_label:'B 测试'},options:{headers:{'X-EDO-Project-ID':'project-a'}}}])
-  pending.shift().resolve({data:{location_label:'A 测试'}})
-  await save
-  assert.deepEqual(state.instanceGroups.value,[{label:'A 测试',count:2}])
-  state.editInstanceGroup(state.drawerInstances.value[0])
-  state.groupDraft.value.value = undefined
-  const clear = state.saveInstanceGroup()
-  assert.equal(submissions[1].payload.location_label,'')
-  pending.shift().resolve({data:{location_label:''}})
-  await clear
-  state.instanceGroup.value = ''
-  assert.deepEqual(state.filteredInstances.value.map(record=>record.id),['instance-A'])
-})
-
-test('分组限制长度，拒绝无权写入，切换项目后忽略迟到结果', async () => {
-  const {state,auth,submissions,pending} = await groupedApplication()
-  const instance = state.drawerInstances.value[0]
-  auth.canAny = codes => !codes.includes('application.update')
-  state.editInstanceGroup(instance)
-  assert.equal(state.groupDraft.value,undefined)
-  auth.canAny = () => true
-  state.editInstanceGroup(instance)
-  state.groupDraft.value.value = '测'.repeat(41)
-  await state.saveInstanceGroup()
-  assert.equal(submissions.length,0)
-  state.groupDraft.value.value = '预发布'
-  const save = state.saveInstanceGroup()
-  state.planExecutionSelectedProject.value = 'project-b'
-  pending.shift().resolve({data:{location_label:'预发布'}})
-  await save
-  assert.equal(instance.location_label,'A 测试')
-})
-
-test('应用的部署位置保留最近成功实例，最新失败、重复发布不增加数量，撤权后移除位置', () => {
+test('关联资源只统计最近成功实例，最新失败、重复发布不增加数量，撤权后不显示实例', () => {
   const { state, auth, requests } = harness()
   const app = state.applications.value[0], flow = app.workflows[0]
   const target = { platform: 'docker', host_id: 'host', runtime_id: 'runtime' }
@@ -1120,18 +1068,17 @@ test('应用的部署位置保留最近成功实例，最新失败、重复发�
   state.deployments.value = [{ ...record, id: 'failed', row_id: 3, status: 'failed' },
     { ...record, id: 'success', row_id: 2 }, { ...record, id: 'old', row_id: 1 }]
   const card = () => state.applicationCards.value[0]
-  state.openApplicationRuns(card())
-  assert.equal(requests.length, 0, '主表与最近运行不预取容器列表')
-  state.toggleApplicationDetails(state.applicationDrawerCard.value, 'deployments')
+  assert.equal(requests.length, 0, '主表不预取容器列表')
+  state.toggleApplicationDetails(card(), 'deployments')
   assert.equal(state.applicationDrawerTab.value, 'deployments')
-  assert.deepEqual(state.instanceGroups.value, [])
+  assert.ok(!card().countReady)
   state.resourceReady.value.deployments = true
   state.locationHosts.value = [{ id: 'host', name: '主机 A' }]
   assert.deepEqual(card().deploymentInstances.map(item => item.id), ['success'])
-  assert.deepEqual(state.instanceGroups.value, [{label:'',count:1}])
+  assert.equal(card().countReady, true)
   assert.deepEqual(state.instanceResources(card().deploymentInstances[0]),['sample'])
   assert.equal(state.infrastructureName(card().deploymentInstances[0]),'主机 A')
   auth.canAny = codes => !codes.includes('deployment.read')
-  assert.deepEqual(state.instanceGroups.value, [])
+  assert.deepEqual(card().deploymentInstances, [])
   assert.deepEqual(requests, ['/docker/endpoints/runtime/containers?all=true'], '只有打开部署实例时读取一次容器列表')
 })

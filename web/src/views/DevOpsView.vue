@@ -13,7 +13,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { Modal, message } from 'ant-design-vue'
 import { isAxiosError } from 'axios'
 import { v4 as uuidv4 } from 'uuid'
-import { ArrowUpRight, Box, Boxes, ChevronDown, ChevronRight, Clock3, FileText, FolderInput, GitBranch, Globe2, Layers3, MessageSquareText, Minus, Pencil, Plus, Power, RefreshCw, RotateCw, Search, Server, Settings2, TerminalSquare, Trash2, Workflow } from 'lucide-vue-next'
+import { ArrowUpRight, Box, Boxes, ChevronDown, ChevronRight, Clock3, FileText, FolderInput, GitBranch, Globe2, Layers3, MessageSquareText, Minus, Plus, Power, RefreshCw, RotateCw, Search, Server, Settings2, TerminalSquare, Trash2, Workflow } from 'lucide-vue-next'
 
 import client from '@/api/client'
 import { subscribeDeliveryEvents } from '@/utils/deliveryEvents'
@@ -64,7 +64,7 @@ import { useAuthStore } from '@/stores/auth'
 import type { GitCredential as Credential } from '@/types/credential'
 import type { PipelineExecutionGraph, Workflow as PipelineWorkflow } from '@/types/pipeline'
 import { formatGitReference } from '@/utils/gitReference'
-import { applicationDeploymentLocations, deploymentHostNodeID, kubernetesInstancePlan, retainCurrentDeploymentState, selectCurrentDeploymentInstances, selectLatestFailedDeploymentAttempts, workflowDeploymentIDs, type InstancePlan } from '@/utils/deploymentInstances'
+import { applicationDeploymentLocations, deploymentHostNodeID, kubernetesInstancePlan, retainCurrentDeploymentState, selectCurrentDeploymentInstances, workflowDeploymentIDs, type InstancePlan } from '@/utils/deploymentInstances'
 import DeploymentLocationHistory from '@/components/DeploymentLocationHistory.vue'
 import type { RollbackRecord } from '@/types/deploymentRollback'
 import type { PipelineRunApproval } from '@/types/pipelineApproval'
@@ -117,7 +117,7 @@ interface Application extends ResourceRecord{id:string;name:string;project_id?:s
 interface Run extends ResourceRecord,PipelineRunProgressRecord{retry_allowed?:boolean;approval?:PipelineRunApproval;row_id?:number;id:string;application_id:string;workflow_id?:string;deployment_id?:string;release_plan_id?:string;release_plan_execution_id?:string;release_plan_execution_item_id?:string;retry_of_id?:string;artifact_id?:string;selected_artifact?:{id:string;name:string;kind:'oci_image'|'file_bundle';digest:string};selected_artifacts?:Array<{id:string;name:string;kind:'oci_image'|'file_bundle';digest:string}>;trigger:string;ref:string;commit_sha:string;commit_message?:string;commit_message_full?:string;commit_author?:string;status:string;stage:string;message?:string;created_at:string;updated_at?:string;application?:Application;environment?:string;current_node_id?:string;current_node_name?:string;created_by?:string;image?:string;execution_graph?:PipelineExecutionGraph}
 interface DeploymentTarget extends ResourceRecord{id:string;platform:string;environment_id:string;host_ids?:string[]|null;host_id:string;runtime_id:string;namespace?:string;workload_name?:string;container_name?:string}
 interface DeploymentPlan extends ResourceRecord{id:string;kind?:string;service_name?:string;deployment_target_id:string;deployment_target?:DeploymentTarget}
-interface DeploymentRecord extends ResourceRecord,ApplicationWorkload{id:string;location_label?:string;row_id?:number;project_id?:string;pipeline_run_id?:string;application_id?:string;workflow_id?:string;workflow_name?:string;task_name?:string;host_name?:string;compose_project?:string;target_id:string;target_name:string;platform:string;environment_id:string;host_id:string;deployment_plan_id?:string;deployment_plan_kind?:string;compose_service?:string;operation:string;image:string;image_display?:string;status:string;error_message?:string;runtime_deleted_at?:string;created_at:string;updated_at:string;finished_at?:string}
+interface DeploymentRecord extends ResourceRecord,ApplicationWorkload{id:string;row_id?:number;project_id?:string;pipeline_run_id?:string;application_id?:string;workflow_id?:string;workflow_name?:string;task_name?:string;host_name?:string;compose_project?:string;target_id:string;target_name:string;platform:string;environment_id:string;host_id:string;deployment_plan_id?:string;deployment_plan_kind?:string;compose_service?:string;operation:string;image:string;image_display?:string;status:string;error_message?:string;runtime_deleted_at?:string;created_at:string;updated_at:string;finished_at?:string}
 interface DockerContainerRecord extends ResourceRecord, ContainerPlatform{id:string;names:string[];state:string;status:string}
 interface ShellControlConfiguration{deployment_id:string;restart_script:string;stop_script:string;timeout_seconds:number}
 type StatusTone='neutral'|'info'|'success'|'warning'|'danger'
@@ -668,16 +668,15 @@ const applicationCards=computed(()=>applications.value.map(application=>{
  })
  const currentWorkflow=run?workflowSummaries.find(item=>item.workflow.id===run.workflow_id)?.workflow:workflowSummaries[0]?.workflow
  const runIDs=new Set(related.map(item=>item.id))
- const records=assigned?[]:deployments.value.filter(record=>!record.shared_read_only&&
+ const showInstances=!assigned&&canReadDeployments.value
+ const records=!showInstances?[]:deployments.value.filter(record=>!record.shared_read_only&&
   (record.application_id?record.application_id===application.id:runIDs.has(record.pipeline_run_id||'')))
  const {plans,ids,unresolved}=applicationInstanceScope(application,records)
- const deploymentInstances=assigned?[]:selectCurrentDeploymentInstances(application.id,records,runIDs,ids,plans)
- const locations=assigned?{waiting:[],history:[]}:applicationDeploymentLocations(application.id,records,runIDs,plans,deploymentInstances,unresolved)
- const failed=assigned?[]:selectLatestFailedDeploymentAttempts(application.id,records,runIDs,ids,plans)
- const pendingAttempts=new Set(locations.waiting.map(item=>item.attempt?.id))
- const countReady=!assigned&&resourceReady.value.deployments&&(!application.workflows?.some(workflow=>workflow.stages?.some(stage=>stage.tasks.some(task=>task.config?.deployment_plan_id)))||resourceReady.value['deployment-plans'])
+ const deploymentInstances=!showInstances?[]:selectCurrentDeploymentInstances(application.id,records,runIDs,ids,plans)
+ const locations=!showInstances?{waiting:[],history:[]}:applicationDeploymentLocations(application.id,records,runIDs,plans,deploymentInstances,unresolved)
+ const countReady=showInstances&&resourceReady.value.deployments&&(!application.workflows?.some(workflow=>workflow.stages?.some(stage=>stage.tasks.some(task=>task.config?.deployment_plan_id)))||resourceReady.value['deployment-plans'])
  return {
-  application,run,repository,workflowSummaries,deploymentInstances,locations,assigned,failed:failed.filter(record=>!pendingAttempts.has(record.id)),countReady,
+  application,run,repository,workflowSummaries,deploymentInstances,locations,assigned,countReady,
   otherWorkflowCount:workflowSummaries.length-(currentWorkflow?1:0),
   latestWorkflowName:currentWorkflow?workflowDisplayName(currentWorkflow):run?.workflow_id?`${t('applicationCard.workflow')} ${run.workflow_id.slice(0,8)}`:'',
   enabledWorkflowCount:workflowSummaries.filter(item=>item.workflow.is_active).length,
@@ -695,7 +694,7 @@ const searchedApplicationCards=computed(()=>{
  return applicationCards.value.filter(card=>!query||[
   card.application.name,card.application.description,...(applicationDomains.value[card.application.id]?.bindings??[]).map(item=>item.name),
   card.repository?.name,...card.workflowSummaries.map(item=>item.workflow.name),
-  ...(card.countReady&&canReadDeployments.value?card.deploymentInstances.flatMap(record=>[instanceLocationName(record.location_label),...instanceResources(record)]):[]),
+  ...(card.countReady&&canReadDeployments.value?card.deploymentInstances.flatMap(instanceResources):[]),
  ].some(value=>value?.toLocaleLowerCase().includes(query)))
 })
 const applicationFilters=computed(()=>APPLICATION_STATUS_FILTERS.map(key=>({key,label:t(`applicationWorkspace.filters.${key}`),count:searchedApplicationCards.value.filter(card=>matchesApplicationFilter(card,key)).length})))
@@ -731,7 +730,7 @@ const applicationColumns=computed(()=>[
  {key:'application',title:t('applicationWorkspace.columns.application'),width:164,minWidth:112},
  {key:'repository',title:t('applicationCard.repository'),width:156,minWidth:120},
  {key:'run',title:t('applicationCard.latestRun'),width:242,minWidth:170},
- {key:'resources',title:t('applicationWorkspace.columns.resources'),width:canReadApplicationConfiguration.value?144:112,minWidth:100},
+ {key:'resources',title:t('applicationWorkspace.columns.resources'),width:(canReadApplicationConfiguration.value?144:112)+(canReadDeployments.value?82:0),minWidth:100},
  {key:'actions',title:t('applicationWorkspace.columns.actions'),width:canExecute.value?150:70,minWidth:canExecute.value?(locale.value==='en-US'?150:136):64,fixed:'right' as const,align:'right' as const},
 ].filter(column=>column.key!=='actions'||applications.value.some(item=>ownsApplication(item)&&(canExecute.value||canUpdate.value||canDelete.value||canAssignApplications.value))))
 const applicationWorkflowColumns=computed(()=>[
@@ -862,72 +861,6 @@ function instanceResources(record:DeploymentRecord){
 function instanceContext(record:DeploymentRecord){
  return [...instanceResources(record),targetInfrastructure(record,record.host_name)].filter(Boolean)
 }
-function instanceLocationName(label?:string){return label||t('applicationWorkspace.group.none')}
-const instanceGroup=ref<string>()
-const drawerInstances=computed(()=>canReadDeployments.value?applicationDrawerCard.value?.deploymentInstances||[]:[])
-// 只统计抽屉内的自定义位置。同一台主机可被多个部门用于不同业务。
-const instanceGroups=computed(()=>{
- if(!applicationDrawerCard.value?.countReady)return []
- const counts=new Map<string,number>()
- for(const record of drawerInstances.value){
-  const label=record.location_label||''
-  counts.set(label,(counts.get(label)||0)+1)
- }
- return Array.from(counts,([label,count])=>({label,count}))
-})
-const groupOptions=computed(()=>instanceGroups.value.filter(group=>group.label).map(group=>({value:group.label})))
-const filteredInstances=computed(()=>instanceGroup.value===undefined?drawerInstances.value:
- drawerInstances.value.filter(record=>(record.location_label||'')===instanceGroup.value))
-watch(instanceGroups,groups=>{
- if(!groups.some(group=>group.label===instanceGroup.value)||!groups.some(group=>group.label))instanceGroup.value=undefined
-})
-const groupDraft=ref<{id:string;scope:string;previous:string;value:string;saving:boolean}>()
-watch([applicationDrawerID,applicationDrawerTab,resourceScopeKey],()=>{
- instanceGroup.value=undefined
- groupDraft.value=undefined
-},{flush:'sync'})
-function canGroupInstance(record:DeploymentRecord){
- return props.section==='applications'&&auth.authorizationState==='ready'&&resourceFormIdentityReady()&&canUpdate.value&&
-  canReadDeployments.value&&!record.shared_read_only&&applicationDrawerCard.value?.countReady&&localDeploymentIDs.value.has(record.id)
-}
-const editingInstance=computed(()=>drawerInstances.value.find(record=>record.id===groupDraft.value?.id&&canGroupInstance(record)))
-watch(editingInstance,record=>{if(!record)groupDraft.value=undefined})
-function editInstanceGroup(record:DeploymentRecord){
- if(!canGroupInstance(record)||resourceLoadedScope!==resourceScopeKey()||groupDraft.value?.saving)return
- const previous=record.location_label||''
- groupDraft.value={id:record.id,scope:resourceScopeKey(),previous,value:previous,saving:false}
-}
-const newGroupLabel=computed(()=>groupDraft.value?.value?.trim()||'')
-const groupLabelInvalid=computed(()=>[...newGroupLabel.value].length>40||/[\p{Cc}\u2028\u2029]/u.test(groupDraft.value?.value||''))
-async function saveInstanceGroup(){
- const draft=groupDraft.value,label=newGroupLabel.value
- if(!draft||draft.saving||groupLabelInvalid.value||draft.previous===label||draft.scope!==resourceScopeKey()||
-  resourceLoadedScope!==draft.scope||!editingInstance.value)return
- draft.saving=true
- const current=()=>!planExecutionDisposed&&draft.scope===resourceScopeKey()&&resourceFormIdentityReady()&&canReadDeployments.value&&canUpdate.value
- try{
-  const response=await client.put<{location_label:string}>(`/deployments/${encodeURIComponent(draft.id)}/location-label`,
-   {location_label:label,previous_label:draft.previous},resourceReadOptions())
-  if(!current())return
-  const row=deployments.value.find(item=>item.id===draft.id)
-  if(row&&(row.location_label||'')===draft.previous)row.location_label=response.data.location_label
-  if(groupDraft.value===draft){
-   groupDraft.value=undefined
-   instanceGroup.value=undefined
-  }
- }catch(error){
-  if(!current()||groupDraft.value!==draft)return
-  message.error(apiErrorMessage(error))
-  if(isAxiosError(error)&&error.response?.status===409)groupDraft.value=undefined
- }finally{
-  draft.saving=false
-  if(current()){
-   resourceRequests.get('deployments')?.controller.abort()
-   resourceRequests.delete('deployments')
-   void resourceReaders.deployments().then(clearStaleDeploymentState)
-  }
- }
-}
 function recordSource(card:ApplicationCard,record:DeploymentRecord){
  const workflow=record.workflow_name||card.workflowSummaries.find(item=>item.workflow.id===record.workflow_id)?.workflow.name||record.workflow_id
  return [workflow,record.task_name].filter(Boolean).join(' / ')||'来源未记录'
@@ -990,7 +923,7 @@ function applicationDetailTab(applicationID:string){
  return tab||'workflows'
 }
 function toggleApplicationDetails(card:ApplicationCard,tab:ApplicationDetailTab=applicationDetailTab(card.application.id)){
- if(card.assigned||!ownsApplication(card.application))return
+ if(card.assigned||!ownsApplication(card.application)||(tab==='deployments'&&!canReadDeployments.value))return
  const applicationID=card.application.id
  if(applicationDrawerID.value!==applicationID||tab!=='workflows')applicationHistoryID.value=''
  if(applicationDrawerID.value!==applicationID)applicationConfigGroup.value=''
@@ -3231,6 +3164,16 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
         </button>
       </a-tooltip>
       <div v-else-if="column.key==='resources'" class="apps-resource-switch" :lang="locale">
+        <button v-if="canReadDeployments" type="button" :title="t('applicationCard.deploymentInstances')"
+          :aria-label="[t('applicationCard.deploymentInstances'),card.application.name,card.countReady?card.deploymentInstances.length:''].join(' ')"
+          :aria-expanded="applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='deployments'"
+          :aria-controls="applicationDetailsOpen(card.application.id)?`application-details-${card.application.id}`:undefined"
+          @click="toggleApplicationDetails(card,'deployments')">
+          <Box :size="14" aria-hidden="true"/>
+          <span class="apps-resource-label apps-instances-full">{{ t('applicationCard.deploymentInstances') }}</span>
+          <span class="apps-resource-label apps-instances-short">{{ t('applicationWorkspace.instance') }}</span>
+          <span class="apps-instance-count">{{ card.countReady?card.deploymentInstances.length:'—' }}</span>
+        </button>
         <button v-if="canReadApplicationConfiguration" type="button" :title="t('applicationWorkspace.environmentConfiguration')"
           :class="{'is-selected':applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='environment'}"
           :aria-label="t('applicationWorkspace.environmentConfiguration')+'：'+card.application.name"
@@ -3262,10 +3205,12 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
   </a-table>
   </ApplicationTableColumns>
   <ResourceDetailDrawer v-model:open="applicationDrawerOpen" :title="applicationDrawerCard?.application.name">
-    <template #actions>
+    <template v-if="applicationDrawerTab==='deployments'&&applicationDrawerCard" #title>
+      <span class="edo-meta">{{ t('applicationCard.deploymentInstances') }}<span class="edo-tag">{{ applicationDrawerCard.application.name }}</span></span>
+    </template>
+    <template v-if="applicationDrawerTab!=='deployments'" #actions>
       <template v-if="applicationDrawerCard">
         <a-button size="small" :aria-pressed="applicationDrawerTab==='workflows'" :type="applicationDrawerTab==='workflows'?'primary':'default'" @click="toggleApplicationDetails(applicationDrawerCard,'workflows')">{{ t('resourceList.workflows') }} ({{ applicationDrawerCard.workflowSummaries.length }})</a-button>
-        <a-button size="small" :aria-pressed="applicationDrawerTab==='deployments'" :type="applicationDrawerTab==='deployments'?'primary':'default'" @click="toggleApplicationDetails(applicationDrawerCard,'deployments')">{{ t('resourceList.instances') }} <template v-if="canReadDeployments">({{ applicationDrawerCard.countReady?applicationDrawerCard.deploymentInstances.length:'—' }})</template></a-button>
         <a-button v-if="canReadApplicationConfiguration" size="small" :aria-pressed="applicationDrawerTab==='environment'" :type="applicationDrawerTab==='environment'?'primary':'default'" @click="toggleApplicationDetails(applicationDrawerCard,'environment')">{{ t('applicationWorkspace.environmentConfiguration') }}</a-button>
         <a-button v-if="canReadVersions" size="small" :aria-pressed="applicationDrawerTab==='versions'" :type="applicationDrawerTab==='versions'?'primary':'default'" @click="toggleApplicationDetails(applicationDrawerCard,'versions')">发布版本</a-button>
       </template>
@@ -3336,20 +3281,13 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
         <div v-else class="apps-deployments">
         <p v-if="!canReadDeployments" class="apps-empty-inline">{{ t('applicationCard.deploymentPermissionDenied') }}</p>
         <div v-else-if="card.deploymentInstances.length" class="application-deployment-list">
-          <div v-if="groupOptions.length" class="edo-segmented-tabs instance-group-tabs" role="group" :aria-label="t('applicationWorkspace.group.title')">
-            <button type="button" class="edo-tab-item" :aria-pressed="instanceGroup===undefined" @click="instanceGroup=undefined">{{ t('applicationWorkspace.group.all') }} ({{ drawerInstances.length }})</button>
-            <button v-for="group in instanceGroups" :key="group.label" type="button" class="edo-tab-item"
-              :aria-pressed="instanceGroup===group.label" @click="instanceGroup=group.label">
-              <span :title="group.label">{{ instanceLocationName(group.label) }}</span> ({{ group.count }})
-            </button>
-          </div>
           <div class="application-instance-head application-instance-labels" aria-hidden="true">
             <div class="application-deployment-columns">
               <span>{{ t('applicationWorkspace.instance') }}</span><span>类型</span><span>状态</span><span>部署时间</span>
             </div>
             <span class="application-usage-label">{{ t('applicationCard.usageTitle') }}</span>
           </div>
-          <div v-for="record in filteredInstances" :key="record.id" class="application-deployment-item">
+          <div v-for="record in card.deploymentInstances" :key="record.id" class="application-deployment-item">
             <div class="application-instance-head">
             <component :is="deploymentDetailsAvailable(record)?'button':'div'" :type="deploymentDetailsAvailable(record)?'button':undefined" :class="['application-deployment-summary',{'is-static':!deploymentDetailsAvailable(record)}]" :aria-expanded="deploymentDetailsAvailable(record)?deploymentDetailsOpen(record):undefined"
               :aria-controls="deploymentDetailsOpen(record)?`application-instance-${record.id}`:undefined" @click="deploymentDetailsAvailable(record)&&toggleDeploymentDetails(record)">
@@ -3366,7 +3304,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
               <ChevronDown v-if="deploymentDetailsAvailable(record)" :class="{expanded:deploymentDetailsOpen(record)}" aria-hidden="true"/>
             </component>
               <ApplicationInstanceUsage
-                :key="resourceScopeKey()+record.id" :instance="[instanceLocationName(record.location_label),...instanceContext(record)].join(' / ')"
+                :key="resourceScopeKey()+record.id" :instance="instanceContext(record).join(' / ')"
                 :user-id="auth.user?.id" :project-id="planExecutionSelectedProject"
                 :usage="deploymentRuntimeStates[record.id]?.usage"
                 :snapshot="deploymentRuntimeSnapshots[record.id]"
@@ -3377,17 +3315,6 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
             </div>
             <div class="application-deployment-inline">
               <dl class="application-instance-meta">
-                <div>
-                  <dt>{{ t('applicationWorkspace.group.label') }}</dt>
-                  <dd>
-                    <button v-if="canGroupInstance(record)" type="button" class="instance-group-edit"
-                      :aria-label="[t('applicationWorkspace.group.edit'),record.location_label,...instanceContext(record)].filter(Boolean).join(' / ')"
-                      @click="editInstanceGroup(record)">
-                      {{ record.location_label||t('applicationWorkspace.group.edit') }} <Pencil :size="12" aria-hidden="true"/>
-                    </button>
-                    <span v-else>{{ instanceLocationName(record.location_label) }}</span>
-                  </dd>
-                </div>
                 <div v-if="infrastructureName(record,record.host_name)">
                   <dt>{{ t(record.platform==='kubernetes'?'applicationWorkspace.cluster':'applicationWorkspace.host') }}</dt>
                   <dd>{{ infrastructureName(record,record.host_name) }}</dd>
@@ -3438,8 +3365,8 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
             </Transition>
           </div>
         </div>
-        <p v-else-if="!card.locations.waiting.length&&!card.locations.history.length" class="apps-empty-inline">{{ card.countReady?t('applicationCard.noDeployments'):resourceErrors.deployments||resourceErrors['deployment-plans']?'部署位置暂不可用':resourcePending.deployments||resourcePending['deployment-plans']?'正在读取部署位置…':'暂无可查看的部署位置' }}</p>
-        <template v-if="instanceGroup===undefined&&canReadDeployments&&resourceReady.deployments">
+        <p v-else-if="!card.locations.waiting.length&&!card.locations.history.length" class="apps-empty-inline">{{ card.countReady?t('applicationCard.noDeployments'):resourceErrors.deployments||resourceErrors['deployment-plans']?'部署实例暂不可用':resourcePending.deployments||resourcePending['deployment-plans']?'正在读取部署实例…':'暂无可查看的部署实例' }}</p>
+        <template v-if="canReadDeployments&&resourceReady.deployments">
           <article v-for="item in card.locations.waiting" :key="item.key" class="application-pending-target">
             <header><strong class="edo-meta">
               {{ item.plan.service_name||item.plan.deployment_target?.workload_name||item.plan.deployment_target?.container_name||item.plan.taskName }}
@@ -3459,16 +3386,6 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
           <DeploymentLocationHistory v-if="card.locations.history.length" :key="resourceScopeKey()+card.application.id" :scope-key="resourceScopeKey()"
             :rows="card.locations.history.map(record=>({id:record.id,location:instanceContext(record),source:recordSource(card,record),deployedAt:record.finished_at||record.created_at,removedAt:record.runtime_deleted_at}))"/>
         </template>
-        <section v-if="instanceGroup===undefined&&canReadDeployments&&card.failed.length" class="application-failed-deployments" :aria-label="rollbackT('rollback.recentFailure')">
-          <h4>{{ rollbackT('rollback.recentFailure') }}</h4>
-          <article v-for="record in card.failed" :key="record.id">
-            <strong class="edo-meta"><span v-for="(place,index) in instanceContext(record)" :key="index" :class="{'edo-tag':index>0}">{{ place }}</span></strong>
-            <p>{{ recordSource(card,record) }}</p>
-            <p class="resource-secondary">{{ record.error_message || rollbackT('rollback.failureFallback') }}</p>
-            <a-button v-if="canControlDeployments&&supportsImageRollback(record)" size="small" @click="openDeploymentRollback(record)"><RotateCw :size="13"/>{{ deploymentRollbackTitle(record) }}</a-button>
-            <a-button v-if="record.pipeline_run_id" size="small" @click="openReleasePlanApplicationResources('',card.application.id,record.pipeline_run_id)">{{ rollbackT('rollback.viewRecords') }}</a-button>
-          </article>
-        </section>
         </div>
       </section>
 
@@ -3942,17 +3859,6 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
  @application-created="resourceReaders.applications()"
  @save="saveReleasePlanEditor"
 />
-<a-modal v-if="groupDraft&&editingInstance" open centered :width="420" :title="t('applicationWorkspace.group.title')"
-  :ok-text="t('applicationWorkspace.group.save')" :cancel-text="t('applicationWorkspace.group.cancel')"
-  :confirm-loading="groupDraft.saving" :ok-button-props="{disabled:groupLabelInvalid||newGroupLabel===groupDraft.previous}"
-  :cancel-button-props="{disabled:groupDraft.saving}" :closable="!groupDraft.saving" :mask-closable="!groupDraft.saving" :keyboard="!groupDraft.saving"
-  @cancel="groupDraft=undefined" @ok="saveInstanceGroup">
-  <p class="edo-meta"><span v-for="(part,i) in instanceContext(editingInstance)" :key="i" class="edo-tag">{{ part }}</span></p>
-  <a-auto-complete v-model:value="groupDraft.value" :allow-clear="!!groupDraft.value" autofocus style="width:100%" :disabled="groupDraft.saving"
-    :options="groupOptions" :aria-label="t('applicationWorkspace.group.label')" :placeholder="groupDraft.value?undefined:t('applicationWorkspace.group.placeholder')"
-    :status="groupLabelInvalid?'error':undefined"/>
-  <div v-if="groupLabelInvalid" role="alert" class="target-error">{{ t('applicationWorkspace.group.invalid') }}</div>
-</a-modal>
 <a-modal v-model:open="scaleDialog.open" title="扩缩容" centered :width="780" :footer="null" :closable="!scaleDialog.submitting" :keyboard="!scaleDialog.submitting" :mask-closable="!scaleDialog.submitting">
  <div class="scale-dialog">
   <WorkloadScalePanel v-model="scaleDialog.replicas" :desired="scaleRuntime?.replicas" :ready="scaleRuntime?.ready_replicas"
@@ -4001,7 +3907,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
    <article v-for="record in releasePlanResources.records" :key="record.id" class="release-plan-resource-item">
     <header>
      <span class="application-deployment-icon" :class="`kind-${deploymentKind(record)}`"><Box v-if="deploymentKind(record)==='docker'||deploymentKind(record)==='compose'"/><Layers3 v-else-if="deploymentKind(record)==='kubernetes'"/><Server v-else/></span>
-     <span class="release-plan-resource-copy"><strong>{{ deploymentInstanceName(record) }}</strong><small class="edo-meta">{{ deploymentKindLabel(record) }} <span v-if="record.location_label" class="edo-tag">{{ record.location_label }}</span><span v-if="record.target_name">部署目标 {{ record.target_name }}</span></small></span>
+     <span class="release-plan-resource-copy"><strong>{{ deploymentInstanceName(record) }}</strong><small class="edo-meta">{{ deploymentKindLabel(record) }} <span v-if="record.target_name">部署目标 {{ record.target_name }}</span></small></span>
      <span class="application-deployment-state" :class="[`tone-${deploymentStatus(record).tone}`,{'is-live':deploymentStatus(record).live}]"><i/><strong>{{ deploymentStatus(record).label }}</strong><time>{{ formatApplicationTime(record.finished_at||record.updated_at||record.created_at) }}</time></span>
     </header>
     <dl>
@@ -4040,7 +3946,6 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 .run-scope-bar .ant-btn{flex:none}
 .run-filter-toolbar{display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px;padding:16px;border-bottom:1px solid var(--edo-border)}.run-filter-toolbar label{display:flex;align-items:center;gap:8px;color:var(--edo-muted);font-size:13px}.run-filter-toolbar :deep(.ant-select){min-width:140px}@media(max-width:640px){.run-filter-toolbar label{width:100%;justify-content:space-between}.run-filter-toolbar :deep(.ant-select),.run-filter-toolbar :deep(.ant-picker){flex:1;min-width:0}}
 
-.application-failed-deployments{margin-top:14px}.application-failed-deployments h4{margin:0 0 8px;color:var(--edo-text)}.application-failed-deployments article{padding:12px;border:1px solid var(--edo-border);border-radius:8px}.application-failed-deployments article+article{margin-top:8px}.application-failed-deployments p{margin:6px 0;overflow-wrap:anywhere}.application-failed-deployments .ant-btn{margin:4px 6px 0 0}
 
 .resource-option{display:grid;gap:2px;padding-block:2px}.resource-option strong{overflow:hidden;color:var(--edo-text);font-weight:600;text-overflow:ellipsis;white-space:nowrap}.resource-option small{overflow:hidden;color:var(--edo-muted);font-size:11px;text-overflow:ellipsis;white-space:nowrap}
 .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}.span2{grid-column:1/-1}.drawer-actions{display:flex;justify-content:flex-end;gap:8px}.release-plan-add-hint{display:block;margin-top:6px;color:var(--edo-muted);font-size:11px}

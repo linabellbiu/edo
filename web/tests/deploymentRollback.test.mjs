@@ -38,15 +38,16 @@ function harness() {
 }
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
-test('回退只展示预检来源对应的分组并保留真实目标', async () => {
+test('回退展示预检核实的实际部署目标，不受列表记录变动影响', async () => {
   const h = harness()
   try {
-    h.props.records = [{id:'another',location_label:'B 测试'}, {id:'failed-deploy',location_label:'A 测试'}]
+    h.props.records = [{id:'another',namespace:'other'}, {id:'failed-deploy',namespace:'stale'}]
     h.gets[0].resolve({data:{rollback:preview()}})
     await flush()
-    assert.deepEqual(h.state.context.value.slice(0,2),[['group','A 测试'],['cluster','验收集群']])
+    const target = [['cluster','验收集群'],['namespace','test'],['workload','api'],['container','api']]
+    assert.deepEqual(h.state.context.value,target)
     h.props.records.pop()
-    assert.equal(h.state.context.value[0][0],'cluster')
+    assert.deepEqual(h.state.context.value,target)
     assert.equal(h.posts.length,0)
   } finally { h.stop() }
 })

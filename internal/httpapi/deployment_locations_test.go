@@ -1,0 +1,80 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"net/http"
+	"testing"
+
+	"gorm.io/gorm"
+
+	"edo/internal/database"
+	"edo/internal/model"
+)
+
+func TestApplicationDeploymentLocationsHTTP(t *testing.T) {
+	var db *gorm.DB
+	router, cleanup := newAuthTestRouter(t, func(_ *Dependencies, value *gorm.DB) { db = value })
+	t.Cleanup(cleanup)
+
+	app := model.Application{ID: "locations-app", Name: "locations_app", RepositoryID: "locations-repo", IsActive: true}
+	run := model.PipelineRun{ID: "locations-run", ApplicationID: app.ID, WorkflowID: "locations-flow",
+		WorkflowSnapshot: `{"stages":[{"tasks":[{"id":"deploy","config":{"compose":{"resolved_project_name":"demo","project_name":"obsolete"}}}]}]}`}
+	planID, targetID := model.InlineDeploymentIdentity(run.WorkflowID, "deploy")
+	record := model.DeploymentRecord{
+		ID: "locations-deploy", ApplicationID: app.ID, PipelineRunID: run.ID, WorkflowNodeID: "deploy",
+		DeploymentPlanID: planID, DeploymentPlanKind: model.DeploymentPlanComposeStack, TargetID: targetID,
+		Platform: model.DeploymentSSH, HostID: "httpapi-deployment-host", WorkingDirectory: "/private/work", Status: model.DeploymentSucceeded,
+	}
+	for _, row := range []any{&model.GitRepository{ID: app.RepositoryID, Name: "locations-repo"}, &app, &run, &record} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	admin := loginForDepartmentTest(t, router, "admin")
+	path := "/api/v1/deployments/" + record.ID + "/location-label"
+	body := map[string]string{"location_label": "A测试", "previous_label": ""}
+	removed := performJSONRequest(t, router, http.MethodPut, path, body, admin)
+	var missing errorResponse
+	if removed.Code != http.StatusNotFound || json.Unmarshal(removed.Body.Bytes(), &missing) != nil || missing.Code != "not_found" {
+		t.Fatalf("位置命名接口应已移除，实际状态码 %d，错误码 %s", removed.Code, missing.Code)
+	}
+
+	member := func(name string, permissions ...string) *http.Cookie {
+		t.Helper()
+		role := createRoleForHTTPTest(t, router, admin, name, permissions)
+		createUserForHTTPTest(t, router, admin, name, "", []string{role})
+		return loginForDepartmentTest(t, router, name)
+	}
+	const locations = "/api/v1/deployments/locations"
+	for _, actor := range []*http.Cookie{member("no-app-read", "deployment.read"), member("no-deploy-read", "application.read")} {
+		if res := performJSONRequest(t, router, http.MethodGet, locations, nil, actor); res.Code != http.StatusForbidden {
+			t.Fatalf("缺少应用或部署读取权限时应拒绝，实际状态码 %d", res.Code)
+		}
+	}
+	read := func(actor *http.Cookie) []map[string]any {
+		t.Helper()
+		res := performJSONRequest(t, router, http.MethodGet, locations, nil, actor)
+		var result struct {
+			Deployments []map[string]any `json:"deployments"`
+		}
+		if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &result) != nil {
+			t.Fatalf("读取实例失败，实际状态码 %d", res.Code)
+		}
+		return result.Deployments
+	}
+	rows := read(member("instance-reader", "application.read", "deployment.read"))
+	if len(rows) != 1 || rows[0]["id"] != record.ID || rows[0]["host_id"] != record.HostID || rows[0]["compose_project"] != "demo" {
+		t.Fatal("实例应保留真实主机和运行时解析的 Compose 项目")
+	}
+	for _, key := range []string{"location_label", "location_directory", "working_directory"} {
+		if _, exists := rows[0][key]; exists {
+			t.Fatalf("实例不应返回 %s", key)
+		}
+	}
+	other := createOrdinaryProjectForHTTPTest(t, router, admin, "另一个项目", database.DefaultDepartmentID)
+	testProjectScopes.Store(admin.Value, other)
+	if len(read(admin)) != 0 {
+		t.Fatal("不得读取其他项目的实例")
+	}
+}

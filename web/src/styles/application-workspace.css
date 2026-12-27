@@ -59,24 +59,29 @@
 .apps-actions :deep(.ant-btn) { display: inline-flex; height: 28px; align-items: center; justify-content: center; gap: 5px; padding-inline: 8px; border-radius: 6px; font-size: 12px; box-shadow: none; }
 .apps-actions :deep(.ant-btn:last-child) { border-color: color-mix(in srgb, var(--edo-primary) 25%, var(--edo-border)); color: var(--edo-primary); background: var(--edo-primary-soft); }
 .apps-actions :deep(.ant-btn:disabled) { border-color: var(--edo-border); color: var(--edo-muted); background: var(--edo-surface-soft); }
-.apps-resource-switch { container: app-resources / inline-size; display: flex; gap: 4px; }
-.apps-resource-switch button { display: inline-flex; min-width: 0; min-height: 26px; align-items: center; gap: 4px; padding: 3px 6px; border: 1px solid transparent; border-radius: 6px; color: var(--edo-muted); background: var(--edo-surface-soft); cursor: pointer; font-size: 12px; white-space: nowrap; transition: color 160ms ease, background 160ms ease; }
+.apps-resource-switch { container: app-resources / inline-size; display: flex; flex-wrap: wrap; gap: 4px; }
+.apps-resource-switch button { display: inline-flex; min-width: 0; max-width: 100%; min-height: 26px; align-items: center; gap: 4px; padding: 3px 6px; border: 1px solid transparent; border-radius: 6px; color: var(--edo-muted); background: var(--edo-surface-soft); cursor: pointer; font-size: 12px; white-space: nowrap; transition: color 160ms ease, background 160ms ease; }
 .apps-resource-switch svg { flex: none; }
 .apps-resource-label { overflow: hidden; text-overflow: ellipsis; }
-.apps-domain-short, .apps-resource-switch:lang(en) .apps-domain-full { display: none; }
-.apps-resource-switch:lang(en) .apps-domain-short { display: block; }
+.apps-instance-count { flex: none; font-variant-numeric: tabular-nums; }
+.apps-instances-short, .apps-domain-short { display: none; }
 .apps-resource-switch button:hover, .apps-resource-switch button.is-selected { color: var(--edo-primary); background: var(--edo-primary-soft); }
 .apps-resource-switch button.is-selected { border-color: color-mix(in srgb, var(--edo-primary) 30%, var(--edo-border)); }
-@container app-resources (max-width: 168px) {
+@container app-resources (max-width: 265px) {
   .apps-resource-switch button { gap: 3px; padding-inline: 4px; }
   .apps-domain-full { display: none; }
   .apps-domain-short { display: block; }
 }
-@container app-resources (max-width: 114px) {
-  .apps-resource-switch svg { display: none; }
+@container app-resources (max-width: 385px) {
+  .apps-instances-full:lang(en), .apps-domain-full:lang(en) { display: none; }
+  .apps-instances-short:lang(en), .apps-domain-short:lang(en) { display: block; }
 }
-@container app-resources (max-width: 130px) {
-  .apps-resource-switch:lang(en) svg { display: none; }
+@container app-resources (max-width: 205px) {
+  .apps-instances-full { display: none; }
+  .apps-instances-short { display: block; }
+}
+@container app-resources (max-width: 180px) {
+  .apps-resource-switch svg { display: none; }
 }
 @container applications (max-width: 1280px) {
   .apps-table :deep(.ant-table-thead > tr > th),
@@ -125,14 +130,6 @@
   .apps-workflow-table .apps-history-trigger { padding-inline: 4px; gap: 2px; }
 }
 .application-deployment-list { --deployment-columns: minmax(0, 1fr) minmax(102px, .28fr) minmax(84px, .23fr) 145px 16px; }
-.instance-group-tabs.edo-segmented-tabs { max-width: calc(100% - 28px); margin: 10px 14px; overflow-x: auto; }
-.instance-group-tabs .edo-tab-item > span { max-width: 15em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.instance-group-edit {
-  display: inline-flex; gap: 5px; align-items: center; border: 0; padding: 2px 0; background: transparent;
-  font: inherit; color: var(--edo-primary); cursor: pointer; overflow-wrap: anywhere; text-align: start;
-}
-.instance-group-edit svg { flex: none; }
-.instance-group-edit:is(:hover,:focus-visible) { text-decoration: underline; }
 .application-instance-head {
   display: grid;
   grid-template-columns: minmax(0, 1fr) clamp(274px, 31%, 440px);
@@ -224,7 +221,6 @@
 .application-instance-facts:empty, .application-deployment-actions:empty, .application-deployment-details:not(:has(> :not(:empty))) { display: none; }
 .deployment-details-enter-active, .deployment-details-leave-active { transition: opacity 140ms ease; }
 .deployment-details-enter-from, .deployment-details-leave-to { opacity: 0; }
-.apps-instance-section .application-failed-deployments { margin: 0; padding: 12px 14px; border-top: 1px solid var(--edo-border); }
 @container application-instances (max-width: 640px) {
   .application-deployment-columns, .application-instance-labels { display: none; }
   .application-deployment-inline { padding: 0 10px 9px; }

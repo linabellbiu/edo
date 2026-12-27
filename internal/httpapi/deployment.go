@@ -7,12 +7,10 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"edo/internal/access"
-	"edo/internal/database"
 	"edo/internal/deployment"
 	"edo/internal/dockerengine"
 	"edo/internal/kube"
@@ -83,27 +81,6 @@ func (h deploymentHandler) locations(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"deployments": records})
-}
-
-func (h deploymentHandler) setLocationLabel(c *gin.Context) {
-	// 空串表示未命名或清除名称，缺少字段时无法核对修改前后的值。
-	var request struct {
-		Label         *string `json:"location_label" binding:"required"`
-		PreviousLabel *string `json:"previous_label" binding:"required"`
-	}
-	if err := c.ShouldBindJSON(&request); err != nil {
-		h.logger.WarnContext(c.Request.Context(), "部署位置名称参数无效", "operation", "deployment_location_label_bind",
-			"request_id", requestIDFrom(c), "deployment_id", c.Param("id"), "err", err)
-		writeError(c, http.StatusBadRequest, "invalid_location_label", "请提供部署位置的原名称和新名称")
-		return
-	}
-	actor, _ := currentUser(c)
-	ctx := deployment.WithLocationReader(c.Request.Context(), actor)
-	if err := h.service.SetLocationLabel(ctx, c.Param("id"), *request.Label, *request.PreviousLabel); err != nil {
-		h.writeRuntimeError(c, "deployment_location_label_update", err)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"location_label": strings.TrimSpace(*request.Label)})
 }
 
 func (h deploymentHandler) rollback(c *gin.Context) {
@@ -277,20 +254,10 @@ func (h deploymentHandler) writeRuntimeError(c *gin.Context, operation string, e
 	message := "部署实例运行操作失败"
 	if operation == "deployment_runtime_state" || operation == "deployment_location_observation" {
 		message = "读取部署实例运行状态失败"
-	} else if operation == "deployment_location_label_update" {
-		message = "修改部署位置名称失败"
 	}
 	h.logger.Warn(message, "operation", operation, "request_id", requestIDFrom(c),
 		"deployment_id", c.Param("id"), "container_id", c.Param("container_id"), "err", err)
 	switch {
-	case errors.Is(err, deployment.ErrInvalidLocationLabel):
-		writeError(c, http.StatusBadRequest, "invalid_location_label", deployment.ErrInvalidLocationLabel.Error())
-	case errors.Is(err, deployment.ErrLocationLabelConflict):
-		writeError(c, http.StatusConflict, "location_label_conflict", deployment.ErrLocationLabelConflict.Error())
-	case errors.Is(err, deployment.ErrLocationLabelSave):
-		writeError(c, http.StatusInternalServerError, "location_label_save_failed", deployment.ErrLocationLabelSave.Error())
-	case operation == "deployment_location_label_update" && errors.Is(err, database.ErrProjectScope):
-		writeError(c, http.StatusForbidden, "permission_denied", "没有执行此操作的权限")
 	case errors.Is(err, deployment.ErrRuntimeUsageMinutes):
 		writeError(c, http.StatusBadRequest, "invalid_usage_minutes", deployment.ErrRuntimeUsageMinutes.Error())
 	case errors.Is(err, deployment.ErrContainerControlBusy):

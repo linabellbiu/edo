@@ -144,26 +144,6 @@ export function selectCurrentDeploymentInstances<T extends InstanceRecord>(
   })
 }
 
-export function selectLatestFailedDeploymentAttempts<T extends InstanceRecord>(
-  applicationID: string,
-  records: T[],
-  relatedRunIDs: Set<string>,
-  currentPlanIDs: Set<string>,
-  plans: InstancePlan[],
-): T[] {
-  const plansByTarget = new Map(plans.map(plan => [JSON.stringify([plan.id, plan.deployment_target?.id]), plan]))
-  const seen = new Set<string>()
-  return [...records].sort(compareNewestFirst).filter(record => {
-    const related = record.application_id ? record.application_id === applicationID : relatedRunIDs.has(record.pipeline_run_id || '')
-    const planID = record.deployment_plan_id || ''
-    if (!related || !record.pipeline_run_id || !currentPlanIDs.has(planID)) return false
-    const key = JSON.stringify([applicationID, planID, record.target_id])
-    if (seen.has(key) || !matchesTarget(record, plansByTarget.get(JSON.stringify([planID, record.target_id])))) return false
-    seen.add(key)
-    return record.status === 'failed' && !record.runtime_deleted_at
-  })
-}
-
 export function applicationDeploymentLocations<T extends InstanceRecord>(applicationID: string, records: T[], runIDs: Set<string>,
   plans: InstancePlan[], current: T[], unresolvedPlans: Set<string>) {
   const configured = new Map<string, { plan: InstancePlan; sources: Set<string> }>()

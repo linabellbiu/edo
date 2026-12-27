@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { retainCurrentDeploymentState, selectCurrentDeploymentInstances, selectLatestFailedDeploymentAttempts } from '../src/utils/deploymentInstances.ts'
+import { retainCurrentDeploymentState, selectCurrentDeploymentInstances } from '../src/utils/deploymentInstances.ts'
 
 const target = { id: 'target', platform: 'docker', host_id: 'host', environment_id: 'env', runtime_id: 'docker' }
 const plans = [{ id: 'plan', kind: 'docker', deployment_target: target }]
@@ -86,16 +86,16 @@ test('两个当前部署方案各自保留一条最新实例', () => {
   assert.deepEqual(new Set(selected.map(item => item.id)), new Set(['one', 'two']))
 })
 
-test('最新 K8s 失败尝试独立展示，成功回退或后续排队后不复活旧失败', () => {
+test('K8s 只展示最近成功的部署或回退实例，忽略失败及排队记录', () => {
   const kubeTarget = { ...target, platform: 'kubernetes', runtime_id: 'cluster', namespace: 'test', workload_name: 'api' }
   const kubePlans = [{ id: 'plan', kind: 'kubernetes', deployment_target: kubeTarget }]
   const success = record('success', { ...kubeTarget, id: 'success', target_id: 'target' })
   const failed = record('failed', { ...kubeTarget, id: 'failed', target_id: 'target', status: 'failed', created_at: '2026-09-08T04:43:00Z' })
-  const select = records => selectLatestFailedDeploymentAttempts('app', records, new Set(), new Set(['plan']), kubePlans)
-  assert.deepEqual(select([success, failed]).map(item => item.id), ['failed'])
-  assert.deepEqual(select([success, failed, { ...success, id: 'rollback', created_at: '2026-09-08T04:44:00Z' }]), [])
-  assert.deepEqual(select([success, failed, { ...failed, id: 'queued', status: 'queued', created_at: '2026-09-08T04:44:00Z' }]), [])
+  const select = records => current(records, { plans: kubePlans }).map(item => item.id)
+  assert.deepEqual(select([success, failed]), ['success'])
+  assert.deepEqual(select([success, failed, { ...success, id: 'rollback', created_at: '2026-09-08T04:44:00Z' }]), ['rollback'])
+  assert.deepEqual(select([success, failed, { ...failed, id: 'queued', status: 'queued', created_at: '2026-09-08T04:44:00Z' }]), ['success'])
   assert.deepEqual(select([{ ...failed, application_id: 'other' }]), [])
   assert.deepEqual(select([{ ...failed, namespace: 'old-location' }]), [])
-  assert.deepEqual(selectLatestFailedDeploymentAttempts('app', [failed], new Set(), new Set(), kubePlans), [])
+  assert.deepEqual(current([failed], { plans: kubePlans, planIDs: new Set() }), [])
 })

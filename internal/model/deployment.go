@@ -129,7 +129,7 @@ type DeploymentRecord struct {
 
 func (DeploymentRecord) TableName() string { return "deployment_records" }
 
-// DeploymentLocationLabel 按应用内的实际部署位置共享名称，不修改已冻结的发布记录。
+// DeploymentLocationLabel 仅保留历史迁移与存量数据的身份校验，部署实例不再读写此表。
 type DeploymentLocationLabel struct {
 	RowID         uint64    `gorm:"column:id;primaryKey;autoIncrement"`
 	ID            string    `gorm:"column:uuid;type:varchar(36);not null;uniqueIndex"`

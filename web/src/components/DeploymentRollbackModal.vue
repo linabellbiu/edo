@@ -12,7 +12,7 @@ import { rollbackConfirmation, rollbackImageLabel, rollbackImagePair, rollbackIn
 
 type RollbackHistoryRecord = RollbackRecord & {
   image_display?: string; expected_image_id?: string; created_at?: string; commit_message?: string; namespace?: string; workload_name?: string; container_name?: string; runtime_id?: string
-  target_id?: string; application_id?: string; kubernetes_uid?: string; platform?: string; location_label?: string
+  target_id?: string; application_id?: string; kubernetes_uid?: string; platform?: string
 }
 const props = defineProps<{ open: boolean; sourceID: string; records: RollbackHistoryRecord[]; canExecute: boolean }>()
 const emit = defineEmits<{ 'update:open': [value: boolean]; accepted: [record: RollbackRecord]; completed: [record: RollbackRecord] }>()
@@ -106,15 +106,12 @@ const comparisons = computed(() => {
 const context = computed(() => {
   const p = preview.value
   if (!p) return []
-  const label = sourceRecord.value?.location_label
-  const group = label ? [['group', label]] : []
-  if (isStack.value) return [...group, ['runtime', p.runtime_name], ['stackProject', p.stack_project]]
+  if (isStack.value) return [['runtime', p.runtime_name], ['stackProject', p.stack_project]]
   if (isDocker.value) return [
-    ...group,
     ['runtime', p.runtime_name || p.runtime_id],
     p.compose_service ? ['composeService', p.compose_service] : ['dockerContainer', p.workload_name || p.container_name],
   ]
-  return [...group, ['cluster', p.cluster_name || p.runtime_id], ['namespace', p.namespace], ['workload', p.workload_name], ['container', p.container_name]]
+  return [['cluster', p.cluster_name || p.runtime_id], ['namespace', p.namespace], ['workload', p.workload_name], ['container', p.container_name]]
 })
 function pickRollback(entry: HistoryEntry) {
   if (!entry.rollbackable || entry.id !== previous.value?.id || !canRollback.value) return

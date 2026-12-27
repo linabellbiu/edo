@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs'
 import ts from 'typescript'
 import {v5 as uuidv5} from 'uuid'
 import {ownsProjectApplication} from '../src/utils/applicationProject.ts'
-import {applicationDeploymentLocations,deploymentHostNodeID,kubernetesInstancePlan,selectCurrentDeploymentInstances,selectLatestFailedDeploymentAttempts,workflowDeploymentIDs} from '../src/utils/deploymentInstances.ts'
+import {applicationDeploymentLocations,deploymentHostNodeID,kubernetesInstancePlan,selectCurrentDeploymentInstances,workflowDeploymentIDs} from '../src/utils/deploymentInstances.ts'
 const source=readFileSync(new URL('../src/views/DevOpsView.vue',import.meta.url),'utf8')
 const code=source.slice(source.indexOf('function applicationInstanceScope('),source.indexOf('\nconst applicationCards='))
 const transpiled=ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText
@@ -108,20 +108,22 @@ test('更换主机、库方案集群或任务内集群时，待部署、失败�
    assert.deepEqual(current.map(row=>row.id),currentID?[currentID]:[])
    assert.deepEqual(view.history.map(row=>row.id),['old'])
    assert.deepEqual(view.waiting.map(row=>row.attempt?.status||'pending'),waitingStatus?[waitingStatus]:[])
-   assert.deepEqual(selectLatestFailedDeploymentAttempts(app.id,records,new Set(),ids,plans).map(row=>row.id),waitingStatus==='failed'?['failed']:[])
+   assert.deepEqual(view.waiting.filter(row=>row.attempt?.status==='failed').map(row=>row.attempt.id),waitingStatus==='failed'?['failed']:[])
   }
  }
 })
 
-test('通用 Kubernetes 方案按流水线任务解析部署实例和失败记录',()=>{
+test('通用 Kubernetes 方案按流水线任务解析当前实例，后续失败不重复展示',()=>{
  const configured=kubeApp({plan_snapshot:{kind:'kubernetes'},deployment_target:kubeTarget})
  const success={...kubeRecord,id:'kube-success'}
  const older={...success,id:'kube-older',created_at:'2026-11-07T00:00:00Z'}
  const failed={...success,id:'kube-failed',status:'failed',created_at:'2026-11-09T00:00:00Z'}
  const records=[older,success,failed]
- const {plans,ids}=scope(configured,records,[kubePlan])
+ const {plans,unresolved}=scope(configured,records,[kubePlan])
  assert.deepEqual(instances(configured,records,[kubePlan]).map(item=>item.id),['kube-success'])
- assert.deepEqual(selectLatestFailedDeploymentAttempts(app.id,records,new Set(),ids,plans).map(item=>item.id),['kube-failed'])
+ const view=applicationDeploymentLocations(app.id,records,new Set(),plans,instances(configured,records,[kubePlan]),unresolved)
+ assert.deepEqual(view.waiting,[])
+ assert.deepEqual(view.history,[])
  assert.deepEqual(instances(kubeApp({deployment_target:kubeTarget},'deploy-other'),records,[kubePlan]),[])
  assert.deepEqual(instances(configured,records,[]),[])
  assert.deepEqual(instances(configured,[{...success,application_id:'other-app'}],[kubePlan]),[])

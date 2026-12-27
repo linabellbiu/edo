@@ -47,11 +47,10 @@ if (showDeployments) {
   } }] }]
 }
 if (showDeployments && new URLSearchParams(location.search).has('multi')) {
-  for (const record of records) record.location_label = 'A 测试'
   const target = { platform: 'docker', host_id: 'edge', runtime_id: 'docker', workload_name: 'demo' }
   const docker = workflowDeploymentIDs(flow.id, 'container')
   flow.stages[0].tasks.push({ id: 'container', type: 'deploy', config: { inline_deployment_plan: { kind: 'docker', deployment_target: target } } })
-  records.push({ ...target, location_label: 'B 测试', id: 'preview-container', application_id: app.id, pipeline_run_id: runs[0].id, deployment_plan_id: docker.planID,
+  records.push({ ...target, id: 'preview-container', application_id: app.id, pipeline_run_id: runs[0].id, deployment_plan_id: docker.planID,
     target_id: docker.targetID, deployment_plan_kind: 'docker', status: 'succeeded', created_at: at(40), image: images[1] })
 }
 if (showDeployments && new URLSearchParams(location.search).has('shared-host')) {
@@ -63,7 +62,7 @@ if (showDeployments && new URLSearchParams(location.search).has('shared-host')) 
     const ids = workflowDeploymentIDs(flow.id, name)
     tasks.push({ id: name, type: 'deploy', config: { inline_deployment_plan: { kind: 'docker', deployment_target: target } } })
     records.push({ ...target, id: name, application_id: app.id, pipeline_run_id: runs[0].id, deployment_plan_id: ids.planID, target_id: ids.targetID,
-      workflow_name: flow.name, task_name: '部署 ' + name, location_label: index ? 'B 测试' : 'A 测试',
+      workflow_name: flow.name, task_name: '部署 ' + name,
       deployment_plan_kind: 'docker', status: 'succeeded', created_at: at(8 + index), image: images[index] })
   }
 }

@@ -47,7 +47,7 @@ interface Preview {
 }
 const props = defineProps<{
   applicationID: string
-  instances: { id: string; location_label?: string }[]
+  instances: { id: string }[]
   workflows: { id: string; name: string; is_active: boolean }[]
   canPromote: boolean
   canRollback: boolean
@@ -58,7 +58,7 @@ const rows = ref<Version[]>([]), before = ref(0), loading = ref(false), error = 
 const selected = ref<string[]>([]), comparing = ref(false)
 const source = ref<Version>(), workflowID = ref<string>(), preview = ref<Preview>()
 const checking = ref(false), submitting = ref(false), promotionError = ref('')
-const current = computed(() => new Map(props.instances.map(item => [item.id, item.location_label])))
+const current = computed(() => new Set(props.instances.map(item => item.id)))
 const workflows = computed(() => props.workflows.filter(item => item.is_active).map(item => ({label:item.name,value:item.id})))
 const base = computed(() => '/applications/' + encodeURIComponent(props.applicationID) + '/versions')
 const compareRows = computed(() => selected.value.flatMap(id => rows.value.filter(row => row.id === id)))
@@ -68,16 +68,12 @@ onBeforeUnmount(() => {
   listing?.abort()
   checkingTarget?.abort()
 })
-function location(row:Version) {
-  return [row.target_name || row.target_id, row.namespace, row.workload_name, row.container_name, row.compose_service].filter(Boolean).join(' / ')
-}
-// 自定义分组只修饰当前实例，不参与历史版本的目标差异比较。
 function displayLocation(row:Version) {
-  return [current.value.get(row.id), location(row)].filter(Boolean).join(' / ')
+  return [row.target_name || row.target_id, row.namespace, row.workload_name, row.container_name, row.compose_service].filter(Boolean).join(' / ')
 }
 function facts(row:Version) {
   return {
-    部署位置: location(row), 主机或集群: row.host_id || row.runtime_id, 流水线: row.workflow_name,
+    部署位置: displayLocation(row), 主机或集群: row.host_id || row.runtime_id, 流水线: row.workflow_name,
     流水线修订号: row.workflow_revision, 代码来源: row.ref, 提交: row.commit_sha,
     制品: row.artifact_name, 制品摘要: row.digest, 发布镜像: row.image, 上一镜像: row.previous_image,
   }
