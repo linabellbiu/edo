@@ -11,6 +11,35 @@ import (
 	"edo/internal/model"
 )
 
+func TestLocationLabelSeparatesDepartmentsOnSharedHost(t *testing.T) {
+	s, db, endpoint := newDeploymentTestService(t)
+	shared := LocationRecord{HostName: "共享主机", DeploymentRecord: model.DeploymentRecord{
+		ProjectID: "project", ApplicationID: "app", DeploymentPlanID: "plan", TargetID: "target",
+		HostID: dockerTestHostID, RuntimeID: endpoint, Platform: model.DeploymentDocker, ContainerName: "api",
+	}}
+	// 只改变归属部门，验证共用主机甚至目标相同时也不能串用位置名称。
+	rows := []LocationRecord{shared, shared, shared}
+	rows[0].DepartmentID, rows[1].DepartmentID, rows[2].DepartmentID = "dept-a", "dept-b", "dept-c"
+	for i, label := range []string{"A 测试", "B 测试"} {
+		row := rows[i]
+		if err := db.Create(&model.DeploymentLocationLabel{
+			ID: row.locationLabelID(), DepartmentID: row.DepartmentID, ProjectID: row.ProjectID,
+			ApplicationID: row.ApplicationID, Label: label,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range rows {
+		rows[i].HostName = "改名后的共享主机"
+	}
+	if err := s.attachLocationLabels(t.Context(), rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows[0].LocationLabel != "A 测试" || rows[1].LocationLabel != "B 测试" || rows[2].LocationLabel != "" {
+		t.Fatal("共用主机的不同部门应各自显示位置，未设置时保持为空")
+	}
+}
+
 func TestLocationLabelFollowsActualPositionAcrossReleases(t *testing.T) {
 	s, db, endpoint := newDeploymentTestService(t)
 	must := func(err error) {

@@ -1017,19 +1017,20 @@ test('被分配应用在当前项目不可管理域名，自有应用需同时�
   assert.equal(state.canManageDomain(app),false)
 })
 
-async function groupedApplication() {
+async function groupedApplication({ sharedHost = false } = {}) {
   const context = harness({logsAllowed:false}), {state,auth} = context
   auth.user = {id:'user',project_id:'project-a'}
   auth.authorizationReady = true
   const app = state.applications.value[0], flow = app.workflows[0]
   const tasks = [], records = []
   for (const [index, name] of ['A', 'B'].entries()) {
-    const target = { platform:'docker', host_id:'host-'+name, runtime_id:'runtime-'+name }
+    const host = sharedHost ? 'shared' : name
+    const target = { platform:'docker', host_id:'host-'+host, runtime_id:'runtime-'+host }
     const {planID,targetID} = instances.workflowDeploymentIDs(flow.id,name)
     tasks.push({id:name,type:'deploy',config:{inline_deployment_plan:{kind:'docker',deployment_target:target}}})
     records.push({...target, id:'instance-'+name, row_id:2-index, application_id:app.id, pipeline_run_id:'run',
       deployment_plan_id:planID, target_id:targetID, deployment_plan_kind:'docker', container_name:name, status:'succeeded',
-      host_name:'主机'+name, location_label:name+' 测试'})
+      host_name:'主机'+host, location_label:name+' 测试'})
   }
   flow.stages = [{tasks}]
   await state.resourceReaders.applications()
@@ -1039,10 +1040,11 @@ async function groupedApplication() {
   return context
 }
 
-test('自定义分组同时保留实际主机，筛选和搜索不会混入其他位置', async () => {
+test('部署位置只展示自定义分组和实例数，实际主机独立展示且受读取权限限制', async () => {
   const {state,auth} = await groupedApplication()
-  assert.equal(state.applicationDrawerCard.value.location.name,'A 测试 / B 测试')
-  assert.equal(state.applicationDrawerCard.value.location.hint,'A 测试 / 主机A / A\nB 测试 / 主机B / B')
+  assert.deepEqual(state.applicationDrawerCard.value.location.groups,[{label:'A 测试',count:1},{label:'B 测试',count:1}])
+  assert.equal(state.applicationDrawerCard.value.location.hint,'A 测试 (1)\nB 测试 (1)')
+  assert.deepEqual(state.instanceContext(state.drawerInstances.value[0]),['A','applicationWorkspace.host 主机A'])
   state.instanceGroup.value = 'B 测试'
   assert.deepEqual(state.filteredInstances.value.map(item=>item.id),['instance-B'])
   state.applicationSearch.value = 'B 测试'
@@ -1050,6 +1052,21 @@ test('自定义分组同时保留实际主机，筛选和搜索不会混入其�
   auth.canAny = codes => !codes.includes('deployment.read')
   assert.deepEqual(state.visibleApplicationCards.value,[])
   assert.deepEqual(state.instanceGroups.value,[])
+})
+
+test('同一主机上的实例按业务位置分别统计，主机改名或位置清空不改变归属', async () => {
+  const {state} = await groupedApplication({sharedHost:true})
+  const location = () => state.applicationCards.value[0].location
+  assert.deepEqual(location().groups,[{label:'A 测试',count:1},{label:'B 测试',count:1}])
+  state.locationHosts.value = [{id:'host-shared',name:'共用服务器'}]
+  assert.equal(location().hint,'A 测试 (1)\nB 测试 (1)')
+  assert.deepEqual(state.drawerInstances.value.map(row => state.infrastructureName(row)),['共用服务器','共用服务器'])
+  state.deployments.value[1].location_label = ''
+  state.deployments.value[1].target_name = '不能用目标名称代替位置'
+  assert.deepEqual(location().groups,[{label:'A 测试',count:1},{label:'',count:1}])
+  assert.equal(location().hint,'A 测试 (1)\napplicationWorkspace.group.none (1)')
+  state.instanceGroup.value = ''
+  assert.deepEqual(state.filteredInstances.value.map(row=>row.id),['instance-B'])
 })
 
 test('分组写入固定项目和实例，可共用、清空，重复点击只发一次', async () => {
@@ -1109,7 +1126,9 @@ test('应用的部署位置保留最近成功实例，最新失败、重复发�
   state.resourceReady.value.deployments = true
   state.locationHosts.value = [{ id: 'host', name: '主机 A' }]
   assert.deepEqual(card().deploymentInstances.map(item => item.id), ['success'])
-  assert.deepEqual(card().location, { name: '主机 A', detail: 'sample', cluster: false, hint: '主机 A / sample' })
+  assert.deepEqual(card().location, { groups:[{label:'',count:1}], hint:'applicationWorkspace.group.none (1)' })
+  assert.deepEqual(state.instanceResources(card().deploymentInstances[0]),['sample'])
+  assert.equal(state.infrastructureName(card().deploymentInstances[0]),'主机 A')
   auth.canAny = codes => !codes.includes('deployment.read')
   assert.equal(card().location, undefined)
   assert.equal(requests.length, 0)

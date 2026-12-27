@@ -218,7 +218,8 @@ export const messages = {
     },
     applicationWorkspace: {
       create: '新建应用', search: '搜索应用、仓库、流水线或部署位置', filterLabel: '筛选应用', instanceCount: '{count} 个实例', notDeployed: '未部署',
-      group: { title: '实例分组', label: '分组', all: '全部', none: '未分组', edit: '设置分组', placeholder: '输入或选择分组名称', invalid: '最多 40 个字符，不可包含换行或控制字符', save: '保存', cancel: '取消' },
+      group: { title: '实例位置', label: '位置', all: '全部', none: '未分组', edit: '设置位置', placeholder: '输入或选择位置名称', invalid: '最多 40 个字符，不可包含换行或控制字符', save: '保存', cancel: '取消' },
+      host: '主机', cluster: '集群', instance: '实例',
       resizeColumn: '拖动或按左右键调整列宽，双击或按 Home 恢复默认', environmentVariables: '配置', environmentConfiguration: '配置',
       filters: { all: '全部应用', running: '进行中', inactive: '已停用' },
       columns: { application: '应用', location: '部署位置', resources: '关联资源', actions: '操作', status: '启用状态', source: '触发规则', template: '绑定方案', tasks: '任务构成', runTime: '运行时间' },
@@ -537,7 +538,8 @@ export const messages = {
     },
     applicationWorkspace: {
       create: 'New application', search: 'Search apps, repos, pipelines or locations', filterLabel: 'Filter applications', instanceCount: '{count} instances', notDeployed: 'Not deployed',
-      group: { title: 'Instance group', label: 'Group', all: 'All', none: 'Ungrouped', edit: 'Set group', placeholder: 'Enter or select a group name', invalid: 'Use up to 40 characters without line breaks or control characters', save: 'Save', cancel: 'Cancel' },
+      group: { title: 'Instance location', label: 'Location', all: 'All', none: 'Ungrouped', edit: 'Set location', placeholder: 'Enter or select a location name', invalid: 'Use up to 40 characters without line breaks or control characters', save: 'Save', cancel: 'Cancel' },
+      host: 'Host', cluster: 'Cluster', instance: 'Instance',
       resizeColumn: 'Drag or use the arrow keys to resize. Double-click or press Home to reset.', environmentVariables: 'Config', environmentConfiguration: 'Configuration',
       filters: { all: 'All applications', running: 'In progress', inactive: 'Disabled' },
       columns: { application: 'Application', location: 'Location', resources: 'Resources', actions: 'Actions', status: 'Enabled', source: 'Trigger rules', template: 'Linked template', tasks: 'Tasks', runTime: 'Run time' },

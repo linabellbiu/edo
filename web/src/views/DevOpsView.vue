@@ -696,7 +696,7 @@ const searchedApplicationCards=computed(()=>{
  return applicationCards.value.filter(card=>!query||[
   card.application.name,card.application.description,...(applicationDomains.value[card.application.id]?.bindings??[]).map(item=>item.name),
   card.repository?.name,...card.workflowSummaries.map(item=>item.workflow.name),
-  ...(card.location?card.deploymentInstances.flatMap(record=>[record.location_label,...recordLocation(record)]):[]),
+  ...(card.location?card.deploymentInstances.flatMap(record=>[instanceLocationName(record.location_label),...instanceResources(record)]):[]),
  ].some(value=>value?.toLocaleLowerCase().includes(query)))
 })
 const applicationFilters=computed(()=>APPLICATION_STATUS_FILTERS.map(key=>({key,label:t(`applicationWorkspace.filters.${key}`),count:searchedApplicationCards.value.filter(card=>matchesApplicationFilter(card,key)).length})))
@@ -845,47 +845,40 @@ function deploymentKind(record:DeploymentRecord){
 function deploymentKindLabel(record:DeploymentRecord){return record.deployment_plan_kind==='compose_stack'?'Docker Compose':t(`applicationCard.deploymentKind.${deploymentKind(record)}`)}
 function usesProjectDocker(record:DeploymentRecord){return !record.shared_read_only&&deploymentKind(record)==='docker'}
 function deploymentInstanceName(record:DeploymentRecord){return record.container_name||record.compose_service||record.workload_name||record.target_name||t('applicationCard.unknownInstance')}
-function locationParts(target:NonNullable<InstancePlan['deployment_target']>,resource?:string,hostName?:string,fallback=''){
- const parts=target.platform==='kubernetes'
-  ? [clustersByID.value.get(target.runtime_id||'')||target.runtime_id,target.namespace,target.workload_name]
-  : [hostsByID.value.get(target.host_id||'')||hostName||target.host_id||target.runtime_id,resource]
- const visible=parts.filter((value):value is string=>Boolean(value))
- return visible.length?visible:[fallback]
+function infrastructureName(target:NonNullable<InstancePlan['deployment_target']>,snapshotName?:string){
+ return target.platform==='kubernetes'?clustersByID.value.get(target.runtime_id||'')||target.runtime_id:
+  hostsByID.value.get(target.host_id||'')||snapshotName||target.host_id||target.runtime_id
 }
-function recordLocation(record:DeploymentRecord){
- const name=record.compose_project||(record.deployment_plan_kind==='compose_stack'?deploymentRuntimeStates.value[record.id]?.name:record.compose_service||record.workload_name)
- return locationParts(record,name,record.host_name,deploymentInstanceName(record))
+function targetInfrastructure(target:NonNullable<InstancePlan['deployment_target']>,snapshotName?:string){
+ const name=infrastructureName(target,snapshotName)
+ return name?t(target.platform==='kubernetes'?'applicationWorkspace.cluster':'applicationWorkspace.host')+' '+name:''
 }
-function applicationPlace(record:DeploymentRecord){
- const cluster=record.platform==='kubernetes'
- const place=cluster?clustersByID.value.get(record.runtime_id):hostsByID.value.get(record.host_id)||record.host_name
- const name=place||record.target_name||deploymentKindLabel(record)
- const detail=cluster?record.namespace:record.compose_project||record.compose_service||record.container_name||record.workload_name
- return {name,detail:detail||deploymentKindLabel(record),cluster}
+function instanceResources(record:DeploymentRecord){
+ const stack=record.deployment_plan_kind==='compose_stack'
+ const project=record.compose_project||(stack?deploymentRuntimeStates.value[record.id]?.name:'')
+ const parts=record.platform==='kubernetes'?[record.workload_name,record.namespace]:
+  [project,record.compose_service||record.container_name||record.workload_name]
+ const resources=parts.filter((value):value is string=>Boolean(value))
+ return resources.length?resources:[record.task_name||t('applicationCard.unknownInstance')]
 }
+function instanceContext(record:DeploymentRecord){
+ return [...instanceResources(record),targetInfrastructure(record,record.host_name)].filter(Boolean)
+}
+function instanceLocationName(label?:string){return label||t('applicationWorkspace.group.none')}
+// 位置由用户按实例指定。同一台主机可被多个部门用于不同业务。
 function applicationLocation(records:DeploymentRecord[]){
- const places=records.slice(0,5).map(applicationPlace)
- const hint=places.map(({name,detail},index)=>[records[index].location_label,name,name===detail?'':detail].filter(Boolean).join(' / '))
- if(records.length>5)hint.push('…')
- const labels=[...new Set(records.map(record=>record.location_label||''))]
- if(labels.some(Boolean)){
-  const names=labels.map(label=>label||t('applicationWorkspace.group.none'))
-  const hosts=[...new Set(places.map(place=>place.name))]
-  return {name:names.slice(0,3).join(' / ')+(names.length>3?'…':''),detail:hosts.join(' / '),cluster:false,grouped:true,hint:hint.join('\n')}
- }
- return {...places[0],hint:hint.join('\n')}
-}
-// 分组只筛选当前成功实例，保留真实位置和发布记录的身份。
-const instanceGroup=ref<string>()
-const drawerInstances=computed(()=>canReadDeployments.value?applicationDrawerCard.value?.deploymentInstances||[]:[])
-const instanceGroups=computed(()=>{
  const counts=new Map<string,number>()
- for(const record of drawerInstances.value){
+ for(const record of records){
   const label=record.location_label||''
   counts.set(label,(counts.get(label)||0)+1)
  }
- return Array.from(counts,([label,count])=>({label,count}))
-})
+ const groups=Array.from(counts,([label,count])=>({label,count}))
+ const hint=groups.map(group=>instanceLocationName(group.label)+' ('+group.count+')').join('\n')
+ return {groups,hint}
+}
+const instanceGroup=ref<string>()
+const drawerInstances=computed(()=>canReadDeployments.value?applicationDrawerCard.value?.deploymentInstances||[]:[])
+const instanceGroups=computed(()=>applicationDrawerCard.value?.location?.groups||[])
 const groupOptions=computed(()=>instanceGroups.value.filter(group=>group.label).map(group=>({value:group.label})))
 const filteredInstances=computed(()=>instanceGroup.value===undefined?drawerInstances.value:
  drawerInstances.value.filter(record=>(record.location_label||'')===instanceGroup.value))
@@ -3240,17 +3233,17 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
       </a-tooltip>
       <template v-else-if="column.key==='location'">
         <button v-if="canReadDeployments" type="button" class="apps-location" :title="card.location?.hint"
-          :aria-label="[t('applicationCard.deploymentInstances'),card.application.name,card.location?.name,card.location?.detail,card.location?card.deploymentInstances.length:''].filter(Boolean).join(' ')"
+          :aria-label="[t('applicationCard.deploymentInstances'),card.application.name,card.location?.hint].filter(Boolean).join(' ')"
           :aria-expanded="applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='deployments'"
           :aria-controls="applicationDetailsOpen(card.application.id)?`application-details-${card.application.id}`:undefined"
           @click="toggleApplicationDetails(card,'deployments')">
           <template v-if="card.location">
-            <span class="apps-location-name">
-              <Layers3 v-if="card.location.cluster||card.location.grouped" :size="14" aria-hidden="true"/><Server v-else :size="14" aria-hidden="true"/>
-              <span>{{ card.location.name }}</span>
-              <span v-if="card.deploymentInstances.length>1" class="apps-count">{{ t('applicationWorkspace.instanceCount',{count:card.deploymentInstances.length}) }}</span>
+            <span v-for="(group,index) in card.location.groups.slice(0,2)" :key="group.label" class="apps-location-name">
+              <Layers3 :size="14" aria-hidden="true"/>
+              <span :class="{'apps-time':!group.label}">{{ instanceLocationName(group.label) }}</span>
+              <span v-if="card.deploymentInstances.length>1" class="apps-count" :aria-label="t('applicationWorkspace.instanceCount',{count:group.count})">{{ group.count }}</span>
+              <span v-if="index===1&&card.location.groups.length>2" class="apps-time">+{{ card.location.groups.length-2 }}</span>
             </span>
-            <span v-if="card.location.detail!==card.location.name" class="apps-cell-ellipsis">{{ card.location.cluster?'K8s / ':'' }}{{ card.location.detail }}</span>
           </template>
           <span v-else class="apps-time">{{ card.countReady?t('applicationWorkspace.notDeployed'):'—' }}</span>
         </button>
@@ -3366,12 +3359,12 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
             <button type="button" class="edo-tab-item" :aria-pressed="instanceGroup===undefined" @click="instanceGroup=undefined">{{ t('applicationWorkspace.group.all') }} ({{ drawerInstances.length }})</button>
             <button v-for="group in instanceGroups" :key="group.label" type="button" class="edo-tab-item"
               :aria-pressed="instanceGroup===group.label" @click="instanceGroup=group.label">
-              <span :title="group.label">{{ group.label||t('applicationWorkspace.group.none') }}</span> ({{ group.count }})
+              <span :title="group.label">{{ instanceLocationName(group.label) }}</span> ({{ group.count }})
             </button>
           </div>
           <div class="application-instance-head application-instance-labels" aria-hidden="true">
             <div class="application-deployment-columns">
-              <span>实例 / 运行位置</span><span>类型</span><span>状态</span><span>部署时间</span>
+              <span>{{ t('applicationWorkspace.instance') }}</span><span>类型</span><span>状态</span><span>部署时间</span>
             </div>
             <span class="application-usage-label">{{ t('applicationCard.usageTitle') }}</span>
           </div>
@@ -3382,7 +3375,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
               <span class="application-deployment-identity">
                 <span class="application-instance-icon" aria-hidden="true"><Box v-if="deploymentKind(record)==='docker'||deploymentKind(record)==='compose'"/><Layers3 v-else-if="deploymentKind(record)==='kubernetes'"/><Server v-else/></span>
                 <span class="application-instance-name">
-                  <strong class="edo-meta"><span v-for="(place,index) in recordLocation(record)" :key="index" :class="{'edo-tag':index>0}">{{ place }}</span></strong>
+                  <strong class="edo-meta"><span v-for="(place,index) in instanceResources(record)" :key="index" :class="{'edo-tag':index>0}">{{ place }}</span></strong>
                   <span v-if="recordSource(card,record)">{{ recordSource(card,record) }}</span>
                 </span>
               </span>
@@ -3392,7 +3385,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
               <ChevronDown v-if="deploymentDetailsAvailable(record)" :class="{expanded:deploymentDetailsOpen(record)}" aria-hidden="true"/>
             </component>
               <ApplicationInstanceUsage
-                :key="resourceScopeKey()+record.id" :instance="recordLocation(record).join(' / ')"
+                :key="resourceScopeKey()+record.id" :instance="[instanceLocationName(record.location_label),...instanceContext(record)].join(' / ')"
                 :user-id="auth.user?.id" :project-id="planExecutionSelectedProject"
                 :usage="deploymentRuntimeStates[record.id]?.usage"
                 :snapshot="deploymentRuntimeSnapshots[record.id]"
@@ -3403,16 +3396,20 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
             </div>
             <div class="application-deployment-inline">
               <dl class="application-instance-meta">
-                <div v-if="record.location_label||canGroupInstance(record)">
-                  <dt v-if="record.location_label">{{ t('applicationWorkspace.group.label') }}</dt>
+                <div>
+                  <dt>{{ t('applicationWorkspace.group.label') }}</dt>
                   <dd>
                     <button v-if="canGroupInstance(record)" type="button" class="instance-group-edit"
-                      :aria-label="[t('applicationWorkspace.group.edit'),record.location_label,...recordLocation(record)].filter(Boolean).join(' / ')"
+                      :aria-label="[t('applicationWorkspace.group.edit'),record.location_label,...instanceContext(record)].filter(Boolean).join(' / ')"
                       @click="editInstanceGroup(record)">
                       {{ record.location_label||t('applicationWorkspace.group.edit') }} <Pencil :size="12" aria-hidden="true"/>
                     </button>
-                    <span v-else>{{ record.location_label }}</span>
+                    <span v-else>{{ instanceLocationName(record.location_label) }}</span>
                   </dd>
+                </div>
+                <div v-if="infrastructureName(record,record.host_name)">
+                  <dt>{{ t(record.platform==='kubernetes'?'applicationWorkspace.cluster':'applicationWorkspace.host') }}</dt>
+                  <dd>{{ infrastructureName(record,record.host_name) }}</dd>
                 </div>
                 <div v-if="usesProjectDocker(record)||(!record.shared_read_only&&deploymentRuntimeStates[record.id]?.services?.length)">
                   <dt>镜像架构</dt>
@@ -3463,7 +3460,11 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
         <p v-else-if="!card.locations.waiting.length&&!card.locations.history.length" class="apps-empty-inline">{{ card.countReady?t('applicationCard.noDeployments'):resourceErrors.deployments||resourceErrors['deployment-plans']?'部署位置暂不可用':resourcePending.deployments||resourcePending['deployment-plans']?'正在读取部署位置…':'暂无可查看的部署位置' }}</p>
         <template v-if="instanceGroup===undefined&&canReadDeployments&&resourceReady.deployments">
           <article v-for="item in card.locations.waiting" :key="item.key" class="application-pending-target">
-            <header><strong class="edo-meta"><span v-for="(place,index) in locationParts(item.plan.deployment_target!,item.plan.service_name||item.plan.deployment_target?.workload_name,undefined,item.plan.taskName)" :key="index" :class="{'edo-tag':index>0}">{{ place }}</span></strong>
+            <header><strong class="edo-meta">
+              {{ item.plan.service_name||item.plan.deployment_target?.workload_name||item.plan.deployment_target?.container_name||item.plan.taskName }}
+              <span v-if="item.plan.deployment_target?.namespace" class="edo-tag">{{ item.plan.deployment_target.namespace }}</span>
+              <span v-if="item.plan.deployment_target&&targetInfrastructure(item.plan.deployment_target)" class="edo-tag">{{ targetInfrastructure(item.plan.deployment_target) }}</span>
+            </strong>
              <span class="apps-status" :class="`tone-${waitingStatus(item.attempt).tone}`"><i aria-hidden="true"/>{{ waitingStatus(item.attempt).label }}</span></header>
             <small>{{ item.attempt&&item.attempt.status!=='succeeded'?recordSource(card,item.attempt):item.sources.join('、') }}</small>
             <template v-if="item.attempt?.status==='failed'">
@@ -3475,12 +3476,12 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
             </template>
           </article>
           <DeploymentLocationHistory v-if="card.locations.history.length" :key="resourceScopeKey()+card.application.id" :scope-key="resourceScopeKey()"
-            :rows="card.locations.history.map(record=>({id:record.id,location:recordLocation(record),source:recordSource(card,record),deployedAt:record.finished_at||record.created_at,removedAt:record.runtime_deleted_at}))"/>
+            :rows="card.locations.history.map(record=>({id:record.id,location:instanceContext(record),source:recordSource(card,record),deployedAt:record.finished_at||record.created_at,removedAt:record.runtime_deleted_at}))"/>
         </template>
         <section v-if="instanceGroup===undefined&&canReadDeployments&&card.failed.length" class="application-failed-deployments" :aria-label="rollbackT('rollback.recentFailure')">
           <h4>{{ rollbackT('rollback.recentFailure') }}</h4>
           <article v-for="record in card.failed" :key="record.id">
-            <strong class="edo-meta"><span v-for="(place,index) in recordLocation(record)" :key="index" :class="{'edo-tag':index>0}">{{ place }}</span></strong>
+            <strong class="edo-meta"><span v-for="(place,index) in instanceContext(record)" :key="index" :class="{'edo-tag':index>0}">{{ place }}</span></strong>
             <p>{{ recordSource(card,record) }}</p>
             <p class="resource-secondary">{{ record.error_message || rollbackT('rollback.failureFallback') }}</p>
             <a-button v-if="canControlDeployments&&supportsImageRollback(record)" size="small" @click="openDeploymentRollback(record)"><RotateCw :size="13"/>{{ deploymentRollbackTitle(record) }}</a-button>
@@ -3965,7 +3966,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
   :confirm-loading="groupDraft.saving" :ok-button-props="{disabled:groupLabelInvalid||newGroupLabel===groupDraft.previous}"
   :cancel-button-props="{disabled:groupDraft.saving}" :closable="!groupDraft.saving" :mask-closable="!groupDraft.saving" :keyboard="!groupDraft.saving"
   @cancel="groupDraft=undefined" @ok="saveInstanceGroup">
-  <p class="edo-meta"><span v-for="(part,i) in recordLocation(editingInstance)" :key="i" class="edo-tag">{{ part }}</span></p>
+  <p class="edo-meta"><span v-for="(part,i) in instanceContext(editingInstance)" :key="i" class="edo-tag">{{ part }}</span></p>
   <a-auto-complete v-model:value="groupDraft.value" :allow-clear="!!groupDraft.value" autofocus style="width:100%" :disabled="groupDraft.saving"
     :options="groupOptions" :aria-label="t('applicationWorkspace.group.label')" :placeholder="groupDraft.value?undefined:t('applicationWorkspace.group.placeholder')"
     :status="groupLabelInvalid?'error':undefined"/>
@@ -4019,7 +4020,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
    <article v-for="record in releasePlanResources.records" :key="record.id" class="release-plan-resource-item">
     <header>
      <span class="application-deployment-icon" :class="`kind-${deploymentKind(record)}`"><Box v-if="deploymentKind(record)==='docker'||deploymentKind(record)==='compose'"/><Layers3 v-else-if="deploymentKind(record)==='kubernetes'"/><Server v-else/></span>
-     <span class="release-plan-resource-copy"><strong>{{ deploymentInstanceName(record) }}</strong><small>类型：{{ deploymentKindLabel(record) }}；运行位置：{{ record.target_name }}</small></span>
+     <span class="release-plan-resource-copy"><strong>{{ deploymentInstanceName(record) }}</strong><small class="edo-meta">{{ deploymentKindLabel(record) }} <span v-if="record.location_label" class="edo-tag">{{ record.location_label }}</span><span v-if="record.target_name">部署目标 {{ record.target_name }}</span></small></span>
      <span class="application-deployment-state" :class="[`tone-${deploymentStatus(record).tone}`,{'is-live':deploymentStatus(record).live}]"><i/><strong>{{ deploymentStatus(record).label }}</strong><time>{{ formatApplicationTime(record.finished_at||record.updated_at||record.created_at) }}</time></span>
     </header>
     <dl>

@@ -54,6 +54,19 @@ if (showDeployments && new URLSearchParams(location.search).has('multi')) {
   records.push({ ...target, location_label: 'B 测试', id: 'preview-container', application_id: app.id, pipeline_run_id: runs[0].id, deployment_plan_id: docker.planID,
     target_id: docker.targetID, deployment_plan_kind: 'docker', status: 'succeeded', created_at: at(40), image: images[1] })
 }
+if (showDeployments && new URLSearchParams(location.search).has('shared-host')) {
+  records.length = 0
+  const tasks = flow.stages[0].tasks
+  tasks.length = 0
+  for (const [index, name] of ['api-a', 'api-b'].entries()) {
+    const target = { platform: 'docker', host_id: 'edge', runtime_id: 'docker', workload_name: name, container_name: name }
+    const ids = workflowDeploymentIDs(flow.id, name)
+    tasks.push({ id: name, type: 'deploy', config: { inline_deployment_plan: { kind: 'docker', deployment_target: target } } })
+    records.push({ ...target, id: name, application_id: app.id, pipeline_run_id: runs[0].id, deployment_plan_id: ids.planID, target_id: ids.targetID,
+      workflow_name: flow.name, task_name: '部署 ' + name, location_label: index ? 'B 测试' : 'A 测试',
+      deployment_plan_kind: 'docker', status: 'succeeded', created_at: at(8 + index), image: images[index] })
+  }
+}
 client.defaults.adapter = async config => {
   const path = config.url.split('?')[0], method = config.method || 'get'
   if (method !== 'get') throw new Error('本地预览不执行写入')
@@ -70,6 +83,8 @@ client.defaults.adapter = async config => {
     '/release-plans': { release_plans: [] },
     '/deployments/locations': { deployments: showDeployments ? records : [] },
     '/hosts': { hosts: [{ id: 'edge', name: '边缘主机' }] },
+    '/deployments/api-a/runtime': { runtime: { kind: 'docker', state: 'running', running: true } },
+    '/deployments/api-b/runtime': { runtime: { kind: 'docker', state: 'running', running: true } },
     '/deployments/preview-container/runtime': { runtime: { kind: 'docker', state: 'running', running: true } },
     '/kubernetes/clusters': { clusters: [{ id: 'preview-kube', name: '预览集群' }] },
     '/deployments/preview-deploy-0/runtime': { runtime: { kind: 'kubernetes', state: 'running', running: true, replicas: 1, ready_replicas: 1, available_replicas: 1, unavailable_replicas: 0 } },
