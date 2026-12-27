@@ -10,7 +10,7 @@ const { outputText } = ts.transpileModule(compileScript(parse(source).descriptor
   compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true},
 })
 function setup(t) {
-  const props = vue.reactive({applicationID:'app',currentIDs:['release'],canPromote:true,canRollback:true,workflows:[]})
+  const props = vue.reactive({applicationID:'app',instances:[{id:'release'}],canPromote:true,canRollback:true,workflows:[]})
   const gets=[],posts=[],events=[],navigation=[]
   const modules={
     vue:{...vue,onBeforeUnmount:fn=>t.after(fn)},
@@ -32,6 +32,14 @@ function setup(t) {
 const row={id:'release',number:6,artifact_id:'asset',digest:'sha256:original',commit_sha:'previous',target_name:'测试环境'}
 const preview={artifact_id:row.artifact_id,digest:row.digest,confirmation:'snapshot',targets:[{id:'other'}]}
 const flush=()=>new Promise(resolve=>setImmediate(resolve))
+
+test('只有当前版本显示实例分组，同名旧目标和版本比较保持原始位置',t=>{
+  const {props,state}=setup(t)
+  props.instances[0].location_label='A 测试'
+  assert.equal(state.displayLocation(row),'A 测试 / 测试环境')
+  assert.equal(state.displayLocation({...row,id:'older'}),'测试环境')
+  assert.equal(state.facts(row).部署位置,'测试环境')
+})
 
 test('发布版本基于成功部署分页，可跨页比较制品、来源和目标',async t=>{
   const {state,gets}=setup(t)

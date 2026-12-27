@@ -459,6 +459,9 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	protected.DELETE("/environments/:id", auditAction(deps.Audits, deps.Logger, "environment.delete", "environment"), requireAnyPermission(deps.Access, deps.Logger, access.PermissionClusterDelete, access.PermissionDeploymentDelete), environmentAPI.remove)
 	protected.GET("/deployments", requirePermission(deps.Access, deps.Logger, access.PermissionDeploymentRead), deploymentAPI.list)
 	protected.GET("/deployments/locations", requirePermission(deps.Access, deps.Logger, "application.read"), requirePermission(deps.Access, deps.Logger, access.PermissionDeploymentRead), deploymentAPI.locations)
+	protected.PUT("/deployments/:id/location-label", auditAction(deps.Audits, deps.Logger, "deployment.location_label.update", "deployment"),
+		requirePermission(deps.Access, deps.Logger, "application.read"), requirePermission(deps.Access, deps.Logger, "application.update"),
+		requirePermission(deps.Access, deps.Logger, access.PermissionDeploymentRead), deploymentAPI.setLocationLabel)
 	protected.POST("/deployments/:id/rollback", auditAction(deps.Audits, deps.Logger, "deployment.rollback", "deployment"), requirePermission(deps.Access, deps.Logger, access.PermissionDeploymentExecute), deploymentAPI.rollback)
 	protected.GET("/deployments/:id/rollback-preview", requirePermission(deps.Access, deps.Logger, access.PermissionDeploymentRead), deploymentAPI.rollbackPreview)
 	protected.GET("/deployments/:id/runtime", requirePermission(deps.Access, deps.Logger, access.PermissionDeploymentRead), deploymentAPI.runtimeState)

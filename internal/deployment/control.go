@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"edo/internal/access"
 	"edo/internal/database"
@@ -547,12 +548,20 @@ func isShellRuntime(record *model.DeploymentRecord) bool {
 }
 
 func (s *Service) currentDeployment(ctx context.Context, deploymentID string) (*model.DeploymentRecord, error) {
+	return s.loadCurrentDeployment(ctx, deploymentID, false)
+}
+
+func (s *Service) loadCurrentDeployment(ctx context.Context, deploymentID string, lock bool) (*model.DeploymentRecord, error) {
 	deploymentID = strings.TrimSpace(deploymentID)
 	if deploymentID == "" || len(deploymentID) > 36 {
 		return nil, ErrDeploymentNotFound
 	}
 	var record model.DeploymentRecord
-	if err := s.db.WithContext(ctx).First(&record, "uuid = ?", deploymentID).Error; err != nil {
+	db := s.db.WithContext(ctx)
+	if lock {
+		db = db.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	if err := db.First(&record, "uuid = ?", deploymentID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrDeploymentNotFound
 		}

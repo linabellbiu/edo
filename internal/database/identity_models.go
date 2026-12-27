@@ -23,6 +23,7 @@ var persistedIdentityModels = []any{
 	&model.RepositoryCheckDelivery{},
 	&model.DeploymentTarget{},
 	&model.DeploymentRecord{},
+	&model.DeploymentLocationLabel{},
 	&model.DeploymentInstanceControl{},
 	&model.DNSProviderAccount{},
 	&model.DNSDomain{},

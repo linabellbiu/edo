@@ -38,6 +38,19 @@ function harness() {
 }
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
+test('回退只展示预检来源对应的分组并保留真实目标', async () => {
+  const h = harness()
+  try {
+    h.props.records = [{id:'another',location_label:'B 测试'}, {id:'failed-deploy',location_label:'A 测试'}]
+    h.gets[0].resolve({data:{rollback:preview()}})
+    await flush()
+    assert.deepEqual(h.state.context.value.slice(0,2),[['group','A 测试'],['cluster','验收集群']])
+    h.props.records.pop()
+    assert.equal(h.state.context.value[0][0],'cluster')
+    assert.equal(h.posts.length,0)
+  } finally { h.stop() }
+})
+
 test('打开回退先只读预检；不可回退或无权限时不发起写操作', async () => {
   const h = harness()
   try {

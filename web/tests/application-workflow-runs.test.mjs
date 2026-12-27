@@ -7,10 +7,10 @@ import { loadFrontend } from './acceptanceHarness.mjs'
 
 const flush = () => new Promise(resolve => setImmediate(resolve))
 const run = (id, changes = {}) => ({ id, application_id: 'app', workflow_id: 'flow', status: 'succeeded', ref: 'refs/tags/v1', trigger: 'poll_tag', created_at: '2026-11-13T01:00:00Z', ...changes })
-function harness(readable = true) {
+function harness(readable = true, initialHistory = false) {
   const requests = [], mounts = [], unmounts = [], listeners = new Map(), timers = new Map()
   const doc = { hidden: false, addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name) }
-  const props = vue.reactive({ applicationId: 'app', workflowId: 'flow', scopeKey: 'project-a' })
+  const props = vue.reactive({ applicationId: 'app', workflowId: 'flow', scopeKey: 'project-a', initialHistory })
   const auth = vue.reactive({ readable, authorizationState: 'ready', canAny() { return this.readable } })
   let subscriber, unsubscribed = 0, id = 0
   const component = loadFrontend('../src/components/ApplicationWorkflowRuns.vue', {
@@ -350,4 +350,22 @@ test('进度从触发开始，按快照合并并行任务，保留未知与失�
   assert.deepEqual(rows.value.map(step => step.key), ['trigger'])
   record.trigger = ''
   assert.deepEqual(rows.value, [])
+})
+
+test('从最近运行打开时只展开有权限的指定流水线，切换身份后不重开历史', async () => {
+  const h = harness(true, true)
+  await vue.nextTick()
+  assert.equal(h.state.historyExpanded.value, true)
+  assert.deepEqual(h.requests.map(r => r.options.params.status_group), ['active', 'finished'])
+  assert.equal(h.requests[1].options.params.workflow_id, 'flow')
+  h.props.scopeKey = 'another'
+  await vue.nextTick()
+  assert.equal(h.state.historyExpanded.value, false)
+  assert.equal(h.requests[1].options.signal.aborted, true)
+  h.stop()
+  const denied = harness(false, true)
+  await vue.nextTick()
+  assert.equal(denied.state.historyExpanded.value, false)
+  assert.equal(denied.requests.length, 0)
+  denied.stop()
 })

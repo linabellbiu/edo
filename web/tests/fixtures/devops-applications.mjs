@@ -7,6 +7,7 @@ import { createRouter, createMemoryHistory } from 'vue-router'
 import client from '/src/api/client'
 import i18n from '/src/locales'
 import { useAuthStore } from '/src/stores/auth'
+import App from '/src/App.vue'
 import DevOpsView from '/src/views/DevOpsView.vue'
 import { workflowDeploymentIDs } from '/src/utils/deploymentInstances'
 
@@ -39,7 +40,19 @@ const records = images.map((image, index) => ({
   runtime_id: 'preview-kube', namespace: 'demo', workload_name: 'demo-web', container_name: 'web', kubernetes_uid: 'preview-deployment',
   operation: 'deploy', status: 'succeeded', created_at: at(20 * index + 2), updated_at: at(20 * index + 2), image,
 }))
-if (showDeployments) flow.stages = [{ id: 'release', name: '部署', tasks: [{ id: 'deploy', type: 'deploy', config: { inline_deployment_plan: { kind: 'kubernetes' } } }] }]
+if (showDeployments) {
+  flow.stages = [{ id: 'release', name: '部署', tasks: [{ id: 'deploy', type: 'deploy', config: {
+    inline_deployment_plan: { kind: 'kubernetes', deployment_target: { platform: 'kubernetes', runtime_id: 'preview-kube', namespace: 'demo', workload_name: 'demo-web', container_name: 'web' } },
+  } }] }]
+}
+if (showDeployments && new URLSearchParams(location.search).has('multi')) {
+  for (const record of records) record.location_label = 'A 测试'
+  const target = { platform: 'docker', host_id: 'edge', runtime_id: 'docker', workload_name: 'demo' }
+  const docker = workflowDeploymentIDs(flow.id, 'container')
+  flow.stages[0].tasks.push({ id: 'container', type: 'deploy', config: { inline_deployment_plan: { kind: 'docker', deployment_target: target } } })
+  records.push({ ...target, location_label: 'B 测试', id: 'preview-container', application_id: app.id, pipeline_run_id: runs[0].id, deployment_plan_id: docker.planID,
+    target_id: docker.targetID, deployment_plan_kind: 'docker', status: 'succeeded', created_at: at(40), image: images[1] })
+}
 client.defaults.adapter = async config => {
   const path = config.url.split('?')[0], method = config.method || 'get'
   if (method !== 'get') throw new Error('本地预览不执行写入')
@@ -55,8 +68,9 @@ client.defaults.adapter = async config => {
     '/pipeline-runs': { pipeline_runs: active, total: active.length },
     '/release-plans': { release_plans: [] },
     '/deployments/locations': { deployments: showDeployments ? records : [] },
-    '/hosts': { hosts: [] },
-    '/kubernetes/clusters': { clusters: [] },
+    '/hosts': { hosts: [{ id: 'edge', name: '边缘主机' }] },
+    '/deployments/preview-container/runtime': { runtime: { kind: 'docker', state: 'running', running: true } },
+    '/kubernetes/clusters': { clusters: [{ id: 'preview-kube', name: '预览集群' }] },
     '/deployments/preview-deploy-0/runtime': { runtime: { kind: 'kubernetes', state: 'running', running: true, replicas: 1, ready_replicas: 1, available_replicas: 1, unavailable_replicas: 0 } },
     '/deployments/preview-deploy-0/rollback-preview': { rollback: {
       ...records[0], cluster_name: '预览集群', can_rollback: true, reason: '', source_deployment_id: records[0].id,
@@ -78,6 +92,6 @@ const pinia = createPinia(), auth = useAuthStore(pinia)
 auth.user = { id: 'preview', project_id: project, department_id: 'department', is_superuser: true, permissions: [] }
 auth.loaded = true
 auth.authorizationState = 'ready'
-const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/applications', component: { render: () => null } }] })
+const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/applications', component: DevOpsView, props: { section: 'applications' } }] })
 await router.push('/applications')
-createApp(DevOpsView, { section: 'applications' }).use(pinia).use(i18n).use(router).mount('#root')
+createApp(App).use(pinia).use(i18n).use(router).mount('#root')

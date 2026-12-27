@@ -129,6 +129,20 @@ type DeploymentRecord struct {
 
 func (DeploymentRecord) TableName() string { return "deployment_records" }
 
+// DeploymentLocationLabel 按应用内的实际部署位置共享名称，不修改已冻结的发布记录。
+type DeploymentLocationLabel struct {
+	RowID         uint64    `gorm:"column:id;primaryKey;autoIncrement"`
+	ID            string    `gorm:"column:uuid;type:varchar(36);not null;uniqueIndex"`
+	ProjectID     string    `gorm:"type:varchar(36);not null;index"`
+	DepartmentID  string    `gorm:"type:varchar(36);not null;index"`
+	ApplicationID string    `gorm:"type:varchar(36);not null;index"`
+	Label         string    `gorm:"type:varchar(40);not null"`
+	CreatedAt     time.Time `gorm:"not null"`
+	UpdatedAt     time.Time `gorm:"not null"`
+}
+
+func (DeploymentLocationLabel) TableName() string { return "deployment_location_labels" }
+
 // DeploymentInstanceControl 保存某个应用在一个部署方案及目标组合下的 Shell 运行控制命令。
 // 命令按实例保存，不修改应用配置或历史发布记录。
 type DeploymentInstanceControl struct {

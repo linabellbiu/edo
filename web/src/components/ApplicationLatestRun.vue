@@ -5,7 +5,6 @@ import { GitBranch, GitCommitHorizontal, Package, Tag } from 'lucide-vue-next'
 import { vCopyFullText } from '@/directives/copyFullText'
 import type { ApplicationWorkflowRunRecord } from '@/types/pipeline'
 import { parseGitReference } from '@/utils/gitReference'
-import PipelineRunStages from './PipelineRunStages.vue'
 
 type Artifact = { name: string }
 const props = defineProps<{
@@ -30,8 +29,7 @@ const timestamp = computed(() => {
 </script>
 
 <template>
-  <div class="latest-run">
-    <PipelineRunStages :run="run" compact />
+  <span class="latest-run">
     <a-tooltip :trigger="['hover', 'focus']" :mouse-enter-delay="0.15">
       <template #title>
         <div v-if="workflow">{{ workflow }}</div>
@@ -39,22 +37,22 @@ const timestamp = computed(() => {
         <div>{{ run.commit_message?.trim() || t('applicationCard.noCommitMessage') }}</div>
         <time :datetime="run.created_at">{{ time }}</time>
       </template>
-      <div class="run-meta" tabindex="0">
-        <span v-if="version.name" class="run-version"><component :is="version.icon" :size="12" aria-hidden="true" /><span v-copy-full-text>{{ version.name }}</span></span>
+      <span class="run-meta">
+        <span v-if="version.name" class="run-version"><component :is="version.icon" :size="12" aria-hidden="true" /><span v-copy-full-text tabindex="-1">{{ version.name }}</span></span>
         <span v-if="run.commit_sha" class="run-sha"><GitCommitHorizontal :size="13" aria-hidden="true" />{{ run.commit_sha.slice(0, 8) }}</span>
         <time :datetime="run.created_at">{{ timestamp }}</time>
-      </div>
+      </span>
     </a-tooltip>
-  </div>
+  </span>
 </template>
 
 <style scoped>
-.latest-run { container-type:inline-size; min-width:0; max-width:100% }
+.latest-run { display:block; container-type:inline-size; min-width:0; max-width:100% }
 .run-meta, .run-version, .run-sha { display:flex; min-width:0; align-items:center; gap:4px }
-.run-meta { justify-content:space-between; gap:8px; margin-top:4px; color:var(--edo-muted); font-size:12px; line-height:16px; font-variant-numeric:tabular-nums; white-space:nowrap }
-.run-meta:focus-visible { outline:2px solid var(--edo-primary); outline-offset:2px; border-radius:4px }
+.run-meta { gap:12px; color:var(--edo-muted); font-size:12px; line-height:16px; font-variant-numeric:tabular-nums; white-space:nowrap }
 .run-meta svg, .run-meta time, .run-sha { flex:none }
 .run-version span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
 .run-sha { font-family:var(--edo-font-mono,monospace) }
-@container (max-width: 233px) { .run-version + .run-sha { display:none } }
+@container (max-width: 250px) { .run-meta { gap:6px } }
+@container (max-width: 219px) { .run-sha { display:none } }
 </style>

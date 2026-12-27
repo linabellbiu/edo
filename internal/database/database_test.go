@@ -61,6 +61,10 @@ func TestPostgresMigrationIsIdempotent(t *testing.T) {
 	if !db.Migrator().HasColumn(&model.Host{}, "Architecture") {
 		t.Fatal("主机架构字段未完成迁移")
 	}
+	if !db.Migrator().HasTable(&model.DeploymentLocationLabel{}) ||
+		!db.Migrator().HasIndex(&model.DeploymentLocationLabel{}, "ID") {
+		t.Fatal("部署位置名称表或唯一索引未完成迁移")
+	}
 	if !db.Migrator().HasTable(&model.DeploymentInstanceControl{}) ||
 		!db.Migrator().HasColumn(&model.DeploymentRecord{}, "application_id") {
 		t.Fatal("部署实例运行控制配置或发布记录应用关联字段未完成迁移")
@@ -1209,6 +1213,10 @@ func TestExternalDatabaseMigration(t *testing.T) {
 				!db.Migrator().HasColumn(&model.DeploymentRecord{}, "rollback_attempt") ||
 				!db.Migrator().HasIndex(&model.DeploymentRecord{}, "idx_deployment_records_rollback_source_attempt") {
 				t.Fatalf("%s 回滚来源、尝试次数字段或查询索引未创建", test.name)
+			}
+			if !db.Migrator().HasTable(&model.DeploymentLocationLabel{}) ||
+				!db.Migrator().HasIndex(&model.DeploymentLocationLabel{}, "ID") {
+				t.Fatalf("%s 部署位置名称表或唯一索引未创建", test.name)
 			}
 			if !db.Migrator().HasTable(&model.DeploymentInstanceControl{}) ||
 				!db.Migrator().HasColumn(&model.DeploymentRecord{}, "application_id") {

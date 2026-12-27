@@ -13,7 +13,7 @@ import type { ApplicationWorkflowRunRecord as Run, PipelineRunGraphNode } from '
 import ApplicationWorkflowRunRow from './ApplicationWorkflowRunRow.vue'
 import PipelineTaskHistory from './PipelineTaskHistory.vue'
 
-const props = defineProps<{ applicationId: string; workflowId: string; scopeKey: string; workflowName?: string }>()
+const props = defineProps<{ applicationId: string; workflowId: string; scopeKey: string; workflowName?: string; initialHistory?: boolean }>()
 const emit = defineEmits<{ logs: [run: Run]; 'task-logs': [run: Run, node: Pick<PipelineRunGraphNode, 'id' | 'name'>] }>()
 const auth = useAuthStore()
 const { t } = useI18n()
@@ -239,6 +239,7 @@ watch(historyExpanded, open => {
 })
 onMounted(() => {
   mounted = true
+  if (props.initialHistory && allowed.value) historyExpanded.value = true
   document.addEventListener('visibilitychange', visibility)
   connect()
   fallbackTimer = setInterval(() => { if (!connected) schedule() }, 60_000)

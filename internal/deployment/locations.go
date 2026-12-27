@@ -13,12 +13,13 @@ import (
 
 type LocationRecord struct {
 	model.DeploymentRecord
-	ScopeApplicationID string `json:"-"`
-	WorkflowID         string `json:"workflow_id,omitempty"`
-	WorkflowName       string `json:"workflow_name,omitempty"`
-	TaskName           string `json:"task_name,omitempty"`
-	HostName           string `json:"host_name,omitempty"`
-	ComposeProject     string `json:"compose_project,omitempty"`
+	WorkflowID        string `json:"workflow_id,omitempty"`
+	WorkflowName      string `json:"workflow_name,omitempty"`
+	TaskName          string `json:"task_name,omitempty"`
+	HostName          string `json:"host_name,omitempty"`
+	ComposeProject    string `json:"compose_project,omitempty"`
+	LocationDirectory string `json:"-"`
+	LocationLabel     string `gorm:"-" json:"location_label"`
 }
 
 // ListApplicationLocations 每个实际位置只返回最近成功和最近尝试，删除标记同样参与选择。
@@ -42,10 +43,13 @@ func (s *Service) ListApplicationLocations(ctx context.Context) ([]LocationRecor
 		Joins(runJoin).
 		Joins("LEFT JOIN release_workflows AS w ON w.uuid = r.workflow_id AND w.application_id = r.application_id AND w.project_id = r.project_id AND w.department_id = r.department_id").
 		Joins("LEFT JOIN pipeline_node_runs AS n ON n.pipeline_run_id = r.uuid AND n.node_id = deployment_records.workflow_node_id AND n.project_id = r.project_id AND n.department_id = r.department_id").
-		Select(columns + ", " + app + " AS scope_application_id, r.workflow_id, w.name AS workflow_name, n.name AS task_name").
+		Select(columns + ", " + app + " AS application_id, deployment_records.working_directory AS location_directory, r.workflow_id, w.name AS workflow_name, n.name AS task_name").
 		Order("deployment_records.id DESC").Find(&rows).Error
 	if err == nil {
 		err = s.attachLocationNames(ctx, rows)
+	}
+	if err == nil {
+		err = s.attachLocationLabels(ctx, rows)
 	}
 	if err != nil {
 		s.logger.ErrorContext(ctx, "读取应用部署位置失败", "operation", "application_deployment_locations", "err", err)
@@ -60,7 +64,6 @@ func (s *Service) attachLocationNames(ctx context.Context, rows []LocationRecord
 	var ids []string
 	for i := range rows {
 		row := &rows[i]
-		row.ApplicationID = row.ScopeApplicationID
 		if row.WorkflowNodeID == "" || row.HostID == "" && row.DeploymentPlanKind != model.DeploymentPlanComposeStack && row.TaskName != "" {
 			continue
 		}
@@ -83,7 +86,8 @@ func (s *Service) attachLocationNames(ctx context.Context, rows []LocationRecord
 							Task    string `json:"execution_task_name"`
 							Host    string `json:"execution_host_name"`
 							Compose struct {
-								ProjectName string `json:"project_name"`
+								ProjectName string `json:"resolved_project_name"`
+								LegacyName  string `json:"project_name"`
 							} `json:"compose"`
 						}
 					}
@@ -103,7 +107,7 @@ func (s *Service) attachLocationNames(ctx context.Context, rows []LocationRecord
 						if row.WorkflowNodeID == node.ID && row.ApplicationID == run.ApplicationID && row.ProjectID == run.ProjectID && row.DepartmentID == run.DepartmentID {
 							row.TaskName = cmp.Or(node.Config.Task, node.Name, row.TaskName)
 							row.HostName = node.Config.Host
-							row.ComposeProject = node.Config.Compose.ProjectName
+							row.ComposeProject = cmp.Or(node.Config.Compose.ProjectName, node.Config.Compose.LegacyName)
 						}
 					}
 				}

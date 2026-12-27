@@ -9,7 +9,7 @@ const css = readFileSync(new URL('../src/styles/application-workspace.css', impo
 const rollbackModal = readFileSync(new URL('../src/components/DeploymentRollbackModal.vue', import.meta.url), 'utf8')
 const scalePanel = readFileSync(new URL('../src/components/WorkloadScalePanel.vue', import.meta.url), 'utf8')
 
-const itemStart = view.indexOf('<div v-for="record in card.deploymentInstances"')
+const itemStart = view.indexOf('class="application-deployment-item"')
 const itemEnd = view.indexOf('</Transition>', itemStart)
 const item = view.slice(itemStart, itemEnd)
 const detailsIndex = item.indexOf('<Transition name="deployment-details">')
@@ -20,6 +20,8 @@ test('K8s 部署实例在行内展示命名空间、工作负载、副本与镜�
   assert.match(view, /deploymentDetailsAvailable\(record\)\?'button':'div'/)
   assert.match(view, /:aria-expanded="deploymentDetailsAvailable\(record\)\?deploymentDetailsOpen\(record\):undefined"/)
   const inline = item.slice(summaryEnd, detailsIndex)
+  assert.ok(view.includes('v-for="record in filteredInstances"'))
+  assert.ok(inline.includes('editInstanceGroup(record)'))
   for (const label of ['命名空间', '工作负载', '副本', '镜像']) assert.ok(inline.includes('<dt>' + label + '</dt>'), label)
   assert.ok(inline.includes('application-instance-meta'))
   // 事实行出现在展开区之前，且不再留在详情里

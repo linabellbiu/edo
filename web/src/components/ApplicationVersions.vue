@@ -47,7 +47,7 @@ interface Preview {
 }
 const props = defineProps<{
   applicationID: string
-  currentIDs: string[]
+  instances: { id: string; location_label?: string }[]
   workflows: { id: string; name: string; is_active: boolean }[]
   canPromote: boolean
   canRollback: boolean
@@ -58,7 +58,7 @@ const rows = ref<Version[]>([]), before = ref(0), loading = ref(false), error = 
 const selected = ref<string[]>([]), comparing = ref(false)
 const source = ref<Version>(), workflowID = ref<string>(), preview = ref<Preview>()
 const checking = ref(false), submitting = ref(false), promotionError = ref('')
-const current = computed(() => new Set(props.currentIDs))
+const current = computed(() => new Map(props.instances.map(item => [item.id, item.location_label])))
 const workflows = computed(() => props.workflows.filter(item => item.is_active).map(item => ({label:item.name,value:item.id})))
 const base = computed(() => '/applications/' + encodeURIComponent(props.applicationID) + '/versions')
 const compareRows = computed(() => selected.value.flatMap(id => rows.value.filter(row => row.id === id)))
@@ -70,6 +70,10 @@ onBeforeUnmount(() => {
 })
 function location(row:Version) {
   return [row.target_name || row.target_id, row.namespace, row.workload_name, row.container_name, row.compose_service].filter(Boolean).join(' / ')
+}
+// 自定义分组只修饰当前实例，不参与历史版本的目标差异比较。
+function displayLocation(row:Version) {
+  return [current.value.get(row.id), location(row)].filter(Boolean).join(' / ')
 }
 function facts(row:Version) {
   return {
@@ -177,7 +181,7 @@ void load()
           <time>{{ formatDateTime(row.finished_at||row.created_at) }}</time>
         </div>
         <div class="version-data">
-          <strong v-copy-full-text tabindex="0" :title="location(row)">{{ location(row) }}</strong>
+          <strong v-copy-full-text tabindex="0" :title="displayLocation(row)">{{ displayLocation(row) }}</strong>
           <span v-if="row.commit_message" v-copy-full-text tabindex="0" :title="row.commit_message">{{ row.commit_message }}</span>
           <div class="edo-meta version-source">
             <span v-copy-full-text tabindex="0" :title="row.workflow_name">{{ row.workflow_name }}</span>
@@ -206,7 +210,7 @@ void load()
     </a-modal>
     <a-modal :open="!!source&&canPromote" title="制品晋级" ok-text="确认晋级" cancel-text="取消" :ok-button-props="{disabled:!preview||checking||submitting}" :confirm-loading="submitting" :closable="!submitting" :mask-closable="false" :keyboard="!submitting" @ok="promote" @cancel="closePromotion">
       <div v-if="source" class="version-confirm">
-        <strong class="edo-meta"><span class="edo-tag">#{{ source.number }}</span>{{ location(source) }}</strong>
+        <strong class="edo-meta"><span class="edo-tag">#{{ source.number }}</span>{{ displayLocation(source) }}</strong>
         <span>{{ source.artifact_name }}</span><code>{{ source.digest }}</code>
         <a-select :value="workflowID" :disabled="submitting" aria-label="目标流水线" placeholder="选择目标流水线" :options="workflows" @change="checkTarget"/>
         <span v-if="checking" role="status">正在核对制品与部署位置…</span>
