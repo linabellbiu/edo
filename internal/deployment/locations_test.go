@@ -135,3 +135,57 @@ func TestRollbackHistoryUsesTheSameApplicationLocationAndWorkloadIdentity(t *tes
 		t.Fatalf("回退预览应只包含此应用、位置和工作负载身份的旧版本: %+v %v", preview, err)
 	}
 }
+
+func TestRollbackInstanceShowsRestoredBranchOnlyWhenVerified(t *testing.T) {
+	s, db, _ := newDeploymentTestService(t)
+	app := model.Application{ID: "rollback-branches", Name: "rollback_branches", RepositoryID: "rollback-repo"}
+	workflow := model.ReleaseWorkflow{ID: "flow-qa", ApplicationID: app.ID, Name: "应用发布"}
+	for _, row := range []any{&model.GitRepository{ID: app.RepositoryID, Name: "rollback_repo"}, &app, &workflow} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{ProjectID: app.ProjectID, DepartmentID: app.DepartmentID})
+	qa := model.PipelineRun{ID: "run-qa", ApplicationID: app.ID, WorkflowID: workflow.ID, Ref: "refs/heads/qa", Trigger: "poll_push", TargetBranch: "qa"}
+	main := model.PipelineRun{ID: "run-main", ApplicationID: app.ID, WorkflowID: workflow.ID, Ref: "refs/heads/main", Trigger: "poll_push", TargetBranch: "main"}
+	for _, row := range []*model.PipelineRun{&qa, &main} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	imageID := fmt.Sprintf("sha256:%064x", 1)
+	record := func(id, plan, run, sha, source string) {
+		t.Helper()
+		d := model.DeploymentRecord{ID: id, ApplicationID: app.ID, PipelineRunID: run, WorkflowNodeID: "deploy", DeploymentPlanID: plan,
+			TargetID: "host", Platform: model.DeploymentDocker, Status: model.DeploymentSucceeded, Operation: model.DeploymentRelease,
+			WorkloadName: plan, ExpectedImageID: sha, Image: "example/demo:latest"}
+		if source != "" {
+			d.Operation = model.DeploymentRollback
+			d.RollbackSourceID = source
+		}
+		if err := db.Create(&d).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("old", "one", qa.ID, imageID, "")
+	record("other", "two", main.ID, imageID, "")
+	record("new", "one", main.ID, fmt.Sprintf("sha256:%064x", 2), "")
+	record("undo", "one", main.ID, imageID, "new")
+	read := func() LocationRecord {
+		t.Helper()
+		rows, err := s.ListApplicationLocations(ctx)
+		if err != nil || len(rows) != 2 || rows[0].ID != "undo" || rows[1].ID != "other" || rows[1].Ref != main.Ref {
+			t.Fatalf("实例不匹配: %v %+v", err, rows)
+		}
+		return rows[0]
+	}
+	if restored := read(); restored.PipelineRunID != main.ID || restored.Ref != qa.Ref || restored.TargetBranch != qa.TargetBranch {
+		t.Fatal("应保留回退执行身份并展示目标版本的原始分支", restored)
+	}
+	if err := db.Model(&model.DeploymentRecord{}).Where("uuid = ?", "old").Update("expected_image_id", "").Error; err != nil {
+		t.Fatal(err)
+	}
+	if restored := read(); restored.Ref != "" || restored.TargetBranch != "" {
+		t.Fatal("缺少可靠镜像身份时不得沿用被回退的分支或同主机其他实例的分支")
+	}
+}

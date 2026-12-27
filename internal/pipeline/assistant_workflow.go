@@ -516,7 +516,12 @@ func (s *Service) assistantTransaction(tx *gorm.DB) *Service {
 // 连接凭据仅参与摘要计算，不进入确认记录或工具输出。
 func assistantResourceFact(db *gorm.DB, entity any) (map[string]any, error) {
 	row := map[string]any{}
-	if err := db.Model(entity).Where(entity).Take(&row).Error; err != nil {
+	query := db.Model(entity).Where(entity)
+	if _, ok := entity.(*model.Application); ok {
+		// 实例环境仅用于管理已部署实例，不改变用户确认的发布配置。
+		query = query.Omit("InstanceEnvironments")
+	}
+	if err := query.Take(&row).Error; err != nil {
 		return nil, err
 	}
 	delete(row, "updated_at")

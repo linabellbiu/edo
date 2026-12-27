@@ -89,6 +89,7 @@ type WorkflowResult struct {
 }
 
 type workflowSnapshot struct {
+	WorkflowName                     string                                      `json:"workflow_name,omitempty"`
 	TaskFailures                     map[string]string                           `json:"task_failures,omitempty"`
 	TaskDiagnostics                  map[string]workflowTaskDiagnostic           `json:"task_diagnostics,omitempty"`
 	DefaultTerminalTools             bool                                        `json:"default_terminal_tools,omitempty"`
@@ -558,6 +559,9 @@ func (s *Service) SaveApplicationWorkflow(ctx context.Context, applicationID, wo
 		if result.RowsAffected != 1 {
 			return ErrWorkflowRevisionConflict
 		}
+		if err := detachInstanceWorkflow(tx, existing, input.Stages); err != nil {
+			return err
+		}
 		if err := releaseRemovedDomainTasks(tx, existing, input.Stages, now); err != nil {
 			return err
 		}
@@ -607,6 +611,9 @@ func (s *Service) DeleteApplicationWorkflow(ctx context.Context, applicationID, 
 			return ErrWorkflowInUse
 		}
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("uuid = ? AND application_id = ?", workflow.ID, workflow.ApplicationID).Take(workflow).Error; err != nil {
+			return err
+		}
+		if err := detachInstanceWorkflow(tx, *workflow, nil); err != nil {
 			return err
 		}
 		if err := releaseRemovedDomainTasks(tx, *workflow, nil, time.Now().UTC()); err != nil {
@@ -1624,6 +1631,7 @@ func workflowSnapshotJSON(workflow *model.ReleaseWorkflow) (string, error) {
 		return "", ErrInvalidWorkflow
 	}
 	data, err := json.Marshal(workflowSnapshot{
+		WorkflowName:  workflow.Name,
 		SchemaVersion: workflow.SchemaVersion, Source: workflow.Source, Stages: workflow.Stages,
 		ApprovalEnabled: workflowHasApprovalNode(workflow.Stages),
 	})
@@ -2252,6 +2260,7 @@ func (s *Service) newStageResolvedWorkflowRunWithDatabase(
 		return nil, ctx.Err()
 	}
 	snapshot, err := json.Marshal(workflowSnapshot{
+		WorkflowName:                     resolved.Name,
 		TaskFailures:                     taskFailures,
 		TaskDiagnostics:                  taskDiagnostics.entries,
 		DefaultTerminalTools:             true,

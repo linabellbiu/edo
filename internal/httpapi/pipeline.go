@@ -905,6 +905,12 @@ func (h pipelineHandler) getRun(c *gin.Context) {
 func (h pipelineHandler) writeError(c *gin.Context, operation string, err error) {
 	h.logger.Warn("持续交付操作失败", "operation", operation, "request_id", requestIDFrom(c), "resource_id", c.Param("id"), "err", err)
 	switch {
+	case errors.Is(err, pipeline.ErrInstanceEnvironmentName):
+		writeError(c, http.StatusBadRequest, "invalid_instance_environment_name", pipeline.ErrInstanceEnvironmentName.Error())
+	case errors.Is(err, pipeline.ErrInstanceEnvironmentWorkflow):
+		writeError(c, http.StatusBadRequest, "invalid_instance_environment_workflow", pipeline.ErrInstanceEnvironmentWorkflow.Error())
+	case errors.Is(err, pipeline.ErrInstanceEnvironmentConflict):
+		writeError(c, http.StatusConflict, "instance_environment_conflict", pipeline.ErrInstanceEnvironmentConflict.Error())
 	case errors.Is(err, credential.ErrApplicationCredentialScope):
 		writeError(c, http.StatusForbidden, "credential_scope_denied", credential.ErrApplicationCredentialScope.Error())
 	case errors.Is(err, infrastructure.ErrDenied):

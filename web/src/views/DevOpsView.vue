@@ -42,6 +42,7 @@ import RefreshControl from '@/components/RefreshControl.vue'
 import { APPLICATION_STATUS_FILTERS, applicationRefreshInterval, readApplicationBrowsingPreferences, writeApplicationBrowsingPreferences, type ApplicationRefreshMode, type ApplicationStatusFilter } from '@/utils/applicationBrowsingPreferences'
 import ApplicationVersions from '@/components/ApplicationVersions.vue'
 import ApplicationInstanceUsage from '@/components/ApplicationInstanceUsage.vue'
+import ApplicationInstanceEnvironments from '@/components/ApplicationInstanceEnvironments.vue'
 import ResourceLoadStatus from '@/components/ResourceLoadStatus.vue'
 import ApplicationDomainDrawer from '@/components/ApplicationDomainDrawer.vue'
 import ApplicationDomainSummary from '@/components/ApplicationDomainSummary.vue'
@@ -63,7 +64,7 @@ import TerminalDrawer from '@/components/TerminalDrawer.vue'
 import { useAuthStore } from '@/stores/auth'
 import type { GitCredential as Credential } from '@/types/credential'
 import type { PipelineExecutionGraph, Workflow as PipelineWorkflow } from '@/types/pipeline'
-import { formatGitReference } from '@/utils/gitReference'
+import { formatGitReference, parseGitReference } from '@/utils/gitReference'
 import { applicationDeploymentLocations, deploymentHostNodeID, kubernetesInstancePlan, retainCurrentDeploymentState, selectCurrentDeploymentInstances, workflowDeploymentIDs, type InstancePlan } from '@/utils/deploymentInstances'
 import DeploymentLocationHistory from '@/components/DeploymentLocationHistory.vue'
 import type { RollbackRecord } from '@/types/deploymentRollback'
@@ -117,7 +118,7 @@ interface Application extends ResourceRecord{id:string;name:string;project_id?:s
 interface Run extends ResourceRecord,PipelineRunProgressRecord{retry_allowed?:boolean;approval?:PipelineRunApproval;row_id?:number;id:string;application_id:string;workflow_id?:string;deployment_id?:string;release_plan_id?:string;release_plan_execution_id?:string;release_plan_execution_item_id?:string;retry_of_id?:string;artifact_id?:string;selected_artifact?:{id:string;name:string;kind:'oci_image'|'file_bundle';digest:string};selected_artifacts?:Array<{id:string;name:string;kind:'oci_image'|'file_bundle';digest:string}>;trigger:string;ref:string;commit_sha:string;commit_message?:string;commit_message_full?:string;commit_author?:string;status:string;stage:string;message?:string;created_at:string;updated_at?:string;application?:Application;environment?:string;current_node_id?:string;current_node_name?:string;created_by?:string;image?:string;execution_graph?:PipelineExecutionGraph}
 interface DeploymentTarget extends ResourceRecord{id:string;platform:string;environment_id:string;host_ids?:string[]|null;host_id:string;runtime_id:string;namespace?:string;workload_name?:string;container_name?:string}
 interface DeploymentPlan extends ResourceRecord{id:string;kind?:string;service_name?:string;deployment_target_id:string;deployment_target?:DeploymentTarget}
-interface DeploymentRecord extends ResourceRecord,ApplicationWorkload{id:string;row_id?:number;project_id?:string;pipeline_run_id?:string;application_id?:string;workflow_id?:string;workflow_name?:string;task_name?:string;host_name?:string;compose_project?:string;target_id:string;target_name:string;platform:string;environment_id:string;host_id:string;deployment_plan_id?:string;deployment_plan_kind?:string;compose_service?:string;operation:string;image:string;image_display?:string;status:string;error_message?:string;runtime_deleted_at?:string;created_at:string;updated_at:string;finished_at?:string}
+interface DeploymentRecord extends ResourceRecord,ApplicationWorkload{id:string;row_id?:number;project_id?:string;pipeline_run_id?:string;application_id?:string;workflow_id?:string;workflow_name?:string;ref?:string;trigger?:string;source_branch?:string;target_branch?:string;task_name?:string;host_name?:string;compose_project?:string;target_id:string;target_name:string;platform:string;environment_id:string;host_id:string;deployment_plan_id?:string;deployment_plan_kind?:string;compose_service?:string;operation:string;image:string;image_display?:string;status:string;error_message?:string;runtime_deleted_at?:string;created_at:string;updated_at:string;finished_at?:string}
 interface DockerContainerRecord extends ResourceRecord, ContainerPlatform{id:string;names:string[];state:string;status:string}
 interface ShellControlConfiguration{deployment_id:string;restart_script:string;stop_script:string;timeout_seconds:number}
 type StatusTone='neutral'|'info'|'success'|'warning'|'danger'
@@ -603,7 +604,7 @@ function applicationInstanceScope(application:Application,records:DeploymentReco
  const latest=(planID:string,targetID:string,hostID?:string,successOnly=true)=>recordsByTarget.get(JSON.stringify([planID,targetID]))?.find(record=>(!successOnly||record.status==='succeeded')&&(!hostID||record.host_id===hostID))
  for(const workflow of application.workflows||[])for(const stage of workflow.stages||[])for(const task of stage.tasks){
   if(task.type!=='deploy')continue
-  const add=(plan:InstancePlan)=>plans.push({...plan,workflowName:workflow.name,taskName:task.name})
+  const add=(plan:InstancePlan)=>plans.push({...plan,workflowID:workflow.id,workflowName:workflow.name,taskName:task.name})
   const inline=task.config.inline_deployment_plan
   if(inline){
    const target=inline.deployment_target
@@ -861,9 +862,20 @@ function instanceResources(record:DeploymentRecord){
 function instanceContext(record:DeploymentRecord){
  return [...instanceResources(record),targetInfrastructure(record,record.host_name)].filter(Boolean)
 }
-function recordSource(card:ApplicationCard,record:DeploymentRecord){
+function recordPipeline(card:ApplicationCard,record:DeploymentRecord){
  const workflow=record.workflow_name||card.workflowSummaries.find(item=>item.workflow.id===record.workflow_id)?.workflow.name||record.workflow_id
- return [workflow,record.task_name].filter(Boolean).join(' / ')||'来源未记录'
+ return [workflow,record.task_name].filter(Boolean).join(' / ')||t('instanceEnvironments.unknown')
+}
+function instanceVersion(record:DeploymentRecord){
+ if(!auth.canAny(['pipeline_run.read']))return ''
+ const ref=parseGitReference(record)
+ const branch=record.source_branch?.replace(/^refs\/heads\//,'')
+ const target=record.target_branch?.replace(/^refs\/heads\//,'')
+ if(branch&&ref.kind!=='tag')return t('instanceEnvironments.branch')+' '+[branch,target].filter(Boolean).join(' → ')
+ return ref.name?t('instanceEnvironments.'+ref.kind)+' '+ref.name:''
+}
+function recordSource(card:ApplicationCard,record:DeploymentRecord){
+ return [recordPipeline(card,record),instanceVersion(record),record.operation==='rollback'?t('instanceEnvironments.rollback'):''].filter(Boolean).join(' / ')
 }
 function waitingStatus(record?:DeploymentRecord):StatusMeta{
  if(!record||record.status==='succeeded')return {tone:'neutral',label:'待部署',live:false}
@@ -3280,14 +3292,19 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
         <DeliveryVariablesView v-else-if="applicationDetailTab(card.application.id)==='environment'" :key="card.application.id" :application-id="card.application.id" :application-name="card.application.name" :initial-host-group="applicationConfigGroup" @host-group-change="applicationConfigGroup=$event"/>
         <div v-else class="apps-deployments">
         <p v-if="!canReadDeployments" class="apps-empty-inline">{{ t('applicationCard.deploymentPermissionDenied') }}</p>
-        <div v-else-if="card.deploymentInstances.length" class="application-deployment-list">
+        <ApplicationInstanceEnvironments v-else :key="resourceScopeKey()+card.application.id"
+          :applicationID="card.application.id" :projectID="planExecutionSelectedProject" :workflows="card.application.workflows||[]"
+          :editable="resourceFormIdentityReady()&&auth.canAny(['application.update'])&&auth.canAny(['workflow.read'])&&!resourceErrors.applications"
+          :instances="card.deploymentInstances" :waiting="card.locations.waiting" :history="card.locations.history" :ready="card.countReady"
+          v-slot="{instances,waiting,history,environmentName}">
+        <div v-if="instances.length" class="application-deployment-list">
           <div class="application-instance-head application-instance-labels" aria-hidden="true">
             <div class="application-deployment-columns">
               <span>{{ t('applicationWorkspace.instance') }}</span><span>类型</span><span>状态</span><span>部署时间</span>
             </div>
             <span class="application-usage-label">{{ t('applicationCard.usageTitle') }}</span>
           </div>
-          <div v-for="record in card.deploymentInstances" :key="record.id" class="application-deployment-item">
+          <div v-for="record in instances" :key="record.id" class="application-deployment-item">
             <div class="application-instance-head">
             <component :is="deploymentDetailsAvailable(record)?'button':'div'" :type="deploymentDetailsAvailable(record)?'button':undefined" :class="['application-deployment-summary',{'is-static':!deploymentDetailsAvailable(record)}]" :aria-expanded="deploymentDetailsAvailable(record)?deploymentDetailsOpen(record):undefined"
               :aria-controls="deploymentDetailsOpen(record)?`application-instance-${record.id}`:undefined" @click="deploymentDetailsAvailable(record)&&toggleDeploymentDetails(record)">
@@ -3295,7 +3312,15 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
                 <span class="application-instance-icon" aria-hidden="true"><Box v-if="deploymentKind(record)==='docker'||deploymentKind(record)==='compose'"/><Layers3 v-else-if="deploymentKind(record)==='kubernetes'"/><Server v-else/></span>
                 <span class="application-instance-name">
                   <strong class="edo-meta"><span v-for="(place,index) in instanceResources(record)" :key="index" :class="{'edo-tag':index>0}">{{ place }}</span></strong>
-                  <span v-if="recordSource(card,record)">{{ recordSource(card,record) }}</span>
+                  <span class="instance-source">
+                    <span v-if="environmentName(record.workflow_id)" class="edo-tag">{{ environmentName(record.workflow_id) }}</span>
+                    <span v-if="record.operation==='rollback'" class="edo-tag">{{ t('instanceEnvironments.rollback') }}</span>
+                    <span class="source-pipeline">
+                      <Workflow :size="13" role="img" :aria-label="t('instanceEnvironments.workflow')"/>
+                      <span v-copy-full-text :title="recordPipeline(card,record)">{{ recordPipeline(card,record) }}</span>
+                    </span>
+                    <span v-if="instanceVersion(record)" class="source-version"><GitBranch :size="13" aria-hidden="true"/>{{ instanceVersion(record) }}</span>
+                  </span>
                 </span>
               </span>
               <span class="application-instance-kind">{{ deploymentKindLabel(record) }}</span>
@@ -3365,16 +3390,19 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
             </Transition>
           </div>
         </div>
-        <p v-else-if="!card.locations.waiting.length&&!card.locations.history.length" class="apps-empty-inline">{{ card.countReady?t('applicationCard.noDeployments'):resourceErrors.deployments||resourceErrors['deployment-plans']?'部署实例暂不可用':resourcePending.deployments||resourcePending['deployment-plans']?'正在读取部署实例…':'暂无可查看的部署实例' }}</p>
+        <p v-else-if="!waiting.length&&!history.length" class="apps-empty-inline">{{ card.countReady?t('applicationCard.noDeployments'):resourceErrors.deployments||resourceErrors['deployment-plans']?'部署实例暂不可用':resourcePending.deployments||resourcePending['deployment-plans']?'正在读取部署实例…':'暂无可查看的部署实例' }}</p>
         <template v-if="canReadDeployments&&resourceReady.deployments">
-          <article v-for="item in card.locations.waiting" :key="item.key" class="application-pending-target">
+          <article v-for="item in waiting" :key="item.key" class="application-pending-target">
             <header><strong class="edo-meta">
               {{ item.plan.service_name||item.plan.deployment_target?.workload_name||item.plan.deployment_target?.container_name||item.plan.taskName }}
               <span v-if="item.plan.deployment_target?.namespace" class="edo-tag">{{ item.plan.deployment_target.namespace }}</span>
               <span v-if="item.plan.deployment_target&&targetInfrastructure(item.plan.deployment_target)" class="edo-tag">{{ targetInfrastructure(item.plan.deployment_target) }}</span>
             </strong>
              <span class="apps-status" :class="`tone-${waitingStatus(item.attempt).tone}`"><i aria-hidden="true"/>{{ waitingStatus(item.attempt).label }}</span></header>
-            <small>{{ item.attempt&&item.attempt.status!=='succeeded'?recordSource(card,item.attempt):item.sources.join('、') }}</small>
+            <small v-for="(binding,index) in item.bindings" :key="index" class="edo-meta">
+              <span v-if="environmentName(binding.id)" class="edo-tag">{{ environmentName(binding.id) }}</span>
+              {{ item.attempt&&item.attempt.workflow_id===binding.id&&item.attempt.status!=='succeeded'?recordSource(card,item.attempt):binding.name }}
+            </small>
             <template v-if="item.attempt?.status==='failed'">
               <span class="target-error">{{ item.attempt.error_message||rollbackT('rollback.failureFallback') }}</span>
               <div class="resource-row-actions">
@@ -3383,9 +3411,10 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
               </div>
             </template>
           </article>
-          <DeploymentLocationHistory v-if="card.locations.history.length" :key="resourceScopeKey()+card.application.id" :scope-key="resourceScopeKey()"
-            :rows="card.locations.history.map(record=>({id:record.id,location:instanceContext(record),source:recordSource(card,record),deployedAt:record.finished_at||record.created_at,removedAt:record.runtime_deleted_at}))"/>
+          <DeploymentLocationHistory v-if="history.length" :key="resourceScopeKey()+card.application.id" :scope-key="resourceScopeKey()"
+            :rows="history.map(record=>({id:record.id,location:instanceContext(record),source:recordSource(card,record),deployedAt:record.finished_at||record.created_at,removedAt:record.runtime_deleted_at}))"/>
         </template>
+        </ApplicationInstanceEnvironments>
         </div>
       </section>
 

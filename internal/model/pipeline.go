@@ -230,6 +230,17 @@ func (ApplicationRepositoryObservation) TableName() string {
 	return "application_repository_observations"
 }
 
+// 实例环境按当前应用的流水线标识管理，不使用基础设施主机组或流水线模板标识。
+type InstanceEnvironment struct {
+	Name        string   `json:"name"`
+	WorkflowIDs []string `json:"workflow_ids"`
+}
+
+type InstanceEnvironmentSettings struct {
+	Revision     uint64                `json:"revision"`
+	Environments []InstanceEnvironment `json:"environments"`
+}
+
 type Application struct {
 	AccessProjectID     string                  `gorm:"-" json:"access_project_id,omitempty"`
 	OwnerProjectID      string                  `gorm:"-" json:"owner_project_id,omitempty"`
@@ -254,6 +265,8 @@ type Application struct {
 	Repository          GitRepository           `gorm:"foreignKey:RepositoryID;references:ID" json:"repository,omitempty"`
 	Workflows           []ReleaseWorkflow       `gorm:"foreignKey:ApplicationID;references:ID" json:"workflows"`
 	Repositories        []ApplicationRepository `gorm:"foreignKey:ApplicationID;references:ID" json:"-"`
+
+	InstanceEnvironments InstanceEnvironmentSettings `gorm:"serializer:json;type:text" json:"-"`
 
 	// Workflow 只为包内旧测试和渐进迁移保留，不参与持久化或接口序列化；
 	// 业务代码必须通过 Workflows 或明确的 workflow_id 访问流水线。

@@ -193,6 +193,11 @@
 .application-instance-icon svg, .application-deployment-summary > svg { width: 16px; height: 16px; }
 .application-instance-name { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .application-instance-name strong { font-weight: 600; }
+.instance-source, .source-pipeline, .source-version { display: flex; align-items: center; min-width: 0; gap: 4px; }
+.instance-source { flex-wrap: wrap; gap: 3px 10px; }
+.source-pipeline svg, .source-version svg { flex: none; }
+.source-pipeline span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.instance-source .edo-tag { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .application-instance-name > span, .application-instance-kind, .application-deployment-summary time { color: var(--edo-muted); font-size: 12px; }
 .application-deployment-summary time { font-variant-numeric: tabular-nums; }
 .application-deployment-summary > svg { color: var(--edo-muted); transition: transform 150ms ease; }

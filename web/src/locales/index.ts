@@ -1,3 +1,4 @@
+import { instanceEnvironmentsZh, instanceEnvironmentsEn } from './instanceEnvironments'
 import { applicationDomainZh, applicationDomainEn } from './applicationDomain'
 import { memberAccessZh, memberAccessEn } from './memberAccess'
 import { roleEditorZh, roleEditorEn } from './roleEditor'
@@ -48,6 +49,7 @@ export const messages = {
     nodeRoles: kubernetesRolesZh,
     k8sTopology: kubernetesTopologyZh,
 	workspace: workspaceZh,
+    instanceEnvironments: instanceEnvironmentsZh,
     applicationAssignment: applicationAssignmentZh,
     projectResources: projectResourcesZh,
     projectInfrastructureAuthorization: projectInfrastructureAuthorizationZh,
@@ -367,6 +369,7 @@ export const messages = {
     nodeRoles: kubernetesRolesEn,
     k8sTopology: kubernetesTopologyEn,
 	workspace: workspaceEn,
+    instanceEnvironments: instanceEnvironmentsEn,
     applicationAssignment: applicationAssignmentEn,
     projectResources: projectResourcesEn,
     projectInfrastructureAuthorization: projectInfrastructureAuthorizationEn,

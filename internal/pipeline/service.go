@@ -1638,6 +1638,7 @@ func (s *Service) SyncApplication(ctx context.Context, applicationID, trigger st
 			observedByEventRef[observationEventRefKey(observation.WorkflowID, observation.Event, observation.Ref)] = observation
 		}
 		seenWatchKeys := make([]string, 0)
+		triggerFailed := false
 		for _, binding := range pollSources {
 			workflow, source := binding.Workflow, binding.Source
 			for _, candidate := range workflowPollCandidates(source, refs) {
@@ -1720,11 +1721,9 @@ func (s *Service) SyncApplication(ctx context.Context, applicationID, trigger st
 						s.logger.ErrorContext(ctx, "仓库变化自动启动流水线失败", "operation", "pipeline_sync_trigger",
 							"application_id", application.ID, "repository_id", link.RepositoryID, "workflow_id", workflow.ID,
 							"event", candidate.Event, "ref", candidate.Ref, "commit_sha", candidate.Commit, "err", createErr)
-						// 请求超时后仍限时保存失败状态，不让下一次检查把超时当作配置变更。
-						failureCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-						s.markSyncFailureMessage(failureCtx, application.ID, ErrRepositoryTriggerFailed.Error())
-						cancel()
-						return application, nil, ErrRepositoryTriggerFailed
+						// 保留这条流水线的失败游标和后续事件顺序，继续调度同一应用的其他流水线。
+						triggerFailed = true
+						break
 					}
 					if run != nil {
 						lastRun = run
@@ -1746,6 +1745,16 @@ func (s *Service) SyncApplication(ctx context.Context, applicationID, trigger st
 					return application, nil, fmt.Errorf("更新应用仓库监听状态失败: %w", err)
 				}
 			}
+			if triggerFailed && ctx.Err() != nil {
+				break
+			}
+		}
+		if triggerFailed {
+			// 失败时存在尚未遍历的引用，不清理游标。请求超时后仍限时保存失败状态。
+			failureCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			s.markSyncFailureMessage(failureCtx, application.ID, ErrRepositoryTriggerFailed.Error())
+			cancel()
+			return application, nil, ErrRepositoryTriggerFailed
 		}
 		stale := s.db.WithContext(ctx).Where("application_repository_id = ?", link.ID)
 		if len(seenWatchKeys) > 0 {

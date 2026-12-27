@@ -7,7 +7,10 @@ import (
 	"strings"
 	"time"
 
+	"edo/internal/model"
+
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 )
 
@@ -49,6 +52,18 @@ func (s *Service) ContainerRuntimeState(ctx context.Context, endpointID, contain
 }
 
 func (s *Service) ControlContainer(ctx context.Context, endpointID, containerName, action string) (RuntimeState, error) {
+	return s.controlContainer(ctx, endpointID, containerName, action, nil)
+}
+
+// ControlDeploymentContainer 只在当前容器仍属于指定发布时执行，以检查所得 ID 操作，避免同名替换。
+func (s *Service) ControlDeploymentContainer(ctx context.Context, record *model.DeploymentRecord, action string) (RuntimeState, error) {
+	if record == nil || record.ID == "" || record.TargetID == "" {
+		return RuntimeState{}, ErrRuntimeControlInvalid
+	}
+	return s.controlContainer(ctx, record.RuntimeID, record.WorkloadName, action, record)
+}
+
+func (s *Service) controlContainer(ctx context.Context, endpointID, containerName, action string, record *model.DeploymentRecord) (RuntimeState, error) {
 	containerName = strings.TrimSpace(containerName)
 	if s == nil || strings.TrimSpace(endpointID) == "" || containerName == "" || (action != "restart" && action != "stop") {
 		return RuntimeState{}, ErrRuntimeControlInvalid
@@ -64,6 +79,9 @@ func (s *Service) ControlContainer(ctx context.Context, endpointID, containerNam
 	}
 	if before.Container.State == nil {
 		return RuntimeState{}, ErrRuntimeStateUnavailable
+	}
+	if record != nil && !matchesDeploymentContainer(before.Container, record) {
+		return RuntimeState{}, ErrContainerControlChanged
 	}
 	stopTimeout := 20
 	if action == "stop" {
@@ -96,19 +114,34 @@ func (s *Service) ControlContainer(ctx context.Context, endpointID, containerNam
 	return inspectContainerRuntimeState(ctx, apiClient, before.Container.ID)
 }
 
-// RemoveContainer 按发布快照中的固定容器名强制移除单个容器，不删除镜像和数据卷。
+func matchesDeploymentContainer(c container.InspectResponse, record *model.DeploymentRecord) bool {
+	return c.ID != "" && strings.TrimPrefix(c.Name, "/") == record.WorkloadName && c.Config != nil &&
+		c.Config.Labels["edo.managed"] == "true" && c.Config.Labels["edo.deployment.target.id"] == record.TargetID &&
+		c.Config.Labels["edo.deployment.id"] == record.ID && (record.ExpectedImageID == "" || c.Image == record.ExpectedImageID)
+}
+
+// RemoveContainer 按已核对发布归属的容器 ID 移除单个容器，不删除镜像和数据卷。
 // 容器已经不存在时仍视为成功，允许上层停止继续监控失效的历史实例。
-func (s *Service) RemoveContainer(ctx context.Context, endpointID, containerName string) error {
-	containerName = strings.TrimSpace(containerName)
-	if s == nil || strings.TrimSpace(endpointID) == "" || containerName == "" {
+func (s *Service) RemoveContainer(ctx context.Context, record *model.DeploymentRecord) error {
+	if s == nil || record == nil || record.ID == "" || record.TargetID == "" || record.RuntimeID == "" || record.WorkloadName == "" {
 		return ErrRuntimeControlInvalid
 	}
-	apiClient, err := s.executionClient(ctx, endpointID)
+	apiClient, err := s.executionClient(ctx, record.RuntimeID)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrRuntimeControlFailed, err)
 	}
 	defer apiClient.Close()
-	if _, err := apiClient.ContainerRemove(ctx, containerName, client.ContainerRemoveOptions{Force: true}); err != nil {
+	before, err := apiClient.ContainerInspect(ctx, record.WorkloadName, client.ContainerInspectOptions{})
+	if cerrdefs.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrRuntimeControlFailed, err)
+	}
+	if !matchesDeploymentContainer(before.Container, record) {
+		return ErrContainerControlChanged
+	}
+	if _, err := apiClient.ContainerRemove(ctx, before.Container.ID, client.ContainerRemoveOptions{Force: true}); err != nil {
 		if cerrdefs.IsNotFound(err) {
 			return nil
 		}

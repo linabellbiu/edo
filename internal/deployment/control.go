@@ -304,7 +304,7 @@ func (s *Service) RemoveRuntime(ctx context.Context, deploymentID, actorID strin
 	}
 	removeContext, cancel := context.WithTimeout(database.WithDeploymentInfrastructure(ctx), timeout)
 	defer cancel()
-	if err := s.docker.RemoveContainer(removeContext, record.RuntimeID, record.WorkloadName); err != nil {
+	if err := s.docker.RemoveContainer(removeContext, record); err != nil {
 		s.logger.Error("删除应用 Docker 容器实例失败", "operation", "deployment_runtime_remove",
 			"deployment_id", record.ID, "application_id", record.ApplicationID, "target_id", record.TargetID,
 			"runtime_id", record.RuntimeID, "container_name", record.WorkloadName, "err", err)
@@ -390,7 +390,7 @@ func (s *Service) executeRuntimeControl(
 		if s.docker == nil {
 			return nil, ErrRuntimeControlUnsupported
 		}
-		result, err := s.docker.ControlContainer(controlContext, record.RuntimeID, record.WorkloadName, input.Action)
+		result, err := s.docker.ControlDeploymentContainer(controlContext, record, input.Action)
 		return dockerSnapshotState(record, result), err
 	case record.Platform == model.DeploymentKubernetes:
 		if s.kube == nil {

@@ -338,6 +338,9 @@ func (s *Service) syncLinkedApplicationWorkflows(tx *gorm.DB, template *model.Re
 			if result.RowsAffected != 1 {
 				return ErrWorkflowRevisionConflict
 			}
+			if err := detachInstanceWorkflow(tx, workflow, template.Stages); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

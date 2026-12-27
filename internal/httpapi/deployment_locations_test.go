@@ -18,14 +18,16 @@ func TestApplicationDeploymentLocationsHTTP(t *testing.T) {
 
 	app := model.Application{ID: "locations-app", Name: "locations_app", RepositoryID: "locations-repo", IsActive: true}
 	run := model.PipelineRun{ID: "locations-run", ApplicationID: app.ID, WorkflowID: "locations-flow",
-		WorkflowSnapshot: `{"stages":[{"tasks":[{"id":"deploy","config":{"compose":{"resolved_project_name":"demo","project_name":"obsolete"}}}]}]}`}
+		Ref: "refs/heads/release/v1", Trigger: "poll_push", TargetBranch: "release/v1",
+		WorkflowSnapshot: `{"workflow_name":"生产发布","stages":[{"tasks":[{"id":"deploy","config":{"compose":{"resolved_project_name":"demo","project_name":"obsolete"}}}]}]}`}
+	workflow := model.ReleaseWorkflow{ID: run.WorkflowID, ApplicationID: app.ID, Name: "更名后的流水线"}
 	planID, targetID := model.InlineDeploymentIdentity(run.WorkflowID, "deploy")
 	record := model.DeploymentRecord{
 		ID: "locations-deploy", ApplicationID: app.ID, PipelineRunID: run.ID, WorkflowNodeID: "deploy",
 		DeploymentPlanID: planID, DeploymentPlanKind: model.DeploymentPlanComposeStack, TargetID: targetID,
 		Platform: model.DeploymentSSH, HostID: "httpapi-deployment-host", WorkingDirectory: "/private/work", Status: model.DeploymentSucceeded,
 	}
-	for _, row := range []any{&model.GitRepository{ID: app.RepositoryID, Name: "locations-repo"}, &app, &run, &record} {
+	for _, row := range []any{&model.GitRepository{ID: app.RepositoryID, Name: "locations-repo"}, &app, &workflow, &run, &record} {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -67,10 +69,14 @@ func TestApplicationDeploymentLocationsHTTP(t *testing.T) {
 	if len(rows) != 1 || rows[0]["id"] != record.ID || rows[0]["host_id"] != record.HostID || rows[0]["compose_project"] != "demo" {
 		t.Fatal("实例应保留真实主机和运行时解析的 Compose 项目")
 	}
-	for _, key := range []string{"location_label", "location_directory", "working_directory"} {
+	for _, key := range []string{"location_label", "location_directory", "working_directory", "ref", "source_branch", "target_branch", "trigger", "workflow_snapshot"} {
 		if _, exists := rows[0][key]; exists {
 			t.Fatalf("实例不应返回 %s", key)
 		}
+	}
+	rows = read(admin)
+	if len(rows) != 1 || rows[0]["ref"] != run.Ref || rows[0]["trigger"] != run.Trigger || rows[0]["target_branch"] != run.TargetBranch || rows[0]["workflow_name"] != "生产发布" {
+		t.Fatal("实例应保留部署时流水线名称和本次实际触发分支")
 	}
 	other := createOrdinaryProjectForHTTPTest(t, router, admin, "另一个项目", database.DefaultDepartmentID)
 	testProjectScopes.Store(admin.Value, other)

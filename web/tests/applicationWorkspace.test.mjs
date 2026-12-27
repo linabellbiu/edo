@@ -1,3 +1,4 @@
+import * as gitReference from '../src/utils/gitReference.ts'
 import * as applicationProject from '../src/utils/applicationProject.ts'
 import * as preferences from '../src/utils/applicationBrowsingPreferences.ts'
 import assert from 'node:assert/strict'
@@ -34,6 +35,7 @@ function harness({ allowed = true, executeAllowed = true, logsAllowed = true, te
   }
   const modules = {
     '@/utils/applicationProject': applicationProject,
+    '@/utils/gitReference': gitReference,
     '@/utils/applicationBrowsingPreferences': preferences,
     vue: { ...vue, onMounted() {}, onBeforeUnmount() {}, watch() {} },
     'vue-router': { useRoute: () => route, useRouter: () => ({ push: value => navigation.push(value) }) },
@@ -1081,4 +1083,16 @@ test('关联资源只统计最近成功实例，最新失败、重复发布不�
   auth.canAny = codes => !codes.includes('deployment.read')
   assert.deepEqual(card().deploymentInstances, [])
   assert.deepEqual(requests, ['/docker/endpoints/runtime/containers?all=true'], '只有打开部署实例时读取一次容器列表')
+})
+
+test('部署实例从该次发布读取流水线和分支，回退无可靠版本时不冒用当前分支', () => {
+  const { state, auth } = harness()
+  const card = state.applicationCards.value[0]
+  const deployment = { workflow_id: 'api-flow', workflow_name: '发布时的名称', task_name: '部署', ref: 'refs/heads/feature/auth', trigger: 'push' }
+  assert.equal(state.recordSource(card, deployment), '发布时的名称 / 部署 / instanceEnvironments.branch feature/auth')
+  assert.equal(state.instanceVersion({ ...deployment, ref: 'refs/tags/v1.2.0', trigger: 'retry' }), 'instanceEnvironments.tag v1.2.0')
+  assert.equal(state.instanceVersion({ ref: 'refs/pull/22/head', source_branch: 'feature/test', target_branch: 'main' }), 'instanceEnvironments.branch feature/test → main')
+  assert.equal(state.recordSource(card, { ...deployment, operation: 'rollback', ref: '' }), '发布时的名称 / 部署 / instanceEnvironments.rollback')
+  auth.canAny = codes => !codes.includes('pipeline_run.read')
+  assert.equal(state.instanceVersion(deployment), '')
 })

@@ -102,6 +102,11 @@ func (s *Service) RollbackPreview(ctx context.Context, sourceID string) (*Rollba
 		source.ProjectID, source.DepartmentID, source.TargetID, source.Platform, source.RuntimeID, source.HostID, source.ContainerName).
 		Where("application_id = ? OR (application_id = '' AND pipeline_run_id IN (?))", source.ApplicationID, runs).
 		Where("id < ? AND status = ? AND image <> ''", source.RowID, model.DeploymentSucceeded)
+	if source.DeploymentPlanKind == model.DeploymentPlanDocker {
+		// 同一 Docker 目标可被多个方案复用，单容器的实际名称保存在 workload_name。
+		query = query.Where("deployment_plan_id = ? AND deployment_plan_kind = ? AND workload_name = ?",
+			source.DeploymentPlanID, source.DeploymentPlanKind, source.WorkloadName)
+	}
 	if source.DeploymentPlanKind == model.DeploymentPlanCompose {
 		query = query.Where("deployment_plan_kind = ? AND compose_service = ?", model.DeploymentPlanCompose, source.ComposeService)
 	}

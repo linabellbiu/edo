@@ -337,7 +337,9 @@ jobs:
       - name: 准备独立集成测试基础镜像
         timeout-minutes: 5
         # Compose 和停止测试只使用预先取得的镜像，不把下载时间计入操作耗时。
-        run: docker pull alpine:3.22
+        run: |
+          docker pull alpine:3.22
+          docker pull alpine:3.20
       - name: Dockerfile 与脚本构建到发布的真实链路
         env:
           EDO_TEST_DOCKER_INTEGRATION: "1"
@@ -357,10 +359,10 @@ jobs:
           EDO_SQL_CHECK_TEST: "1"
         # 无数据库凭据和网络的临时检查容器，失败不得视为检查通过。
         run: go test -race -count=1 -timeout=5m ./internal/sqlchange -run '^TestSQLFluffRuntimeExternal$'
-      - name: Compose 配置、服务范围与容器动作
+      - name: Compose 配置、容器动作与多流水线实例隔离
         env:
           EDO_TEST_DOCKER_INTEGRATION: "1"
-        run: go test -race -count=1 -timeout=8m ./internal/pipeline ./internal/deployment -run '^Test(ComposeEnvTextIntegration|ComposeServiceScopeIntegration|ComposeContainerActionsIntegration|ComposeConfigurationEnvUsesOfficialSyntaxAndPipelinePrecedence|ComposeFailureDetailsFromRealComposeCLI|ComposeParameterFilesRealGitAndTransfer)$'
+        run: go test -race -count=1 -timeout=8m ./internal/pipeline ./internal/deployment -run '^Test(DockerMultiPipelineInstanceIsolation|ComposeEnvTextIntegration|ComposeServiceScopeIntegration|ComposeContainerActionsIntegration|ComposeConfigurationEnvUsesOfficialSyntaxAndPipelinePrecedence|ComposeFailureDetailsFromRealComposeCLI|ComposeParameterFilesRealGitAndTransfer)$'
       - name: Docker 终端工具安装与受控回收
         env:
           EDO_TEST_DOCKER_INTEGRATION: "1"

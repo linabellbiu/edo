@@ -36,6 +36,7 @@ export interface InstancePlan {
   id: string
   kind?: string
   service_name?: string
+  workflowID?: string
   workflowName?: string
   taskName?: string
   deployment_target?: {
@@ -146,13 +147,13 @@ export function selectCurrentDeploymentInstances<T extends InstanceRecord>(
 
 export function applicationDeploymentLocations<T extends InstanceRecord>(applicationID: string, records: T[], runIDs: Set<string>,
   plans: InstancePlan[], current: T[], unresolvedPlans: Set<string>) {
-  const configured = new Map<string, { plan: InstancePlan; sources: Set<string> }>()
+  const configured = new Map<string, { plan: InstancePlan; bindings: { id: string; name: string }[] }>()
   for (const plan of plans) {
     if (!plan.deployment_target) continue
     const key = targetKey(plan.id, plan.deployment_target.id)
-    const entry = configured.get(key) ?? { plan, sources: new Set<string>() }
+    const entry = configured.get(key) ?? { plan, bindings: [] }
     const name = [plan.workflowName, plan.taskName].filter(Boolean).join(' / ')
-    if (name) entry.sources.add(name)
+    entry.bindings.push({ id: plan.workflowID || '', name })
     configured.set(key, entry)
   }
   const currentTargets = new Set(current.map(record => targetKey(record.deployment_plan_id, record.target_id)))
@@ -170,7 +171,9 @@ export function applicationDeploymentLocations<T extends InstanceRecord>(applica
     seenLocations.add(place)
     if (!currentIDs.has(record.id)) history.push(record)
   }
-  const waiting = [...configured].filter(([key]) => !currentTargets.has(key)).map(([key, {plan, sources}]) => ({ key, plan, sources: [...sources], attempt: attempts.get(key) }))
+  const waiting = [...configured].filter(([key]) => !currentTargets.has(key)).map(([key, { plan, bindings }]) => ({
+    key, plan, bindings, sources: [...new Set(bindings.map(item => item.name).filter(Boolean))], attempt: attempts.get(key),
+  }))
   return { waiting, history }
 }
 

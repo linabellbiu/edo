@@ -71,7 +71,16 @@ func newRuntimeAuthorizationFixture(t *testing.T, platform model.DeploymentPlatf
 				w.WriteHeader(http.StatusOK)
 				return
 			}
-			if r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/containers/test-managed-container") {
+			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/containers/test-managed-container/json") {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"Id": "controlled-id", "Name": "/test-managed-container",
+					"Config": map[string]any{"Labels": map[string]string{
+						"edo.managed": "true", "edo.deployment.target.id": f.record.TargetID, "edo.deployment.id": f.record.ID,
+					}},
+				})
+				return
+			}
+			if r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/containers/controlled-id") {
 				f.deletes.Add(1)
 				w.WriteHeader(http.StatusNoContent)
 				return

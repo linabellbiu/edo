@@ -13,6 +13,7 @@ import { workflowDeploymentIDs } from '/src/utils/deploymentInstances'
 
 // 仅提供合成读取数据，拒绝真实接口和所有写操作。
 const project = 'devops-applications-preview'
+const preview = new URLSearchParams(location.search)
 const now = new Date().toISOString()
 const at = minutes => new Date(Date.now() - minutes * 60000).toISOString()
 const flow = { id: 'flow', name: '构建并部署', is_active: true, source: { id: 'source', type: 'trigger', config: { events: ['push'], branch: 'main' } }, stages: [] }
@@ -32,7 +33,7 @@ const runs = [{
     { id: 'deploy', name: '部署', tasks: [], timing: { state: 'pending' } },
   ] },
 }]
-const showDeployments = new URLSearchParams(location.search).has('deployments')
+const showDeployments = preview.has('deployments')
 const { planID, targetID } = workflowDeploymentIDs(flow.id, 'deploy')
 const images = ['a', 'b', 'c'].map(letter => `registry.example.com/demo/demo-web@sha256:${letter.repeat(64)}`)
 const records = images.map((image, index) => ({
@@ -46,14 +47,14 @@ if (showDeployments) {
     inline_deployment_plan: { kind: 'kubernetes', deployment_target: { platform: 'kubernetes', runtime_id: 'preview-kube', namespace: 'demo', workload_name: 'demo-web', container_name: 'web' } },
   } }] }]
 }
-if (showDeployments && new URLSearchParams(location.search).has('multi')) {
+if (showDeployments && preview.has('multi')) {
   const target = { platform: 'docker', host_id: 'edge', runtime_id: 'docker', workload_name: 'demo' }
   const docker = workflowDeploymentIDs(flow.id, 'container')
   flow.stages[0].tasks.push({ id: 'container', type: 'deploy', config: { inline_deployment_plan: { kind: 'docker', deployment_target: target } } })
   records.push({ ...target, id: 'preview-container', application_id: app.id, pipeline_run_id: runs[0].id, deployment_plan_id: docker.planID,
     target_id: docker.targetID, deployment_plan_kind: 'docker', status: 'succeeded', created_at: at(40), image: images[1] })
 }
-if (showDeployments && new URLSearchParams(location.search).has('shared-host')) {
+if (showDeployments && preview.has('shared-host')) {
   records.length = 0
   const tasks = flow.stages[0].tasks
   tasks.length = 0
@@ -66,6 +67,21 @@ if (showDeployments && new URLSearchParams(location.search).has('shared-host')) 
       deployment_plan_kind: 'docker', status: 'succeeded', created_at: at(8 + index), image: images[index] })
   }
 }
+const settings = { revision: 1, environments: [] }
+if (showDeployments && preview.has('environments')) {
+  settings.environments.push({ name: '生产', workflow_ids: [flow.id] }, { name: '测试', workflow_ids: ['preview'] })
+  for (const record of records) Object.assign(record, { workflow_id: flow.id, workflow_name: flow.name, ref: 'refs/heads/main' })
+  const testFlow = { ...flow, id: 'preview', name: '预览部署', source: { ...flow.source, config: { branch: 'feature/login', events: ['push'] } } }
+  const target = { platform: 'docker', host_id: 'edge', runtime_id: 'docker', workload_name: 'login-test' }
+  const ids = workflowDeploymentIDs(testFlow.id, 'preview-docker')
+  testFlow.stages = [{ id: 'release', name: '部署', tasks: [{ id: 'preview-docker', type: 'deploy', name: '部署预览', config: {
+    inline_deployment_plan: { kind: 'docker', deployment_target: target },
+  } }] }]
+  app.workflows.push(testFlow)
+  records.push({ ...target, id: 'api-a', application_id: app.id, pipeline_run_id: 'run-test', deployment_plan_id: ids.planID,
+    target_id: ids.targetID, deployment_plan_kind: 'docker', status: 'succeeded', created_at: at(40), image: images[1],
+    workflow_id: testFlow.id, workflow_name: testFlow.name, task_name: '部署预览', ref: 'refs/heads/feature/login' })
+}
 client.defaults.adapter = async config => {
   const path = config.url.split('?')[0], method = config.method || 'get'
   if (method !== 'get') throw new Error('本地预览不执行写入')
@@ -73,6 +89,9 @@ client.defaults.adapter = async config => {
   const active = runs.filter(run => status_group === 'active' && run.application_id === application_id && run.workflow_id === workflow_id)
   const data = ({
     '/applications': { applications: apps },
+    '/applications/app/instance-environments': settings,
+    '/applications/api/instance-environments': { revision: 0, environments: [] },
+    '/applications/admin/instance-environments': { revision: 0, environments: [] },
     '/repositories': { repositories: [repository] },
     '/git-credentials': { credentials: [] },
     '/build-plans': { build_plans: [] },
@@ -103,6 +122,8 @@ client.defaults.adapter = async config => {
 }
 window.WebSocket = class extends EventTarget { readyState = 0; close() { this.readyState = 3 } }
 localStorage.setItem('edo.project', project)
+localStorage.setItem('edo.theme', preview.has('dark') ? 'dark' : 'light')
+localStorage.setItem('edo.locale', preview.has('en') ? 'en-US' : 'zh-CN')
 const pinia = createPinia(), auth = useAuthStore(pinia)
 auth.user = { id: 'preview', project_id: project, department_id: 'department', is_superuser: true, permissions: [] }
 auth.loaded = true
