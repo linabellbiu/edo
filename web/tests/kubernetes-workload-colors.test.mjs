@@ -138,6 +138,7 @@ test('工作负载通过填充和留白分区，不使用嵌套线框或选中�
   if(rule.declarations['box-shadow'])assert.equal(rule.declarations['box-shadow'],'none')
  }
  const event=declarationsFor(components.KubeWorkloadEvents.styles,'.event-table th')
+ assert.equal(declarationsFor(components.KubeWorkloadEvents.styles,'.event-table')['border-bottom'],'1px solid var(--workload-border)')
  assert.match(event.background,/var\(--workload-header\)/);assert.match(event.color,/var\(--workload-on-header\)/)
  const heading=declarationsFor(runtime.styles,'.runtime-pod-title')
  assert.match(heading.background,/var\(--workload-bar\)/);assert.match(heading.color,/var\(--workload-on-bar\)/)

@@ -111,11 +111,11 @@ function displayValue(value: unknown): string {
 <style scoped>
 .resource-table-wrap { min-width: 0; overflow: hidden; }
 .table-scroll { overflow-x: auto; }
-.resource-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+/* 由单元格绘制行底线，横向滚动时固定操作列也能保留同一条线。 */
+.resource-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
 th { height:42px; padding: 10px 16px; border-bottom: 1px solid var(--edo-border); color: var(--edo-muted); background: var(--edo-surface); font-weight: 500; text-align: left; white-space: nowrap; font-size:12px; }
 td { height:68px; max-width: 420px; padding: 10px 16px; border-bottom: 1px solid var(--edo-border); color: var(--edo-text); vertical-align: middle; }
 tbody tr:nth-child(even) td { background: color-mix(in srgb,var(--edo-primary) 3%,var(--edo-surface)); }
-tbody tr:last-child td { border-bottom: 0; }
 tbody tr:hover td { background: color-mix(in srgb,var(--edo-primary) 3%,transparent); }
 tbody tr.active td { background: var(--edo-primary-soft); }
 .json-cell { display: block; max-width: 360px; overflow: hidden; color: var(--edo-muted); text-overflow: ellipsis; white-space: nowrap; }

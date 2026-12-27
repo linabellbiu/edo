@@ -1,7 +1,30 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { parse } from '@vue/compiler-sfc'
+import postcss from 'postcss'
 import * as vue from 'vue'
 import { componentHarness } from './acceptanceHarness.mjs'
+
+test('资源表末行和固定操作列保留行底线，内外分页都不重复画线', () => {
+  const styles = path => {
+    const { descriptor } = parse(readFileSync(new URL(path, import.meta.url), 'utf8'))
+    return postcss.parse(descriptor.styles.map(style => style.content).join('\n'))
+  }
+  const valuesFor = (css, selector, prop) => {
+    const values = []
+    css.walkRules(selector, rule => {
+      rule.walkDecls(prop, decl => { values.push(decl.value) })
+    })
+    return values
+  }
+  const table = styles('../src/components/ResourceTable.vue')
+  assert.deepEqual(valuesFor(table, 'td', 'border-bottom'), ['1px solid var(--edo-border)'])
+  assert.deepEqual(valuesFor(table, /tr:last-child.*td/, 'border-bottom'), [])
+  assert.deepEqual(valuesFor(table, '.resource-table', 'border-collapse'), ['separate'])
+  assert.deepEqual(valuesFor(styles('../src/views/DevOpsView.vue'), /registry-table.*table-scroll/, 'border-bottom'), [])
+  assert.deepEqual(valuesFor(styles('../src/views/KubernetesView.vue'), '.kube-pagination', 'border-top'), [])
+})
 
 function harness(t) {
   const observers = []
