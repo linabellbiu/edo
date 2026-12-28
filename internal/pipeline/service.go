@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -263,9 +264,12 @@ func (s *Service) CreateApplication(ctx context.Context, actorID string, input A
 	if err != nil {
 		return nil, err
 	}
+	// 首条流水线在应用入库前校验，部署任务需要使用与入库时一致的项目和部门。
+	scope, _ := database.DepartmentScopeFromContext(ctx)
 	now := time.Now().UTC()
 	application := &model.Application{
 		ID: uuid.NewString(), Name: input.Name, Description: input.Description,
+		ProjectID: cmp.Or(scope.ProjectID, database.GlobalDefaultProjectID()), DepartmentID: cmp.Or(scope.DepartmentID, database.DefaultDepartmentID),
 		RepositoryID: input.RepositoryID, PollIntervalSeconds: input.PollIntervalSeconds,
 		SyncStatus: model.ApplicationSyncIdle, IsActive: true,
 		CreatedBy: actorID, CreatedAt: now, UpdatedAt: now,
@@ -279,13 +283,8 @@ func (s *Service) CreateApplication(ctx context.Context, actorID string, input A
 			return nil, err
 		}
 	}
-	scope, _ := database.DepartmentScopeFromContext(ctx)
-	projectID := scope.ProjectID
-	if projectID == "" {
-		projectID = database.GlobalDefaultProjectID()
-	}
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := lockApplicationRepository(tx.WithContext(database.WithoutProjectResourceVisibility(ctx)), input.RepositoryID, projectID, application.CreatedBy); err != nil {
+		if err := lockApplicationRepository(tx.WithContext(database.WithoutProjectResourceVisibility(ctx)), input.RepositoryID, application.ProjectID, application.CreatedBy); err != nil {
 			return err
 		}
 		if err := lockApplicationProjectReferences(ctx, tx); err != nil {
