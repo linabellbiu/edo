@@ -215,6 +215,36 @@ test('Kubernetes 直接保存仓库镜像和 Tag，不读取配置文件或依�
  await h.state.setDeploymentRegistry('forbidden');await h.state.chooseImage(0,'forbidden');h.state.update(0,{tag:'forbidden'});assert.equal(h.events.length,count)
 })
 
+test('Kubernetes 目录读取失败保留反馈，已指定镜像和动态 Tag 仍可保存',async t=>{
+ const h=await harness(path=>{
+  if(path.includes('/deployment-options'))throw new Error('无法读取 Tag')
+  return {data:path==='/image-registries'?{image_registries:[{id:'registry',name:'部署仓库',is_active:true,project_id:'project'}]}:{variables:[]}}
+ });t.after(h.stop)
+ h.props.deploymentPlan={kind:'kubernetes'}
+ h.props.reportValidation=true
+ h.props.buildImages=[{node_id:'build',node_name:'构建',image_name:'services/api'}]
+ await settle()
+ await h.state.setDeploymentRegistry('registry')
+ await settle()
+ assert.match(h.validations.at(-1)[0],/无法列出镜像/)
+ await h.state.chooseImage(0,h.state.kubeImageOptions.value[0].value)
+ await settle()
+ assert.deepEqual(h.validations.at(-1),[])
+ assert.match(h.state.optionsByRow.value[0].error,/无法列出镜像/)
+ assert.deepEqual(h.props.config.deployment_inputs,[{kind:'registry',registry_id:'registry',image:'services/api',tag:'${EDO_IMAGE_TAG}'}])
+ await h.state.registryOptions(0,true);await settle()
+ assert.equal(h.state.optionsByRow.value[0].error,'无法读取 Tag')
+ assert.deepEqual(h.validations.at(-1),[])
+ h.state.update(0,{tag:'v1'});await settle()
+ assert.deepEqual(h.validations.at(-1),['无法读取 Tag'])
+ h.props.buildImages=[]
+ await h.state.chooseImage(0,'exact-app')
+ h.state.update(0,{tag:'${EDO_IMAGE_TAG}'});await settle()
+ assert.deepEqual(h.validations.at(-1),[])
+ h.state.error.value='读取仓库配置失败';await settle()
+ assert.deepEqual(h.validations.at(-1),['读取仓库配置失败'])
+})
+
 test('Kubernetes 已保存仓库缺少镜像行时，用户输入会生成准确来源；未知仓库不提交',async t=>{
  const h=await harness(path=>({data:path==='/image-registries'?{image_registries:[{id:'registry',name:'部署仓库',is_active:true,project_id:'project'}]}:{variables:[]}}));t.after(h.stop)
  h.props.deploymentPlan={kind:'kubernetes'};h.props.config={deployment_registry_id:'registry'};await settle()

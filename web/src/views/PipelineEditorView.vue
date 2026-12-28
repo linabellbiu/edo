@@ -299,7 +299,8 @@ const pipelineRecordsHref = computed(() => canReadPipelineRecords.value && appli
   ? router.resolve({ path: '/release-plans', query: { view: 'runs', application: applicationID.value, workflow: workflowID.value } }).href
   : '')
 const editorApplication = computed<ApplicationRecord | null>(() => {
-  if (publicMode.value) return { id: 'public-template', name: '流水线' }
+  // 模板尚未绑定具体应用，展示标题不能用来推导镜像名或部署目标。
+  if (publicMode.value) return null
   const app = applications.value.find(item => item.id === applicationID.value)
   if (!app) return null
   const repository = operationResources.rows('repositories').find(item => item.id === app.repository_id)

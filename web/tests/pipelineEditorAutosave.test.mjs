@@ -311,6 +311,15 @@ test('撤权后清理待选来源，不能继续初始化空任务', t => {
   assert.equal(h.requests.filter(request => request.method !== 'get').length, 0)
 })
 
+test('公共模板不虚构应用，同名的真实应用仍按准确身份提供默认值', t => {
+  const template = harness(t, { publicMode: true }).state
+  assert.equal(template.editorApplication.value, null)
+  const actual = harness(t).state
+  actual.applications.value[0].name = '流水线'
+  assert.equal(actual.editorApplication.value.id, 'api')
+  assert.equal(actual.editorApplication.value.name, '流水线')
+})
+
 test('未完成的库方案可切到自定义 Kubernetes，沿用新任务默认配置', t => {
   const { state } = harness(t)
   state.stages.value[0].tasks.push({ id: 'deploy', name: '测试', type: 'deploy', config: { deployment_source: 'plan' } })

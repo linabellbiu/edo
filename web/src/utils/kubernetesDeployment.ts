@@ -36,9 +36,15 @@ export function kubernetesDeploymentTargetNameError(field: 'namespace' | 'worklo
  return `${label}须为 1–253 位小写英文字母、数字、连字符（-）或点（.），各段以字母或数字开头和结尾`
 }
 
+function resolvedBuildImageName(applicationName:string, configured?:string) {
+ const application=applicationName.trim()
+ const raw=configured?.trim()||application
+ const image=application?raw.replaceAll('${EDO_APPLICATION_NAME}',application):raw
+ return image.includes('${')?'':image
+}
+
 export function kubernetesContainerDefault(applicationName:string,build?:WorkflowNode){
- const image=(build?.config.image_name||applicationName).replaceAll('${EDO_APPLICATION_NAME}',applicationName)
- if(image.includes('${'))return ''
+ const image=resolvedBuildImageName(applicationName,build?.config.image_name)
  return kubernetesResourceName((image.split('/').at(-1)||'').split(/[:@]/)[0]||'')
 }
 
@@ -104,9 +110,8 @@ export function workflowBuildImageNames(
     if (node.type !== 'build') continue
     const plan = node.config.inline_build || buildPlans?.find(item => item.id === node.config.build_plan_id)
     if ((plan?.kind || '') !== 'dockerfile') continue
-    const raw = (node.config.image_name || '').replaceAll('${EDO_APPLICATION_NAME}', applicationName || '')
-    const image = raw.trim() || (applicationName || '').trim()
-    if (!image || image.includes('${') || seen.has(image)) continue
+    const image = resolvedBuildImageName(applicationName, node.config.image_name)
+    if (!image || seen.has(image)) continue
     seen.add(image)
     result.push({ node_id: node.id, node_name: node.name, image_name: image })
   }

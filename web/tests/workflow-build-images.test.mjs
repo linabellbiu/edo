@@ -25,6 +25,16 @@ test('镜像名称按任务配置解析，留空回退应用名，变量名不�
   assert.equal(images[0].node_name, '构建 API')
 })
 
+test('模板没有应用名时只提供明确的镜像，容器名不截取变量的前后缀', () => {
+  const dynamic = buildNode('worker', '构建后台', {image_name: 'services/${EDO_APPLICATION_NAME}-worker'})
+  const images = utils.workflowBuildImageNames('',[
+    buildNode('default','按应用构建'), dynamic, buildNode('api','构建接口',{image_name:'services/api'}),
+  ])
+  assert.deepEqual(images.map(item=>item.image_name), ['services/api'])
+  assert.equal(utils.kubernetesContainerDefault('', dynamic), '')
+  assert.equal(utils.kubernetesContainerDefault('demo', dynamic), 'demo-worker')
+})
+
 test('同一镜像名称只保留一次，方案库构建按 build_plan_id 识别', () => {
   const plans = [{ id: 'plan-api', kind: 'dockerfile' }, { id: 'plan-file', kind: 'script' }]
   const images = utils.workflowBuildImageNames('demo_app', [

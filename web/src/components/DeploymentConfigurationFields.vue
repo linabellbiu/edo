@@ -99,6 +99,13 @@ const kubeImageNotFromBuild = computed(()=>{
 })
 const primaryRegistryInput = computed(() => primaryRegistryIndex.value>=0 ? selected.value[primaryRegistryIndex.value] : undefined)
 const deploymentRegistry = computed(() => savedRegistry.value || undefined)
+// 动态 Tag 可能要等本次构建结束才存在。仓库目录只提供候选，实际镜像由部署任务校验。
+const deferredKubernetesTag = computed(() => {
+ const input = primaryRegistryInput.value
+ return kubernetesImage.value && !kubernetesRegistryOnly.value && canReadRegistry.value &&
+  input?.registry_id === deploymentRegistry.value && registries.value.some(item => item.id === input?.registry_id) &&
+  Boolean(input?.image?.trim()) && /\$\{[A-Za-z_][A-Za-z0-9_]*\}/.test(input?.tag || '')
+})
 const deploymentRegistryOptions = computed(() => {
  const options=registries.value.map(item=>({value:item.id,label:item.name}))
  if(deploymentRegistry.value&&!options.some(item=>item.value===deploymentRegistry.value))options.push({value:deploymentRegistry.value,label:'已保存的镜像仓库'})
@@ -157,7 +164,9 @@ async function registryOptions(index: number, tags: boolean) {
  if(kubernetesImage.value&&!kubernetesRegistryOnly.value&&index<0&&deploymentRegistry.value&&!tags){change({deployment_registry_id:deploymentRegistry.value,deployment_inputs:[{kind:'registry',registry_id:deploymentRegistry.value,image:'',tag:'${EDO_IMAGE_TAG}'}]});await nextTick();index=primaryRegistryIndex.value}
  const input = selected.value[index]; if (!input?.registry_id || !canReadRegistry.value || !canEdit.value || tags && !input.image) return
  optionRequests.get(index)?.abort(); const controller = new AbortController(); optionRequests.set(index, controller); const scope = identity(), source = JSON.stringify(input)
- const state = optionsByRow.value[index] ||= { images: [], tags: [], error: '', loading: false }; state.loading = true; state.error = ''
+ optionsByRow.value[index] ||= { images: [], tags: [], error: '', loading: false }
+ const state = optionsByRow.value[index]!
+ state.loading = true; state.error = ''
  try {
   // 已取消独立项目关联的仓库仍可通过当前应用的准确引用读取镜像选项。
   const applicationRegistry = operationResources?.rows('image_registries', props.applicationID).some(item => item.id === input.registry_id)
@@ -165,11 +174,18 @@ async function registryOptions(index: number, tags: boolean) {
   const { data } = await client.get<{ options: string[] }>(endpoint, { params: tags ? { image: input.image } : {}, signal: controller.signal, headers: { 'X-EDO-Project-ID': auth.user!.project_id } })
   if (controller.signal.aborted || scope !== identity() || JSON.stringify(selected.value[index]) !== source) return
   if (tags) state.tags = data.options; else state.images = data.options
- } catch (cause) { if (!controller.signal.aborted && scope === identity()) state.error = tags ? apiErrorMessage(cause) : '此仓库无法列出镜像，请输入准确镜像名称后选择 Tag。' }
+ } catch (cause) {
+  if (!controller.signal.aborted && scope === identity() && JSON.stringify(selected.value[index]) === source) {
+   state.error = tags ? apiErrorMessage(cause) : '此仓库无法列出镜像，请输入准确镜像名称后选择 Tag。'
+  }
+ }
  finally { if (optionRequests.get(index) === controller) state.loading = false }
 }
 const validationIssues=computed(()=>{
- const issues=[error.value,...Object.values(optionsByRow.value).map(row=>row.error)].filter(Boolean)
+ const optionErrors = Object.entries(optionsByRow.value)
+  .filter(([index]) => Number(index) !== primaryRegistryIndex.value || !deferredKubernetesTag.value)
+  .map(([, row]) => row.error)
+ const issues=[error.value,...optionErrors].filter(Boolean)
  if(!loading.value&&loadedIdentity.value===identity()){
   if(managesRegistry.value&&!kubernetesRegistryOnly.value&&!deploymentRegistry.value)issues.push('请选择部署镜像仓库')
   for(const [index,input] of selected.value.entries()){
@@ -202,7 +218,7 @@ watch(()=>[props.reportValidation,validationIssues.value] as const,([report,issu
     </a-auto-complete></a-form-item>
    <a-form-item label="镜像 Tag" required><a-auto-complete aria-label="部署镜像 Tag" :value="primaryRegistryInput?.tag" :disabled="!canEdit||!canReadRegistry||!primaryRegistryInput?.image" :options="(optionsByRow[primaryRegistryIndex]?.tags||[]).map(value=>({value}))" placeholder="例如 v1.0.0 或 ${EDO_IMAGE_TAG}" @focus="registryOptions(primaryRegistryIndex,true)" @update:value="update(primaryRegistryIndex,{tag:String($event)})"/></a-form-item>
   </div>
-  <p v-if="kubernetesImage&&(error||optionsByRow[primaryRegistryIndex]?.error)" class="registry-error" role="status">{{error||optionsByRow[primaryRegistryIndex]?.error}}</p>
+  <p v-if="kubernetesImage&&(error||optionsByRow[primaryRegistryIndex]?.error)" :class="{'registry-error':error||!deferredKubernetesTag}" role="status">{{error||(deferredKubernetesTag?'无法读取仓库候选，部署时将校验镜像和 Tag。':optionsByRow[primaryRegistryIndex]?.error)}}</p>
   </Teleport>
   <section v-if="!kubernetesImage" class="deployment-inputs" aria-label="部署前下载上游产出文件或制品到主机">
    <header class="configuration-heading"><span class="configuration-title">部署前下载上游产出文件或制品到主机</span><a-tooltip :trigger="['hover','focus','click']"><template #title><div class="configuration-tooltip"><p><code>EDO_APP_CONFIG_PATH = ~/edo/{{ applicationName || '应用名称' }}/config</code></p><p>可用 <code>${EDO_APP_CONFIG_PATH}/相对路径</code> 引用生成文件。</p><p>{{ configurationHelp }}</p></div></template><button type="button" class="configuration-help" aria-label="配置目录与生效说明">?</button></a-tooltip><a-button type="link" class="source-add" :disabled="!canEdit||selected.length>=32" aria-label="添加文件来源" @click="change({deployment_inputs:[...selected,{kind:'configuration',configuration_id:'',path:''}]})"><PlusCircle :size="15" />添加</a-button></header>
