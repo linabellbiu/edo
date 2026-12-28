@@ -54,7 +54,8 @@ import ApplicationTableColumns from '@/components/ApplicationTableColumns.vue'
 import ApplicationLatestRun from '@/components/ApplicationLatestRun.vue'
 import PipelineRunProgress from '@/components/PipelineRunProgress.vue'
 import ApplicationWorkflowRuns from '@/components/ApplicationWorkflowRuns.vue'
-import { pipelineTaskCount, type PipelineRunProgressRecord } from '@/utils/pipelineRunProgress'
+import ApplicationWorkflowTasks from '@/components/ApplicationWorkflowTasks.vue'
+import type { PipelineRunProgressRecord } from '@/utils/pipelineRunProgress'
 import ReleasePlanEditorDrawer from '@/components/ReleasePlanEditorDrawer.vue'
 import ReleasePlanExecuteModal from '@/components/ReleasePlanExecuteModal.vue'
 import ReleasePlanWorkspace from '@/components/ReleasePlanWorkspace.vue'
@@ -654,14 +655,11 @@ const applicationCards=computed(()=>applications.value.map(application=>{
  const run=related[0]
  const repository=assigned?undefined:application.repository?.id?application.repository:repositories.value.find(item=>item.id===application.repository_id)
  const workflowSummaries=(assigned?[]:application.workflows||[]).map(workflow=>{
-  const tasks=(workflow.stages||[]).flatMap(stage=>stage.tasks)
   const latestRun=related.find(item=>item.workflow_id===workflow.id)
   return {
    workflow,
    latestRun,
    state:applicationRunStatus(latestRun),
-   buildCount:tasks.filter(task=>task.type==='build').length,
-   deployCount:tasks.filter(task=>task.type==='deploy').length,
    source:workflowSourceLabel(workflow),
   }
  })
@@ -3230,17 +3228,12 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
                     <span class="edo-tag" :data-tone="item.workflow.is_active?'success':undefined">{{ item.workflow.is_active?t('applicationCard.active'):t('applicationCard.inactive') }}</span>
                   </span></p>
                   <p>{{ item.source }}</p>
-                  <p><span class="edo-meta">
-                    <span class="edo-tag">{{ t('applicationCard.taskCount',{count:pipelineTaskCount(item.workflow)}) }}</span>
-                    <span v-if="item.workflow.source?.id" class="edo-tag">{{ t('applicationCard.triggerCount',{count:1}) }}</span>
-                    <span class="edo-tag">{{ t('applicationCard.buildCount',{count:item.buildCount}) }}</span>
-                    <span class="edo-tag">{{ t('applicationCard.deployCount',{count:item.deployCount}) }}</span>
-                  </span></p>
+                  <ApplicationWorkflowTasks :workflow="item.workflow" compact/>
                 </details>
               </template>
               <span v-else-if="workflowColumn.key==='enabled'" class="apps-enabled" :class="{'is-inactive':!item.workflow.is_active}">{{ item.workflow.is_active?t('applicationCard.active'):t('applicationCard.inactive') }}</span>
               <a-tooltip v-else-if="workflowColumn.key==='source'" :title="item.source" :mouse-enter-delay="0.1"><span class="apps-cell-ellipsis">{{ item.source }}</span></a-tooltip>
-              <span v-else-if="workflowColumn.key==='tasks'" class="apps-workflow-facts"><span>{{ t('applicationCard.taskCount',{count:pipelineTaskCount(item.workflow)}) }}</span><span v-if="item.workflow.source?.id">{{ t('applicationCard.triggerCount',{count:1}) }}</span><span>{{ t('applicationCard.buildCount',{count:item.buildCount}) }}</span><span>{{ t('applicationCard.deployCount',{count:item.deployCount}) }}</span></span>
+              <ApplicationWorkflowTasks v-else-if="workflowColumn.key==='tasks'" :workflow="item.workflow"/>
               <span v-else-if="workflowColumn.key==='status'" class="apps-status" :class="[`tone-${item.state.tone}`,{'is-live':item.state.live}]"><i/>{{ item.state.label }}</span>
               <time v-else-if="workflowColumn.key==='time'" class="apps-time">{{ formatApplicationTime(item.latestRun?.created_at) }}</time>
               <ResourceRowActions v-else-if="workflowColumn.key==='actions'" :more="compactWorkflows&&Boolean(item.latestRun&&canRetryRun(item.latestRun))">

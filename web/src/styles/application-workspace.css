@@ -108,7 +108,6 @@
 .apps-enabled { color: var(--apps-success); font-size: 12px; white-space: nowrap; }
 .apps-enabled.is-inactive { color: var(--edo-muted); }
 .apps-cell-ellipsis { display: block; overflow: hidden; color: var(--edo-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.apps-workflow-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--edo-muted); font-size: 12px; white-space: nowrap; }
 .apps-instance-section { container: application-instances / inline-size; padding: 0; }
 .apps-workflow-facts-mobile { color:var(--edo-muted); font-size:12px; }
 .apps-workflow-facts-mobile summary { cursor:pointer; }

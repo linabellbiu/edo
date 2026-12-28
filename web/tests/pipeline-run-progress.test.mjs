@@ -24,6 +24,30 @@ test('触发是首个任务，按实际任务数统计，排队与下游状态�
   assert.equal(progress.pipelineTaskCount({ stages: graph().stages }), 3)
 })
 
+test('任务构成按执行顺序保留三个并行检查的名称，含触发共六项', () => {
+  const flow = { source: { id: 'source', name: '代码源' }, stages: [
+    { tasks: ['GoLint', 'Go 单元测试', 'Go 格式检查'].map(name => ({ type: 'shell', name })) },
+    { tasks: [{ type: 'build', name: '镜像构建' }] },
+    { tasks: [{ type: 'deploy', name: 'Docker 容器部署' }] },
+  ] }
+  const groups = progress.pipelineTaskGroups(flow)
+  assert.deepEqual(groups.map(({ type, names }) => [type, names.length]), [['trigger', 1], ['shell', 3], ['build', 1], ['deploy', 1]])
+  assert.deepEqual(groups[1].names, ['GoLint', 'Go 单元测试', 'Go 格式检查'])
+  assert.equal(groups.flatMap(group => group.names).length, progress.pipelineTaskCount(flow))
+})
+
+test('无代码源的流程按真实配置统计审核、人工放行和域名注册，不填补空类别', () => {
+  const flow = { stages: [
+    { tasks: [{ type: 'approval', name: '发布审核' }, { type: 'manual', name: '放行' }] },
+    { tasks: [{ type: 'approval', name: '发布审核' }, { type: 'register_domain', name: '注册' }] },
+  ] }
+  assert.deepEqual(progress.pipelineTaskGroups(flow), [
+    { type: 'approval', names: ['发布审核', '发布审核'] },
+    { type: 'manual', names: ['放行'] },
+    { type: 'register_domain', names: ['注册'] },
+  ])
+})
+
 test('运行显示黄色呼吸状态和真实当前阶段，不将并行任务作为不同阶段', () => {
   const record = run()
   assert.deepEqual(progress.pipelineRunProgress(record), { state: 'running', label: '运行中', breathing: true, stageName: '构建与推送镜像' })

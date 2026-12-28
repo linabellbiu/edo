@@ -1,8 +1,22 @@
-import type { PipelineExecutionGraph, PipelineStageTiming } from '@/types/pipeline'
+import type { PipelineExecutionGraph, PipelineStageTiming, WorkflowNodeType } from '@/types/pipeline'
 
 // 触发在快照中单独存放，计入任务总数，但不改变配置的阶段数。
 export function pipelineTaskCount(flow: Pick<PipelineExecutionGraph, 'source' | 'stages'>) {
   return (flow.stages || []).reduce((total, stage) => total + stage.tasks.length, flow.source?.id ? 1 : 0)
+}
+
+// 按首次出现的顺序汇总配置中的任务，同名并行任务也分别计数。
+export function pipelineTaskGroups(flow: Pick<PipelineExecutionGraph, 'source' | 'stages'>) {
+  const groups = new Map<WorkflowNodeType, string[]>()
+  if (flow.source?.id) groups.set('trigger', [flow.source.name])
+  for (const stage of flow.stages || []) {
+    for (const task of stage.tasks) {
+      const names = groups.get(task.type)
+      if (names) names.push(task.name)
+      else groups.set(task.type, [task.name])
+    }
+  }
+  return Array.from(groups, ([type, names]) => ({ type, names }))
 }
 
 export function pipelineTriggerKey(trigger?: string) {
