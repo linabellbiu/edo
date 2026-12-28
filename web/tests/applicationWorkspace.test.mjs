@@ -555,7 +555,7 @@ test('应用内流水线只保留名称跳转，摘要和整行没有重复编�
   assert.equal(elements.filter(node => hasClass(node, 'apps-workflow-table')).length, 1)
 })
 
-test('应用详情工具栏只切换流水线和配置，发布版本保留在列表菜单并独立鉴权', () => {
+test('应用详情工具栏只切换流水线和配置，列表和抽屉均无发布版本入口', () => {
   const elements = []
   function walk(node, output = elements) {
     if (node.type === 1) output.push(node)
@@ -575,8 +575,7 @@ test('应用详情工具栏只切换流水线和配置，发布版本保留在�
     "toggleApplicationDetails(applicationDrawerCard,'environment')",
   ])
   assert.ok(buttons[1].props.some(prop => prop.type === 7 && prop.name === 'if' && prop.exp?.content === 'canReadApplicationConfiguration'))
-  const versions = elements.find(node => node.tag === 'a-menu-item' && click(node) === "toggleApplicationDetails(card,'versions')")
-  assert.ok(versions?.props.some(prop => prop.type === 7 && prop.name === 'if' && prop.exp?.content === 'canReadVersions'))
+  assert.doesNotMatch(source, /发布版本|ApplicationVersions|'versions'|\/promotion/)
   for (const [index, tab] of ['workflows', 'environment'].entries()) {
     const pressed = buttons[index].props.find(prop => prop.type === 7 && prop.name === 'bind' && prop.arg?.content === 'aria-pressed')
     assert.equal(pressed?.exp.content, `applicationDrawerTab==='${tab}'`)
@@ -585,6 +584,28 @@ test('应用详情工具栏只切换流水线和配置，发布版本保留在�
     const item = elements.find(node => node.tag === 'a-menu-item' && click(node) === handler)
     assert.ok(item, `列表菜单保留 ${handler}`)
     assert.ok(item.props.some(prop => prop.type === 7 && prop.name === 'if' && prop.exp?.content === 'canUpdate'))
+  }
+})
+
+test('应用只读时隐藏操作列，仅能检查更新时不显示空的更多菜单', () => {
+  const { state, auth } = harness()
+  auth.user = { id: 'operator', project_id: 'project-a' }
+  auth.authorizationReady = true
+  const permissions = vue.reactive(new Set(['application.read', 'deployment.read', 'pipeline_run.read', 'artifact.read', 'workflow.read', 'pipeline_run.execute']))
+  auth.canAny = codes => codes.some(code => permissions.has(code))
+  const hasActions = () => state.applicationColumns.value.some(column => column.key === 'actions')
+  assert.equal(hasActions(), false)
+  assert.equal(state.hasApplicationMoreActions.value, false)
+  permissions.add('application.execute')
+  assert.equal(hasActions(), true)
+  assert.equal(state.hasApplicationMoreActions.value, false)
+  permissions.delete('application.execute')
+  for (const code of ['application.update', 'application.assign', 'application.delete']) {
+    permissions.add(code)
+    assert.equal(hasActions(), true, code)
+    assert.equal(state.hasApplicationMoreActions.value, true, code)
+    permissions.delete(code)
+    assert.equal(state.hasApplicationMoreActions.value, false, code)
   }
 })
 
@@ -626,8 +647,12 @@ test('部署实例和环境变量入口位于关联资源并保留权限和展�
   assert.equal(directive(environment, 'bind', 'aria-controls'), 'applicationDetailsOpen(card.application.id)?`application-details-${card.application.id}`:undefined')
   assert.match(directive(environment, 'bind', 'aria-label'), /card\.application\.name/)
   const rowActions = elements.find(node => node.tag === 'ResourceRowActions' && directive(node, 'else-if') === "column.key==='actions'")
+  assert.equal(directive(rowActions, 'bind', 'more'), 'hasApplicationMoreActions')
   const actions = []
   walk(rowActions, actions)
+  assert.deepEqual(actions.filter(node => node.tag === 'a-menu-item').map(node => directive(node, 'on', 'click')), [
+    'edit(card.application)', 'confirmResourceStatus(card.application)', 'openApplicationAssignment(card.application)', 'confirmDeleteApplication(card.application)',
+  ])
   assert.deepEqual(actions.filter(node => node.tag === 'a-button').map(node => directive(node, 'on', 'click')), ['checkApplicationUpdates(card.application)'])
   const title = elements.find(node => hasClass(node, 'apps-title'))
   assert.ok(title.children.some(node => node.tag === 'strong' && !directive(node, 'on', 'click')))
@@ -649,12 +674,12 @@ test('部署实例和环境变量入口位于关联资源并保留权限和展�
   assert.equal(directive(variablesView, 'on', 'host-group-change'), 'applicationConfigGroup=$event')
 })
 
-test('同一应用从流水线、实例和版本均可返回配置，记住主机组且不跨应用或关闭后沿用', () => {
+test('同一应用从流水线和实例均可返回配置，记住主机组且不跨应用或关闭后沿用', () => {
   const { state, auth, requests } = harness()
   const [first, second] = state.applicationCards.value
   state.toggleApplicationDetails(first, 'environment')
   state.applicationConfigGroup.value = 'group-a'
-  for (const tab of ['workflows', 'deployments', 'versions']) {
+  for (const tab of ['workflows', 'deployments']) {
     state.toggleApplicationDetails(state.applicationDrawerCard.value, tab)
     assert.equal(state.applicationDrawerTab.value, tab)
     state.toggleApplicationDetails(state.applicationDrawerCard.value, 'environment')
@@ -671,7 +696,6 @@ test('同一应用从流水线、实例和版本均可返回配置，记住主�
   assert.equal(state.applicationConfigGroup.value, '')
   auth.canAny = permissions => !permissions.includes('delivery_variable.read')
   assert.equal(state.canReadApplicationConfiguration.value, false)
-  assert.equal(state.canReadVersions.value, true)
   assert.equal(state.applicationDrawerTab.value, 'workflows')
   assert.deepEqual(requests, [])
 })

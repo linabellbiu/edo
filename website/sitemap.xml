@@ -2,7 +2,7 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
     <loc>https://www.easydevops.cn/</loc>
-    <lastmod>2026-12-18</lastmod>
+    <lastmod>2026-12-28</lastmod>
   </url>
   <url>
     <loc>https://www.easydevops.cn/guides/docker-compose/</loc>
@@ -13,11 +13,11 @@
     <lastmod>2026-12-18</lastmod>
   </url>
   <url>
-    <loc>https://www.easydevops.cn/guides/artifact-promotion/</loc>
-    <lastmod>2026-12-18</lastmod>
+    <loc>https://www.easydevops.cn/guides/compose-rollback/</loc>
+    <lastmod>2026-12-28</lastmod>
   </url>
   <url>
     <loc>https://www.easydevops.cn/guides/kubernetes/</loc>
-    <lastmod>2026-12-18</lastmod>
+    <lastmod>2026-12-28</lastmod>
   </url>
 </urlset>

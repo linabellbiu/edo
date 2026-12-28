@@ -17,7 +17,13 @@ func TestAPIOnlyRouterDoesNotServeFrontend(t *testing.T) {
 			t.Errorf("Go 服务不得注册前端页面或静态资源路由: method=%s path=%s", route.Method, route.Path)
 		}
 	}
-	for _, path := range []string{"/", "/login", "/index.html", "/pipeline-runs/example", "/assets", "/assets/app.js", "/assets/_plugin-vue_export-helper.js?version=1", "/api", "/api/", "/api/v1", "/api/v1/unknown"} {
+	for _, path := range []string{
+		"/", "/login", "/index.html", "/pipeline-runs/example", "/assets", "/assets/app.js", "/assets/_plugin-vue_export-helper.js?version=1",
+		"/api", "/api/", "/api/v1", "/api/v1/unknown",
+		"/api/v1/applications/app/versions",
+		"/api/v1/applications/app/versions/deployment/promotion/preview",
+		"/api/v1/applications/app/versions/deployment/promotion",
+	} {
 		for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
 			t.Run(method+" "+path, func(t *testing.T) {
 				response := httptest.NewRecorder()

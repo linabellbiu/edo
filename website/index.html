@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>EDO (Easy DevOps) | 开源自托管 CI/CD 平台，部署 Docker 与 Kubernetes</title>
-  <meta name="description" content="EDO（Easy DevOps）是开源自托管的 CI/CD 平台。用可视化流水线从 Git 构建镜像，审批后发布到 Docker Compose 或 Kubernetes。支持内网构建机、制品晋级和镜像回退。" />
+  <meta name="description" content="EDO（Easy DevOps）是开源自托管的 CI/CD 平台。用可视化流水线从 Git 构建镜像，审批后发布到 Docker Compose 或 Kubernetes。支持内网构建机和镜像回退。" />
   <meta name="author" content="EDO (Easy DevOps)" />
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
   <meta name="google-site-verification" content="v5dQrgQVYeUOW8jEtBgBc8OQH5LI2rfvMiZbLPl8WvU" />
@@ -19,7 +19,7 @@
   <meta property="og:site_name" content="EDO (Easy DevOps)" />
   <meta property="og:url" content="https://www.easydevops.cn/" />
   <meta property="og:title" content="EDO (Easy DevOps) | 开源自托管 CI/CD 平台，部署 Docker 与 Kubernetes" />
-  <meta property="og:description" content="EDO（Easy DevOps）是开源自托管的 CI/CD 平台。用可视化流水线从 Git 构建镜像，审批后发布到 Docker Compose 或 Kubernetes。支持内网构建机、制品晋级和镜像回退。" />
+  <meta property="og:description" content="EDO（Easy DevOps）是开源自托管的 CI/CD 平台。用可视化流水线从 Git 构建镜像，审批后发布到 Docker Compose 或 Kubernetes。支持内网构建机和镜像回退。" />
   <meta property="og:image" content="https://www.easydevops.cn/assets/applications.jpg" />
   <meta property="og:image:width" content="1728" />
   <meta property="og:image:height" content="876" />
@@ -28,7 +28,7 @@
   <!-- Twitter / X Card -->
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="EDO (Easy DevOps) | 开源自托管 CI/CD 平台，部署 Docker 与 Kubernetes" />
-  <meta name="twitter:description" content="EDO（Easy DevOps）是开源自托管的 CI/CD 平台。用可视化流水线从 Git 构建镜像，审批后发布到 Docker Compose 或 Kubernetes。支持内网构建机、制品晋级和镜像回退。" />
+  <meta name="twitter:description" content="EDO（Easy DevOps）是开源自托管的 CI/CD 平台。用可视化流水线从 Git 构建镜像，审批后发布到 Docker Compose 或 Kubernetes。支持内网构建机和镜像回退。" />
   <meta name="twitter:image" content="https://www.easydevops.cn/assets/applications.jpg" />
   <meta name="twitter:image:alt" content="EDO (Easy DevOps) 应用列表与交付工作台界面" />
 
@@ -51,7 +51,7 @@
         ],
         "url": "https://www.easydevops.cn/",
         "inLanguage": "zh-CN",
-        "description": "EDO（Easy DevOps）是开源自托管的 CI/CD 平台。用可视化流水线从 Git 构建镜像，审批后发布到 Docker Compose 或 Kubernetes。支持内网构建机、制品晋级和镜像回退。",
+        "description": "EDO（Easy DevOps）是开源自托管的 CI/CD 平台。用可视化流水线从 Git 构建镜像，审批后发布到 Docker Compose 或 Kubernetes。支持内网构建机和镜像回退。",
         "@id": "https://www.easydevops.cn/#website",
         "about": {
           "@id": "https://www.easydevops.cn/#project"
@@ -67,7 +67,7 @@
           "EasyDevOps"
         ],
         "url": "https://www.easydevops.cn/",
-        "description": "EDO（Easy DevOps）是开源自托管的 CI/CD 平台。用可视化流水线从 Git 构建镜像，审批后发布到 Docker Compose 或 Kubernetes。支持内网构建机、制品晋级和镜像回退。",
+        "description": "EDO（Easy DevOps）是开源自托管的 CI/CD 平台。用可视化流水线从 Git 构建镜像，审批后发布到 Docker Compose 或 Kubernetes。支持内网构建机和镜像回退。",
         "codeRepository": "https://github.com/linabellbiu/edo",
         "sameAs": "https://github.com/linabellbiu/edo",
         "license": "https://github.com/linabellbiu/edo/blob/main/LICENSE",
@@ -129,7 +129,7 @@
             "name": "EDO 和 Jenkins、Drone 有什么区别？",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "EDO 将流水线、发布审批和运行环境放在同一工作台。你可以从发布记录找到对应的实例，直接查看日志、打开终端或回退 Compose 镜像。"
+              "text": "EDO 将流水线、发布审批和运行环境放在同一工作台。在应用的部署实例中，可以查看日志、打开终端或回退 Compose 镜像。"
             }
           },
           {
@@ -407,7 +407,7 @@
               </picture>
               <span><svg class="icon" aria-hidden="true"><use href="#i-expand"/></svg></span>
             </a>
-            <figcaption>从应用找到对应的提交、发布记录和运行实例。<a href="https://github.com/linabellbiu/edo/blob/main/docs/application-versions.md">查看文档<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></figcaption>
+            <figcaption>从应用查看 Git 提交、流水线运行记录和部署实例。<a href="https://github.com/linabellbiu/edo/blob/main/docs/application-versions.md">查看文档<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></figcaption>
           </figure>
           <figure id="kubernetes" role="tabpanel" aria-labelledby="show-kubernetes">
             <a class="screen" href="./assets/kubernetes.jpg" aria-label="放大查看Kubernetes">
@@ -453,8 +453,8 @@
     <section class="wrap features" id="capabilities" aria-label="更多交付与运维功能">
       <a href="https://github.com/linabellbiu/edo/blob/main/docs/delivery-workbench.md">
         <svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg>
-        <h2>一次构建，多次发布<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></h2>
-        <p>将测试通过的同一份制品发布到生产环境，保留审批记录和镜像摘要。</p>
+        <h2>流水线运行记录<svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></h2>
+        <p>从应用的「最近运行」查看本次提交，按任务检查构建和部署日志。</p>
       </a>
       <a href="https://github.com/linabellbiu/edo/blob/main/docs/domain-gateways.md">
         <svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg>
@@ -628,9 +628,9 @@
             内网构建机如何接入 CI/CD
             <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg>
           </a>
-          <a href="/guides/artifact-promotion/">
+          <a href="/guides/compose-rollback/">
             <svg class="icon" aria-hidden="true"><use href="#i-pipeline"/></svg>
-            制品晋级和 Compose 镜像回退
+            如何回退 Docker Compose 镜像
             <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg>
           </a>
           <a href="/guides/kubernetes/">
@@ -660,7 +660,7 @@
         </details>
         <details id="comparison">
           <summary>EDO 和 Jenkins、Drone 有什么区别？</summary>
-          <p>EDO 将流水线、发布审批和运行环境放在同一工作台。你可以从发布记录找到对应的实例，直接查看日志、打开终端或回退 Compose 镜像。</p>
+          <p>EDO 将流水线、发布审批和运行环境放在同一工作台。在应用的部署实例中，可以查看日志、打开终端或回退 Compose 镜像。</p>
           <div class="matrix" role="region" aria-label="方案对比" tabindex="0">
             <table class="compare-table">
               <caption>常见部署方式举例</caption>
@@ -695,7 +695,7 @@
                   <td>审批与放行</td>
                   <td class="col-edo"><span class="tag-built">内置审批与人工放行</span></td>
                   <td>input 步骤</td>
-                  <td>手动晋级</td>
+                  <td>手动触发部署</td>
                 </tr>
                 <tr>
                   <td>SSH 与容器终端</td>

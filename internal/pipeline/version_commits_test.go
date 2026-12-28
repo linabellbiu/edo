@@ -46,9 +46,4 @@ func TestVersionCommitFollowsBuiltArtifact(t *testing.T) {
 		docker.CurrentVersion.ImageDisplay != "demo:v1" {
 		t.Fatalf("按镜像 ID 回退后未找回原发布说明: %+v %v", docker, err)
 	}
-	versions, _, err := s.ListApplicationVersions(t.Context(), app.ID, 0)
-	if err != nil || len(versions) != 4 || versions[0].CommitMessage != release.CommitMessage || versions[1].CommitMessage != "" ||
-		versions[2].CommitMessage != build.CommitMessage || versions[3].CommitMessage != build.CommitMessage {
-		t.Fatalf("版本列表与回退预检不一致: %+v %v", versions, err)
-	}
 }

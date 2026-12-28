@@ -1,6 +1,6 @@
 # EDO (Easy DevOps)
 
-> EDO（Easy DevOps，也写作 EasyDevOps）是一个开源、自托管的 CI/CD 平台。团队可以从 Git 提交构建镜像，经过审批发布到 Docker、Docker Compose 或 Kubernetes，在同一应用中追溯发布版本、查看实例和日志。EDO 使用 AGPL-3.0 许可证。
+> EDO（Easy DevOps，也写作 EasyDevOps）是一个开源、自托管的 CI/CD 平台。团队可以从 Git 提交构建镜像，经过审批发布到 Docker、Docker Compose 或 Kubernetes，在应用中查看流水线运行记录、部署实例和日志。EDO 使用 AGPL-3.0 许可证。
 
 ## EDO 官方资料
 
@@ -13,14 +13,14 @@
 
 - [用 Docker Compose 自托管 EDO](https://www.easydevops.cn/guides/docker-compose/) 在 Linux 或 macOS 上用 Docker Compose 启动 EDO，检查 Web 与 API 是否就绪，区分启动、升级和从源码构建。
 - [内网 CI/CD 怎样接入独立构建机？](https://www.easydevops.cn/guides/private-runner/) 在没有公网 IP 的主机上接入 EDO 构建机，选择内网或公网令牌，检查长轮询、仓库连接与任务领取情况。
-- [测试通过的镜像怎样发布到生产？](https://www.easydevops.cn/guides/artifact-promotion/) 在 EDO 中跨流水线复用已验证的单个制品，核对镜像摘要和目标环境，保留生产审批，并了解 Compose 镜像回退的边界。
+- [如何回退 Docker Compose 镜像？](https://www.easydevops.cn/guides/compose-rollback/) 从 EDO 的部署实例回退 Docker Compose 镜像，核对单服务和多服务项目的回退条件，检查副本状态和日志。
 - [把已有 Kubernetes 工作负载接入 EDO](https://www.easydevops.cn/guides/kubernetes/) 从已有 Deployment 创建应用关联，配置发布流水线，按集群、命名空间和容器核对部署目标，并通过实例与 Pod 日志验收。
 
 ## 使用边界
 
 - 单机启动使用 Docker Compose v2.24.0 或更高版本。分开部署控制面和构建机需要 v2.24.4 或更高版本。普通启动使用成品镜像，只有从源码构建 EDO 时需要 Buildx。
 - 构建机主动连接控制面。仓库轮询触发与构建机领取任务是两个不同环节，需要分别验证控制面和构建机的网络连通性。
-- 跨流水线晋级支持同一应用下的单制品来源，目标审批仍生效。Compose 镜像回退不恢复数据库和持久卷。
+- Compose 镜像回退只切换镜像，不恢复数据库、持久卷或外部存储。
 
 ## 延伸阅读
 

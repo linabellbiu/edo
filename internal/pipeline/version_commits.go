@@ -11,7 +11,7 @@ import (
 	"edo/internal/model"
 )
 
-// 晋级、复用制品和回退时，执行部署的运行不一定是构建镜像的运行。
+// 复用制品和回退时，执行部署的运行不一定是构建镜像的运行。
 func deploymentVersionRows(db *gorm.DB, appID string) *gorm.DB {
 	return db.Model(&model.DeploymentRecord{}).
 		Joins("JOIN pipeline_runs r ON r.uuid = deployment_records.pipeline_run_id AND r.project_id = deployment_records.project_id AND r.department_id = deployment_records.department_id").

@@ -111,10 +111,10 @@ flowchart LR
     Review -->|是| Approve["审批通过"]
     Review -->|否| Deploy["部署到主机或集群"]
     Approve --> Deploy
-    Deploy --> Version["发布版本"]
+    Deploy --> Instances["查看部署实例"]
 ```
 
-在应用中查看运行实例、日志和发布历史。需要恢复上一版本时，先[核对可回退的镜像](docs/application-versions.md)。镜像回退不会恢复数据库或外部存储。
+在应用列表点击「最近运行」查看流水线记录和日志。需要回退时，打开「部署实例」，选中目标实例并[核对可回退的镜像](docs/application-versions.md)。镜像回退不会恢复数据库或外部存储。
 
 <details>
 <summary>查看应用、流水线和 Kubernetes 界面</summary>
@@ -134,7 +134,7 @@ flowchart LR
 | 分类 | 文档 |
 | --- | --- |
 | 安装与运维 | [部署说明](docs/deployment.md)　[运行配置](docs/runtime-configuration.md)　[独立构建机](docs/build-agents.md) |
-| 构建与交付 | [应用与交付](docs/unified-delivery.md)　[流水线检查](docs/delivery-checks.md)　[交付操作](docs/delivery-workbench.md)　[版本与回退](docs/application-versions.md) |
+| 构建与交付 | [应用与交付](docs/unified-delivery.md)　[流水线检查](docs/delivery-checks.md)　[交付操作](docs/delivery-workbench.md)　[部署实例与镜像回退](docs/application-versions.md) |
 | 域名与证书 | [自动注册](docs/application-domains.md)　[应用期限](docs/application-lifetime.md)　[证书同步](docs/domain-gateways.md)　[域名代理](docs/ingress-proxy.md) |
 | 基础设施 | [Kubernetes](docs/kubernetes.md)　[K3s 安装](docs/k3s-provisioning.md)　[终端工作区](docs/terminal-workspace.md) |
 | 团队与辅助 | [访问控制](docs/access-control.md)　[对话助手（实验功能）](docs/assistant.md)　[架构说明](docs/refactor.md) |

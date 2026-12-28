@@ -255,10 +255,17 @@ test('历史失败不阻断当前同步，当前读取失败保留数据并明�
   h.stop()
 })
 
-test('详情保留当前历史记录的准确身份，返回恢复焦点，撤权清除详情', async () => {
+test('详情保留历史手动运行的原始快照，返回恢复焦点，撤权清除详情', async () => {
   const h = harness()
   h.state.toggleHistory({}); await vue.nextTick()
-  const first = run('first'), second = run('second', { status: 'failed', message: '部署失败' })
+  const first = run('first', {
+    trigger: 'manual', commit_sha: 'a'.repeat(40),
+    execution_graph: { schema_version: 1, source: { id: 'source', type: 'trigger', name: '触发' }, stages: [
+      { id: 'build', name: '构建', tasks: [{ id: 'image', type: 'build', name: '镜像' }], timing: { state: 'skipped', running: false, duration_ms: null } },
+      { id: 'deploy', name: '部署', tasks: [{ id: 'deploy-app', type: 'deploy', name: '部署应用' }], timing: { state: 'succeeded', running: false, duration_ms: 500 } },
+    ] },
+  })
+  const second = run('second', { status: 'failed', message: '部署失败' })
   h.resolve(1, [first, second]); await flush()
   let focused = false
   const click = { currentTarget: { isConnected: true, focus() { focused = true } } }
@@ -271,7 +278,9 @@ test('详情保留当前历史记录的准确身份，返回恢复焦点，撤�
   assert.equal(h.state.selectedRun.value, undefined)
   assert.equal(focused, true)
   assert.deepEqual(h.state.history.value.map(item => item.id), ['first', 'second'])
-  await h.state.openDetails(first, click)
+  await h.state.openDetails(run('first'), click)
+  assert.deepEqual(h.state.selectedRun.value, first)
+  assert.deepEqual(h.requests.map(request => request.path), ['/pipeline-runs', '/pipeline-runs'])
   h.auth.readable = false
   await vue.nextTick()
   assert.equal(h.state.selectedRun.value, undefined)

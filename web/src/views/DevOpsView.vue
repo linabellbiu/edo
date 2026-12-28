@@ -40,7 +40,6 @@ import GitCredentialDrawer from '@/components/GitCredentialDrawer.vue'
 import PageToolbar from '@/components/PageToolbar.vue'
 import RefreshControl from '@/components/RefreshControl.vue'
 import { APPLICATION_STATUS_FILTERS, applicationRefreshInterval, readApplicationBrowsingPreferences, writeApplicationBrowsingPreferences, type ApplicationRefreshMode, type ApplicationStatusFilter } from '@/utils/applicationBrowsingPreferences'
-import ApplicationVersions from '@/components/ApplicationVersions.vue'
 import ApplicationInstanceUsage from '@/components/ApplicationInstanceUsage.vue'
 import ApplicationInstanceEnvironments from '@/components/ApplicationInstanceEnvironments.vue'
 import ResourceLoadStatus from '@/components/ResourceLoadStatus.vue'
@@ -144,7 +143,7 @@ interface ReleasePlanEditorValue{id:string;description:string;groups:Array<{id:s
 const applications=ref<Application[]>([]),repositories=ref<Repository[]>([]),credentials=ref<Credential[]>([]),workflowTemplates=ref<WorkflowTemplate[]>([]),buildPlans=ref<BuildPlan[]>([]),registries=ref<Registry[]>([]),runs=ref<Run[]>([]),releasePlans=ref<ReleasePlan[]>([]),deployments=ref<DeploymentRecord[]>([]),deploymentPlans=ref<DeploymentPlan[]>([]),artifacts=ref<Artifact[]>([])
 const loading=ref(false),saving=ref(false),workflowRemovalID=ref(''),resourceMutationID=ref(''),formOpen=ref(false),editingID=ref(''),selectedWorkflowTemplateID=ref(''),registryTested=ref(false),testing=ref(false),repositoryTestingID=ref(''),manualApplicationID=ref(''),manualWorkflowID=ref(''),commitOpen=ref(false),commitOptions=ref<Array<{ref:string;name:string;sha:string;kind:'branch'|'tag'}>>([]),manualArtifacts=ref<ManualArtifact[]>([]),manualExecutionMode=ref<'code'|'artifact'>('code'),selectedArtifactID=ref(''),manualReferenceError=ref(''),selectedRef=ref(''),selectedSource=ref(''),manualSources=ref<Array<{id:string;name:string;environment?:string}>>([]),currentRun=ref<Run|null>(null),currentRunSelectionKey=ref(''),selectedRunID=ref(''),log=ref({open:false,runID:'',nodeID:'',title:'',status:''})
 const expandedApplications=ref<Record<string,boolean>>({}),expandedDeployments=ref<Record<string,boolean>>({}),dockerRuntimeContainers=ref<Record<string,DockerContainerRecord[]>>({}),dockerRuntimeLoading=ref<Record<string,boolean>>({}),dockerRuntimeLoaded=ref<Record<string,boolean>>({}),dockerRuntimeErrors=ref<Record<string,string>>({})
-type ApplicationDetailTab='workflows'|'deployments'|'environment'|'versions'
+type ApplicationDetailTab='workflows'|'deployments'|'environment'
 const applicationDomains=ref<Record<string,DomainSummary>>({})
 const domainAppID=ref(''),domainTab=ref<'domain'|'lifetime'>('domain')
 const domainApp=computed(()=>applications.value.find(item=>item.id===domainAppID.value))
@@ -290,6 +289,7 @@ const canUpdate=computed(()=>props.section==='repositories'?auth.canAny(['reposi
 const canDelete=computed(()=>props.section==='repositories'?auth.canAny(['repository.delete']):auth.canAny([`${sectionPermission.value}.delete`]))
 const canExecute=computed(()=>props.section==='repositories'?auth.canAny(['repository.execute']):auth.canAny([`${sectionPermission.value}.execute`]))
 const canAssignApplications=computed(()=>props.section==='applications'&&auth.authorizationReady&&auth.canAny(['application.assign'])&&resourceFormIdentityReady())
+const hasApplicationMoreActions=computed(()=>canUpdate.value||canDelete.value||canAssignApplications.value)
 const applicationAssignmentOpen=ref(false),applicationAssignmentID=ref('')
 let applicationAssignmentScope=''
 function ownsApplication(application:Application){return ownsProjectApplication(application,planExecutionSelectedProject.value)}
@@ -433,8 +433,6 @@ const runColumns=[
  {title:'操作',key:'actions',width:245,fixed:'right' as const},
 ]
 const activeRunCount=computed(()=>runs.value.filter(item=>['running','awaiting_approval'].includes(item.status)).length)
-const canReadVersions=computed(()=>['application.read','deployment.read','pipeline_run.read','artifact.read'].every(permission=>auth.canAny([permission])))
-const canPromoteVersions=computed(()=>canReadVersions.value&&auth.canAny(['workflow.read'])&&auth.canAny(['pipeline_run.execute']))
 const canReadDeployments=computed(()=>auth.canAny(['deployment.read']))
 const canReadContainerLogs=computed(()=>auth.canAny(['cluster.read']))
 const canOpenContainerTerminal=computed(()=>auth.canAny(['terminal.open']))
@@ -733,7 +731,7 @@ const applicationColumns=computed(()=>[
  {key:'run',title:t('applicationCard.latestRun'),width:242,minWidth:170},
  {key:'resources',title:t('applicationWorkspace.columns.resources'),width:(canReadApplicationConfiguration.value?144:112)+(canReadDeployments.value?82:0),minWidth:100},
  {key:'actions',title:t('applicationWorkspace.columns.actions'),width:canExecute.value?150:70,minWidth:canExecute.value?(locale.value==='en-US'?150:136):64,fixed:'right' as const,align:'right' as const},
-].filter(column=>column.key!=='actions'||applications.value.some(item=>ownsApplication(item)&&(canExecute.value||canUpdate.value||canDelete.value||canAssignApplications.value))))
+].filter(column=>column.key!=='actions'||(canExecute.value||hasApplicationMoreActions.value)&&applications.value.some(ownsApplication)))
 const applicationWorkflowColumns=computed(()=>[
  {key:'name',title:t('applicationCard.workflow'),width:300},
  {key:'enabled',title:t('applicationWorkspace.columns.status'),width:75},
@@ -931,7 +929,7 @@ function currentDeploymentStatus(record:DeploymentRecord):StatusMeta{
 function applicationDetailsOpen(applicationID:string){return Boolean(expandedApplications.value[applicationID])}
 function applicationDetailTab(applicationID:string){
  const tab=applicationDetailTabs.value[applicationID]
- if(tab==='environment'&&!canReadApplicationConfiguration.value||tab==='versions'&&!canReadVersions.value)return 'workflows'
+ if(tab==='environment'&&!canReadApplicationConfiguration.value)return 'workflows'
  return tab||'workflows'
 }
 function toggleApplicationDetails(card:ApplicationCard,tab:ApplicationDetailTab=applicationDetailTab(card.application.id)){
@@ -984,10 +982,6 @@ function supportsImageRollback(record:DeploymentRecord){
 }
 function deploymentRollbackTitle(record:DeploymentRecord){
  return record.deployment_plan_kind==='compose_stack'?rollbackT('rollback.stackTitle'):rollbackT('rollback.title')
-}
-function rollbackApplicationVersion(id:string){
- const record=applicationDrawerCard.value?.deploymentInstances.find(item=>item.id===id)
- if(record)openDeploymentRollback(record)
 }
 function openDeploymentRollback(record:DeploymentRecord){
  if(!canReadDeployments.value||!canControlDeployments.value||!supportsImageRollback(record))return
@@ -3203,10 +3197,9 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
           <span class="apps-resource-label apps-domain-short">{{ t('applicationDomain.zone') }}</span>
         </button>
       </div>
-      <ResourceRowActions v-else-if="column.key==='actions'" :more="canReadVersions||canUpdate||canDeleteApplication(card.application)||canAssignApplication(card.application)" :loading="resourceMutationID===card.application.id">
+      <ResourceRowActions v-else-if="column.key==='actions'" :more="hasApplicationMoreActions" :loading="resourceMutationID===card.application.id">
         <a-button v-if="canExecute" size="small" :loading="checkingApplicationIDs[card.application.id]" :disabled="card.sync.live" @click="checkApplicationUpdates(card.application)">{{ t('applicationCard.checkUpdates') }}</a-button>
         <template #more>
-          <a-menu-item v-if="canReadVersions" @click="toggleApplicationDetails(card,'versions')">发布版本</a-menu-item>
           <a-menu-item v-if="canUpdate" @click="edit(card.application)">{{ t('applicationCard.modify') }}</a-menu-item>
           <a-menu-item v-if="canUpdate" :disabled="Boolean(resourceMutationID)" @click="confirmResourceStatus(card.application)"><Power :size="14" aria-hidden="true"/>{{ t(card.application.is_active?'delivery.disable':'delivery.enable') }}</a-menu-item>
           <a-menu-item v-if="canAssignApplication(card.application)" :disabled="Boolean(resourceMutationID)" @click="openApplicationAssignment(card.application)"><FolderInput :size="14" aria-hidden="true"/>{{ t('applicationAssignment.title') }}</a-menu-item>
@@ -3233,7 +3226,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
     </template>
     <template v-for="card in applicationDrawerCard ? [applicationDrawerCard] : []" :key="card.application.id">
 
-      <section v-if="applicationDetailsOpen(card.application.id)" :id="`application-details-${card.application.id}`" class="apps-details-content resource-detail-section" :class="{'apps-instance-section':applicationDetailTab(card.application.id)==='deployments'}" :aria-label="card.application.name+' '+(applicationDetailTab(card.application.id)==='environment'?t('applicationWorkspace.environmentConfiguration'):applicationDetailTab(card.application.id)==='versions'?'发布版本':applicationDetailTab(card.application.id)==='workflows'?t('applicationCard.linkedWorkflows'):t('applicationCard.deploymentInstances'))">
+      <section v-if="applicationDetailsOpen(card.application.id)" :id="`application-details-${card.application.id}`" class="apps-details-content resource-detail-section" :class="{'apps-instance-section':applicationDetailTab(card.application.id)==='deployments'}" :aria-label="card.application.name+' '+(applicationDetailTab(card.application.id)==='environment'?t('applicationWorkspace.environmentConfiguration'):applicationDetailTab(card.application.id)==='workflows'?t('applicationCard.linkedWorkflows'):t('applicationCard.deploymentInstances'))">
         <template v-if="applicationDetailTab(card.application.id)==='workflows'">
           <a-table v-if="card.workflowSummaries.length" class="apps-workflow-table" size="small" table-layout="fixed"
             :columns="applicationWorkflowColumns" :data-source="drawerWorkflows" :row-key="(item:ApplicationCard['workflowSummaries'][number])=>item.workflow.id" :pagination="false" :scroll="{x:compactWorkflows?'100%':920}" :expanded-row-keys="card.workflowSummaries.map(item=>item.workflow.id)" :show-expand-column="false">
@@ -3282,11 +3275,6 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
               <Plus :size="14" aria-hidden="true"/>{{ t('applicationCard.createWorkflow') }}
             </a-button>
           </div>
-        </template>
-        <template v-else-if="applicationDetailTab(card.application.id)==='versions'">
-          <ApplicationVersions v-if="canReadVersions" :key="resourceScopeKey()+card.application.id" :application-i-d="card.application.id"
-            :instances="card.deploymentInstances" :workflows="card.application.workflows||[]" :can-promote="canPromoteVersions&&card.application.is_active"
-            :can-rollback="canControlDeployments" @rollback="rollbackApplicationVersion" @promoted="queueDeliveryRefresh"/>
         </template>
         <DeliveryVariablesView v-else-if="applicationDetailTab(card.application.id)==='environment'" :key="card.application.id" :application-id="card.application.id" :application-name="card.application.name" :initial-host-group="applicationConfigGroup" @host-group-change="applicationConfigGroup=$event"/>
         <div v-else class="apps-deployments">

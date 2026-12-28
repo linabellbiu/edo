@@ -34,6 +34,10 @@ for dir in guides/*/; do
   result=$(curl --noproxy '*' -fsS -o /dev/null -w '%{http_code} %{redirect_url}' "$url/${dir%/}")
   [[ "$result" == "301 $url/$dir" ]]
 done
+for path in artifact-promotion artifact-promotion/ artifact-promotion/index.html; do
+  result=$(curl --noproxy '*' -fsS -o /dev/null -w '%{http_code} %{redirect_url}' "$url/guides/$path?src=test")
+  [[ "$result" == "301 $url/guides/compose-rollback/?src=test" ]]
+done
 grep -Fq 'rel="canonical" href="https://www.easydevops.cn/"' "$tmp/index.html"
 for path in missing guides/missing/ _headers container/Dockerfile; do
   status=$(curl --noproxy '*' -sS -o "$tmp/missing" -w '%{http_code}' "$url/$path")

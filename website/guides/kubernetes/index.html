@@ -30,7 +30,7 @@
         "mainEntityOfPage": "https://www.easydevops.cn/guides/kubernetes/",
         "inLanguage": "zh-CN",
         "datePublished": "2026-12-18",
-        "dateModified": "2026-12-18",
+        "dateModified": "2026-12-28",
         "author": {
           "@type": "Organization",
           "name": "EDO (Easy DevOps)",
@@ -99,7 +99,7 @@
       <div class="byline"><a href="/">EDO 官网</a> / Kubernetes 应用发布</div>
       <h1>把已有 Kubernetes 工作负载接入 EDO</h1>
       <p class="summary">接管已有服务时，可以先在 EDO 关联 Kubernetes Deployment，再单独配置并启用发布流程。建立关联只记录工作负载与应用的对应关系，不修改集群资源。</p>
-      <p class="date">更新于 <time datetime="2026-12-18">2026 年 12 月 18 日</time></p>
+      <p class="date">更新于 <time datetime="2026-12-28">2026 年 12 月 28 日</time></p>
       <h2 id="cluster"><a href="#cluster">接入已有集群还是新建 K3s？</a></h2>
       <p>已有 Kubernetes 集群时，在「基础设施 → 主机与集群 → 集群」导入项目专用的 kubeconfig。建议使用仅具备所需权限的 ServiceAccount。配置应包含可用的证书数据，不依赖本机证书文件或外部登录插件。</p>
       <p>需要新环境时，可以在主机上安装原生 K3s，也可以用 k3d 在单机容器中创建集群。两种方式的节点管理和端口发布方式不同，具体选择见 <a href="https://github.com/linabellbiu/edo/blob/main/docs/k3s-provisioning.md">K3s 集群创建说明</a>。</p>
@@ -110,10 +110,10 @@
       <ol>
       <li>打开应用详情中的「配置发布流程」，选择 Kubernetes 部署方式，填写流水线、部署方案、构建方案及环境。</li>
       <li>保存后会生成停用的流水线草稿。核对镜像来源、部署目标和触发规则，确认无误再启用。</li>
-      <li>先在测试环境发布并核对制品摘要。若生产流水线满足条件，可通过<a href="/guides/artifact-promotion/">制品晋级</a>复用该镜像。</li>
+      <li>先在测试环境运行流水线。确认应用正常后，再核对生产流水线的目标集群、命名空间和容器。</li>
       </ol>
       <h2 id="verify"><a href="#verify">发布后怎样判断实例正常？</a></h2>
-      <p>在「应用 → 实例」选择对应部署位置，进入「Pod 资源」，检查新 Pod 的就绪状态和日志。再查看「发布版本」中的提交、制品摘要和部署位置，确认对应本次发布。</p>
+      <p>在应用列表中打开「最近运行」，核对 Git 提交和部署任务结果。再从「部署实例」找到目标集群和命名空间下的工作负载，打开「Pod 资源」，检查新 Pod 的就绪状态和日志。</p>
       <p>若工作负载正常但 CPU 或内存显示为横线，先核对 Kubernetes Metrics API 是否可用、指标是否过期。缺失指标不能当作零用量。</p>
       <h2>参考文档</h2>
       <ul>
@@ -128,7 +128,7 @@
       <strong>继续阅读</strong>
       <a href="/guides/docker-compose/">Docker Compose 部署 →</a>
       <a href="/guides/private-runner/">内网构建机 →</a>
-      <a href="/guides/artifact-promotion/">制品晋级与回退 →</a>
+      <a href="/guides/compose-rollback/">Compose 镜像回退 →</a>
     </div>
   </footer>
 </body>
