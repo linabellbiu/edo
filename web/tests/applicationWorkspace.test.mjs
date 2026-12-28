@@ -555,7 +555,7 @@ test('应用内流水线只保留名称跳转，摘要和整行没有重复编�
   assert.equal(elements.filter(node => hasClass(node, 'apps-workflow-table')).length, 1)
 })
 
-test('应用详情工具栏可切回配置，配置和发布版本独立鉴权，修改应用与启停保留在列表菜单', () => {
+test('应用详情工具栏只切换流水线和配置，发布版本保留在列表菜单并独立鉴权', () => {
   const elements = []
   function walk(node, output = elements) {
     if (node.type === 1) output.push(node)
@@ -573,11 +573,11 @@ test('应用详情工具栏可切回配置，配置和发布版本独立鉴权�
   assert.deepEqual(buttons.map(click), [
     "toggleApplicationDetails(applicationDrawerCard,'workflows')",
     "toggleApplicationDetails(applicationDrawerCard,'environment')",
-    "toggleApplicationDetails(applicationDrawerCard,'versions')",
   ])
   assert.ok(buttons[1].props.some(prop => prop.type === 7 && prop.name === 'if' && prop.exp?.content === 'canReadApplicationConfiguration'))
-  assert.ok(buttons[2].props.some(prop => prop.type === 7 && prop.name === 'if' && prop.exp?.content === 'canReadVersions'))
-  for (const [index, tab] of ['workflows', 'environment', 'versions'].entries()) {
+  const versions = elements.find(node => node.tag === 'a-menu-item' && click(node) === "toggleApplicationDetails(card,'versions')")
+  assert.ok(versions?.props.some(prop => prop.type === 7 && prop.name === 'if' && prop.exp?.content === 'canReadVersions'))
+  for (const [index, tab] of ['workflows', 'environment'].entries()) {
     const pressed = buttons[index].props.find(prop => prop.type === 7 && prop.name === 'bind' && prop.arg?.content === 'aria-pressed')
     assert.equal(pressed?.exp.content, `applicationDrawerTab==='${tab}'`)
   }

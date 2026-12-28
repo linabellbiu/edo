@@ -3224,7 +3224,6 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
       <template v-if="applicationDrawerCard">
         <a-button size="small" :aria-pressed="applicationDrawerTab==='workflows'" :type="applicationDrawerTab==='workflows'?'primary':'default'" @click="toggleApplicationDetails(applicationDrawerCard,'workflows')">{{ t('resourceList.workflows') }} ({{ applicationDrawerCard.workflowSummaries.length }})</a-button>
         <a-button v-if="canReadApplicationConfiguration" size="small" :aria-pressed="applicationDrawerTab==='environment'" :type="applicationDrawerTab==='environment'?'primary':'default'" @click="toggleApplicationDetails(applicationDrawerCard,'environment')">{{ t('applicationWorkspace.environmentConfiguration') }}</a-button>
-        <a-button v-if="canReadVersions" size="small" :aria-pressed="applicationDrawerTab==='versions'" :type="applicationDrawerTab==='versions'?'primary':'default'" @click="toggleApplicationDetails(applicationDrawerCard,'versions')">发布版本</a-button>
       </template>
     </template>
     <template v-if="canCreateApplicationWorkflow&&applicationDrawerCard?.workflowSummaries.length" #extra>
