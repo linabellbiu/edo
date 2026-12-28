@@ -175,6 +175,9 @@ test('默认列出所有可见模板及应用流水线，仅调用流水线查�
   assert.notEqual(h.state.rows.value[0].id, h.state.rows.value[1].id)
   assert.equal(h.state.canUpdate.value, false)
   assert.equal(h.state.columns.some(column => column.key === 'kind'), false)
+  assert.equal(h.state.columns.some(column => column.key === 'revision'), false)
+  assert.deepEqual(h.state.visibleApplications(h.state.rows.value[0].applications), [])
+  assert.deepEqual(h.state.visibleApplications(h.state.rows.value[1].applications), [['app', '业务应用']])
   h.state.search.value = '业务应用'
   assert.equal(h.state.filteredRows.value.length, 1)
   assert.equal(h.state.filteredRows.value[0].application_name, '业务应用')
@@ -206,6 +209,7 @@ test('同一流水线按标识聚合多个应用，按第二个应用搜索仍�
   const other = { ...link, id: 'two', application_id: 'two', application_name: '独立站' }
   h.state.entries.value = [link, other, { ...link, id: 'duplicate' }, template, { ...application, name: template.name }]
   assert.equal(h.state.rows.value.length, 2)
+  assert.deepEqual(h.state.visibleApplications(h.state.rows.value[0].applications), [['app', '业务应用'], ['two', '独立站']])
   h.state.search.value = '独立站'
   assert.equal(h.state.filteredRows.value.length, 1)
   const [group] = h.state.filteredRows.value
@@ -215,6 +219,24 @@ test('同一流水线按标识聚合多个应用，按第二个应用搜索仍�
   h.state.entries.value = [link]
   h.state.search.value = ''
   assert.equal(h.state.rows.value[0].resource_id, 'one')
+})
+test('多应用按标识显示，窄屏仍有多个名称，搜索可见折叠项且不改变关联', t => {
+  const h = harness()
+  t.after(h.stop)
+  const names = ['前台', '后台', '服务', '服务', 'Business-API', 'Business-Web']
+  h.state.entries.value = [template, ...names.map((name, index) => ({
+    ...application, id: `link-${index}`, workflow_template_id: template.id,
+    application_id: `app-${index}`, application_name: name,
+  }))]
+  const visible = () => h.state.visibleApplications(h.state.filteredRows.value[0].applications)
+  assert.deepEqual(visible().map(([id]) => id), ['app-0', 'app-1', 'app-2', 'app-3'])
+  h.state.compact.value = true
+  assert.deepEqual(visible().map(([, name]) => name), ['前台', '后台'])
+  h.state.search.value = ' business '
+  assert.deepEqual(visible().map(([, name]) => name), ['Business-API', 'Business-Web'])
+  assert.deepEqual([...h.state.filteredRows.value[0].applications.values()], names)
+  h.state.search.value = ''
+  assert.deepEqual(visible().map(([, name]) => name), ['前台', '后台'])
 })
 test('批量关联只提交同项目未关联应用，保留原始版本，切换身份后拒绝提交', async t => {
   const h = harness({ codes: ['workflow.read','workflow.create','workflow.update','application.read'], get: async path => {

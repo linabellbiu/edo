@@ -127,15 +127,29 @@ const {
 } = useResourceList(() => filteredRows.value)
 const columns = [
   { title: '流水线', key: 'name', width: 280 },
-  { title: '关联应用', key: 'application', width: 205 },
+  { title: '关联应用', key: 'application', width: 295 },
   { title: '状态', key: 'status', width: 90 },
-  { title: '版本', key: 'revision', width: 90 },
   { title: '流程规模', key: 'scale', width: 150 },
   { title: '更新时间', key: 'updated_at', width: 180 },
   { title: '操作', key: 'actions', fixed: 'right' as const, width: 260 },
 ]
 const narrowScreen = typeof window === 'undefined' ? undefined : window.matchMedia?.('(max-width: 680px)')
 const compact = ref(!!narrowScreen?.matches)
+const applicationLimit = computed(() => compact.value ? 2 : 4)
+function visibleApplications(applications: Row['applications']) {
+  const limit = applicationLimit.value
+  const names = [...applications]
+  const query = search.value.trim().toLowerCase()
+  if (!query || names.length <= limit) return names.slice(0, limit)
+  // 搜索时优先展示命中的应用，保留详情和编辑使用的完整关联顺序。
+  const matches: typeof names = []
+  const others: typeof names = []
+  for (const entry of names) {
+    if (entry[1].toLowerCase().includes(query)) matches.push(entry)
+    else others.push(entry)
+  }
+  return [...matches, ...others].slice(0, limit)
+}
 function updateLayout() {
   compact.value = !!narrowScreen?.matches
 }
@@ -588,19 +602,16 @@ async function openCreatedTemplate(
         @change="changePage"
         class="resource-list-table"
         table-layout="fixed"
-        :scroll="compact ? undefined : { x: 1255 }"
+        :scroll="{ x: compact ? '100%' : 1255 }"
         row-key="id"
       >
         <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'name'">
-            <div class="plan-name-cell">
+          <template v-if="column.key === 'name' || column.key === 'application'">
+            <div v-if="column.key === 'name'" class="plan-name-cell">
               <span v-if="!compact" class="plan-icon"><GitBranch :size="17" /></span>
               <div>
                 <button class="resource-name" :title="record.name" @click="openDetails(record)">{{ record.name }}</button>
-                <small v-if="compact" class="edo-meta">
-                  <span>{{ record.is_active ? '已启用' : '草稿' }}</span>
-                  <span>{{ record.applications.size ? record.applications.size + ' 个应用' : '未关联' }}</span>
-                </small>
+                <small v-if="compact">{{ record.is_active ? '已启用' : '草稿' }}</small>
                 <small v-if="record.latest?.commit_message">
                   <span v-if="record.applications.size > 1" class="edo-tag">{{ record.applications.get(record.latest.application_id) }}</span>
                   <span v-copy-full-text :title="record.latest.commit_message">{{ record.latest.commit_message }}</span>
@@ -608,26 +619,29 @@ async function openCreatedTemplate(
                 <small v-else-if="!compact && record.description">{{ record.description }}</small>
               </div>
             </div>
+            <template v-if="compact || column.key === 'application'">
+              <button v-if="record.applications.size" type="button" class="pipeline-apps"
+                :title="[...record.applications.values()].join('、')" @click="openDetails(record)">
+                <span class="edo-meta">
+                  <span v-for="[id, name] in visibleApplications(record.applications)" :key="id" class="edo-tag" :title="name">
+                    <span>{{ name }}</span>
+                  </span>
+                </span>
+                <span v-if="record.applications.size > applicationLimit" class="edo-tag" data-tone="info"
+                  :aria-label="`另有 ${record.applications.size - applicationLimit} 个应用，查看全部关联应用`"
+                >+{{ record.applications.size - applicationLimit }}</span>
+              </button>
+              <span v-else class="pipeline-unlinked">未关联</span>
+            </template>
           </template>
           <template v-else-if="column.key === 'status'">
             <a-tag :color="record.is_active ? 'success' : 'default'">{{
               record.is_active ? '已启用' : '草稿'
             }}</a-tag>
           </template>
-          <template v-else-if="column.key === 'revision'"
-            >第 {{ record.revision }} 版</template
-          >
           <template v-else-if="column.key === 'scale'"
             >阶段：{{ record.stages.length }}；任务：{{ pipelineTaskCount(record) }}</template
           >
-          <template v-else-if="column.key === 'application'">
-            <button v-if="record.applications.size" type="button" class="pipeline-apps"
-              :title="[...record.applications.values()].join('、')" @click="openDetails(record)">
-              <span>{{ record.applications.values().next().value }}</span>
-              <span v-if="record.applications.size > 1" class="edo-tag">+{{ record.applications.size - 1 }}</span>
-            </button>
-            <span v-else class="pipeline-unlinked">未关联</span>
-          </template>
           <template v-else-if="column.key === 'updated_at'">{{
             formatTime(record.updated_at)
           }}</template>
@@ -816,13 +830,20 @@ async function openCreatedTemplate(
   padding: 0;
   border: none;
   background: transparent;
-  color: var(--edo-primary);
   cursor: pointer;
 }
-.pipeline-apps > span:first-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.pipeline-apps > .edo-tag {
+  flex: none;
+}
+.pipeline-apps .edo-meta:has(> :nth-child(3)) > .edo-tag {
+  max-width: calc((100% - var(--edo-tabs-item-gap, 6px)) / 2);
+}
+.pipeline-apps:is(:hover, :focus-visible) .edo-meta .edo-tag {
+  color: var(--edo-primary);
+  background: var(--edo-primary-soft);
+}
+.plan-name-cell + .pipeline-apps {
+  margin-top: 4px;
 }
 .pipeline-unlinked {
   color: var(--edo-muted);

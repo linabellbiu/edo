@@ -69,12 +69,14 @@ const application = {
 const entries = [template, application]
 const params = new URL(location.href).searchParams
 const linking = params.has('links')
-const apps = ['示例前台', '示例后台', '待关联应用', '待关联服务'].map((name, index) => ({
+const linkedNames = ['示例前台', '示例后台']
+if (params.has('many')) linkedNames.push('customer-notification-service', '订单管理与数据统计后台', '结算中心', 'Business-API')
+const apps = [...linkedNames, '待关联应用', '待关联服务'].map((name, index) => ({
   id: `sample-${index}`, name, project_id: project,
 }))
 if (linking) {
-  Object.assign(template, { name: '容器发布', description: '', stages: application.stages, is_active: true, application_count: 2 })
-  for (const app of apps.slice(0, 2)) {
+  Object.assign(template, { name: '容器发布', description: '', stages: application.stages, is_active: true, application_count: linkedNames.length })
+  for (const app of apps.slice(0, linkedNames.length)) {
     entries.push({ ...application, id: `linked-${app.id}`, workflow_template_id: template.id,
       name: template.name, application_id: app.id, application_name: app.name })
   }
