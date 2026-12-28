@@ -206,10 +206,12 @@
   color: #151822;
   background: var(--env-dark-fill);
 }
-.instance-source, .source-pipeline, .source-version { display: flex; align-items: center; min-width: 0; gap: 4px; }
+.instance-source, .source-pipeline, .source-version, .source-commit { display: flex; align-items: center; min-width: 0; gap: 4px; }
 .instance-source { flex-wrap: wrap; gap: 3px 10px; }
-.source-pipeline svg, .source-version svg { flex: none; }
-.source-pipeline span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.source-pipeline, .source-version { max-width: 100%; color: var(--edo-text); font-size: 13px; font-weight: 700; }
+.instance-source svg, .source-commit svg { flex: none; }
+.source-pipeline span, .source-version span, .source-commit span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.source-commit:focus-visible { outline: 2px solid var(--edo-primary); outline-offset: 1px; border-radius: 3px; }
 .instance-source .edo-tag { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .application-instance-name > span, .application-instance-kind, .application-deployment-summary time { color: var(--edo-muted); font-size: 12px; }
 .application-deployment-summary time { font-variant-numeric: tabular-nums; }

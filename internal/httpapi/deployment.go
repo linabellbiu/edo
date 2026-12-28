@@ -83,11 +83,12 @@ func (h deploymentHandler) locations(c *gin.Context) {
 	if len(records) > 0 {
 		allowed, checkErr := requestPermission(c, h.access, actor, "pipeline_run.read")
 		if checkErr != nil {
-			h.logger.WarnContext(c.Request.Context(), "核对实例分支读取权限失败", "operation", "deployment_location_ref_access", "err", checkErr)
+			h.logger.WarnContext(c.Request.Context(), "核对实例代码来源读取权限失败", "operation", "deployment_location_ref_access", "err", checkErr)
 		}
 		if checkErr != nil || !allowed {
 			for i := range records {
 				records[i].Ref, records[i].Trigger, records[i].SourceBranch, records[i].TargetBranch = "", "", "", ""
+				records[i].CommitMessage = ""
 			}
 		}
 	}

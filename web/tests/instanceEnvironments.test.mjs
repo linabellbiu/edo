@@ -43,6 +43,19 @@ async function mount(overrides = {}, api = {}) {
   await new Promise(resolve => setImmediate(resolve))
   return { ...fixture, props }
 }
+test('从未创建环境的应用保留所有实例、待部署流水线和历史，不根据分支生成环境', async () => {
+  const { state, requests, stop } = await mount({}, {
+    get: async () => ({ data: { revision: 0, environments: [] } }),
+  })
+  assert.equal(state.environments.value.length, 0)
+  assert.equal(state.environmentName('release'), '')
+  assert.deepEqual(state.instances.value.map(row => row.id), ['one', 'two', 'three', 'legacy'])
+  assert.deepEqual(state.waiting.value[0].bindings.map(binding => binding.id), ['worker', 'preview'])
+  assert.equal(state.history.value[0].id, 'previous')
+  assert.equal(requests.length, 1)
+  stop()
+})
+
 test('同名流水线、同分支多实例按应用流水线 ID 筛选，待部署与历史不混入其他环境', async () => {
   const { state, requests, stop } = await mount()
   assert.equal(requests[0].path, endpoint)

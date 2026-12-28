@@ -117,7 +117,7 @@ interface Application extends ResourceRecord{id:string;name:string;project_id?:s
 interface Run extends ResourceRecord,PipelineRunProgressRecord{retry_allowed?:boolean;approval?:PipelineRunApproval;row_id?:number;id:string;application_id:string;workflow_id?:string;deployment_id?:string;release_plan_id?:string;release_plan_execution_id?:string;release_plan_execution_item_id?:string;retry_of_id?:string;artifact_id?:string;selected_artifact?:{id:string;name:string;kind:'oci_image'|'file_bundle';digest:string};selected_artifacts?:Array<{id:string;name:string;kind:'oci_image'|'file_bundle';digest:string}>;trigger:string;ref:string;commit_sha:string;commit_message?:string;commit_message_full?:string;commit_author?:string;status:string;stage:string;message?:string;created_at:string;updated_at?:string;application?:Application;environment?:string;current_node_id?:string;current_node_name?:string;created_by?:string;image?:string;execution_graph?:PipelineExecutionGraph}
 interface DeploymentTarget extends ResourceRecord{id:string;platform:string;environment_id:string;host_ids?:string[]|null;host_id:string;runtime_id:string;namespace?:string;workload_name?:string;container_name?:string}
 interface DeploymentPlan extends ResourceRecord{id:string;kind?:string;service_name?:string;deployment_target_id:string;deployment_target?:DeploymentTarget}
-interface DeploymentRecord extends ResourceRecord,ApplicationWorkload{id:string;row_id?:number;project_id?:string;pipeline_run_id?:string;application_id?:string;workflow_id?:string;workflow_name?:string;ref?:string;trigger?:string;source_branch?:string;target_branch?:string;task_name?:string;host_name?:string;compose_project?:string;target_id:string;target_name:string;platform:string;environment_id:string;host_id:string;deployment_plan_id?:string;deployment_plan_kind?:string;compose_service?:string;operation:string;image:string;image_display?:string;status:string;error_message?:string;runtime_deleted_at?:string;created_at:string;updated_at:string;finished_at?:string}
+interface DeploymentRecord extends ResourceRecord,ApplicationWorkload{id:string;row_id?:number;project_id?:string;pipeline_run_id?:string;application_id?:string;workflow_id?:string;workflow_name?:string;commit_message?:string;ref?:string;trigger?:string;source_branch?:string;target_branch?:string;task_name?:string;host_name?:string;compose_project?:string;target_id:string;target_name:string;platform:string;environment_id:string;host_id:string;deployment_plan_id?:string;deployment_plan_kind?:string;compose_service?:string;operation:string;image:string;image_display?:string;status:string;error_message?:string;runtime_deleted_at?:string;created_at:string;updated_at:string;finished_at?:string}
 interface DockerContainerRecord extends ResourceRecord, ContainerPlatform{id:string;names:string[];state:string;status:string}
 interface ShellControlConfiguration{deployment_id:string;restart_script:string;stop_script:string;timeout_seconds:number}
 type StatusTone='neutral'|'info'|'success'|'warning'|'danger'
@@ -3293,8 +3293,17 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
                       <Workflow :size="13" role="img" :aria-label="t('instanceEnvironments.workflow')"/>
                       <span v-copy-full-text :title="recordPipeline(card,record)">{{ recordPipeline(card,record) }}</span>
                     </span>
-                    <span v-if="instanceVersion(record)" class="source-version"><GitBranch :size="13" aria-hidden="true"/>{{ instanceVersion(record) }}</span>
+                    <span v-if="instanceVersion(record)" class="source-version">
+                      <GitBranch :size="13" aria-hidden="true"/>
+                      <span v-copy-full-text :title="instanceVersion(record)">{{ instanceVersion(record) }}</span>
+                    </span>
                   </span>
+                  <a-tooltip v-if="auth.canAny(['pipeline_run.read']) && record.commit_message?.trim()" :title="record.commit_message" :trigger="['hover','focus']">
+                    <span v-copy-full-text class="source-commit" tabindex="0">
+                      <MessageSquareText :size="13" role="img" :aria-label="t('applicationCard.commitMessage')"/>
+                      <span>{{ record.commit_message }}</span>
+                    </span>
+                  </a-tooltip>
                 </span>
               </span>
               <span class="application-instance-kind">{{ deploymentKindLabel(record) }}</span>

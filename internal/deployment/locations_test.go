@@ -146,8 +146,8 @@ func TestRollbackInstanceShowsRestoredBranchOnlyWhenVerified(t *testing.T) {
 		}
 	}
 	ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{ProjectID: app.ProjectID, DepartmentID: app.DepartmentID})
-	qa := model.PipelineRun{ID: "run-qa", ApplicationID: app.ID, WorkflowID: workflow.ID, Ref: "refs/heads/qa", Trigger: "poll_push", TargetBranch: "qa"}
-	main := model.PipelineRun{ID: "run-main", ApplicationID: app.ID, WorkflowID: workflow.ID, Ref: "refs/heads/main", Trigger: "poll_push", TargetBranch: "main"}
+	qa := model.PipelineRun{ID: "run-qa", ApplicationID: app.ID, WorkflowID: workflow.ID, Ref: "refs/heads/qa", Trigger: "poll_push", TargetBranch: "qa", CommitMessage: "订单联调"}
+	main := model.PipelineRun{ID: "run-main", ApplicationID: app.ID, WorkflowID: workflow.ID, Ref: "refs/heads/main", Trigger: "poll_push", TargetBranch: "main", CommitMessage: "订单上线"}
 	for _, row := range []*model.PipelineRun{&qa, &main} {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
@@ -174,19 +174,46 @@ func TestRollbackInstanceShowsRestoredBranchOnlyWhenVerified(t *testing.T) {
 	read := func() LocationRecord {
 		t.Helper()
 		rows, err := s.ListApplicationLocations(ctx)
-		if err != nil || len(rows) != 2 || rows[0].ID != "undo" || rows[1].ID != "other" || rows[1].Ref != main.Ref {
+		if err != nil || len(rows) != 2 || rows[0].ID != "undo" || rows[1].ID != "other" || rows[1].Ref != main.Ref || rows[1].CommitMessage != main.CommitMessage {
 			t.Fatalf("实例不匹配: %v %+v", err, rows)
 		}
 		return rows[0]
 	}
-	if restored := read(); restored.PipelineRunID != main.ID || restored.Ref != qa.Ref || restored.TargetBranch != qa.TargetBranch {
-		t.Fatal("应保留回退执行身份并展示目标版本的原始分支", restored)
+	if restored := read(); restored.PipelineRunID != main.ID || restored.Ref != qa.Ref || restored.TargetBranch != qa.TargetBranch || restored.CommitMessage != qa.CommitMessage {
+		t.Fatal("应保留回退执行身份并展示目标版本的原始分支和提交说明", restored)
 	}
 	if err := db.Model(&model.DeploymentRecord{}).Where("uuid = ?", "old").Update("expected_image_id", "").Error; err != nil {
 		t.Fatal(err)
 	}
 	if restored := read(); restored.Ref != "" || restored.TargetBranch != "" || restored.WorkflowID != "" ||
-		restored.WorkflowName != "" || restored.TaskName != "" || restored.PipelineRunID != main.ID {
+		restored.WorkflowName != "" || restored.TaskName != "" || restored.CommitMessage != "" || restored.PipelineRunID != main.ID {
 		t.Fatal("缺少可靠镜像身份时应保留执行身份，不能沿用被回退或其他实例的流水线和分支")
+	}
+}
+
+func TestLocationCommitFollowsReusedArtifact(t *testing.T) {
+	s, db, _ := newDeploymentTestService(t)
+	app := model.Application{ID: "artifact-app", Name: "artifact_app", RepositoryID: "artifact-repo"}
+	producer := model.PipelineRun{ID: "producer", ApplicationID: app.ID, CommitSHA: fmt.Sprintf("%040x", 1), CommitMessage: "修复订单金额"}
+	release := model.PipelineRun{ID: "release", ApplicationID: app.ID, CommitSHA: fmt.Sprintf("%040x", 2), CommitMessage: "后续改动"}
+	build := model.BuildRun{ID: "build", PipelineRunID: producer.ID, ApplicationID: app.ID, CommitSHA: producer.CommitSHA}
+	artifact := model.Artifact{ID: "artifact", ApplicationID: app.ID, BuildRunID: build.ID}
+	record := model.DeploymentRecord{ID: "deployment", ApplicationID: app.ID, ArtifactID: artifact.ID, PipelineRunID: release.ID,
+		DeploymentPlanID: "plan", Operation: model.DeploymentRelease, Status: model.DeploymentSucceeded}
+	for _, row := range []any{&model.GitRepository{ID: app.RepositoryID, Name: "artifact_repo"}, &app, &producer, &release, &build, &artifact, &record} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := database.WithDepartmentScope(t.Context(), database.DepartmentScope{ProjectID: app.ProjectID, DepartmentID: app.DepartmentID})
+	rows, err := s.ListApplicationLocations(ctx)
+	if err != nil || len(rows) != 1 || rows[0].CommitMessage != producer.CommitMessage || rows[0].PipelineRunID != release.ID {
+		t.Fatalf("复用制品应使用构建时的提交说明并保留发布运行身份: %v %+v", err, rows)
+	}
+	if err := db.Create(&model.ProjectResourceExclusion{ID: "removed", ProjectID: app.ProjectID, ResourceKind: "application", ResourceID: app.ID, IsRemoved: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if rows, err = s.ListApplicationLocations(ctx); err != nil || len(rows) != 1 || rows[0].CommitMessage != "" {
+		t.Fatalf("移出项目后不能继续展示应用的提交说明: %v %+v", err, rows)
 	}
 }

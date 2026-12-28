@@ -19,6 +19,7 @@ type LocationRecord struct {
 	Trigger        string `json:"trigger,omitempty"`
 	SourceBranch   string `json:"source_branch,omitempty"`
 	TargetBranch   string `json:"target_branch,omitempty"`
+	CommitMessage  string `json:"commit_message,omitempty"`
 	TaskName       string `json:"task_name,omitempty"`
 	HostName       string `json:"host_name,omitempty"`
 	ComposeProject string `json:"compose_project,omitempty"`
@@ -44,12 +45,12 @@ func (s *Service) ListApplicationLocations(ctx context.Context) ([]LocationRecor
 	const fields = "id, uuid, project_id, department_id, pipeline_run_id, workflow_node_id, target_id, target_name, platform, environment_id, host_id, runtime_id, namespace, workload_name, container_name, kubernetes_uid, deployment_plan_id, deployment_plan_kind, compose_service, operation, image, image_display, expected_image_id, previous_image, previous_image_id, status, error_message, warning_message, rollback_source_id, runtime_deleted_at, created_at, updated_at, finished_at"
 	var rows []LocationRecord
 	columns := "deployment_records." + strings.ReplaceAll(fields, ", ", ", deployment_records.")
-	err := db.Model(&model.DeploymentRecord{}).
+	query := db.Model(&model.DeploymentRecord{}).
 		Joins("JOIN (?) AS locations ON deployment_records.id = locations.attempt OR deployment_records.id = locations.success", groups).
 		Joins(runJoin).
 		Joins("LEFT JOIN release_workflows AS w ON w.uuid = r.workflow_id AND w.application_id = r.application_id AND w.project_id = r.project_id AND w.department_id = r.department_id").
-		Joins("LEFT JOIN pipeline_node_runs AS n ON n.pipeline_run_id = r.uuid AND n.node_id = deployment_records.workflow_node_id AND n.project_id = r.project_id AND n.department_id = r.department_id").
-		Select(columns + ", " + app + " AS application_id, r.workflow_id, w.name AS workflow_name, n.name AS task_name, r.ref, r.trigger, r.source_branch, r.target_branch").
+		Joins("LEFT JOIN pipeline_node_runs AS n ON n.pipeline_run_id = r.uuid AND n.node_id = deployment_records.workflow_node_id AND n.project_id = r.project_id AND n.department_id = r.department_id")
+	err := selectVersionCommit(query, "deployment_records", columns+", "+app+" AS application_id, r.workflow_id, w.name AS workflow_name, n.name AS task_name, r.ref, r.trigger, r.source_branch, r.target_branch").
 		Order("deployment_records.id DESC").Find(&rows).Error
 	if err == nil {
 		err = s.attachRollbackSourceRefs(ctx, rows)
@@ -292,6 +293,7 @@ func (s *Service) attachRollbackSourceRefs(ctx context.Context, rows []LocationR
 			continue
 		}
 		row.Ref, row.Trigger, row.SourceBranch, row.TargetBranch = "", "", "", ""
+		row.CommitMessage = ""
 		if row.Status != model.DeploymentSucceeded {
 			continue
 		}
@@ -303,10 +305,10 @@ func (s *Service) attachRollbackSourceRefs(ctx context.Context, rows []LocationR
 	}
 	for batch := range slices.Chunk(ids, 100) {
 		var refs []struct {
-			ID, RunID, NodeID, WorkflowID, WorkflowName, TaskName string
-			Ref, Trigger, SourceBranch, TargetBranch              string
+			ID, RunID, NodeID, WorkflowID, WorkflowName, TaskName   string
+			Ref, Trigger, SourceBranch, TargetBranch, CommitMessage string
 		}
-		err := s.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
+		query := s.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
 			Where("deployment_records.uuid IN ?", batch).
 			Joins(`JOIN deployment_records AS src ON src.uuid = deployment_records.rollback_source_id
 				AND src.application_id = deployment_records.application_id AND src.project_id = deployment_records.project_id
@@ -325,15 +327,15 @@ func (s *Service) attachRollbackSourceRefs(ctx context.Context, rows []LocationR
 				OR (deployment_records.deployment_plan_kind = ? AND d.command_digest = deployment_records.command_digest
 					AND d.command_digest <> '' AND d.working_directory = src.working_directory))
 			)`, model.DeploymentSucceeded, model.DeploymentRelease, model.DeploymentKubernetes, model.DeploymentPlanComposeStack).
-			Joins(`JOIN pipeline_runs AS original ON original.uuid = prior.pipeline_run_id AND original.project_id = src.project_id
-				AND original.department_id = src.department_id AND original.application_id = src.application_id AND original.workflow_id <> ''`).
-			Joins(`LEFT JOIN release_workflows AS w ON w.uuid = original.workflow_id AND w.application_id = original.application_id
-				AND w.project_id = original.project_id AND w.department_id = original.department_id`).
-			Joins(`LEFT JOIN pipeline_node_runs AS n ON n.pipeline_run_id = original.uuid AND n.node_id = prior.workflow_node_id
-				AND n.project_id = original.project_id AND n.department_id = original.department_id`).
-			Select(`deployment_records.uuid AS id, original.uuid AS run_id, prior.workflow_node_id AS node_id,
-				original.workflow_id, w.name AS workflow_name, n.name AS task_name,
-				original.ref, original.trigger, original.source_branch, original.target_branch`).
+			Joins(`JOIN pipeline_runs AS r ON r.uuid = prior.pipeline_run_id AND r.project_id = src.project_id
+				AND r.department_id = src.department_id AND r.application_id = src.application_id AND r.workflow_id <> ''`).
+			Joins(`LEFT JOIN release_workflows AS w ON w.uuid = r.workflow_id AND w.application_id = r.application_id
+				AND w.project_id = r.project_id AND w.department_id = r.department_id`).
+			Joins(`LEFT JOIN pipeline_node_runs AS n ON n.pipeline_run_id = r.uuid AND n.node_id = prior.workflow_node_id
+				AND n.project_id = r.project_id AND n.department_id = r.department_id`)
+		err := selectVersionCommit(query, "prior", `deployment_records.uuid AS id, r.uuid AS run_id, prior.workflow_node_id AS node_id,
+				r.workflow_id, w.name AS workflow_name, n.name AS task_name,
+				r.ref, r.trigger, r.source_branch, r.target_branch`).
 			Scan(&refs).Error
 		if err != nil {
 			return err
@@ -343,6 +345,7 @@ func (s *Service) attachRollbackSourceRefs(ctx context.Context, rows []LocationR
 			row.restoredRunID, row.restoredNodeID = ref.RunID, ref.NodeID
 			row.WorkflowID, row.WorkflowName, row.TaskName = ref.WorkflowID, ref.WorkflowName, ref.TaskName
 			row.Ref, row.Trigger, row.SourceBranch, row.TargetBranch = ref.Ref, ref.Trigger, ref.SourceBranch, ref.TargetBranch
+			row.CommitMessage = ref.CommitMessage
 		}
 	}
 	return nil

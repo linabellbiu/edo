@@ -15,6 +15,14 @@ const item = view.slice(itemStart, itemEnd)
 const detailsIndex = item.indexOf('<Transition name="deployment-details">')
 const summaryEnd = item.indexOf('</component>')
 
+test('实例加粗流水线、任务与分支，并按运行权限显示部署版本的 Git 提交说明', () => {
+  const summary = item.slice(0, summaryEnd)
+  assert.match(summary, /auth\.canAny\(\['pipeline_run\.read'\]\) && record\.commit_message\?\.trim\(\)/)
+  assert.match(summary, /:title="record\.commit_message"[\s\S]*?v-copy-full-text class="source-commit" tabindex="0"[\s\S]*?MessageSquareText[\s\S]*?>{{ record\.commit_message }}/)
+  assert.doesNotMatch(summary, /card\.run|latestRun/)
+  assert.match(css, /\.source-pipeline, \.source-version \{[^}]*color: var\(--edo-text\)[^}]*font-weight: 700/)
+})
+
 test('K8s 部署实例在行内展示命名空间、工作负载、副本与镜像，不再依赖展开', () => {
   assert.ok(view.includes('function deploymentDetailsAvailable(record:DeploymentRecord)'))
   assert.match(view, /deploymentDetailsAvailable\(record\)\?'button':'div'/)
