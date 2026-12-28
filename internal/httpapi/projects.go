@@ -34,8 +34,9 @@ func projectScope(service *access.Service, logger *slog.Logger) gin.HandlerFunc 
 		if id == "" {
 			id = c.Query("project_id")
 		}
-		// 部门共享资源创建时，校验并保存显式选择的来源项目及其部门，避免静默落到默认项目。
-		sharedCreate := id != "" && c.Request.Method == http.MethodPost && (path == "/monitor-rules" || path == "/dns/accounts" || path == "/dns/domains")
+		// 集群接入和连接测试使用相同的来源范围。显式指定项目时不能回退到默认部门。
+		sharedCreate := id != "" && c.Request.Method == http.MethodPost && (path == "/monitor-rules" ||
+			path == "/dns/accounts" || path == "/dns/domains" || path == "/kubernetes/clusters" || path == "/kubernetes/clusters/test")
 		// DNS 目录保持部门可见，自动注册策略与证书配置按当前项目分别管理。
 		dnsPath := strings.TrimPrefix(c.FullPath(), "/api/v1/dns/domains/:id/")
 		registration := dnsPath == "registration" || dnsPath == "certificates" || strings.HasPrefix(dnsPath, "certificates/")
