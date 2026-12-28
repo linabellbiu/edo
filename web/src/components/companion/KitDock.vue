@@ -1,0 +1,257 @@
+<script setup lang="ts">
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
+import { ArrowRight, Compass, History, MessageCircleQuestion, Minus, ShieldCheck, SlidersHorizontal, X } from 'lucide-vue-next'
+import { findNavigationItem } from '@/router/navigation'
+import { useAuthStore } from '@/stores/auth'
+import { pageContext, pageTip, type KitSignal } from './kitContext'
+import { useKitPreferences } from './kitPreferences'
+import { useKitMotion } from './useKitMotion'
+import { useKitDock } from './useKitDock'
+import KitFox from './KitFox.vue'
+import KitSettings from './KitSettings.vue'
+import KitAdvice from './KitAdvice.vue'
+
+const AssistantPanel = defineAsyncComponent(() => import('../AssistantPanel.vue'))
+const props = defineProps<{
+  enabled: boolean; online: boolean; open: boolean; initialized: boolean; settings: boolean; signal?: KitSignal
+}>()
+const emit = defineEmits<{ toggle: [value: boolean]; show: []; minimize: []; close: []; preferences: []; back: [] }>()
+const route = useRoute(), auth = useAuthStore(), { t } = useI18n()
+const { prefs, memory, clear, reset } = useKitPreferences(auth.user!.id, auth.user?.project_id || '')
+const launcher = ref<HTMLButtonElement>(), dialog = ref<HTMLElement>(), pet = ref<HTMLElement>()
+const panel = ref<InstanceType<typeof AssistantPanel>>()
+const expanded = computed(() => props.open || props.settings)
+const home = computed(() => expanded.value ? dialog.value : launcher.value)
+const page = computed(() => pageTip(route.path, route.query))
+const title = computed(() => {
+  const label = findNavigationItem(route.fullPath)?.label || route.meta.title
+  return typeof label === 'string' ? t(label) : 'EDO'
+})
+const context = computed(() => pageContext(route.path, route.query, title.value))
+const prompt = ref(''), busy = ref(false)
+const system = matchMedia('(prefers-reduced-motion: reduce)'), systemReduced = ref(system.matches)
+const reduced = computed(() => prefs.reduced || systemReduced.value)
+function changeMotion() { systemReduced.value = system.matches }
+system.addEventListener('change', changeMotion)
+const shown = computed(() => props.enabled && prefs.show)
+const height = computed(() => shown.value ? { small: 54, normal: 72, large: 90 }[prefs.size] : 0)
+const advice = ref(''), problem = ref<KitSignal>()
+const steps = shallowRef<{ target: HTMLElement; key: string }[]>([]), step = ref(0)
+const current = computed(() => steps.value[step.value])
+const resume = computed(() => memory.pending === page.value)
+const { style, pose, facing, dragging, onClick, onPointerDown, react, goHome, jumpToElement, syncPosition } = useKitMotion({
+  pet, home, enabled: shown, reduced, routeKey: page, onClick: tap,
+  roam: computed(() => prefs.roam && !advice.value && !expanded.value),
+  sleep: computed(() => prefs.sleep && !busy.value && !advice.value),
+  dodge: computed(() => prefs.dodge && !advice.value), flying: computed(() => prefs.flying),
+})
+const { launcherStyle, dialogStyle, onLauncherDown, onLauncherClick, resetPosition } = useKitDock({
+  launcher, dialog, side: computed(() => prefs.side), open: expanded, height, syncPosition, onClick: () => emit('show'),
+})
+let expiry = 0, firstTip = 0, lastAlert = 0
+const alerts = new Map<string, number>()
+function dismiss() {
+  window.clearTimeout(expiry)
+  if (steps.value.length) goHome()
+  steps.value = []; step.value = 0; advice.value = ''; problem.value = undefined
+}
+function tell(key: string, duration = 8500, issue?: KitSignal) {
+  dismiss()
+  advice.value = key; problem.value = issue
+  if (duration) expiry = window.setTimeout(dismiss, duration)
+}
+function rememberPage() {
+  if (!memory.pages.includes(page.value)) memory.pages.push(page.value)
+}
+function tap(event: MouseEvent) {
+  if (prefs.playful) react('wave')
+  if (event.shiftKey) {
+    prefs.tips = !prefs.tips
+    tell(prefs.tips ? 'tipsOn' : 'tipsOff', 3500)
+    return
+  }
+  if (advice.value) return dismiss()
+  rememberPage()
+  tell('tip' + page.value, 0)
+}
+function investigate() {
+  if (problem.value) {
+    const item = problem.value
+    const query = item.kind === 'problemRun' ? 'inspectRun' : item.kind === 'problemApp' ? 'inspectApp'
+      : item.kind === 'problemDeploy' ? 'inspectDeploy' : 'inspectPlatform'
+    prompt.value = [t('kit.' + query), item.id && 'ID ' + item.id, t('kit.diagnose')].filter(Boolean).join('\n')
+  }
+  dismiss()
+  emit('show')
+}
+function notify(item?: KitSignal) {
+  if (!item || !props.enabled || document.hidden || expanded.value || current.value || dragging.value) return
+  if (item.kind === 'created' || item.kind === 'success') {
+    if (!prefs.celebrate || memory.milestones.includes(item.kind) || problem.value) return
+    memory.milestones.push(item.kind)
+    react('celebrate', 2600); tell(item.kind, 5000)
+    return
+  }
+  if (!prefs.proactive || (prefs.frequency === 'low' && !item.urgent) || (problem.value?.urgent && !item.urgent)) return
+  const key = item.kind + ':' + (item.id || ''), now = Date.now()
+  const delay = prefs.frequency === 'high' ? 30_000 : 300_000
+  if (now - (alerts.get(key) || 0) < delay || (!item.urgent && now - lastAlert < delay / 3)) return
+  if (alerts.size >= 100) alerts.clear()
+  alerts.set(key, now); lastAlert = now
+  tell(item.kind, 14000, item)
+}
+function findTarget(selector: string) {
+  return Array.from(document.querySelectorAll<HTMLElement>(selector)).find(element => {
+    const rect = element.getBoundingClientRect()
+    return element.checkVisibility?.() !== false && rect.width && rect.height && rect.right > 0 && rect.left < innerWidth
+  })
+}
+async function guide() {
+  dismiss()
+  emit('minimize')
+  await nextTick()
+  const choices = [
+    ['.vben-header .project-selector', 'guideScope'],
+    ['.vben-navigation .ant-menu-item-selected', 'guideNav'],
+    ['.vben-content .page-toolbar-filters', 'guideFilters'],
+    ['.vben-content .page-toolbar-actions', 'guideActions'],
+    ['.vben-content .ant-table-thead, .vben-content .ant-list', 'guideList'],
+    ['.vben-content .page-toolbar, .vben-content .ant-tabs-nav, .vben-header .breadcrumb-label.current, .vben-content', 'tip' + page.value],
+  ]
+  steps.value = choices.flatMap(([selector, key]) => {
+    const target = findTarget(selector)
+    return target ? [{ target, key }] : []
+  })
+  if (!steps.value.length) { tell('tip' + page.value); return }
+  rememberPage()
+  step.value = resume.value ? Math.min(memory.step, steps.value.length - 1) : 0
+  advance(0)
+}
+function advance(change: number) {
+  let index = Math.max(0, step.value + change)
+  while (steps.value[index] && !steps.value[index].target.isConnected) index++
+  if (index >= steps.value.length) {
+    memory.pending = ''; memory.step = 0; memory.tours++
+    dismiss()
+    return
+  }
+  step.value = index
+  memory.pending = page.value; memory.step = index
+  const { target, key } = steps.value[index]
+  advice.value = key
+  target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+  jumpToElement(target)
+}
+function minimize() {
+  emit('minimize')
+  void nextTick(() => launcher.value?.focus({ preventScroll: true }))
+}
+function close() {
+  if (props.settings && props.open) { emit('back'); return }
+  prompt.value = ''; busy.value = false
+  emit('close')
+  void nextTick(() => launcher.value?.focus({ preventScroll: true }))
+}
+function togglePreferences() {
+  if (!props.settings) emit('preferences')
+  else if (props.enabled) emit('show')
+  else minimize()
+}
+
+watch([page, shown], () => {
+  window.clearTimeout(firstTip)
+  dismiss()
+  if (!shown.value || !prefs.tips || memory.pages.includes(page.value)) return
+  firstTip = window.setTimeout(() => {
+    if (expanded.value || dragging.value || advice.value || document.hidden || !prefs.tips || memory.pages.includes(page.value)) return
+    tell(memory.pages.length ? 'tip' + page.value : 'first')
+    rememberPage()
+    if (prefs.playful) react('wave')
+  }, 1250)
+}, { immediate: true })
+watch(() => props.signal, notify, { immediate: true })
+watch(dragging, value => { if (value) dismiss() })
+watch(expanded, value => {
+  if (!value) return
+  dismiss()
+  void nextTick(() => { dialog.value?.focus({ preventScroll: true }); if (!props.settings) panel.value?.focusInput() })
+}, { immediate: true })
+watch(busy, value => {
+  if (value) react('think', Infinity)
+  else react('wave', 900)
+})
+watch(() => props.initialized, value => { if (!value) { busy.value = false; prompt.value = '' } })
+onBeforeUnmount(() => {
+  window.clearTimeout(firstTip); window.clearTimeout(expiry)
+  system.removeEventListener('change', changeMotion)
+})
+</script>
+
+<template>
+  <div class="kit-root" :style="{ '--fox-height': height + 'px' }" :class="{ 'kit-reduced': reduced }">
+    <button v-if="enabled" ref="launcher" class="kit-launcher" type="button" :style="launcherStyle"
+      :aria-expanded="expanded" :aria-label="online ? 'Ask Kit' : t('kit.local')" :aria-controls="expanded ? 'edo-assistant-dialog' : undefined"
+      @pointerdown="onLauncherDown" @click="onLauncherClick" @contextmenu.prevent="emit('preferences')">
+      <MessageCircleQuestion v-if="online" :size="16" /><Compass v-else :size="16" />{{ online ? 'Ask Kit' : t('kit.local') }}
+    </button>
+    <section v-if="expanded || initialized" v-show="expanded" id="edo-assistant-dialog" ref="dialog" :style="dialogStyle"
+      class="kit-dialog" role="dialog" aria-modal="false" :aria-label="settings ? t('kit.prefs') : online ? 'Ask Kit' : t('kit.local')" tabindex="-1" @keydown.esc.stop.prevent="minimize">
+      <header>
+        <div><strong>{{ settings ? t('kit.prefs') : online ? 'Ask Kit' : t('kit.local') }}</strong>
+          <small>{{ settings ? t('kit.personal') : title }}</small>
+        </div>
+        <template v-if="!settings && panel">
+          <button type="button" :title="t('assistant.capabilities')" :aria-label="t('assistant.capabilities')" @click="panel.showCapabilities()"><ShieldCheck /></button>
+          <button type="button" :title="t('kit.history')" :aria-label="t('kit.history')" :aria-pressed="panel.historyOpen" @click="panel.historyOpen = !panel.historyOpen"><History /></button>
+        </template>
+        <button v-if="!settings || enabled" type="button" :title="t(settings ? 'kit.chat' : 'kit.prefs')" :aria-label="t(settings ? 'kit.chat' : 'kit.prefs')" :aria-pressed="settings" @click="togglePreferences"><SlidersHorizontal /></button>
+        <button v-if="!settings && initialized" type="button" :title="t('assistant.minimize')" :aria-label="t('assistant.minimize')" @click="minimize"><Minus /></button>
+        <button type="button" :title="t(settings ? 'assistant.close' : 'kit.closeChat')" :aria-label="t(settings ? 'assistant.close' : 'kit.closeChat')" @click="close"><X /></button>
+      </header>
+      <KitSettings v-if="settings" :model-value="prefs" :enabled="enabled" :pages="memory.pages.length" :tours="memory.tours"
+        @toggle="emit('toggle', $event)" @clear="clear" @reset="reset(); resetPosition(); goHome()" @close="minimize" />
+      <AssistantPanel v-if="initialized && online" v-show="!settings" ref="panel" compact :hidden="!open || settings"
+        :page="context" :prompt="prompt" :resume="resume" :builder-page="['Build','Pipelines','Runs','Settings'].includes(page)"
+        @consumed="prompt = ''" @busy="busy = $event" @guide="guide" />
+      <div v-else-if="!settings && !online" class="kit-local">
+        <p>{{ t('kit.tip' + page) }}</p>
+        <button type="button" @click="guide">{{ t(resume ? 'kit.resume' : 'kit.guide') }}<ArrowRight :size="16" /></button>
+        <small>{{ t('kit.localHint') }} <RouterLink v-if="auth.canAny(['config.read'])" to="/settings?section=assistant" @click="minimize">{{ t('assistant.settings') }}</RouterLink></small>
+      </div>
+    </section>
+    <button v-if="shown" ref="pet" type="button" class="kit-pet" :class="{ dragging }" :style="style"
+      :aria-label="t('kit.pet')" :aria-expanded="!!advice" :data-pose="pose"
+      @pointerdown="onPointerDown" @click="onClick" @contextmenu.prevent="emit('preferences')">
+      <KitFox :pose="pose" :facing="facing" :seasonal="prefs.seasonal" :reduced="reduced" :follow="prefs.follow" />
+    </button>
+    <KitAdvice v-if="advice" :anchor="shown ? pet : home" :target="current?.target" :step="step" :total="steps.length"
+      :title="current ? t('kit.tour') : title" :text="t('kit.' + advice)" :problem="!!problem" :resume="resume"
+      :can-ask="online && auth.canAny(['assistant.execute'])" :reduced="reduced" @close="dismiss" @ask="investigate" @guide="guide" @advance="advance" />
+  </div>
+</template>
+
+<style scoped>
+.kit-root{--kit-accent:#c7460a;--kit-ink:#bc420c;color:var(--edo-text);font-size:13px;line-height:1.5}
+:global([data-theme="dark"]) .kit-root{--kit-ink:#ff995c}
+.kit-dialog,.kit-launcher,.kit-pet{z-index:950;box-sizing:border-box}
+.kit-launcher{border:1px solid #b83e08;display:flex;gap:6px;align-items:center;justify-content:center;height:35px;min-width:94px;padding:0 13px;border-radius:24px;background:var(--kit-accent);color:white;box-shadow:0 3px 12px #6c2c1129;font-weight:600;font-size:13px;white-space:nowrap}
+.kit-launcher:hover{background:#b33b05}
+.kit-pet{z-index:952;display:block;width:calc(var(--fox-height) * 10 / 9);height:var(--fox-height);border:0;padding:0;background:none;cursor:grab;-webkit-tap-highlight-color:transparent}
+.kit-pet.dragging{cursor:grabbing;z-index:1100}
+.kit-dialog{display:flex;flex-direction:column;background:var(--edo-surface);width:min(388px,calc(100vw - 24px));max-height:min(644px,calc(100dvh - var(--fox-height) - 32px));border:1px solid var(--edo-border);border-radius:16px;box-shadow:0 4px 12px rgba(16,24,40,.06),0 14px 46px rgba(16,24,40,.14);outline:none}
+.kit-dialog>header{display:flex;align-items:center;padding:10px 10px 10px 16px;gap:2px;border-bottom:1px solid var(--edo-border);flex:none}
+header>div{min-width:0;flex:1}
+header strong{font-size:15px}
+header small,.kit-local small{display:block;color:var(--edo-muted);font-size:12px}
+header small{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+header button{display:grid;place-items:center;width:30px;height:30px;border:0;border-radius:8px;background:transparent;color:var(--edo-muted);cursor:pointer}
+header button svg{width:16px;height:16px}
+header button:hover,header button[aria-pressed=true]{color:var(--kit-ink);background:var(--edo-surface-soft)}
+button:focus-visible{outline:2px solid var(--kit-ink);outline-offset:2px}
+.kit-local{padding:16px;line-height:1.65;overflow:auto}
+.kit-local button{display:flex;justify-content:space-between;align-items:center;width:100%;padding:10px 12px;background:none;border:1px solid var(--edo-border);border-radius:10px;cursor:pointer;color:var(--kit-ink);margin:10px 0}
+.kit-root:not(.kit-reduced) .kit-dialog{animation:kit-open .17s ease-out}
+@keyframes kit-open{from{opacity:0}}
+</style>

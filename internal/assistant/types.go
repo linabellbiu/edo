@@ -8,6 +8,7 @@ import (
 
 	"edo/internal/access"
 	"edo/internal/audit"
+	"edo/internal/buildagent"
 	"edo/internal/deployment"
 	"edo/internal/dockerengine"
 	"edo/internal/kube"
@@ -28,6 +29,7 @@ type Dependencies struct {
 	Kubernetes  KubernetesReader
 	Deployments DeploymentReader
 	Docker      DockerReader
+	BuildAgents BuildAgentReader
 	Metrics     MetricsReader
 	RuntimeLogs *logging.RuntimeController
 	Audits      *audit.Service
@@ -52,6 +54,9 @@ type DockerReader interface {
 }
 type MetricsReader interface {
 	Snapshot(context.Context) systemmetrics.Snapshot
+}
+type BuildAgentReader interface {
+	View(projectID string) buildagent.View
 }
 
 type SettingsView struct {

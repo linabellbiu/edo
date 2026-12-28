@@ -18,6 +18,7 @@ import { loginZh, loginEn } from './login'
 import { deliveryZh, deliveryEn } from './delivery'
 import { yamlZh, yamlEn } from './yaml'
 import { assistantZh, assistantEn } from './assistant'
+import { kitZh, kitEn } from './kit'
 import { deploymentResourcesZh, deploymentResourcesEn } from './deploymentResources'
 
 export const messages = {
@@ -41,6 +42,7 @@ export const messages = {
     deploymentResources: deploymentResourcesZh,
     drawerSection: { basic:'基础信息', connection:'连接设置', credentials:'登录凭据', scope:'关联主机', target:'部署目标' },
     assistant: assistantZh,
+    kit: kitZh,
 	delivery: deliveryZh,
 	yamlEditor: yamlZh,
 	loginAuth: loginZh,
@@ -363,6 +365,7 @@ export const messages = {
     deploymentResources: deploymentResourcesEn,
     drawerSection: { basic:'Basic information', connection:'Connection settings', credentials:'Credentials', scope:'Linked hosts', target:'Deployment targets' },
     assistant: assistantEn,
+    kit: kitEn,
 	delivery: deliveryEn,
 	yamlEditor: yamlEn,
 	loginAuth: loginEn,

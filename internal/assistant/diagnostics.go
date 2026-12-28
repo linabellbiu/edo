@@ -36,6 +36,10 @@ func (t *assistantTool) diagnostics(ctx context.Context, input toolInput) (any, 
 	var result any
 	var err error
 	switch t.name {
+	case "project_health":
+		result, err = t.projectHealth(ctx)
+	case "build_agent_diagnostics":
+		result, err = t.buildAgentDiagnostics(ctx)
 	case "project_resources":
 		result, err = t.findResources(ctx, input)
 	case "project_tasks":
@@ -70,6 +74,7 @@ func (t *assistantTool) findResources(ctx context.Context, input toolInput) (any
 		value = &[]model.Application{}
 		identity = &model.Application{ID: strings.TrimSpace(input.Query)}
 		permission = "application.read"
+		columns = append(columns, "sync_status", "sync_message", "last_checked_at")
 	case "hosts":
 		value = &[]model.Host{}
 		identity = &model.Host{ID: strings.TrimSpace(input.Query)}
@@ -104,7 +109,11 @@ func (t *assistantTool) findResources(ctx context.Context, input toolInput) (any
 	switch items := value.(type) {
 	case *[]model.Application:
 		for _, v := range *items {
-			rows = append(rows, map[string]any{"id": v.ID, "name": v.Name, "active": v.IsActive, "updated_at": v.UpdatedAt})
+			rows = append(rows, map[string]any{
+				"id": v.ID, "name": v.Name, "active": v.IsActive, "updated_at": v.UpdatedAt,
+				"sync_status": v.SyncStatus, "sync_message": safeText(redact(v.SyncMessage), 384),
+				"last_checked_at": v.LastCheckedAt,
+			})
 		}
 	case *[]model.Host:
 		for _, v := range *items {
@@ -176,11 +185,15 @@ func (t *assistantTool) deploymentDiagnostics(ctx context.Context, input toolInp
 	if err := t.require(ctx, "deployment.read"); err != nil {
 		return nil, err
 	}
-	if input.DeploymentID == "" || t.service.deps.Deployments == nil {
+	if input.DeploymentID == "" {
 		return nil, t.service.failure(ctx, "assistant_deployment_input", ErrInvalidInput, ErrDiagnosticRead)
 	}
 	var row model.DeploymentRecord
-	if err := t.diagnosticQuery(ctx).First(&row, &model.DeploymentRecord{ID: input.DeploymentID}).Error; err != nil {
+	err := t.diagnosticQuery(ctx).Select(
+		"uuid", "platform", "status", "runtime_id", "target_id", "deployment_plan_kind", "compose_service",
+		"error_code", "error_message", "pipeline_run_id", "updated_at",
+	).First(&row, &model.DeploymentRecord{ID: input.DeploymentID}).Error
+	if err != nil {
 		return nil, t.service.failure(ctx, "assistant_deployment_scope", err, ErrNotFound)
 	}
 	permission := "cluster.read"
@@ -193,6 +206,17 @@ func (t *assistantTool) deploymentDiagnostics(ctx context.Context, input toolInp
 	// 宿主机脚本状态可能执行已保存的检查命令，不属于助手的只读能力。
 	if row.DeploymentPlanKind == model.DeploymentPlanScript {
 		return nil, t.service.failure(ctx, "assistant_script_runtime_denied", ErrForbidden, ErrForbidden)
+	}
+	// 失败的发布可能从未产生实例，也可能已恢复旧镜像。不能把同名容器当作本次失败的证据。
+	if t.name == "deployment_diagnostics" && row.Status == model.DeploymentFailed {
+		return map[string]any{
+			"deployment_id": row.ID, "platform": row.Platform, "status": row.Status, "updated_at": row.UpdatedAt,
+			"pipeline_run_id": row.PipelineRunID, "error_code": row.ErrorCode,
+			"error_message": safeText(redact(row.ErrorMessage), 768), "live_state_checked": false,
+		}, nil
+	}
+	if t.service.deps.Deployments == nil {
+		return nil, t.service.failure(ctx, "assistant_runtime_unavailable", ErrDiagnosticRead, ErrDiagnosticRead)
 	}
 	if row.Platform == model.DeploymentDocker {
 		var endpoint model.DockerEndpoint

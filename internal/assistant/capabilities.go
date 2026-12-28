@@ -2,6 +2,8 @@ package assistant
 
 import (
 	"context"
+
+	"edo/internal/access"
 	"edo/internal/model"
 	"edo/internal/pipeline"
 )
@@ -23,6 +25,14 @@ func (s *Service) Capabilities(ctx context.Context, user *model.User) ([]Capabil
 	}
 	items := []Capability{
 		{ID: "diagnostics", Version: "V1", Name: "资源定位与只读排障", Supported: true, Permissions: []string{"assistant.execute"}},
+		{
+			ID: "build_agent_diagnostics", Version: "V1", Name: "构建机心跳、负载与排队检查",
+			Supported: true, Permissions: []string{access.PermissionConfigRead},
+		},
+		{
+			ID: "platform_diagnostics", Version: "V1", Name: "平台指标与系统日志检查",
+			Supported: true, Permissions: []string{access.PermissionAssistantPlatformRead, "monitor.read"},
+		},
 		{ID: "workflow_create", Version: "V2", Name: "创建应用、方案与流水线草稿", Supported: true, Confirmation: true, Permissions: []string{"workflow.create", "repository.read", "build_plan.read", "deployment_plan.read"}},
 		{ID: "workflow_activate", Version: "V2", Name: "单独确认后启用流水线", Supported: true, Confirmation: true, Permissions: []string{"workflow.update", "workflow.read"}},
 		{ID: "pipeline_deploy", Version: "V2", Name: "按固定代码或已有制品部署", Supported: true, Confirmation: true, Permissions: []string{"pipeline_run.execute", "pipeline_run.read", "workflow.read"}},
@@ -48,6 +58,16 @@ func (s *Service) Capabilities(ctx context.Context, user *model.User) ([]Capabil
 		if _, err := s.authorize(ctx, user, "assistant.execute"); err != nil {
 			item.Available = false
 			item.Reason = "当前账户没有使用助手的权限"
+			continue
+		}
+		if item.ID == "build_agent_diagnostics" && s.deps.BuildAgents == nil {
+			item.Available = false
+			item.Reason = "构建机状态服务尚未连接"
+			continue
+		}
+		if item.ID == "platform_diagnostics" && (s.deps.Metrics == nil || s.deps.RuntimeLogs == nil) {
+			item.Available = false
+			item.Reason = "平台运行监测服务尚未连接"
 			continue
 		}
 		if item.ID == "yaml_preview" {

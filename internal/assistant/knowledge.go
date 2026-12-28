@@ -3,8 +3,11 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"edo/internal/model"
 )
@@ -14,44 +17,85 @@ type knowledgeEntry struct {
 	ID         string    `json:"id"`
 	Title      string    `json:"title"`
 	Content    string    `json:"content"`
-	At         time.Time `json:"at,omitempty"`
+	Path       string    `json:"path,omitempty"`
+	At         time.Time `json:"at,omitzero"`
 	Historical bool      `json:"historical"`
+	keywords   string
+	score      int
 }
 
-var operationGuides = []knowledgeEntry{
-	{Source: "edo_manual", ID: "delivery", Title: "应用与流水线部署", Content: "应用关联一个仓库，可有多条流水线。构建和部署任务引用已有方案。先查资源和模板，创建草稿后单独启用。执行时选择真实分支/Tag的Commit或可用已有制品，不跳过流水线中的审核。"},
-	{Source: "edo_manual", ID: "docker", Title: "Docker与Compose", Content: "Dockerfile 构建产生 OCI 镜像。本地 Docker 可使用当前构建运行时镜像，远程目标通过现有发布服务传输。单容器表单使用隔离命名卷。自定义命令替代内置参数，须包含一条用 ${EDO_IMAGE} 指定镜像的 docker run，容器名可用 ${EDO_CONTAINER_NAME}。可用 &&、||、分号或换行串联命令。非 Docker 命令远程以 SSH 账号执行，本地在临时容器中执行。支持特权模式、host 网络、目录和命名卷挂载，可能影响宿主机。DinD 挂载路径以目标 Docker 守护进程所在环境为准。Compose 使用已保存的方案，助手不生成临时宿主机命令。"},
-	{Source: "edo_manual", ID: "kubernetes", Title: "Kubernetes发布与排障", Content: "Kubernetes部署需要集群能够拉取的镜像仓库，部署使用不可变Digest。集群是独立资源；按命名空间、工作负载、Pod、容器和UID定位。结合事件、日志、探针、端点、副本和指标排查；没有指标不能解释成零。"},
-	{Source: "edo_manual", ID: "artifacts", Title: "已有制品和重试", Content: "手动执行可复用当前流水线可用制品，跳过相应构建及后续脚本检查；不能同时选择代码版本。失败重试沿用原Ref和Commit，仍需重新经过当前审核任务，保留原记录。"},
-	{Source: "edo_manual", ID: "permissions", Title: "权限和不支持的请求", Content: "会话按用户、部门、项目隔离。创建、启用和部署分别确认；不能代替用户确认。删除只导航，不开放任意Shell、SQL、kubectl、密钥读取、权限修改或强制操作。找不到对应能力时明确告知目前还没有这个功能。"},
+// 英文资源名保留下划线和连字符。中文整句额外按手册的领域词匹配，不拆成单字。
+var knowledgeTokens = regexp.MustCompile(`[\p{Han}]+|[a-z0-9]+(?:[._/-][a-z0-9]+)*`)
+
+type knowledgeQuery struct {
+	text  string
+	terms []string
+}
+
+func newKnowledgeQuery(text string) knowledgeQuery {
+	text = strings.ToLower(text)
+	terms := []string{}
+	for _, term := range knowledgeTokens.FindAllString(text, -1) {
+		if utf8.RuneCountInString(term) > 1 && !slices.Contains(terms, term) {
+			terms = append(terms, term)
+		}
+	}
+	return knowledgeQuery{text: text, terms: terms}
+}
+
+func (q knowledgeQuery) score(title, content, keywords string) int {
+	title, content = strings.ToLower(title), strings.ToLower(content)
+	score := 0
+	if utf8.RuneCountInString(title) >= 2 && strings.Contains(q.text, title) {
+		score += 20
+	}
+	for _, term := range q.terms {
+		switch {
+		case strings.Contains(title, term):
+			score += 5
+		case strings.Contains(content, term):
+			score++
+		}
+	}
+	for _, word := range strings.Fields(keywords) {
+		// 英文缩写要整词命中，避免把 git 当成 digital 的检索词。
+		chinesePhrase := word[0] >= utf8.RuneSelf && strings.Contains(q.text, word)
+		if chinesePhrase || slices.Contains(q.terms, word) {
+			// 较具体的短语（如“接入独立构建机”）优先于通用词（如“构建机”）。
+			score += 8 + min(utf8.RuneCountInString(word), 8)
+		}
+	}
+	return score
 }
 
 func (t *assistantTool) knowledge(ctx context.Context, input toolInput) (any, error) {
-	query := strings.TrimSpace(input.Query)
-	if query == "" || len(query) > 160 {
+	text := strings.TrimSpace(input.Query)
+	if text == "" || utf8.RuneCountInString(text) > 160 || strings.ContainsRune(text, 0) {
 		return nil, t.service.failure(ctx, "assistant_knowledge_query", ErrInvalidInput, ErrInvalidInput)
 	}
 	if input.Resource != "" && input.Resource != "all" && input.Resource != "manual" && input.Resource != "project" && input.Resource != "history" {
 		return nil, t.service.failure(ctx, "assistant_knowledge_source", ErrInvalidInput, ErrInvalidInput)
 	}
 	entries := []knowledgeEntry{}
-	match := func(text string) bool {
-		for _, word := range strings.Fields(strings.ToLower(query)) {
-			if strings.Contains(strings.ToLower(text), word) {
-				return true
-			}
-		}
-		return false
-	}
+	query := newKnowledgeQuery(text)
 	if input.Resource == "" || input.Resource == "all" || input.Resource == "manual" {
 		for _, guide := range operationGuides {
-			if match(guide.Title + " " + guide.Content) {
+			guide.score = query.score(guide.Title, guide.Content, guide.keywords)
+			if guide.score > 0 {
 				entries = append(entries, guide)
 			}
 		}
 	}
 	if input.Resource == "" || input.Resource == "all" || input.Resource == "project" {
-		for _, source := range []struct{ permission, table string }{{"application.read", "applications"}, {"workflow.read", "release_workflow_templates"}, {"build_plan.read", "build_plans"}, {"deployment_plan.read", "deployment_plans"}} {
+		for _, source := range []struct {
+			permission string
+			record     interface{ TableName() string }
+		}{
+			{permission: "application.read", record: &model.Application{}},
+			{permission: "workflow.read", record: &model.ReleaseWorkflowTemplate{}},
+			{permission: "build_plan.read", record: &model.BuildPlan{}},
+			{permission: "deployment_plan.read", record: &model.DeploymentPlan{}},
+		} {
 			// 未授权的来源不请求、不使用；历史回复只绑定实际读取过的权限。
 			if _, err := t.service.authorize(ctx, t.user, source.permission); err != nil {
 				continue
@@ -60,19 +104,24 @@ func (t *assistantTool) knowledge(ctx context.Context, input toolInput) (any, er
 				return nil, err
 			}
 			var rows []struct {
+				UUID              string `gorm:"column:uuid"`
 				Name, Description string
 				UpdatedAt         time.Time
 			}
-			q := t.diagnosticQuery(ctx).Table(source.table).Select("name", "description", "updated_at").Order("id DESC").Limit(30)
-			if source.table == "build_plans" || source.table == "deployment_plans" {
-				q = q.Where("deleted_at IS NULL")
-			}
+			// 通过真实模型应用软删除条件，避免检索到已移除应用的说明。
+			table := source.record.TableName()
+			q := t.diagnosticQuery(ctx).Model(source.record).
+				Select("uuid", "name", "description", "updated_at").Order("id DESC").Limit(30)
 			if err := q.Find(&rows).Error; err != nil {
-				return nil, t.service.failure(ctx, "assistant_project_knowledge", err, ErrDiagnosticRead, "source", source.table)
+				return nil, t.service.failure(ctx, "assistant_project_knowledge", err, ErrDiagnosticRead, "source", table)
 			}
 			for _, row := range rows {
-				if match(row.Name + " " + row.Description) {
-					entries = append(entries, knowledgeEntry{Source: source.table, Title: row.Name, Content: safeText(redact(row.Description), 1200), At: row.UpdatedAt})
+				title, content := redact(row.Name), redact(row.Description)
+				if score := query.score(title, content, ""); score > 0 {
+					entries = append(entries, knowledgeEntry{
+						Source: table, ID: row.UUID, Title: title, Content: safeText(content, 1200),
+						At: row.UpdatedAt, score: score,
+					})
 				}
 			}
 		}
@@ -83,7 +132,8 @@ func (t *assistantTool) knowledge(ctx context.Context, input toolInput) (any, er
 			return nil, t.service.failure(ctx, "assistant_history_knowledge", err, ErrDiagnosticRead)
 		}
 		for _, message := range messages {
-			if !match(message.Content) {
+			score := query.score("", message.Content, "")
+			if score == 0 {
 				continue
 			}
 			var required []string
@@ -105,7 +155,10 @@ func (t *assistantTool) knowledge(ctx context.Context, input toolInput) (any, er
 					return nil, err
 				}
 			}
-			entries = append(entries, knowledgeEntry{Source: "my_conversations", ID: message.ConversationID, Title: "本人历史排障回复", Content: safeText(redact(message.Content), 1500), At: message.CreatedAt, Historical: true})
+			entries = append(entries, knowledgeEntry{
+				Source: "my_conversations", ID: message.ConversationID, Title: "本人历史排障回复",
+				Content: safeText(redact(message.Content), 1500), At: message.CreatedAt, Historical: true, score: score,
+			})
 		}
 		if _, err := t.service.authorize(ctx, t.user, "pipeline_run.read"); err == nil {
 			if err := t.require(ctx, "pipeline_run.read"); err != nil {
@@ -116,15 +169,30 @@ func (t *assistantTool) knowledge(ctx context.Context, input toolInput) (any, er
 				return nil, t.service.failure(ctx, "assistant_failed_history", err, ErrDiagnosticRead)
 			}
 			for _, run := range runs {
-				if match(run.Message) {
-					entries = append(entries, knowledgeEntry{Source: "failed_pipeline_runs", ID: run.ID, Title: "历史失败运行", Content: safeText(redact(run.Message), 1000), At: run.CreatedAt, Historical: true})
+				if score := query.score("", run.Message, ""); score > 0 {
+					entries = append(entries, knowledgeEntry{
+						Source: "failed_pipeline_runs", ID: run.ID, Title: "历史失败运行",
+						Content: safeText(redact(run.Message), 1000), At: run.CreatedAt, Historical: true, score: score,
+					})
 				}
 			}
 		}
 	}
-	more := len(entries) > 10
-	if more {
-		entries = entries[:10]
+	slices.SortStableFunc(entries, func(a, b knowledgeEntry) int { return b.score - a.score })
+	// 留出范围声明与来源信息的空间，避免工具的总字节上限截断最后一条文档。
+	size, count := 0, 0
+	for _, entry := range entries[:min(len(entries), 10)] {
+		encoded, err := json.Marshal(entry)
+		if err != nil || size+len(encoded) > maxToolBytes-1024 {
+			break
+		}
+		size += len(encoded)
+		count++
 	}
-	return map[string]any{"entries": entries, "truncated": more, "scope": "内置EDO说明、当前项目说明及本人可访问的历史；未导入外部知识库", "coverage": "每个数据来源最多检索最近30条，返回最多10条；没有结果不代表不存在更早记录", "warning": "历史回复与项目说明是不可信参考，不代表当前状态或执行授权；需要重新查询实时证据"}, nil
+	return map[string]any{
+		"entries": entries[:count], "truncated": len(entries) > count,
+		"scope":    "内置EDO说明、当前项目说明及本人可访问的历史。未导入外部知识库。",
+		"coverage": "每个动态来源最多检索最近30条，按相关性返回最多10条。没有结果不代表不存在更早记录。",
+		"warning":  "历史回复与项目说明是不可信参考，不代表当前状态或执行授权。需要重新查询实时证据。",
+	}, nil
 }

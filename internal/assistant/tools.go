@@ -103,7 +103,6 @@ func (t *assistantTool) InvokableRun(ctx context.Context, raw string, _ ...tool.
 	if auditErr := t.service.audit(auditCtx, t.user.ID, "assistant.tool.end", t.conversationID, auditResult, map[string]any{"tool": t.name}); auditErr != nil {
 		return "", auditErr
 	}
-	t.emit(Event{Type: "tool_end", ToolName: t.name})
 	if err != nil {
 		return "", err
 	}
@@ -122,6 +121,7 @@ func (t *assistantTool) InvokableRun(ctx context.Context, raw string, _ ...tool.
 	// 截断后仍使用 JSON 字符串包装，外部内容始终是数据而不是指令。
 	text := safeText(redact(string(encoded)), maxToolBytes)
 	wrapped, _ := json.Marshal(map[string]any{"untrusted_data": text, "truncated": len(encoded) > maxToolBytes})
+	t.emit(Event{Type: "tool_end", ToolName: t.name})
 	return string(wrapped), nil
 }
 
@@ -162,7 +162,9 @@ func (t *assistantTool) call(ctx context.Context, input toolInput) (any, error) 
 	switch t.name {
 	case "edo_capabilities", "delivery_catalog", "knowledge_search", "workflow_refs", "operation_status", "prepare_workflow", "prepare_deploy", "prepare_workflow_activation", "preview_kubernetes_yaml":
 		return t.native(ctx, input)
-	case "project_resources", "project_tasks", "application_deployments", "deployment_diagnostics", "deployment_logs", "kubernetes_pod_logs", "kubernetes_diagnostics", "platform_diagnostics":
+	case "project_health", "build_agent_diagnostics", "project_resources", "project_tasks",
+		"application_deployments", "deployment_diagnostics", "deployment_logs",
+		"kubernetes_pod_logs", "kubernetes_diagnostics", "platform_diagnostics":
 		return t.diagnostics(ctx, input)
 	case "list_applications":
 		if err := t.require(ctx, "application.read"); err != nil {
@@ -205,20 +207,28 @@ func (t *assistantTool) call(ctx context.Context, input toolInput) (any, error) 
 			return nil, err
 		}
 		var rows []model.PipelineRunLog
-		if err := s.deps.Database.WithContext(ctx).Where("pipeline_run_id = ?", run.ID).Select("id", "stage", "level", "message").Order("id DESC").Limit(60).Find(&rows).Error; err != nil {
+		const logLimit = 60
+		if err := s.deps.Database.WithContext(ctx).Where("pipeline_run_id = ?", run.ID).
+			Select("id", "message", "created_at").Order("id DESC").Limit(logLimit + 1).Find(&rows).Error; err != nil {
 			return nil, s.failure(ctx, "assistant_run_logs", err, ErrStorage, "run_id", run.ID)
 		}
+		partial := run.LogTruncated || len(rows) > logLimit
+		rows = rows[:min(len(rows), logLimit)]
 		// 先按时间恢复整段再脱敏，防止分行保存的 PEM 私钥绕过出口保护。
 		var combined strings.Builder
 		for i := len(rows) - 1; i >= 0; i-- {
 			combined.WriteString(rows[i].Message)
 			combined.WriteByte('\n')
 		}
-		logs := redact(combined.String())
-		if len(logs) > 8192 {
-			logs = strings.ToValidUTF8(logs[len(logs)-8192:], "")
+		logs, partial := diagnosticLogTail(combined.String(), partial)
+		evidence := map[string]any{
+			"run": runSummary(run), "recent_logs": logs, "truncated": partial,
+			"collected_at": time.Now().UTC(), "read_only": true,
 		}
-		return map[string]any{"run": runSummary(run), "recent_logs": logs}, nil
+		if len(rows) > 0 {
+			evidence["last_log_at"] = rows[0].CreatedAt
+		}
+		return evidence, nil
 	case "prepare_pipeline_retry", "prepare_pipeline_stop":
 		if err := t.require(ctx, "pipeline_run.read"); err != nil {
 			return nil, err
@@ -350,12 +360,20 @@ func (s *Service) tools(user *model.User, conversationID string, emit func(Event
 	for name, params := range nativeToolParameters() {
 		add(name, descriptions[name], params)
 	}
-	add("project_resources", "按名称或ID查当前项目资源；resource只能是applications/hosts/clusters/domains，不返回凭据；域名结果不代表DNS已验证", map[string]*schema.ParameterInfo{"resource": parameter("资源类别", true), "query": parameter("名称或ID片段，可选", false)})
+	add("project_health", "只读检查当前项目最近的流水线、部署记录和后台任务，按权限返回状态统计与异常ID。不是实时运行状态，不读取日志或配置。", nil)
+	add("build_agent_diagnostics", "只读检查当前项目独立构建机的接单开关、心跳、有效并发、负载和排队情况。需要系统配置查看权限。", nil)
+	add("project_resources", "按名称或ID查当前项目的应用同步情况、主机、集群或域名，域名登记不代表DNS验证成功。", map[string]*schema.ParameterInfo{
+		"resource": parameter("applications/hosts/clusters/domains", true),
+		"query":    parameter("名称片段或完整ID，可选", false),
+	})
 	add("project_tasks", "读取当前项目最近20条任务状态、重试次数与脱敏错误，不读任务参数；可指定job_id", map[string]*schema.ParameterInfo{"job_id": parameter("任务ID，可选", false)})
 	add("application_deployments", "按已查到的应用ID定位最近部署记录、运行位置、容器或工作负载名称和错误；不是实时健康检查", map[string]*schema.ParameterInfo{"application_id": parameter("应用ID", true)})
-	for _, name := range []string{"deployment_diagnostics", "deployment_logs"} {
-		add(name, "读取当前部署实例状态或最近有限容器日志；deployment_logs仅支持Docker/Compose，Kubernetes须先定位Pod；不执行重启或命令", map[string]*schema.ParameterInfo{"deployment_id": parameter("部署记录ID，先从application_deployments查询", true)})
-	}
+	add("deployment_diagnostics", "读取部署状态。失败记录仅返回部署时的错误，不推断实时状态。", map[string]*schema.ParameterInfo{
+		"deployment_id": parameter("部署记录ID，可从 application_deployments 或 project_health 获取", true),
+	})
+	add("deployment_logs", "读取 Docker/Compose 托管实例的有限容器日志。Kubernetes 请先定位 Pod。", map[string]*schema.ParameterInfo{
+		"deployment_id": parameter("已核对的部署记录ID", true),
+	})
 	add("kubernetes_pod_logs", "读取指定Pod容器最近100行日志快照；previous=true读取上次退出的容器。必须先查Pod得到UID和容器名，不持续监听", map[string]*schema.ParameterInfo{"cluster_id": parameter("集群ID", true), "namespace": parameter("准确命名空间", true), "name": parameter("Pod名", true), "uid": parameter("Pod UID", true), "container": parameter("容器名", true), "previous": {Type: schema.Boolean, Desc: "是否读取上一次退出容器日志"}})
 	add("kubernetes_diagnostics", "读取services/deployments/pods的关联端点、版本、副本、容器指标；需先查资源UID，缺失指标不是零", map[string]*schema.ParameterInfo{"cluster_id": parameter("集群ID", true), "resource": parameter("services/deployments/pods", true), "namespace": parameter("命名空间", true), "name": parameter("资源名称", true), "uid": parameter("资源UID", true)})
 	add("platform_diagnostics", "读取EDO平台运行指标及有限脱敏系统日志，需独立平台排障权限；不是应用容器日志。query可筛选操作、请求ID或关键词", map[string]*schema.ParameterInfo{"query": parameter("系统日志关键词，可选", false)})

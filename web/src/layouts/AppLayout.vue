@@ -6,7 +6,7 @@ import { Modal } from 'ant-design-vue'
 import {
   Bell, ChevronDown, ChevronLeft, Command, Expand, Languages, LockKeyhole, LogOut,
   Maximize2, Menu, Moon, PanelLeftClose, PanelLeftOpen, RefreshCw, Search,
-  Pin, Settings, Sun, X,
+  PawPrint, Pin, Settings, Sun, X,
 } from 'lucide-vue-next'
 
 import { flatNavigation, menuNavigation, navigation, findNavigationItem, navigationTrail, visibleNavigationItems, type NavBranch, type NavItem } from '@/router/navigation'
@@ -28,6 +28,7 @@ const tabsStore = useTabsStore()
 const { t } = useI18n()
 
 const searchOpen = ref(false)
+const assistant = ref<InstanceType<typeof FloatingAssistant>>()
 const searchText = ref('')
 const contentMaximized = ref(false)
 const fullscreen = ref(false)
@@ -362,6 +363,7 @@ onBeforeUnmount(() => {
               <a-menu>
                 <a-menu-item disabled><Settings :size="15" /> {{ auth.user?.nickname || auth.user?.username }}</a-menu-item>
                 <a-menu-divider />
+                <a-menu-item v-if="auth.authorizationReady && auth.canAny(['assistant.read'])" @click="assistant?.preferences()"><PawPrint :size="15" /> {{ t('kit.plugin') }}</a-menu-item>
                 <a-menu-item @click="navigate('/settings')"><LockKeyhole :size="15" /> 修改密码</a-menu-item>
                 <a-menu-item danger @click="signOut"><LogOut :size="15" /> {{ t('common.logout') }}</a-menu-item>
               </a-menu>
@@ -421,7 +423,7 @@ onBeforeUnmount(() => {
       </section>
     </main>
 
-    <FloatingAssistant v-if="auth.authorizationReady" />
+    <FloatingAssistant v-if="auth.authorizationReady" ref="assistant" />
     <a-modal v-model:open="searchOpen" :footer="null" :closable="false" keyboard width="620px" wrap-class-name="command-modal">
       <div class="command-search"><Search /><input v-model="searchText" :placeholder="`${t('common.search')}...`" /></div>
       <div class="command-results">

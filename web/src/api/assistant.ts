@@ -94,11 +94,11 @@ export function createAssistantEventParser(onEvent: (event: AssistantEvent) => v
   })
 }
 
-export async function streamAssistantMessage(id: string, content: string, projectID: string, signal: AbortSignal, onEvent: (event: AssistantEvent) => void): Promise<void> {
+export async function streamAssistantMessage(id: string, content: string, projectID: string, signal: AbortSignal, onEvent: (event: AssistantEvent) => void, screenshot?: string): Promise<void> {
   const response = await fetch(`/api/v1/assistant/conversations/${encodeURIComponent(id)}/messages`, {
     method: 'POST', credentials: 'include', signal,
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', 'X-EDO-Project-ID': projectID },
-    body: JSON.stringify({ content }),
+    body: JSON.stringify({ content, screenshot }),
   })
   if (!response.ok) {
     const error = await response.json().catch(() => null) as { message?: string } | null

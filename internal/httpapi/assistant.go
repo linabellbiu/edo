@@ -226,11 +226,12 @@ func (h assistantHandler) reject(c *gin.Context) {
 }
 
 func (h assistantHandler) message(c *gin.Context) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 40*1024)
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, assistant.MaxScreenshotLength+40*1024)
 	var input struct {
-		Content string `json:"content" binding:"required,max=8000"`
+		Content    string `json:"content" binding:"required,max=8000"`
+		Screenshot string `json:"screenshot"`
 	}
-	if err := c.ShouldBindJSON(&input); err != nil || strings.TrimSpace(input.Content) == "" {
+	if err := c.ShouldBindJSON(&input); err != nil || strings.TrimSpace(input.Content) == "" || len(input.Content) > 8192 || !assistant.ValidScreenshot(input.Screenshot) {
 		h.fail(c, "assistant_message_bind", assistant.ErrInvalidInput)
 		return
 	}
@@ -300,7 +301,7 @@ func (h assistantHandler) message(c *gin.Context) {
 			finished <- chatErr
 			close(events)
 		}()
-		chatErr = h.service.Chat(ctx, user, conversationID, input.Content, func(event assistant.Event) {
+		chatErr = h.service.ChatWithScreenshot(ctx, user, conversationID, input.Content, input.Screenshot, func(event assistant.Event) {
 			select {
 			case events <- event:
 			case <-ctx.Done():

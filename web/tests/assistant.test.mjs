@@ -89,6 +89,7 @@ function harness(t, component, api = {}, permissions = ['assistant.read', 'assis
     '@/stores/auth': { useAuthStore: () => auth },
     '@/api/resources': { apiErrorMessage: cause => cause.message || '请求失败' },
     '@/api/assistant': apiModule,
+    './companion/kitSignals': { observeKitSignals: () => () => {} },
     'vue-router': { useRoute: () => route, useRouter: () => ({ replace: async value => { route.query = value.query } }) },
   }
   const browserWindow = {
@@ -189,6 +190,56 @@ test('助手书签展开悬浮窗口后清理查询参数，状态不可用时�
   h.api.getAssistantStatus = async () => { throw new Error('暂不可用') }
   await h.state.refresh()
   assert.equal(h.state.visible.value, false)
+})
+
+test('萌宠可以单独关闭和恢复，全局关闭时只能显式打开本地引导', async t => {
+  const h = harness(t, 'FloatingAssistant', { getAssistantStatus: async () => ({ enabled: false, configured: false }) })
+  await h.mount()
+  assert.equal(h.state.enabled.value, false)
+  h.state.preferences()
+  h.state.toggle(true)
+  h.state.show()
+  assert.equal(h.state.open.value, true)
+  assert.equal(h.state.visible.value, false)
+  assert.equal(h.state.initialized.value, false)
+  await h.state.refresh()
+  assert.equal(h.state.open.value, true)
+  h.state.toggle(false)
+  assert.equal(h.state.open.value, false)
+  assert.equal(h.state.enabled.value, false)
+  assert.equal(h.calls.length, 0)
+})
+
+test('关闭当前窗口卸载会话，最小化只收起，不影响历史记录', async t => {
+  const h = harness(t, 'FloatingAssistant')
+  await h.mount()
+  h.state.show()
+  h.state.minimize()
+  assert.equal(h.state.initialized.value, true)
+  h.state.close()
+  assert.equal(h.state.initialized.value, false)
+  assert.equal(h.state.open.value, false)
+})
+
+test('截图只跟随一条消息，切换会话清理附件并拒绝超出服务端字节限制的问题', async t => {
+  const sent = []
+  const { state } = harness(t, 'AssistantPanel', { streamAssistantMessage: async (_, content, project, signal, receive, screenshot) => {
+    sent.push({ content, screenshot })
+    receive({ type: 'done' })
+  } })
+  await flush()
+  state.draft.value = '截图问题'
+  state.screenshot.value = 'image'
+  await state.send()
+  assert.deepEqual(sent, [{ content: '截图问题', screenshot: 'image' }])
+  assert.equal(state.screenshot.value, '')
+  state.screenshot.value = 'pending'
+  await state.selectConversation('another')
+  assert.equal(state.screenshot.value, '')
+  state.draft.value = '测'.repeat(3000)
+  await state.send()
+  assert.equal(state.error.value, 'kit.draftTooLong')
+  assert.equal(sent.length, 1)
 })
 
 test('停用助手不强制补齐模型名称，保存后通知悬浮入口更新', async t => {

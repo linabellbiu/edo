@@ -117,6 +117,42 @@ func TestDiagnosticDockerLogsStayScopedAndRedacted(t *testing.T) {
 	}
 }
 
+func TestDiagnosticAppSyncAndFailedDeploymentUseStoredEvidence(t *testing.T) {
+	s, user, ctx, record, runtime, docker := diagnosticDeploymentFixture(t)
+	db := s.deps.Database
+	if err := db.Model(&model.Application{}).Where("uuid = ?", record.ApplicationID).Updates(map[string]any{
+		"sync_status": model.ApplicationSyncFailed, "sync_message": "检出失败 password=private-sync",
+		"last_checked_at": record.CreatedAt,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	input := `{"resource":"applications","query":"` + record.ApplicationID + `"}`
+	output, err := diagnosticTool(t, s, user, "project_resources").InvokableRun(ctx, input)
+	if err != nil || !strings.Contains(output, "检出失败") || !strings.Contains(output, "last_checked_at") {
+		t.Fatalf("未读取应用同步结果: %s %v", output, err)
+	}
+	if strings.Contains(output, "private-sync") {
+		t.Fatal("同步提示泄露敏感内容")
+	}
+	if err := db.Model(&record).Updates(map[string]any{
+		"status": model.DeploymentFailed, "error_message": "拉取镜像失败 password=private-deploy",
+		"command_script": "do-not-read", "runtime_id": "",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	output, err = diagnosticTool(t, s, user, "deployment_diagnostics").
+		InvokableRun(ctx, `{"deployment_id":"`+record.ID+`"}`)
+	if err != nil || !strings.Contains(output, "拉取镜像失败") || !strings.Contains(output, `\"live_state_checked\":false`) {
+		t.Fatalf("失败部署缺少历史证据: %s %v", output, err)
+	}
+	if runtime.calls != 0 || docker.inspectCalls != 0 || docker.logCalls != 0 {
+		t.Fatal("失败的部署不应自动关联旧容器")
+	}
+	if strings.Contains(output, "private-deploy") || strings.Contains(output, "do-not-read") {
+		t.Fatal("部署诊断泄露了脚本或敏感内容")
+	}
+}
+
 func TestDiagnosticScriptsAndExpiredSessionsNeverReadRuntime(t *testing.T) {
 	s, user, ctx, row, runtime, _ := diagnosticDeploymentFixture(t)
 	if err := s.deps.Database.Model(&row).Update("deployment_plan_kind", model.DeploymentPlanScript).Error; err != nil {

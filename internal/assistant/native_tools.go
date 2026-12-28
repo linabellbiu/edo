@@ -187,10 +187,13 @@ func nativeToolParameters() map[string]map[string]*schema.ParameterInfo {
 		return &schema.ParameterInfo{Type: schema.String, Desc: desc, Required: required}
 	}
 	return map[string]map[string]*schema.ParameterInfo{
-		"edo_capabilities":            {"resource": str("需要检查的能力ID；留空返回真实能力清单", false)},
-		"delivery_catalog":            {"resource": str("repositories/build_plans/deployment_plans/environments/registries/workflows/defaults", true), "query": str("名称关键词", false), "application_id": str("列出指定应用全部流水线", false)},
-		"workflow_refs":               {"application_id": str("已查到的应用ID", true), "workflow_id": str("用户选择的流水线ID", true)},
-		"knowledge_search":            {"query": str("问题关键词，检索内置说明和已授权项目历史", true), "resource": str("manual/project/history/all，默认all", false)},
+		"edo_capabilities": {"resource": str("需要检查的能力ID；留空返回真实能力清单", false)},
+		"delivery_catalog": {"resource": str("repositories/build_plans/deployment_plans/environments/registries/workflows/defaults", true), "query": str("名称关键词", false), "application_id": str("列出指定应用全部流水线", false)},
+		"workflow_refs":    {"application_id": str("已查到的应用ID", true), "workflow_id": str("用户选择的流水线ID", true)},
+		"knowledge_search": {
+			"query":    str("自然语言问题或资源关键词，最多160个字符。不要包含凭据和原始日志。", true),
+			"resource": str("操作引导用manual，项目说明用project，历史问题用history，跨来源检索用all，默认all", false),
+		},
 		"operation_status":            {"action_id": str("当前用户的确认卡ID", true)},
 		"prepare_workflow_activation": {"application_id": str("应用ID", true), "workflow_id": str("需要单独确认启用的流水线ID", true)},
 		"prepare_workflow": {"workflow": {Type: schema.Object, Required: true, Desc: "按查到的资源生成草稿；不能输入脚本、密钥或任意任务", SubParams: map[string]*schema.ParameterInfo{

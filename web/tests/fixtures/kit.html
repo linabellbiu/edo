@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="/branding/edo.svg" />
+    <title>EDO · Kit 本地预览</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script>
+      // 页面模块加载时就会读取项目、历史标签和偏好。仅在本标签页的隔离空间里持久化。
+      const storage = window.sessionStorage
+      for (const name of ['localStorage', 'sessionStorage']) {
+        const prefix = 'kit.fixture.' + location.search + '.' + name + '.'
+        Object.defineProperty(window, name, { value: {
+          getItem: key => storage.getItem(prefix + key),
+          setItem: (key, value) => storage.setItem(prefix + key, value),
+          removeItem: key => storage.removeItem(prefix + key),
+        } })
+      }
+    </script>
+    <script type="module" src="./kit.mjs"></script>
+  </body>
+</html>

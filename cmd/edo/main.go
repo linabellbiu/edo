@@ -644,7 +644,8 @@ func runServer(ctx context.Context, cfg config.Config, logger *slog.Logger, runt
 	departmentService := department.NewService(resources.Database)
 	departmentService.SetInvalidations(sessions.Invalidations())
 	assistantService := assistant.NewService(assistant.Dependencies{
-		Database: resources.Database, Secrets: secretManager, Access: accessService,
+		BuildAgents: agents,
+		Database:    resources.Database, Secrets: secretManager, Access: accessService,
 		Pipeline: pipelineService, Kubernetes: kubernetesService, Audits: auditService, Logger: logger,
 		Deployments: deploymentService, Docker: dockerService, Metrics: systemMetricsService, RuntimeLogs: runtimeLogs,
 	})

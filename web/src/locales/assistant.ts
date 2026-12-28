@@ -1,4 +1,5 @@
 export const assistantZh = {
+  toolHealth: '项目健康检查', toolBuildAgents: '构建机状态',
   capabilities: '能力清单', capabilityHint: '按当前服务和账户权限显示。具体资源还会单独检查，未支持的操作不会执行。', capabilityAvailable: '可用', capabilityUnavailable: '暂不可用', capabilityUnsupported: '不支持', confirmationRequired: '需要查看计划并单独确认',
   preview: '查看计划', changes: '操作内容', checks: '已检查', parameters: '配置预览', draftOnly: '仅预览', close: '关闭', viewWorkflow: '查看流水线',
   promptCreate: '帮我创建一条流水线，先查看现有仓库、模板和部署环境', promptDeploy: '我要部署应用，先帮我确认应用、流水线和代码版本',
@@ -6,7 +7,7 @@ export const assistantZh = {
   openManagement: '前往{page}', navigationHint: '链接只打开管理页，删除仍需在页面中确认。', navigationDenied: '暂无访问权限',
   title: '对话助手', description: '查日志、看状态、排查问题，操作前由你确认。', open: '打开对话助手', fullPage: '在独立页面打开',
   promptCreateShort: '创建流水线', promptDeployShort: '部署应用', promptDiagnoseShort: '排查问题',
-  minimize: '最小化助手', enabledHint: '默认关闭。管理员启用后在页面右下角显示对话气泡；关闭后对所有用户隐藏助手入口。',
+  minimize: '最小化助手', enabledHint: '默认关闭。启用后，获授权的用户可通过 Ask Kit 提问。头像菜单中的 AI 萌宠开关单独控制本地引导。',
   developmentNotice: 'Agent 助手处于开发测试阶段，请勿过于相信 AI。',
   settings: '助手设置', settingsHint: '使用兼容 OpenAI 的模型服务。模型调用会发送当前对话及获准读取的项目数据。',
   enabled: '启用助手', baseURL: '服务地址', baseURLHint: '填写兼容接口的基础地址，例如 https://example.com/v1。', model: '模型名称',
@@ -33,6 +34,7 @@ export const assistantZh = {
 }
 
 export const assistantEn: Record<keyof typeof assistantZh, string> = {
+  toolHealth: 'Project health', toolBuildAgents: 'Build agent status',
   capabilities: 'Capabilities', capabilityHint: 'Based on connected services and your permissions. Individual resources are checked separately. Unsupported actions will not run.', capabilityAvailable: 'Available', capabilityUnavailable: 'Unavailable', capabilityUnsupported: 'Unsupported', confirmationRequired: 'Review the plan and confirm separately',
   preview: 'Review plan', changes: 'Planned changes', checks: 'Checks completed', parameters: 'Configuration preview', draftOnly: 'Preview only', close: 'Close', viewWorkflow: 'View workflow',
   promptCreate: 'Create a workflow after checking existing repositories, templates and deployment environments', promptDeploy: 'Deploy an application after confirming its workflow and code version',
@@ -40,7 +42,7 @@ export const assistantEn: Record<keyof typeof assistantZh, string> = {
   openManagement: 'Open {page}', navigationHint: 'Links only open management pages. Deletion still requires confirmation on that page.', navigationDenied: 'No access',
   title: 'Assistant', description: 'Inspect logs and status to troubleshoot issues. You confirm before any action.', open: 'Open assistant', fullPage: 'Open full page',
   promptCreateShort: 'Create workflow', promptDeployShort: 'Deploy app', promptDiagnoseShort: 'Troubleshoot',
-  minimize: 'Minimize assistant', enabledHint: 'Disabled by default. Administrators can enable the chat bubble in the bottom-right corner. Turning this off hides the assistant for all users.',
+  minimize: 'Minimize assistant', enabledHint: 'Off by default. Enable Ask Kit for authorized users. Local guidance has its own switch under AI companion in the account menu.',
   developmentNotice: 'The Agent assistant is in development and testing. Do not place too much trust in AI.',
   settings: 'Assistant settings', settingsHint: 'Use an OpenAI-compatible service. Requests include this conversation and project data you are permitted to read.',
   enabled: 'Enable assistant', baseURL: 'Base URL', baseURLHint: 'An API base URL, such as https://example.com/v1.', model: 'Model',
