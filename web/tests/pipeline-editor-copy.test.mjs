@@ -49,7 +49,7 @@ async function render(source, state, components = {}) {
 }
 function notificationState(patch = {}) {
   return {
-    selectedTask: { config: { notifications: [] } }, canReadNotificationChannels: true,
+    selectedNode: { type: 'shell', config: { notifications: [] } }, canReadNotificationChannels: true,
     canCreateNotificationChannels: true, canEdit: true, activeNotificationChannels: [],
     openNotificationChannelModal() {}, addNotificationRule() {}, ...patch,
   }
@@ -57,11 +57,25 @@ function notificationState(patch = {}) {
 
 test('没有通知渠道时删除空渠道提示，保留创建入口与禁用的添加按钮', async () => {
   for (const notifications of [[], [{ id: 'saved-rule', channel_id: 'inactive-channel' }]]) {
-    const html = await render(notificationTemplate, notificationState({ selectedTask: { config: { notifications } } }))
+    const html = await render(notificationTemplate, notificationState({ selectedNode: { type: 'shell', config: { notifications } } }))
     assert.doesNotMatch(html, /还没有可用通知渠道|当前任务尚未配置通知|node-notification-list/)
     assert.match(html, /新建渠道/)
     assert.match(html, /disabled[^>]*>.*?添加/s)
   }
+})
+test('代码源只提示触发成功即通知，不显示后续任务的结果选项', async () => {
+  const state = notificationState({
+    selectedNode: { type: 'trigger', config: { notifications: [{ id: 'rule', channel_id: 'channel', on_success: true, on_failure: false }] } },
+    activeNotificationChannels: [{ id: 'channel' }], notificationChannelOptions: [], canTestNotificationChannels: true,
+    notificationTemplateVariables: [], builtinVariableLoading: false, builtinVariableError: '',
+  })
+  const html = await render(notificationTemplate, state)
+  assert.match(html, /触发成功时发送，不受后续任务结果影响/)
+  assert.match(html, /通知标题.*通知内容/s)
+  assert.doesNotMatch(html, /失败|node-notification-timing/)
+  state.selectedNode.type = 'shell'
+  const task = await render(notificationTemplate, state)
+  assert.match(task, /发送时机.*失败.*成功/s)
 })
 test('通知渠道读取权限提醒和已有渠道下的未配置通知提醒继续保留', async () => {
   const denied = await render(notificationTemplate, notificationState({ canReadNotificationChannels: false }))
@@ -104,7 +118,8 @@ test('部署任务通知分区只渲染通知，不再渲染部署参数编辑�
  const tree=baseParse(editorTemplate)
  const find=node=>node.tag==='a-form'&&node.children?.some(child=>child.tag==='section'&&child.props?.some(prop=>prop.name==='class'&&prop.value?.content==='node-notification-section'))?node:node.children?.map(find).find(Boolean)
  const form=find(tree)
- const html=await render(form.loc.source.replace('v-else',''),{...notificationState(),selectedNode:{id:'deploy',type:'deploy',config:{}},canUpdate:true,canEdit:true})
+ const deploy = { id: 'deploy', type: 'deploy', config: {} }
+ const html=await render(form.loc.source.replace('v-else',''),{...notificationState(),selectedNode:deploy,selectedTask:deploy,canUpdate:true,canEdit:true})
  assert.match(html,/node-notification-section/)
  assert.doesNotMatch(html,/task-controls|构建制品来源|部署脚本|额外引用共享变量|部署前下载/)
 })

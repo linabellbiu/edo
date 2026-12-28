@@ -58,6 +58,7 @@ type releasePlanExecutionGroupSnapshot struct {
 
 type preparedReleasePlanExecutionItem struct {
 	item                    model.ReleasePlanExecutionItem
+	source                  model.WorkflowNode
 	run                     model.PipelineRun
 	components              []model.PipelineRunRepository
 	applicationRepositoryID string
@@ -281,6 +282,10 @@ func (s *Service) CreateReleasePlanExecution(
 	if existingID != "" {
 		return s.FindReleasePlanExecution(ctx, existingID)
 	}
+	for i := range prepared.items {
+		item := &prepared.items[i]
+		s.notifyWorkflowTrigger(ctx, &item.run, item.source)
+	}
 	return s.FindReleasePlanExecution(ctx, prepared.execution.ID)
 }
 
@@ -496,7 +501,7 @@ func (s *Service) prepareReleasePlanExecution(
 				}
 			}
 			prepared.items = append(prepared.items, preparedReleasePlanExecutionItem{
-				item: item, run: *run, components: components,
+				item: item, source: *source, run: *run, components: components,
 				applicationRepositoryID: application.RepositoryID, applicationDepartmentID: application.DepartmentID,
 				workflowUpdatedAt: workflow.UpdatedAt,
 			})

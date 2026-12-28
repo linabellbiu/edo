@@ -1909,6 +1909,7 @@ func (s *Service) createObservedRun(
 	if !created {
 		return nil, nil
 	}
+	s.notifyWorkflowTrigger(ctx, run, source)
 	s.realtime.Changed(ctx, "pipeline_runs", run.ID)
 	run.Repositories = []model.PipelineRunRepository{component}
 	if workflow == nil || !workflow.IsActive {

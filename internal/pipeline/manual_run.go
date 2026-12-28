@@ -233,6 +233,7 @@ func (s *Service) ExecuteRunSelection(ctx context.Context, runID, actorID, ref, 
 		return nil, err
 	}
 	prepared.ID = run.ID
+	prepared.CreatedAt = run.CreatedAt
 	prepared.CommitMessage = commitMessage
 	if selectedArtifact != nil {
 		prepared.CurrentNodeID = selectedArtifact.resumeNode.ID
@@ -282,6 +283,7 @@ func (s *Service) ExecuteRunSelection(ctx context.Context, runID, actorID, ref, 
 	if err != nil {
 		return nil, err
 	}
+	s.notifyWorkflowTrigger(ctx, prepared, *source)
 	if selectedArtifact != nil {
 		s.appendRunLog(ctx, run.ID, "configured", "info", "已固定已有制品 "+selectedArtifact.artifact.Name+"（"+selectedArtifact.artifact.Digest+"）")
 	}

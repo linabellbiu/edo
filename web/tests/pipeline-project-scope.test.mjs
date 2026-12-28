@@ -629,6 +629,43 @@ test('在流水线里创建构建方案后选中新方案，保留任务草稿�
  assert.deepEqual(writes(h),[])
 })
 
+test('代码源触发成功通知与下游任务的独立通知规则分别保存', async t => {
+  const h = await harness()
+  t.after(h.stop)
+  h.state.selectNode('shell')
+  h.state.addNotificationRule()
+  const taskRule = h.state.selectedNode.value.config.notifications[0]
+  assert.equal(taskRule.on_success, false)
+  assert.equal(taskRule.on_failure, true)
+  h.state.selectNode('source')
+  h.state.addNotificationRule()
+  const sourceRule = h.state.selectedNode.value.config.notifications[0]
+  h.state.updateNotificationRule(sourceRule.id, { title: '触发 {{workflow.name}}', on_success: false, on_failure: true })
+  h.state.requestTaskSave()
+  await settle()
+  const saved = writes(h).find(item => item.method === 'put').body
+  assert.deepEqual(saved.source.config.events, ['manual'])
+  assert.equal(saved.source.config.branch, 'main')
+  assert.deepEqual(saved.source.config.notifications, [{
+    ...sourceRule, channel_id: 'channel-project-a', on_success: true, on_failure: false, title: '触发 {{workflow.name}}',
+  }])
+  assert.deepEqual(saved.stages[0].tasks[0].config.notifications, [taskRule])
+})
+
+test('代码源新建通知渠道后回填成功规则，移除规则保留分支', async t => {
+  const h = await harness({ post: r => r.path === '/notification-channels' ? { data: { channel: { id: 'created', name: '源通知', is_active: true } } } : undefined })
+  t.after(h.stop)
+  h.state.selectNode('source')
+  h.state.openNotificationChannelModal()
+  Object.assign(h.state.notificationChannelForm, { name: '源通知', endpoint: 'https://notify.example.test', title: '已触发', message: '{{git.ref}}' })
+  await h.state.createNotificationChannel()
+  const [rule] = h.state.selectedNode.value.config.notifications
+  assert.deepEqual(rule, { id: rule.id, channel_id: 'created', on_success: true, on_failure: false, title: '已触发', message: '{{git.ref}}' })
+  h.state.removeNotificationRule(rule.id)
+  assert.deepEqual(h.state.selectedNode.value.config.notifications, [])
+  assert.equal(h.state.selectedNode.value.config.branch, 'main')
+})
+
 test('在已有通知规则旁创建渠道只回填原规则，保留通知时机与模板',async t=>{
  const h=await harness({post:r=>r.path==='/notification-channels'?{data:{channel:{id:'new-channel',name:'发布通知',is_active:true}}}:undefined})
  t.after(h.stop)

@@ -11,6 +11,7 @@ import (
 
 	"edo/internal/cicd"
 	"edo/internal/model"
+	"edo/internal/notification"
 )
 
 func (s *Service) hasNodeJob(ctx context.Context, runID, jobID string) bool {
@@ -150,11 +151,48 @@ func (s *Service) handleParallelTerminalFailure(ctx context.Context, tx *gorm.DB
 			return true, err
 		}
 	}
+	if status == model.PipelineRunFailed {
+		s.notifyInterruptedNode(ctx, tx, &parent, nodeID, message)
+	}
 	reserved := tx.Model(&model.PipelineRun{}).Where("uuid = ? AND log_truncated = ? AND log_bytes <= ?", runID, false, maximumPipelineRunLogBytes-len(pipelineRunLogTruncatedMessage)-len(message)).UpdateColumn("log_bytes", gorm.Expr("log_bytes + ?", len(message)))
 	if reserved.Error != nil || reserved.RowsAffected == 0 {
 		return true, reserved.Error
 	}
 	return true, tx.Create(&model.PipelineRunLog{PipelineRunID: runID, NodeID: nodeID, Stage: stage, Level: "error", Message: message, CreatedAt: now}).Error
+}
+
+// Worker 终止钩子由外层事务提交。通知和投递任务写入同一事务，回滚时不会留下消息。
+func (s *Service) notifyInterruptedNode(ctx context.Context, tx *gorm.DB, run *model.PipelineRun, nodeID, message string) {
+	snapshot, err := parseWorkflowSnapshot(run)
+	if err != nil {
+		s.logger.ErrorContext(ctx, "读取中断任务通知快照失败", "operation", "pipeline_interrupted_notification", "pipeline_run_id", run.ID, "node_id", nodeID, "err", err)
+		return
+	}
+	node, found := workflowFindNode(snapshot.Source, snapshot.Stages, nodeID)
+	if !found || len(node.Config.Notifications) == 0 {
+		return
+	}
+	scoped := &Service{db: tx, logger: s.logger}
+	if service, ok := s.notifications.(*notification.Service); ok {
+		scoped.notifications = interruptedNotificationQueue{tx: tx, service: service}
+	}
+	scoped.notifyWorkflowNode(withPipelineNodeLog(ctx, nodeID, node.Name), run, node, workflowNotificationFailed, message)
+}
+
+type interruptedNotificationQueue struct {
+	tx      *gorm.DB
+	service *notification.Service
+}
+
+func (q interruptedNotificationQueue) Enqueue(ctx context.Context, input notification.EnqueueInput) (*model.Notification, error) {
+	// 每条规则独立使用保存点，通知失败不回滚中断状态和其他渠道的投递任务。
+	var item *model.Notification
+	err := q.tx.Transaction(func(tx *gorm.DB) error {
+		var err error
+		item, err = q.service.WithTransaction(tx).Enqueue(ctx, input)
+		return err
+	})
+	return item, err
 }
 
 func cancelPendingNodeJobs(tx *gorm.DB, runID string, now time.Time) error {

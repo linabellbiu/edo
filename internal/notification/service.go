@@ -54,6 +54,7 @@ type ChannelView struct {
 }
 
 type EnqueueInput struct {
+	ProjectID string
 	ChannelID string
 	Title     string
 	Message   string
@@ -113,6 +114,13 @@ func NewService(db *gorm.DB, secrets *secret.Manager, httpClient HTTPDoer, maxAt
 		db: db, secrets: secrets, mailer: identity.NewNotificationMailer(db, secrets),
 		httpClient: httpClient, maxAttempts: maxAttempts,
 	}
+}
+
+// WithTransaction 使任务终态和通知队列一同提交，实际发送仍由后台投递任务执行。
+func (s *Service) WithTransaction(tx *gorm.DB) *Service {
+	scoped := *s
+	scoped.db = tx
+	return &scoped
 }
 
 func (s *Service) ListChannels(ctx context.Context) ([]ChannelView, error) {
@@ -212,7 +220,12 @@ func (s *Service) Enqueue(ctx context.Context, input EnqueueInput) (*model.Notif
 		return nil, ErrInvalidNotification
 	}
 	var channel model.NotificationChannel
-	if err := s.db.WithContext(ctx).First(&channel, "uuid = ? AND is_active = ?", input.ChannelID, true).Error; err != nil {
+	// 后台任务可能没有请求级项目范围，仍须按来源项目校验渠道。
+	channels := s.db.WithContext(ctx)
+	if input.ProjectID != "" {
+		channels = channels.Where("project_id = ?", input.ProjectID)
+	}
+	if err := channels.First(&channel, "uuid = ? AND is_active = ?", input.ChannelID, true).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrChannelNotFound
 		}

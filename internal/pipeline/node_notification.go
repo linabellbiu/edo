@@ -36,6 +36,11 @@ type workflowNotificationContext struct {
 	Detail          string
 }
 
+// 仅在运行和版本快照提交后通知。预览、等待选版和重复的代码事件不算触发。
+func (s *Service) notifyWorkflowTrigger(ctx context.Context, run *model.PipelineRun, source model.WorkflowNode) {
+	s.notifyWorkflowNode(ctx, run, source, workflowNotificationSucceeded, "代码已触发流水线")
+}
+
 // notifyWorkflowNode 在任务状态已经持久化后投递辅助通知。通知渠道故障不得反向
 // 改写流水线结果；失败原因写入系统日志和本次流水线的警告日志，便于用户定位。
 func (s *Service) notifyWorkflowNode(
@@ -45,7 +50,7 @@ func (s *Service) notifyWorkflowNode(
 	outcome workflowNotificationOutcome,
 	detail string,
 ) {
-	if run == nil || len(node.Config.Notifications) == 0 {
+	if run == nil || len(node.Config.Notifications) == 0 || (node.Type == model.WorkflowNodeTrigger && outcome != workflowNotificationSucceeded) {
 		return
 	}
 	view := s.workflowNotificationContext(ctx, run, node, outcome, detail)
@@ -64,8 +69,8 @@ func (s *Service) notifyWorkflowNode(
 			severity = model.NotificationCritical
 		}
 		_, err := s.notifications.Enqueue(ctx, notification.EnqueueInput{
-			ChannelID: rule.ChannelID,
-			Title:     title, Message: message, Severity: severity,
+			ProjectID: run.ProjectID, ChannelID: rule.ChannelID,
+			Title: title, Message: message, Severity: severity,
 			Source: "pipeline_task", SourceID: run.ID,
 			DedupeKey: workflowNotificationDedupeKey(run.ID, node.ID, rule.ID, outcome),
 		})

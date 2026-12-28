@@ -975,13 +975,15 @@ func (s *Service) validateWorkflowWithMode(
 	}
 	tasks := workflowTasks(stages)
 	buildPlanIDs := make([]string, 0)
-	notificationChannelIDs := make([]string, 0)
-	for i := range tasks {
-		for _, rule := range tasks[i].Config.Notifications {
-			if rule.ChannelID != "" {
-				notificationChannelIDs = append(notificationChannelIDs, rule.ChannelID)
-			}
+	var notificationChannelIDs []string
+	collectChannels := func(node *model.WorkflowNode) {
+		for _, rule := range node.Config.Notifications {
+			notificationChannelIDs = append(notificationChannelIDs, rule.ChannelID)
 		}
+	}
+	collectChannels(&source)
+	for i := range tasks {
+		collectChannels(&tasks[i])
 		if tasks[i].Type == model.WorkflowNodeBuild && tasks[i].Config.BuildPlanID != "" {
 			buildPlanIDs = append(buildPlanIDs, tasks[i].Config.BuildPlanID)
 		}
@@ -989,7 +991,11 @@ func (s *Service) validateWorkflowWithMode(
 	activeNotificationChannels := make(map[string]struct{}, len(notificationChannelIDs))
 	if len(notificationChannelIDs) > 0 {
 		var channels []model.NotificationChannel
-		if err := s.db.WithContext(ctx).Where("uuid IN ? AND is_active = ?", notificationChannelIDs, true).Find(&channels).Error; err != nil {
+		query := s.db.WithContext(ctx).Select("uuid").Where("uuid IN ? AND is_active = ?", uniqueTrimmedIDs(notificationChannelIDs), true)
+		if application != nil && application.ProjectID != "" {
+			query = query.Where("project_id = ?", application.ProjectID)
+		}
+		if err := query.Find(&channels).Error; err != nil {
 			if s.logger != nil {
 				s.logger.Error("校验流水线通知渠道失败", "operation", "pipeline_workflow_validate_notification_channel", "err", err)
 			}
@@ -1146,9 +1152,7 @@ func (s *Service) validateWorkflowWithMode(
 	if source.Type != model.WorkflowNodeTrigger {
 		issues = append(issues, WorkflowIssue{Code: "invalid_source_type", Message: "代码源类型无效", NodeID: source.ID})
 	}
-	if len(source.Config.Notifications) > 0 {
-		issues = append(issues, WorkflowIssue{Code: "notification_on_source", Message: "通知只能配置在流水线任务中", NodeID: source.ID})
-	}
+	issues = append(issues, validateWorkflowNotificationRules(source, "", activeNotificationChannels)...)
 	if len(source.Config.Events) == 0 {
 		issues = append(issues, WorkflowIssue{Code: "missing_event", Message: "代码源至少选择一种启动方式", NodeID: source.ID})
 	}
@@ -1337,6 +1341,10 @@ func validateWorkflowNotificationRules(
 			})
 		}
 		seen[rule.ID] = struct{}{}
+		if node.Type == model.WorkflowNodeTrigger && rule.OnFailure {
+			issues = append(issues, WorkflowIssue{Code: "invalid_notification_rule", Message: "代码源仅支持在触发成功时发送通知", NodeID: node.ID})
+			continue
+		}
 		if rule.Title == "" || rule.Message == "" {
 			issues = append(issues, WorkflowIssue{
 				Code: "invalid_notification_template", Message: fmt.Sprintf("任务“%s”的通知规则需要填写通知标题和通知内容", node.Name),
@@ -2757,6 +2765,7 @@ func (s *Service) retryRun(ctx context.Context, runID, actorID string, artifactI
 	}); err != nil {
 		return nil, fmt.Errorf("创建重新执行的流水线运行失败: %w", err)
 	}
+	s.notifyWorkflowTrigger(ctx, run, *source)
 	run.Repositories = components
 	for _, item := range skipped {
 		if item.artifactID == "" {
@@ -3106,6 +3115,7 @@ func (s *Service) recordRunReview(ctx context.Context, runID, actorID, expectedN
 	s.pipelineAdvanceMu.Lock()
 	defer s.pipelineAdvanceMu.Unlock()
 	var run model.PipelineRun
+	var rejected model.WorkflowNode
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&run, "uuid = ?", runID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -3137,6 +3147,7 @@ func (s *Service) recordRunReview(ctx context.Context, runID, actorID, expectedN
 		}
 		now := time.Now().UTC()
 		if reject {
+			rejected = current
 			return s.rejectApprovalNode(ctx, tx, &run, current, actorID, snapshot.ExecutionVersion >= 2, now)
 		}
 		approval := model.PipelineRunApproval{
@@ -3177,6 +3188,9 @@ func (s *Service) recordRunReview(ctx context.Context, runID, actorID, expectedN
 	if err != nil {
 		s.logger.WarnContext(ctx, "处理流水线审核失败", "operation", "workflow_run_review", "pipeline_run_id", runID, "actor_id", actorID, "node_id", run.CurrentNodeID, "reject", reject, "err", err)
 		return nil, err
+	}
+	if reject {
+		s.notifyWorkflowNode(ctx, &run, rejected, workflowNotificationFailed, rejectedRunMessage)
 	}
 	return &run, nil
 }

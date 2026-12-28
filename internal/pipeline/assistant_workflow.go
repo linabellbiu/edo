@@ -494,6 +494,7 @@ func (s *Service) assistantRun(ctx context.Context, actor string, input Assistan
 	}); err != nil {
 		return nil, err
 	}
+	s.notifyWorkflowTrigger(ctx, run, *source)
 	advanced, err := s.AdvanceRun(ctx, run.ID, actor, "")
 	if err != nil {
 		return run, err

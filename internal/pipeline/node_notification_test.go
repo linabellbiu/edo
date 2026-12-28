@@ -6,9 +6,9 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -18,11 +18,6 @@ import (
 )
 
 func TestWorkflowTaskNotificationDispatchesRealWebhookOnce(t *testing.T) {
-	// 该测试会保存指向 127.0.0.1 的 Webhook。生产保存校验会拒绝环回地址（SSRF 防护），
-	// 因此默认跳过；需要验证端到端投递时，显式设置 EDO_TEST_ALLOW_LOOPBACK_WEBHOOK=1。
-	if os.Getenv("EDO_TEST_ALLOW_LOOPBACK_WEBHOOK") != "1" {
-		t.Skip("设置 EDO_TEST_ALLOW_LOOPBACK_WEBHOOK=1 以运行依赖环回 Webhook 的端到端通知测试")
-	}
 	received := make(chan map[string]any, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		defer request.Body.Close()
@@ -38,7 +33,17 @@ func TestWorkflowTaskNotificationDispatchesRealWebhookOnce(t *testing.T) {
 	defer server.Close()
 
 	service, db, secrets, repositoryID := newPipelineTestService(t)
-	notificationService := notification.NewService(db, secrets, &http.Client{Timeout: 15 * time.Second}, 4)
+	// 仅在测试客户端把固定的样例主机连接到本次 HTTP 接收端，不修改生产地址校验。
+	client := server.Client()
+	client.Timeout = 5 * time.Second
+	client.Transport = &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != "notify.example.test:80" {
+			return nil, errors.New("通知目标不是测试接收端")
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+	}}
+	defer client.CloseIdleConnections()
+	notificationService := notification.NewService(db, secrets, client, 4)
 
 	service.ConfigureNotifications(notificationService)
 	ctx := context.Background()
@@ -48,7 +53,7 @@ func TestWorkflowTaskNotificationDispatchesRealWebhookOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	endpoint := server.URL
+	endpoint := "http://notify.example.test/pipeline"
 	channel, err := notificationService.CreateChannel(ctx, "admin", notification.ChannelInput{
 		Name: "pipeline-webhook", Type: model.NotificationChannelWebhook,
 		Endpoint: &endpoint, AllowHTTP: true,
@@ -104,6 +109,37 @@ func TestWorkflowTaskNotificationDispatchesRealWebhookOnce(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("没有收到真实 Webhook 请求")
+	}
+}
+
+func TestTriggerNotificationRequiresSuccessAndCurrentProjectChannel(t *testing.T) {
+	ctx := t.Context()
+	s, db, app, _ := tagNormalizationFixture(t)
+	channel := model.NotificationChannel{
+		ID: "other-channel", Name: "其他项目", ProjectID: "another-project", DepartmentID: app.DepartmentID,
+		Type: model.NotificationChannelWebhook, IsActive: true,
+	}
+	if err := db.Create(&channel).Error; err != nil {
+		t.Fatal(err)
+	}
+	source := app.Workflow.Source
+	source.Config.Notifications = []model.WorkflowNotificationRule{{
+		ID: "trigger", ChannelID: channel.ID, OnSuccess: true, Title: "{{task.name}}", Message: "{{task.status}}",
+	}}
+	issues := s.validateWorkflow(ctx, app, model.WorkflowSchemaVersion, source, app.Workflow.Stages)
+	if !hasWorkflowIssue(issues, "missing_notification_channel") {
+		t.Fatalf("不能保存其他项目的通知渠道 %v", issues)
+	}
+	notifier := notification.NewService(db, s.secrets, nil, 1)
+	_, err := notifier.Enqueue(ctx, notification.EnqueueInput{
+		ProjectID: app.ProjectID, ChannelID: channel.ID, Title: "触发", Message: "成功", Severity: model.NotificationInfo,
+	})
+	if !errors.Is(err, notification.ErrChannelNotFound) {
+		t.Fatalf("后台通知不能使用其他项目的渠道 %v", err)
+	}
+	source.Config.Notifications[0].OnFailure = true
+	if !hasWorkflowIssue(validateWorkflowNotificationRules(source, "", map[string]struct{}{channel.ID: {}}), "invalid_notification_rule") {
+		t.Fatal("代码触发不能配置下游失败通知")
 	}
 }
 

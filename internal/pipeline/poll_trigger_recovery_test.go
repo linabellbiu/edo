@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 
 	"edo/internal/model"
+	"edo/internal/notification"
 	"edo/internal/repository"
 )
 
@@ -117,6 +118,29 @@ func TestPollTriggerCreationFailurePreservesEventForNextCheck(t *testing.T) {
 func TestPollRunRegistrationRollbackDoesNotConsumeTag(t *testing.T) {
 	service, db, application, client := tagNormalizationFixture(t)
 	ctx := context.Background()
+	notifier := notification.NewService(db, service.secrets, nil, 1)
+	service.ConfigureNotifications(notifier)
+	endpoint := "https://notify.example.test/trigger"
+	channel, err := notifier.CreateChannel(ctx, "admin", notification.ChannelInput{
+		Name: "标签触发通知", Type: model.NotificationChannelWebhook, Endpoint: &endpoint,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := service.GetWorkflow(ctx, application.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flow := current.Workflow
+	flow.Source.Config.Notifications = []model.WorkflowNotificationRule{{
+		ID: "trigger", ChannelID: channel.ID, OnSuccess: true, Title: "{{task.status}}", Message: "{{git.ref}}",
+	}}
+	if _, err := service.SaveWorkflow(ctx, application.ID, "admin", WorkflowInput{
+		SchemaVersion: model.WorkflowSchemaVersion, Name: flow.Name, Revision: flow.Revision,
+		Activate: true, Source: flow.Source, Stages: flow.Stages,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if _, run, err := service.SyncApplication(ctx, application.ID, "poll"); err != nil || run != nil {
 		t.Fatalf("建立空仓库基线失败: run=%v err=%v", run, err)
 	}
@@ -135,12 +159,17 @@ func TestPollRunRegistrationRollbackDoesNotConsumeTag(t *testing.T) {
 		t.Fatalf("登记失败没有返回安全提示: run=%v err=%v", run, err)
 	}
 	assertTagCounts(t, db, 0, 0, 0)
+	var messages int64
+	if err := db.Model(&model.Notification{}).Count(&messages).Error; err != nil || messages != 0 {
+		t.Fatalf("事务回滚后不应有触发通知 %d %v", messages, err)
+	}
 	var observations int64
 	if err := db.Model(&model.ApplicationRepositoryObservation{}).Count(&observations).Error; err != nil || observations != 0 {
 		t.Fatalf("事务回滚后仍消费了标签事件: count=%d err=%v", observations, err)
 	}
 	blocked = false
-	if _, run, err := service.SyncApplication(ctx, application.ID, "poll"); err != nil || run == nil {
+	_, run, err := service.SyncApplication(ctx, application.ID, "poll")
+	if err != nil || run == nil {
 		t.Fatalf("事务恢复后没有重新投递标签: run=%v err=%v", run, err)
 	}
 	runs, jobs, outboxes := tagCounts(t, db)
@@ -148,6 +177,10 @@ func TestPollRunRegistrationRollbackDoesNotConsumeTag(t *testing.T) {
 		t.Fatalf("成功投递后发生重复运行: run=%v err=%v", duplicate, err)
 	}
 	assertTagCounts(t, db, runs, jobs, outboxes)
+	var sent []model.Notification
+	if err := db.Find(&sent).Error; err != nil || len(sent) != 1 || sent[0].SourceID != run.ID || sent[0].Title != "成功" || sent[0].Message != "tag: v1" {
+		t.Fatalf("恢复后应仅为新运行生成一次标签触发通知 %v %v", sent, err)
+	}
 }
 
 func TestPollTriggerCanceledPreparationKeepsNewTagRetryable(t *testing.T) {

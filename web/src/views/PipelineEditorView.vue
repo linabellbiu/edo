@@ -1169,8 +1169,9 @@ function appendNotificationRule(
   channelID: string,
   template: { title?: string, message?: string } = {},
 ) {
-  if (!canEdit.value || !selectedTask.value) return
-  const rules = selectedTask.value.config.notifications || []
+  const node = selectedNode.value
+  if (!canEdit.value || !node) return
+  const rules = node.config.notifications || []
   if (rules.length >= 10) {
     message.warning('每个任务最多配置 10 条通知规则。')
     return
@@ -1179,7 +1180,7 @@ function appendNotificationRule(
   updateSelectedNode({}, {
     notifications: [...rules, {
       id: ruleID, channel_id: channelID,
-      on_success: false, on_failure: true,
+      on_success: node.type === 'trigger', on_failure: node.type !== 'trigger',
       title: template.title ?? defaultNotificationTitle,
       message: template.message ?? defaultNotificationMessage,
     }],
@@ -1197,17 +1198,19 @@ function addNotificationRule() {
 }
 
 function updateNotificationRule(ruleID: string, update: Partial<WorkflowNotificationRule>) {
-  if (!canEdit.value || !selectedTask.value) return
+  const node = selectedNode.value
+  if (!canEdit.value || !node) return
+  const changes = node.type === 'trigger' ? { ...update, on_success: true, on_failure: false } : update
   updateSelectedNode({}, {
-    notifications: (selectedTask.value.config.notifications || []).map(rule =>
-      rule.id === ruleID ? { ...rule, ...update } : rule),
+    notifications: (node.config.notifications || []).map(rule =>
+      rule.id === ruleID ? { ...rule, ...changes } : rule),
   })
 }
 
 function removeNotificationRule(ruleID: string) {
-  if (!canEdit.value || !selectedTask.value) return
+  if (!canEdit.value || !selectedNode.value) return
   updateSelectedNode({}, {
-    notifications: (selectedTask.value.config.notifications || []).filter(rule => rule.id !== ruleID),
+    notifications: (selectedNode.value.config.notifications || []).filter(rule => rule.id !== ruleID),
   })
   delete notificationTemplateTargets[ruleID]
 }
@@ -1235,14 +1238,14 @@ function insertNotificationChannelVariable(variable: string) {
   notificationChannelForm[field] = `${current}${separator}${variable}`
 }
 
-let notificationTarget: { taskID: string; ruleID: string } | undefined
+let notificationTarget: { nodeID: string; ruleID?: string } | undefined
 function openNotificationChannelModal(rule?: WorkflowNotificationRule) {
-  if(!scopeCan('notification.create')||!scopeCan('workflow.update')||!canEdit.value)return
+  if (!selectedNode.value || !scopeCan('workflow.update') || !canCreateNotificationChannels.value || !canEdit.value) return
   notificationChannelForm.name = ''
   notificationChannelForm.endpoint = ''
   notificationChannelForm.token = ''
   notificationChannelForm.allow_http = false
-  notificationTarget = rule && selectedTask.value ? { taskID:selectedTask.value.id, ruleID:rule.id } : undefined
+  notificationTarget = { nodeID: selectedNode.value.id, ruleID: rule?.id }
   notificationChannelForm.title = rule?.title || defaultNotificationTitle
   notificationChannelForm.message = rule?.message || defaultNotificationMessage
   notificationChannelTemplateTarget.value = 'message'
@@ -1250,8 +1253,9 @@ function openNotificationChannelModal(rule?: WorkflowNotificationRule) {
 }
 
 async function createNotificationChannel() {
-  if(!notificationChannelModalOpen.value||notificationChannelSubmitting.value||!scopeCan('notification.create')||!scopeCan('workflow.update')||!canEdit.value)return
-  const scope=captureScope(),taskID=selectedTask.value?.id
+  const target = notificationTarget
+  if (!target || !notificationChannelModalOpen.value || notificationChannelSubmitting.value || !scopeCan('workflow.update') || !canCreateNotificationChannels.value || !canEdit.value) return
+  const scope = captureScope()
   const name = notificationChannelForm.name.trim()
   const endpoint = notificationChannelForm.endpoint.trim()
   const title = notificationChannelForm.title.trim()
@@ -1273,18 +1277,17 @@ async function createNotificationChannel() {
     notificationChannelForm.token=''
     projectNotificationChannels.value = [...projectNotificationChannels.value, result.data.channel]
     notificationChannelModalOpen.value = false
-    if (notificationTarget) {
-      const { taskID: originalTask, ruleID } = notificationTarget
-      if (originalTask===taskID && selectedTask.value?.id===taskID && selectedTask.value?.config.notifications?.some(rule=>rule.id===ruleID)) {
-        updateNotificationRule(ruleID, {channel_id:result.data.channel.id, title, message:content})
+    const node = selectedNode.value
+    if (node?.id === target.nodeID && canEdit.value) {
+      if (target.ruleID && node.config.notifications?.some(rule => rule.id === target.ruleID)) {
+        updateNotificationRule(target.ruleID, { channel_id: result.data.channel.id, title, message: content })
+      } else if (!target.ruleID && (node.config.notifications?.length || 0) < 10) {
+        appendNotificationRule(result.data.channel.id, { title, message: content })
+        message.success('通知渠道已创建，通知模板已添加到当前任务。')
+        return
       }
-      message.success('通知渠道已创建。')
-    } else if (selectedTask.value && selectedTask.value.id===taskID && canEdit.value && (selectedTask.value.config.notifications?.length || 0) < 10) {
-      appendNotificationRule(result.data.channel.id, { title, message: content })
-      message.success('通知渠道已创建，通知模板已添加到当前任务。')
-    } else {
-      message.success('通知渠道已创建。')
     }
+    message.success('通知渠道已创建。')
   } catch (error) {
     if(!failedScope(error,scope))message.error(apiErrorMessage(error))
   } finally {
@@ -2374,12 +2377,12 @@ onBeforeRouteLeave(async () => {
             </template>
           </a-form>
           <a-form v-else layout="vertical">
-            <section v-if="selectedTask" class="node-notification-section">
+            <section class="node-notification-section">
               <header class="edo-drawer-section-heading with-icon node-notification-header">
-                <Bell :size="15" aria-hidden="true" />通知<small>任务结束后发送</small>
+                <Bell :size="15" aria-hidden="true" />通知<small>{{ selectedNode.type === 'trigger' ? '触发成功时发送，不受后续任务结果影响' : '任务结束后发送' }}</small>
                 <span>
-                  <a-button v-if="canCreateNotificationChannels&&(!activeNotificationChannels.length||!selectedTask.config.notifications?.length)" type="link" size="small" @click="openNotificationChannelModal()"><Plus :size="14"/>新建渠道</a-button>
-                  <a-button type="link" size="small" :disabled="!canEdit || !activeNotificationChannels.length || (selectedTask.config.notifications?.length || 0) >= 10" @click="addNotificationRule"><Plus :size="14" />添加</a-button>
+                  <a-button v-if="canEdit && canCreateNotificationChannels && (!activeNotificationChannels.length || !selectedNode.config.notifications?.length)" type="link" size="small" @click="openNotificationChannelModal()"><Plus :size="14"/>新建渠道</a-button>
+                  <a-button type="link" size="small" :disabled="!canEdit || !activeNotificationChannels.length || (selectedNode.config.notifications?.length || 0) >= 10" @click="addNotificationRule"><Plus :size="14" />添加</a-button>
                 </span>
               </header>
               <a-alert
@@ -2391,8 +2394,8 @@ onBeforeRouteLeave(async () => {
                 description="已有规则会继续保留，但不能在这里查看或修改通知渠道。"
               />
               <p v-else-if="resourceStates.notifications.loading" class="panel-note" role="status">正在加载通知渠道…</p>
-              <div v-else-if="activeNotificationChannels.length && selectedTask.config.notifications?.length" class="node-notification-list">
-                <article v-for="rule in selectedTask.config.notifications" :key="rule.id" class="node-notification-rule">
+              <div v-else-if="activeNotificationChannels.length && selectedNode.config.notifications?.length" class="node-notification-list">
+                <article v-for="rule in selectedNode.config.notifications" :key="rule.id" class="node-notification-rule">
                   <div class="node-notification-rule-head">
                     <div class="edo-resource-picker">
                     <a-select
@@ -2407,7 +2410,7 @@ onBeforeRouteLeave(async () => {
                     <a-button v-if="canTestNotificationChannels" type="text" size="small" :disabled="!rule.channel_id" @click="testNotificationChannel(rule.channel_id)">测试</a-button>
                     <a-button type="text" size="small" danger :disabled="!canEdit" aria-label="删除通知规则" @click="removeNotificationRule(rule.id)"><Trash2 :size="14" /></a-button>
                   </div>
-                  <div class="node-notification-timing">
+                  <div v-if="selectedNode.type !== 'trigger'" class="node-notification-timing">
                     <span>发送时机</span>
                     <a-checkbox :checked="rule.on_failure" :disabled="!canEdit" @change="updateNotificationRule(rule.id, { on_failure: $event.target.checked })">失败</a-checkbox>
                     <a-checkbox :checked="rule.on_success" :disabled="!canEdit" @change="updateNotificationRule(rule.id, { on_success: $event.target.checked })">成功</a-checkbox>
@@ -2429,7 +2432,7 @@ onBeforeRouteLeave(async () => {
                   </section>
                 </article>
               </div>
-              <div v-else-if="canReadNotificationChannels && activeNotificationChannels.length" class="node-notification-empty">当前任务尚未配置通知；建议至少添加“失败”通知。</div>
+              <div v-else-if="canReadNotificationChannels && activeNotificationChannels.length" class="node-notification-empty">{{ selectedNode.type === 'trigger' ? '尚未配置触发通知' : '当前任务尚未配置通知，建议至少添加失败通知。' }}</div>
             </section>
             <section v-if="selectedTask&&selectedNode.type==='build'&&selectedBuildPlan" class="build-advanced-fields">
               <h3 class="edo-drawer-section-heading with-icon"><SlidersHorizontal :size="15" aria-hidden="true" />高级配置</h3>

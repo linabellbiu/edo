@@ -52,6 +52,7 @@ func executionBatches(stages []model.WorkflowStage) [][]model.WorkflowNode {
 
 func (s *Service) advanceParallelRun(ctx context.Context, run *model.PipelineRun, snapshot *workflowSnapshot, actorID, targetNodeID string) (*model.PipelineRun, error) {
 	var failures []model.PipelineNodeRun
+	var completedGates []model.PipelineNodeRun
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		serial := snapshot.Source.Config.BlockConcurrentRuns && workflowEntry(run)
 		if serial {
@@ -209,13 +210,19 @@ func (s *Service) advanceParallelRun(ctx context.Context, run *model.PipelineRun
 					} else if actorID == "" {
 						return ErrInvalidWorkflowTransition
 					}
-					updates := map[string]any{"status": model.PipelineRunSucceeded, "stage": "completed", "message": "已人工放行", "finished_at": now, "updated_at": now}
+					state.Message = "已人工放行"
 					if first.Type == model.WorkflowNodeApproval {
-						updates["message"] = "审核已通过"
+						state.Message = "审核已通过"
 					}
-					if err := tx.Model(&model.PipelineNodeRun{}).Where("uuid = ? AND status = ?", state.ID, state.Status).Updates(updates).Error; err != nil {
-						return err
+					result := tx.Model(&model.PipelineNodeRun{}).Where("uuid = ? AND status = ?", state.ID, state.Status).
+						Updates(map[string]any{"status": model.PipelineRunSucceeded, "stage": "completed", "message": state.Message, "finished_at": now, "updated_at": now})
+					if result.Error != nil {
+						return result.Error
 					}
+					if result.RowsAffected != 1 {
+						return ErrInvalidWorkflowTransition
+					}
+					completedGates = append(completedGates, state)
 					continue
 				}
 				state = newNodeRecord(current, first, snapshot, now)
@@ -319,6 +326,11 @@ func (s *Service) advanceParallelRun(ctx context.Context, run *model.PipelineRun
 	if err != nil {
 		s.logger.Error("推进流水线阶段失败", "operation", "pipeline_parallel_advance", "pipeline_run_id", run.ID, "err", err)
 		return nil, err
+	}
+	// 人工放行和审核没有独立 Worker，只在放行与下一步调度一起提交后通知。
+	for _, gate := range completedGates {
+		node, _ := workflowFindNode(snapshot.Source, snapshot.Stages, gate.NodeID)
+		s.notifyWorkflowNode(withPipelineNodeLog(ctx, gate.NodeID, gate.Name), run, node, workflowNotificationSucceeded, gate.Message)
 	}
 	if len(failures) > 0 {
 		s.realtime.LogsChanged(ctx, run.ID)
