@@ -84,7 +84,7 @@ func TestWorkflowRepositoryRefsRequireConfiguredGitCredential(t *testing.T) {
 	if test.Code != denied.Code || !strings.Contains(test.Body.String(), body.Message) {
 		t.Fatalf("连接测试与流水线引用查询应提供一致的认证提示，状态 %d", test.Code)
 	}
-	artifact := createReleasePlanExecutionHTTPArtifact(t, f.db, app, commit)
+	artifact := createReleasePlanExecutionHTTPArtifact(t, f.db, app, workflowID, commit, "")
 	options := performJSONRequest(t, f.router, http.MethodGet, path, nil, cookie)
 	var fallback pipeline.ManualRunOptions
 	if options.Code != http.StatusOK || json.Unmarshal(options.Body.Bytes(), &fallback) != nil ||

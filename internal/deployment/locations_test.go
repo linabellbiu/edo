@@ -185,7 +185,8 @@ func TestRollbackInstanceShowsRestoredBranchOnlyWhenVerified(t *testing.T) {
 	if err := db.Model(&model.DeploymentRecord{}).Where("uuid = ?", "old").Update("expected_image_id", "").Error; err != nil {
 		t.Fatal(err)
 	}
-	if restored := read(); restored.Ref != "" || restored.TargetBranch != "" {
-		t.Fatal("缺少可靠镜像身份时不得沿用被回退的分支或同主机其他实例的分支")
+	if restored := read(); restored.Ref != "" || restored.TargetBranch != "" || restored.WorkflowID != "" ||
+		restored.WorkflowName != "" || restored.TaskName != "" || restored.PipelineRunID != main.ID {
+		t.Fatal("缺少可靠镜像身份时应保留执行身份，不能沿用被回退或其他实例的流水线和分支")
 	}
 }

@@ -22,6 +22,10 @@ type LocationRecord struct {
 	TaskName       string `json:"task_name,omitempty"`
 	HostName       string `json:"host_name,omitempty"`
 	ComposeProject string `json:"compose_project,omitempty"`
+
+	// 回退后仅用恢复版本的运行快照展示来源，保留部署记录中的执行身份。
+	restoredRunID  string
+	restoredNodeID string
 }
 
 // ListApplicationLocations 每个实际位置只返回最近成功和最近尝试，删除标记同样参与选择。
@@ -48,10 +52,10 @@ func (s *Service) ListApplicationLocations(ctx context.Context) ([]LocationRecor
 		Select(columns + ", " + app + " AS application_id, r.workflow_id, w.name AS workflow_name, n.name AS task_name, r.ref, r.trigger, r.source_branch, r.target_branch").
 		Order("deployment_records.id DESC").Find(&rows).Error
 	if err == nil {
-		err = s.attachLocationNames(ctx, rows)
+		err = s.attachRollbackSourceRefs(ctx, rows)
 	}
 	if err == nil {
-		err = s.attachRollbackSourceRefs(ctx, rows)
+		err = s.attachLocationNames(ctx, rows)
 	}
 	if err != nil {
 		s.logger.ErrorContext(ctx, "读取应用部署位置失败", "operation", "application_deployment_locations", "err", err)
@@ -69,10 +73,17 @@ func (s *Service) attachLocationNames(ctx context.Context, rows []LocationRecord
 		if row.WorkflowID == "" && row.WorkflowNodeID == "" {
 			continue
 		}
-		if _, ok := byRun[row.PipelineRunID]; !ok {
-			ids = append(ids, row.PipelineRunID)
+		runID := row.PipelineRunID
+		if row.Operation == model.DeploymentRollback && row.Status == model.DeploymentSucceeded {
+			runID = row.restoredRunID
 		}
-		byRun[row.PipelineRunID] = append(byRun[row.PipelineRunID], i)
+		if runID == "" {
+			continue
+		}
+		if _, ok := byRun[runID]; !ok {
+			ids = append(ids, runID)
+		}
+		byRun[runID] = append(byRun[runID], i)
 	}
 	for batch := range slices.Chunk(ids, 50) {
 		var runs []model.PipelineRun
@@ -109,9 +120,13 @@ func (s *Service) attachLocationNames(ctx context.Context, rows []LocationRecord
 					continue
 				}
 				row.WorkflowName = cmp.Or(snapshot.WorkflowName, row.WorkflowName)
+				nodeID := row.WorkflowNodeID
+				if row.restoredRunID != "" {
+					nodeID = row.restoredNodeID
+				}
 				for _, stage := range snapshot.Stages {
 					for _, node := range stage.Tasks {
-						if row.WorkflowNodeID == node.ID {
+						if node.ID == nodeID {
 							row.TaskName = cmp.Or(node.Config.Task, node.Name, row.TaskName)
 							row.HostName = node.Config.Host
 							row.ComposeProject = cmp.Or(node.Config.Compose.ProjectName, node.Config.Compose.LegacyName)
@@ -267,8 +282,7 @@ func savedLocationMatches(record *model.DeploymentRecord, kind model.DeploymentP
 	return true
 }
 
-// 回退的 pipeline_run_id 用于执行校验，指向被撤销的运行。只从同实例、同一流水线的
-// 原始成功部署恢复版本来源，不能把被撤销的分支或同名镜像标签当成当前版本。
+// 同一实例可由多条流水线交替更新。只从该实例匹配不可变版本的成功发布恢复来源。
 func (s *Service) attachRollbackSourceRefs(ctx context.Context, rows []LocationRecord) error {
 	indices := make(map[string]int)
 	var ids []string
@@ -278,13 +292,20 @@ func (s *Service) attachRollbackSourceRefs(ctx context.Context, rows []LocationR
 			continue
 		}
 		row.Ref, row.Trigger, row.SourceBranch, row.TargetBranch = "", "", "", ""
-		if row.Status == model.DeploymentSucceeded && row.RollbackSourceID != "" && row.WorkflowID != "" {
+		if row.Status != model.DeploymentSucceeded {
+			continue
+		}
+		if row.RollbackSourceID != "" && row.WorkflowID != "" {
 			ids = append(ids, row.ID)
 			indices[row.ID] = i
 		}
+		row.WorkflowID, row.WorkflowName, row.TaskName = "", "", ""
 	}
 	for batch := range slices.Chunk(ids, 100) {
-		var refs []struct{ ID, Ref, Trigger, SourceBranch, TargetBranch string }
+		var refs []struct {
+			ID, RunID, NodeID, WorkflowID, WorkflowName, TaskName string
+			Ref, Trigger, SourceBranch, TargetBranch              string
+		}
 		err := s.db.WithContext(ctx).Model(&model.DeploymentRecord{}).
 			Where("deployment_records.uuid IN ?", batch).
 			Joins(`JOIN deployment_records AS src ON src.uuid = deployment_records.rollback_source_id
@@ -295,7 +316,7 @@ func (s *Service) attachRollbackSourceRefs(ctx context.Context, rows []LocationR
 				WHERE d.id < src.id AND d.status = ? AND d.operation = ?
 				AND d.project_id = src.project_id AND d.department_id = src.department_id AND d.application_id = src.application_id
 				AND d.deployment_plan_id = src.deployment_plan_id AND d.target_id = src.target_id
-				AND d.platform = src.platform AND d.runtime_id = src.runtime_id AND d.host_id = src.host_id
+				AND d.platform = src.platform AND d.environment_id = src.environment_id AND d.runtime_id = src.runtime_id AND d.host_id = src.host_id
 				AND d.namespace = src.namespace AND d.workload_name = src.workload_name AND d.kubernetes_uid = src.kubernetes_uid
 				AND d.container_name = src.container_name AND d.compose_service = src.compose_service
 				AND ((deployment_records.expected_image_id <> '' AND d.expected_image_id = deployment_records.expected_image_id)
@@ -305,16 +326,22 @@ func (s *Service) attachRollbackSourceRefs(ctx context.Context, rows []LocationR
 					AND d.command_digest <> '' AND d.working_directory = src.working_directory))
 			)`, model.DeploymentSucceeded, model.DeploymentRelease, model.DeploymentKubernetes, model.DeploymentPlanComposeStack).
 			Joins(`JOIN pipeline_runs AS original ON original.uuid = prior.pipeline_run_id AND original.project_id = src.project_id
-				AND original.department_id = src.department_id AND original.application_id = src.application_id`).
-			Joins(`JOIN pipeline_runs AS undone ON undone.uuid = src.pipeline_run_id AND undone.workflow_id = original.workflow_id
-				AND undone.project_id = src.project_id AND undone.department_id = src.department_id AND undone.application_id = src.application_id`).
-			Select("deployment_records.uuid AS id, original.ref, original.trigger, original.source_branch, original.target_branch").
+				AND original.department_id = src.department_id AND original.application_id = src.application_id AND original.workflow_id <> ''`).
+			Joins(`LEFT JOIN release_workflows AS w ON w.uuid = original.workflow_id AND w.application_id = original.application_id
+				AND w.project_id = original.project_id AND w.department_id = original.department_id`).
+			Joins(`LEFT JOIN pipeline_node_runs AS n ON n.pipeline_run_id = original.uuid AND n.node_id = prior.workflow_node_id
+				AND n.project_id = original.project_id AND n.department_id = original.department_id`).
+			Select(`deployment_records.uuid AS id, original.uuid AS run_id, prior.workflow_node_id AS node_id,
+				original.workflow_id, w.name AS workflow_name, n.name AS task_name,
+				original.ref, original.trigger, original.source_branch, original.target_branch`).
 			Scan(&refs).Error
 		if err != nil {
 			return err
 		}
 		for _, ref := range refs {
 			row := &rows[indices[ref.ID]]
+			row.restoredRunID, row.restoredNodeID = ref.RunID, ref.NodeID
+			row.WorkflowID, row.WorkflowName, row.TaskName = ref.WorkflowID, ref.WorkflowName, ref.TaskName
 			row.Ref, row.Trigger, row.SourceBranch, row.TargetBranch = ref.Ref, ref.Trigger, ref.SourceBranch, ref.TargetBranch
 		}
 	}

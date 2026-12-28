@@ -310,6 +310,7 @@ func createFixedVersionArtifact(t *testing.T, db *gorm.DB, application *model.Ap
 		Status: model.BuildRunStatusSucceeded, PlanSnapshot: "{}",
 		CreatedBy: "admin", CreatedAt: now, UpdatedAt: now, FinishedAt: &finishedAt,
 	}
+	createArtifactProducerRun(t, db, application, build)
 	digest := "sha256:" + strings.Repeat("c", 64)
 	stored := &model.Artifact{
 		ID: uuid.NewString(), ApplicationID: application.ID, BuildRunID: build.ID, PipelineRunID: build.PipelineRunID,

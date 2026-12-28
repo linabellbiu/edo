@@ -695,6 +695,19 @@ func createManualRunTestApplication(t *testing.T, service *Service, db *gorm.DB,
 	return application
 }
 
+func createArtifactProducerRun(t *testing.T, db *gorm.DB, application *model.Application, build model.BuildRun) {
+	t.Helper()
+	run := model.PipelineRun{
+		ID: build.PipelineRunID, ApplicationID: application.ID, ProjectID: application.ProjectID,
+		WorkflowID: application.Workflow.ID, WorkflowRevision: application.Workflow.Revision,
+		Trigger: "manual", Ref: build.Ref, CommitSHA: build.CommitSHA, Status: model.PipelineRunSucceeded,
+		Stage: "completed", CreatedBy: build.CreatedBy, CreatedAt: build.CreatedAt, UpdatedAt: build.UpdatedAt,
+	}
+	if err := db.Create(&run).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func createPreviousManualArtifact(t *testing.T, db *gorm.DB, application *model.Application, commitSHA string) *model.Artifact {
 	t.Helper()
 	if application == nil || application.Workflow == nil {
@@ -718,6 +731,7 @@ func createPreviousManualArtifact(t *testing.T, db *gorm.DB, application *model.
 		ProducerKind: model.BuildRunProducerDockerfile, Ref: "refs/heads/main", CommitSHA: commitSHA,
 		Status: model.BuildRunStatusSucceeded, CreatedBy: "admin", CreatedAt: now, UpdatedAt: now, FinishedAt: &finishedAt,
 	}
+	createArtifactProducerRun(t, db, application, build)
 	digest := "sha256:" + strings.Repeat("a", 64)
 	stored := &model.Artifact{
 		ID: uuid.NewString(), ApplicationID: application.ID, BuildRunID: build.ID,

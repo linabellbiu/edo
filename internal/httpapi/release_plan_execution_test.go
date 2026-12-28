@@ -197,7 +197,7 @@ func TestManualAndReleasePlanHTTPCanSelectPreviousArtifact(t *testing.T) {
 	application, workflowID, sourceNodeID, workflowRevision := createReleasePlanExecutionHTTPApplication(
 		t, fixture.pipelines, fixture.db, repositoryItem.ID,
 	)
-	artifact := createReleasePlanExecutionHTTPArtifact(t, fixture.db, application, commitSHA)
+	artifact := createReleasePlanExecutionHTTPArtifact(t, fixture.db, application, workflowID, commitSHA, "")
 	login := performJSONRequest(t, fixture.router, http.MethodPost, "/api/v1/auth/login", map[string]string{
 		"username": "admin", "password": "correct horse battery staple",
 	}, nil)
@@ -326,7 +326,7 @@ func TestRetryRunHTTPCanSelectOriginalRunArtifactWithoutRefInput(t *testing.T) {
 			}
 			var artifactID string
 			if tc.hasArtifact {
-				artifactID = createReleasePlanExecutionHTTPArtifact(t, fixture.db, application, commitSHA, failed.ID).ID
+				artifactID = createReleasePlanExecutionHTTPArtifact(t, fixture.db, application, workflowID, commitSHA, failed.ID).ID
 				if err := fixture.db.Model(&model.PipelineRun{}).Where("uuid = ?", failed.ID).Update("artifact_id", artifactID).Error; err != nil {
 					t.Fatalf("关联失败运行制品失败: %v", err)
 				}
@@ -559,7 +559,7 @@ func createReleasePlanExecutionHTTPApplication(
 	return application, saved.Workflow.ID, triggerID, saved.Workflow.Revision
 }
 
-func createReleasePlanExecutionHTTPArtifact(t *testing.T, db *gorm.DB, application *model.Application, commitSHA string, pipelineRunIDs ...string) *model.Artifact {
+func createReleasePlanExecutionHTTPArtifact(t *testing.T, db *gorm.DB, application *model.Application, workflowID, commitSHA, pipelineRunID string) *model.Artifact {
 	t.Helper()
 	var buildPlan model.BuildPlan
 	if err := db.First(&buildPlan, "name = ?", "发布计划 HTTP 构建").Error; err != nil {
@@ -567,9 +567,15 @@ func createReleasePlanExecutionHTTPArtifact(t *testing.T, db *gorm.DB, applicati
 	}
 	now := time.Now().UTC()
 	finishedAt := now
-	pipelineRunID := uuid.NewString()
-	if len(pipelineRunIDs) > 0 && strings.TrimSpace(pipelineRunIDs[0]) != "" {
-		pipelineRunID = strings.TrimSpace(pipelineRunIDs[0])
+	if pipelineRunID == "" {
+		pipelineRunID = uuid.NewString()
+		if err := db.Create(&model.PipelineRun{
+			ID: pipelineRunID, ApplicationID: application.ID, WorkflowID: workflowID,
+			Trigger: "manual", Ref: "refs/heads/main", CommitSHA: commitSHA,
+			Status: model.PipelineRunSucceeded, Stage: "completed", CreatedBy: "admin",
+		}).Error; err != nil {
+			t.Fatalf("创建历史制品来源运行失败: %v", err)
+		}
 	}
 	build := model.BuildRun{
 		ID: uuid.NewString(), ApplicationID: application.ID, PipelineRunID: pipelineRunID,

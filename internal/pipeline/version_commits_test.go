@@ -12,7 +12,10 @@ func TestVersionCommitFollowsBuiltArtifact(t *testing.T) {
 	s, db, _, repo := newPipelineTestService(t)
 	app := createManualRunTestApplication(t, s, db, repo, "version_commits")
 	artifact := createPreviousManualArtifact(t, db, app, strings.Repeat("1", 40))
-	build := model.PipelineRun{ID: artifact.PipelineRunID, ApplicationID: app.ID, CommitSHA: strings.Repeat("1", 40), CommitMessage: "修正旧版本"}
+	build := model.PipelineRun{CommitMessage: "修正旧版本"}
+	if err := db.Model(&model.PipelineRun{}).Where("uuid = ?", artifact.PipelineRunID).Update("commit_message", build.CommitMessage).Error; err != nil {
+		t.Fatal(err)
+	}
 	release := model.PipelineRun{ID: "release", ApplicationID: app.ID, CommitSHA: strings.Repeat("2", 40), CommitMessage: "上线新版"}
 	otherApp := createManualRunTestApplication(t, s, db, repo, "other_commits")
 	wrongApp := model.PipelineRun{ID: "foreign", ApplicationID: otherApp.ID, CommitMessage: "其他应用"}
@@ -25,7 +28,7 @@ func TestVersionCommitFollowsBuiltArtifact(t *testing.T) {
 	foreign.ID, foreign.PipelineRunID = "other-app", wrongApp.ID
 	restoredDocker := unverified
 	restoredDocker.ID, restoredDocker.ExpectedImageID, restoredDocker.Status = "restored-docker", promoted.ExpectedImageID, model.DeploymentRunning
-	for _, row := range []any{&build, &release, &wrongApp, &promoted, &restored, &unverified, &foreign, &restoredDocker, &current} {
+	for _, row := range []any{&release, &wrongApp, &promoted, &restored, &unverified, &foreign, &restoredDocker, &current} {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
 		}

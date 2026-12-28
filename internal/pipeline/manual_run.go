@@ -288,13 +288,26 @@ func (s *Service) ExecuteRunSelection(ctx context.Context, runID, actorID, ref, 
 	return s.advanceManualWorkflowEntry(ctx, run.ID, actorID, workflow)
 }
 
+// 同一应用内多条流水线可以共用方案、节点标识和提交，沿用制品还必须核对生产它的流水线。
+func (s *Service) workflowArtifactProducerRuns(ctx context.Context, application *model.Application, workflow *model.ReleaseWorkflow) *gorm.DB {
+	return s.db.WithContext(ctx).Model(&model.PipelineRun{}).Select("uuid").
+		Where("project_id = ? AND application_id = ? AND workflow_id = ?", application.ProjectID, application.ID, workflow.ID)
+}
+
+// 手工上传的文件没有流水线运行，只有能确认由当前应用上传的文件才例外放行。
+func (s *Service) manualWorkflowArtifacts(ctx context.Context, application *model.Application, workflow *model.ReleaseWorkflow) *gorm.DB {
+	uploads := s.db.WithContext(ctx).Model(&model.BuildRun{}).Select("uuid").
+		Where("application_id = ? AND pipeline_run_id = '' AND producer_kind = ?", application.ID, model.BuildRunProducerUpload)
+	return s.db.WithContext(ctx).Where("application_id = ? AND status = ?", application.ID, model.ArtifactStatusAvailable).
+		Where("pipeline_run_id IN (?) OR (pipeline_run_id = '' AND build_run_id IN (?))", s.workflowArtifactProducerRuns(ctx, application, workflow), uploads)
+}
+
 func (s *Service) listManualWorkflowArtifacts(ctx context.Context, application *model.Application, workflow *model.ReleaseWorkflow) ([]ManualRunArtifact, error) {
 	if application == nil || workflow == nil {
 		return []ManualRunArtifact{}, nil
 	}
 	var artifacts []model.Artifact
-	if err := s.db.WithContext(ctx).
-		Where("application_id = ? AND status = ?", application.ID, model.ArtifactStatusAvailable).
+	if err := s.manualWorkflowArtifacts(ctx, application, workflow).
 		Order("id DESC").Limit(100).Find(&artifacts).Error; err != nil {
 		if s.logger != nil {
 			s.logger.Error("查询手动执行可选制品失败", "operation", "pipeline_manual_artifacts", "application_id", application.ID, "workflow_id", workflow.ID, "err", err)
@@ -419,6 +432,7 @@ func (s *Service) listRunReusableArtifactGroups(ctx context.Context, application
 	var builds []model.BuildRun
 	if err := s.db.WithContext(ctx).
 		Where("application_id = ? AND ref = ? AND commit_sha = ? AND status = ?", application.ID, run.Ref, run.CommitSHA, model.BuildRunStatusSucceeded).
+		Where("pipeline_run_id IN (?)", s.workflowArtifactProducerRuns(ctx, application, workflow)).
 		Order("id DESC").Limit(100).Find(&builds).Error; err != nil {
 		if s.logger != nil {
 			s.logger.Error("查询可沿用制品的构建记录失败", "operation", "pipeline_reuse_artifact_builds", "application_id", application.ID, "workflow_id", workflow.ID, "err", err)
@@ -458,7 +472,7 @@ func (s *Service) listRunReusableArtifactGroups(ctx context.Context, application
 			continue
 		}
 		artifact, artifactOK := artifactByBuild[builds[i].ID]
-		if !artifactOK || !manualArtifactKindMatches(artifact, plan) {
+		if !artifactOK || artifact.PipelineRunID != builds[i].PipelineRunID || !manualArtifactKindMatches(artifact, plan) {
 			continue
 		}
 		node, nodeOK := reusableBuildNode(tasks, planIDByNode, builds[i], plan)
@@ -620,7 +634,7 @@ func (s *Service) validateManualArtifactSelection(ctx context.Context, applicati
 		return nil, ErrManualArtifactInvalid
 	}
 	var stored model.Artifact
-	if err := s.db.WithContext(ctx).First(&stored, "uuid = ?", artifactID).Error; err != nil {
+	if err := s.manualWorkflowArtifacts(ctx, application, workflow).First(&stored, "uuid = ?", artifactID).Error; err != nil {
 		if s.logger != nil {
 			s.logger.Warn("手动执行选择的制品不存在", "operation", "pipeline_manual_artifact_validate", "application_id", application.ID, "artifact_id", artifactID, "err", err)
 		}
@@ -656,8 +670,7 @@ func (s *Service) validateManualArtifactSelection(ctx context.Context, applicati
 		return nil, ErrManualArtifactInvalid
 	}
 	_, resumeNode, ok := manualArtifactBuildNodes(workflow, build, plan, stored)
-	if !ok || stored.ApplicationID != application.ID || stored.Status != model.ArtifactStatusAvailable ||
-		build.ApplicationID != application.ID || build.Status != model.BuildRunStatusSucceeded {
+	if !ok || build.ApplicationID != application.ID || build.Status != model.BuildRunStatusSucceeded {
 		if s.logger != nil {
 			s.logger.Warn("手动执行选择的制品与当前流水线不匹配", "operation", "pipeline_manual_artifact_validate", "application_id", application.ID, "workflow_id", workflow.ID, "artifact_id", artifactID, "build_plan_id", build.BuildPlanID, "artifact_status", stored.Status, "build_status", build.Status)
 		}
@@ -668,6 +681,9 @@ func (s *Service) validateManualArtifactSelection(ctx context.Context, applicati
 
 func manualArtifactBuildNodes(workflow *model.ReleaseWorkflow, build model.BuildRun, plan model.BuildPlan, stored model.Artifact) (model.WorkflowNode, model.WorkflowNode, bool) {
 	if workflow == nil || plan.ID == "" || build.BuildPlanID != plan.ID {
+		return model.WorkflowNode{}, model.WorkflowNode{}, false
+	}
+	if build.PipelineRunID != stored.PipelineRunID {
 		return model.WorkflowNode{}, model.WorkflowNode{}, false
 	}
 	if !manualArtifactKindMatches(stored, plan) {

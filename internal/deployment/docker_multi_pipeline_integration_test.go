@@ -72,10 +72,12 @@ func TestDockerMultiPipelineInstanceIsolation(t *testing.T) {
 	verifyMultiPipelineInstances(t, service, db, endpointID, v1, v2, inspect, cleanup)
 }
 
-// 两条流水线从同一分支、同一应用发布到同一 Docker 目标。只有部署方案和实际容器不同。
+// 同一主机上，独立部署方案和不同应用各自隔离；同一应用复用同一方案时更新原实例。
 func verifyMultiPipelineInstances(t *testing.T, service *Service, db *gorm.DB, endpointID, v1, v2 string, inspect func(string) string, cleanup func(string)) {
 	t.Helper()
 	appName := "edo-it-" + uuid.NewString()[:12]
+	app := model.Application{ID: deploymentTestApplicationID, Name: appName, RepositoryID: "repo", IsActive: true}
+	peer := model.Application{ID: uuid.NewString(), Name: appName + "-api", RepositoryID: "repo", IsActive: true}
 	target := model.DeploymentTarget{
 		ID: uuid.NewString(), ProjectID: database.DefaultProjectID(database.DefaultDepartmentID), DepartmentID: database.DefaultDepartmentID,
 		Name: "同主机多实例", Platform: model.DeploymentDocker, RuntimeID: endpointID, HostID: dockerTestHostID, EnvironmentID: dockerTestEnvironmentID, RolloutTimeout: 240, IsActive: true,
@@ -83,7 +85,7 @@ func verifyMultiPipelineInstances(t *testing.T, service *Service, db *gorm.DB, e
 	for _, item := range []any{
 		&target,
 		&model.GitRepository{ID: "repo", Name: "demo", IsActive: true},
-		&model.Application{ID: deploymentTestApplicationID, Name: appName, RepositoryID: "repo", IsActive: true},
+		&app, &peer,
 	} {
 		if err := db.Create(item).Error; err != nil {
 			t.Fatal(err)
@@ -100,45 +102,54 @@ func verifyMultiPipelineInstances(t *testing.T, service *Service, db *gorm.DB, e
 	if err != nil {
 		t.Fatal(err)
 	}
-	type binding struct{ workflowID, planID, name string }
-	bind := func(lane string) binding {
+	type binding struct{ workflowID, planID, name, appID, appName, lane, branch string }
+	newPlan := func(lane string) string {
 		t.Helper()
 		plan := model.DeploymentPlan{ID: uuid.NewString(), Name: lane, Kind: model.DeploymentPlanDocker, DeploymentTargetID: target.ID, DockerConfig: config, IsActive: true}
 		if err := db.Create(&plan).Error; err != nil {
 			t.Fatal(err)
 		}
-		workflow := model.ReleaseWorkflow{ID: uuid.NewString(), Name: lane, ApplicationID: deploymentTestApplicationID, IsActive: true,
-			Stages: []model.WorkflowStage{{Tasks: []model.WorkflowNode{{ID: "deploy", Type: model.WorkflowNodeDeploy, Config: model.WorkflowNodeConfig{DeploymentPlanID: plan.ID}}}}},
+		return plan.ID
+	}
+	bind := func(application model.Application, planID, lane, branch string) binding {
+		t.Helper()
+		workflow := model.ReleaseWorkflow{ID: uuid.NewString(), Name: lane, ApplicationID: application.ID, IsActive: true,
+			Stages: []model.WorkflowStage{{Tasks: []model.WorkflowNode{{ID: "deploy-" + branch, Type: model.WorkflowNodeDeploy, Config: model.WorkflowNodeConfig{DeploymentPlanID: planID}}}}},
 		}
 		if err := db.Create(&workflow).Error; err != nil {
 			t.Fatal(err)
 		}
-		name, err := ResolveDockerWorkloadName("", appName, deploymentTestApplicationID, plan.ID, target.ID)
+		name, err := ResolveDockerWorkloadName("", application.Name, application.ID, planID, target.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return binding{workflow.ID, plan.ID, name}
+		return binding{workflow.ID, planID, name, application.ID, application.Name, lane, branch}
 	}
 	release := func(b binding, imageID string) *model.DeploymentRecord {
 		t.Helper()
 		t.Log("发布", b.name)
 		runID := uuid.NewString()
-		if err := db.Create(&model.PipelineRun{ID: runID, WorkflowID: b.workflowID, ApplicationID: deploymentTestApplicationID,
-			Ref: "refs/heads/main", CreatedBy: "operator", WorkflowSnapshot: `{"authority_id":"operator"}`}).Error; err != nil {
+		nodeID := "deploy-" + b.branch
+		snapshot := fmt.Sprintf(`{"authority_id":"operator","workflow_name":"%s快照","stages":[{"tasks":[{"id":"%s","name":"部署%s"}]}]}`, b.lane, nodeID, b.branch)
+		if err := db.Create(&model.PipelineRun{ID: runID, WorkflowID: b.workflowID, ApplicationID: b.appID,
+			Ref: "refs/heads/" + b.branch, CreatedBy: "operator", WorkflowSnapshot: snapshot}).Error; err != nil {
 			t.Fatal(err)
 		}
 		record, err := service.RequestSnapshotAndRun(ctx, "operator", target, RequestInput{
-			TargetID: target.ID, ApplicationID: deploymentTestApplicationID, ApplicationName: appName, PipelineRunID: runID,
-			WorkflowNodeID: "deploy", DeploymentPlanID: b.planID, PlanKind: model.DeploymentPlanDocker,
+			TargetID: target.ID, ApplicationID: b.appID, ApplicationName: b.appName, PipelineRunID: runID,
+			WorkflowNodeID: nodeID, DeploymentPlanID: b.planID, PlanKind: model.DeploymentPlanDocker,
 			DockerConfig: config, DockerConfigDigest: model.DockerContainerConfigDigest(config),
-			Image: "edo.local/" + appName + ":main", ExpectedImageID: imageID,
+			Image: "edo.local/" + b.appName + ":" + b.branch, ExpectedImageID: imageID,
 		})
 		if err != nil || record.Status != model.DeploymentSucceeded || record.WorkloadName != b.name {
 			t.Fatalf("发布失败或未命中独立实例: %v %v", err, b)
 		}
 		return record
 	}
-	test, prod := bind("测试"), bind("生产")
+	test := bind(app, newPlan("测试"), "测试", "main")
+	prod := bind(app, newPlan("生产"), "生产", "main")
+	shared := bind(peer, test.planID, "接口发布", "main")
+	hotfix := bind(peer, test.planID, "接口修复", "hotfix")
 	first := release(test, v1)
 	other := release(prod, v2)
 	untouched := inspect(prod.name)
@@ -157,35 +168,60 @@ func verifyMultiPipelineInstances(t *testing.T, service *Service, db *gorm.DB, e
 	if _, err := service.ControlRuntime(ctx, first.ID, "operator", RuntimeControlInput{Action: "restart"}); !errors.Is(err, ErrDeploymentNotCurrent) {
 		t.Fatalf("旧记录仍可操作: %v", err)
 	}
-	preview, err := service.RollbackPreview(ctx, second.ID)
-	if err != nil || !preview.CanRollback || preview.TargetImageID != v1 {
-		t.Fatalf("不能回退到测试实例首版: %v %+v", err, preview)
+	rollbackToFirst := func(second, first *model.DeploymentRecord) *model.DeploymentRecord {
+		t.Helper()
+		preview, err := service.RollbackPreview(ctx, second.ID)
+		if err != nil || !preview.CanRollback || preview.TargetImageID != v1 {
+			t.Fatalf("不能回退到测试实例首版: %v %+v", err, preview)
+		}
+		if len(preview.History) != 1 || preview.History[0].DeploymentID != first.ID {
+			t.Errorf("回退历史混入其他流水线实例: %+v", preview.History)
+		}
+		rollback, err := service.RollbackChecked(ctx, second.ID, "operator", RollbackConfirmation{ExpectedCurrentImage: preview.CurrentImage, ExpectedTargetImage: preview.TargetImage, ExpectedSourceUpdatedAt: preview.SourceUpdatedAt})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := service.Run(ctx, rollback.ID); err != nil {
+			t.Fatal(err)
+		}
+		return rollback
 	}
-	if len(preview.History) != 1 || preview.History[0].DeploymentID != first.ID {
-		t.Errorf("回退历史混入其他流水线实例: %+v", preview.History)
-	}
-	rollback, err := service.RollbackChecked(ctx, second.ID, "operator", RollbackConfirmation{ExpectedCurrentImage: preview.CurrentImage, ExpectedTargetImage: preview.TargetImage, ExpectedSourceUpdatedAt: preview.SourceUpdatedAt})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := service.Run(ctx, rollback.ID); err != nil {
-		t.Fatal(err)
-	}
+	rollback := rollbackToFirst(second, first)
 	if !strings.HasSuffix(inspect(test.name), v1+" true "+rollback.ID) || inspect(prod.name) != untouched {
 		t.Fatal("回退未恢复原镜像或影响其他实例")
 	}
-	locations, err := service.ListApplicationLocations(ctx)
-	if err != nil || len(locations) != 2 {
-		t.Fatalf("回退后应保留两个独立实例，实际 %d，错误 %v", len(locations), err)
-	}
-	want := map[string]binding{rollback.ID: test, other.ID: prod}
-	for _, row := range locations {
-		b, ok := want[row.ID]
-		if !ok || row.WorkflowID != b.workflowID || row.Ref != "refs/heads/main" || row.WorkloadName != b.name {
-			t.Fatalf("实例归属有误：%s %s %s %s", row.ID, row.WorkflowID, row.Ref, row.WorkloadName)
+	checkLocations := func(want map[string]binding) {
+		t.Helper()
+		locations, err := service.ListApplicationLocations(ctx)
+		if err != nil || len(locations) != len(want) {
+			t.Fatalf("应保留 %d 个独立实例，实际 %d，错误 %v", len(want), len(locations), err)
 		}
-		delete(want, row.ID)
+
+		for _, row := range locations {
+			b, ok := want[row.ID]
+			if !ok || row.WorkflowID != b.workflowID || row.ApplicationID != b.appID || row.Ref != "refs/heads/"+b.branch ||
+				row.WorkflowName != b.lane+"快照" || row.TaskName != "部署"+b.branch || row.WorkloadName != b.name {
+				t.Fatalf("实例归属有误：%s %s %s %s %s，预期 %s %s", row.ID, row.WorkflowID, row.Ref, row.WorkloadName, row.WorkflowName, b.lane, b.branch)
+			}
+			delete(want, row.ID)
+		}
 	}
+	checkLocations(map[string]binding{rollback.ID: test, other.ID: prod})
+
+	// 另一个应用共用测试方案。两条不同分支的流水线交替发布到该应用的同一个容器。
+	stable := inspect(test.name)
+	initial := release(shared, v1)
+	checkLocations(map[string]binding{rollback.ID: test, other.ID: prod, initial.ID: shared})
+	patched := release(hotfix, v2)
+	if shared.name != hotfix.name || !strings.HasSuffix(inspect(shared.name), v2+" true "+patched.ID) || inspect(test.name) != stable || inspect(prod.name) != untouched {
+		t.Fatal("同一方案交替发布时没有精确更新目标应用")
+	}
+	checkLocations(map[string]binding{rollback.ID: test, other.ID: prod, patched.ID: hotfix})
+	restored := rollbackToFirst(patched, initial)
+	if !strings.HasSuffix(inspect(shared.name), v1+" true "+restored.ID) || inspect(test.name) != stable || inspect(prod.name) != untouched {
+		t.Fatal("复用方案回退时未恢复原镜像或影响其他应用")
+	}
+	checkLocations(map[string]binding{rollback.ID: test, other.ID: prod, restored.ID: shared})
 }
 
 // 只模拟 Docker API。运行授权、数据库、发布、控制、回退、容器标签和镜像身份均经过真实服务代码。
