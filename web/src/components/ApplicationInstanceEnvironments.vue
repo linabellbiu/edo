@@ -32,6 +32,15 @@ const assigned = computed(() => new Map(environments.value.flatMap(env => env.wo
 const unassigned = -1
 const environmentFor = (id?: string) => assigned.value.get(id ?? '') ?? unassigned
 const environmentName = (id?: string) => environments.value.length ? assigned.value.get(id ?? '') || t('instanceEnvironments.unassigned') : ''
+// 环境名保留用户原文，切换界面语言时预设环境保持相同配色。
+function environmentTone(id?: string) {
+  const name = assigned.value.get(id ?? '')?.toLowerCase()
+  if (!name) return 'unassigned'
+  if (['生产', 'production', 'prod'].includes(name)) return 'production'
+  if (['测试', 'test'].includes(name)) return 'test'
+  if (['开发', 'development', 'dev'].includes(name)) return 'development'
+  return 'custom'
+}
 const active = computed(() => environments.value.find(env => env.name === selected.value))
 const filters = computed(() => {
   const counts = new Map<string | number, number>()
@@ -184,7 +193,7 @@ onBeforeUnmount(() => request?.abort())
       </a-button>
     </template>
   </PageToolbar>
-  <slot :instances="instances" :history="history" :waiting="waiting" :environmentName="environmentName" />
+  <slot :instances="instances" :history="history" :waiting="waiting" :environmentName="environmentName" :environmentTone="environmentTone" />
   <a-modal :open="!!editor" :width="500" :title="t('instanceEnvironments.' + (editor || 'create'))"
     :closable="!saving" :keyboard="!saving" :mask-closable="false" @cancel="editor = undefined">
     <p v-if="editor === 'remove'">{{ t('instanceEnvironments.removeConfirm', { name: original }) }}</p>

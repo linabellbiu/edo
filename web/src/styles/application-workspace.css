@@ -193,6 +193,23 @@
 .application-instance-icon svg, .application-deployment-summary > svg { width: 16px; height: 16px; }
 .application-instance-name { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .application-instance-name strong { font-weight: 600; }
+.instance-environment-badge {
+  padding: 3px 8px;
+  font-weight: 650;
+  letter-spacing: .02em;
+}
+.instance-environment-badge:not([data-environment="unassigned"]) {
+  color: #fff;
+  background: var(--env-fill);
+}
+.instance-environment-badge[data-environment="production"] { --env-fill: #b42350; --env-dark-fill: #ffa4bc; }
+.instance-environment-badge[data-environment="test"] { --env-fill: #995200; --env-dark-fill: #ffca78; }
+.instance-environment-badge[data-environment="development"] { --env-fill: #087567; --env-dark-fill: #70e0cd; }
+.instance-environment-badge[data-environment="custom"] { --env-fill: #6643ad; --env-dark-fill: #ccb3ff; }
+:global([data-theme="dark"] .instance-environment-badge:not([data-environment="unassigned"])) {
+  color: #151822;
+  background: var(--env-dark-fill);
+}
 .instance-source, .source-pipeline, .source-version { display: flex; align-items: center; min-width: 0; gap: 4px; }
 .instance-source { flex-wrap: wrap; gap: 3px 10px; }
 .source-pipeline svg, .source-version svg { flex: none; }

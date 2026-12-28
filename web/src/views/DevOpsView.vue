@@ -3296,7 +3296,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
           :applicationID="card.application.id" :projectID="planExecutionSelectedProject" :workflows="card.application.workflows||[]"
           :editable="resourceFormIdentityReady()&&auth.canAny(['application.update'])&&auth.canAny(['workflow.read'])&&!resourceErrors.applications"
           :instances="card.deploymentInstances" :waiting="card.locations.waiting" :history="card.locations.history" :ready="card.countReady"
-          v-slot="{instances,waiting,history,environmentName}">
+          v-slot="{instances,waiting,history,environmentName,environmentTone}">
         <div v-if="instances.length" class="application-deployment-list">
           <div class="application-instance-head application-instance-labels" aria-hidden="true">
             <div class="application-deployment-columns">
@@ -3311,9 +3311,12 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
               <span class="application-deployment-identity">
                 <span class="application-instance-icon" aria-hidden="true"><Box v-if="deploymentKind(record)==='docker'||deploymentKind(record)==='compose'"/><Layers3 v-else-if="deploymentKind(record)==='kubernetes'"/><Server v-else/></span>
                 <span class="application-instance-name">
-                  <strong class="edo-meta"><span v-for="(place,index) in instanceResources(record)" :key="index" :class="{'edo-tag':index>0}">{{ place }}</span></strong>
+                  <strong class="edo-meta">
+                    <span v-if="environmentName(record.workflow_id)" class="edo-tag instance-environment-badge"
+                      :data-environment="environmentTone(record.workflow_id)">{{ environmentName(record.workflow_id) }}</span>
+                    <span v-for="(place,index) in instanceResources(record)" :key="index" :class="{'edo-tag':index>0}">{{ place }}</span>
+                  </strong>
                   <span class="instance-source">
-                    <span v-if="environmentName(record.workflow_id)" class="edo-tag">{{ environmentName(record.workflow_id) }}</span>
                     <span v-if="record.operation==='rollback'" class="edo-tag">{{ t('instanceEnvironments.rollback') }}</span>
                     <span class="source-pipeline">
                       <Workflow :size="13" role="img" :aria-label="t('instanceEnvironments.workflow')"/>
@@ -3400,7 +3403,8 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
             </strong>
              <span class="apps-status" :class="`tone-${waitingStatus(item.attempt).tone}`"><i aria-hidden="true"/>{{ waitingStatus(item.attempt).label }}</span></header>
             <small v-for="(binding,index) in item.bindings" :key="index" class="edo-meta">
-              <span v-if="environmentName(binding.id)" class="edo-tag">{{ environmentName(binding.id) }}</span>
+              <span v-if="environmentName(binding.id)" class="edo-tag instance-environment-badge"
+                :data-environment="environmentTone(binding.id)">{{ environmentName(binding.id) }}</span>
               {{ item.attempt&&item.attempt.workflow_id===binding.id&&item.attempt.status!=='succeeded'?recordSource(card,item.attempt):binding.name }}
             </small>
             <template v-if="item.attempt?.status==='failed'">

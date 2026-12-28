@@ -48,6 +48,9 @@ test('同名流水线、同分支多实例按应用流水线 ID 筛选，待部�
   assert.equal(requests[0].path, endpoint)
   assert.equal(requests[0].body.headers['X-EDO-Project-ID'], 'project')
   assert.deepEqual(state.filters.value.map(item => item.label), ['全部 (4)', '生产 (2)', '测试 (1)', '未分配 (1)'])
+  assert.equal(state.environmentTone('release'), 'production')
+  assert.equal(state.environmentTone('preview'), 'test')
+  assert.equal(state.environmentTone(), 'unassigned')
   state.selected.value = '生产'
   assert.deepEqual(state.instances.value.map(row => row.id), ['one', 'two'])
   assert.deepEqual(state.history.value, [])
@@ -75,6 +78,7 @@ test('空实例可先建环境，过滤禁用部署、纯构建、跨应用和�
     { name: '生产', workflow_ids: ['release'] }, { name: '测试', workflow_ids: [] }, { name: '开发', workflow_ids: ['worker', 'preview'] },
   ] })
   assert.equal(state.selected.value, '开发')
+  assert.equal(state.environmentTone('worker'), 'development')
   state.open('edit')
   state.name.value = '生产'
   await state.save()
@@ -83,11 +87,13 @@ test('空实例可先建环境，过滤禁用部署、纯构建、跨应用和�
   await state.save()
   assert.equal(requests[2].body.revision, 8)
   assert.equal(state.environmentName('worker'), '开发联调')
+  assert.equal(state.environmentTone('worker'), 'custom')
   state.open('remove')
   await state.save()
   assert.equal(requests[3].body.revision, 9)
   assert.deepEqual(requests[3].body.environments, requests[1].body.environments.slice(0, 2))
   assert.equal(state.environmentName('worker'), '未分配')
+  assert.equal(state.environmentTone('worker'), 'unassigned')
   assert.ok(requests.slice(1).every(req => req.method === 'put' && req.path === endpoint && req.options.headers['X-EDO-Project-ID'] === 'project'))
   stop()
 })
