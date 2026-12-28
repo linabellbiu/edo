@@ -38,7 +38,7 @@ function harness({ allowed = true, executeAllowed = true, logsAllowed = true, te
     '@/utils/gitReference': gitReference,
     '@/utils/applicationBrowsingPreferences': preferences,
     vue: { ...vue, onMounted() {}, onBeforeUnmount() {}, watch() {} },
-    'vue-router': { useRoute: () => route, useRouter: () => ({ push: value => navigation.push(value) }) },
+    'vue-router': { useRoute: () => route, useRouter: () => ({ push: value => navigation.push(value), replace: ({ query }) => { route.query = query } }) },
     'vue-i18n': { useI18n: () => ({ t: key => key, locale: vue.ref('zh-CN') }) },
     'ant-design-vue': { Modal: { confirm: value => confirmations.push(value) }, message: { error: value => errors.push(value), warning: value => errors.push(value), success() {} } },
     axios: { isAxiosError: () => false },
@@ -486,50 +486,38 @@ test('应用详情始终绑定当前抽屉，切换资源与后台同步保留�
   assert.ok(!state.applicationTableRowClass(second).includes('is-expanded'))
 })
 
-test('应用详情的空列表可为当前应用创建流水线，确认前不写入，创建后进入该草稿', async () => {
+test('最近运行打开关联流水线时按当前应用显示数量，空列表和已有流水线均不触发创建', async () => {
   const { state, auth, submissions, navigation } = harness()
   auth.user = { id: 'operator', project_id: 'project-a' }
-  auth.canAny = codes => codes.some(code => ['application.read', 'workflow.read', 'workflow.create'].includes(code))
   state.applications.value.push(application('target', { workflows: [] }))
   await state.refresh()
-  state.toggleApplicationDetails(state.applicationCards.value.at(-1))
-  assert.equal(state.canCreateApplicationWorkflow.value, true)
-  state.openApplicationWorkflowCreator()
-  assert.equal(state.templateMarketOpen.value, true)
-  assert.equal(state.deliveryApplicationID.value, 'target')
+  for (const [id, count] of [['target', 0], ['api', 1]]) {
+    const card = state.applicationCards.value.find(item => item.application.id === id)
+    state.openApplicationRuns(card)
+    assert.equal(state.applicationDrawerOpen.value, true)
+    assert.equal(state.applicationDrawerTitle.value, 'applicationCard.linkedWorkflows')
+    assert.equal(state.applicationDrawerCard.value.application.id, id)
+    assert.equal(state.drawerWorkflows.value.length, count)
+    assert.equal(state.templateMarketOpen.value, false)
+    assert.equal(state.deliveryOpen.value, false)
+  }
   assert.deepEqual(submissions, [])
   assert.deepEqual(navigation, [])
-  await state.deliveryCreated({ workflow: { application_id: 'target', id: 'draft' } })
-  assert.equal(state.templateMarketOpen.value, false)
-  assert.deepEqual(navigation, [{ path: '/pipeline-plans/editor', query: { application: 'target', workflow: 'draft' } }])
 })
 
-test('已有流水线仍可为同一应用继续创建，切换页签、停用应用、撤权或跨项目时隐藏', async () => {
-  const { state, auth } = harness()
+test('独立的项目模板入口仍按应用创建流水线，确认前不写入，创建后进入该草稿', async () => {
+  const { state, route, auth, submissions, navigation } = harness()
   auth.user = { id: 'operator', project_id: 'project-a' }
-  state.applications.value[1].workflows = []
-  await state.refresh()
-  state.toggleApplicationDetails(state.applicationCards.value[0])
-  assert.equal(state.canCreateApplicationWorkflow.value, true)
-  state.openApplicationWorkflowCreator()
-  assert.equal(state.deliveryApplicationID.value, 'api')
+  auth.canAny = codes => codes.some(code => ['application.read', 'workflow.read', 'workflow.create'].includes(code))
+  route.query = { delivery_kind: 'templates', application: 'api' }
+  state.consumeDeliveryRequest()
   assert.equal(state.templateMarketOpen.value, true)
-  assert.equal(state.applicationCards.value[0].workflowSummaries.length, 1)
-  state.templateMarketOpen.value = false
-  state.toggleApplicationDetails(state.applicationCards.value[0], 'deployments')
-  assert.equal(state.canCreateApplicationWorkflow.value, false)
-  state.toggleApplicationDetails(state.applicationCards.value[1])
-  assert.equal(state.canCreateApplicationWorkflow.value, false)
-  state.applications.value[1].is_active = true
-  assert.equal(state.canCreateApplicationWorkflow.value, true)
-  auth.canAny = codes => !codes.includes('workflow.create')
-  assert.equal(state.canCreateApplicationWorkflow.value, false)
-  state.openApplicationWorkflowCreator()
+  assert.equal(state.deliveryApplicationID.value, 'api')
+  assert.deepEqual(submissions, [])
+  assert.deepEqual(navigation, [])
+  await state.deliveryCreated({ workflow: { application_id: 'api', id: 'draft' } })
   assert.equal(state.templateMarketOpen.value, false)
-  auth.canAny = () => true
-  auth.user.project_id = 'project-b'
-  state.openApplicationWorkflowCreator()
-  assert.equal(state.templateMarketOpen.value, false)
+  assert.deepEqual(navigation, [{ path: '/pipeline-plans/editor', query: { application: 'api', workflow: 'draft' } }])
 })
 
 test('应用内流水线只保留名称跳转，摘要和整行没有重复编辑器入口', () => {
@@ -555,7 +543,7 @@ test('应用内流水线只保留名称跳转，摘要和整行没有重复编�
   assert.equal(elements.filter(node => hasClass(node, 'apps-workflow-table')).length, 1)
 })
 
-test('应用详情工具栏只切换流水线和配置，列表和抽屉均无发布版本入口', () => {
+test('应用详情只有紧凑标题，工具栏和空状态均不提供创建流水线或配置切换', () => {
   const elements = []
   function walk(node, output = elements) {
     if (node.type === 1) output.push(node)
@@ -564,22 +552,17 @@ test('应用详情工具栏只切换流水线和配置，列表和抽屉均无�
   walk(parse(source).descriptor.template.ast)
   const drawer = elements.find(node => node.tag === 'ResourceDetailDrawer' && node.props.some(prop => prop.type === 7 && prop.name === 'model' && prop.exp?.content === 'applicationDrawerOpen'))
   assert.ok(drawer)
-  const actions = drawer.children.find(node => node.type === 1 && node.tag === 'template' && node.props.some(prop => prop.type === 7 && prop.name === 'slot' && prop.arg?.content === 'actions'))
-  assert.ok(actions)
-  const toolbar = []
-  walk(actions, toolbar)
-  const buttons = toolbar.filter(node => node.tag === 'a-button')
-  const click = node => node.props.find(prop => prop.type === 7 && prop.name === 'on' && prop.arg?.content === 'click')?.exp?.content
-  assert.deepEqual(buttons.map(click), [
-    "toggleApplicationDetails(applicationDrawerCard,'workflows')",
-    "toggleApplicationDetails(applicationDrawerCard,'environment')",
-  ])
-  assert.ok(buttons[1].props.some(prop => prop.type === 7 && prop.name === 'if' && prop.exp?.content === 'canReadApplicationConfiguration'))
+  const slot = name => drawer.children.find(node => node.type === 1 && node.props.some(prop => prop.name === 'slot' && prop.arg?.content === name))
+  assert.equal(slot('actions'), undefined)
+  assert.equal(slot('extra'), undefined)
+  const title = slot('title').loc.source
+  assert.match(title, /applicationDrawerTitle/)
+  assert.match(title, /applicationDrawerTab==='workflows'.*applicationDrawerCard\.workflowSummaries\.length/)
+  assert.ok(title.includes('applicationDrawerCard.application.name'))
+  assert.doesNotMatch(drawer.loc.source, /createWorkflow|openApplicationWorkflowCreator|toggleApplicationDetails\(/)
+  assert.ok(drawer.loc.source.includes('applicationCard.noWorkflows'))
   assert.doesNotMatch(source, /发布版本|ApplicationVersions|'versions'|\/promotion/)
-  for (const [index, tab] of ['workflows', 'environment'].entries()) {
-    const pressed = buttons[index].props.find(prop => prop.type === 7 && prop.name === 'bind' && prop.arg?.content === 'aria-pressed')
-    assert.equal(pressed?.exp.content, `applicationDrawerTab==='${tab}'`)
-  }
+  const click = node => node.props.find(prop => prop.type === 7 && prop.name === 'on' && prop.arg?.content === 'click')?.exp?.content
   for (const handler of ['edit(card.application)', 'confirmResourceStatus(card.application)']) {
     const item = elements.find(node => node.tag === 'a-menu-item' && click(node) === handler)
     assert.ok(item, `列表菜单保留 ${handler}`)
@@ -674,7 +657,7 @@ test('部署实例和环境变量入口位于关联资源并保留权限和展�
   assert.equal(directive(variablesView, 'on', 'host-group-change'), 'applicationConfigGroup=$event')
 })
 
-test('同一应用从流水线和实例均可返回配置，记住主机组且不跨应用或关闭后沿用', () => {
+test('从列表打开流水线、实例和配置时标题对应，主机组不跨应用或关闭后沿用', () => {
   const { state, auth, requests } = harness()
   const [first, second] = state.applicationCards.value
   state.toggleApplicationDetails(first, 'environment')
@@ -682,8 +665,10 @@ test('同一应用从流水线和实例均可返回配置，记住主机组且�
   for (const tab of ['workflows', 'deployments']) {
     state.toggleApplicationDetails(state.applicationDrawerCard.value, tab)
     assert.equal(state.applicationDrawerTab.value, tab)
+    assert.equal(state.applicationDrawerTitle.value, tab === 'workflows' ? 'applicationCard.linkedWorkflows' : 'applicationCard.deploymentInstances')
     state.toggleApplicationDetails(state.applicationDrawerCard.value, 'environment')
     assert.equal(state.applicationDrawerTab.value, 'environment')
+    assert.equal(state.applicationDrawerTitle.value, 'applicationWorkspace.environmentConfiguration')
     assert.equal(state.applicationConfigGroup.value, 'group-a')
     assert.equal(state.applicationDrawerCard.value.application.id, first.application.id)
     assert.equal(state.applicationDrawerOpen.value, true)

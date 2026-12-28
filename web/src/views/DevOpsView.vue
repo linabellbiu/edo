@@ -703,19 +703,14 @@ const canReadApplicationConfiguration=computed(()=>auth.canAny(['delivery_variab
 const applicationDrawerID=ref('')
 const applicationHistoryID=ref('')
 const applicationDrawerTab=computed(()=>applicationDetailTab(applicationDrawerID.value))
+const applicationDrawerTitle=computed(()=>{
+ if(applicationDrawerTab.value==='deployments')return t('applicationCard.deploymentInstances')
+ if(applicationDrawerTab.value==='environment')return t('applicationWorkspace.environmentConfiguration')
+ return t('applicationCard.linkedWorkflows')
+})
 // 仅保留同一抽屉的主机组选择。切走时卸载配置编辑器，返回时按当前权限重新读取。
 const applicationConfigGroup=ref('')
 const applicationDrawerCard=computed(()=>applicationCards.value.find(card=>!card.assigned&&card.application.id===applicationDrawerID.value))
-const canCreateApplicationWorkflow=computed(()=>{
- const card=applicationDrawerCard.value
- return Boolean(card?.application.is_active&&applicationDrawerTab.value==='workflows'&&canUseMarket.value&&
-  resourceFormIdentityReady()&&resourceReady.value.applications&&!resourceErrors.value.applications)
-})
-function openApplicationWorkflowCreator(){
- if(!canCreateApplicationWorkflow.value||resourceLoadedScope!==resourceScopeKey())return
- deliveryApplicationID.value=applicationDrawerID.value
- templateMarketOpen.value=true
-}
 const applicationDrawerOpen=computed({get:()=>Boolean(applicationDrawerCard.value&&applicationDrawerID.value),set:(value:boolean)=>{if(!value)closeApplicationDetails()}})
 const applicationPageState=reactive({current:1,pageSize:10})
 const applicationPagination=computed(()=>({...applicationPageState,showSizeChanger:true,pageSizeOptions:['10','20','50','100'],showTotal:(count:number)=>t('planList.total',{count})}))
@@ -3209,24 +3204,16 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
     </template>
   </a-table>
   </ApplicationTableColumns>
-  <ResourceDetailDrawer v-model:open="applicationDrawerOpen" :title="applicationDrawerCard?.application.name">
-    <template v-if="applicationDrawerTab==='deployments'&&applicationDrawerCard" #title>
-      <span class="edo-meta">{{ t('applicationCard.deploymentInstances') }}<span class="edo-tag">{{ applicationDrawerCard.application.name }}</span></span>
-    </template>
-    <template v-if="applicationDrawerTab!=='deployments'" #actions>
-      <template v-if="applicationDrawerCard">
-        <a-button size="small" :aria-pressed="applicationDrawerTab==='workflows'" :type="applicationDrawerTab==='workflows'?'primary':'default'" @click="toggleApplicationDetails(applicationDrawerCard,'workflows')">{{ t('resourceList.workflows') }} ({{ applicationDrawerCard.workflowSummaries.length }})</a-button>
-        <a-button v-if="canReadApplicationConfiguration" size="small" :aria-pressed="applicationDrawerTab==='environment'" :type="applicationDrawerTab==='environment'?'primary':'default'" @click="toggleApplicationDetails(applicationDrawerCard,'environment')">{{ t('applicationWorkspace.environmentConfiguration') }}</a-button>
-      </template>
-    </template>
-    <template v-if="canCreateApplicationWorkflow&&applicationDrawerCard?.workflowSummaries.length" #extra>
-      <a-button size="small" class="apps-create-workflow" :aria-label="t('applicationCard.createWorkflow')" :title="t('applicationCard.createWorkflow')" @click="openApplicationWorkflowCreator">
-        <Plus :size="14" aria-hidden="true"/><span>{{ t('applicationCard.createWorkflow') }}</span>
-      </a-button>
+  <ResourceDetailDrawer v-model:open="applicationDrawerOpen">
+    <template v-if="applicationDrawerCard" #title>
+      <span class="edo-meta">
+        <span>{{ applicationDrawerTitle }}<template v-if="applicationDrawerTab==='workflows'"> ({{ applicationDrawerCard.workflowSummaries.length }})</template></span>
+        <span class="edo-tag">{{ applicationDrawerCard.application.name }}</span>
+      </span>
     </template>
     <template v-for="card in applicationDrawerCard ? [applicationDrawerCard] : []" :key="card.application.id">
 
-      <section v-if="applicationDetailsOpen(card.application.id)" :id="`application-details-${card.application.id}`" class="apps-details-content resource-detail-section" :class="{'apps-instance-section':applicationDetailTab(card.application.id)==='deployments'}" :aria-label="card.application.name+' '+(applicationDetailTab(card.application.id)==='environment'?t('applicationWorkspace.environmentConfiguration'):applicationDetailTab(card.application.id)==='workflows'?t('applicationCard.linkedWorkflows'):t('applicationCard.deploymentInstances'))">
+      <section v-if="applicationDetailsOpen(card.application.id)" :id="`application-details-${card.application.id}`" class="apps-details-content resource-detail-section" :class="{'apps-instance-section':applicationDetailTab(card.application.id)==='deployments'}" :aria-label="card.application.name+' '+applicationDrawerTitle">
         <template v-if="applicationDetailTab(card.application.id)==='workflows'">
           <a-table v-if="card.workflowSummaries.length" class="apps-workflow-table" size="small" table-layout="fixed"
             :columns="applicationWorkflowColumns" :data-source="drawerWorkflows" :row-key="(item:ApplicationCard['workflowSummaries'][number])=>item.workflow.id" :pagination="false" :scroll="{x:compactWorkflows?'100%':920}" :expanded-row-keys="card.workflowSummaries.map(item=>item.workflow.id)" :show-expand-column="false">
@@ -3271,9 +3258,6 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
           </a-table>
           <div v-else class="apps-empty-inline">
             <span class="edo-meta"><Workflow :size="20" aria-hidden="true"/>{{ t('applicationCard.noWorkflows') }}</span>
-            <a-button v-if="canCreateApplicationWorkflow" type="primary" size="small" @click="openApplicationWorkflowCreator">
-              <Plus :size="14" aria-hidden="true"/>{{ t('applicationCard.createWorkflow') }}
-            </a-button>
           </div>
         </template>
         <DeliveryVariablesView v-else-if="applicationDetailTab(card.application.id)==='environment'" :key="card.application.id" :application-id="card.application.id" :application-name="card.application.name" :initial-host-group="applicationConfigGroup" @host-group-change="applicationConfigGroup=$event"/>
