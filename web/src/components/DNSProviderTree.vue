@@ -82,7 +82,7 @@ function manageAccount(id: string, action: 'edit' | 'toggle' | 'remove') {
 
 <template>
   <aside class="dns-provider-tree" aria-label="DNS 厂商与账号">
-    <div class="dns-tree-heading"><h3>域名厂商</h3><button v-if="canCreate" class="dns-tree-add" type="button" :disabled="loading || !providers.length" aria-label="添加域名厂商" @click="emit('add')"><Plus :size="14" />添加</button></div>
+    <div class="dns-tree-heading"><h3>域名厂商</h3><button data-kit-id="dns-provider-create" v-if="canCreate" class="dns-tree-add" type="button" :disabled="loading || !providers.length" aria-label="添加域名厂商" @click="emit('add')"><Plus :size="14" />添加</button></div>
     <button v-if="catalog.length" class="dns-tree-toggle" type="button" :aria-expanded="mobileOpen" aria-controls="dns-provider-options" @click="mobileOpen = !mobileOpen">
       <span :title="selectionLabel">{{ selectionLabel }}</span>
       <span v-if="provider" class="edo-tag">{{ all ? '全部账号' : `已选 ${selected.length} 个账号` }}</span>

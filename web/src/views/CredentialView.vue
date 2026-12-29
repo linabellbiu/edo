@@ -139,7 +139,7 @@ onBeforeUnmount(clearContext)
           <a-segmented v-model:value="scope" :options="scopeOptions" :aria-label="t('gitCredential.scope')" />
         </template>
         <a-button :loading="loading" @click="refresh"><RefreshCw :size="15" />{{ t('common.refresh') }}</a-button>
-        <a-button v-if="auth.canAny(['credential.create'])" type="primary" @click="create"><Plus :size="15" />{{ t('gitCredential.create') }}</a-button>
+        <a-button data-kit-id="credential-create" v-if="auth.canAny(['credential.create'])" type="primary" @click="create"><Plus :size="15" />{{ t('gitCredential.create') }}</a-button>
       </PageToolbar>
       <ResourceTable :rows="filtered" :columns="columns" :loading="loading">
         <template #cell-scope="{ value }"><a-tag>{{ t(value === 'project' ? 'gitCredential.project' : 'gitCredential.personal') }}</a-tag></template>

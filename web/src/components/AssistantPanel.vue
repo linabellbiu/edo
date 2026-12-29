@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowRight, ArrowUp, Bot, Camera, Check, CircleStop, Compass, Plus, RefreshCw, ShieldCheck } from 'lucide-vue-next'
+import { ArrowRight, ArrowUp, BookOpen, Bot, Camera, Check, CircleStop, Compass, Plus, RefreshCw, ShieldCheck } from 'lucide-vue-next'
 import {
   createAssistantConversation, getAssistantConversation, getAssistantStatus, getAssistantCapabilities, listAssistantConversations,
   resolveAssistantAction, streamAssistantMessage, type AssistantAction, type AssistantConversation,
-  type AssistantEvent, type AssistantMessage, type AssistantStatus, type AssistantCapability,
+  type AssistantEvent, type AssistantMessage, type AssistantStatus, type AssistantCapability, type AssistantGuide, type GuideSummary,
 } from '@/api/assistant'
 import { apiErrorMessage } from '@/api/resources'
 import { useAuthStore } from '@/stores/auth'
@@ -13,9 +13,15 @@ import AssistantMessageContent from '@/components/AssistantMessageContent.vue'
 import AssistantPlanDrawer from '@/components/AssistantPlanDrawer.vue'
 
 import KitAttachment from './companion/KitAttachment.vue'
+import KitManual from './companion/KitManual.vue'
 
 const props = defineProps<{ compact?: boolean; page?: string; prompt?: string; resume?: boolean; builderPage?: boolean; hidden?: boolean; service?: AssistantStatus | null; setupHint?: string; canSetup?: boolean }>()
-const emit = defineEmits<{ guide: []; setup: []; busy: [value: boolean]; consumed: [] }>()
+const emit = defineEmits<{ guide: []; manual: [guide: AssistantGuide]; setup: []; busy: [value: boolean]; consumed: [] }>()
+const manualID = ref<string>(), suggestion = ref<GuideSummary>()
+function startManual(guide: AssistantGuide) {
+  manualID.value = undefined
+  emit('manual', guide)
+}
 const historyOpen = ref(false), screenshot = ref(''), attachment = ref<InstanceType<typeof KitAttachment>>()
 const input = ref<HTMLTextAreaElement>()
 const disabled = computed(() => !available.value || !canExecute.value || loading.value || streaming.value || !!pendingAction.value)
@@ -76,6 +82,7 @@ function identity() { return `${auth.user?.id || ''}:${project()}` }
 function requestController() { const controller = new AbortController(); controllers.add(controller); return controller }
 function current(request: number, context: string) { return !disposed && revision === request && identity() === context && canRead.value }
 function invalidate() {
+  manualID.value = undefined; suggestion.value = undefined
   attachmentEpoch.value++; screenshot.value = ''
   revision++
   for (const controller of controllers) controller.abort()
@@ -162,7 +169,7 @@ async function send() {
   if (!canSend.value) return
   if (new TextEncoder().encode(requestText()).length > 8192 || requestText().length > 8000) { error.value = t('kit.draftTooLong'); return }
   const request = revision, context = identity(), projectID = project(), controller = requestController(), content = requestText(), image = screenshot.value
-  streaming.value = true; error.value = ''; tools.value = []
+  streaming.value = true; error.value = ''; tools.value = []; suggestion.value = undefined
   let id = selected.value, answer: AssistantMessage | undefined, failed = false
   try {
     if (!id) {
@@ -180,6 +187,7 @@ async function send() {
       if (event.type === 'delta' && typeof event.text === 'string') answer.content += event.text
       if (event.type === 'tool_start') tools.value.push({ name: event.tool_name || t('assistant.tool'), running: true })
       if (event.type === 'tool_end') {
+        if (event.tool_name === 'knowledge_search' && event.guide) suggestion.value = event.guide
         const activity = [...tools.value].reverse().find(item => item.name === event.tool_name && item.running)
         if (activity) activity.running = false
       }
@@ -266,7 +274,8 @@ onBeforeUnmount(() => {
         <button type="button" :disabled="loading || streaming || !!pendingAction" :aria-label="t('assistant.refresh')" :title="t('assistant.refresh')" @click="load"><RefreshCw :size="15" /></button>
         <button v-if="canExecute" type="button" :disabled="loading || !!pendingAction" :aria-label="t('assistant.newConversation')" :title="t('assistant.newConversation')" @click="newConversation(); historyOpen = false"><Plus :size="17" /></button>
       </div>
-      <div class="assistant-workspace">
+      <KitManual v-if="manualID !== undefined" :initial-id="manualID" @close="manualID = undefined" @start="startManual" />
+      <div v-show="manualID === undefined" class="assistant-workspace">
         <div class="assistant-chat">
           <div ref="transcript" class="assistant-transcript" role="log" :aria-label="t('assistant.title')" :aria-busy="loading || streaming">
             <a-spin v-if="loading" class="assistant-loading" />
@@ -297,6 +306,9 @@ onBeforeUnmount(() => {
               <div class="assistant-message-content">
                 <AssistantMessageContent v-if="item.role === 'assistant' && item.status !== 'restricted'" :content="item.content" />
                 <template v-else>{{ item.content }}</template>
+                <button v-if="suggestion && i === messages.length - 1 && item.role === 'assistant' && item.status === 'completed'" class="kit-reference" type="button" @click="manualID = suggestion.id">
+                  <BookOpen :size="14" />{{ suggestion.title }}<ArrowRight :size="14" />
+                </button>
               </div>
             </article>
             <article v-for="action in safeActions" :key="action.id" class="assistant-action">
@@ -322,6 +334,7 @@ onBeforeUnmount(() => {
           <div class="assistant-composer">
             <a-alert v-if="error" type="warning" :message="error" show-icon closable @close="error = ''" />
             <div class="kit-shortcuts">
+              <button type="button" @click="manualID = ''"><BookOpen :size="14" />{{ t('kit.manual') }}</button>
               <button type="button" @click="emit('guide')"><Compass :size="14" />{{ t(resume ? 'kit.resume' : 'kit.tour') }}</button>
             </div>
             <small v-if="screenshot" class="image-warning">{{ t('kit.private') }}</small>
@@ -381,7 +394,9 @@ onBeforeUnmount(() => {
 .kit-followups button{border:1px solid var(--edo-border);background:transparent;color:var(--edo-text);border-radius:14px;font-size:12px;padding:4px 9px;cursor:pointer}
 .kit-followups button:hover{color:var(--kit-ink);border-color:currentColor}
 .assistant-composer{flex:none;padding:12px 14px 10px}
-.kit-shortcuts{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:12px;margin-bottom:8px}
+.kit-reference{display:flex;align-items:center;gap:6px;background:none;padding:6px 0;text-align:left;white-space:normal;color:var(--kit-ink);border:0;font:inherit;cursor:pointer}
+.kit-reference svg{flex-shrink:0}
+.kit-shortcuts{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;margin-bottom:8px}
 .kit-shortcuts button{display:inline-flex;align-items:center;gap:5px;background:var(--edo-surface-soft);color:var(--edo-text);border:0;border-radius:12px;padding:5px 9px;cursor:pointer}
 .kit-shortcuts button:hover,.kit-shortcuts a{color:var(--kit-ink)}
 .kit-input.kit-unavailable{align-items:center;color:var(--edo-muted);padding:11px 12px;line-height:1.5;font-size:13px}

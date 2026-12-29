@@ -3,7 +3,7 @@ import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, ref,
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { History, MessageCircleMore, Minus, ShieldCheck, SlidersHorizontal, X } from 'lucide-vue-next'
-import type { AssistantStatus } from '@/api/assistant'
+import type { AssistantGuide, AssistantStatus } from '@/api/assistant'
 import { findNavigationItem } from '@/router/navigation'
 import { useAuthStore } from '@/stores/auth'
 import { pageContext, pageTip, type KitSignal } from './kitContext'
@@ -12,6 +12,7 @@ import { KitPet, type KitPetInstance } from '../../../packages/kit-pet/index'
 import { useKitDock } from './useKitDock'
 import KitSettings from './KitSettings.vue'
 import KitAdvice from './KitAdvice.vue'
+import KitManualTour from './KitManualTour.vue'
 
 const AssistantPanel = defineAsyncComponent(() => import('../AssistantPanel.vue'))
 const props = defineProps<{
@@ -40,6 +41,12 @@ system.addEventListener('change', changeMotion)
 const shown = computed(() => props.enabled && prefs.show)
 const height = computed(() => shown.value ? { small: 60, normal: 82, large: 104 }[prefs.size] : 0)
 const advice = ref(''), problem = ref<KitSignal>()
+const manual = shallowRef<AssistantGuide>()
+function startManual(guide: AssistantGuide) {
+  dismiss()
+  manual.value = guide
+  emit('minimize')
+}
 const steps = shallowRef<{ target: HTMLElement; key: string }[]>([]), step = ref(0)
 const current = computed(() => steps.value[step.value])
 const resume = computed(() => memory.pending === page.value)
@@ -74,6 +81,7 @@ function dismiss() {
   steps.value = []; step.value = 0; advice.value = ''; problem.value = undefined
 }
 function tell(key: string, duration = 8500, issue?: KitSignal) {
+  if (manual.value) return
   dismiss()
   advice.value = key; problem.value = issue
   if (duration) expiry = window.setTimeout(dismiss, duration)
@@ -216,6 +224,7 @@ watch(() => props.signal, notify, { immediate: true })
 watch(dragging, value => { if (value) dismiss() })
 watch(expanded, value => {
   if (!value) return
+  manual.value = undefined
   dismiss()
   void nextTick(() => { dialog.value?.focus({ preventScroll: true }); if (!props.settings) panel.value?.focusInput() })
 }, { immediate: true })
@@ -270,14 +279,15 @@ onBeforeUnmount(() => {
       <AssistantPanel v-if="initialized || open" v-show="!settings" ref="panel" compact :hidden="!open || settings" :service="service"
         :setup-hint="setupHint ? t('kit.' + setupHint) : ''" :can-setup="canSetup" @setup="setupModel"
         :page="context" :prompt="prompt" :resume="resume" :builder-page="['Build','Pipelines','Runs','Settings'].includes(page)"
-        @consumed="prompt = ''" @busy="busy = $event" @guide="guide" />
+        @consumed="prompt = ''" @busy="busy = $event" @guide="guide" @manual="startManual" />
     </section>
     <KitPet v-if="shown" ref="pet" :anchor="home" :pinned="expanded" :end-inset="expanded ? 64 : undefined"
       :get-perches="getPerches" :reset-key="page" :height="height" :reduced="reduced" :seasonal="prefs.seasonal"
       :sleep="prefs.sleep && !busy && !advice" :dodge="prefs.dodge && !advice" :flying="prefs.flying"
       :follow="prefs.follow" :playful="prefs.playful" :aria-label="t('kit.pet')" :aria-expanded="expanded"
       :aria-controls="expanded ? 'edo-assistant-dialog' : undefined" @click="tap" @contextmenu.prevent="emit('preferences')" />
-    <KitAdvice v-if="advice" :anchor="pet?.element ?? home" :target="current?.target" :step="step" :total="steps.length"
+    <KitManualTour v-if="manual" :guide="manual" :anchor="launcher" :reduced="reduced" @close="manual = undefined" />
+    <KitAdvice v-else-if="advice" :anchor="pet?.element ?? home" :target="current?.target" :step="step" :total="steps.length"
       :model="modelAdvice" :can-setup="canSetup" @setup="setupModel"
       :title="modelAdvice ? 'Ask Kit' : current ? t('kit.tour') : title" :text="t('kit.' + advice)" :problem="!!problem" :resume="resume"
       :can-ask="!!service?.enabled && service.configured && auth.canAny(['assistant.execute'])" :reduced="reduced" @close="dismiss" @ask="investigate" @guide="guide" @advance="advance" />

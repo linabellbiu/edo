@@ -266,7 +266,7 @@ function formatTime(value: string) {
     <PageToolbar>
       <slot name="toolbar-status" />
       <a-button :loading="loading" @click="emit('refresh')"><RefreshCw :size="15" />刷新</a-button>
-      <a-button v-if="canCreate" type="primary" @click="emit('create')"><Plus :size="15" />新建</a-button>
+      <a-button data-kit-id="build-create" v-if="canCreate" type="primary" @click="emit('create')"><Plus :size="15" />新建</a-button>
     </PageToolbar>
     <a-table
       class="plan-table resource-list-table" row-key="id" size="small" table-layout="fixed"

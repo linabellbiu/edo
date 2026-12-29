@@ -718,6 +718,7 @@ onMounted(() => {
       <a-button
         v-if="active === 'roles' && canAny(['role.create'])"
         type="primary"
+        data-kit-id="role-create"
         @click="createRole"
       >
         <Plus :size="15" />创建角色

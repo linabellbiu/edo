@@ -592,7 +592,7 @@ async function openCreatedTemplate(
         <span v-if="commitError" role="status" :title="commitError">提交说明读取失败</span>
         <a-button :loading="loading" :disabled="!canRead" @click="refresh"><RefreshCw :size="15" />刷新</a-button>
         <a-button v-if="canDefaults" @click="openDefaults()">{{ t('delivery.defaults') }}</a-button>
-        <a-button v-if="canCreate" type="primary" @click="presetOpen = true">新建流水线</a-button>
+        <a-button data-kit-id="pipeline-create" v-if="canCreate" type="primary" @click="presetOpen = true">新建流水线</a-button>
       </PageToolbar>
       <a-table
         :columns="tableColumns"

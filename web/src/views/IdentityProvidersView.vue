@@ -100,7 +100,7 @@ onMounted(refresh)
     <div class="vben-card identity-providers-card">
       <PageToolbar>
         <a-button :loading="loading" @click="refresh"><RefreshCw :size="15" />{{ t('loginAuth.refresh') }}</a-button>
-        <a-button v-if="auth.canAny(['identity.create'])" type="primary" @click="create"><Plus :size="15" />{{ t('loginAuth.add') }}</a-button>
+        <a-button data-kit-id="identity-create" v-if="auth.canAny(['identity.create'])" type="primary" @click="create"><Plus :size="15" />{{ t('loginAuth.add') }}</a-button>
       </PageToolbar>
       <ResourceTable :rows="items" :columns="columns" :loading="loading">
         <template #cell-type="{ value }"><a-tag>{{ types.includes(value as ProviderType) ? t(`loginAuth.${value}`) : value }}</a-tag></template>

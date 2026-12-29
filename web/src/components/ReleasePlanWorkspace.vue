@@ -324,7 +324,7 @@ function sourceMeta(item: ReleaseGroupApplication) {
       <slot name="toolbar-status" />
       <a-tag color="processing">{{ t('applicationCard.autoRefresh') }}</a-tag>
       <a-button :loading="loading" @click="emit('refresh')"><RefreshCw :size="15" />刷新</a-button>
-      <a-button v-if="canCreate" type="primary" @click="emit('create')"><Plus :size="15" />{{ t('releasePlan.create') }}</a-button>
+      <a-button data-kit-id="release-create" v-if="canCreate" type="primary" @click="emit('create')"><Plus :size="15" />{{ t('releasePlan.create') }}</a-button>
     </PageToolbar>
     <div v-if="loading && !plans.length" class="plan-loading">
       <a-skeleton active :paragraph="{ rows: 8 }" />

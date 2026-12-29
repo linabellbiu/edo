@@ -140,12 +140,13 @@ type DetailView struct {
 }
 
 type Event struct {
-	Type     string       `json:"type"`
-	Text     string       `json:"text,omitempty"`
-	ToolName string       `json:"tool_name,omitempty"`
-	Action   *ActionView  `json:"action,omitempty"`
-	Message  *MessageView `json:"message,omitempty"`
-	Error    string       `json:"error,omitempty"`
+	Guide    *GuideSummary `json:"guide,omitempty"`
+	Type     string        `json:"type"`
+	Text     string        `json:"text,omitempty"`
+	ToolName string        `json:"tool_name,omitempty"`
+	Action   *ActionView   `json:"action,omitempty"`
+	Message  *MessageView  `json:"message,omitempty"`
+	Error    string        `json:"error,omitempty"`
 }
 
 // serviceContract 让接线与实现的签名变化在编译时立即暴露。

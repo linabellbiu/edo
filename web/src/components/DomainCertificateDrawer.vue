@@ -154,7 +154,7 @@ onBeforeUnmount(() => { window.clearInterval(timer); form.value = undefined })
     <template v-if="!form">
       <div class="certificate-toolbar">
         <a-button type="text" size="small" :disabled="busy" :aria-label="t('applicationDomain.refresh')" @click="load()"><RefreshCw :size="15"/></a-button>
-        <a-button v-if="allowed('create')" type="primary" size="small" :disabled="busy || stale" @click="edit()"><Plus :size="15"/>{{ copy('add') }}</a-button>
+        <a-button data-kit-id="cert-create" v-if="allowed('create')" type="primary" size="small" :disabled="busy || stale" @click="edit()"><Plus :size="15"/>{{ copy('add') }}</a-button>
       </div>
       <p v-if="!workspace && !error" role="status">{{ t('applicationDomain.loading') }}</p>
       <p v-else-if="workspace && !certificates.length" class="note">{{ copy('empty') }}</p>

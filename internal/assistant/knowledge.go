@@ -58,11 +58,19 @@ func (q knowledgeQuery) score(title, content, keywords string) int {
 		}
 	}
 	for _, word := range strings.Fields(keywords) {
+		length := utf8.RuneCountInString(word)
+		if length < 2 {
+			continue
+		}
 		// 英文缩写要整词命中，避免把 git 当成 digital 的检索词。
 		chinesePhrase := word[0] >= utf8.RuneSelf && strings.Contains(q.text, word)
 		if chinesePhrase || slices.Contains(q.terms, word) {
 			// 较具体的短语（如“接入独立构建机”）优先于通用词（如“构建机”）。
-			score += 8 + min(utf8.RuneCountInString(word), 8)
+			score += 8 + min(length, 8)
+			// 标题中的完整操作名应排在几个零散的通用词之前。
+			if chinesePhrase && length >= 4 && strings.Contains(title, word) {
+				score += 10
+			}
 		}
 	}
 	return score
@@ -79,7 +87,10 @@ func (t *assistantTool) knowledge(ctx context.Context, input toolInput) (any, er
 	entries := []knowledgeEntry{}
 	query := newKnowledgeQuery(text)
 	if input.Resource == "" || input.Resource == "all" || input.Resource == "manual" {
-		for _, guide := range operationGuides {
+		if manualErr != nil {
+			return nil, t.service.failure(ctx, "assistant_manual_load", manualErr, ErrDiagnosticRead)
+		}
+		for _, guide := range manuals.entries {
 			guide.score = query.score(guide.Title, guide.Content, guide.keywords)
 			if guide.score > 0 {
 				entries = append(entries, guide)

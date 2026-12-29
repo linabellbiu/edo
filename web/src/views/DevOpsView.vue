@@ -3090,7 +3090,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
       <a-select v-model:value="applicationFilter" :options="applicationFilterOptions" :aria-label="t('applicationWorkspace.filterLabel')" class="apps-status-filter" @change="persistApplicationBrowsingPreferences"/>
     </template>
     <RefreshControl :model-value="applicationRefreshMode" :refreshing="applicationManualRefreshing" :refresh-disabled="loading" :errors="resourceStatusErrors" :pending="resourceStatusPending" :labels="resourceLabels" @update:model-value="setApplicationRefreshMode" @refresh="manuallyRefreshApplications" @retry="retryResourceReads"/>
-    <a-button v-if="canCreate" type="primary" @click="create"><Plus :size="15"/>{{ t('applicationWorkspace.create') }}</a-button>
+    <a-button data-kit-id="application-create" v-if="canCreate" type="primary" @click="create"><Plus :size="15"/>{{ t('applicationWorkspace.create') }}</a-button>
   </PageToolbar>
   <ApplicationTableColumns v-if="visibleApplicationCards.length" :columns="applicationColumns" :user-id="auth.user?.id"
     :project-id="planExecutionSelectedProject" v-slot="{columns,scrollX,resize}">
@@ -3440,7 +3440,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 ><template #toolbar-status><ResourceLoadStatus :errors="resourceStatusErrors" :pending="resourceStatusPending" :labels="resourceLabels" @retry="retryResourceReads" /></template></BuildPlanWorkspace>
 <div v-else-if="props.section!=='release-plans'" class="resource-section-stack">
  <div class="vben-card resources-list-card">
-  <PageToolbar><ResourceLoadStatus :errors="resourceStatusErrors" :pending="resourceStatusPending" :labels="resourceLabels" @retry="retryResourceReads" /><a-button :loading="loading" @click="refresh"><RefreshCw :size="15"/>刷新</a-button><a-button v-if="canCreate" type="primary" @click="create"><Plus :size="15"/>新建</a-button></PageToolbar>
+  <PageToolbar><ResourceLoadStatus :errors="resourceStatusErrors" :pending="resourceStatusPending" :labels="resourceLabels" @retry="retryResourceReads" /><a-button :loading="loading" @click="refresh"><RefreshCw :size="15"/>刷新</a-button><a-button data-kit-id="resource-create" v-if="canCreate" type="primary" @click="create"><Plus :size="15"/>新建</a-button></PageToolbar>
   <ResourceTable :rows="activeRows" :columns="activeColumns" :loading="loading&&!activeRows.length" :active-row-key="activeResourceID">
    <template #cell-sync_status="{value}"><a-tag :color="value==='changed'?'warning':value==='synced'?'success':'default'">{{ value }}</a-tag></template>
    <template #cell-provider="{value}"><a-tag>{{ registryProviderLabel(value as RegistryProvider) }}</a-tag></template>
@@ -3465,7 +3465,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
  </div>
 </div>
 <div v-else-if="releaseView==='runs'" ref="runWorkspace" class="run-workspace vben-card">
-  <PageToolbar><ResourceLoadStatus :errors="resourceStatusErrors" :pending="resourceStatusPending" :labels="resourceLabels" @retry="retryResourceReads" /><a-button :loading="loading" @click="refresh"><RefreshCw :size="15"/>刷新</a-button><a-button v-if="props.section==='release-plans'&&releaseView==='runs'&&auth.canAny(['pipeline_run.execute'])&&auth.canAny(['application.read'])" type="primary" :disabled="saving" @click="openManualPicker">{{ t('manualRun.execute') }}</a-button></PageToolbar>
+  <PageToolbar><ResourceLoadStatus :errors="resourceStatusErrors" :pending="resourceStatusPending" :labels="resourceLabels" @retry="retryResourceReads" /><a-button :loading="loading" @click="refresh"><RefreshCw :size="15"/>刷新</a-button><a-button data-kit-id="run-manual" v-if="props.section==='release-plans'&&releaseView==='runs'&&auth.canAny(['pipeline_run.execute'])&&auth.canAny(['application.read'])" type="primary" :disabled="saving" @click="openManualPicker">{{ t('manualRun.execute') }}</a-button></PageToolbar>
   <div v-if="runScopeActive" class="run-scope-bar">
     <span class="edo-meta" role="group" aria-label="仅显示所选范围">
       <span v-if="runScopeApplicationName" class="edo-tag"><Boxes :size="13" role="img" aria-label="应用"/>{{ runScopeApplicationName }}</span>
@@ -3473,7 +3473,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
     </span>
     <a-button type="link" size="small" @click="clearRunScope">查看全部记录</a-button>
   </div>
-  <div class="run-filter-toolbar">
+  <div class="run-filter-toolbar" data-kit-id="run-filters">
     <label>状态<a-select :value="runFilters.status" aria-label="运行状态" :options="[{value:'',label:'全部状态'},{value:'succeeded',label:'成功'},{value:'failed',label:'失败'}]" @change="(value: unknown)=>changeRunFilters({status:value as PipelineRunFilters['status']})" /></label>
     <label>时间<a-range-picker :value="runDateRange" value-format="YYYY-MM-DD" :placeholder="['开始日期','结束日期']" aria-label="运行时间范围" @change="changeRunDates" /></label>
     <label>排序<a-select :value="runFilters.order" aria-label="运行记录排序" :options="[{value:'desc',label:'最新在前'},{value:'asc',label:'最早在前'}]" @change="(value: unknown)=>changeRunFilters({order:value as PipelineRunFilters['order']})" /></label>
@@ -3624,7 +3624,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 </template>
 <a-drawer :open="formOpen" :title="formSection==='image-registries' ? t(editingID?'registryEdit.title':'resourceCreate.image-registries') : creatingApplicationRepository?t('applicationForm.createRepository'):createOnly?t('resourceCreate.'+props.section):props.section==='applications'?(editingID?'编辑应用':'创建应用'):(editingID?'编辑配置':'新建配置')" width="min(700px, 100vw)" :closable="!saving&&!testing" :mask-closable="!saving&&!testing" :keyboard="!saving&&!testing" @close="closeForm"><a-form layout="vertical">
 <template v-if="formSection==='applications'">
- <section class="application-form-section">
+ <section class="application-form-section" data-kit-id="application-info">
   <header><strong>应用信息</strong></header>
   <div class="form-grid">
    <a-form-item label="应用名称" required><a-input v-model:value="appForm.name" :maxlength="128" placeholder="例如 order_service"/><small class="field-hint">应用名同时作为镜像仓库名；以小写英文字母开头，仅使用小写英文字母和单个下划线。</small></a-form-item>
@@ -3639,7 +3639,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
    </a-form-item>
   </div>
  </section>
- <section class="application-form-section application-workflow-association" :aria-label="editingID?'已关联流水线':'关联流水线'">
+ <section class="application-form-section application-workflow-association" data-kit-id="application-workflows" :aria-label="editingID?'已关联流水线':'关联流水线'">
   <header>
    <div><strong class="workflow-association-heading">{{ editingID?'已关联流水线':'关联流水线' }}<span v-if="editingID&&editingApplication?.workflows" class="workflow-association-count">{{editingApplication.workflows.length}} 条</span></strong></div>
    <a-button v-if="editingID&&!workflowPickerOpen&&!selectedWorkflowTemplateID&&auth.canAny(['workflow.read'])&&auth.canAny(['workflow.create'])" type="link" size="small" :disabled="saving||testing" @click="openWorkflowPicker"><Plus :size="15"/>添加流水线</a-button>

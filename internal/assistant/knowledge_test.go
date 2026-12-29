@@ -25,6 +25,12 @@ func TestManualKnowledgeRecognizesQuestionsAndProvidesMenuPaths(t *testing.T) {
 		{name: "monitor", query: "怎么查平台的系统日志和监控？", id: "monitor", path: "/system-monitor"},
 		{name: "pod", query: "K8S的Pod一直CrashLoopBackOff", id: "kubernetes", path: "/kubernetes?view=workloads"},
 		{name: "registry", query: "ImagePullBackOff 是什么原因", id: "registries", path: "/image-registries"},
+		{name: "pipeline", query: "怎么创建流水线", id: "pipeline", path: "/pipeline-plans"},
+		{name: "roles", query: "如何创建角色并选择权限", id: "roles", path: "/access?view=roles"},
+		{name: "cert", query: "本地证书怎么自动续期", id: "domain_certificates", path: "/domains"},
+		{name: "approval", query: "发布计划审批怎么操作", id: "approval", path: "/release-plans?view=runs"},
+		{name: "login", query: "暂时无法读取登录状态", id: "login", path: "/"},
+		{name: "repository token", query: "Gitee 私有仓库怎么接入", id: "repositories", path: "/repositories"},
 		{name: "no match", query: "digital"},
 	}
 	for _, test := range tests {
@@ -43,7 +49,10 @@ func TestManualKnowledgeRecognizesQuestionsAndProvidesMenuPaths(t *testing.T) {
 				return
 			}
 			if len(entries) == 0 || entries[0].ID != test.id || entries[0].Path != test.path {
-				t.Fatalf("手册命中或入口不正确: %+v", entries)
+				if len(entries) == 0 {
+					t.Fatalf("未命中手册 %s", test.id)
+				}
+				t.Fatalf("希望命中 %s %s，实际命中 %s %s", test.id, test.path, entries[0].ID, entries[0].Path)
 			}
 		})
 	}

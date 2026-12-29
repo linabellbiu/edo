@@ -138,7 +138,7 @@ onBeforeUnmount(() => {
       </div>
       <div class="monitor-toolbar-actions">
         <span v-if="metrics" class="metrics-time">{{ new Date(metrics.collected_at).toLocaleTimeString(locale, { hour12: false }) }}</span>
-        <a-button :loading="manualLoading" @click="refresh(true)"><RefreshCw :size="15" />{{ t('systemMonitor.history.refresh') }}</a-button>
+        <a-button data-kit-id="monitor-refresh" :loading="manualLoading" @click="refresh(true)"><RefreshCw :size="15" />{{ t('systemMonitor.history.refresh') }}</a-button>
       </div>
     </div>
     <a-alert v-if="historyError" type="warning" show-icon :message="historyError" class="metric-alert"><template #action><a-button size="small" @click="refresh(true, true)">{{ t('systemMonitor.history.retry') }}</a-button></template></a-alert>

@@ -1,17 +1,23 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch, type CSSProperties } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowRight, X } from 'lucide-vue-next'
+import { ArrowRight, ArrowUpDown, X } from 'lucide-vue-next'
 
 const props = defineProps<{
   anchor?: HTMLElement; target?: HTMLElement; title: string; text: string; problem: boolean
   step: number; total: number; canAsk: boolean; resume: boolean; reduced: boolean
-  model?: boolean; canSetup?: boolean
+  model?: boolean; canSetup?: boolean; manual?: boolean
 }>()
 const emit = defineEmits<{ close: []; guide: []; ask: []; setup: []; advance: [change: number] }>()
 const { t } = useI18n()
 const bubble = ref<HTMLElement>(), style = ref<CSSProperties>({ visibility: 'hidden' }), highlight = ref<CSSProperties>()
 let frame = 0
+const edge = ref<'top' | 'bottom'>()
+function moveHint() {
+  edge.value = (bubble.value?.getBoundingClientRect().top ?? 0) < innerHeight / 2 ? 'bottom' : 'top'
+  queue()
+}
+watch(() => props.step, () => { edge.value = undefined; queue() })
 const bound = (v: number, max: number) => Math.max(8, Math.min(v, max - 8))
 function position() {
   const box = bubble.value, anchor = props.anchor
@@ -42,6 +48,15 @@ function position() {
     else if (Math.max(target.bottom, a.bottom) + h + 20 < innerHeight) top = Math.max(target.bottom, a.bottom) + 12
     else if (target.top >= h + 20) top = target.top - h - 12
     else if (props.model && target.bottom + h + 20 <= innerHeight) top = target.bottom + 12
+  }
+  if (props.manual) {
+    // 在窄屏抽屉里给输入区和固定操作栏留出空间，用户也可以手动移开提示。
+    if (innerWidth < 640 && target) {
+      const bottom = innerHeight - h - 76
+      if (target.bottom + 10 < bottom) top = bottom
+      else if (target.top > h + 20) top = 8
+    }
+    if (edge.value) top = edge.value === 'top' ? 8 : bound(innerHeight - h - 76, innerHeight - h)
   }
   style.value = { left: left + 'px', top: top + 'px' }
   if (props.model) {
@@ -74,13 +89,15 @@ onBeforeUnmount(() => { cancelAnimationFrame(frame); window.removeEventListener(
 </script>
 
 <template>
-  <div v-if="highlight" class="kit-highlight" :style="highlight" />
-  <aside ref="bubble" :style="style" class="kit-advice" :class="{ reduced, model }" :aria-label="title">
+  <div v-if="highlight" class="kit-highlight" :class="{ manual }" :style="highlight" />
+  <aside ref="bubble" :style="style" class="kit-advice" :class="{ reduced, model, manual }" :aria-label="title">
     <div class="advice-body">
       <header><strong>{{ title }}</strong><span v-if="total">{{ step + 1 }} / {{ total }}</span>
+        <button v-if="manual" type="button" :aria-label="t('kit.moveManual')" :title="t('kit.moveManual')" @click="moveHint"><ArrowUpDown :size="14" /></button>
         <button type="button" :aria-label="t('kit.dismiss')" @click="emit('close')"><X :size="15" /></button>
       </header>
       <p aria-live="polite">{{ text }}</p>
+      <slot />
       <footer v-if="total">
         <button v-if="step" type="button" @click="emit('advance', -1)">{{ t('kit.prev') }}</button>
         <button type="button" @click="emit('advance', 1)">
@@ -100,6 +117,12 @@ onBeforeUnmount(() => { cancelAnimationFrame(frame); window.removeEventListener(
 </template>
 
 <style scoped>
+.kit-highlight.manual{z-index:1101}
+.kit-advice.manual{z-index:1102}
+.manual header span{white-space:nowrap}
+.manual header button:first-of-type{margin-left:auto}
+.manual header button:last-child{margin-left:0}
+.manual header strong{line-height:1.35}
 .kit-highlight{position:fixed;z-index:949;border-radius:8px;pointer-events:none;outline:2px solid var(--kit-accent);box-shadow:0 0 0 6px color-mix(in srgb,var(--kit-accent) 15%,transparent)}
 .kit-advice{position:fixed;z-index:954;width:min(278px,calc(100vw - 16px));max-height:calc(100dvh - 16px);overflow:auto;padding:12px 14px;background:var(--edo-surface);border:1px solid var(--edo-border);border-radius:15px;box-shadow:0 4px 24px rgba(23,26,36,.14);font-size:13px;line-height:1.6}
 .kit-advice:not(.reduced){animation:kit-hint .2s ease-out}

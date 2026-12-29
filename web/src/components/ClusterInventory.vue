@@ -172,8 +172,8 @@ onBeforeUnmount(() => { mounted = false })
         </div>
         <div class="cluster-toolbar-actions">
           <a-button :disabled="loading || connectionPending" :class="{ 'is-busy': refreshing || connectionPending }" :aria-busy="refreshing || connectionPending" @click="emit('refresh', true);refreshConnections()"><RefreshCw :size="15" aria-hidden="true" />刷新</a-button>
-          <a-button v-if="canCreateK3s" @click="emit('provision')"><Plus :size="15" />创建集群</a-button>
-          <a-button v-if="auth.canAny(['cluster.create'])" type="primary" :disabled="Boolean(error)" @click="openCreate"><Link2 :size="15" />接入集群</a-button>
+          <a-button data-kit-id="cluster-create" v-if="canCreateK3s" @click="emit('provision')"><Plus :size="15" />创建集群</a-button>
+          <a-button data-kit-id="cluster-connect" v-if="auth.canAny(['cluster.create'])" type="primary" :disabled="Boolean(error)" @click="openCreate"><Link2 :size="15" />接入集群</a-button>
         </div>
       </header>
       <a-alert v-if="error" class="cluster-load-error" type="error" show-icon message="集群列表加载失败" :description="error"><template #action><a-button size="small" @click="emit('refresh')">重试</a-button></template></a-alert>

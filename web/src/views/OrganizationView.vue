@@ -781,7 +781,7 @@ onMounted(load)
    <div v-if="!canReadDepartments||canAddUserToDepartment(selected)||canCreateUserInDepartment(selected)" class="directory-member-actions">
     <a-button v-if="!canReadDepartments" :loading="loading||membersLoading" @click="load"><RefreshCw :size="15" aria-hidden="true"/>{{t('workspace.refresh')}}</a-button>
     <a-button v-if="canAddUserToDepartment(selected)" class="edo-button-soft" :disabled="loading||saving" @click="openAddUser(selected?.id||'')"><UserPlus :size="15" aria-hidden="true"/>{{t('workspace.addUser')}}</a-button>
-    <a-button v-if="canCreateUserInDepartment(selected)" type="primary" :disabled="loading||saving" @click="openCreateUser(selected?.id||'')"><Plus :size="15" aria-hidden="true"/>{{t('workspace.createUser')}}</a-button>
+    <a-button data-kit-id="user-create" v-if="canCreateUserInDepartment(selected)" type="primary" :disabled="loading||saving" @click="openCreateUser(selected?.id||'')"><Plus :size="15" aria-hidden="true"/>{{t('workspace.createUser')}}</a-button>
    </div>
   </div>
   <div v-if="!memberDirectoryAllowed" class="directory-message"><a-alert :message="t('workspace.memberAccessDenied')" type="info" show-icon/></div>

@@ -39,10 +39,23 @@ export interface AssistantAction {
   result?: { pipeline_run_id?: string; application_id?: string; workflow_id?: string; message?: string }
 }
 export interface AssistantDetail { conversation: AssistantConversation; messages: AssistantMessage[]; actions: AssistantAction[] }
+export interface GuideSummary { id: string; title: string; path: string; keywords: string }
+export interface AssistantGuide extends GuideSummary {
+  steps: Array<{ target: string; path?: string; text: string }>
+  problems: string[]
+  verification: string
+}
+export async function listAssistantGuides(signal: AbortSignal): Promise<GuideSummary[]> {
+  return (await client.get('/assistant/guides', { signal })).data
+}
+export async function getAssistantGuide(id: string, signal: AbortSignal): Promise<AssistantGuide> {
+  return (await client.get('/assistant/guides/' + encodeURIComponent(id), { signal })).data
+}
 export interface AssistantEvent {
   type: 'start' | 'delta' | 'tool_start' | 'tool_end' | 'action_proposed' | 'done' | 'error'
   text?: string
   tool_name?: string
+  guide?: GuideSummary
   action?: AssistantAction
   message?: AssistantMessage
   error?: string

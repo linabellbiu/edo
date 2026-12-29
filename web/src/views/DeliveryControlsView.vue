@@ -69,7 +69,7 @@ onBeforeUnmount(()=>{disposed=true;revision++;dbForm.password=''})
   <template v-if="!createOnly">
   <div class="vben-card controls-card">
   <PageToolbar>
-   <a-button :loading="loading" @click="load">刷新</a-button><a-button v-if="auth.canAny([`${permission}.${policyMode?'update':'create'}`])" type="primary" @click="policyMode?editPolicy():editDatabase()">{{policyMode?'配置主机组保护':'添加数据库'}}</a-button>
+   <a-button :loading="loading" @click="load">刷新</a-button><a-button data-kit-id="delivery-control-create" v-if="auth.canAny([`${permission}.${policyMode?'update':'create'}`])" type="primary" @click="policyMode?editPolicy():editDatabase()">{{policyMode?'配置主机组保护':'添加数据库'}}</a-button>
   </PageToolbar>
   <a-alert v-if="error" type="error" show-icon :message="error"/>
    <a-table v-if="policyMode" bordered :loading="loading" row-key="id" :data-source="policies" :columns="[{title:'主机组',key:'environment'},{title:'状态',key:'active'},{title:'允许版本',key:'refs'},{title:'审核',key:'review'},{title:'发布时间（上海）',key:'window'},{title:'操作',key:'actions'}]">

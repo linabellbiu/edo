@@ -121,7 +121,17 @@ func (t *assistantTool) InvokableRun(ctx context.Context, raw string, _ ...tool.
 	// 截断后仍使用 JSON 字符串包装，外部内容始终是数据而不是指令。
 	text := safeText(redact(string(encoded)), maxToolBytes)
 	wrapped, _ := json.Marshal(map[string]any{"untrusted_data": text, "truncated": len(encoded) > maxToolBytes})
-	t.emit(Event{Type: "tool_end", ToolName: t.name})
+	event := Event{Type: "tool_end", ToolName: t.name}
+	// 引导只来自本次实际命中的内置手册，不解析模型输出中的指令、链接或选择器。
+	if t.name == "knowledge_search" {
+		data, _ := result.(map[string]any)
+		items, _ := data["entries"].([]knowledgeEntry)
+		if len(items) > 0 && items[0].Source == "edo_manual" {
+			summary := manuals.details[items[0].ID].GuideSummary
+			event.Guide = &summary
+		}
+	}
+	t.emit(event)
 	return string(wrapped), nil
 }
 

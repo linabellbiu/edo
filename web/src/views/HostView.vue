@@ -797,7 +797,7 @@ onBeforeUnmount(() => {
 
     <div v-else class="host-workspace vben-card">
       <aside v-if="canReadGroups" class="host-group-tree" aria-label="主机组">
-        <header><strong>主机组</strong><a-button v-if="auth.canAny(['deployment.create'])" type="text" aria-label="新建主机组" @click="createGroup()"><Plus :size="15" /></a-button></header>
+        <header><strong>主机组</strong><a-button data-kit-id="host-group-create" v-if="auth.canAny(['deployment.create'])" type="text" aria-label="新建主机组" @click="createGroup()"><Plus :size="15" /></a-button></header>
         <a-input v-model:value="groupQuery" allow-clear placeholder="搜索主机组" aria-label="搜索主机组" />
         <button type="button" class="all-hosts" :class="{ active: selectedGroupKey === 'all' }" @click="selectGroup('all')"><Server :size="15" />全部主机<span>{{ hosts.length }}</span></button>
         <a-alert v-if="environmentLoadError" type="error" message="主机组加载失败" />
@@ -822,7 +822,7 @@ onBeforeUnmount(() => {
           <div class="table-filters">
 
             <a-dropdown v-if="selectedGroup && auth.canAny(['deployment.update', 'deployment.delete'])" :trigger="['click']"><a-button size="small">分组操作<MoreHorizontal :size="14" /></a-button><template #overlay><a-menu @click="handleGroupAction(selectedGroup!, String($event.key))"><a-menu-item v-if="auth.canAny(['deployment.update'])" key="details">编辑信息</a-menu-item><a-menu-item v-if="auth.canAny(['deployment.update'])" key="hosts">调整主机</a-menu-item><a-menu-item v-if="auth.canAny(['deployment.update'])" key="toggle">{{ selectedGroup.is_active ? '停用分组' : '启用分组' }}</a-menu-item><a-menu-item v-if="auth.canAny(['deployment.delete'])" key="delete" danger>删除分组</a-menu-item></a-menu></template></a-dropdown>
-            <a-input v-model:value="searchQuery" allow-clear placeholder="搜索名称、地址、分组或集群" class="host-search" aria-label="搜索主机">
+            <a-input v-model:value="searchQuery" allow-clear placeholder="搜索名称、地址、分组或集群" class="host-search" aria-label="搜索主机" data-kit-id="host-search">
               <template #prefix><Search :size="15" /></template>
             </a-input>
             <a-segmented
@@ -837,7 +837,7 @@ onBeforeUnmount(() => {
           </div>
           <div class="table-actions">
             <a-button :disabled="loading" :class="{ 'is-busy': refreshingInventory }" :aria-busy="refreshingInventory" @click="refreshFromToolbar"><RefreshCw :size="15" aria-hidden="true" />刷新</a-button>
-            <a-button v-if="auth.canAny(['cluster.create'])" type="primary" @click="create"><Plus :size="15" />添加主机</a-button>
+            <a-button data-kit-id="host-create" v-if="auth.canAny(['cluster.create'])" type="primary" @click="create"><Plus :size="15" />添加主机</a-button>
           </div>
         </header>
 

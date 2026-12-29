@@ -913,7 +913,7 @@ onBeforeUnmount(() => { disposed = true; resetMutation(); reset(); window.remove
       <PageToolbar>
         <a-button v-if="canDefaults" @click="openDefaults()">{{ t('delivery.defaults') }}</a-button>
         <a-button :loading="loading" @click="refresh"><RefreshCw :size="15" />刷新</a-button>
-        <a-button v-if="canCreate" type="primary" @click="create"><Plus :size="15" />新建部署方案</a-button>
+        <a-button data-kit-id="deployment-create" v-if="canCreate" type="primary" @click="create"><Plus :size="15" />新建部署方案</a-button>
       </PageToolbar>
       <a-table
         class="plan-table resource-list-table" row-key="id" size="small" table-layout="fixed" :columns="planColumns" :data-source="plans"

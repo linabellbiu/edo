@@ -388,7 +388,7 @@ onBeforeUnmount(() => { disposed = true; generation++; revision++; listControlle
     <div class="vben-card variables-card">
     <PageToolbar>
       <a-button :loading="loading" :title="refreshError || undefined" :aria-label="refreshError ? `重试。${refreshError}` : undefined" @click="load"><RefreshCw :size="15"/>{{ refreshError ? '重试' : '刷新' }}</a-button>
-      <a-button v-if="can('create')" type="primary" :disabled="groupPending" @click="edit()"><Plus :size="15"/>{{ addButtonLabel }}</a-button>
+      <a-button data-kit-id="variable-create" v-if="can('create')" type="primary" :disabled="groupPending" @click="edit()"><Plus :size="15"/>{{ addButtonLabel }}</a-button>
     </PageToolbar>
     <a-alert v-if="error" type="error" show-icon :message="error"/>
     <div v-if="embedded" class="variable-filters card-filters">

@@ -187,7 +187,7 @@ onBeforeUnmount(() => {
         <span v-if="conflict || error" role="alert">{{ conflict ? "设置已变更，请刷新后重试" : error }}</span>
       </template>
       <a-button :loading="loading" :disabled="saving || editing" @click="load()"><RefreshCw :size="14" />{{ dirty ? "放弃更改并刷新" : "刷新" }}</a-button>
-      <a-button v-if="editable" type="primary" :disabled="!state || saving || dirty || conflict" @click="edit()"><Plus :size="14" />添加构建机</a-button>
+      <a-button data-kit-id="agent-create" v-if="editable" type="primary" :disabled="!state || saving || dirty || conflict" @click="edit()"><Plus :size="14" />添加构建机</a-button>
     </PageToolbar>
     <a-table v-if="state" size="small" :data-source="state.nodes" row-key="id" :pagination="false" :scroll="{ x: 730 }">
       <a-table-column title="构建机" key="name">

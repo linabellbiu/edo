@@ -45,6 +45,8 @@ func registerAssistantRoutes(protected *gin.RouterGroup, deps Dependencies) {
 	chat := protected.Group("/assistant", available, requirePermission(deps.Access, deps.Logger, access.PermissionAssistantRead))
 	chat.GET("/status", h.status)
 	chat.GET("/capabilities", h.capabilities)
+	chat.GET("/guides", h.guides)
+	chat.GET("/guides/:id", h.guides)
 	chat.GET("/conversations", h.list)
 	chat.POST("/conversations", requirePermission(deps.Access, deps.Logger, access.PermissionAssistantExecute), h.create)
 	chat.GET("/conversations/:id", h.detail)
@@ -64,6 +66,8 @@ func assistantHTTPError(err error) (int, string, string) {
 	switch {
 	case errors.Is(err, assistant.ErrForbidden):
 		status, code, message = http.StatusForbidden, "assistant_denied", assistant.ErrForbidden.Error()
+	case errors.Is(err, assistant.ErrGuideNotFound):
+		status, code, message = http.StatusNotFound, "assistant_guide_not_found", assistant.ErrGuideNotFound.Error()
 	case errors.Is(err, assistant.ErrNotFound):
 		status, code, message = http.StatusNotFound, "assistant_not_found", assistant.ErrNotFound.Error()
 	case errors.Is(err, assistant.ErrInvalidInput):
@@ -163,6 +167,16 @@ func (h assistantHandler) capabilities(c *gin.Context) {
 	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{"capabilities": items})
+}
+
+func (h assistantHandler) guides(c *gin.Context) {
+	result, err := assistant.Manual(c.Param("id"))
+	if err != nil {
+		h.fail(c, "assistant_manual", err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, result)
 }
 
 func (h assistantHandler) list(c *gin.Context) {
