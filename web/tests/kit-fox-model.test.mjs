@@ -366,6 +366,30 @@ test('闲置时有单独的耳动、自然眨眼、先看再转头、呼吸和�
   assert.ok(curled.distanceTo(at('tail5')) > .25)
 })
 
+test('空闲时两轮摆尾经过中线也保持连续，动作间歇降频，抚摸再提帧', async t => {
+  const { update, at } = await sampleFox(t)
+  const tick = (pose = 'idle', pet = 0) => update(pose, 'left', false, false, 0, 0, 1 / 60, 0, pet, true)
+  let last, fastest = 0, resting = 0
+  for (let i = 1; i <= 11 * 60; i++) {
+    const fps = tick()
+    const phase = i / 60 % 6.86
+    const tip = at('tail5').project(camera)
+    if (phase >= 1.72 && phase < 3.93) {
+      assert.equal(fps, 60)
+      // 常规尺寸画布的屏幕投影，保留摆幅，同时限制尾尖单帧跳动。
+      fastest = Math.max(fastest, Math.hypot((tip.x - last.x) * 68.33, (tip.y - last.y) * 75.17))
+    }
+    if (fps === 20) resting++
+    last = tip
+  }
+  assert.ok(fastest > .9 && fastest < 2.3)
+  assert.ok(resting > 60)
+  assert.equal(tick('rest', 1), 60)
+  assert.equal(tick('sleep'), 30)
+  for (let i = 0; i < 150; i++) tick('sleep')
+  assert.equal(tick('sleep'), 10)
+})
+
 test('空闲动作交替并保留停顿，不同顺序都有理毛和伸懒腰，单眨和连眨都有', () => {
   const watch = (r) => {
     const sample = idle.createFoxIdle(() => r)

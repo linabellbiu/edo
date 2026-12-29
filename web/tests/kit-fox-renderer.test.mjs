@@ -36,8 +36,45 @@ test('短绒按画布像素采样，限制高倍缩放占用，重复绘制复�
   assert.equal(released, 2)
 })
 
-test('静坐和熟睡降频，起跳立即唤醒，隐藏页面、丢失上下文和卸载后都停绘', async () => {
+test('接触影跟随前爪和尾部高度，抬爪单独淡出，不增加绘制次数', () => {
+  const camera = new three.OrthographicCamera(-3, 3, 5.1, -1.5, .1, 30)
+  const scene = new three.Scene()
+  const bone = (x, y) => {
+    const b = new three.Bone()
+    b.position.set(x, y, 0)
+    scene.add(b)
+    return b
+  }
+  const contacts = {
+    front: [bone(-.5, 0), bone(.3, .15)], rear: [bone(-.8, .16), bone(.7, .16)], tail: bone(1.3, 1.5),
+  }
+  const draws = []
+  const pass = createFoxPass({ setRenderTarget() {}, render(o) { o.updateMatrixWorld(); draws.push(o) } })
+  pass.render(scene, camera, contacts)
+  const { grounded, front, rear, tail } = draws[1].material.uniforms
+  assert.ok(grounded.value && front.value[0].y < front.value[1].y)
+  assert.equal(front.value[0].z, 1)
+  assert.equal(tail.value.z, 0)
+  contacts.front[0].position.y = .34
+  pass.render(scene, camera, contacts)
+  assert.ok(front.value[0].z > 0 && front.value[0].z < 1)
+  contacts.front[0].position.y = 1
+  contacts.tail.position.y = .58
+  pass.render(scene, camera, contacts)
+  assert.equal(front.value[0].z, 0)
+  assert.equal(front.value[1].z, 1)
+  assert.equal(rear.value[0].z, 1)
+  assert.equal(tail.value.z, 1)
+  pass.render(scene, camera)
+  assert.equal(grounded.value, false)
+  assert.equal(draws.length, 8)
+  pass.dispose()
+})
+
+test('静坐和熟睡降频，高刷屏连续摆尾，起跳立即唤醒，隐藏、丢失上下文和卸载后停绘', async () => {
   let now = 0, id = 0, draws = 0, releases = 0
+  let fps = 20, shadow
+  const contacts = {}
   const frames = new Map(), timers = new Map(), visible = []
   const document = Object.assign(new EventTarget(), { hidden: false })
   const window = Object.assign(new EventTarget(), {
@@ -57,18 +94,20 @@ test('静坐和熟睡降频，起跳立即唤醒，隐藏页面、丢失上下�
       async parseAsync() { return {} }
     } },
     './kitFoxModel': { createKitFox: () => ({
-      root: new three.Group(), head: new three.Group(), update: () => false, dispose() { ++releases },
+      root: new three.Group(), head: new three.Group(), contacts, update: () => fps, dispose() { ++releases },
     }) },
-    './kitFoxPass': { createFoxPass: () => ({ resize() {}, render() { ++draws }, dispose() { ++releases } }) },
+    './kitFoxPass': { createFoxPass: () => ({
+      resize() {}, render(scene, camera, support) { shadow = support; ++draws }, dispose() { ++releases },
+    }) },
     './kitFoxRig': { createFoxCamera: () => new three.OrthographicCamera() },
     './kitFoxIdle': loadFrontend('../src/components/companion/kitFoxIdle.ts'),
   }, globals)
   const options = { pose: 'idle', reduced: false }
   const view = await mountKitFox(canvas, options, new AbortController().signal, v => visible.push(v))
-  function tick(count) {
+  function tick(count, hz = 60) {
     const before = draws
     for (let i = 0; i < count; ++i) {
-      now += 1000 / 60
+      now += 1000 / hz
       for (const [key, timer] of timers) if (timer.due <= now && timers.delete(key)) timer.fn()
       for (const [key, fn] of [...frames]) if (frames.delete(key)) fn(now)
     }
@@ -76,13 +115,37 @@ test('静坐和熟睡降频，起跳立即唤醒，隐藏页面、丢失上下�
   }
   assert.equal(tick(60), 20)
   assert.deepEqual(visible, [true])
+  assert.equal(shadow, contacts)
+  fps = 60
+  assert.equal(tick(60), 60)
+  assert.equal(tick(90, 90), 60)
+  assert.equal(tick(120, 120), 60)
+  assert.equal(tick(144, 144), 60)
+  now += 450
+  assert.equal(tick(2, 120), 1, '长帧后不追绘错过的动作')
+  options.pose = 'drag'
+  view.request()
+  assert.equal(tick(1), 1)
+  assert.equal(shadow, undefined)
   options.pose = 'jump'
   view.request()
   assert.equal(tick(60), 60)
+  assert.equal(shadow, undefined)
   options.pose = 'sleep'
+  fps = 10
   view.request()
   tick(180)
   assert.equal(tick(60), 10)
+  assert.equal(shadow, contacts)
+  assert.equal(tick(1), 1)
+  assert.equal(timers.size, 1)
+  assert.equal(frames.size, 0)
+  options.pose = 'jump'
+  fps = 60
+  view.request()
+  assert.equal(timers.size, 0)
+  assert.equal(tick(1), 1)
+  assert.equal(shadow, undefined)
   document.hidden = true
   document.dispatchEvent(new Event('visibilitychange'))
   view.request()

@@ -48,8 +48,7 @@ function start(canvas: HTMLCanvasElement, context: WebGL2RenderingContext, optio
   rim.position.set(3, 4, -5)
   scene.add(model.root, sun, rim, new HemisphereLight(new Color('#fffaff'), new Color('#ffdfd3'), 1.86))
   const pointer = createFoxPointer(), face = new Vector3()
-  let frame = 0, timer = 0, lastTime = 0, sleepingSince = 0, lost = false, shown = false
-  let lastPose: Pose | undefined, animated = false
+  let frame = 0, timer = 0, lastTime = 0, nextTime = 0, lost = false, shown = false
   let width = canvas.clientWidth, height = canvas.clientHeight
   function fit() {
     if (pass.resize(width, height, window.devicePixelRatio || 1)) request()
@@ -61,31 +60,32 @@ function start(canvas: HTMLCanvasElement, context: WebGL2RenderingContext, optio
   })
   function request() {
     if (timer) { clearTimeout(timer); timer = 0 }
+    nextTime = 0
+    schedule()
+  }
+  function schedule() {
     if (!frame && !document.hidden && !lost) frame = requestAnimationFrame(render)
   }
   function render(now: number) {
-    frame = 0
+    frame = timer = 0
     if (document.hidden || lost) return
+    if (now + 3 < nextTime) { schedule(); return }
     const { pose, facing, seasonal, reduced, follow, playful } = options
-    const dt = now - lastTime
-    sleepingSince = pose === 'sleep' ? sleepingSince || now : 0
-    // 哈欠和趴下要连贯，睡稳后再降低帧率。
-    const asleep = sleepingSince && now - sleepingSince > 2300
-    const calm = pose === 'idle' || pose === 'rest'
-    const fps = asleep ? 10 : calm && !animated ? 20 : calm || pose === 'sleep' ? 30 : 60
-    if (!reduced && lastPose === pose && dt < 1000 / fps - 1) { request(); return }
-    lastPose = pose
+    const dt = lastTime ? now - lastTime : 0
     lastTime = now
     const { x, y, near, pet } = pointer.sample(now, !!follow && !reduced, !!playful && !reduced)
-    animated = model.update(pose, facing, seasonal, reduced, x, y, dt / 1000, near, pet, options.perched, options)
-    pass.render(scene, camera)
+    const fps = model.update(pose, facing, seasonal, reduced, x, y, dt / 1000, near, pet, options.perched, options)
+    pass.render(scene, camera, pose === 'jump' || pose === 'drag' ? undefined : model.contacts)
     if (!shown) { shown = true; show(true) }
     // 直接取这一帧头部投影。俯身、转向、趴下时，抚摸区域也跟着移动。
     face.setFromMatrixPosition(model.head.matrixWorld).project(camera)
     if (reduced) return
-    // 空闲和熟睡时不必每次刷新屏幕都唤醒。动作切换由 request 立即打断等待。
-    if (fps <= 20 && !animated) timer = window.setTimeout(request, 1000 / fps - 20)
-    else request()
+    // 沿用计划时刻，避免高刷屏逐帧丢掉余量。错过整帧时跳过积压，按真实时间更新姿势。
+    const interval = 1000 / fps
+    nextTime = (nextTime && now - nextTime < interval ? nextTime : now) + interval
+    // 慢摆也跟随屏幕刷新，避免定时器合并引起长停顿。仅熟睡时用定时器减少唤醒。
+    if (fps === 10) timer = window.setTimeout(schedule, Math.max(0, nextTime - now - 20))
+    else schedule()
   }
   function look(event: PointerEvent) {
     if ((!options.follow && !options.playful) || options.reduced || document.hidden || event.pointerType === 'touch') return
@@ -102,7 +102,7 @@ function start(canvas: HTMLCanvasElement, context: WebGL2RenderingContext, optio
     clearTimeout(timer)
     cancelAnimationFrame(frame)
     timer = frame = 0
-    lastPose = undefined
+    lastTime = nextTime = 0
     reset()
   }
   function visibility() { if (document.hidden) pause(); else request() }

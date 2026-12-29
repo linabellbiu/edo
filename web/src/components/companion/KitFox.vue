@@ -50,7 +50,7 @@ onBeforeUnmount(() => { controller.abort(); view?.dispose() })
       <ellipse v-for="(p, i) in trail" :key="i" :transform="`translate(${p.x} ${p.y}) rotate(${p.angle})`"
         :rx="p.length / 2" :ry="p.thickness / 2" :fill="`url(#${streak})`" :opacity="p.opacity" />
     </svg>
-    <span v-if="!['jump', 'drag'].includes(pose)" class="fox-shadow" />
+    <span v-if="!ready && !['jump', 'drag'].includes(pose)" class="fox-shadow" />
     <img v-if="!ready" :src="poster" alt="" draggable="false" :class="{ mirror: facing === 'right' }" />
     <canvas v-if="!fallback" ref="canvas" class="fox-model" :style="{ visibility: ready ? 'visible' : 'hidden' }" />
   </span>
@@ -63,5 +63,5 @@ canvas{top:calc(-100% * 5 / 12);height:calc(100% * 11 / 6)}
 .mirror{transform:scaleX(-1)}
 .jump-trail{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
 @media (prefers-reduced-motion: reduce){.jump-trail{display:none}}
-.fox-shadow{position:absolute;left:18%;width:64%;height:10%;bottom:-3%;background:radial-gradient(ellipse,#58240f4d,transparent 70%)}
+.fox-shadow{position:absolute;left:6%;width:84%;height:16%;bottom:-8%;background:radial-gradient(ellipse,#33191170,#36251936 44%,transparent 71%)}
 </style>

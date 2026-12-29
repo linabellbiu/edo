@@ -17,6 +17,7 @@ function flick(t: number) {
 }
 
 const durations = { listen: 2.54, sniff: 1.24, groom: 2.42, peek: 2.73, stretch: 3.04, lounge: 5.6 }
+const wagStart = 1.76, wagEnd = 3.93
 type Gesture = keyof typeof durations
 
 export function createFoxIdle(random = Math.random) {
@@ -40,6 +41,7 @@ export function createFoxIdle(random = Math.random) {
       double = random() < .23
     }
     const t = (time - start) * speed
+    const tailTime = time % 6.86
     const glance = (delay: number) => {
       if (gesture === 'listen') return direction * beat(t - delay, 0, 2.2, .24 + delay, .6)
       if (gesture === 'peek') return direction * (beat(t - delay, 0, 1.14, .27, .33)
@@ -57,7 +59,9 @@ export function createFoxIdle(random = Math.random) {
       blink: Math.max(blink(time - blinkAt), double ? blink(time - blinkAt - .36) : 0),
       leftEar: flick(time % 7.9 - .74) + .63 * flick(time % 7.9 - 1.15),
       rightEar: flick(time % 5.71 - 2.58),
-      swish: beat(time % 6.86, 1.76, 3.93, .37, .62) * Math.sin(time * 6.42),
+      // 提前一拍唤醒。摆过中线时位移为零，速度却最快，整段动作保持同一帧率。
+      wagging: tailTime >= wagStart - .08 && tailTime < wagEnd,
+      swish: beat(tailTime, wagStart, wagEnd, .37, .62),
     }
   }
 }

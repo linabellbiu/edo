@@ -16,6 +16,11 @@ export function createKitFox(asset: FoxAsset, random = Math.random) {
   const head = joint('head'), neck = joint('neck'), jaw = joint('jaw'), nose = joint('nose')
   const bell = pivot(joint('bell')), fringe = pivot(joint('quiff'))
   const tail = Array.from({ length: 6 }, (_, i) => pivot(joint(i ? 'tail' + i : 'tail')))
+  const contacts = {
+    front: [joint('toes_L'), joint('toes_R')],
+    rear: [joint('foot_L'), joint('foot_R')],
+    tail: joint('tail3'),
+  }
   const sides = (['_R', '_L'] as const).map((suffix, i) => ({
     sign: i ? 1 : -1, ear: pivot(joint('ear' + suffix)), brow: joint('brow' + suffix),
     eye: joint('eye' + suffix), iris: joint('iris' + suffix), lid: joint('lid' + suffix),
@@ -153,22 +158,28 @@ export function createKitFox(asset: FoxAsset, random = Math.random) {
       thigh(.087 * s * paws, 0, -.386 * paws)
       foot(.121 * s * plumeLag, 0, -.19 * plumeLag)
     }
-    const swish = motion.swish * quiet + (.37 * curious + .67 * relaxed) * sin(time * 9.3)
+    // 尾根先转向，尾尖稍后跟上。按经过的时间传递摆动，不依赖实际绘制帧数。
+    const playful = .37 * curious + .67 * relaxed
+    const flow = vitality * (1 - .93 * sleep) * (1 - .85 * travel)
     for (let i = 0; i < tail.length; i++) {
-      const phase = time * 2.56 - .42 * i
-      const flow = vitality * (1 - .93 * sleep) * (1 - .85 * travel)
-      tail[i](.051 * flow * sin(phase), flow * (.051 * sin(phase + .76) + .062 * swish),
-        flow * (.074 * sin(phase) + .07 * swish) - (i ? .103 : .542) * plumeLag)
+      const phase = time * 1.92 - .42 * i
+      const lag = time - .034 * i
+      const swish = motion.swish * quiet * sin(lag * 6.42) + playful * sin(lag * 9.3)
+      tail[i](.041 * flow * sin(phase), flow * (.041 * sin(phase + .76) + .062 * swish),
+        flow * (.06 * sin(phase) + .07 * swish) - (i ? .103 : .542) * plumeLag)
     }
     bell(.046 * breath, 0, -.32 * plumeLag + .155 * lean)
     fringe(.044 * breath, -.053 * lean, .15 * paws)
     if (seasonal) hat.scale.setScalar(1)
     for (const part of winter) part.visible = seasonal
     for (const part of bangs) part.visible = !seasonal
-    // 安静呼吸时降低刷新频率，眨眼、甩耳、理毛和跟随视线仍保持连贯。
-    return friendly && (age < .5 || interest > .02 || relaxed > .02 ||
+    // 只在快速动作期间提帧。哈欠和趴下完成后再降到熟睡档。
+    if (pose === 'sleep') return age > 2.3 ? 10 : 30
+    if (!friendly || (motion.wagging && quiet > .02) || playful > .03) return 60
+    if (age < .5 || interest > .02 || relaxed > .02 ||
       abs(lookX - x) + abs(lookY - y) > .02 || motion.blink > 0 ||
-      abs(motion.leftEar) + abs(motion.rightEar) + groom + stretch + sniff > .01)
+      abs(motion.leftEar) + abs(motion.rightEar) + groom + stretch + sniff > .01) return 30
+    return 20
   }
-  return { root, head, update, dispose: () => releaseFox(scene) }
+  return { root, head, contacts, update, dispose: () => releaseFox(scene) }
 }
