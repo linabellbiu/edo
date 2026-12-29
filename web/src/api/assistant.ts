@@ -71,9 +71,6 @@ export async function getAssistantSettings(signal?: AbortSignal): Promise<Assist
 export async function saveAssistantSettings(input: AssistantSettingsInput, signal?: AbortSignal): Promise<AssistantSettings> {
   return (await client.put('/settings/assistant', input, { signal })).data
 }
-export async function revealAssistantKey(version: number, signal: AbortSignal): Promise<string> {
-  return (await client.post<{ api_key: string }>('/settings/assistant/api-key/reveal', { expected_version: version }, { signal })).data.api_key
-}
 export async function testAssistantSettings(input: AssistantSettingsInput, signal?: AbortSignal): Promise<{ success: boolean; message: string; model: string }> {
   return (await client.post('/settings/assistant/test', input, { signal, timeout: (input.timeout_seconds + 5) * 1000 })).data
 }

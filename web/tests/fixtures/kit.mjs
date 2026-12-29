@@ -87,11 +87,7 @@ client.defaults.adapter = async config => {
   if (denied && path.startsWith('/assistant/')) throw new Error('无助手权限')
   if (!user.is_superuser && path.startsWith('/settings/assistant')) throw new Error('无模型设置权限')
   let data
-  if (config.method === 'post' && path === '/settings/assistant/api-key/reveal') {
-    const input = typeof config.data === 'string' ? JSON.parse(config.data) : config.data
-    if (!settings.has_api_key || input.expected_version !== settings.version) throw new Error('模拟模型密钥不可用')
-    data = { api_key: 'preview-only-synthetic-key-for-checking-the-responsive-layout-00000000' }
-  } else if ((config.method === 'put' && path === '/settings/assistant') ||
+  if ((config.method === 'put' && path === '/settings/assistant') ||
       (config.method === 'post' && path === '/settings/assistant/test')) {
     // 测试只校验必填项。仅保存合成字段和密钥有无，不连接模型或回显密钥。
     const input = typeof config.data === 'string' ? JSON.parse(config.data) : config.data

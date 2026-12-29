@@ -83,7 +83,7 @@ function harness(t, component, api = {}, permissions = ['assistant.read', 'assis
   }
   const apiModule = { ...defaults, ...api }
   const modules = {
-    vue: { ...vue, inject: () => undefined, onMounted: callback => mounted.push(callback), onDeactivated() {}, onBeforeUnmount: callback => hooks.push(callback) },
+    vue: { ...vue, inject: () => undefined, onMounted: callback => mounted.push(callback), onBeforeUnmount: callback => hooks.push(callback) },
     'vue-i18n': { useI18n: () => ({ t: key => key }) },
     'ant-design-vue': { message: { success() {} } },
     '@/stores/auth': { useAuthStore: () => auth },
@@ -353,67 +353,27 @@ test('已有 Key 留空保持不变，保存新 Key 后清空，只有明确清�
   assert.equal(state.hasKey.value, false)
 })
 
-test('已保存密钥仅按权限主动查看，查看不回填到保存或测试请求，更换与取消清空草稿', async t => {
-  const permissions = ['config.read', 'config.update', 'assistant.api_key.read']
-  const reads = []
-  const saved = {
+test('已保存的密钥只显示固定星号，更换再取消不把掩码或草稿发给服务器', async t => {
+  const { state, calls, mount } = harness(t, 'AssistantSettings', {
     getAssistantSettings: async () => ({ ...storedSettings, has_api_key: true }),
-    revealAssistantKey: async version => { reads.push(version); return 'test-only-saved-key' },
-  }
-  const normal = harness(t, 'AssistantSettings', saved)
-  await normal.mount()
-  assert.equal(normal.state.canReveal.value, false)
-  await normal.state.toggleKey()
-  assert.deepEqual(reads, [])
-  const { state, mount, calls } = harness(t, 'AssistantSettings', saved, permissions)
+  })
   await mount()
-  assert.equal(state.showSavedKey.value, true)
-  assert.deepEqual(reads, [])
-  await state.toggleKey()
-  assert.deepEqual(reads, [3])
-  assert.equal(state.revealedKey.value, 'test-only-saved-key')
+  assert.equal(state.showKeyMask.value, true)
   assert.equal(state.form.api_key, '')
-  await state.toggleKey()
-  assert.equal(state.revealedKey.value, '')
-  await state.toggleKey()
   state.setReplacingKey(true)
-  assert.equal(state.revealedKey.value, '')
-  state.form.api_key = 'temp-draft'
+  assert.equal(state.showKeyMask.value, false)
+  state.form.api_key = 'discarded-test-value'
   state.setReplacingKey(false)
+  assert.equal(state.showKeyMask.value, true)
   assert.equal(state.form.api_key, '')
-  await state.toggleKey()
   await state.testConnection()
-  assert.equal(state.revealedKey.value, '')
-  await state.toggleKey()
   await state.save()
-  assert.equal(state.revealedKey.value, '')
   assert.deepEqual(calls.map(([name]) => name), ['test', 'save'])
   for (const [, input] of calls) assert.equal(Object.hasOwn(input, 'api_key'), false)
-})
 
-test('查看密钥到时自动隐藏，撤权及卸载丢弃迟到的查看结果', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
-  let finish, signal
-  const h = harness(t, 'AssistantSettings', {
-    getAssistantSettings: async () => ({ ...storedSettings, has_api_key: true }),
-    revealAssistantKey: async (_, current) => { signal = current; return new Promise(done => { finish = done }) },
-  }, ['config.read', 'config.update', 'assistant.api_key.read'])
-  await h.mount()
-  const initial = h.state.toggleKey()
-  finish('test-only-key')
-  await initial
-  assert.equal(h.state.revealedKey.value, 'test-only-key')
-  t.mock.timers.tick(30_000)
-  assert.equal(h.state.revealedKey.value, '')
-  for (const close of [() => { h.auth.canAny = () => false }, h.unmount]) {
-    h.auth.canAny = () => true
-    const pending = h.state.toggleKey()
-    close()
-    assert.equal(signal.aborted, true)
-    finish('not-for-display')
-    await pending
-    assert.equal(h.state.revealedKey.value, '')
-  }
+  const source = readFileSync(new URL('../src/components/AssistantSettings.vue', import.meta.url), 'utf8')
+  assert.match(source, /class="assistant-key-mask"[^>]*>\*{2,}<\/span>/)
+  assert.match(source, /<a-input-password[^>]*:visibility-toggle="false"/)
 })
 
 test('连接测试只有服务端成功才显示成功，读取权限不授予修改或测试', async t => {

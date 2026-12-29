@@ -67,7 +67,7 @@ func workspacePermissions() []Permission {
 }
 
 func ProjectPermission(code string) bool {
-	if code == PermissionAssistantPlatformRead || code == PermissionAssistantAPIKeyRead {
+	if code == PermissionAssistantPlatformRead {
 		return false
 	}
 	// 基础设施（域名解析、主机与集群、Kubernetes、终端）与组织/项目管理属于平台级权限，

@@ -42,7 +42,6 @@ func registerAssistantRoutes(protected *gin.RouterGroup, deps Dependencies) {
 	settings.GET("", requirePermission(deps.Access, deps.Logger, access.PermissionConfigRead), h.settings)
 	settings.PUT("", requirePermission(deps.Access, deps.Logger, access.PermissionConfigUpdate), auditAction(deps.Audits, deps.Logger, "assistant.settings.update", "settings"), h.saveSettings)
 	settings.POST("/test", requirePermission(deps.Access, deps.Logger, access.PermissionConfigUpdate), auditAction(deps.Audits, deps.Logger, "assistant.settings.test", "settings"), h.testSettings)
-	settings.POST("/api-key/reveal", auditAction(deps.Audits, deps.Logger, assistant.RevealAPIKeyAction, "assistant"), h.revealAPIKey)
 	chat := protected.Group("/assistant", available, requirePermission(deps.Access, deps.Logger, access.PermissionAssistantRead))
 	chat.GET("/status", h.status)
 	chat.GET("/capabilities", h.capabilities)

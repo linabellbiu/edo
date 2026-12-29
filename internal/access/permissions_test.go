@@ -72,7 +72,7 @@ func TestPermissionCatalogContainsOnlyImplementedCapabilities(t *testing.T) {
 		"application_database.read", "application_database.create", "application_database.update", "application_database.delete", "application_database.execute",
 		"environment_policy.read", "environment_policy.update")
 	got := make(map[string]struct{}, len(catalog))
-	want = append(want, "assistant.read", "assistant.execute", "assistant.platform.read", "assistant.api_key.read", "kubernetes.node.read", "kubernetes.node.create", "kubernetes.node.update", "kubernetes.node.delete",
+	want = append(want, "assistant.read", "assistant.execute", "assistant.platform.read", "kubernetes.node.read", "kubernetes.node.create", "kubernetes.node.update", "kubernetes.node.delete",
 		"kubernetes.workload.read", "kubernetes.workload.create", "kubernetes.workload.update", "kubernetes.workload.delete", "kubernetes.workload.execute",
 		"kubernetes.helm.read", "kubernetes.helm.update", "kubernetes.rollout.read", "kubernetes.rollout.update",
 		"kubernetes.config.read", "kubernetes.config.create", "kubernetes.config.update", "kubernetes.config.delete",
@@ -89,11 +89,6 @@ func TestPermissionCatalogContainsOnlyImplementedCapabilities(t *testing.T) {
 	for _, code := range want {
 		if _, ok := got[code]; !ok {
 			t.Fatalf("权限目录缺少已实现权限: %s", code)
-		}
-	}
-	for _, item := range Catalog() {
-		if item.Code == PermissionAssistantAPIKeyRead && (item.Scope != "platform" || !item.Dangerous) {
-			t.Fatal("助手密钥原文必须属于平台敏感权限")
 		}
 	}
 }
