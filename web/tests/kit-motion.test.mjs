@@ -155,6 +155,51 @@ test('甩出后继续向上并落回视口，取消拖动不会打开面板', t 
   assert.equal(h.clicks.length, 0)
 })
 
+test('跳跃拖影沿抛物线回采，帧率变化时仍与之前的位置重合，临近落地淡出', t => {
+  const h = harness(t)
+  const target = element(100, 400)
+  h.shelves.push(target)
+  h.jumpToElement(target)
+  const distance = Math.hypot(750, 300), duration = 210 + distance * .37
+  const interval = duration * h.pet.offsetWidth * .58 / distance
+  h.frame(300 - interval)
+  const [px, py] = h.xy()
+  h.frame(interval)
+  const [x, y] = h.xy()
+  const trail = h.trail.value
+  assert.equal(trail.length, 6)
+  assert.ok(Math.abs(x + trail[0].x * .8 - px) < .001)
+  assert.ok(Math.abs(y + trail[0].y * .8 - py) < .001)
+  assert.ok(trail.every((point, i) => point.x > 0 && point.length > 0 && point.opacity > 0 &&
+    (!i || (point.x > trail[i-1].x && point.opacity < trail[i-1].opacity))))
+  assert.notEqual(trail[0].angle, trail[5].angle)
+  assert.equal(h.frames.size, 1)
+  h.frame(duration - 300 - 12)
+  assert.ok(h.trail.value[0].opacity < .2)
+  h.frame(16)
+  assert.equal(h.pose.value, 'land')
+  assert.equal(h.trail.value.length, 0)
+  assert.equal(h.frames.size, 0)
+})
+
+test('拖动打断飞行或中途启用减少动态效果时清除拖影', async t => {
+  const h = harness(t)
+  h.jumpToElement(element(100, 5))
+  h.frame(160)
+  assert.ok(h.trail.value.length)
+  h.pointer('pointerdown', 600, 450, 170)
+  h.pointer('pointermove', 300, 130, 200)
+  assert.equal(h.pose.value, 'drag')
+  assert.equal(h.trail.value.length, 0)
+  h.pointer('pointerup', 300, 130, 310)
+  h.frame(220)
+  assert.ok(h.trail.value.length)
+  h.options.reduced.value = true
+  await vue.nextTick()
+  assert.equal(h.trail.value.length, 0)
+  assert.equal(h.frames.size, 0)
+})
+
 test('关闭飞行后缩放换位，减少动态效果时立即吸附，不自动闲逛', async t => {
   const h = harness(t)
   h.options.flying.value = false
@@ -163,6 +208,7 @@ test('关闭飞行后缩放换位，减少动态效果时立即吸附，不自�
   h.jumpToElement(target)
   h.frame(100)
   assert.equal(h.pose.value, 'hide')
+  assert.equal(h.trail.value.length, 0)
   assert.deepEqual(h.xy(), [860, 628])
   h.frame(110)
   assert.deepEqual(h.xy(), [110, 328])

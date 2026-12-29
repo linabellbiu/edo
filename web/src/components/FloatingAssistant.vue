@@ -22,7 +22,7 @@ function toggle(value: boolean) {
   if (!value) { open.value = false; initialized.value = false }
 }
 function preferences() { if (canRead.value) settings.value = true }
-defineExpose({ preferences })
+defineExpose({ enabled, toggle, preferences })
 const canRead = computed(() => Boolean(auth.user) && auth.canAny(['assistant.read']))
 const visible = computed(() => canRead.value && status.value?.enabled === true)
 let controller: AbortController | undefined, revision = 0, disposed = false, timer = 0
@@ -38,7 +38,7 @@ async function refresh() {
     const result = await getAssistantStatus(controller.signal)
     if (disposed || request !== revision || identity !== context() || !canRead.value) return
     status.value = result
-    if (!result.enabled && initialized.value) reset()
+    if (!result.enabled && initialized.value) close()
     if (result.enabled && open.value) initialized.value = true
   } catch {
     // 状态未能确认时收起入口，下次聚焦或定时校准时重新检查。
@@ -67,7 +67,7 @@ watch([() => auth.user?.id, () => auth.user?.project_id, () => canRead.value && 
 }, { immediate: true })
 watch(() => [route.query.assistant, visible.value, checked.value], () => {
   if (route.query.assistant !== 'open' || !checked.value) return
-  if (visible.value) void show()
+  if (visible.value || enabled.value) show()
   const query = { ...route.query }; delete query.assistant
   void router.replace({ path: route.path, query, hash: route.hash })
 }, { immediate: true })
@@ -91,7 +91,7 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <KitDock v-if="canRead && (enabled || settings || open)" :key="context()" :enabled="enabled" :online="visible"
+    <KitDock v-if="canRead && (enabled || settings || open)" :key="context()" :enabled="enabled" :service="status"
       :open="open" :initialized="initialized" :settings="settings" :signal="signal" @toggle="toggle" @show="show"
       @minimize="minimize" @close="close" @preferences="preferences" @back="settings = false" />
   </Teleport>

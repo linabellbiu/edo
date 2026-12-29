@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch, type Ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
 import { Modal, message } from "ant-design-vue";
@@ -10,6 +10,7 @@ import { apiErrorMessage } from "@/api/resources";
 import PageToolbar from "@/components/PageToolbar.vue";
 import IdentityProvidersView from "@/views/IdentityProvidersView.vue";
 import AssistantSettings from "@/components/AssistantSettings.vue";
+import type FloatingAssistant from "@/components/FloatingAssistant.vue";
 import BuildAgentSettings from "@/components/BuildAgentSettings.vue";
 import InterfaceSettings from "@/components/InterfaceSettings.vue";
 import { useAuthStore } from "@/stores/auth";
@@ -91,7 +92,9 @@ const lockoutDuration = computed(() => {
   const minutes = Math.floor(seconds / 60), remainder = seconds % 60;
   return minutes === 0 ? `${seconds} 秒` : remainder === 0 ? `${minutes} 分钟` : `${minutes} 分钟 ${remainder} 秒`;
 });
+const askKit = inject<Ref<InstanceType<typeof FloatingAssistant> | undefined> | undefined>("edo.askKit", undefined);
 const canConfig = computed(() => auth.canAny(["config.read"])),
+  canUseKit = computed(() => auth.canAny(["assistant.read"])),
   canViewVariables = computed(() => auth.canAny(["config.read", "application.read","workflow.read","build_plan.read","deployment_plan.read"])),
   canUpdate = computed(() => auth.canAny(["config.update"])),
   canExecute = computed(() => auth.canAny(["config.execute"])),
@@ -110,9 +113,9 @@ const sections = computed(() => [
     ? [
         { key: "general", label: "安全与接入" },
         { key: "interface", label: "界面设置" },
-        { key: "assistant", label: t("assistant.settings") },
       ]
     : []),
+  ...(canConfig.value || canUseKit.value ? [{ key: "assistant", label: t("assistant.settings") }] : []),
   ...(canViewVariables.value ? [{ key: "variables", label: "环境变量" }] : []),
   ...(canConfig.value
     ? [
@@ -609,12 +612,33 @@ onMounted(() => {
       </article>
     </template>
     <InterfaceSettings v-if="active === 'interface' && canConfig" />
-    <AssistantSettings v-if="active === 'assistant' && canConfig" />
+    <template v-if="active === 'assistant'">
+      <article v-if="canUseKit && askKit" class="kit-preferences vben-card">
+        <div>
+          <strong>{{ t("kit.master") }}</strong>
+          <a-switch :checked="askKit.enabled" :aria-label="t('kit.master')" @change="askKit.toggle(!askKit.enabled)" />
+        </div>
+        <span>{{ t("kit.personal") }}</span>
+        <a-button v-if="askKit.enabled" @click="askKit.preferences()">{{ t("kit.customize") }}</a-button>
+      </article>
+      <AssistantSettings v-if="canConfig" />
+    </template>
     <IdentityProvidersView v-if="active === 'identity'" />
   </section>
 </template>
 
 <style scoped>
+.kit-preferences {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  max-width: 900px;
+  margin-bottom: 14px;
+  padding: 16px 20px;
+}
+.kit-preferences div { display: flex; align-items: center; gap: 12px; }
+.kit-preferences span { flex: 1 1 210px; font-size: 12px; color: var(--edo-muted); }
 .setting-card {
   margin-bottom: 14px;
   padding: 21px;

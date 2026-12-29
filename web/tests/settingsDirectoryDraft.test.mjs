@@ -35,7 +35,7 @@ function harness(t, { put = async () => { throw failure(400) }, get = async () =
   const unmounts = [], codes = vue.reactive(new Set(['config.read', 'config.update']))
   const auth = vue.reactive({ user: { id: 'operator', department_id: 'department-a', project_id: 'project-a' }, authorizationState: 'ready', canAny: required => auth.user !== null && auth.authorizationState === 'ready' && required.some(code => codes.has(code)) })
   const h = componentHarness('../src/views/SettingsView.vue', {
-    query: { section: 'storage' }, modules: { vue: { ...vue, onMounted() {}, onBeforeUnmount: callback => unmounts.push(callback) }, '@/stores/auth': { useAuthStore: () => auth } },
+    query: { section: 'storage' }, modules: { vue: { ...vue, inject: () => undefined, onMounted() {}, onBeforeUnmount: callback => unmounts.push(callback) }, '@/stores/auth': { useAuthStore: () => auth } },
     api: { put, get: path => path === '/settings/runtime-directories' ? get() : Promise.resolve({ data: {} }) },
   })
   h.state.runtimeDirectories.value = dto()

@@ -64,6 +64,8 @@ test('偏好按账号、引导进度按项目隔离，关闭记忆立即删除�
   t.after(() => scope.stop())
   const create = (user, project) => scope.run(() => useKitPreferences(user, project))
   const a = create('one', 'alpha')
+  assert.equal(a.prefs.tips, false)
+  a.prefs.tips = true
   a.prefs.seasonal = true
   a.memory.pages.push('Applications')
   Object.assign(a.memory, { step: 2, pending: 'Applications' })
@@ -71,6 +73,7 @@ test('偏好按账号、引导进度按项目隔离，关闭记忆立即删除�
   assert.equal(create('one', 'alpha').memory.step, 2)
   assert.equal(create('one', 'beta').memory.pages.length, 0)
   assert.equal(create('one', 'beta').prefs.seasonal, true)
+  assert.equal(create('one', 'beta').prefs.tips, true)
   assert.equal(create('two', 'alpha').prefs.seasonal, false)
   assert.equal(create('two', 'alpha').memory.pages.length, 0)
   a.prefs.remember = false
@@ -79,9 +82,9 @@ test('偏好按账号、引导进度按项目隔离，关闭记忆立即删除�
   await vue.nextTick()
   assert.equal(storage.has('edo.kit.progress.one.alpha'), false)
   assert.deepEqual([...storage.keys()], ['edo.kit.options.one'])
-  storage.set('edo.kit.options.one', '{"size":"99","tips":"false","content":"private"}')
+  storage.set('edo.kit.options.one', '{"size":"99","tips":"true","content":"private"}')
   const restored = create('one', 'alpha')
   assert.equal(restored.prefs.size, 'normal')
-  assert.equal(restored.prefs.tips, true)
+  assert.equal(restored.prefs.tips, false)
   assert.equal('content' in restored.prefs, false)
 })

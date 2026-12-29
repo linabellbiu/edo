@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { Modal } from 'ant-design-vue'
 import {
   Bell, ChevronDown, ChevronLeft, Command, Expand, Languages, LockKeyhole, LogOut,
   Maximize2, Menu, Moon, PanelLeftClose, PanelLeftOpen, RefreshCw, Search,
-  PawPrint, Pin, Settings, Sun, X,
+  Pin, Settings, Sun, X,
 } from 'lucide-vue-next'
 
 import { flatNavigation, menuNavigation, navigation, findNavigationItem, navigationTrail, visibleNavigationItems, type NavBranch, type NavItem } from '@/router/navigation'
@@ -29,6 +29,8 @@ const { t } = useI18n()
 
 const searchOpen = ref(false)
 const assistant = ref<InstanceType<typeof FloatingAssistant>>()
+provide('edo.askKit', assistant)
+provide('edo.kit.modelForm', shallowRef<HTMLElement>())
 const searchText = ref('')
 const contentMaximized = ref(false)
 const fullscreen = ref(false)
@@ -363,7 +365,6 @@ onBeforeUnmount(() => {
               <a-menu>
                 <a-menu-item disabled><Settings :size="15" /> {{ auth.user?.nickname || auth.user?.username }}</a-menu-item>
                 <a-menu-divider />
-                <a-menu-item v-if="auth.authorizationReady && auth.canAny(['assistant.read'])" @click="assistant?.preferences()"><PawPrint :size="15" /> {{ t('kit.plugin') }}</a-menu-item>
                 <a-menu-item @click="navigate('/settings')"><LockKeyhole :size="15" /> 修改密码</a-menu-item>
                 <a-menu-item danger @click="signOut"><LogOut :size="15" /> {{ t('common.logout') }}</a-menu-item>
               </a-menu>

@@ -14,8 +14,8 @@ import AssistantPlanDrawer from '@/components/AssistantPlanDrawer.vue'
 
 import KitAttachment from './companion/KitAttachment.vue'
 
-const props = defineProps<{ compact?: boolean; page?: string; prompt?: string; resume?: boolean; builderPage?: boolean; hidden?: boolean }>()
-const emit = defineEmits<{ guide: []; busy: [value: boolean]; consumed: [] }>()
+const props = defineProps<{ compact?: boolean; page?: string; prompt?: string; resume?: boolean; builderPage?: boolean; hidden?: boolean; service?: AssistantStatus | null; setupHint?: string; canSetup?: boolean }>()
+const emit = defineEmits<{ guide: []; setup: []; busy: [value: boolean]; consumed: [] }>()
 const historyOpen = ref(false), screenshot = ref(''), attachment = ref<InstanceType<typeof KitAttachment>>()
 const input = ref<HTMLTextAreaElement>()
 const disabled = computed(() => !available.value || !canExecute.value || loading.value || streaming.value || !!pendingAction.value)
@@ -63,7 +63,12 @@ const canRead = computed(() => auth.canAny(['assistant.read'])), canExecute = co
 const available = computed(() => status.value?.enabled && status.value.configured)
 const canSend = computed(() => canRead.value && canExecute.value && available.value && Boolean(project()) && Boolean(draft.value.trim()) && !loading.value && !streaming.value && !pendingAction.value)
 const safeActions = computed(() => actions.value.filter(action => executableKinds.includes(action.kind) || action.kind === 'yaml_draft'))
-const unavailableHint = computed(() => !project() ? t('assistant.noProject') : !canExecute.value ? t('assistant.noExecute') : !status.value?.configured ? t('assistant.setupHint') : t('assistant.disabledHint'))
+const unavailableHint = computed(() => {
+  if (!project()) return t('assistant.noProject')
+  if (!canExecute.value) return t('assistant.noExecute')
+  if (!status.value) return t('assistant.loadFailed')
+  return t('assistant.disabledHint')
+})
 let revision = 0, disposed = false, timer = 0
 const controllers = new Set<AbortController>()
 function project() { return localStorage.getItem('edo.project') || '' }
@@ -106,9 +111,15 @@ async function load() {
   const request = revision, context = identity(), controller = requestController()
   selected.value = ''; messages.value = []; actions.value = []; conversations.value = []; status.value = null; error.value = ''; draft.value = ''
   if (!canRead.value || !project()) { controllers.delete(controller); return }
+  // 悬浮入口已核对服务状态。模型未开启时保留同一面板，不读取对话。
+  if (props.service !== undefined && !props.service?.enabled) {
+    status.value = props.service
+    controllers.delete(controller)
+    return
+  }
   loading.value = true
   try {
-    const [availability, list] = await Promise.all([getAssistantStatus(controller.signal), listAssistantConversations(controller.signal)])
+    const [availability, list] = await Promise.all([props.service ?? getAssistantStatus(controller.signal), listAssistantConversations(controller.signal)])
     if (!current(request, context)) return
     status.value = availability; conversations.value = list
     if (list[0] && !props.compact) {
@@ -233,7 +244,7 @@ watch([() => props.prompt, loading], ([prompt, waiting]) => {
 watch(loading, value => { if (!value && props.compact) focusInput() })
 defineExpose({ showCapabilities, historyOpen, newConversation, focusInput, streaming, pendingAction })
 function pageHidden() { invalidate() }
-watch([() => auth.user?.id, () => auth.user?.project_id, canRead, canExecute], () => void load(), { immediate: true })
+watch([() => auth.user?.id, () => auth.user?.project_id, canRead, canExecute, () => props.service?.enabled, () => props.service?.configured], () => void load(), { immediate: true })
 onMounted(() => {
   timer = window.setInterval(() => { clock.value = Date.now() }, 1000)
   window.addEventListener('storage', onStorage)
@@ -255,19 +266,19 @@ onBeforeUnmount(() => {
         <button type="button" :disabled="loading || streaming || !!pendingAction" :aria-label="t('assistant.refresh')" :title="t('assistant.refresh')" @click="load"><RefreshCw :size="15" /></button>
         <button v-if="canExecute" type="button" :disabled="loading || !!pendingAction" :aria-label="t('assistant.newConversation')" :title="t('assistant.newConversation')" @click="newConversation(); historyOpen = false"><Plus :size="17" /></button>
       </div>
-      <a-alert v-if="status && (!available || !canExecute) || !project()" type="info" :message="unavailableHint" show-icon><template v-if="auth.canAny(['config.read']) && !available" #action><RouterLink to="/settings?section=assistant">{{ t('assistant.settings') }}</RouterLink></template></a-alert>
       <div class="assistant-workspace">
         <div class="assistant-chat">
           <div ref="transcript" class="assistant-transcript" role="log" :aria-label="t('assistant.title')" :aria-busy="loading || streaming">
             <a-spin v-if="loading" class="assistant-loading" />
             <div v-else-if="!messages.length" class="kit-welcome">
-              <h3>{{ auth.user?.nickname || auth.user?.username ? t('kit.greeting', { name: auth.user?.nickname || auth.user?.username }) : t('kit.hello') }}</h3>
-              <div class="kit-choices">
-                <button type="button" @click="emit('guide')">{{ t(resume ? 'kit.resume' : 'kit.guide') }}<Compass :size="16" /></button>
-                <template v-if="available && canExecute">
-                  <button v-for="key in prompts" :key="key" type="button" :disabled="disabled || !!draft || !!screenshot" @click="quick(t('kit.' + key))">{{ t('kit.' + key) }}<ArrowRight :size="15" /></button>
-                  <button type="button" :disabled="disabled" @click="attachment?.open()">{{ t('kit.screen') }}<Camera :size="16" /></button>
-                </template>
+              <div v-if="setupHint" class="kit-setup">
+                <p aria-live="polite">{{ setupHint }}</p>
+                <button v-if="canSetup" type="button" @click="emit('setup')">{{ t('kit.setup') }}<ArrowRight :size="14" /></button>
+              </div>
+              <h3 v-else>{{ auth.user?.nickname || auth.user?.username ? t('kit.greeting', { name: auth.user?.nickname || auth.user?.username }) : t('kit.hello') }}</h3>
+              <div v-if="available && canExecute" class="kit-choices">
+                <button v-for="key in prompts" :key="key" type="button" :disabled="disabled || !!draft || !!screenshot" @click="quick(t('kit.' + key))">{{ t('kit.' + key) }}<ArrowRight :size="15" /></button>
+                <button type="button" :disabled="disabled" @click="attachment?.open()">{{ t('kit.screen') }}<Camera :size="16" /></button>
               </div>
               <p v-if="available && canExecute">{{ t('kit.privacy') }}</p>
             </div>
@@ -310,6 +321,9 @@ onBeforeUnmount(() => {
           </div>
           <div class="assistant-composer">
             <a-alert v-if="error" type="warning" :message="error" show-icon closable @close="error = ''" />
+            <div class="kit-shortcuts">
+              <button type="button" @click="emit('guide')"><Compass :size="14" />{{ t(resume ? 'kit.resume' : 'kit.tour') }}</button>
+            </div>
             <small v-if="screenshot" class="image-warning">{{ t('kit.private') }}</small>
             <div v-if="available && canExecute" class="kit-input">
               <KitAttachment :key="attachmentEpoch" ref="attachment" v-model="screenshot" :disabled="disabled || !!hidden" @error="error = $event" @attached="attachPrompt" />
@@ -317,6 +331,7 @@ onBeforeUnmount(() => {
               <button v-if="streaming" type="button" :aria-label="t('assistant.stop')" @click="stop"><CircleStop :size="19" /></button>
               <button v-else type="button" :disabled="!canSend" :aria-label="t('assistant.send')" @click="send"><ArrowUp :size="18" /></button>
             </div>
+            <div v-else-if="!loading && !error && !setupHint" class="kit-input kit-unavailable" role="status"><Bot :size="16" />{{ unavailableHint }}</div>
             <small v-if="available">{{ t('kit.historyNote') }}</small>
           </div>
         </div>
@@ -336,6 +351,9 @@ onBeforeUnmount(() => {
 .assistant-transcript{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;padding:15px 16px 0;line-height:1.65}
 .assistant-loading{display:block;margin:32px auto}
 .kit-welcome h3{font-size:16px;font-weight:600;margin:0 0 11px;overflow-wrap:anywhere}
+.kit-welcome .kit-setup p{background:var(--kit-accent);color:#fff;border-radius:12px 12px 12px 3px;padding:10px 13px;margin:0 14px 8px 0;font-size:13px}
+.kit-setup button{display:flex;gap:5px;align-items:center;margin-left:auto;border:1px solid var(--edo-border);border-radius:16px;background:var(--edo-surface);color:var(--kit-ink);padding:6px 12px;cursor:pointer}
+.kit-setup button:hover{background:var(--edo-surface-soft)}
 .kit-choices{overflow:hidden;border-radius:11px;border:1px solid var(--edo-border)}
 .kit-choices button{display:flex;align-items:center;justify-content:space-between;width:100%;border:0;gap:8px;text-align:left;padding:10px 12px;background:transparent;color:var(--edo-text);font-size:13px;line-height:1.5;cursor:pointer}
 .kit-choices button+button{border-top:1px solid var(--edo-border)}
@@ -363,6 +381,11 @@ onBeforeUnmount(() => {
 .kit-followups button{border:1px solid var(--edo-border);background:transparent;color:var(--edo-text);border-radius:14px;font-size:12px;padding:4px 9px;cursor:pointer}
 .kit-followups button:hover{color:var(--kit-ink);border-color:currentColor}
 .assistant-composer{flex:none;padding:12px 14px 10px}
+.kit-shortcuts{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:12px;margin-bottom:8px}
+.kit-shortcuts button{display:inline-flex;align-items:center;gap:5px;background:var(--edo-surface-soft);color:var(--edo-text);border:0;border-radius:12px;padding:5px 9px;cursor:pointer}
+.kit-shortcuts button:hover,.kit-shortcuts a{color:var(--kit-ink)}
+.kit-input.kit-unavailable{align-items:center;color:var(--edo-muted);padding:11px 12px;line-height:1.5;font-size:13px}
+.kit-unavailable svg{flex:none}
 .assistant-composer .ant-alert,.image-warning{display:block;margin:0 0 8px}
 .image-warning{padding-left:82px;min-height:50px}
 .assistant-composer>small:last-child{display:block;text-align:center;color:var(--edo-muted);font-size:11px;margin-top:7px}

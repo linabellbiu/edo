@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch, type ShallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute } from 'vue-router'
-import { ArrowRight, Compass, History, MessageCircleQuestion, Minus, ShieldCheck, SlidersHorizontal, X } from 'lucide-vue-next'
+import { useRoute, useRouter } from 'vue-router'
+import { History, MessageCircleMore, Minus, ShieldCheck, SlidersHorizontal, X } from 'lucide-vue-next'
+import type { AssistantStatus } from '@/api/assistant'
 import { findNavigationItem } from '@/router/navigation'
 import { useAuthStore } from '@/stores/auth'
 import { pageContext, pageTip, type KitSignal } from './kitContext'
@@ -15,10 +16,10 @@ import KitAdvice from './KitAdvice.vue'
 
 const AssistantPanel = defineAsyncComponent(() => import('../AssistantPanel.vue'))
 const props = defineProps<{
-  enabled: boolean; online: boolean; open: boolean; initialized: boolean; settings: boolean; signal?: KitSignal
+  enabled: boolean; service: AssistantStatus | null; open: boolean; initialized: boolean; settings: boolean; signal?: KitSignal
 }>()
 const emit = defineEmits<{ toggle: [value: boolean]; show: []; minimize: []; close: []; preferences: []; back: [] }>()
-const route = useRoute(), auth = useAuthStore(), { t } = useI18n()
+const route = useRoute(), router = useRouter(), auth = useAuthStore(), { t } = useI18n()
 const { prefs, memory, clear, reset } = useKitPreferences(auth.user!.id, auth.user?.project_id || '')
 const launcher = ref<HTMLButtonElement>(), dialog = ref<HTMLElement>(), pet = ref<HTMLElement>()
 const panel = ref<InstanceType<typeof AssistantPanel>>()
@@ -36,12 +37,21 @@ const reduced = computed(() => prefs.reduced || systemReduced.value)
 function changeMotion() { systemReduced.value = system.matches }
 system.addEventListener('change', changeMotion)
 const shown = computed(() => props.enabled && prefs.show)
-const height = computed(() => shown.value ? { small: 54, normal: 72, large: 90 }[prefs.size] : 0)
+const height = computed(() => shown.value ? { small: 60, normal: 82, large: 104 }[prefs.size] : 0)
 const advice = ref(''), problem = ref<KitSignal>()
 const steps = shallowRef<{ target: HTMLElement; key: string }[]>([]), step = ref(0)
 const current = computed(() => steps.value[step.value])
 const resume = computed(() => memory.pending === page.value)
-const { style, pose, facing, dragging, onClick, onPointerDown, react, goHome, jumpToElement, syncPosition } = useKitMotion({
+const modelForm = inject<ShallowRef<HTMLElement | undefined>>('edo.kit.modelForm', shallowRef())
+const setupRequested = ref(false), modelAdvice = ref(false)
+const canSetup = computed(() => auth.canAny(['config.read']) && auth.canAny(['config.update']))
+const setupHint = computed(() => {
+  if (!props.service || (props.service.configured && props.service.enabled)) return ''
+  if (!canSetup.value) return 'modelAdmin'
+  return props.service.configured ? 'modelOff' : 'noModel'
+})
+const inSettings = computed(() => route.path === '/settings' && route.query.section === 'assistant')
+const { style, pose, facing, trail, dragging, onClick, onPointerDown, react, goHome, jumpToElement, syncPosition } = useKitMotion({
   pet, home, enabled: shown, reduced, routeKey: page, onClick: tap,
   roam: computed(() => prefs.roam && !advice.value && !expanded.value),
   sleep: computed(() => prefs.sleep && !busy.value && !advice.value),
@@ -55,6 +65,7 @@ const alerts = new Map<string, number>()
 function dismiss() {
   window.clearTimeout(expiry)
   if (steps.value.length) goHome()
+  modelAdvice.value = false; setupRequested.value = false
   steps.value = []; step.value = 0; advice.value = ''; problem.value = undefined
 }
 function tell(key: string, duration = 8500, issue?: KitSignal) {
@@ -72,9 +83,8 @@ function tap(event: MouseEvent) {
     tell(prefs.tips ? 'tipsOn' : 'tipsOff', 3500)
     return
   }
-  if (advice.value) return dismiss()
-  rememberPage()
-  tell('tip' + page.value, 0)
+  dismiss()
+  emit('show')
 }
 function investigate() {
   if (problem.value) {
@@ -87,7 +97,7 @@ function investigate() {
   emit('show')
 }
 function notify(item?: KitSignal) {
-  if (!item || !props.enabled || document.hidden || expanded.value || current.value || dragging.value) return
+  if (!item || !props.enabled || document.hidden || expanded.value || current.value || dragging.value || modelAdvice.value || setupRequested.value) return
   if (item.kind === 'created' || item.kind === 'success') {
     if (!prefs.celebrate || memory.milestones.includes(item.kind) || problem.value) return
     memory.milestones.push(item.kind)
@@ -102,6 +112,32 @@ function notify(item?: KitSignal) {
   alerts.set(key, now); lastAlert = now
   tell(item.kind, 14000, item)
 }
+async function setupModel() {
+  if (!canSetup.value || !setupHint.value || !props.enabled) return
+  offered = setupHint.value
+  dismiss()
+  emit('minimize')
+  if (!inSettings.value) await router.push({ path: '/settings', query: { section: 'assistant' } })
+  await nextTick()
+  if (props.enabled && inSettings.value && canSetup.value && setupHint.value && !expanded.value) setupRequested.value = true
+}
+// 等模型表单读取完成再定位，仅使用固定的控件锚点，不读取表单内容。
+watch([setupRequested, modelForm, inSettings, canSetup], ([requested, root, active, allowed]) => {
+  if (!active || !allowed || !root) {
+    if (modelAdvice.value && current.value) dismiss()
+    if (!active || !allowed) setupRequested.value = false
+    return
+  }
+  if (!requested) return
+  setupRequested.value = false
+  const order = props.service?.configured ? ['Enable', 'Test', 'Save'] : ['Enable', 'URL', 'Model', 'Key', 'Test', 'Save']
+  steps.value = order.flatMap(name => {
+    const target = root.querySelector<HTMLElement>(`[data-kit-model="${name}"]`)
+    return target ? [{ target, key: 'setup' + name }] : []
+  })
+  modelAdvice.value = true
+  advance(0)
+}, { flush: 'post' })
 function findTarget(selector: string) {
   return Array.from(document.querySelectorAll<HTMLElement>(selector)).find(element => {
     const rect = element.getBoundingClientRect()
@@ -133,15 +169,15 @@ function advance(change: number) {
   let index = Math.max(0, step.value + change)
   while (steps.value[index] && !steps.value[index].target.isConnected) index++
   if (index >= steps.value.length) {
-    memory.pending = ''; memory.step = 0; memory.tours++
+    if (!modelAdvice.value) { memory.pending = ''; memory.step = 0; memory.tours++ }
     dismiss()
     return
   }
   step.value = index
-  memory.pending = page.value; memory.step = index
+  if (!modelAdvice.value) { memory.pending = page.value; memory.step = index }
   const { target, key } = steps.value[index]
   advice.value = key
-  target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+  target.scrollIntoView({ block: modelAdvice.value ? 'center' : 'nearest', inline: 'nearest', behavior: 'instant' })
   jumpToElement(target)
 }
 function minimize() {
@@ -178,6 +214,19 @@ watch(expanded, value => {
   dismiss()
   void nextTick(() => { dialog.value?.focus({ preventScroll: true }); if (!props.settings) panel.value?.focusInput() })
 }, { immediate: true })
+let offered = ''
+watch([setupHint, () => props.enabled, expanded], ([hint, enabled, showing]) => {
+  if (!enabled || !hint) {
+    if (modelAdvice.value || setupRequested.value) dismiss()
+    if (!enabled || props.service) offered = ''
+    return
+  }
+  if (props.open) { offered = hint; return }
+  if (showing || offered === hint) return
+  offered = hint
+  tell(hint, 16000)
+  modelAdvice.value = true
+}, { immediate: true })
 watch(busy, value => {
   if (value) react('think', Infinity)
   else react('wave', 900)
@@ -191,18 +240,19 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="kit-root" :style="{ '--fox-height': height + 'px' }" :class="{ 'kit-reduced': reduced }">
-    <button v-if="enabled" ref="launcher" class="kit-launcher" type="button" :style="launcherStyle"
-      :aria-expanded="expanded" :aria-label="online ? 'Ask Kit' : t('kit.local')" :aria-controls="expanded ? 'edo-assistant-dialog' : undefined"
+    <button v-if="enabled" ref="launcher" class="kit-launcher" type="button"
+      :style="[launcherStyle, modelAdvice && current && shown ? { visibility: 'hidden' } : {}]"
+      :aria-expanded="expanded" aria-label="Ask Kit" :aria-controls="expanded ? 'edo-assistant-dialog' : undefined"
       @pointerdown="onLauncherDown" @click="onLauncherClick" @contextmenu.prevent="emit('preferences')">
-      <MessageCircleQuestion v-if="online" :size="16" /><Compass v-else :size="16" />{{ online ? 'Ask Kit' : t('kit.local') }}
+      <MessageCircleMore :size="16" />Ask Kit
     </button>
     <section v-if="expanded || initialized" v-show="expanded" id="edo-assistant-dialog" ref="dialog" :style="dialogStyle"
-      class="kit-dialog" role="dialog" aria-modal="false" :aria-label="settings ? t('kit.prefs') : online ? 'Ask Kit' : t('kit.local')" tabindex="-1" @keydown.esc.stop.prevent="minimize">
+      class="kit-dialog" role="dialog" aria-modal="false" :aria-label="settings ? t('kit.prefs') : 'Ask Kit'" tabindex="-1" @keydown.esc.stop.prevent="minimize">
       <header>
-        <div><strong>{{ settings ? t('kit.prefs') : online ? 'Ask Kit' : t('kit.local') }}</strong>
+        <div><strong>{{ settings ? t('kit.prefs') : 'Ask Kit' }}</strong>
           <small>{{ settings ? t('kit.personal') : title }}</small>
         </div>
-        <template v-if="!settings && panel">
+        <template v-if="!settings && initialized && panel">
           <button type="button" :title="t('assistant.capabilities')" :aria-label="t('assistant.capabilities')" @click="panel.showCapabilities()"><ShieldCheck /></button>
           <button type="button" :title="t('kit.history')" :aria-label="t('kit.history')" :aria-pressed="panel.historyOpen" @click="panel.historyOpen = !panel.historyOpen"><History /></button>
         </template>
@@ -212,23 +262,20 @@ onBeforeUnmount(() => {
       </header>
       <KitSettings v-if="settings" :model-value="prefs" :enabled="enabled" :pages="memory.pages.length" :tours="memory.tours"
         @toggle="emit('toggle', $event)" @clear="clear" @reset="reset(); resetPosition(); goHome()" @close="minimize" />
-      <AssistantPanel v-if="initialized && online" v-show="!settings" ref="panel" compact :hidden="!open || settings"
+      <AssistantPanel v-if="initialized || open" v-show="!settings" ref="panel" compact :hidden="!open || settings" :service="service"
+        :setup-hint="setupHint ? t('kit.' + setupHint) : ''" :can-setup="canSetup" @setup="setupModel"
         :page="context" :prompt="prompt" :resume="resume" :builder-page="['Build','Pipelines','Runs','Settings'].includes(page)"
         @consumed="prompt = ''" @busy="busy = $event" @guide="guide" />
-      <div v-else-if="!settings && !online" class="kit-local">
-        <p>{{ t('kit.tip' + page) }}</p>
-        <button type="button" @click="guide">{{ t(resume ? 'kit.resume' : 'kit.guide') }}<ArrowRight :size="16" /></button>
-        <small>{{ t('kit.localHint') }} <RouterLink v-if="auth.canAny(['config.read'])" to="/settings?section=assistant" @click="minimize">{{ t('assistant.settings') }}</RouterLink></small>
-      </div>
     </section>
     <button v-if="shown" ref="pet" type="button" class="kit-pet" :class="{ dragging }" :style="style"
-      :aria-label="t('kit.pet')" :aria-expanded="!!advice" :data-pose="pose"
+      :aria-label="t('kit.pet')" :aria-expanded="expanded" :aria-controls="expanded ? 'edo-assistant-dialog' : undefined" :data-pose="pose"
       @pointerdown="onPointerDown" @click="onClick" @contextmenu.prevent="emit('preferences')">
-      <KitFox :pose="pose" :facing="facing" :seasonal="prefs.seasonal" :reduced="reduced" :follow="prefs.follow" />
+      <KitFox :pose="pose" :facing="facing" :trail="trail" :seasonal="prefs.seasonal" :reduced="reduced" :follow="prefs.follow" />
     </button>
     <KitAdvice v-if="advice" :anchor="shown ? pet : home" :target="current?.target" :step="step" :total="steps.length"
-      :title="current ? t('kit.tour') : title" :text="t('kit.' + advice)" :problem="!!problem" :resume="resume"
-      :can-ask="online && auth.canAny(['assistant.execute'])" :reduced="reduced" @close="dismiss" @ask="investigate" @guide="guide" @advance="advance" />
+      :model="modelAdvice" :can-setup="canSetup" @setup="setupModel"
+      :title="modelAdvice ? 'Ask Kit' : current ? t('kit.tour') : title" :text="t('kit.' + advice)" :problem="!!problem" :resume="resume"
+      :can-ask="!!service?.enabled && service.configured && auth.canAny(['assistant.execute'])" :reduced="reduced" @close="dismiss" @ask="investigate" @guide="guide" @advance="advance" />
   </div>
 </template>
 
@@ -238,20 +285,18 @@ onBeforeUnmount(() => {
 .kit-dialog,.kit-launcher,.kit-pet{z-index:950;box-sizing:border-box}
 .kit-launcher{border:1px solid #b83e08;display:flex;gap:6px;align-items:center;justify-content:center;height:35px;min-width:94px;padding:0 13px;border-radius:24px;background:var(--kit-accent);color:white;box-shadow:0 3px 12px #6c2c1129;font-weight:600;font-size:13px;white-space:nowrap}
 .kit-launcher:hover{background:#b33b05}
-.kit-pet{z-index:952;display:block;width:calc(var(--fox-height) * 10 / 9);height:var(--fox-height);border:0;padding:0;background:none;cursor:grab;-webkit-tap-highlight-color:transparent}
+.kit-pet{z-index:952;display:block;overflow:visible;width:calc(var(--fox-height) * 10 / 9);height:var(--fox-height);border:0;padding:0;background:none;cursor:grab;-webkit-tap-highlight-color:transparent}
 .kit-pet.dragging{cursor:grabbing;z-index:1100}
 .kit-dialog{display:flex;flex-direction:column;background:var(--edo-surface);width:min(388px,calc(100vw - 24px));max-height:min(644px,calc(100dvh - var(--fox-height) - 32px));border:1px solid var(--edo-border);border-radius:16px;box-shadow:0 4px 12px rgba(16,24,40,.06),0 14px 46px rgba(16,24,40,.14);outline:none}
 .kit-dialog>header{display:flex;align-items:center;padding:10px 10px 10px 16px;gap:2px;border-bottom:1px solid var(--edo-border);flex:none}
 header>div{min-width:0;flex:1}
 header strong{font-size:15px}
-header small,.kit-local small{display:block;color:var(--edo-muted);font-size:12px}
+header small{display:block;color:var(--edo-muted);font-size:12px}
 header small{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 header button{display:grid;place-items:center;width:30px;height:30px;border:0;border-radius:8px;background:transparent;color:var(--edo-muted);cursor:pointer}
 header button svg{width:16px;height:16px}
 header button:hover,header button[aria-pressed=true]{color:var(--kit-ink);background:var(--edo-surface-soft)}
 button:focus-visible{outline:2px solid var(--kit-ink);outline-offset:2px}
-.kit-local{padding:16px;line-height:1.65;overflow:auto}
-.kit-local button{display:flex;justify-content:space-between;align-items:center;width:100%;padding:10px 12px;background:none;border:1px solid var(--edo-border);border-radius:10px;cursor:pointer;color:var(--kit-ink);margin:10px 0}
 .kit-root:not(.kit-reduced) .kit-dialog{animation:kit-open .17s ease-out}
 @keyframes kit-open{from{opacity:0}}
 </style>

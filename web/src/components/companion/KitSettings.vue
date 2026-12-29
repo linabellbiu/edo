@@ -1,13 +1,12 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { useAuthStore } from '@/stores/auth'
 import { RotateCcw, Settings } from 'lucide-vue-next'
 import type { Preferences, SwitchKey } from './kitPreferences'
 
 defineProps<{ enabled: boolean; pages: number; tours: number }>()
 const prefs = defineModel<Preferences>({ required: true })
 const emit = defineEmits<{ toggle: [value: boolean]; clear: []; reset: []; close: [] }>()
-const { t } = useI18n(), auth = useAuthStore()
+const { t } = useI18n()
 const groups: { name: string; switches: SwitchKey[] }[] = [
   { name: 'appearance', switches: ['show', 'seasonal'] },
   { name: 'help', switches: ['proactive', 'tips'] },
@@ -58,7 +57,7 @@ const frequencies = ['low', 'balanced', 'high'] as const
       </section>
     </template>
     <footer>
-      <RouterLink v-if="auth.canAny(['config.read'])" to="/settings?section=assistant" @click="emit('close')"><Settings :size="14" />{{ t('assistant.settings') }}</RouterLink>
+      <RouterLink to="/settings?section=assistant" @click="emit('close')"><Settings :size="14" />{{ t('assistant.settings') }}</RouterLink>
       <button v-if="enabled" type="button" @click="emit('reset')"><RotateCcw :size="14" />{{ t('kit.reset') }}</button>
     </footer>
   </div>

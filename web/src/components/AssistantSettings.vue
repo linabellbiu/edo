@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch, type ShallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { Bot, RefreshCw } from 'lucide-vue-next'
@@ -13,6 +13,13 @@ const form = reactive({ enabled: false, base_url: '', model: '', api_key: '', cl
 const canRead = computed(() => auth.canAny(['config.read'])), canUpdate = computed(() => auth.canAny(['config.update']))
 const hasKey = computed(() => !form.clear_api_key && (Boolean(form.api_key.trim()) || Boolean(settings.value?.has_api_key)))
 const busy = computed(() => loading.value || saving.value || testing.value)
+const root = ref<HTMLElement>()
+const modelForm = inject<ShallowRef<HTMLElement | undefined>>('edo.kit.modelForm')
+watch([root, canRead, canUpdate, () => !!settings.value], ([element, read, update, ready], _, cleanup) => {
+  if (!modelForm || !element || !read || !update || !ready) return
+  modelForm.value = element
+  cleanup(() => { if (modelForm.value === element) modelForm.value = undefined })
+}, { flush: 'post' })
 let controller: AbortController | undefined, revision = 0, disposed = false
 
 function payload(): AssistantSettingsInput {
@@ -76,21 +83,21 @@ onBeforeUnmount(() => { disposed = true; revision++; controller?.abort(); form.a
 </script>
 
 <template>
-  <article v-if="canRead" class="assistant-settings vben-card">
-    <header><Bot :size="22" /><div><h3>{{ t('assistant.settings') }}</h3><p>{{ t('assistant.settingsHint') }}</p></div><a-button :disabled="busy" :aria-label="t('assistant.refresh')" @click="load"><RefreshCw :size="15" /></a-button></header>
+  <article ref="root" v-if="canRead" class="assistant-settings vben-card">
+    <header><Bot :size="22" /><div><h3>{{ t('assistant.modelSettings') }}</h3><p>{{ t('assistant.settingsHint') }}</p></div><a-button :disabled="busy" :aria-label="t('assistant.refresh')" @click="load"><RefreshCw :size="15" /></a-button></header>
     <a-alert type="warning" :message="t('assistant.developmentNotice')" show-icon />
     <a-alert v-if="error" type="error" :message="error" show-icon />
     <a-alert v-if="testResult" type="success" :message="testResult" show-icon />
     <a-spin :spinning="loading">
       <a-form :model="form" layout="vertical" :disabled="!canUpdate || busy || !settings" @finish="save">
-        <a-form-item :label="t('assistant.enabled')" :extra="t('assistant.enabledHint')"><a-switch v-model:checked="form.enabled" :aria-label="t('assistant.enabled')" /></a-form-item>
-        <a-form-item :label="t('assistant.baseURL')" required :extra="t('assistant.baseURLHint')"><a-input v-model:value="form.base_url" autocomplete="off" placeholder="https://example.com/v1" @change="testResult = ''" /></a-form-item>
-        <a-form-item :label="t('assistant.model')" :required="form.enabled"><a-input v-model:value="form.model" autocomplete="off" placeholder="model-name" @change="testResult = ''" /></a-form-item>
-        <a-form-item :label="t('assistant.apiKey')" :extra="t('assistant.keyHint')"><a-input-password v-model:value="form.api_key" :disabled="form.clear_api_key || !canUpdate || busy" :placeholder="t(settings?.has_api_key ? 'assistant.keySaved' : 'assistant.keyEmpty')" autocomplete="new-password" @change="testResult = ''" /></a-form-item>
+        <a-form-item data-kit-model="Enable" :label="t('assistant.enabled')" :extra="t('assistant.enabledHint')"><a-switch v-model:checked="form.enabled" :aria-label="t('assistant.enabled')" /></a-form-item>
+        <a-form-item data-kit-model="URL" :label="t('assistant.baseURL')" required :extra="t('assistant.baseURLHint')"><a-input v-model:value="form.base_url" autocomplete="off" placeholder="https://example.com/v1" @change="testResult = ''" /></a-form-item>
+        <a-form-item data-kit-model="Model" :label="t('assistant.model')" :required="form.enabled"><a-input v-model:value="form.model" autocomplete="off" placeholder="model-name" @change="testResult = ''" /></a-form-item>
+        <a-form-item data-kit-model="Key" :label="t('assistant.apiKey')" :extra="t('assistant.keyHint')"><a-input-password v-model:value="form.api_key" :disabled="form.clear_api_key || !canUpdate || busy" :placeholder="t(settings?.has_api_key ? 'assistant.keySaved' : 'assistant.keyEmpty')" autocomplete="new-password" @change="testResult = ''" /></a-form-item>
         <a-form-item v-if="settings?.has_api_key" :extra="form.clear_api_key ? t('assistant.clearKeyHint') : ''"><a-checkbox v-model:checked="form.clear_api_key" @change="form.api_key = ''; testResult = ''">{{ t('assistant.clearKey') }}</a-checkbox></a-form-item>
         <div class="assistant-setting-limits"><a-form-item :label="t('assistant.maxSteps')"><a-input-number v-model:value="form.max_steps" :min="1" :max="20" :precision="0" /></a-form-item><a-form-item :label="t('assistant.timeout')"><a-input-number v-model:value="form.timeout_seconds" :min="10" :max="180" :precision="0" /></a-form-item></div>
         <a-alert v-if="!hasKey" :type="form.enabled?'warning':'info'" :message="t('assistant.unconfigured')" :description="t('assistant.setupHint')" show-icon />
-        <div v-if="canUpdate" class="assistant-setting-actions"><a-button type="primary" html-type="submit" :loading="saving" :disabled="busy || !settings">{{ t('assistant.save') }}</a-button><a-button :loading="testing" :disabled="busy || !settings || !hasKey" @click="testConnection">{{ t('assistant.test') }}</a-button></div>
+        <div v-if="canUpdate" class="assistant-setting-actions"><a-button data-kit-model="Save" type="primary" html-type="submit" :loading="saving" :disabled="busy || !settings">{{ t('assistant.save') }}</a-button><a-button data-kit-model="Test" :loading="testing" :disabled="busy || !settings || !hasKey" @click="testConnection">{{ t('assistant.test') }}</a-button></div>
       </a-form>
     </a-spin>
   </article>

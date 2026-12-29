@@ -1,4 +1,4 @@
-import { computed, ref, watch, type CSSProperties, type Ref } from 'vue'
+import { computed, ref, shallowRef, watch, type CSSProperties, type Ref } from 'vue'
 import { captureKitPointer } from './kitPointer'
 
 type Input<T> = Readonly<Ref<T>>
@@ -18,6 +18,7 @@ interface Options {
 }
 
 interface Point { x: number; y: number }
+export interface TrailPoint extends Point { angle: number; length: number; opacity: number }
 type Perch = { kind: 'home' } | { kind: 'floor'; x: number } |
   { kind: 'edge'; element: HTMLElement; ratio: number; guide?: boolean }
 const home: Perch = { kind: 'home' }
@@ -34,6 +35,7 @@ const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(n, hi
 // 用元素上的相对位置记录落点，滚动、重排或移除元素时都能找到新的脚下位置。
 export function useKitMotion(options: Options) {
   const position = ref<Point>(), pose = ref<Pose>('idle'), facing = ref<'left' | 'right'>('left')
+  const trail = shallowRef<TrailPoint[]>([])
   const dragging = ref(false), atHome = ref(true), scale = ref(1)
   const style = computed<CSSProperties>(() => ({
     position: 'fixed', top: 0, left: 0, touchAction: 'none', userSelect: 'none',
@@ -160,6 +162,7 @@ export function useKitMotion(options: Options) {
   function stopMotion() {
     cancelAnimationFrame(motion)
     motion = 0
+    trail.value = []
     scale.value = 1
     clearTimeout(reaction)
     clearTimeout(idle)
@@ -185,6 +188,28 @@ export function useKitMotion(options: Options) {
     const ceiling = (Math.sqrt(from.y) + Math.sqrt(to.y)) ** 2 / 4
     const lift = fallSeconds !== undefined ? gravity * fallSeconds ** 2 / 8 :
       mode === 'jump' ? Math.min(ceiling, 145, 34 + distance * .18) : 0
+    const at = (t: number) => ({
+      x: from.x + (to.x - from.x) * t,
+      y: from.y + (to.y - from.y) * t - 4 * lift * t * (1 - t),
+    })
+    // 沿同一条抛物线按时间回采，换算到狐狸的 SVG 坐标，避免依赖帧率或读取页面布局。
+    const stride = Math.min(38 / duration, .08, width * .58 / distance)
+    function sampleTrail(t: number, current: Point) {
+      const samples: TrailPoint[] = []
+      let previous = current
+      for (let i = 1; i <= 6 && i * stride < t; i++) {
+        const past = at(t - i * stride)
+        const dx = previous.x - past.x, dy = previous.y - past.y
+        const length = Math.hypot(dx, dy) * 100 / width
+        const fade = Math.min(1, t / stride - i, (1 - t) * duration / 90, length / 24)
+        samples.push({
+          x: (past.x - current.x) * 100 / width, y: (past.y - current.y) * 100 / width,
+          angle: Math.atan2(dy, dx) * 180 / Math.PI, length, opacity: fade * (7 - i) / 6,
+        })
+        previous = past
+      }
+      trail.value = samples
+    }
     const start = performance.now()
     const frame = (now: number) => {
       const t = clamp((now - start) / duration, 0, 1)
@@ -193,12 +218,15 @@ export function useKitMotion(options: Options) {
           place(t < .5 ? from : to)
           scale.value = Math.abs(Math.cos(t * Math.PI))
         } else {
-          place({ x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t - 4 * lift * t * (1 - t) })
+          const current = at(t)
+          place(current)
+          if (mode === 'jump') sampleTrail(t, current)
         }
         motion = requestAnimationFrame(frame)
         return
       }
       motion = 0
+      trail.value = []
       scale.value = 1
       syncPosition()
       if (motion) return
@@ -349,5 +377,5 @@ export function useKitMotion(options: Options) {
     else scheduleIdle()
   })
 
-  return { style, pose, facing, dragging, atHome, onPointerDown, onClick, jumpToElement, goHome, react, syncPosition }
+  return { style, pose, facing, trail, dragging, atHome, onPointerDown, onClick, jumpToElement, goHome, react, syncPosition }
 }

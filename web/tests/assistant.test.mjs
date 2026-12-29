@@ -83,7 +83,7 @@ function harness(t, component, api = {}, permissions = ['assistant.read', 'assis
   }
   const apiModule = { ...defaults, ...api }
   const modules = {
-    vue: { ...vue, onMounted: callback => mounted.push(callback), onBeforeUnmount: callback => hooks.push(callback) },
+    vue: { ...vue, inject: () => undefined, onMounted: callback => mounted.push(callback), onBeforeUnmount: callback => hooks.push(callback) },
     'vue-i18n': { useI18n: () => ({ t: key => key }) },
     'ant-design-vue': { message: { success() {} } },
     '@/stores/auth': { useAuthStore: () => auth },
@@ -192,7 +192,7 @@ test('助手书签展开悬浮窗口后清理查询参数，状态不可用时�
   assert.equal(h.state.visible.value, false)
 })
 
-test('萌宠可以单独关闭和恢复，全局关闭时只能显式打开本地引导', async t => {
+test('Ask Kit 可单独显示和关闭，模型停用时仍可打开面板且不创建会话', async t => {
   const h = harness(t, 'FloatingAssistant', { getAssistantStatus: async () => ({ enabled: false, configured: false }) })
   await h.mount()
   assert.equal(h.state.enabled.value, false)
@@ -204,10 +204,27 @@ test('萌宠可以单独关闭和恢复，全局关闭时只能显式打开本�
   assert.equal(h.state.initialized.value, false)
   await h.state.refresh()
   assert.equal(h.state.open.value, true)
+  assert.equal(h.state.status.value?.enabled, false)
   h.state.toggle(false)
   assert.equal(h.state.open.value, false)
   assert.equal(h.state.enabled.value, false)
   assert.equal(h.calls.length, 0)
+})
+
+test('停用模型后保留已确认的停用状态，用户仍可通过 Ask Kit 查看配置提示', async t => {
+  const h = harness(t, 'FloatingAssistant')
+  await h.mount()
+  h.state.toggle(true)
+  h.state.show()
+  assert.equal(h.state.initialized.value, true)
+  h.api.getAssistantStatus = async () => ({ enabled: false, configured: true })
+  await h.state.refresh()
+  assert.equal(h.state.initialized.value, false)
+  assert.deepEqual(h.state.status.value, { enabled: false, configured: true })
+  h.route.query = { assistant: 'open' }
+  await flush()
+  assert.equal(h.state.open.value, true)
+  assert.equal(h.state.initialized.value, false)
 })
 
 test('关闭当前窗口卸载会话，最小化只收起，不影响历史记录', async t => {
