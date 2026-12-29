@@ -1,27 +1,35 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import type { TrailPoint } from './useKitMotion'
 import type { FoxOptions, mountKitFox } from './kitFoxRenderer'
-import KitFoxFallback from './KitFoxFallback.vue'
 
 const props = defineProps<FoxOptions & { trail: TrailPoint[] }>()
 const canvas = ref<HTMLCanvasElement>()
 const ready = ref(false), fallback = ref(false)
 const streak = useId() + '-streak'
-let view: ReturnType<typeof mountKitFox>
+// 加载中、显卡上下文丢失时沿用同一份 Blender 工程的透明渲染。
+const stills = import.meta.glob<string>('./kit/*.webp', { eager: true, import: 'default', query: '?url' })
+const poster = computed(() => {
+  const name = props.pose === 'sleep' || props.pose === 'rest' || props.pose === 'hide' ? 'sleep'
+    : props.pose === 'drag' || props.pose === 'jump' || props.pose === 'wave' ? props.pose : 'perch'
+  return stills[`./kit/kit-${props.seasonal ? 'winter-' : ''}${name}.webp`]
+})
+const controller = new AbortController()
+let view: Awaited<ReturnType<typeof mountKitFox>>
 onMounted(async () => {
   try {
     const { mountKitFox } = await import('./kitFoxRenderer')
-    if (!canvas.value) return
-    view = mountKitFox(canvas.value, props)
-    ready.value = !!view
+    if (!canvas.value || controller.signal.aborted) return
+    view = await mountKitFox(canvas.value, props, controller.signal, visible => { ready.value = visible })
+    if (controller.signal.aborted) { view?.dispose(); return }
   } catch (error) {
+    if (controller.signal.aborted) return
     console.warn('Ask Kit 三维渲染初始化失败，使用兼容显示', error)
   }
   fallback.value = !view
 })
 watch(() => [props.pose, props.facing, props.perched, props.seasonal, props.reduced], () => view?.request())
-onBeforeUnmount(() => view?.dispose())
+onBeforeUnmount(() => { controller.abort(); view?.dispose() })
 </script>
 
 <template>
@@ -35,15 +43,17 @@ onBeforeUnmount(() => view?.dispose())
       <ellipse v-for="(p, i) in trail" :key="i" :transform="`translate(${p.x} ${p.y}) rotate(${p.angle})`"
         :rx="p.length / 2" :ry="p.thickness / 2" :fill="`url(#${streak})`" :opacity="p.opacity" />
     </svg>
-    <KitFoxFallback v-if="fallback" :pose :facing :perched :seasonal :reduced :follow :playful />
-    <span v-if="ready && !['jump', 'drag'].includes(pose)" class="fox-shadow" />
+    <span v-if="!['jump', 'drag'].includes(pose)" class="fox-shadow" />
+    <img v-if="!ready" :src="poster" alt="" draggable="false" :class="{ mirror: facing === 'right' }" />
     <canvas v-if="!fallback" ref="canvas" class="fox-model" :style="{ visibility: ready ? 'visible' : 'hidden' }" />
   </span>
 </template>
 
 <style scoped>
 .kit-fox{display:block;width:100%;height:100%;pointer-events:none;overflow:visible;position:relative}
-canvas{position:absolute;top:-25%;left:-25%;width:150%;height:150%;max-width:none;pointer-events:none}
+canvas,img{position:absolute;top:-25%;left:-25%;width:150%;height:150%;max-width:none;pointer-events:none}
+canvas{top:calc(-100% * 5 / 12);height:calc(100% * 11 / 6)}
+.mirror{transform:scaleX(-1)}
 .jump-trail{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
 @media (prefers-reduced-motion: reduce){.jump-trail{display:none}}
 .fox-shadow{position:absolute;left:18%;width:64%;height:10%;bottom:-3%;background:radial-gradient(ellipse,#58240f4d,transparent 70%)}

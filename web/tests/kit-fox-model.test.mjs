@@ -1,197 +1,264 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import * as three from 'three'
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js'
 import { loadFrontend } from './acceptanceHarness.mjs'
 
 const idle = loadFrontend('../src/components/companion/kitFoxIdle.ts')
+const rig = loadFrontend('../src/components/companion/kitFoxRig.ts', { three })
 const { createKitFox } = loadFrontend('../src/components/companion/kitFoxModel.ts', {
-  three, './kitFoxPaw': loadFrontend('../src/components/companion/kitFoxPaw.ts', { three }),
-  './kitFoxIdle': idle,
+  three, './kitFoxRig': rig, './kitFoxIdle': idle,
 })
+const bytes = readFileSync(new URL('../src/components/companion/kit/kit.glb', import.meta.url))
+const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
+const camera = rig.createFoxCamera()
+camera.updateMatrixWorld()
+const sides = ['_L', '_R']
+const edge = { perched: true }
 
-function sampleFox(t) {
-  const fox = createKitFox(() => .16)
-  t.after(fox.dispose)
-  function advance(seconds, pose = 'idle', { x = 0, y = 0, near = 0, pet = 0, perched = false, swing, upright } = {}) {
-    for (let i = 0; i < Math.round(seconds * 30); ++i) {
-      fox.update(pose, 'left', false, false, x, y, 1 / 30, near, pet, perched, { swing, upright })
+// 使用浏览器实际加载的 GLB。按最大蒙皮权重分组，再量变形后的顶点，避免只检查骨头位置。
+function regions(mesh) {
+  const { position, skinIndex, skinWeight } = mesh.geometry.attributes
+  const groups = new Map()
+  for (let i = 0; i < position.count; i++) {
+    let slot = 0
+    for (let j = 1; j < 4; j++) {
+      if (skinWeight.getComponent(i, j) > skinWeight.getComponent(i, slot)) slot = j
     }
-    fox.root.updateMatrixWorld()
+    const name = mesh.skeleton.bones[skinIndex.getComponent(i, slot)].name
+    if (!groups.has(name)) groups.set(name, [])
+    groups.get(name).push(i)
   }
-  return { ...fox, advance }
+  return groups
 }
 
-const bounds = object => new three.Box3().setFromObject(object, true)
-const position = object => object.getWorldPosition(new three.Vector3())
+async function sampleFox(t) {
+  const asset = await loader.parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length), '')
+  const fox = createKitFox(asset, () => .16)
+  t?.after(fox.dispose)
+  const node = name => fox.root.getObjectByName(name)
+  const at = name => node(name).getWorldPosition(new three.Vector3())
+  const rotation = name => node(name).getWorldQuaternion(new three.Quaternion())
+  const skin = node('CoatPlush'), groups = regions(skin)
+  const sole = new three.Vector3(0, -1, 0).applyQuaternion(rotation('hand_L').invert())
+  const palm = () => sole.clone().applyQuaternion(rotation('hand_L'))
+  function bounds(name, project = false) {
+    const box = new three.Box3(), vertex = new three.Vector3()
+    const parts = name === 'tail' ? ['tail', 'tail1', 'tail2', 'tail3', 'tail4', 'tail5']
+      : name.startsWith('hand') ? [name, name.replace('hand', 'toes')] : [name]
+    for (const part of parts) {
+      for (const i of groups.get(part)) {
+        skin.getVertexPosition(i, vertex).applyMatrix4(skin.matrixWorld)
+        box.expandByPoint(project ? vertex.project(camera) : vertex)
+      }
+    }
+    return box
+  }
+  function advance(seconds, pose = 'idle', options = {}) {
+    const { x = 0, y = 0, near = 0, pet = 0, perched = false, facing = 'left', seasonal = false, reduced = false } = options
+    for (let i = 0; i < Math.round(seconds * 30); ++i) {
+      fox.update(pose, facing, seasonal, reduced, x, y, 1 / 30, near, pet, perched, options)
+    }
+    fox.root.updateMatrixWorld(true)
+  }
+  return { ...fox, advance, node, at, rotation, bounds, palm }
+}
 
-test('提起时头先回正、四爪和尾巴滞后，手停稳后腿不再周期踢动', t => {
-  const { head, tail, sides, advance } = sampleFox(t)
-  advance(.55, 'drag', { swing: .7 })
-  assert.ok(head.rotation.z > .2 && tail.rotation.z < -.3)
-  assert.ok(sides.every(({ leg }) => leg.rotation.z < -.15))
-  advance(1 / 30, 'drag', { swing: -.7 })
-  assert.ok(head.rotation.z < -.2 && tail.rotation.z < -.25)
-  advance(.6, 'drag', { swing: -.7 })
-  assert.ok(tail.rotation.z > .3 && sides.every(({ leg }) => leg.rotation.z > .15))
+test('毛发、外套和五官使用同一副骨架，季节切换只替换帽子和前额毛', async t => {
+  const { root, node, advance } = await sampleFox(t)
+  advance(.1)
+  const skeleton = node('CoatPlush').skeleton
+  assert.equal(skeleton.bones.length, 41)
+  const groom = regions(node('CoatGroom'))
+  for (const name of ['head', 'ear_L', 'ear_R', 'chest', 'tail', 'tail5']) assert.ok(groom.has(name), name)
+  root.traverse(o => {
+    if (!o.isMesh) return
+    assert.equal(o.skeleton, skeleton)
+    const { color, position, skinWeight } = o.geometry.attributes
+    assert.ok(o.geometry.index && color.count === position.count)
+    for (let i = 0; i < skinWeight.count; i++) {
+      const total = skinWeight.getX(i) + skinWeight.getY(i) + skinWeight.getZ(i) + skinWeight.getW(i)
+      assert.ok(Math.abs(total - 1) < .001)
+    }
+  })
+  assert.ok(node('QuiffGroom').visible && !node('WinterPlush').visible)
+  advance(.1, 'idle', { seasonal: true })
+  assert.ok(node('WinterPlush').visible && node('WinterSilk').visible && node('hat').scale.x === 1)
+  assert.ok(!node('QuiffGroom').visible && !node('QuiffPlush').visible)
+  advance(.1)
+  assert.ok(node('QuiffGroom').visible && !node('WinterSilk').visible)
+})
+
+test('提起时头先回正、四爪和尾巴滞后，手停稳后腿不再周期踢动', async t => {
+  const { head, at, advance } = await sampleFox(t)
+  advance(.55, 'drag', { swing: .86 })
+  const feet = () => sides.map(s => at('foot' + s))
+  const start = feet()
+  assert.ok(head.rotation.z > .2 && at('tail5').y < -.7)
+  advance(1 / 30, 'drag', { swing: -.86 })
+  assert.ok(head.rotation.z < -.2 && at('tail5').y < -.5)
+  const reversing = feet()
+  advance(.6, 'drag', { swing: -.86 })
+  assert.ok(at('tail5').y > 1)
+  feet().forEach((p, i) => assert.ok(p.x > reversing[i].x && reversing[i].x > start[i].x))
   advance(1.5, 'drag')
-  const feet = sides.map(({ foot }) => position(foot))
+  const stopped = [...feet(), at('tail5')]
   advance(.45, 'drag')
-  sides.forEach(({ foot }, i) => assert.ok(position(foot).distanceTo(feet[i]) < .01))
-  assert.ok(Math.abs(tail.rotation.z) < .01)
+  ;[...feet(), at('tail5')].forEach((p, i) => assert.ok(p.distanceTo(stopped[i]) < .01))
 })
 
-test('起跳前先抬头再蹲下，向上跳和向前扑的脊背角度不同', t => {
-  const { head, sides, advance } = sampleFox(t)
-  advance(.4, 'lookUp')
-  const high = position(head).y
+test('最大幅度左右甩动时，实际相机不裁掉尾尖、耳朵或毛发', async t => {
+  const { root, advance } = await sampleFox(t)
+  for (const facing of ['left', 'right']) {
+    for (const swing of [.86, -.86]) {
+      advance(.9, 'drag', { facing, swing, seasonal: true })
+      root.traverseVisible(o => {
+        if (!o.isMesh) return
+        const box = new three.Box3().setFromObject(o, true)
+        box.applyMatrix4(camera.matrixWorldInverse).applyMatrix4(camera.projectionMatrix)
+        assert.ok(box.min.x > -1 && box.max.x < 1 && box.min.y > -1 && box.max.y < 1, o.name)
+      })
+    }
+  }
+})
+
+test('起跳前先抬头再蹲下，向上跳和向前扑的脊背角度不同', async t => {
+  const { head, at, advance } = await sampleFox(t)
+  advance(.4, 'lookUp', edge)
+  const high = at('head').y
   assert.ok(head.rotation.x < -.2)
-  advance(.2, 'crouch')
-  assert.ok(position(head).y < high - .35)
+  advance(.2, 'crouch', edge)
+  assert.ok(at('head').y < high - .35)
   advance(.4, 'jump', { upright: 1 })
-  const vertical = position(head).y - position(sides[0].foot).y
+  const vertical = at('head').y - at('foot_R').y
   advance(.4, 'jump')
-  assert.ok(vertical > position(head).y - position(sides[0].foot).y + .75)
+  assert.ok(vertical > at('head').y - at('foot_R').y + .75)
 })
 
-test('坐在入口时头身比例平衡，后腿收起，前爪越过按钮边缘但不遮字', t => {
-  const { head, sides, advance } = sampleFox(t)
-  const edge = { perched: true }
+test('坐在入口时头身比例平衡，后腿收起，前爪越过按钮边缘但不遮字', async t => {
+  const { at, bounds, advance } = await sampleFox(t)
   advance(.5, 'idle', edge)
-  const headBox = bounds(head)
-  const hips = bounds(sides[0].foot).union(bounds(sides[1].foot))
+  const headBox = bounds('head')
+  const hips = bounds('foot_L').union(bounds('foot_R'))
   assert.ok(headBox.max.x - headBox.min.x < 1.35 * (hips.max.x - hips.min.x))
   assert.ok(headBox.min.y > 1.35)
-  const wrists = sides.map(s => position(s.hand))
-  let highest = position(head).y, lowest = highest
-  // 三维相机从前上方看向按钮，按最大档高度 104px 换算投影。
-  const camera = new three.OrthographicCamera(-3, 3, 4.5, -.9, .1, 30)
-  camera.position.set(0, .85, 9)
-  camera.rotation.x = -.096
-  camera.updateMatrixWorld()
+  const wrists = sides.map(s => at('hand' + s))
+  let highest = at('head').y, lowest = highest
   for (let frame = 0; frame < 80; frame++) {
     advance(1 / 30, 'idle', edge)
-    highest = Math.max(highest, position(head).y)
-    lowest = Math.min(lowest, position(head).y)
-    for (const [i, { foot, leg, hand }] of sides.entries()) {
-      assert.ok(leg.rotation.x < -.9 && Math.abs(bounds(foot).min.y) < .001)
-      assert.ok(position(hand).distanceTo(wrists[i]) < .16)
-      const toe = hand.localToWorld(new three.Vector3(0, -.382, 0)).project(camera)
-      const depth = (1 - toe.y) * 104 * .75 - 104 * 1.25
+    highest = Math.max(highest, at('head').y)
+    lowest = Math.min(lowest, at('head').y)
+    for (const [i, s] of sides.entries()) {
+      assert.ok(at('knee' + s).z > at('hip' + s).z && Math.abs(bounds('foot' + s).min.y) < .01)
+      assert.ok(at('hand' + s).distanceTo(wrists[i]) < .16)
+      // 画布高是点击区的 11/6，向上偏移 5/12。用最大档 104px 验证实际爪尖投影。
+      const y = bounds('hand' + s, true).min.y
+      const depth = (1 - y) * 104 * 11 / 12 - 104 * 17 / 12
       assert.ok(depth > 5 && depth < 10.5, `爪尖越过边缘 ${depth}px`)
     }
   }
   assert.ok(highest - lowest > .07)
   advance(.65, 'wave', edge)
-  assert.ok(bounds(sides[0].hand).min.y < -.16 && position(sides[1].hand).y > 1)
-  assert.ok(sides.every(s => s.leg.rotation.x < -.9))
+  assert.ok(bounds('hand_R').min.y < -.16 && at('hand_L').y > 1)
+  advance(.65, 'think', edge)
+  assert.ok(bounds('hand_L').min.y < -.16 && at('hand_R').y > 1)
 })
 
-test('理毛时抬爪擦到眼旁，随后俯身歇一会儿，另一爪保持支撑，翻腕连续', t => {
-  const { head, sides: [left, right], advance } = sampleFox(t)
-  const edge = { perched: true }
+test('理毛时抬爪擦到眼旁，随后俯身歇一会儿，另一爪保持支撑，翻腕连续', async t => {
+  const { node, at, rotation, bounds, advance } = await sampleFox(t)
   advance(.6, 'idle', edge)
-  const upright = position(head).y
+  const upright = at('head').y
   let wipe = 0, lounge = 0, resumed = false
-  const last = left.hand.getWorldQuaternion(new three.Quaternion())
+  const last = rotation('hand_R')
   for (let i = 0; i < 26 * 30; i++) {
     advance(1 / 30, 'idle', edge)
-    const rotation = left.hand.getWorldQuaternion(new three.Quaternion())
-    assert.ok(last.angleTo(rotation) < .4)
-    last.copy(rotation)
-    if (position(left.hand).distanceTo(position(left.eye)) < .49 && left.lid.visible) {
-      assert.ok(bounds(right.hand).min.y < -.16)
+    const wrist = rotation('hand_R')
+    assert.ok(last.angleTo(wrist) < .4)
+    last.copy(wrist)
+    if (at('toes_R').distanceTo(at('eye_R')) < .49 && node('lid_R').scale.x > .9) {
+      assert.ok(bounds('hand_L').min.y < -.15)
       wipe++
     }
-    if (position(head).y < upright - .65 && left.eye.visible) {
-      assert.ok(bounds(left.hand).min.y < -.16 && bounds(right.hand).min.y < -.16)
+    if (at('head').y < upright - .65 && node('eye_R').scale.x > .9) {
+      assert.ok(sides.every(s => bounds('hand' + s).min.y < -.12))
       lounge++
     }
-    if (lounge && position(head).y > upright - .2) resumed = true
+    if (lounge && at('head').y > upright - .2) resumed = true
   }
   assert.ok(wipe > 10 && lounge > 30 && resumed)
 })
 
-test('离开按钮后着地坐稳，前爪翻到掌垫朝下，迈步时与对侧后爪同时支撑', t => {
-  const { sides, advance } = sampleFox(t)
-  advance(.5, 'idle', { perched: true })
+test('落地后前掌朝下，走跑交替支撑，抬起的前爪和对侧后爪同步', async t => {
+  const { advance, bounds, palm } = await sampleFox(t)
+  advance(.5, 'idle', edge)
   advance(.6, 'jump')
   advance(.32, 'land')
   advance(1, 'idle')
-  for (const { hand, foot, leg } of sides) {
-    assert.ok(Math.abs(bounds(hand).min.y) < .002 && Math.abs(bounds(foot).min.y) < .002)
-    assert.ok(leg.rotation.x < -.9)
-    assert.ok(new three.Vector3(0, 0, -1).transformDirection(hand.matrixWorld).y < -.99)
+  for (const s of sides) {
+    assert.ok(Math.abs(bounds('hand' + s).min.y) < .04 && Math.abs(bounds('foot' + s).min.y) < .01)
   }
-  advance(.8, 'walk')
-  const raised = new Set()
-  for (let i = 0; i < 32; ++i) {
-    advance(1 / 30, 'walk')
-    const heights = sides.map(s => bounds(s.hand).min.y)
-    assert.ok(Math.abs(Math.min(...heights)) < .002)
-    heights.forEach((y, j) => {
-      if (y > .09) {
-        raised.add(j)
-        assert.ok(bounds(sides[1 - j].foot).min.y > .05)
-      }
-    })
+  assert.ok(palm().y < -.99)
+  for (const pose of ['walk', 'run']) {
+    advance(.8, pose)
+    const raised = new Set()
+    for (let i = 0; i < 32; ++i) {
+      advance(1 / 30, pose)
+      const hands = sides.map(s => bounds('hand' + s).min.y)
+      const feet = sides.map(s => bounds('foot' + s).min.y)
+      // 帧间四元数插值后，着地点相对画面底线的误差控制在约 1px。
+      assert.ok(Math.abs(Math.min(...hands)) < .04 && Math.abs(Math.min(...feet)) < .04)
+      hands.forEach((y, j) => {
+        if (y > .09) {
+          raised.add(j)
+          assert.ok(feet[1 - j] > .05)
+        }
+      })
+    }
+    assert.equal(raised.size, 2)
   }
-  assert.equal(raised.size, 2)
 })
 
-test('坐稳时后掌着地，迈步有支撑脚，挥手时腕关节把有分趾的掌垫翻向正面', t => {
-  const { sides, advance } = sampleFox(t)
-  const [left, right] = sides
-  advance(.5, 'idle', { perched: true })
-  for (const { foot, hand } of sides) {
-    assert.ok(Math.abs(bounds(foot).min.y) < .001)
-    const palm = hand.children[0].geometry, sole = foot.children[0].geometry
-    assert.notEqual(palm, sole)
-    for (const geo of [palm, sole]) {
-      assert.ok(geo.index && geo.getAttribute('color'))
-      const points = geo.getAttribute('position')
-      const front = []
-      for (let i = 0; i < points.count; ++i) {
-        if ((geo === palm ? -points.getY(i) : points.getZ(i)) > (geo === palm ? .337 : .402)) {
-          front.push(Math.sign(Math.round(points.getX(i) * 10)))
-        }
-      }
-      assert.deepEqual(new Set(front), new Set([-1, 0, 1]))
+test('四爪各有三个独立趾垫，挥手时腕关节把掌垫翻向正面', async t => {
+  const { advance, node, bounds, palm } = await sampleFox(t)
+  advance(.5, 'idle', edge)
+  const pads = node('CoatVelvet'), groups = regions(pads)
+  const { position, color } = pads.geometry.attributes
+  for (const s of sides) {
+    for (const joint of ['hand', 'foot']) {
+      const vertices = groups.get(joint + s)
+      const toes = vertices.filter(i => color.getX(i) > .6)
+      assert.ok(toes.length > 0 && toes.length < vertices.length)
+      const xs = toes.map(i => position.getX(i)).sort((a, b) => a - b)
+      const gaps = xs.filter((v, i) => i && v - xs[i - 1] > .015)
+      assert.equal(gaps.length, 2)
     }
   }
-  const palmDirection = () => new three.Vector3(0, 0, -1).transformDirection(right.hand.matrixWorld).z
-  assert.ok(palmDirection() < 0)
-  advance(.6, 'wave', { perched: true })
-  assert.ok(palmDirection() > .6 && bounds(right.hand).max.y > bounds(left.hand).max.y + .6)
-  advance(.8, 'walk')
-  const raised = new Set()
-  for (let i = 0; i < 32; ++i) {
-    advance(1 / 30, 'walk')
-    const heights = sides.map(s => bounds(s.foot).min.y)
-    assert.ok(Math.abs(Math.min(...heights)) < .002)
-    heights.forEach((y, i) => { if (y > .09) raised.add(i) })
-  }
-  assert.equal(raised.size, 2)
+  assert.ok(palm().z < 0)
+  advance(.6, 'wave', edge)
+  assert.ok(palm().z > .6 && bounds('hand_L').max.y > bounds('hand_R').max.y + .6)
 })
 
-test('闲置时有单独的耳动、自然眨眼、先看再转头、呼吸和尾尖摆动', t => {
-  const { head, sides: [l, r], tail, advance } = sampleFox(t)
+test('闲置时有单独的耳动、自然眨眼、先看再转头、呼吸和尾尖摆动', async t => {
+  const { advance, node, at, head } = await sampleFox(t)
   advance(.5)
-  const ear = s => Math.abs(s.ear.rotation.z)
-  const tailTip = () => tail.children[0].morphTargetInfluences[0]
-  const height = head.parent.position.y
+  const ears = sides.map(s => node('ear' + s).quaternion.clone())
+  const iris = node('iris_R').position.x
+  const height = at('head').y
   advance(.37)
-  assert.ok(ear(l) > ear(r) + .38)
+  assert.ok(ears[1].angleTo(node('ear_R').quaternion) > ears[0].angleTo(node('ear_L').quaternion) + .38)
   advance(.23)
-  assert.ok(l.lid.visible && r.lid.visible && !l.eye.visible)
-  const curled = tailTip()
-  advance(.27)
-  assert.ok(l.eye.visible && !l.lid.visible)
+  assert.ok(sides.every(s => node('lid' + s).scale.x > .9 && node('eye' + s).scale.x < .01))
+  const curled = at('tail5')
+  advance(.3)
+  assert.ok(node('eye_R').scale.x > .9 && node('lid_R').scale.x < .01)
   const first = Math.abs(head.rotation.y)
-  assert.ok(Math.abs(l.eye.position.x) > .015 && first < .1)
+  assert.ok(Math.abs(node('iris_R').position.x - iris) > .014 && first < .1)
   advance(.84)
   assert.ok(Math.abs(head.rotation.y) > first + .18 && Math.abs(head.rotation.z) > .12)
-  assert.ok(Math.abs(height - head.parent.position.y) > .04)
-  assert.ok(curled - tailTip() > .25)
+  assert.ok(Math.abs(height - at('head').y) > .04)
+  assert.ok(curled.distanceTo(at('tail5')) > .25)
 })
 
 test('空闲动作交替并保留停顿，不同顺序都有理毛和伸懒腰，单眨和连眨都有', () => {
@@ -219,81 +286,79 @@ test('空闲动作交替并保留停顿，不同顺序都有理毛和伸懒腰�
   assert.ok(fast.double && !slow.double)
 })
 
-test('指针靠近先竖耳再歪头，来回抚摸才眯眼微笑，移开后解除注视', t => {
-  const { sides: [l], head, advance } = sampleFox(t)
+test('指针靠近先竖耳再歪头，来回抚摸才眯眼微笑，移开后解除注视', async t => {
+  const { node, head, advance } = await sampleFox(t)
   const pointer = idle.createFoxPointer()
   advance(.2)
+  const ear = node('ear_R').quaternion.clone()
   pointer.move(-.19, -.16, 0, true)
   pointer.move(.19, -.16, 130, true)
   const near = pointer.sample(160, true, true)
   assert.equal(near.pet, 0)
   advance(4 / 30, 'idle', near)
-  assert.ok(Math.abs(l.ear.rotation.z) < .13 && Math.abs(head.rotation.z) < .05)
+  assert.ok(ear.angleTo(node('ear_R').quaternion) > .15 && Math.abs(head.rotation.z) < .1)
   advance(.37, 'idle', near)
-  assert.ok(Math.abs(l.ear.rotation.z) < .13 && Math.abs(head.rotation.z) > .12)
+  assert.ok(Math.abs(head.rotation.z) > .2)
   assert.ok(pointer.move(-.18, -.16, 260, true))
   const pet = pointer.sample(520, true, true)
   assert.equal(pet.pet, 1)
   advance(.32, 'idle', pet)
-  assert.ok(l.lid.visible && l.lid.scale.y < 0 && Math.abs(l.ear.rotation.z) > .65)
+  assert.ok(node('lid_R').scale.y > .9 && Math.abs(node('lid_R').rotation.z) > 3)
+  assert.ok(ear.angleTo(node('ear_R').quaternion) > .65)
   const disabled = pointer.sample(520, false, false)
   assert.equal(disabled.pet + disabled.near + Math.hypot(disabled.x, disabled.y), 0)
   const away = pointer.sample(3000, true, true)
   assert.equal(away.near + away.pet + Math.hypot(away.x, away.y), 0)
   advance(.6, 'idle', away)
-  assert.ok(l.eye.visible)
+  assert.ok(node('eye_R').scale.x > .9)
 })
 
-test('打盹先渐闭双眼，再趴下收尾，睡着仍有轻微呼吸，唤醒会抬头睁眼', t => {
-  const { head, sides, advance, tail } = sampleFox(t)
+test('打盹先打哈欠、闭眼，再趴下收尾，睡着仍有轻微呼吸，唤醒会抬头睁眼', async t => {
+  const { at, node, bounds, advance } = await sampleFox(t)
   advance(.5)
-  advance(1.1, 'sleep')
-  assert.ok(sides.every(s => s.lid.visible))
-  const y = () => head.getWorldPosition(new three.Vector3()).y
-  const drowsy = y()
+  const tip = at('tail5')
+  advance(.6, 'sleep')
+  assert.ok(node('jaw').scale.y > 1.6)
+  advance(.5, 'sleep')
+  assert.ok(sides.every(s => node('lid' + s).scale.x > .9))
+  const drowsy = at('head').y
   advance(1.5, 'sleep')
-  const asleep = y()
-  assert.ok(asleep < drowsy - .65 && bounds(tail).max.y < 1.15)
-  assert.ok(bounds(tail).max.z > position(sides[1].hand).z)
-  assert.ok(sides.every(s => Math.abs(bounds(s.hand).min.y) < .08))
+  const asleep = at('head').y
+  assert.ok(asleep < drowsy - .65 && bounds('tail').max.y < 1.35 && node('jaw').scale.y < .05)
+  assert.ok(at('tail5').z > tip.z + 1.5 && at('tail5').z > at('head').z)
+  assert.ok(sides.every(s => Math.abs(bounds('hand' + s).min.y) < .08))
   advance(1.16, 'sleep')
-  assert.ok(Math.abs(y() - asleep) > .01 && Math.abs(y() - asleep) < .13)
+  const breath = Math.abs(at('head').y - asleep)
+  assert.ok(breath > .01 && breath < .13)
   advance(.6, 'wave')
-  assert.ok(y() > asleep + .75 && sides.every(s => s.eye.visible))
+  assert.ok(at('head').y > asleep + .75 && sides.every(s => node('eye' + s).scale.x > .9))
 })
 
-test('狐狸在三维空间里渐进侧身，转向时头、尾和四肢分别运动', t => {
-  const fox = createKitFox()
-  t.after(fox.dispose)
-  const advance = (pose, side, frames) => {
-    for (let i = 0; i < frames; i++) fox.update(pose, side, false, false, 0, 0, 1 / 60)
-  }
-  advance('idle', 'right', 60)
-  const bounds = new three.Box3().setFromObject(fox.root).getSize(new three.Vector3())
-  assert.ok(bounds.z > 1 && bounds.y > 2 && bounds.x > 1)
-  const startTail = fox.tail.rotation.y
-  advance('walk', 'left', 1)
-  assert.ok(fox.root.rotation.y > 0 && fox.tail.rotation.y > 0)
-  assert.ok(fox.tail.rotation.y < startTail)
-  advance('walk', 'left', 45)
-  assert.ok(fox.root.rotation.y < -1.3)
-  const [left, right] = fox.sides
-  assert.ok(left.leg.rotation.x * right.leg.rotation.x < 0)
-  assert.ok((left.arm.rotation.x - right.arm.rotation.x) * (left.leg.rotation.x - right.leg.rotation.x) < 0)
-  const head = fox.head.rotation.x
-  advance('jump', 'right', 25)
-  assert.ok(fox.root.rotation.y > 1.3)
-  assert.ok(fox.head.rotation.x < head - .5)
-  assert.ok(left.arm.rotation.x < -1 && left.leg.rotation.x > 1)
-  advance('land', 'right', 18)
-  assert.ok(Math.abs(fox.root.rotation.y) < .5)
+test('狐狸在三维空间里渐进侧身，转向时头、尾和四肢分别运动', async t => {
+  const { root, head, at, advance } = await sampleFox(t)
+  const right = { facing: 'right' }
+  advance(1, 'idle', right)
+  const size = new three.Box3().setFromObject(root, true).getSize(new three.Vector3())
+  assert.ok(size.z > 1 && size.y > 2 && size.x > 1)
+  const tail = at('tail5')
+  advance(1 / 30, 'walk')
+  assert.ok(root.rotation.y > -.5 && root.rotation.y < 0)
+  assert.ok(tail.distanceTo(at('tail5')) > .1 && at('tail5').z < -.5)
+  advance(.75, 'walk')
+  assert.ok(root.rotation.y < -1.3)
+  assert.ok((at('hand_R').x - at('hand_L').x) * (at('foot_R').x - at('foot_L').x) < 0)
+  const angle = head.rotation.x
+  advance(.42, 'jump', right)
+  assert.ok(root.rotation.y > 1.3 && head.rotation.x < angle - .3)
+  assert.ok(at('hand_L').x > 1 && at('foot_L').x < -1)
+  advance(.3, 'land', right)
+  assert.ok(Math.abs(root.rotation.y) < .5)
 })
 
-test('减少动态效果时姿势稳定，卸载时共享的几何体和材质只释放一次', () => {
-  const fox = createKitFox()
+test('减少动态效果时姿势稳定，卸载时共用的骨骼、几何体和材质只释放一次', async () => {
+  const fox = await sampleFox()
   const freeze = () => {
-    fox.update('idle', 'left', true, true, 0, 0, 1 / 30)
-    fox.root.updateMatrixWorld()
+    fox.advance(1 / 30, 'idle', { seasonal: true, reduced: true })
     const transforms = []
     fox.root.traverse(node => transforms.push(...node.matrixWorld.elements))
     return transforms
@@ -307,6 +372,11 @@ test('减少动态效果时姿势稳定，卸载时共享的几何体和材质�
   })
   const disposed = []
   for (const item of used) item.addEventListener('dispose', () => disposed.push(item))
+  const skeleton = fox.node('CoatPlush').skeleton
+  skeleton.computeBoneTexture()
+  const texture = skeleton.boneTexture
+  texture.addEventListener('dispose', () => disposed.push(texture))
+  used.add(texture)
   fox.dispose()
   assert.equal(disposed.length, used.size)
   assert.equal(new Set(disposed).size, used.size)

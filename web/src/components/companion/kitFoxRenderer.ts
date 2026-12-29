@@ -1,5 +1,9 @@
-import { Color, DirectionalLight, HemisphereLight, OrthographicCamera, Scene, Vector3, WebGLRenderer } from 'three'
+import { Color, DirectionalLight, HemisphereLight, Scene, Vector3, WebGLRenderer } from 'three'
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js'
+import foxUrl from './kit/kit.glb?url'
 import { createKitFox } from './kitFoxModel'
+import { createFoxCamera, releaseFox } from './kitFoxRig'
 import { createFoxPointer } from './kitFoxIdle'
 import type { Pose } from './useKitMotion'
 
@@ -15,26 +19,38 @@ export interface FoxOptions {
   playful?: boolean
 }
 
-export function mountKitFox(canvas: HTMLCanvasElement, options: FoxOptions) {
+export async function mountKitFox(canvas: HTMLCanvasElement, options: FoxOptions, signal: AbortSignal,
+  show: (visible: boolean) => void) {
   const context = canvas.getContext('webgl2', { alpha: true, antialias: true, powerPreference: 'low-power' })
   if (!context) return
+  const response = await fetch(foxUrl, { signal })
+  if (!response.ok) throw new Error(`Kit GLB HTTP ${response.status}`)
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
+  const asset = await loader.parseAsync(await response.arrayBuffer(), '')
+  try {
+    signal.throwIfAborted()
+    return start(canvas, context, options, createKitFox(asset), show)
+  } catch (error) {
+    releaseFox(asset.scene)
+    throw error
+  }
+}
+
+function start(canvas: HTMLCanvasElement, context: WebGL2RenderingContext, options: FoxOptions,
+  model: ReturnType<typeof createKitFox>, show: (visible: boolean) => void) {
   const renderer = new WebGLRenderer({ canvas, context, alpha: true, antialias: true })
   const scene = new Scene()
-  // 画布为实际点击区的 1.5 倍，给侧身飞扑和尾巴留出空间。
-  const camera = new OrthographicCamera(-3, 3, 4.5, -.9, .1, 30)
-  camera.position.set(0, .85, 9)
-  camera.rotation.x = -.096
-  const model = createKitFox()
-  const sun = new DirectionalLight(0xfff7ee, 2.05), rim = new DirectionalLight(0xffdfad, 2.5)
-  sun.position.set(-3, 6, 5)
+  const camera = createFoxCamera()
+  const sun = new DirectionalLight(0xfff7ee, 2.32), rim = new DirectionalLight(0xffe0bc, 2.75)
+  sun.position.set(-3, 4, 4)
   rim.position.set(3, 4, -5)
-  scene.add(model.root, sun, rim, new HemisphereLight(new Color('#fffaff'), new Color('#ffdfd3'), 2.03))
+  scene.add(model.root, sun, rim, new HemisphereLight(new Color('#fffaff'), new Color('#ffdfd3'), 1.86))
   const pointer = createFoxPointer(), face = new Vector3()
-  let frame = 0, lastTime = 0, sleepingSince = 0, lost = false
+  let frame = 0, lastTime = 0, sleepingSince = 0, lost = false, shown = false
   const resize = new ResizeObserver(() => {
     const width = Math.min(336, Math.round(canvas.clientWidth * Math.max(2, devicePixelRatio)))
     if (!width || canvas.width === width) return
-    renderer.setSize(width, Math.round(width * .9), false)
+    renderer.setSize(width, Math.round(width * 1.1), false)
     request()
   })
   function request() {
@@ -54,6 +70,7 @@ export function mountKitFox(canvas: HTMLCanvasElement, options: FoxOptions) {
     const { x, y, near, pet } = pointer.sample(now, !!follow && !reduced, !!playful && !reduced)
     model.update(pose, facing, seasonal, reduced, x, y, dt / 1000, near, pet, options.perched, options)
     renderer.render(scene, camera)
+    if (!shown) { shown = true; show(true) }
     // 直接取这一帧头部投影。俯身、转向、趴下时，抚摸区域也跟着移动。
     face.setFromMatrixPosition(model.head.matrixWorld).project(camera)
     if (!reduced) request()
@@ -71,7 +88,7 @@ export function mountKitFox(canvas: HTMLCanvasElement, options: FoxOptions) {
   function reset() { pointer.reset() }
   function pause() { cancelAnimationFrame(frame); frame = 0; reset() }
   function visibility() { if (document.hidden) pause(); else request() }
-  function onLost() { lost = true; pause() }
+  function onLost() { lost = true; shown = false; show(false); pause() }
   function onRestored() { lost = false; request() }
   document.addEventListener('pointermove', look, { passive: true })
   document.addEventListener('pointerleave', reset)

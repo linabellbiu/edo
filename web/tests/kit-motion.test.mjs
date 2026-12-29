@@ -411,20 +411,18 @@ test('三维与兼容显示共用渐隐光痕，飞行中只绘制一只狐狸',
     return vue.compile(parse(readFileSync(file, 'utf8')).descriptor.template.content)
   }
   const render = template('KitFox')
-  const fox = loadFrontend('../src/components/companion/KitFoxFallback.vue', { vue }).default
-  const fallbackModel = { ...fox, render: template('KitFoxFallback'), setup: (props, ctx) => ({ ...fox.setup(props, ctx) }) }
   function draw(fallback, reduced = false) {
     const app = vue.createSSRApp({ render, setup: () => ({
       pose: h.pose, facing: h.facing, trail: h.trail, perched: h.atHome, seasonal: false, follow: true, playful: true, reduced,
-      streak: 'meteor', fallback, ready: !fallback,
+      streak: 'meteor', fallback, ready: !fallback, poster: 'kit-jump.webp',
     }) })
-    app.component('KitFoxFallback', fallbackModel)
     return renderToString(app)
   }
   for (const fallback of [false, true]) {
     const html = await draw(fallback)
     assert.equal(html.match(/<canvas\b/g)?.length ?? 0, fallback ? 0 : 1)
-    assert.equal(html.match(/<g class="body"/g)?.length ?? 0, fallback ? 1 : 0)
+    assert.equal(html.match(/<img\b/g)?.length ?? 0, fallback ? 1 : 0)
+    if (fallback) assert.match(html, /src="kit-jump.webp"/)
     assert.doesNotMatch(html, /<use\b|<image\b/)
     assert.equal(html.match(/fill="url\(#meteor\)"/g)?.length, 4)
     assert.match(html, /<stop offset="1"[^>]*stop-opacity="0"/)
