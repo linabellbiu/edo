@@ -12,9 +12,9 @@ const { createKitFox } = loadFrontend('../src/components/companion/kitFoxModel.t
 function sampleFox(t) {
   const fox = createKitFox(() => .16)
   t.after(fox.dispose)
-  function advance(seconds, pose = 'idle', { x = 0, y = 0, near = 0, pet = 0 } = {}) {
+  function advance(seconds, pose = 'idle', { x = 0, y = 0, near = 0, pet = 0, perched = false } = {}) {
     for (let i = 0; i < Math.round(seconds * 30); ++i) {
-      fox.update(pose, 'left', false, false, x, y, 1 / 30, near, pet)
+      fox.update(pose, 'left', false, false, x, y, 1 / 30, near, pet, perched)
     }
     fox.root.updateMatrixWorld()
   }
@@ -22,11 +22,97 @@ function sampleFox(t) {
 }
 
 const bounds = object => new three.Box3().setFromObject(object, true)
+const position = object => object.getWorldPosition(new three.Vector3())
 
-test('站立时脚掌着地，迈步有支撑脚，挥手时腕关节把有分趾的掌垫翻向正面', t => {
+test('坐在入口时头身比例平衡，后腿收起，前爪越过按钮边缘但不遮字', t => {
+  const { head, sides, advance } = sampleFox(t)
+  const edge = { perched: true }
+  advance(.5, 'idle', edge)
+  const headBox = bounds(head)
+  const hips = bounds(sides[0].foot).union(bounds(sides[1].foot))
+  assert.ok(headBox.max.x - headBox.min.x < 1.35 * (hips.max.x - hips.min.x))
+  assert.ok(headBox.min.y > 1.35)
+  const wrists = sides.map(s => position(s.hand))
+  let highest = position(head).y, lowest = highest
+  // 三维相机从前上方看向按钮，按最大档高度 104px 换算投影。
+  const camera = new three.OrthographicCamera(-3, 3, 4.5, -.9, .1, 30)
+  camera.position.set(0, .85, 9)
+  camera.rotation.x = -.096
+  camera.updateMatrixWorld()
+  for (let frame = 0; frame < 80; frame++) {
+    advance(1 / 30, 'idle', edge)
+    highest = Math.max(highest, position(head).y)
+    lowest = Math.min(lowest, position(head).y)
+    for (const [i, { foot, leg, hand }] of sides.entries()) {
+      assert.ok(leg.rotation.x < -.9 && Math.abs(bounds(foot).min.y) < .001)
+      assert.ok(position(hand).distanceTo(wrists[i]) < .16)
+      const toe = hand.localToWorld(new three.Vector3(0, -.382, 0)).project(camera)
+      const depth = (1 - toe.y) * 104 * .75 - 104 * 1.25
+      assert.ok(depth > 5 && depth < 10.5, `爪尖越过边缘 ${depth}px`)
+    }
+  }
+  assert.ok(highest - lowest > .07)
+  advance(.65, 'wave', edge)
+  assert.ok(bounds(sides[0].hand).min.y < -.16 && position(sides[1].hand).y > 1)
+  assert.ok(sides.every(s => s.leg.rotation.x < -.9))
+})
+
+test('理毛时抬爪擦到眼旁，随后俯身歇一会儿，另一爪保持支撑，翻腕连续', t => {
+  const { head, sides: [left, right], advance } = sampleFox(t)
+  const edge = { perched: true }
+  advance(.6, 'idle', edge)
+  const upright = position(head).y
+  let wipe = 0, lounge = 0, resumed = false
+  const last = left.hand.getWorldQuaternion(new three.Quaternion())
+  for (let i = 0; i < 26 * 30; i++) {
+    advance(1 / 30, 'idle', edge)
+    const rotation = left.hand.getWorldQuaternion(new three.Quaternion())
+    assert.ok(last.angleTo(rotation) < .4)
+    last.copy(rotation)
+    if (position(left.hand).distanceTo(position(left.eye)) < .49 && left.lid.visible) {
+      assert.ok(bounds(right.hand).min.y < -.16)
+      wipe++
+    }
+    if (position(head).y < upright - .65 && left.eye.visible) {
+      assert.ok(bounds(left.hand).min.y < -.16 && bounds(right.hand).min.y < -.16)
+      lounge++
+    }
+    if (lounge && position(head).y > upright - .2) resumed = true
+  }
+  assert.ok(wipe > 10 && lounge > 30 && resumed)
+})
+
+test('离开按钮后着地坐稳，前爪翻到掌垫朝下，迈步时与对侧后爪同时支撑', t => {
+  const { sides, advance } = sampleFox(t)
+  advance(.5, 'idle', { perched: true })
+  advance(.6, 'jump')
+  advance(.32, 'land')
+  advance(1, 'idle')
+  for (const { hand, foot, leg } of sides) {
+    assert.ok(Math.abs(bounds(hand).min.y) < .002 && Math.abs(bounds(foot).min.y) < .002)
+    assert.ok(leg.rotation.x < -.9)
+    assert.ok(new three.Vector3(0, 0, -1).transformDirection(hand.matrixWorld).y < -.99)
+  }
+  advance(.8, 'walk')
+  const raised = new Set()
+  for (let i = 0; i < 32; ++i) {
+    advance(1 / 30, 'walk')
+    const heights = sides.map(s => bounds(s.hand).min.y)
+    assert.ok(Math.abs(Math.min(...heights)) < .002)
+    heights.forEach((y, j) => {
+      if (y > .09) {
+        raised.add(j)
+        assert.ok(bounds(sides[1 - j].foot).min.y > .05)
+      }
+    })
+  }
+  assert.equal(raised.size, 2)
+})
+
+test('坐稳时后掌着地，迈步有支撑脚，挥手时腕关节把有分趾的掌垫翻向正面', t => {
   const { sides, advance } = sampleFox(t)
   const [left, right] = sides
-  advance(.5)
+  advance(.5, 'idle', { perched: true })
   for (const { foot, hand } of sides) {
     assert.ok(Math.abs(bounds(foot).min.y) < .001)
     const palm = hand.children[0].geometry, sole = foot.children[0].geometry
@@ -45,7 +131,7 @@ test('站立时脚掌着地，迈步有支撑脚，挥手时腕关节把有分�
   }
   const palmDirection = () => new three.Vector3(0, 0, -1).transformDirection(right.hand.matrixWorld).z
   assert.ok(palmDirection() < 0)
-  advance(.6, 'wave')
+  advance(.6, 'wave', { perched: true })
   assert.ok(palmDirection() > .6 && bounds(right.hand).max.y > bounds(left.hand).max.y + .6)
   advance(.8, 'walk')
   const raised = new Set()
@@ -86,7 +172,7 @@ test('空闲动作交替并保留停顿，不同顺序都有理毛和伸懒腰�
     const actions = []
     for (let i = 0; i < 30 * 30; i++) {
       const t = i / 30, a = sample(t)
-      const active = ['gaze', 'groom', 'stretch', 'sniff'].filter(k => Math.abs(a[k]) > .1)
+      const active = ['gaze', 'groom', 'stretch', 'sniff', 'lounge'].filter(k => Math.abs(a[k]) > .1)
       if (active.length === 0) stillFrames++
       else if (actions.at(-1) !== active[0]) actions.push(active[0])
       if (a.blink >= .85 && !closed) {
@@ -96,7 +182,7 @@ test('空闲动作交替并保留停顿，不同顺序都有理毛和伸懒腰�
       closed = a.blink >= .85
     }
     assert.ok(stillFrames > 180)
-    assert.deepEqual(new Set(actions), new Set(['gaze', 'groom', 'stretch', 'sniff']))
+    assert.deepEqual(new Set(actions), new Set(['gaze', 'groom', 'stretch', 'sniff', 'lounge']))
     return { actions, double }
   }
   const fast = watch(.1), slow = watch(.87)
@@ -139,6 +225,7 @@ test('打盹先渐闭双眼，再趴下收尾，睡着仍有轻微呼吸，唤�
   advance(1.5, 'sleep')
   const asleep = y()
   assert.ok(asleep < drowsy - .65 && bounds(tail).max.y < 1.15)
+  assert.ok(bounds(tail).max.z > position(sides[1].hand).z)
   assert.ok(sides.every(s => Math.abs(bounds(s.hand).min.y) < .08))
   advance(1.16, 'sleep')
   assert.ok(Math.abs(y() - asleep) > .01 && Math.abs(y() - asleep) < .13)

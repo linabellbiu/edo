@@ -230,7 +230,7 @@ test('三维与兼容显示共用渐隐光痕，飞行中只绘制一只狐狸',
   const fallbackModel = { ...fox, render: template('KitFoxFallback'), setup: (props, ctx) => ({ ...fox.setup(props, ctx) }) }
   function draw(fallback, reduced = false) {
     const app = vue.createSSRApp({ render, setup: () => ({
-      pose: h.pose, facing: h.facing, trail: h.trail, seasonal: false, follow: true, playful: true, reduced,
+      pose: h.pose, facing: h.facing, trail: h.trail, perched: h.atHome, seasonal: false, follow: true, playful: true, reduced,
       streak: 'meteor', fallback, ready: !fallback,
     }) })
     app.component('KitFoxFallback', fallbackModel)
@@ -347,6 +347,25 @@ test('指针留在头顶时，持续抚摸推迟入睡，睡着后原地轻抚�
   await vue.nextTick()
   stroke()
   assert.equal(h.timers.size, 0)
+})
+
+test('回到入口后留出坐姿互动时间，离开时按落点选择支撑面', async t => {
+  const h = harness(t)
+  h.options.roam.value = true
+  await vue.nextTick()
+  const next = () => [...h.timers.values()][0].delay
+  assert.ok(h.atHome.value && next() >= 22_000)
+  h.fire(next())
+  assert.equal(h.pose.value, 'jump')
+  assert.equal(h.atHome.value, false)
+  h.frame(950)
+  h.fire(320)
+  assert.equal(h.pose.value, 'idle')
+  assert.ok(next() <= 16_000)
+  h.goHome()
+  h.frame(950)
+  h.fire(320)
+  assert.ok(h.atHome.value && next() >= 22_000)
 })
 
 test('轻抚后暂停闲逛，空闲计时到点还在飞跃时，等落稳再打盹', async t => {

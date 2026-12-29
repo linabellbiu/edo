@@ -51,7 +51,7 @@ const setupHint = computed(() => {
   return props.service.configured ? 'modelOff' : 'noModel'
 })
 const inSettings = computed(() => route.path === '/settings' && route.query.section === 'assistant')
-const { style, pose, facing, trail, dragging, onClick, onPointerDown, react, goHome, jumpToElement, syncPosition } = useKitMotion({
+const { style, pose, facing, trail, atHome, dragging, onClick, onPointerDown, react, goHome, jumpToElement, syncPosition } = useKitMotion({
   pet, home, enabled: shown, reduced, routeKey: page, onClick: tap,
   roam: computed(() => prefs.roam && !advice.value && !expanded.value),
   sleep: computed(() => prefs.sleep && !busy.value && !advice.value),
@@ -270,7 +270,7 @@ onBeforeUnmount(() => {
     <button v-if="shown" ref="pet" type="button" class="kit-pet" :class="{ dragging }" :style="style"
       :aria-label="t('kit.pet')" :aria-expanded="expanded" :aria-controls="expanded ? 'edo-assistant-dialog' : undefined" :data-pose="pose"
       @pointerdown="onPointerDown" @click="onClick" @contextmenu.prevent="emit('preferences')">
-      <KitFox :pose="pose" :facing="facing" :trail="trail" :seasonal="prefs.seasonal" :reduced="reduced"
+      <KitFox :pose="pose" :facing="facing" :trail="trail" :perched="atHome" :seasonal="prefs.seasonal" :reduced="reduced"
         :follow="prefs.follow" :playful="prefs.playful" />
     </button>
     <KitAdvice v-if="advice" :anchor="shown ? pet : home" :target="current?.target" :step="step" :total="steps.length"

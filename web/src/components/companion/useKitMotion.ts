@@ -118,7 +118,8 @@ export function useKitMotion(options: Options) {
     if (!layout && active) layout = requestAnimationFrame(() => { layout = 0; syncPosition() })
   }
 
-  function scheduleIdle(delay = 8500 + Math.random() * 7500) {
+  // 在入口多坐一会儿，给理毛和俯身休息留出时间；离开后仍按原节奏返回。
+  function scheduleIdle(delay = atHome.value ? 22_000 + Math.random() * 10_000 : 8500 + Math.random() * 7500) {
     clearTimeout(idle)
     if (!active || !options.roam.value || options.reduced.value || !['idle', 'rest'].includes(pose.value) ||
         (options.home.value?.getBoundingClientRect().width ?? 0) > 160) return

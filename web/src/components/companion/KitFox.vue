@@ -20,7 +20,7 @@ onMounted(async () => {
   }
   fallback.value = !view
 })
-watch(() => [props.pose, props.facing, props.seasonal, props.reduced], () => view?.request())
+watch(() => [props.pose, props.facing, props.perched, props.seasonal, props.reduced], () => view?.request())
 onBeforeUnmount(() => view?.dispose())
 </script>
 
@@ -35,7 +35,7 @@ onBeforeUnmount(() => view?.dispose())
       <ellipse v-for="(p, i) in trail" :key="i" :transform="`translate(${p.x} ${p.y}) rotate(${p.angle})`"
         :rx="p.length / 2" :ry="p.thickness / 2" :fill="`url(#${streak})`" :opacity="p.opacity" />
     </svg>
-    <KitFoxFallback v-if="fallback" :pose :facing :seasonal :reduced :follow :playful />
+    <KitFoxFallback v-if="fallback" :pose :facing :perched :seasonal :reduced :follow :playful />
     <span v-if="ready && !['jump', 'drag'].includes(pose)" class="fox-shadow" />
     <canvas v-if="!fallback" ref="canvas" class="fox-model" :style="{ visibility: ready ? 'visible' : 'hidden' }" />
   </span>

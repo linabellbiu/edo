@@ -16,22 +16,22 @@ function flick(t: number) {
   return beat(t, 0, .33, .09, .21) - .28 * beat(t, .26, .57, .12, .18)
 }
 
-const durations = { listen: 2.54, sniff: 1.24, groom: 2, peek: 2.73, stretch: 3.04 }
+const durations = { listen: 2.54, sniff: 1.24, groom: 2.42, peek: 2.73, stretch: 3.04, lounge: 5.6 }
 type Gesture = keyof typeof durations
 
 export function createFoxIdle(random = Math.random) {
   let gesture: Gesture = 'listen', start = 1.24, speed = 1, direction = 1
   let blinkAt = 1.02, double = false
   // 每轮都会理毛、打量四周和伸懒腰。只在动作完成时选下一个，避免帧率影响节奏。
-  const pending: Gesture[] = ['sniff', 'groom', 'peek', 'stretch']
+  const pending: Gesture[] = ['groom', 'sniff', 'peek', 'stretch', 'lounge']
   return (time: number) => {
     const end = start + durations[gesture] / speed
     if (time >= end) {
-      if (!pending.length) pending.push('listen', 'sniff', 'groom', 'peek', 'stretch')
+      if (!pending.length) pending.push('listen', 'sniff', 'groom', 'peek', 'stretch', 'lounge')
       let index = Math.floor(random() * pending.length)
       if (pending[index] === gesture) index = (index + 1) % pending.length
       gesture = pending.splice(index, 1)[0]
-      start = end + .9 + random() * 2.4
+      start = end + .9 + random() * 1.45
       speed = .88 + random() * .24
       direction = random() < .5 ? -1 : 1
     }
@@ -49,7 +49,10 @@ export function createFoxIdle(random = Math.random) {
     return {
       gaze: glance(0), listen: glance(.13), lean: glance(.32),
       sniff: gesture === 'sniff' ? beat(t, 0, 1.24, .35, .38) * (.72 + .28 * Math.cos(t * 15)) : 0,
-      groom: gesture === 'groom' ? beat(t, 0, 2, .52, .48) : 0,
+      groom: gesture === 'groom' ? beat(t, 0, 2.42, .52, .58) : 0,
+      paw: direction,
+      wipe: gesture === 'groom' ? Math.sin((t - .5) * 9) : 0,
+      lounge: gesture === 'lounge' ? beat(t, 0, 5.6, 1.17, .84) : 0,
       stretch: gesture === 'stretch' ? beat(t, 0, 3.04, 1.04, .85) : 0,
       blink: Math.max(blink(time - blinkAt), double ? blink(time - blinkAt - .36) : 0),
       leftEar: flick(time % 7.9 - .74) + .63 * flick(time % 7.9 - 1.15),

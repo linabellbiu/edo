@@ -1,4 +1,69 @@
-import { BufferGeometry, Color, Float32BufferAttribute } from 'three'
+import { BufferGeometry, Color, Euler, Float32BufferAttribute, Quaternion, Vector3, type Object3D } from 'three'
+
+// 肩部跟着身体呼吸，坐下时腕部以落脚面为准。两节前肢跟随肘和腕，掌趾本身不拉伸。
+export function createForelegPose(body: Object3D, head: Object3D, arm: Object3D, upper: Object3D,
+  lower: Object3D, hand: Object3D, s: number) {
+  const down = new Vector3(0, -1, 0), origin = new Vector3(), dir = new Vector3()
+  const elbow = new Vector3(), wrist = new Vector3(), rotation = new Euler()
+  const inverse = new Quaternion(), desired = new Quaternion(), previous = new Quaternion()
+  function span(bone: Object3D, start: Vector3, end: Vector3) {
+    dir.subVectors(end, start)
+    bone.position.lerpVectors(start, end, .5)
+    bone.scale.y = dir.length() / 2 + .123
+    bone.quaternion.setFromUnitVectors(down, dir.normalize())
+  }
+  function support(planted: number, overhang: number, sway: number, forward: number, lift: number) {
+    if (planted > 0) {
+      // 按钮上前爪探过边缘，地面上则翻腕，肉垫向下。
+      wrist.set(s * (.33 - .049 * overhang), .166 + overhang * (-.029 + .012 * sway) + lift, .744 + .052 * sway * overhang + forward)
+      inverse.copy(body.quaternion).multiply(arm.quaternion).invert()
+      wrist.sub(body.position).sub(dir.copy(arm.position).applyQuaternion(body.quaternion)).applyQuaternion(inverse)
+      hand.position.lerp(wrist, planted)
+      rotation.set(-Math.PI / 2 * (1 - overhang) + (.12 + .16 * sway) * overhang, s * .13, -.055 * s * overhang, 'YXZ')
+      desired.setFromEuler(rotation).premultiply(inverse)
+      hand.quaternion.slerp(desired, planted)
+    }
+    elbow.copy(hand.position).multiplyScalar(.45)
+    elbow.x += s * (.055 + .044 * planted)
+    elbow.z -= .05 + .093 * planted
+  }
+  function touchFace(rub: number, wipe: number, ponder: number) {
+    // 理毛沿脸颊来回擦拭，思考时托住下巴。前爪跟随头部转向，另一爪保持支撑。
+    const lift = Math.max(rub, ponder)
+    if (lift > 0) {
+      const arc = Math.sin(lift * Math.PI)
+      if (ponder > rub) {
+        wrist.set(s * .285, -.845, .754)
+        rotation.set(.48, .05 * s, s * 3.47)
+      } else {
+        wrist.set(s * (.57 + .082 * wipe), -.54 + .139 * wipe, .886)
+        rotation.set(.08, .24 * s, s * (3.4 + .15 * wipe))
+      }
+      inverse.copy(arm.quaternion).invert()
+      wrist.multiply(head.scale).applyQuaternion(head.quaternion).add(head.position).sub(arm.position)
+      wrist.x += s * .235 * arc
+      wrist.z += .26 * arc
+      hand.position.lerp(wrist.applyQuaternion(inverse), lift)
+      desired.setFromEuler(rotation).premultiply(head.quaternion).premultiply(inverse)
+      hand.quaternion.slerp(desired, lift)
+      elbow.lerp(wrist.multiplyScalar(.45), lift)
+      elbow.x += s * .214 * lift
+      elbow.y -= .277 * lift
+      elbow.z -= .13 * lift
+    }
+  }
+  function finish(dt: number) {
+    // 从垂爪过渡到翻掌时接近半圈，限制每秒转角，避免插值的最短路径换向时突然翻腕。
+    desired.copy(arm.quaternion).multiply(hand.quaternion)
+    if (dt > 0) {
+      previous.rotateTowards(desired, dt * 10)
+      hand.quaternion.copy(arm.quaternion).invert().multiply(previous)
+    } else previous.copy(desired)
+    span(upper, origin, elbow)
+    span(lower, elbow, hand.position)
+  }
+  return { support, touchFace, finish }
+}
 
 // 从腕部或脚跟向趾尖依次放样，每圈依次是纵深、半宽、下沿、上沿和毛色。
 type Section = [number, number, number, number, string]

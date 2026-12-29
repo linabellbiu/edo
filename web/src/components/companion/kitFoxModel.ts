@@ -2,7 +2,7 @@ import {
   BufferGeometry, CatmullRomCurve3, Color, Float32BufferAttribute, Group, Mesh,
   MeshBasicMaterial, MeshPhongMaterial, SphereGeometry, TubeGeometry, Vector3, type Object3D,
 } from 'three'
-import { createPawGeometry } from './kitFoxPaw'
+import { createForelegPose, createPawGeometry } from './kitFoxPaw'
 import { createFoxIdle, foxDoze } from './kitFoxIdle'
 import type { Pose } from './useKitMotion'
 
@@ -64,6 +64,7 @@ export function createKitFox(random = Math.random) {
     return geo
   }
   const root = new Group(), body = joint(root, 0, 1), head = joint(body, 0, 1.16, .06)
+  head.scale.setScalar(.81)
   const face = sculpt(p => {
     const edge = -.34 + .43 * Math.abs(p.x) - .6 * max(0, .42 - p.z)
     p.x *= 1 + .13 * exp(-((p.y + .22) ** 2) * 8)
@@ -77,6 +78,12 @@ export function createKitFox(random = Math.random) {
     return 0
   })
   const palm = createPawGeometry(true), sole = createPawGeometry(false)
+  const sleeve = sculpt(p => {
+    const k = 1 + .095 * p.y + .145 * p.y ** 2
+    p.x *= k
+    p.z *= k
+    return 0
+  })
   const sides = [-1, 1].map(s => {
     const ear = joint(head, s * .69, .53, -.03)
     ear.scale.x = s
@@ -87,7 +94,7 @@ export function createKitFox(random = Math.random) {
     const socket = joint(head, s * .435, .015, .787)
     socket.rotation.y = s * .36
     const eye = joint(socket)
-    shape(eye, '#241419', [0, 0, 0], [.16, .21, .104])
+    shape(eye, '#241419', [0, 0, 0], [.171, .22, .104])
     shape(eye, '#965230', [.01, -.109, .073], [.083, .047, .019])
     shape(eye, 'glint', [-.044, .063, .096], [.051, .054, .018])
     shape(eye, 'glint', [.05, -.053, .098], [.016, .016, .009])
@@ -99,15 +106,17 @@ export function createKitFox(random = Math.random) {
     line(head, cocoa, [[0, -.32, 1.028], [s * .08, -.36, 1.006], [s * .165, -.31, 1.031]], .014)
     const arm = joint(body, s * .485, .215)
     arm.rotation.order = 'ZXY'
-    shape(arm, fur, [0, -.144, 0], [.175, .29, .18])
+    const upper = shape(arm, fur, [0, 0, 0], [.198, .32, .194], sleeve)
+    const lower = shape(arm, fur, [0, 0, 0], [.171, .32, .17], sleeve)
     const hand = joint(arm, 0, -.35, .018)
     hand.rotation.order = 'ZXY'
     shape(hand, 'coat', [0, 0, 0], [s, 1, 1], palm)
     const leg = joint(root, s * .295, .595)
-    shape(leg, fur, [0, -.13, 0], [.21, .285, .22])
+    const thigh = shape(leg, fur, [0, -.13, 0], [.236, .34, .24])
     const foot = joint(leg, 0, -.405)
     shape(foot, 'coat', [0, 0, 0], [1, 1, 1], sole)
-    return { s, ear, eye, lid, arm, hand, leg, foot, brow, blush }
+    const foreleg = createForelegPose(body, head, arm, upper, lower, hand, s)
+    return { s, ear, eye, lid, arm, upper, lower, foreleg, hand, leg, thigh, foot, brow, blush }
   })
   const mouth = joint(head, 0, -.344, 1.01)
   shape(mouth, '#61222a', [0, -.07, 0], [.122, .112, .032])
@@ -120,10 +129,15 @@ export function createKitFox(random = Math.random) {
     tuft.rotation.z = -.48 + .33 * n
   }
 
-  const torso = shape(body, fur, [0, 0, 0], [.564, .674, .515])
-  const bib = shape(body, cream, [0, -.02, .332], [.385, .49, .208])
-  const collar = shape(body, red, [0, .4, 0], [.65, .179, .604])
-  shape(body, '#ffbf30', [0, .293, .594], [.119, .124, .074])
+  const chest = sculpt(p => {
+    p.x *= 1 - .15 * p.y + .2 * p.y ** 2
+    p.z *= 1 - .08 * p.y
+    return 0
+  })
+  const torso = shape(body, fur, [0, 0, 0], [.612, .914, .553], chest)
+  const bib = shape(body, cream, [0, -.009, .366], [.392, .654, .243])
+  const collar = shape(body, red, [0, .557, 0], [.638, .169, .573])
+  shape(body, '#ffbf30', [0, .443, .566], [.115, .128, .074])
   const tail = joint(root)
   tail.rotation.order = 'YXZ'
   const plume = sculpt(p => {
@@ -134,32 +148,40 @@ export function createKitFox(random = Math.random) {
   })
   // 末端晚于尾根卷起，只混合一次生成的曲面，不逐帧重建网格。
   const bent = plume.clone(), points = bent.getAttribute('position')
+  const tucked = plume.clone(), tuckedPoints = tucked.getAttribute('position')
+  const tailWidth = .432, tailCenter = .902
   for (let i = 0; i < points.count; i++) {
-    const h = ((points.getY(i) + 1) / 2) ** 3
+    const t = (points.getY(i) + 1) / 2, h = t ** 3
     points.setY(i, points.getY(i) - .135 * h)
     points.setZ(i, points.getZ(i) + h)
+    // 伏睡时沿身体侧面绕向前爪，每一截都保留原来的蓬松厚度。
+    const angle = t * 2.39, radius = .965 - tailWidth * points.getX(i)
+    tuckedPoints.setX(i, (.965 - radius * cos(angle)) / tailWidth)
+    tuckedPoints.setY(i, radius * sin(angle) - tailCenter)
   }
   bent.computeVertexNormals()
-  plume.morphAttributes.position = [points]
-  plume.morphAttributes.normal = [bent.getAttribute('normal')]
-  const brush = shape(tail, 'coat', [0, .902, 0], [.432, 1, .427], plume)
+  tucked.computeVertexNormals()
+  plume.morphAttributes.position = [points, tuckedPoints]
+  plume.morphAttributes.normal = [bent.getAttribute('normal'), tucked.getAttribute('normal')]
+  const brush = shape(tail, 'coat', [0, tailCenter, 0], [tailWidth, 1, .427], plume)
 
   const hat = joint(head, 0, .716, -.032)
   shape(hat, red, [0, .185, 0], [.765, .542, .715], earGeo).rotation.z = -.32
   shape(hat, cream, [0, 0, 0], [.812, .147, .695])
   shape(hat, cream, [.382, .654, .04], [.178, .178, .178])
   const jacket = joint(body)
-  shape(jacket, cream, [0, -.34, 0], [.521, .091, .478])
-  for (const y of [-.165, .028]) shape(jacket, '#ffcd49', [0, y, .508], [.048, .048, .043])
+  shape(jacket, cream, [0, -.48, 0], [.615, .086, .514])
+  for (const y of [-.183, .092]) shape(jacket, '#ffcd49', [0, y, .548], [.054, .054, .048])
 
   let time = 0, age = 0, last: Pose = 'idle', yaw = 0, lookX = 0, lookY = 0, stride = 0
-  let prone = false, settled = 0, interest = 0, tilt = 0, relaxed = 0
+  let prone = false, settled = 0, interest = 0, tilt = 0, relaxed = 0, seated = 0, overhang = 0
   const blend = { walk: 0, run: 0, jump: 0, drag: 0, rest: 0, sleep: 0, wave: 0, think: 0, celebrate: 0, hide: 0 }
   const actions = Object.keys(blend) as (keyof typeof blend)[]
   function update(pose: Pose, facing: Side, seasonal: boolean, reduced: boolean, x: number, y: number, dt: number,
-    near = 0, pet = 0) {
+    near = 0, pet = 0, perched = false) {
     const side = facing === 'left' ? -1 : 1
     const delta = min(dt, .1)
+    const firstFrame = time === 0
     if (pose !== last) {
       prone = last === 'rest' && pose === 'sleep'
       age = 0
@@ -176,6 +198,11 @@ export function createKitFox(random = Math.random) {
     }
     const { walk, run, jump, drag, rest, sleep, wave, think, celebrate, hide } = blend
     const travel = min(1, walk + run + jump), curl = rest + sleep, pace = walk + run
+    // 落地先屈膝再坐稳，招手和思考时保留坐姿。
+    const seat = pose === 'idle' || pose === 'land' || pose === 'wave' || pose === 'think' || pose === 'sleep'
+    seated = firstFrame ? Number(seat) : damp(seated, Number(seat), seat ? 6.8 : 18)
+    overhang = firstFrame ? Number(perched) : damp(overhang, Number(perched), 16)
+    const sit = seated * (1 - curl)
     if (!reduced) stride += delta * (walk * 9.3 + run * 15)
     const swing = sin(stride)
     const land = pose === 'land' && !reduced ? sin(age * 21) * exp(-age * 10) : 0
@@ -196,47 +223,56 @@ export function createKitFox(random = Math.random) {
     const curious = interest * (1 - relaxed)
     const groom = motion.groom * quiet * (1 - tilt), stretch = motion.stretch * quiet * (1 - tilt)
     const sniff = motion.sniff * receptive * (1 - tilt)
+    const lounge = motion.lounge * quiet * sit * (1 - tilt)
     const attention = receptive * max(0, 1 - max(interest, relaxed, Math.hypot(lookX, lookY))) * (1 - groom)
     const gaze = side * motion.gaze * attention, listen = side * motion.listen * attention
     const lean = side * motion.lean * attention
     const blink = max(doze?.lids ?? sleep, celebrate, .95 * relaxed, .86 * stretch, motion.blink * (1 - jump))
     lookX = damp(lookX, x * (idle + rest), 11)
     lookY = damp(lookY, y * (idle + rest), 11)
-    yaw = damp(yaw, side * (1.49 * travel + .65 * curl + .22 * idle) + .44 * lookX + .23 * lean, 10)
+    yaw = damp(yaw, side * (1.49 * travel + .65 * curl + .22 * idle)
+      + (.44 * lookX + .23 * lean) * (1 - .73 * sit), 10)
     root.rotation.y = yaw
     const hop = .118 * Math.abs(swing) * pace + .21 * celebrate * Math.abs(sin(time * 6))
-    const squash = .4 * curl + .58 * hide + .255 * land
-    body.position.x = .082 * lean + .036 * sin(time * 1.26) * quiet + .094 * lookX * tilt
-    body.position.y = 1 + .035 * breathing + hop - squash + .16 * jump + .092 * stretch - .047 * groom
+    const squash = .59 * curl + .245 * sit + .77 * hide + .255 * land
+    body.position.x = .11 * lean + .036 * sin(time * 1.26) * quiet + .094 * lookX * tilt + .09 * side * lounge
+    body.position.y = 1.19 + .035 * breathing + hop - squash + .16 * jump - .241 * pace + .092 * stretch - .072 * groom
+      - .113 * sit * sniff - .235 * lounge
       + (.059 * curious - .088 * relaxed) * idle
-    body.position.z = -.32 * curl
-    body.rotation.x = .21 * run + .09 * walk + .99 * jump + .87 * curl - .13 * drag + .12 * land + .084 * sniff - .13 * stretch
-    body.rotation.z = .042 * sin(time * 1.56) * idle + .061 * swing * pace - .073 * lean * idle + .052 * groom
-    torso.scale.x = .564 + .017 * breathing
-    bib.scale.z = .208 + .015 * breathing
-    head.position.y = 1.122 + .016 * breathing - .093 * curl - .177 * sleep + .05 * Math.abs(listen) - .052 * sniff
-      + .044 * curious + .036 * relaxed * sin(time * 8)
-    head.rotation.x = -body.rotation.x * .88 + .31 * lookY + .062 * breathing - .107 * Math.abs(listen)
+    body.position.z = -.32 * curl - .107 * sit - .115 * lounge
+    body.rotation.x = 1.26 * run + 1.13 * walk + 1.38 * jump + .87 * curl - .13 * drag + .3 * land + .084 * sniff - .13 * stretch
+      + sit * (.213 + .154 * sniff + .059 * Math.abs(listen)) + .575 * lounge
+    body.rotation.z = .042 * sin(time * 1.56) * idle + .061 * swing * pace - .073 * lean * idle - .052 * motion.paw * groom
+    torso.scale.x = .612 + .017 * breathing
+    torso.scale.y = .914 - .24 * curl - .177 * lounge
+    torso.scale.z = .553 - .073 * curl
+    jacket.scale.set(1, torso.scale.y / .914, torso.scale.z / .553)
+    bib.position.z = .366 - .082 * curl
+    bib.scale.y = .654 - .18 * curl
+    bib.scale.z = .243 + .015 * breathing
+    head.position.y = 1.334 + .016 * breathing - .305 * curl - .177 * sleep + .05 * Math.abs(listen) - .052 * sniff
+      + .044 * curious + .036 * relaxed * sin(time * 8) - .322 * lounge
+    head.rotation.x = -body.rotation.x * .81 - .065 * pace - .45 * jump + .31 * lookY + .062 * breathing - .107 * Math.abs(listen)
       + .14 * sleep - .12 * wave + .18 * sniff + .16 * groom - .26 * yawn - .12 * stretch - .19 * relaxed
-    head.rotation.y = damp(head.rotation.y, .49 * lookX + .32 * listen + .045 * sin(time * 1.55) * idle
-      - .17 * travel * side - .19 * groom - .29 * curl * side, 14)
+    head.rotation.y = damp(head.rotation.y, (.49 + .23 * sit) * lookX + (.32 + .14 * sit) * listen + .045 * sin(time * 1.55) * idle
+      - .17 * travel * side + .19 * motion.paw * groom - .29 * curl * side, 14)
     head.rotation.z = .043 * sin(time * 1.87) * idle + .19 * listen + .235 * think + .17 * wave
-      + .11 * drag * sin(time * 6) + .1 * groom - .12 * side * sleep
+      + .11 * drag * sin(time * 6) - .14 * motion.paw * groom - .12 * side * sleep + .25 * side * lounge
       + side * .24 * tilt * (1 - relaxed) + .16 * relaxed * sin(time * 6.3)
     mouth.scale.y = .58 * wave + .85 * celebrate + yawn + .52 * stretch + .31 * groom + .62 * relaxed
     mouth.visible = mouth.scale.y > .04
-    for (const { s, arm, hand, leg, eye, lid, ear, foot, brow, blush } of sides) {
+    for (const { s, arm, upper, lower, foreleg, hand, leg, thigh, eye, lid, ear, foot, brow, blush } of sides) {
       const step = swing * s
       const greet = s > 0 ? wave : 0
       const flick = (s < 0 ? motion.leftEar : motion.rightEar) * (quiet + rest + .18 * sleep)
       ear.rotation.z = -s * (.23 + .42 * jump + .61 * sleep + .25 * yawn + .054 * breathing
-        - .24 * s * listen + .52 * flick * (1 - interest) + .21 * stretch - .23 * curious + .58 * relaxed)
+        - .24 * s * listen + .52 * flick * (1 - interest) + .21 * stretch - .23 * curious + .58 * relaxed + .27 * lounge)
       ear.rotation.x = -.26 * jump + .19 * s * listen - .35 * flick - .23 * sleep
       ear.rotation.y = .24 - .27 * flick + .17 * s * gaze
       eye.position.x = .049 * gaze + .033 * lookX
       eye.position.y = -.036 * lookY + .033 * Math.abs(gaze) - .04 * groom
       eye.scale.x = 1 + .083 * curious
-      eye.scale.y = max(.035, 1 - blink - .24 * groom + .082 * Math.abs(listen) + .096 * curious)
+      eye.scale.y = max(.035, 1 - blink - (s === motion.paw ? .9 : .35) * groom + .082 * Math.abs(listen) + .096 * curious - .27 * lounge)
       eye.visible = eye.scale.y > .21
       lid.visible = !eye.visible
       lid.scale.y = celebrate + stretch + relaxed > .5 ? -1 : 1
@@ -246,37 +282,53 @@ export function createKitFox(random = Math.random) {
       brow.rotation.z = -s * (.25 - .25 * blink + .12 * s * listen)
       blush.scale.y = .049 + .037 * relaxed
       blush.scale.x = .125 + .039 * relaxed
-      const raised = greet + celebrate + stretch
-      const rub = s < 0 ? groom : 0
+      const raised = min(1, greet + celebrate + stretch)
+      const rub = s === motion.paw ? groom : 0, ponder = s < 0 ? think : 0
+      const planted = sit * (1 - raised)
+      const strideAngle = step * (.58 * walk + .9 * run)
+      const lifting = cos(stride) * s
       const nearSide = -s * side
-      arm.position.z = .593 * curl + .47 * jump + .23 * raised + .29 * rub
-      arm.position.y = .215 + (.075 + .097 * nearSide) * reach
-      arm.rotation.z = s * (.18 + 1.77 * raised + .21 * greet * sin(time * 11) + .54 * drag - .18 * curl - .72 * rub)
-      arm.rotation.x = -.31 + step * (.51 * walk + .87 * run) - 1.62 * jump - (.28 - .093 * nearSide) * reach - 1.86 * curl
-        - (s < 0 ? 1.29 * think : .15 * greet) - 1.63 * rub + .059 * breathing - .42 * relaxed * idle
+      arm.position.x = s * (.52 - .116 * planted - .151 * pace)
+      arm.position.z = .593 * curl + .47 * jump + .23 * raised + .266 * planted
+      arm.position.y = .309 - .094 * curl + (.075 + .097 * nearSide) * reach + .174 * pace
+      arm.rotation.z = s * (.18 + 1.77 * raised + .21 * greet * sin(time * 11) + .54 * drag - .18 * curl)
+      arm.rotation.x = -.31 - .93 * pace + strideAngle - 2.01 * jump - (.28 - .093 * nearSide) * reach - 1.86 * curl
+        - .15 * greet + .059 * breathing - .42 * relaxed * idle
+      hand.position.set(0, -.53 + .18 * curl, .018)
       hand.rotation.z = s * (.62 * raised + .31 * greet * sin(time * 11 - .54) - .12 * idle)
-      hand.rotation.y = s * (.57 * idle + 2.46 * raised + .28 * drag - .43 * rub)
-      hand.rotation.x = .22 * idle - .29 * jump - .22 * curl - .25 * step * pace - (.64 + .28 * sin(time * 11)) * rub
+      hand.rotation.y = s * (.57 * idle + 2.46 * raised + .28 * drag)
+      hand.rotation.x = .22 * idle - .29 * jump - .22 * curl - .25 * step * pace
+      // 四足交替迈步，同侧前后爪错开半个周期，支撑爪不会随脊背的起伏离地。
+      foreleg.support(min(1, planted + pace), overhang, sin(time * 3.6 + .9 * s) * quiet,
+        -.405 * sin(strideAngle), max(0, -lifting) * (.16 * walk + .222 * run))
+      foreleg.touchFace(rub, motion.wipe, ponder)
+      foreleg.finish(firstFrame || reduced ? 0 : delta)
+      upper.material = lower.material = material(seasonal ? red : fur)
       // 支撑脚踩平，向前迈的脚先提踝、再抬脚尖。落地缓冲时收腿而不移动脚底。
-      const lift = max(0, cos(stride) * s) * pace
-      leg.rotation.x = -step * (.58 * walk + .9 * run) + 1.04 * jump + (.25 + .18 * nearSide) * reach
-        + .18 * drag * s + .2 * sin(time * 4 + s) * drag + .32 * curl
-      leg.position.y = .19 + .405 * cos(leg.rotation.x) + .155 * lift + .74 * jump + .2 * celebrate * Math.abs(sin(time * 6)) - .16 * land
-      leg.position.z = -.39 * jump - .55 * curl - .11 * nearSide * reach
+      const lift = max(0, lifting) * pace
+      leg.rotation.x = -strideAngle + 1.04 * jump + (.25 + .18 * nearSide) * reach
+        + .18 * drag * s + .2 * sin(time * 4 + s) * drag + .32 * curl - 1.12 * sit
+      leg.position.x = s * (.295 + .176 * sit)
+      leg.position.y = .19 + (.405 - .16 * land) * cos(leg.rotation.x) + .155 * lift + .74 * jump + .2 * celebrate * Math.abs(sin(time * 6))
+      leg.position.z = -.39 * jump - .55 * curl - .11 * nearSide * reach - .424 * sit - .649 * pace
+      thigh.position.z = .132 * sit
+      thigh.scale.set(.236 + .045 * sit, .34 + .026 * sit, .24 + .151 * sit)
       foot.rotation.x = -leg.rotation.x * (1 - jump) - .23 * lift + .2 * drag + .37 * reach
-      foot.rotation.y = s * (.14 * idle + .57 * curl)
+      foot.rotation.y = s * (.14 * idle + .57 * curl + .232 * sit)
       foot.position.y = -.405 + .16 * land
     }
-    tail.position.set(0, -.28, -.308).applyEuler(body.rotation).add(body.position)
+    tail.position.set(0, -.28 - .317 * sit - .455 * pace, -.308).applyEuler(body.rotation).add(body.position)
+    tail.position.y -= .043 * sleep
     const swish = motion.swish * receptive * (1 - interest) + (.39 * curious + .93 * relaxed) * sin(time * 9.3)
-    const tailYaw = side * ((.9 + .19 * sin(time * 2.46) + .28 * swish) * (1 - travel - sleep) + 1.64 * sleep)
+    const tailYaw = side * ((.9 + .19 * sin(time * 2.46) + .28 * swish + .274 * sit) * (1 - travel - sleep) + Math.PI / 2 * sleep)
       + .16 * sin(time * 4) * travel
     tail.rotation.y = damp(tail.rotation.y, tailYaw, 7)
-    tail.rotation.x = -.98 - .4 * travel - .52 * sleep + .11 * swing * pace
+    tail.rotation.x = -.98 - .4 * travel - .59 * sleep + .11 * swing * pace + .14 * sit
       + (.16 * sin(time * 2.57) + .28 * swish) * (1 - sleep)
     tail.rotation.z = .13 * sin(time * 2.21) * (1 - sleep)
+    brush.scale.x = -side * tailWidth
     brush.morphTargetInfluences![0] = (.44 + .32 * sin(time * 2.57 - 1.13) + .22 * swish) * (1 - sleep)
-      + (.13 + .075 * sleepyBreath) * sleep
+    brush.morphTargetInfluences![1] = (.98 + .02 * sleepyBreath) * sleep
     hat.visible = jacket.visible = seasonal
     hat.rotation.z = -.24 + .05 * sin(time * 2.15)
     torso.material = material(seasonal ? red : fur)

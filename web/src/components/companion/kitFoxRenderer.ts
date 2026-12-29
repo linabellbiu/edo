@@ -1,4 +1,4 @@
-import { Color, DirectionalLight, HemisphereLight, OrthographicCamera, Scene, WebGLRenderer } from 'three'
+import { Color, DirectionalLight, HemisphereLight, OrthographicCamera, Scene, Vector3, WebGLRenderer } from 'three'
 import { createKitFox } from './kitFoxModel'
 import { createFoxPointer } from './kitFoxIdle'
 import type { Pose } from './useKitMotion'
@@ -6,6 +6,7 @@ import type { Pose } from './useKitMotion'
 export interface FoxOptions {
   pose: Pose
   facing: 'left' | 'right'
+  perched?: boolean
   seasonal: boolean
   reduced: boolean
   follow?: boolean
@@ -26,7 +27,7 @@ export function mountKitFox(canvas: HTMLCanvasElement, options: FoxOptions) {
   sun.position.set(-3, 6, 5)
   rim.position.set(3, 4, -5)
   scene.add(model.root, sun, rim, new HemisphereLight(new Color('#fffaff'), new Color('#ffdfd3'), 2.03))
-  const pointer = createFoxPointer()
+  const pointer = createFoxPointer(), face = new Vector3()
   let frame = 0, lastTime = 0, sleepingSince = 0, lost = false
   const resize = new ResizeObserver(() => {
     const width = Math.min(336, Math.round(canvas.clientWidth * Math.max(2, devicePixelRatio)))
@@ -49,17 +50,18 @@ export function mountKitFox(canvas: HTMLCanvasElement, options: FoxOptions) {
     if (!reduced && dt < 1000 / fps - 1) { request(); return }
     lastTime = now
     const { x, y, near, pet } = pointer.sample(now, !!follow && !reduced, !!playful && !reduced)
-    model.update(pose, facing, seasonal, reduced, x, y, dt / 1000, near, pet)
+    model.update(pose, facing, seasonal, reduced, x, y, dt / 1000, near, pet, options.perched)
     renderer.render(scene, camera)
+    // 直接取这一帧头部投影。俯身、转向、趴下时，抚摸区域也跟着移动。
+    face.setFromMatrixPosition(model.head.matrixWorld).project(camera)
     if (!reduced) request()
   }
   function look(event: PointerEvent) {
     if ((!options.follow && !options.playful) || options.reduced || document.hidden || event.pointerType === 'touch') return
     const bounds = canvas.getBoundingClientRect()
     if (!bounds.width) return
-    const dx = event.clientX - bounds.left - bounds.width / 2
-    const lying = options.pose === 'rest' || options.pose === 'sleep'
-    const dy = event.clientY - bounds.top - bounds.height * (lying ? .6 : .42)
+    const dx = event.clientX - bounds.left - bounds.width * (1 + face.x) / 2
+    const dy = event.clientY - bounds.top - bounds.height * (1 - face.y) / 2
     const width = bounds.width / 1.5
     const playful = !!options.playful && !event.buttons && (options.pose === 'idle' || options.pose === 'rest')
     pointer.move(dx / width, dy / width, performance.now(), playful)

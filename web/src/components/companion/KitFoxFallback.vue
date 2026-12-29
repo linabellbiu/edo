@@ -6,6 +6,7 @@ import type { Pose } from './useKitMotion'
 const props = defineProps<{
   pose: Pose
   facing: 'left' | 'right'
+  perched?: boolean
   seasonal: boolean
   reduced: boolean
   follow?: boolean
@@ -16,6 +17,7 @@ const id = useId()
 const paint = (name: string) => `url(#${id}-${name})`
 const moving = computed(() => ['walk', 'run', 'jump'].includes(props.pose))
 const lying = computed(() => props.pose === 'rest' || props.pose === 'sleep')
+const seated = computed(() => ['idle', 'wave', 'think', 'land'].includes(props.pose))
 const fox = useTemplateRef<SVGSVGElement>('fox')
 
 // 仅在可跟随时按帧更新视线，避免每次移动都触发整张 SVG 的响应式渲染。
@@ -74,13 +76,13 @@ watchEffect((cleanup) => {
   })
 })
 
-// 站立、四足行走、伏卧和被提起时，头部使用不同的颈部支点。
+// 坐姿、行走、伏卧和被提起时，头部使用不同的颈部支点。
 const head = computed(() => {
-  if (moving.value) return 'translate(66 45) scale(.86)'
-  if (lying.value) return 'translate(60 63) scale(.91)'
+  if (moving.value) return 'translate(66 45) scale(.76)'
+  if (lying.value) return 'translate(60 65) scale(.78)'
   if (props.pose === 'hide') return 'translate(50 73) scale(.82)'
-  if (props.pose === 'drag') return 'translate(50 33) scale(.94)'
-  return 'translate(50 36)'
+  if (props.pose === 'drag') return 'translate(50 35) scale(.8)'
+  return 'translate(50 34) scale(.78)'
 })
 </script>
 
@@ -101,7 +103,7 @@ const head = computed(() => {
       </linearGradient>
     </defs>
     <ellipse v-if="!['jump', 'drag'].includes(pose)" cx="49" cy="87.8" rx="29" ry="2.2" fill="#461b14" opacity=".16" />
-    <g v-memo="[pose, facing, seasonal]" :transform="facing === 'left' ? 'translate(100 0) scale(-1 1)' : undefined">
+    <g v-memo="[pose, facing, seasonal, perched]" :transform="facing === 'left' ? 'translate(100 0) scale(-1 1)' : undefined">
       <g class="body">
         <g v-if="pose !== 'hide' && pose !== 'sleep'" class="tail-base">
           <g class="tail">
@@ -124,6 +126,28 @@ const head = computed(() => {
         <template v-else-if="lying">
           <path d="M14 79C16 51 54 54 69 71L70 87H25Q13 87 14 79" :fill="paint('fur')" stroke="#c84716" />
         </template>
+        <g v-else-if="seated" class="seated">
+          <g v-for="s in [-1, 1]" :key="s" :transform="`translate(${50 + s * 13} 72) scale(${s} 1)`">
+            <path d="M-8 11Q-11-12 1-10C11-10 11 7 7 12Z" :fill="paint('fur')" stroke="#cd501d" />
+            <path d="M-6 13C-6 4 8 5 10 12C11 19-6 19-6 13Z" :fill="paint('boots')" />
+            <path d="M5 13V16M1 13V16" stroke="#442322" stroke-linecap="round" />
+          </g>
+          <path d="M37 47Q29 60 34 78C37 93 64 93 66 78Q71 59 63 47Z" :fill="paint(seasonal ? 'red' : 'fur')" />
+          <path v-if="!seasonal" d="M50 52C37 53 36 81 50 82C64 81 63 53 50 52" :fill="paint('cream')" />
+          <g v-for="s in [-1, 1]" :key="s" :transform="`translate(${50 + s * 11} 59) scale(${s} 1)`">
+            <g :class="s === 1 ? 'near' : 'far'">
+              <path d="M-4 0C-7 5-5 7-7 22L1 24Q8 9 5 0Q2-7-4 0Z" :fill="paint(seasonal ? 'red' : 'fur')" stroke="#b9491a" />
+              <g v-if="perched" class="hanging">
+                <path d="M-7 20Q-3 23 1 21Q3 31 0 35Q-1 38-3 37Q-6 40-8 37Q-12 36-10 28Z" :fill="paint('boots')" />
+                <path d="M-7 33L-8 36M-3 33V36" stroke="#382126" stroke-linecap="round" />
+              </g>
+              <g v-else>
+                <path d="M-7 20Q3 18 3 27Q3 31-9 30Q-13 29-7 20" :fill="paint('boots')" />
+                <path d="M-7 27V29M-3 27V29" stroke="#382126" stroke-linecap="round" />
+              </g>
+            </g>
+          </g>
+        </g>
         <g v-else-if="pose !== 'hide'" class="torso">
           <g v-for="x in [41, 58]" :key="x" :transform="`translate(${x} 72)`">
             <g class="foot">
@@ -142,7 +166,7 @@ const head = computed(() => {
             </g>
           </g>
         </g>
-        <g v-if="pose !== 'hide' && !lying" :transform="moving ? 'translate(58 57) rotate(-43)' : 'translate(50 57)'" class="scarf">
+        <g v-if="pose !== 'hide' && !lying" :transform="moving ? 'translate(58 57) rotate(-43)' : 'translate(50 52)'" class="scarf">
           <path d="M-9 1Q-17 17-28 9L-23 8-25 3Q-18 7-13-2" :fill="paint('red')" />
           <path d="M-17-5Q1-1 16-6Q20-2 16 3Q3 10-17 4Q-21 1-17-5Z" :fill="paint('red')" stroke="#a6161a" />
           <path d="M-15 1Q-6 4 4 2" stroke="#ff8763" stroke-linecap="round" stroke-width="1.3" />
@@ -199,7 +223,7 @@ const head = computed(() => {
             <circle cx="7.7" cy="-9" r="1" fill="#ffaf8b" />
           </g>
         </g>
-        <path v-if="pose === 'think'" d="M61 65Q58 60 54 58C48 56 53 48 59 52Q65 54 66 61Z" :fill="paint('boots')" />
+        <path v-if="pose === 'think'" d="M61 65Q58 60 54 55C47 51 50 42 57 46Q65 49 66 61Z" :fill="paint('boots')" />
         <g v-if="lying || pose === 'hide'">
           <g v-for="x in [39, 64]" :key="x" :transform="`translate(${x + (lying ? 5 : 0)} 85)`">
             <path d="M-7 2C-9-7 7-9 7 2Q6 6-5 4Z" :fill="paint('boots')" />
@@ -228,6 +252,8 @@ const head = computed(() => {
 .look { transform: translate(calc(var(--look-x, 0) * 2.5px), calc(var(--look-y, 0) * 1.8px)) rotate(calc(var(--look-x, 0) * 4deg)); transition: transform .16s ease-out; }
 .pupil { transform: translate(calc(var(--look-x, 0) * 1.3px), calc(var(--look-y, 0) * 1.1px)); transition: transform .09s ease-out; }
 .body { transform-origin: 50px 89px; }
+.hanging { transform-origin: -3px 21px; animation: dangle 2.6s ease-in-out infinite; }
+.far .hanging { animation-delay: -.8s; }
 .head { animation: breathe 3.4s ease-in-out infinite; }
 .ear { transform-origin: 20px -8px; animation: flick 6.1s ease-in-out infinite; }
 .ear.back { animation-duration: 7.3s; animation-delay: -4s; }
