@@ -12,9 +12,9 @@ const { createKitFox } = loadFrontend('../src/components/companion/kitFoxModel.t
 function sampleFox(t) {
   const fox = createKitFox(() => .16)
   t.after(fox.dispose)
-  function advance(seconds, pose = 'idle', { x = 0, y = 0, near = 0, pet = 0, perched = false } = {}) {
+  function advance(seconds, pose = 'idle', { x = 0, y = 0, near = 0, pet = 0, perched = false, swing, upright } = {}) {
     for (let i = 0; i < Math.round(seconds * 30); ++i) {
-      fox.update(pose, 'left', false, false, x, y, 1 / 30, near, pet, perched)
+      fox.update(pose, 'left', false, false, x, y, 1 / 30, near, pet, perched, { swing, upright })
     }
     fox.root.updateMatrixWorld()
   }
@@ -23,6 +23,35 @@ function sampleFox(t) {
 
 const bounds = object => new three.Box3().setFromObject(object, true)
 const position = object => object.getWorldPosition(new three.Vector3())
+
+test('提起时头先回正、四爪和尾巴滞后，手停稳后腿不再周期踢动', t => {
+  const { head, tail, sides, advance } = sampleFox(t)
+  advance(.55, 'drag', { swing: .7 })
+  assert.ok(head.rotation.z > .2 && tail.rotation.z < -.3)
+  assert.ok(sides.every(({ leg }) => leg.rotation.z < -.15))
+  advance(1 / 30, 'drag', { swing: -.7 })
+  assert.ok(head.rotation.z < -.2 && tail.rotation.z < -.25)
+  advance(.6, 'drag', { swing: -.7 })
+  assert.ok(tail.rotation.z > .3 && sides.every(({ leg }) => leg.rotation.z > .15))
+  advance(1.5, 'drag')
+  const feet = sides.map(({ foot }) => position(foot))
+  advance(.45, 'drag')
+  sides.forEach(({ foot }, i) => assert.ok(position(foot).distanceTo(feet[i]) < .01))
+  assert.ok(Math.abs(tail.rotation.z) < .01)
+})
+
+test('起跳前先抬头再蹲下，向上跳和向前扑的脊背角度不同', t => {
+  const { head, sides, advance } = sampleFox(t)
+  advance(.4, 'lookUp')
+  const high = position(head).y
+  assert.ok(head.rotation.x < -.2)
+  advance(.2, 'crouch')
+  assert.ok(position(head).y < high - .35)
+  advance(.4, 'jump', { upright: 1 })
+  const vertical = position(head).y - position(sides[0].foot).y
+  advance(.4, 'jump')
+  assert.ok(vertical > position(head).y - position(sides[0].foot).y + .75)
+})
 
 test('坐在入口时头身比例平衡，后腿收起，前爪越过按钮边缘但不遮字', t => {
   const { head, sides, advance } = sampleFox(t)

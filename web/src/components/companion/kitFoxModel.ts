@@ -175,10 +175,12 @@ export function createKitFox(random = Math.random) {
 
   let time = 0, age = 0, last: Pose = 'idle', yaw = 0, lookX = 0, lookY = 0, stride = 0
   let prone = false, settled = 0, interest = 0, tilt = 0, relaxed = 0, seated = 0, overhang = 0
-  const blend = { walk: 0, run: 0, jump: 0, drag: 0, rest: 0, sleep: 0, wave: 0, think: 0, celebrate: 0, hide: 0 }
+  let paws = 0, plumeLag = 0, upright = 0
+  const blend = { walk: 0, run: 0, jump: 0, drag: 0, rest: 0, sleep: 0, wave: 0, think: 0, celebrate: 0, hide: 0,
+    lookUp: 0, crouch: 0 }
   const actions = Object.keys(blend) as (keyof typeof blend)[]
   function update(pose: Pose, facing: Side, seasonal: boolean, reduced: boolean, x: number, y: number, dt: number,
-    near = 0, pet = 0, perched = false) {
+    near = 0, pet = 0, perched = false, movement: { swing?: number; upright?: number } = {}) {
     const side = facing === 'left' ? -1 : 1
     const delta = min(dt, .1)
     const firstFrame = time === 0
@@ -196,19 +198,26 @@ export function createKitFox(random = Math.random) {
       const target = key === 'sleep' && doze && !prone ? doze.settle : 1
       blend[key] = damp(blend[key], pose === key ? target : 0, pose === 'jump' ? 21 : 12)
     }
-    const { walk, run, jump, drag, rest, sleep, wave, think, celebrate, hide } = blend
+    const { walk, run, jump, drag, rest, sleep, wave, think, celebrate, hide, lookUp, crouch } = blend
+    // 手提时头部稍稍回正，脚和尾巴晚一些跟上。鼠标停稳后不再周期性踢腿。
+    const hanging = reduced ? 0 : drag * (movement.swing ?? 0)
+    paws = damp(paws, hanging, 14)
+    plumeLag = damp(plumeLag, paws, 8)
+    upright = damp(upright, movement.upright ?? 0, 24)
+    const leap = jump * (1 - .86 * upright)
     const travel = min(1, walk + run + jump), curl = rest + sleep, pace = walk + run
     // 落地先屈膝再坐稳，招手和思考时保留坐姿。
-    const seat = pose === 'idle' || pose === 'land' || pose === 'wave' || pose === 'think' || pose === 'sleep'
+    const seat = pose === 'idle' || pose === 'land' || pose === 'wave' || pose === 'think' || pose === 'sleep' || pose === 'crouch'
     seated = firstFrame ? Number(seat) : damp(seated, Number(seat), seat ? 6.8 : 18)
     overhang = firstFrame ? Number(perched) : damp(overhang, Number(perched), 16)
     const sit = seated * (1 - curl)
     if (!reduced) stride += delta * (walk * 9.3 + run * 15)
     const swing = sin(stride)
     const land = pose === 'land' && !reduced ? sin(age * 21) * exp(-age * 10) : 0
+    const bend = land + crouch
     const idle = max(0, 1 - travel - curl - drag)
     // 后腿蹬出、前爪探向落点。腾空时两只脚稍微错开，侧面也能看到远侧的爪子。
-    const reach = jump * (1 - exp(-age * 8))
+    const reach = leap * (1 - exp(-age * 8))
     settled = damp(settled, pose === 'idle' && !reduced ? 1 : 0, pose === 'idle' ? 4 : 13)
     const quiet = settled * idle
     const motion = idleMotion(reduced ? 0 : time)
@@ -229,18 +238,18 @@ export function createKitFox(random = Math.random) {
     const lean = side * motion.lean * attention
     const blink = max(doze?.lids ?? sleep, celebrate, .95 * relaxed, .86 * stretch, motion.blink * (1 - jump))
     lookX = damp(lookX, x * (idle + rest), 11)
-    lookY = damp(lookY, y * (idle + rest), 11)
-    yaw = damp(yaw, side * (1.49 * travel + .65 * curl + .22 * idle)
+    lookY = damp(lookY, y * (idle + rest) * (1 - lookUp - crouch) - lookUp, 11)
+    yaw = damp(yaw, side * (1.49 * travel - .93 * upright * jump + .65 * curl + .22 * idle)
       + (.44 * lookX + .23 * lean) * (1 - .73 * sit), 10)
     root.rotation.y = yaw
     const hop = .118 * Math.abs(swing) * pace + .21 * celebrate * Math.abs(sin(time * 6))
-    const squash = .59 * curl + .245 * sit + .77 * hide + .255 * land
+    const squash = .59 * curl + .245 * sit + .77 * hide + .255 * bend
     body.position.x = .11 * lean + .036 * sin(time * 1.26) * quiet + .094 * lookX * tilt + .09 * side * lounge
     body.position.y = 1.19 + .035 * breathing + hop - squash + .16 * jump - .241 * pace + .092 * stretch - .072 * groom
       - .113 * sit * sniff - .235 * lounge
       + (.059 * curious - .088 * relaxed) * idle
     body.position.z = -.32 * curl - .107 * sit - .115 * lounge
-    body.rotation.x = 1.26 * run + 1.13 * walk + 1.38 * jump + .87 * curl - .13 * drag + .3 * land + .084 * sniff - .13 * stretch
+    body.rotation.x = 1.26 * run + 1.13 * walk + 1.38 * leap + .87 * curl - .13 * drag + .3 * bend + .084 * sniff - .13 * stretch
       + sit * (.213 + .154 * sniff + .059 * Math.abs(listen)) + .575 * lounge
     body.rotation.z = .042 * sin(time * 1.56) * idle + .061 * swing * pace - .073 * lean * idle - .052 * motion.paw * groom
     torso.scale.x = .612 + .017 * breathing
@@ -257,7 +266,7 @@ export function createKitFox(random = Math.random) {
     head.rotation.y = damp(head.rotation.y, (.49 + .23 * sit) * lookX + (.32 + .14 * sit) * listen + .045 * sin(time * 1.55) * idle
       - .17 * travel * side + .19 * motion.paw * groom - .29 * curl * side, 14)
     head.rotation.z = .043 * sin(time * 1.87) * idle + .19 * listen + .235 * think + .17 * wave
-      + .11 * drag * sin(time * 6) - .14 * motion.paw * groom - .12 * side * sleep + .25 * side * lounge
+      + .35 * hanging - .14 * motion.paw * groom - .12 * side * sleep + .25 * side * lounge
       + side * .24 * tilt * (1 - relaxed) + .16 * relaxed * sin(time * 6.3)
     mouth.scale.y = .58 * wave + .85 * celebrate + yawn + .52 * stretch + .31 * groom + .62 * relaxed
     mouth.visible = mouth.scale.y > .04
@@ -267,10 +276,10 @@ export function createKitFox(random = Math.random) {
       const flick = (s < 0 ? motion.leftEar : motion.rightEar) * (quiet + rest + .18 * sleep)
       ear.rotation.z = -s * (.23 + .42 * jump + .61 * sleep + .25 * yawn + .054 * breathing
         - .24 * s * listen + .52 * flick * (1 - interest) + .21 * stretch - .23 * curious + .58 * relaxed + .27 * lounge)
-      ear.rotation.x = -.26 * jump + .19 * s * listen - .35 * flick - .23 * sleep
+      ear.rotation.x = -.26 * jump + .19 * s * listen - .35 * flick - .23 * sleep - .34 * crouch + .15 * lookUp
       ear.rotation.y = .24 - .27 * flick + .17 * s * gaze
       eye.position.x = .049 * gaze + .033 * lookX
-      eye.position.y = -.036 * lookY + .033 * Math.abs(gaze) - .04 * groom
+      eye.position.y = -.036 * lookY + .033 * Math.abs(gaze) - .04 * groom + .042 * lookUp
       eye.scale.x = 1 + .083 * curious
       eye.scale.y = max(.035, 1 - blink - (s === motion.paw ? .9 : .35) * groom + .082 * Math.abs(listen) + .096 * curious - .27 * lounge)
       eye.visible = eye.scale.y > .21
@@ -291,8 +300,9 @@ export function createKitFox(random = Math.random) {
       arm.position.x = s * (.52 - .116 * planted - .151 * pace)
       arm.position.z = .593 * curl + .47 * jump + .23 * raised + .266 * planted
       arm.position.y = .309 - .094 * curl + (.075 + .097 * nearSide) * reach + .174 * pace
-      arm.rotation.z = s * (.18 + 1.77 * raised + .21 * greet * sin(time * 11) + .54 * drag - .18 * curl)
+      arm.rotation.z = s * (.18 + 1.77 * raised + .21 * greet * sin(time * 11) - .18 * curl) - .38 * paws
       arm.rotation.x = -.31 - .93 * pace + strideAngle - 2.01 * jump - (.28 - .093 * nearSide) * reach - 1.86 * curl
+        + .68 * upright * jump
         - .15 * greet + .059 * breathing - .42 * relaxed * idle
       hand.position.set(0, -.53 + .18 * curl, .018)
       hand.rotation.z = s * (.62 * raised + .31 * greet * sin(time * 11 - .54) - .12 * idle)
@@ -306,16 +316,17 @@ export function createKitFox(random = Math.random) {
       upper.material = lower.material = material(seasonal ? red : fur)
       // 支撑脚踩平，向前迈的脚先提踝、再抬脚尖。落地缓冲时收腿而不移动脚底。
       const lift = max(0, lifting) * pace
-      leg.rotation.x = -strideAngle + 1.04 * jump + (.25 + .18 * nearSide) * reach
-        + .18 * drag * s + .2 * sin(time * 4 + s) * drag + .32 * curl - 1.12 * sit
+      leg.rotation.x = -strideAngle + 1.04 * leap + (.25 + .18 * nearSide) * reach
+        + .16 * drag * s + .22 * s * paws + .32 * curl - 1.12 * sit
+      leg.rotation.z = -.32 * paws
       leg.position.x = s * (.295 + .176 * sit)
-      leg.position.y = .19 + (.405 - .16 * land) * cos(leg.rotation.x) + .155 * lift + .74 * jump + .2 * celebrate * Math.abs(sin(time * 6))
-      leg.position.z = -.39 * jump - .55 * curl - .11 * nearSide * reach - .424 * sit - .649 * pace
+      leg.position.y = .19 + (.405 - .16 * bend) * cos(leg.rotation.x) + .155 * lift + .74 * leap + .2 * celebrate * Math.abs(sin(time * 6))
+      leg.position.z = -.39 * leap - .55 * curl - .11 * nearSide * reach - .424 * sit - .649 * pace
       thigh.position.z = .132 * sit
       thigh.scale.set(.236 + .045 * sit, .34 + .026 * sit, .24 + .151 * sit)
       foot.rotation.x = -leg.rotation.x * (1 - jump) - .23 * lift + .2 * drag + .37 * reach
       foot.rotation.y = s * (.14 * idle + .57 * curl + .232 * sit)
-      foot.position.y = -.405 + .16 * land
+      foot.position.y = -.405 + .16 * bend
     }
     tail.position.set(0, -.28 - .317 * sit - .455 * pace, -.308).applyEuler(body.rotation).add(body.position)
     tail.position.y -= .043 * sleep
@@ -325,7 +336,8 @@ export function createKitFox(random = Math.random) {
     tail.rotation.y = damp(tail.rotation.y, tailYaw, 7)
     tail.rotation.x = -.98 - .4 * travel - .59 * sleep + .11 * swing * pace + .14 * sit
       + (.16 * sin(time * 2.57) + .28 * swish) * (1 - sleep)
-    tail.rotation.z = .13 * sin(time * 2.21) * (1 - sleep)
+    tail.rotation.z = .13 * sin(time * 2.21) * (1 - sleep - drag) - .62 * plumeLag
+    tail.rotation.x -= 1.32 * drag
     brush.scale.x = -side * tailWidth
     brush.morphTargetInfluences![0] = (.44 + .32 * sin(time * 2.57 - 1.13) + .22 * swish) * (1 - sleep)
     brush.morphTargetInfluences![1] = (.98 + .02 * sleepyBreath) * sleep

@@ -272,12 +272,12 @@ const head = computed(() => {
 .jump .leg { animation: none; transform: rotate(47deg); }
 .jump .reach { transform: rotate(-47deg); }
 .land .body { animation: squash .32s cubic-bezier(.22,.61,.36,1) both; }
-.drag .body { transform-origin: 50px 18px; animation: swing 1.05s ease-in-out infinite; }
+.lookUp .head { animation: none; transform: translateY(-3px) rotate(-11deg); transition: transform .22s ease-out; }
+.crouch .body { transform: scale(1.04,.78); transition: transform .18s ease-in; }
 .drag .torso { transform-origin: 50px 52px; transform: scale(.88, 1.07); }
 .drag .tail-base { transform: translate(6px, -2px) rotate(-77deg) scale(.6, .6); }
 .drag .head { animation: none; }
-.drag .arm { animation: dangle .62s ease-in-out infinite; }
-.drag .near { animation-delay: -.2s; }
+.drag .arm { transform: rotate(-12deg); }
 .lying .tail-base { transform: translate(-10px, 1px) rotate(-10deg) scale(.64); }
 .lying .head { animation-duration: 4.6s; }
 .sleep .head { transform-origin: 0 22px; animation: snooze 3.5s ease-in-out infinite; }
@@ -310,7 +310,6 @@ const head = computed(() => {
 @keyframes stride { 0%, 100% { transform: rotate(-33deg); } 25% { transform: translateY(1px); } 50% { transform: rotate(34deg); } 75% { transform: translateY(-6px); } }
 @keyframes trot { 50% { transform: translateY(-3px) rotate(-2deg); } }
 @keyframes squash { 0% { transform: scale(1.16,.7); } 58% { transform: scale(.98,1.04); } 100% { transform: none; } }
-@keyframes swing { 0%, 100% { transform: rotate(10deg); } 50% { transform: rotate(-10deg); } }
 @keyframes dangle { 0%, 100% { transform: rotate(-25deg); } 50% { transform: rotate(8deg); } }
 @keyframes snooze { 0%, 100% { transform: rotate(-6deg); } 50% { transform: rotate(-6deg) scaleY(.93); } }
 @keyframes float { 0%, 100% { opacity: 0; transform: translate(-4px, 6px); } 55% { opacity: 1; } 90% { opacity: 0; transform: translate(1px, -4px); } }

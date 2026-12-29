@@ -6,6 +6,8 @@ import type { Pose } from './useKitMotion'
 export interface FoxOptions {
   pose: Pose
   facing: 'left' | 'right'
+  swing?: number
+  upright?: number
   perched?: boolean
   seasonal: boolean
   reduced: boolean
@@ -50,7 +52,7 @@ export function mountKitFox(canvas: HTMLCanvasElement, options: FoxOptions) {
     if (!reduced && dt < 1000 / fps - 1) { request(); return }
     lastTime = now
     const { x, y, near, pet } = pointer.sample(now, !!follow && !reduced, !!playful && !reduced)
-    model.update(pose, facing, seasonal, reduced, x, y, dt / 1000, near, pet, options.perched)
+    model.update(pose, facing, seasonal, reduced, x, y, dt / 1000, near, pet, options.perched, options)
     renderer.render(scene, camera)
     // 直接取这一帧头部投影。俯身、转向、趴下时，抚摸区域也跟着移动。
     face.setFromMatrixPosition(model.head.matrixWorld).project(camera)

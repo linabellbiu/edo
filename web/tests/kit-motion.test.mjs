@@ -2,9 +2,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { parse } from '@vue/compiler-sfc'
+import { spring } from 'popmotion'
 import * as vue from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { loadFrontend } from './acceptanceHarness.mjs'
+
+const kitCarry = loadFrontend('../src/components/companion/kitCarry.ts', { popmotion: { spring } })
 
 function element(left, top, width = 100, height = 36) {
   return Object.assign(new EventTarget(), {
@@ -26,7 +29,7 @@ function harness(t) {
   const frames = new Map(), timers = new Map(), observers = [], shelves = [], clicks = []
   const pet = element(0, 0, 80, 72), launcher = element(850, 700)
   const window = Object.assign(new EventTarget(), { innerWidth: 1000, innerHeight: 800,
-    setTimeout(fn, delay) { timers.set(++id, { fn, delay }); return id },
+    setTimeout(fn, delay) { timers.set(++id, { fn, delay, due: now + delay }); return id },
   })
   const document = Object.assign(new EventTarget(), {
     hidden: false, querySelectorAll: () => shelves,
@@ -44,11 +47,11 @@ function harness(t) {
     clearTimeout: id => timers.delete(id), requestAnimationFrame(fn) { frames.set(++id, fn); return id },
     cancelAnimationFrame: id => frames.delete(id),
   }
-  const modules = { vue, './kitPointer': loadFrontend('../src/components/companion/kitPointer.ts', {}, globals) }
+  const modules = { vue, './kitCarry': kitCarry, './kitPointer': loadFrontend('../src/components/companion/kitPointer.ts', {}, globals) }
   const { useKitMotion } = loadFrontend('../src/components/companion/useKitMotion.ts', modules, globals)
   const scope = vue.effectScope()
   const options = { pet: vue.shallowRef(pet), home: vue.shallowRef(launcher), enabled: vue.ref(true),
-    reduced: vue.ref(false), roam: vue.ref(false), sleep: vue.ref(false), flying: vue.ref(true),
+    expanded: vue.ref(false), reduced: vue.ref(false), roam: vue.ref(false), sleep: vue.ref(false), flying: vue.ref(true),
     dodge: vue.ref(false), routeKey: vue.ref('/hosts'), onClick: e => clicks.push(e) }
   const state = scope.run(() => useKitMotion(options))
   t.after(() => scope.stop())
@@ -56,13 +59,27 @@ function harness(t) {
     now += ms
     for (const [key, fn] of [...frames]) if (frames.delete(key)) fn(now)
   }
+  // 分帧推进多段动作，指针时间戳、定时器与动画使用同一时钟。
+  function advance(ms) {
+    const end = now + ms
+    while (now < end) {
+      const next = Math.min(now + 16, end)
+      for (const [key, timer] of [...timers]) {
+        if (timer.due <= next && timers.delete(key)) {
+          now = Math.max(now, timer.due)
+          timer.fn()
+        }
+      }
+      frame(next - now)
+    }
+  }
   function fire(delay) {
     const [key, value] = [...timers].find(([, t]) => t.delay === delay) ?? []
     assert.ok(value, `missing timer ${delay}`)
     timers.delete(key)
     value.fn()
   }
-  function pointer(type, x, y, time, pointerId = 1) {
+  function pointer(type, x, y, time = now, pointerId = 1) {
     const e = Object.assign(new Event(type), { pointerId, isPrimary: true, button: 0, clientX: x, clientY: y })
     Object.defineProperty(e, 'timeStamp', { value: time })
     if (type === 'pointerdown') state.onPointerDown(e)
@@ -77,7 +94,12 @@ function harness(t) {
       side: vue.ref('right'), syncPosition: state.syncPosition, onClick: () => clicks.push('launcher') }
     return { ...data, ...scope.run(() => useKitDock(data)) }
   }
-  return { ...state, options, launcher, pet, frame, fire, pointer, xy, frames, timers, observers, window, document, shelves, clicks, dock }
+  async function panel(open) {
+    options.expanded.value = open
+    options.home.value = open ? element(500, 150, 400, 600) : launcher
+    await vue.nextTick()
+  }
+  return { ...state, options, launcher, pet, frame, advance, fire, pointer, xy, frames, timers, observers, window, document, shelves, clicks, dock, panel }
 }
 
 test('胶囊和对话框上沿随尺寸、位置和路由变化，顶部引导不遮住控件', async t => {
@@ -89,8 +111,7 @@ test('胶囊和对话框上沿随尺寸、位置和路由变化，顶部引导�
   h.observers[0].fire()
   h.frame()
   assert.deepEqual(h.xy(), [850, 610])
-  h.options.home.value = element(500, 150, 400, 600)
-  await vue.nextTick()
+  await h.panel(true)
   assert.deepEqual(h.xy(), [786, 60])
   h.options.home.value.left -= 100
   h.syncPosition()
@@ -102,6 +123,137 @@ test('胶囊和对话框上沿随尺寸、位置和路由变化，顶部引导�
   await vue.nextTick()
   assert.equal(h.atHome.value, true)
   assert.deepEqual(h.xy(), [686, 60])
+})
+
+test('打开面板先原地抬头、屈膝，再跃上最新的右上沿，全程不挡面板操作', async t => {
+  const h = harness(t)
+  const start = h.xy()
+  await h.panel(true)
+  h.advance(240)
+  assert.equal(h.pose.value, 'lookUp')
+  assert.deepEqual(h.xy(), start)
+  assert.equal(h.style.value.pointerEvents, 'none')
+  // 异步内容撑开面板时，起跳前不应被尺寸同步直接挪到终点。
+  h.options.home.value.top = 132
+  h.observers[0].fire()
+  h.advance(200)
+  assert.equal(h.pose.value, 'crouch')
+  assert.deepEqual(h.xy(), start)
+  h.advance(320)
+  assert.equal(h.pose.value, 'jump')
+  assert.ok(h.xy()[1] < start[1] && h.trail.value.length)
+  assert.equal(h.style.value.pointerEvents, 'none')
+  h.advance(640)
+  assert.equal(h.pose.value, 'land')
+  assert.deepEqual(h.xy(), [796, 60])
+  assert.equal(h.atHome.value, true)
+  assert.equal(h.style.value.pointerEvents, undefined)
+  h.advance(400)
+  assert.equal(h.pose.value, 'idle')
+  assert.equal(h.frames.size + h.timers.size, 0)
+})
+
+test('手持左右换向有惯性，停手后回摆衰减，抓取偏移不变且静止后停止绘制', t => {
+  const h = harness(t)
+  h.pointer('pointerdown', 900, 664)
+  h.pointer('pointermove', 640, 476)
+  h.advance(64)
+  assert.ok(h.swing.value < -.2 && h.swing.value > -Math.PI / 2)
+  assert.ok(h.xy()[0] > 600 && h.xy()[0] < 640)
+  assert.ok(h.style.value.transform.includes(`rotate(${h.swing.value}rad)`))
+  h.pointer('pointermove', 880, 476)
+  h.advance(16)
+  assert.ok(h.swing.value < 0)
+  h.advance(96)
+  const right = h.swing.value
+  assert.ok(right > .2 && right < Math.PI / 2)
+  h.advance(224)
+  assert.ok(h.swing.value < 0 && Math.abs(h.swing.value) < right)
+  h.advance(320)
+  assert.ok(h.swing.value > 0 && h.swing.value < right / 2)
+  h.advance(2400)
+  assert.deepEqual(h.xy(), [840, 440])
+  assert.equal(h.swing.value, 0)
+  assert.equal(h.pose.value, 'drag')
+  assert.equal(h.frames.size, 0)
+})
+
+test('在面板内松手先落稳收摆，再抬头蹲下跳回右上沿，松手不触发点击', async t => {
+  const h = harness(t)
+  await h.panel(true)
+  h.advance(1900)
+  h.pointer('pointerdown', 836, 114)
+  h.pointer('pointermove', 640, 611)
+  h.advance(64)
+  const released = h.xy(), angle = Math.abs(h.swing.value)
+  assert.ok(angle > .2)
+  h.pointer('pointerup', 640, 611)
+  h.onClick({ detail: 1, preventDefault() {} })
+  assert.equal(h.clicks.length, 0)
+  assert.equal(h.pet.captured, undefined)
+  assert.equal(h.style.value.pointerEvents, 'none')
+  h.advance(112)
+  assert.equal(h.pose.value, 'land')
+  assert.ok(Math.abs(h.swing.value) > 0 && Math.abs(h.swing.value) < angle)
+  h.advance(240)
+  assert.equal(h.swing.value, 0)
+  assert.equal(h.pose.value, 'lookUp')
+  h.advance(352)
+  assert.equal(h.pose.value, 'crouch')
+  assert.deepEqual(h.xy(), released)
+  h.advance(320)
+  assert.equal(h.pose.value, 'jump')
+  assert.equal(h.style.value.pointerEvents, 'none')
+  assert.ok(h.xy()[1] < released[1])
+  h.advance(960)
+  assert.deepEqual(h.xy(), [796, 78])
+  assert.equal(h.pose.value, 'idle')
+  assert.equal(h.style.value.pointerEvents, undefined)
+})
+
+test('起跳前关闭面板取消旧动作，拖动取消后回到当前面板且不触发点击', async t => {
+  const h = harness(t)
+  await h.panel(true)
+  h.advance(432)
+  await h.panel(false)
+  h.advance(2000)
+  assert.deepEqual(h.xy(), [860, 628])
+  assert.equal(h.pose.value, 'idle')
+  assert.equal(h.frames.size + h.timers.size, 0)
+  await h.panel(true)
+  h.advance(1900)
+  h.pointer('pointerdown', 836, 114)
+  h.pointer('pointermove', 500, 440)
+  h.advance(64)
+  h.pointer('pointercancel', 500, 440)
+  h.advance(1200)
+  assert.deepEqual(h.xy(), [796, 78])
+  assert.equal(h.swing.value, 0)
+  assert.equal(h.pet.captured, undefined)
+  assert.equal(h.clicks.length, 0)
+  assert.equal(h.frames.size + h.timers.size, 0)
+})
+
+test('拖动途中减少动态效果立即停摆，后续移动紧跟指针，松手和收起直接归位', async t => {
+  const h = harness(t)
+  await h.panel(true)
+  h.advance(1900)
+  h.pointer('pointerdown', 836, 114)
+  h.pointer('pointermove', 620, 510)
+  h.advance(64)
+  assert.ok(Math.abs(h.swing.value) > .2)
+  h.options.reduced.value = true
+  await vue.nextTick()
+  assert.equal(h.swing.value, 0)
+  assert.equal(h.frames.size, 0)
+  h.pointer('pointermove', 440, 516)
+  assert.deepEqual(h.xy(), [400, 480])
+  h.pointer('pointerup', 440, 516)
+  assert.deepEqual(h.xy(), [796, 78])
+  await h.panel(false)
+  assert.deepEqual(h.xy(), [860, 628])
+  assert.equal(h.style.value.pointerEvents, undefined)
+  assert.equal(h.frames.size + h.timers.size, 0)
 })
 
 test('切换设置页时即使加载层仍拦截指针，狐狸也停靠在第一项引导控件上方', t => {
@@ -130,6 +282,7 @@ test('拖拽捕获主指针，吸附可见列表，跟随滚动，目标移除�
   assert.equal(h.dragging.value, false)
   h.pointer('pointermove', 410, 266, 300)
   assert.equal(h.pose.value, 'drag')
+  h.advance(200)
   h.pointer('pointerup', 410, 266, 500)
   assert.equal(h.pet.captured, undefined)
   h.frame(500)
@@ -166,12 +319,44 @@ test('甩出后继续向上并落回视口，取消拖动不会打开面板', t 
   assert.deepEqual(h.xy(), [0, 722])
   h.pointer('pointerdown', 40, 748, 2000)
   h.pointer('pointermove', -800, -500, 2100)
+  h.advance(208)
   assert.deepEqual(h.xy(), [0, 0])
-  h.pointer('pointercancel', -800, -500, 2120)
+  h.pointer('pointercancel', -800, -500, 2308)
   h.frame(900)
   assert.deepEqual(h.xy(), [0, 722])
   assert.equal(h.dragging.value, false)
   assert.equal(h.clicks.length, 0)
+})
+
+test('面板收起时拖放仍能吸附或落地，短暂停留后即使关了自由走动也会回到入口', t => {
+  for (const shelf of [true, false]) {
+    const h = harness(t)
+    if (shelf) h.shelves.push(element(230, 300, 550))
+    h.pointer('pointerdown', 900, 664)
+    h.pointer('pointermove', 410, 264)
+    h.advance(480)
+    h.pointer('pointerup', 410, 264)
+    // 吸附点紧邻脚下，地面需要先经历一段自由落体。
+    h.advance(shelf ? 160 : 752)
+    assert.deepEqual(h.xy(), [370, shelf ? 228 : 722])
+    assert.equal(h.atHome.value, false)
+    if (!shelf) {
+      assert.equal(h.pose.value, 'land')
+      h.advance(320)
+    }
+    assert.equal(h.pose.value, shelf ? 'rest' : 'idle')
+    h.advance(320)
+    assert.equal(h.pose.value, 'lookUp')
+    h.advance(320)
+    assert.equal(h.pose.value, 'crouch')
+    h.advance(256)
+    assert.equal(h.pose.value, 'jump')
+    h.advance(1200)
+    assert.deepEqual(h.xy(), [860, 628])
+    assert.equal(h.atHome.value, true)
+    assert.equal(h.pose.value, 'idle')
+    assert.equal(h.frames.size + h.timers.size, 0)
+  }
 })
 
 test('四段流星光痕沿抛物线回采，间隔留白、远端变细变淡，帧率不影响落点', t => {

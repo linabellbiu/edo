@@ -1,13 +1,15 @@
 import { computed, ref, shallowRef, watch, type CSSProperties, type Ref } from 'vue'
 import { captureKitPointer } from './kitPointer'
+import { carryKit } from './kitCarry'
 
 type Input<T> = Readonly<Ref<T>>
 type Reaction = 'wave' | 'think' | 'celebrate' | 'hide' | 'rest' | 'sleep'
-export type Pose = Reaction | 'idle' | 'jump' | 'run' | 'walk' | 'drag' | 'land'
+export type Pose = Reaction | 'idle' | 'jump' | 'run' | 'walk' | 'drag' | 'land' | 'lookUp' | 'crouch'
 interface Options {
   pet: Input<HTMLElement | null | undefined>
   home: Input<HTMLElement | null | undefined>
   enabled: Input<boolean>
+  expanded: Input<boolean>
   reduced: Input<boolean>
   roam: Input<boolean>
   sleep?: Input<boolean>
@@ -43,17 +45,20 @@ export function useKitMotion(options: Options) {
   const position = ref<Point>(), pose = ref<Pose>('idle'), facing = ref<'left' | 'right'>('left')
   const trail = shallowRef<TrailPoint[]>([])
   const dragging = ref(false), atHome = ref(true), scale = ref(1)
+  const swing = ref(0), upright = ref(0), returning = ref(false)
   const style = computed<CSSProperties>(() => ({
     position: 'fixed', top: 0, left: 0, touchAction: 'none', userSelect: 'none',
     visibility: position.value ? undefined : 'hidden',
-    transformOrigin: 'bottom center',
-    transform: position.value && `translate3d(${position.value.x}px,${position.value.y}px,0) scale(${scale.value})`,
+    pointerEvents: returning.value ? 'none' : undefined,
+    transformOrigin: swing.value ? '50% 29%' : 'bottom center',
+    transform: position.value && `translate3d(${position.value.x}px,${position.value.y}px,0) rotate(${swing.value}rad) scale(${scale.value})`,
   }))
   let width = 80, height = 72
   const boundedX = (x: number) => clamp(x, 0, window.innerWidth - width)
   const floorY = () => Math.max(0, window.innerHeight - height - 6)
   let perch: Perch = home, active = false, ignoreClick = false, sleepy = false
   let motion = 0, layout = 0, idle = 0, reaction = 0, dodge = 0, sleep = 0, petActiveUntil = 0
+  let returnTimer = 0
   let resize: ResizeObserver | undefined, changes: MutationObserver | undefined
   let cancelPress: (() => void) | undefined
 
@@ -74,7 +79,7 @@ export function useKitMotion(options: Options) {
     const r = element.getBoundingClientRect()
     if (r.width <= 0 || r.height <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) return
     if (target.kind === 'home') {
-      const center = r.width > 160 ? r.right - 64 : r.left + r.width / 2
+      const center = options.expanded.value ? Math.max(r.left + width / 2, r.right - 64) : r.left + r.width / 2
       return { x: boundedX(center - width / 2), y: Math.max(0, r.top - height) }
     }
     const center = clamp(r.left + r.width * target.ratio, 1, window.innerWidth - 1)
@@ -122,7 +127,7 @@ export function useKitMotion(options: Options) {
   function scheduleIdle(delay = atHome.value ? 22_000 + Math.random() * 10_000 : 8500 + Math.random() * 7500) {
     clearTimeout(idle)
     if (!active || !options.roam.value || options.reduced.value || !['idle', 'rest'].includes(pose.value) ||
-        (options.home.value?.getBoundingClientRect().width ?? 0) > 160) return
+        options.expanded.value) return
     idle = window.setTimeout(() => {
       const p = position.value
       if (!p || cancelPress || motion || options.pet.value?.matches(':hover,:focus-visible')) return scheduleIdle()
@@ -191,13 +196,19 @@ export function useKitMotion(options: Options) {
     motion = 0
     trail.value = []
     scale.value = 1
+    swing.value = 0
+    upright.value = 0
+    returning.value = false
     clearTimeout(reaction)
     clearTimeout(idle)
     clearTimeout(dodge)
+    clearTimeout(returnTimer)
   }
 
-  function travel(target: Perch, mode: 'jump' | 'walk' | 'run' = 'jump', fallSeconds?: number) {
+  function travel(target: Perch, mode: 'jump' | 'walk' | 'run' = 'jump',
+    flight: { fallSeconds?: number; dropped?: boolean; returningHome?: boolean } = {}) {
     if (!active || cancelPress) return
+    const { fallSeconds, dropped, returningHome = false } = flight
     const from = position.value, to = point(target)
     if (!to) return
     stopMotion()
@@ -205,17 +216,27 @@ export function useKitMotion(options: Options) {
     atHome.value = target.kind === 'home'
     observe()
     const distance = from ? Math.hypot(to.x - from.x, to.y - from.y) : 0
-    if (!from || options.reduced.value || distance < 3) { place(to); rest(); return }
+    function settle() {
+      rest()
+      if (dropped) returnTimer = window.setTimeout(() => prepareJump(false), 360)
+    }
+    if (!from || options.reduced.value || distance < 3) { place(to); settle(); return }
+    returning.value = returningHome
     const dx = to.x - from.x, dy = to.y - from.y
     if (Math.abs(dx) > 2) facing.value = dx < 0 ? 'left' : 'right'
     const hide = mode === 'jump' && options.flying?.value === false
     pose.value = hide ? 'hide' : mode
-    const duration = hide ? 280 : fallSeconds !== undefined ? 1000 * fallSeconds :
+    const duration = hide ? 280 : returningHome ? clamp(480 + distance * .44, 540, 850) :
+      fallSeconds !== undefined ? 1000 * fallSeconds :
       mode === 'jump' ? clamp(210 + distance * .37, 240, 780) : clamp(distance * (mode === 'walk' ? 5 : 2), 180, 2800)
     // 限制抛物线的最高点，避免在顶栏附近跳跃时沿屏幕上边缘滑行。
     const ceiling = (Math.sqrt(from.y) + Math.sqrt(to.y)) ** 2 / 4
+    const arc = returningHome ? Math.min(Math.max(90, -dy * .46), 34 + distance * .4) : Math.min(145, 34 + distance * .18)
     const lift = fallSeconds !== undefined ? gravity * fallSeconds ** 2 / 8 :
-      mode === 'jump' ? Math.min(ceiling, 145, 34 + distance * .18) : 0
+      mode === 'jump' ? Math.min(ceiling, arc) : 0
+    // 陡跳时收腿向上，横跳时向前扑。落地前先把脚收回身体下方。
+    const rise = Math.max(0, -dy) / distance
+    if (returningHome) upright.value = rise
     const at = (t: number) => ({
       x: from.x + dx * t,
       y: from.y + dy * t - 4 * lift * t * (1 - t),
@@ -252,19 +273,22 @@ export function useKitMotion(options: Options) {
         } else {
           const current = at(t)
           place(current)
+          if (returningHome) upright.value = Math.max(rise, clamp((t - .64) / .32, 0, 1))
           if (mode === 'jump') sampleTrail(t, current)
         }
         motion = requestAnimationFrame(frame)
         return
       }
       motion = 0
+      returning.value = false
+      upright.value = 0
       trail.value = []
       scale.value = 1
       syncPosition()
       if (motion) return
       if (mode !== 'jump') return rest()
       pose.value = 'land'
-      reaction = window.setTimeout(rest, 320)
+      reaction = window.setTimeout(settle, 320)
     }
     motion = requestAnimationFrame(frame)
   }
@@ -274,6 +298,34 @@ export function useKitMotion(options: Options) {
   }
 
   function goHome() { travel(home) }
+
+  // 面板立即接收输入，狐狸原地抬头、屈膝，起跳时再读一次实际落点。
+  // 拖放后先收住余摆，等待期间不能拦截面板上的按钮和输入框。
+  function prepareJump(released: boolean) {
+    if (!active || cancelPress) return
+    const dest = point(home), from = position.value
+    if (!dest || !from || options.reduced.value || options.flying?.value === false ||
+        Math.hypot(dest.x - from.x, dest.y - from.y) < 3) return goHome()
+    const angle = swing.value
+    stopMotion()
+    perch = home
+    observe()
+    returning.value = true
+    atHome.value = false
+    facing.value = dest.x < from.x ? 'left' : 'right'
+    const start = performance.now(), settle = released ? 265 : 0
+    function prepare(now: number) {
+      const elapsed = Math.max(0, now - start)
+      swing.value = elapsed < settle ? angle * (1 - elapsed / settle) ** 3 : 0
+      if (elapsed >= settle + 570) {
+        motion = 0
+        return travel(home, 'jump', { returningHome: true })
+      }
+      pose.value = elapsed < settle ? 'land' : elapsed < settle + 350 ? 'lookUp' : 'crouch'
+      motion = requestAnimationFrame(prepare)
+    }
+    prepare(start)
+  }
 
   function drop(p: Point, vx: number, vy: number) {
     // 按 y = vy*t + g*t²/2 计算穿过每条上沿的时间。松手时测量一次，
@@ -285,7 +337,7 @@ export function useKitMotion(options: Options) {
     const nest = options.home.value?.getBoundingClientRect()
     // 拖到胶囊或聊天框上时回巢，避免松手后遮住入口。
     if (nest?.width && p.x + width >= nest.left && p.x <= nest.right &&
-        p.y + height >= nest.top - reach && p.y <= nest.bottom) return goHome()
+        p.y + height >= nest.top - reach && p.y <= nest.bottom) return prepareJump(true)
     let seconds = time(floorY() - p.y), nearest = Infinity
     let target: Perch = { kind: 'floor', x: left(seconds) }
     for (const element of document.querySelectorAll<HTMLElement>(edges)) {
@@ -305,8 +357,8 @@ export function useKitMotion(options: Options) {
       seconds = t
     }
     if (target.kind === 'floor' && nest?.width && target.x + width > nest.left && target.x < nest.right &&
-        floorY() < nest.bottom) return goHome()
-    travel(target, 'jump', seconds || undefined)
+        floorY() < nest.bottom) return prepareJump(true)
+    travel(target, 'jump', { fallSeconds: seconds || undefined, dropped: true })
   }
 
   function onPointerDown(event: PointerEvent) {
@@ -315,6 +367,14 @@ export function useKitMotion(options: Options) {
     stopMotion()
     ignoreClick = false
     let last = event, vx = 0, vy = 0
+    const carry = carryKit(origin.x, origin.y, height)
+    let goal = origin
+    function follow(now: number) {
+      const next = carry.sample(now)
+      place(next)
+      swing.value = next.swing
+      motion = next.moving ? requestAnimationFrame(follow) : 0
+    }
     cancelPress = captureKitPointer(pet, event, (e, dx, dy) => {
       dragging.value = true
       ignoreClick = true
@@ -325,14 +385,22 @@ export function useKitMotion(options: Options) {
       vy = clamp((e.clientY - last.clientY) * 550 / dt, -1050, 1600)
       if (Math.abs(vx) > 40) facing.value = vx < 0 ? 'left' : 'right'
       last = e
-      place({ x: origin.x + dx, y: origin.y + dy })
+      goal = { x: boundedX(origin.x + dx), y: clamp(origin.y + dy, 0, window.innerHeight - height) }
+      if (options.reduced.value) return place(goal)
+      const now = performance.now()
+      carry.move(goal.x, goal.y, now)
+      if (!motion) follow(now)
     }, e => {
+      cancelAnimationFrame(motion)
+      motion = 0
       cancelPress = undefined
       dragging.value = false
       if (ignoreClick && e && position.value) {
-        const toss = e.timeStamp - last.timeStamp < 85 && !options.reduced.value
-        drop(position.value, toss ? vx : 0, toss ? vy : 0)
-      } else travel(perch)
+        if (options.expanded.value || options.reduced.value) return prepareJump(true)
+        const toss = e.timeStamp - last.timeStamp < 85
+        drop(goal, toss ? vx : 0, toss ? vy : 0)
+      } else if (options.expanded.value) goHome()
+      else travel(perch)
     })
   }
 
@@ -346,7 +414,7 @@ export function useKitMotion(options: Options) {
     wake()
     // 靠近或轻抚时给小狐狸留出回应时间。遮挡控件时仍按原规则让开。
     scheduleIdle()
-    if (!options.dodge?.value || options.reduced.value) return
+    if (options.expanded.value || !options.dodge?.value || options.reduced.value) return
     dodge = window.setTimeout(() => {
       if (!position.value || cancelPress || !options.dodge?.value || options.reduced.value) return
       if (!underneath(e.clientX, e.clientY)?.closest(controls)) return
@@ -407,13 +475,14 @@ export function useKitMotion(options: Options) {
     })
   }, { immediate: true, flush: 'post' })
 
-  watch(options.home, goHome, { flush: 'post' })
+  watch(options.home, () => options.expanded.value ? prepareJump(false) : goHome(), { flush: 'post' })
   if (options.routeKey) watch(options.routeKey, goHome, { flush: 'post' })
   if (options.sleep) watch(options.sleep, wake)
   watch([options.reduced, options.roam], () => {
-    if (options.reduced.value && motion) travel(perch)
+    if (options.reduced.value && dragging.value) stopMotion()
+    else if (options.reduced.value && motion) travel(perch)
     else scheduleIdle()
   })
 
-  return { style, pose, facing, trail, dragging, atHome, onPointerDown, onClick, jumpToElement, goHome, react, syncPosition }
+  return { style, pose, facing, trail, swing, upright, dragging, atHome, onPointerDown, onClick, jumpToElement, goHome, react, syncPosition }
 }
