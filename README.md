@@ -10,6 +10,9 @@
   <a href="LICENSE"><img alt="AGPL-3.0 许可证" src="https://img.shields.io/badge/license-AGPL--3.0-16835b?style=flat"></a>
 </p>
 
+<p align="center">
+  <a href="#快速开始">快速开始</a>　<a href="#界面演示">界面演示</a>　<a href="#分开部署">分开部署</a>　<a href="#文档">文档</a>
+</p>
 <!-- readme-skill:end hero -->
 
 <!-- readme-skill:begin quick-start -->
@@ -29,6 +32,45 @@ cd edo
 
 打开 [http://localhost:8080](http://localhost:8080)。在服务器上部署时，将 `localhost` 换成服务器地址。空库首次登录使用 `admin` 和 `123456`，登录后请立即修改密码。
 <!-- readme-skill:end quick-start -->
+
+<!-- readme-skill:begin screenshots -->
+## 界面演示
+
+以下截图来自早期版本，点击图片可查看大图。
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <strong>应用管理</strong><br>
+      <a href="docs/images/applications.jpg"><img src="docs/images/applications.jpg" alt="查看应用的代码仓库、最近运行和部署实例数量"></a>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <strong>流水线编排</strong><br>
+      <a href="docs/images/pipeline.jpg"><img src="docs/images/pipeline.jpg" alt="从代码触发开始，依次编排构建和部署任务"></a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top">
+      <strong>K8s 工作负载</strong><br>
+      <a href="docs/images/kubernetes.jpg"><img src="docs/images/kubernetes.jpg" alt="按集群和命名空间查看 Kubernetes 工作负载、就绪副本和镜像"></a>
+    </td>
+    <td align="center" valign="top">
+      <strong>登录方式</strong><br>
+      <a href="docs/images/login-methods.jpg"><img src="docs/images/login-methods.jpg" alt="配置飞书、钉钉和 LDAP 等登录方式"></a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top">
+      <strong>系统监控</strong><br>
+      <a href="docs/images/monitoring.jpg"><img src="docs/images/monitoring.jpg" alt="查看 CPU、内存、任务队列和数据库连接趋势"></a>
+    </td>
+    <td align="center" valign="top">
+      <strong>账号登录</strong><br>
+      <a href="docs/images/login.png"><img src="docs/images/login.png" alt="使用用户名和密码登录 EDO"></a>
+    </td>
+  </tr>
+</table>
+<!-- readme-skill:end screenshots -->
 
 <!-- readme-skill:begin build-agents -->
 ## 分开部署
@@ -116,16 +158,6 @@ flowchart LR
 
 在应用列表点击「最近运行」查看流水线记录和日志。需要回退时，打开「部署实例」，选中目标实例并[核对可回退的镜像](docs/application-versions.md)。镜像回退不会恢复数据库或外部存储。
 
-<details>
-<summary>查看应用、流水线和 Kubernetes 界面</summary>
-
-![应用列表中的代码仓库、最近运行与关联资源](docs/images/applications.jpg)
-
-![流水线中的阶段、任务与执行顺序](docs/images/pipeline.jpg)
-
-![Kubernetes 工作区中的集群、命名空间与工作负载](docs/images/kubernetes.jpg)
-
-</details>
 <!-- readme-skill:end architecture -->
 
 <!-- readme-skill:begin docs -->
