@@ -1,6 +1,6 @@
 import {
   AnimationMixer, Bone, Euler, LoopOnce, Mesh, OrthographicCamera, Quaternion, SkinnedMesh,
-  type BufferGeometry, type Group, type Material, type Skeleton,
+  type BufferGeometry, type Group, type Material, type Skeleton, type Texture,
 } from 'three'
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js'
 
@@ -16,12 +16,21 @@ export function createFoxCamera() {
 
 export function releaseFox(scene: Group) {
   const geometries = new Set<BufferGeometry>(), materials = new Set<Material>(), skeletons = new Set<Skeleton>()
+  const maps = new Set<Texture>()
   scene.traverse(object => {
     if (object instanceof SkinnedMesh) skeletons.add(object.skeleton)
     if (!(object instanceof Mesh)) return
     geometries.add(object.geometry)
-    for (const mat of [object.material].flat()) materials.add(mat)
+    for (const mat of [object.material].flat()) {
+      materials.add(mat)
+      if (mat.map) maps.add(mat.map)
+    }
   })
+  // 身体、刘海和帽沿复用同一张绒毛贴图。释放显存后也关掉加载器解码的位图。
+  for (const map of maps) {
+    map.dispose()
+    if (typeof ImageBitmap !== 'undefined' && map.image instanceof ImageBitmap) map.image.close()
+  }
   for (const item of [...geometries, ...materials, ...skeletons]) item.dispose()
 }
 

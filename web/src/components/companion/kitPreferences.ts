@@ -3,7 +3,7 @@ import { reactive, watch } from 'vue'
 const defaults = {
   show: true, size: 'normal' as 'normal' | 'small' | 'large', side: 'right' as 'right' | 'left',
   proactive: true, frequency: 'balanced' as 'low' | 'balanced' | 'high', tips: false,
-  playful: true, follow: true, roam: true, dodge: true, flying: true, sleep: true, celebrate: true,
+  playful: true, follow: true, dodge: true, flying: true, sleep: true, celebrate: true,
   reduced: false, seasonal: false, remember: true,
 }
 export type Preferences = typeof defaults

@@ -10,7 +10,7 @@ const { t } = useI18n()
 const groups: { name: string; switches: SwitchKey[] }[] = [
   { name: 'appearance', switches: ['show', 'seasonal'] },
   { name: 'help', switches: ['proactive', 'tips'] },
-  { name: 'personality', switches: ['playful', 'follow', 'roam', 'dodge', 'flying', 'sleep', 'celebrate', 'reduced'] },
+  { name: 'personality', switches: ['playful', 'follow', 'dodge', 'flying', 'sleep', 'celebrate', 'reduced'] },
   { name: 'memory', switches: ['remember'] },
 ]
 const sizes = ['small', 'normal', 'large'] as const

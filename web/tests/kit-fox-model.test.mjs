@@ -13,6 +13,18 @@ const { createKitFox } = loadFrontend('../src/components/companion/kitFoxModel.t
 })
 const bytes = readFileSync(new URL('../src/components/companion/kit/kit.glb', import.meta.url))
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
+// Node 没有浏览器的位图解码器。检查内嵌材质字节，蒙皮、动作和顶点仍走实际加载器。
+loader.register(parser => ({
+  name: 'KitEmbeddedMaps',
+  async loadTexture(index) {
+    const image = parser.json.images[parser.json.textures[index].source]
+    assert.equal(image.mimeType, 'image/jpeg')
+    assert.equal(image.uri, undefined)
+    const data = new Uint8Array(await parser.getDependency('bufferView', image.bufferView))
+    assert.deepEqual([...data.subarray(0, 2), ...data.subarray(-2)], [255, 216, 255, 217])
+    return new three.Texture()
+  },
+}))
 const camera = rig.createFoxCamera()
 camera.updateMatrixWorld()
 const sides = ['_L', '_R']
@@ -83,12 +95,39 @@ test('毛发、围巾和五官使用同一副骨架，季节切换只替换帽�
       assert.ok(Math.abs(total - 1) < .001)
     }
   })
-  assert.ok(node('QuiffGroom').visible && !node('WinterPlush').visible)
+  assert.ok(node('QuiffGroom').visible && !node('WinterPlush').visible && !node('WinterGroom').visible)
   advance(.1, 'idle', { seasonal: true })
-  assert.ok(node('WinterPlush').visible && node('WinterSilk').visible && node('hat').scale.x === 1)
+  assert.ok(node('WinterPlush').visible && node('WinterGroom').visible && node('WinterSilk').visible && node('hat').scale.x === 1)
   assert.ok(!node('QuiffGroom').visible && !node('QuiffPlush').visible)
   advance(.1)
   assert.ok(node('QuiffGroom').visible && !node('WinterSilk').visible)
+})
+
+test('短绒和织物随模型加载，外层毛束单面渐隐，切换季节复用底绒贴图', async t => {
+  const { node, root } = await sampleFox(t)
+  const undercoat = node('CoatPlush').material.map
+  assert.ok(undercoat && node('CoatSilk').material.map)
+  assert.equal(node('WinterPlush').material.map, undercoat)
+  assert.equal(node('QuiffPlush').material.map, undercoat)
+  assert.notEqual(node('CoatSilk').material.map, undercoat)
+  let triangles = 0
+  root.traverse(o => {
+    if (o.isMesh) triangles += o.geometry.index.count / 3
+  })
+  assert.ok(triangles <= 123000 && bytes.length < 1_150_000)
+  for (const name of ['CoatGroom', 'QuiffGroom', 'WinterGroom']) {
+    const { material, geometry } = node(name)
+    assert.ok(material.transparent && !material.depthWrite)
+    assert.equal(material.side, three.FrontSide)
+    const { color } = geometry.attributes
+    assert.equal(color.itemSize, 4)
+    let tips = 0, roots = 0
+    for (let i = 0; i < color.count; i++) {
+      if (color.getW(i) < .01) tips++
+      if (color.getW(i) > .7) roots++
+    }
+    assert.ok(tips > color.count * .15 && roots > color.count * .3, name)
+  }
 })
 
 test('提起时头先回正、四爪和尾巴滞后，手停稳后腿不再周期踢动', async t => {
@@ -131,10 +170,35 @@ test('起跳前先抬头再蹲下，向上跳和向前扑的脊背角度不同',
   assert.ok(head.rotation.x < -.2)
   advance(.2, 'crouch', edge)
   assert.ok(at('head').y < high - .35)
-  advance(.4, 'jump', { upright: 1 })
+  advance(.4, 'jump', { flight: { upright: 1, dive: 0, brace: 0 } })
   const vertical = at('head').y - at('foot_R').y
   advance(.4, 'jump')
   assert.ok(vertical > at('head').y - at('foot_R').y + .75)
+})
+
+test('双向俯冲都前低后高，前掌先探地，后脚跟进压肩后才抬头', async t => {
+  const { advance, at, bounds } = await sampleFox(t)
+  for (const facing of ['left', 'right']) {
+    advance(.5, 'drag', { facing })
+    advance(.4, 'jump', { facing, flight: { upright: 0, dive: 1, brace: 0 } })
+    const head = at('head'), hips = at('hips')
+    assert.ok((head.x - hips.x) * (facing === 'left' ? -1 : 1) > 1)
+    assert.ok(head.y < hips.y - .5 && at('tail5').y > hips.y + 1)
+    assert.ok(bounds('tail', true).max.y < 1)
+    advance(.23, 'jump', { facing, flight: { upright: 0, dive: 1, brace: 1 } })
+    const reaching = at('head').y
+    for (const s of sides) {
+      assert.ok(Math.abs(bounds('hand' + s).min.y) < .04)
+      assert.ok(bounds('foot' + s).min.y > .1)
+    }
+    advance(.1, 'land', { facing })
+    assert.ok(at('head').y < reaching - .12)
+    for (const s of sides) {
+      for (const limb of ['hand', 'foot']) assert.ok(Math.abs(bounds(limb + s).min.y) < .04)
+    }
+    advance(.2, 'land', { facing })
+    assert.ok(at('head').y > reaching + .3)
+  }
 })
 
 test('坐在入口时头身比例平衡，后腿收起，前爪越过按钮边缘但不遮字', async t => {
@@ -409,7 +473,10 @@ test('减少动态效果时姿势稳定，卸载时共用的骨骼、几何体�
   assert.deepEqual(freeze(), pose)
   const used = new Set()
   fox.root.traverse(node => {
-    if (node.isMesh) { used.add(node.geometry); used.add(node.material) }
+    if (!node.isMesh) return
+    used.add(node.geometry)
+    used.add(node.material)
+    if (node.material.map) used.add(node.material.map)
   })
   const disposed = []
   for (const item of used) item.addEventListener('dispose', () => disposed.push(item))

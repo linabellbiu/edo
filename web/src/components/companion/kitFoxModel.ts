@@ -1,9 +1,14 @@
 import { Group } from 'three'
 import { createFoxIdle, foxDoze } from './kitFoxIdle'
 import { readFoxRig, releaseFox, type FoxAsset } from './kitFoxRig'
-import type { Pose } from './useKitMotion'
+import type { FoxFlight, Pose } from './useKitMotion'
 
 const { exp, max, min, sin, abs, PI } = Math
+
+function smooth(t: number) {
+  t = max(0, min(t, 1))
+  return t * t * (3 - 2 * t)
+}
 
 export function createKitFox(asset: FoxAsset, random = Math.random) {
   const { scene } = asset
@@ -24,16 +29,17 @@ export function createKitFox(asset: FoxAsset, random = Math.random) {
   scene.position.y = 1
   root.add(scene)
   const idleMotion = createFoxIdle(random)
-  let last: Pose | undefined, age = 0, time = 0, stride = 0, prone = false
+  let last: Pose | undefined, age = 0, time = 0, stride = 0, prone = false, touchdown = false
   let yaw = 0, lookX = 0, lookY = 0, interest = 0, tilt = 0, relaxed = 0, settled = 0
   let paws = 0, plumeLag = 0, travel = 0, sleep = 0, drag = 0, wave = 0, happy = 0
 
   function update(pose: Pose, facing: 'left' | 'right', seasonal: boolean, reduced: boolean, x: number, y: number, dt: number,
-    near = 0, pet = 0, perched = false, movement: { swing?: number; upright?: number } = {}) {
+    near = 0, pet = 0, perched = false, movement: { swing?: number; flight?: FoxFlight } = {}) {
     const first = !last, side = facing === 'left' ? -1 : 1
     const delta = min(dt, .1)
     if (pose !== last) {
       prone = last === 'rest' && pose === 'sleep'
+      touchdown = last === 'jump' && pose === 'land'
       last = pose
       age = 0
     }
@@ -42,7 +48,8 @@ export function createKitFox(asset: FoxAsset, random = Math.random) {
     const ease = (rate: number) => first || reduced ? 1 : 1 - exp(-rate * delta)
     const damp = (from: number, to: number, rate: number) => from + (to - from) * ease(rate)
     const jumping = pose === 'jump', pacing = pose === 'walk' || pose === 'run'
-    const up = jumping ? movement.upright ?? 0 : 0
+    const flight = jumping && !reduced ? movement.flight : undefined
+    const up = flight?.upright ?? 0, down = flight?.dive ?? 0, brace = flight?.brace ?? 0
     const doze = !reduced && pose === 'sleep' ? foxDoze(age) : undefined
     const curl = pose === 'sleep' ? (prone ? 1 : doze?.settle ?? 1) : 0
     const friendly = !reduced && (pose === 'idle' || pose === 'rest')
@@ -66,7 +73,8 @@ export function createKitFox(asset: FoxAsset, random = Math.random) {
     const gaze = side * motion.gaze * attention, listen = side * motion.listen * attention
     const lean = side * motion.lean * attention
     const yawn = doze?.yawn ?? 0
-    const land = pose === 'land' && !reduced ? max(0, sin(age * 20)) * exp(-age * 8) : 0
+    const landing = touchdown && !reduced
+    const rise = landing ? smooth((age - .09) / .19) : 1
     const hanging = reduced ? 0 : drag * (movement.swing ?? 0)
     paws = damp(paws, hanging, 14)
     plumeLag = damp(plumeLag, paws, 8)
@@ -81,9 +89,16 @@ export function createKitFox(asset: FoxAsset, random = Math.random) {
     } else if (jumping) {
       blend('jump')
       blend('up', up)
+      blend('dive', down)
+      blend('brace', brace)
+    } else if (landing) {
+      // 前掌先撑稳，后脚收至腹下，屈肘卸力后再抬头回正。
+      blend('brace')
+      blend('impact', smooth(age / .08))
+      blend(perched ? 'perch' : 'sit', rise)
     } else if (pose === 'idle' || pose === 'land' || pose === 'sleep') {
       blend(perched ? 'perch' : 'sit')
-      blend('crouch' + edge, land)
+      if (pose === 'land' && !reduced) blend('crouch' + edge, max(0, sin(age * 19)) * exp(-age * 4))
       blend('sleep', curl)
       blend('lounge' + edge, lounge)
       blend('stretch', stretch)
@@ -93,13 +108,15 @@ export function createKitFox(asset: FoxAsset, random = Math.random) {
     } else {
       blend(pose)
     }
-    settle(ease(pacing ? 44 : jumping || pose === 'crouch' ? 25 : 14))
+    const airRate = 26 - 22 * drag + 18 * brace
+    settle(ease(pacing || pose === 'land' ? 44 : jumping ? airRate : pose === 'crouch' ? 25 : 14))
     // 进入侧向奔跑时先转身，头、尾和铃铛保留各自的跟随速度。
-    const facingAngle = jumping || pacing ? 1.47 - .97 * up : .145 + .143 * sleep
+    const facingAngle = jumping || pacing ? (1.47 - .97 * up) * (1 - brace) + .86 * brace
+      : .145 + .143 * sleep + .715 * (1 - rise)
     yaw = damp(yaw, side * facingAngle + .12 * lean + .147 * lookX, 10)
     root.rotation.y = yaw
     root.position.x = -.152 * (1 - travel) + .048 * lean + .265 * sin(yaw) * travel
-    root.position.y = .08 * happy * (reduced ? 0 : abs(sin(time * 6))) + .26 * travel * (jumping ? 1 - up : 0)
+    root.position.y = .08 * happy * (reduced ? 0 : abs(sin(time * 6))) + .26 * travel * (jumping ? (1 - up) * (1 - brace) : 0)
 
     const vitality = reduced ? 0 : 1 - drag
     const breath = vitality * ((1 - sleep) * sin(time * 2.32 + .32 * sin(time * 1.27)) + sleep * sin(time * 1.68))
@@ -148,6 +165,10 @@ export function createKitFox(asset: FoxAsset, random = Math.random) {
     if (seasonal) hat.scale.setScalar(1)
     for (const part of winter) part.visible = seasonal
     for (const part of bangs) part.visible = !seasonal
+    // 安静呼吸时降低刷新频率，眨眼、甩耳、理毛和跟随视线仍保持连贯。
+    return friendly && (age < .5 || interest > .02 || relaxed > .02 ||
+      abs(lookX - x) + abs(lookY - y) > .02 || motion.blink > 0 ||
+      abs(motion.leftEar) + abs(motion.rightEar) + groom + stretch + sniff > .01)
   }
   return { root, head, update, dispose: () => releaseFox(scene) }
 }

@@ -3,15 +3,16 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js'
 import foxUrl from './kit/kit.glb?url'
 import { createKitFox } from './kitFoxModel'
+import { createFoxPass } from './kitFoxPass'
 import { createFoxCamera, releaseFox } from './kitFoxRig'
 import { createFoxPointer } from './kitFoxIdle'
-import type { Pose } from './useKitMotion'
+import type { FoxFlight, Pose } from './useKitMotion'
 
 export interface FoxOptions {
   pose: Pose
   facing: 'left' | 'right'
   swing?: number
-  upright?: number
+  flight?: FoxFlight
   perched?: boolean
   seasonal: boolean
   reduced: boolean
@@ -21,7 +22,7 @@ export interface FoxOptions {
 
 export async function mountKitFox(canvas: HTMLCanvasElement, options: FoxOptions, signal: AbortSignal,
   show: (visible: boolean) => void) {
-  const context = canvas.getContext('webgl2', { alpha: true, antialias: true, powerPreference: 'low-power' })
+  const context = canvas.getContext('webgl2', { alpha: true, antialias: false, powerPreference: 'low-power' })
   if (!context) return
   const response = await fetch(foxUrl, { signal })
   if (!response.ok) throw new Error(`Kit GLB HTTP ${response.status}`)
@@ -38,7 +39,8 @@ export async function mountKitFox(canvas: HTMLCanvasElement, options: FoxOptions
 
 function start(canvas: HTMLCanvasElement, context: WebGL2RenderingContext, options: FoxOptions,
   model: ReturnType<typeof createKitFox>, show: (visible: boolean) => void) {
-  const renderer = new WebGLRenderer({ canvas, context, alpha: true, antialias: true })
+  const renderer = new WebGLRenderer({ canvas, context, alpha: true })
+  const pass = createFoxPass(renderer)
   const scene = new Scene()
   const camera = createFoxCamera()
   const sun = new DirectionalLight(0xfff7ee, 2.32), rim = new DirectionalLight(0xffe0bc, 2.75)
@@ -46,14 +48,19 @@ function start(canvas: HTMLCanvasElement, context: WebGL2RenderingContext, optio
   rim.position.set(3, 4, -5)
   scene.add(model.root, sun, rim, new HemisphereLight(new Color('#fffaff'), new Color('#ffdfd3'), 1.86))
   const pointer = createFoxPointer(), face = new Vector3()
-  let frame = 0, lastTime = 0, sleepingSince = 0, lost = false, shown = false
-  const resize = new ResizeObserver(() => {
-    const width = Math.min(336, Math.round(canvas.clientWidth * Math.max(2, devicePixelRatio)))
-    if (!width || canvas.width === width) return
-    renderer.setSize(width, Math.round(width * 1.1), false)
-    request()
+  let frame = 0, timer = 0, lastTime = 0, sleepingSince = 0, lost = false, shown = false
+  let lastPose: Pose | undefined, animated = false
+  let width = canvas.clientWidth, height = canvas.clientHeight
+  function fit() {
+    if (pass.resize(width, height, window.devicePixelRatio || 1)) request()
+  }
+  const resize = new ResizeObserver(([entry]) => {
+    width = entry.contentRect.width
+    height = entry.contentRect.height
+    fit()
   })
   function request() {
+    if (timer) { clearTimeout(timer); timer = 0 }
     if (!frame && !document.hidden && !lost) frame = requestAnimationFrame(render)
   }
   function render(now: number) {
@@ -64,16 +71,21 @@ function start(canvas: HTMLCanvasElement, context: WebGL2RenderingContext, optio
     sleepingSince = pose === 'sleep' ? sleepingSince || now : 0
     // 哈欠和趴下要连贯，睡稳后再降低帧率。
     const asleep = sleepingSince && now - sleepingSince > 2300
-    const fps = asleep ? 12 : pose === 'idle' || pose === 'rest' || pose === 'sleep' ? 30 : 60
-    if (!reduced && dt < 1000 / fps - 1) { request(); return }
+    const calm = pose === 'idle' || pose === 'rest'
+    const fps = asleep ? 10 : calm && !animated ? 20 : calm || pose === 'sleep' ? 30 : 60
+    if (!reduced && lastPose === pose && dt < 1000 / fps - 1) { request(); return }
+    lastPose = pose
     lastTime = now
     const { x, y, near, pet } = pointer.sample(now, !!follow && !reduced, !!playful && !reduced)
-    model.update(pose, facing, seasonal, reduced, x, y, dt / 1000, near, pet, options.perched, options)
-    renderer.render(scene, camera)
+    animated = model.update(pose, facing, seasonal, reduced, x, y, dt / 1000, near, pet, options.perched, options)
+    pass.render(scene, camera)
     if (!shown) { shown = true; show(true) }
     // 直接取这一帧头部投影。俯身、转向、趴下时，抚摸区域也跟着移动。
     face.setFromMatrixPosition(model.head.matrixWorld).project(camera)
-    if (!reduced) request()
+    if (reduced) return
+    // 空闲和熟睡时不必每次刷新屏幕都唤醒。动作切换由 request 立即打断等待。
+    if (fps <= 20 && !animated) timer = window.setTimeout(request, 1000 / fps - 20)
+    else request()
   }
   function look(event: PointerEvent) {
     if ((!options.follow && !options.playful) || options.reduced || document.hidden || event.pointerType === 'touch') return
@@ -86,17 +98,25 @@ function start(canvas: HTMLCanvasElement, context: WebGL2RenderingContext, optio
     pointer.move(dx / width, dy / width, performance.now(), playful)
   }
   function reset() { pointer.reset() }
-  function pause() { cancelAnimationFrame(frame); frame = 0; reset() }
+  function pause() {
+    clearTimeout(timer)
+    cancelAnimationFrame(frame)
+    timer = frame = 0
+    lastPose = undefined
+    reset()
+  }
   function visibility() { if (document.hidden) pause(); else request() }
   function onLost() { lost = true; shown = false; show(false); pause() }
   function onRestored() { lost = false; request() }
   document.addEventListener('pointermove', look, { passive: true })
   document.addEventListener('pointerleave', reset)
   window.addEventListener('blur', reset)
+  window.addEventListener('resize', fit)
   document.addEventListener('visibilitychange', visibility)
   canvas.addEventListener('webglcontextlost', onLost)
   canvas.addEventListener('webglcontextrestored', onRestored)
   resize.observe(canvas)
+  fit()
   request()
   return { request, dispose() {
     pause()
@@ -104,10 +124,12 @@ function start(canvas: HTMLCanvasElement, context: WebGL2RenderingContext, optio
     document.removeEventListener('pointermove', look)
     document.removeEventListener('pointerleave', reset)
     window.removeEventListener('blur', reset)
+    window.removeEventListener('resize', fit)
     document.removeEventListener('visibilitychange', visibility)
     canvas.removeEventListener('webglcontextlost', onLost)
     canvas.removeEventListener('webglcontextrestored', onRestored)
     model.dispose()
+    pass.dispose()
     renderer.dispose()
     renderer.forceContextLoss()
   } }

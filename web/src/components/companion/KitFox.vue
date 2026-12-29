@@ -9,11 +9,18 @@ const ready = ref(false), fallback = ref(false)
 const streak = useId() + '-streak'
 // 加载中、显卡上下文丢失时沿用同一份 Blender 工程的透明渲染。
 const stills = import.meta.glob<string>('./kit/*.webp', { eager: true, import: 'default', query: '?url' })
-const poster = computed(() => {
-  const name = props.pose === 'sleep' || props.pose === 'rest' || props.pose === 'hide' ? 'sleep'
-    : props.pose === 'drag' || props.pose === 'jump' || props.pose === 'wave' ? props.pose : 'perch'
-  return stills[`./kit/kit-${props.seasonal ? 'winter-' : ''}${name}.webp`]
-})
+function stillPose() {
+  const { pose, flight } = props
+  if (pose === 'sleep' || pose === 'rest' || pose === 'hide') return 'sleep'
+  if (pose === 'land') return 'impact'
+  if (pose === 'jump' && flight) {
+    if (flight.brace > .5) return 'brace'
+    if (flight.dive > .3) return 'dive'
+    if (flight.upright > .55) return 'up'
+  }
+  return pose === 'drag' || pose === 'jump' || pose === 'wave' ? pose : 'perch'
+}
+const poster = computed(() => stills[`./kit/kit-${props.seasonal ? 'winter-' : ''}${stillPose()}.webp`])
 const controller = new AbortController()
 let view: Awaited<ReturnType<typeof mountKitFox>>
 onMounted(async () => {

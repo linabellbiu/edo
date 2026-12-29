@@ -51,7 +51,7 @@ function harness(t) {
   const { useKitMotion } = loadFrontend('../src/components/companion/useKitMotion.ts', modules, globals)
   const scope = vue.effectScope()
   const options = { pet: vue.shallowRef(pet), home: vue.shallowRef(launcher), enabled: vue.ref(true),
-    expanded: vue.ref(false), reduced: vue.ref(false), roam: vue.ref(false), sleep: vue.ref(false), flying: vue.ref(true),
+    expanded: vue.ref(false), reduced: vue.ref(false), sleep: vue.ref(false), flying: vue.ref(true),
     dodge: vue.ref(false), routeKey: vue.ref('/hosts'), onClick: e => clicks.push(e) }
   const state = scope.run(() => useKitMotion(options))
   t.after(() => scope.stop())
@@ -310,11 +310,16 @@ test('甩出后继续向上并落回视口，取消拖动不会打开面板', t 
   const h = harness(t)
   h.pointer('pointerdown', 900, 664, 200)
   h.pointer('pointermove', 520, 420, 320)
+  const releaseY = h.xy()[1]
   h.pointer('pointerup', 520, 420, 330)
   assert.equal(h.pose.value, 'jump')
   h.frame(120)
   const [x, y] = h.xy()
   assert.ok(x < 480 && y < 384)
+  assert.ok(Math.abs(y - (releaseY - 1050 * .12 + 1400 * .12 ** 2)) < .1)
+  assert.ok(h.flight.value.upright > 0 && !h.flight.value.dive)
+  h.frame(380)
+  assert.ok(h.flight.value.dive > 0 && !h.flight.value.upright)
   h.frame(1600)
   assert.deepEqual(h.xy(), [0, 722])
   h.pointer('pointerdown', 40, 748, 2000)
@@ -328,7 +333,26 @@ test('甩出后继续向上并落回视口，取消拖动不会打开面板', t 
   assert.equal(h.clicks.length, 0)
 })
 
-test('面板收起时拖放仍能吸附或落地，短暂停留后即使关了自由走动也会回到入口', t => {
+test('从高处放手逐步俯冲，接近地面才探爪，着地清除飞行状态', t => {
+  const h = harness(t)
+  h.pointer('pointerdown', 900, 664)
+  h.pointer('pointermove', 480, 200)
+  h.advance(1300)
+  h.pointer('pointerup', 480, 200)
+  h.frame(80)
+  const early = h.flight.value
+  assert.ok(early.dive > .45 && early.dive < .85 && !early.brace && !early.upright)
+  h.frame(290)
+  assert.ok(h.flight.value.dive > early.dive && !h.flight.value.brace)
+  assert.ok(Math.abs(h.xy()[1] - (164 + 1400 * .37 ** 2)) < .2)
+  h.frame(220)
+  assert.ok(h.flight.value.brace > .5 && h.flight.value.brace < 1)
+  h.frame(50)
+  assert.equal(h.pose.value, 'land')
+  assert.equal(h.flight.value, undefined)
+})
+
+test('面板收起时拖放仍能吸附或落地，短暂停留后自动回到入口', t => {
   for (const shelf of [true, false]) {
     const h = harness(t)
     if (shelf) h.shelves.push(element(230, 300, 550))
@@ -438,12 +462,14 @@ test('拖动打断飞行或中途启用减少动态效果时清除光痕', async
   h.pointer('pointerdown', 600, 450, 170)
   h.pointer('pointermove', 300, 130, 200)
   assert.equal(h.pose.value, 'drag')
+  assert.equal(h.flight.value, undefined)
   assert.equal(h.trail.value.length, 0)
   h.pointer('pointerup', 300, 130, 310)
   h.frame(220)
   assert.ok(h.trail.value.length)
   h.options.reduced.value = true
   await vue.nextTick()
+  assert.equal(h.flight.value, undefined)
   assert.equal(h.trail.value.length, 0)
   assert.equal(h.frames.size, 0)
 })
@@ -471,7 +497,6 @@ test('关闭飞行后缩放换位，减少动态效果时立即吸附，不自�
   h.frame(110)
   assert.deepEqual(h.xy(), [110, 328])
   h.options.reduced.value = true
-  h.options.roam.value = true
   await vue.nextTick()
   h.goHome()
   assert.deepEqual(h.xy(), [860, 628])
@@ -479,7 +504,7 @@ test('关闭飞行后缩放换位，减少动态效果时立即吸附，不自�
   assert.equal(h.timers.size, 0)
 })
 
-test('遮挡控件时延迟让开，空闲后休眠，恢复输入唤醒；后台和停用时释放定时器及观察器', async t => {
+test('遮挡控件时原地让出点击，移开后可拖动，后台和停用时释放定时器及观察器', async t => {
   const h = harness(t)
   h.options.sleep.value = h.options.dodge.value = true
   await vue.nextTick()
@@ -490,7 +515,15 @@ test('遮挡控件时延迟让开，空闲后休眠，恢复输入唤醒；后�
   h.shelves.push(Object.assign(element(810, 630, 150, 60), { control: true }))
   h.pet.dispatchEvent(Object.assign(new Event('mouseenter'), { clientX: 880, clientY: 666 }))
   h.fire(950)
-  assert.equal(h.atHome.value, false)
+  h.pet.dispatchEvent(new Event('mouseleave'))
+  assert.equal(h.atHome.value, true)
+  assert.deepEqual(h.xy(), [860, 628])
+  assert.equal(h.style.value.pointerEvents, 'none')
+  h.document.dispatchEvent(Object.assign(new Event('pointermove'), { clientX: 899, clientY: 671 }))
+  assert.equal(h.style.value.pointerEvents, 'none')
+  h.document.dispatchEvent(Object.assign(new Event('pointermove'), { clientX: 720, clientY: 671 }))
+  assert.equal(h.style.value.pointerEvents, undefined)
+  assert.equal(h.frames.size, 0)
   h.document.hidden = true
   h.document.dispatchEvent(new Event('visibilitychange'))
   assert.equal(h.frames.size + h.timers.size, 0)
@@ -532,32 +565,52 @@ test('指针留在头顶时，持续抚摸推迟入睡，睡着后原地轻抚�
   assert.equal(h.timers.size, 0)
 })
 
-test('回到入口后留出坐姿互动时间，离开时按落点选择支撑面', async t => {
+test('长时间空闲、打盹和唤醒只在 Ask Kit 上沿活动，不扫描页面或跳到其他落点', async t => {
   const h = harness(t)
-  h.options.roam.value = true
-  await vue.nextTick()
-  const next = () => [...h.timers.values()][0].delay
-  assert.ok(h.atHome.value && next() >= 22_000)
-  h.fire(next())
-  assert.equal(h.pose.value, 'jump')
-  assert.equal(h.atHome.value, false)
-  h.frame(950)
-  h.fire(320)
+  h.document.querySelectorAll = () => assert.fail('空闲时不查找落点')
+  h.advance(300_000)
   assert.equal(h.pose.value, 'idle')
-  assert.ok(next() <= 16_000)
-  h.goHome()
-  h.frame(950)
-  h.fire(320)
-  assert.ok(h.atHome.value && next() >= 22_000)
+  assert.equal(h.frames.size + h.timers.size, 0)
+  h.options.sleep.value = true
+  await vue.nextTick()
+  h.advance(90_000)
+  assert.equal(h.pose.value, 'sleep')
+  assert.ok(h.atHome.value)
+  assert.deepEqual(h.xy(), [860, 628])
+  h.document.dispatchEvent(new Event('keydown'))
+  assert.equal(h.pose.value, 'wave')
+  h.advance(65_000)
+  assert.equal(h.pose.value, 'idle')
+  assert.ok(h.atHome.value)
+  assert.deepEqual(h.xy(), [860, 628])
+  assert.equal(h.frames.size, 0)
 })
 
-test('轻抚后暂停闲逛，空闲计时到点还在飞跃时，等落稳再打盹', async t => {
+test('拖放归位前切到后台，回来后直接停在按钮上，不滞留页面', t => {
   const h = harness(t)
-  h.options.roam.value = h.options.sleep.value = true
+  h.shelves.push(element(230, 300, 550))
+  h.pointer('pointerdown', 900, 664)
+  h.pointer('pointermove', 410, 264)
+  h.advance(480)
+  h.pointer('pointerup', 410, 264)
+  assert.equal(h.atHome.value, false)
+  h.document.hidden = true
+  h.document.dispatchEvent(new Event('visibilitychange'))
+  h.document.hidden = false
+  h.document.dispatchEvent(new Event('visibilitychange'))
+  h.advance(60_000)
+  assert.deepEqual(h.xy(), [860, 628])
+  assert.equal(h.atHome.value, true)
+  assert.equal(h.frames.size + h.timers.size, 0)
+})
+
+test('轻抚延后休眠，空闲计时到点还在引导飞跃时，等落稳再打盹', async t => {
+  const h = harness(t)
+  h.options.sleep.value = true
   await vue.nextTick()
   const previous = [...h.timers.keys()]
   h.pet.dispatchEvent(new Event('mouseenter'))
-  assert.equal(h.timers.size, 2)
+  assert.equal(h.timers.size, 1)
   assert.ok(previous.every(id => !h.timers.has(id)))
   h.jumpToElement(element(45, 220))
   h.fire(75_000)
