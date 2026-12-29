@@ -66,7 +66,7 @@ async function sampleFox(t) {
   return { ...fox, advance, node, at, rotation, bounds, palm }
 }
 
-test('毛发、外套和五官使用同一副骨架，季节切换只替换帽子和前额毛', async t => {
+test('毛发、围巾和五官使用同一副骨架，季节切换只替换帽子和前额毛', async t => {
   const { root, node, advance } = await sampleFox(t)
   advance(.1)
   const skeleton = node('CoatPlush').skeleton
@@ -220,6 +220,30 @@ test('落地后前掌朝下，走跑交替支撑，抬起的前爪和对侧后�
   }
 })
 
+test('前腕向圆掌自然放宽，分趾只占掌前端，四爪都有随骨骼运动的短绒', async t => {
+  const { node, advance, bounds } = await sampleFox(t)
+  const skin = node('CoatPlush'), groups = regions(skin), groom = regions(node('CoatGroom'))
+  const { position } = skin.geometry.attributes
+  const span = (indices, axis) => {
+    const values = indices.map(i => position.getComponent(i, axis))
+    return Math.max(...values) - Math.min(...values)
+  }
+  advance(.5, 'idle', edge)
+  for (const s of sides) {
+    for (const joint of ['hand', 'toes', 'foot']) assert.ok(groom.has(joint + s), joint + s)
+    // 在绑定姿态量腕部横截面和整个掌面。GLB 的 Y 轴向上，Z 轴朝向趾尖。
+    const wrist = groups.get('elbow' + s).filter(i => Math.abs(position.getY(i) + .75) < .015)
+    const digits = groups.get('toes' + s)
+    const paw = [...groups.get('hand' + s), ...digits]
+    assert.ok(wrist.length > 0 && span(wrist, 0) < .8 * span(paw, 0))
+    assert.ok(span(digits, 2) < span(paw, 2) / 3)
+    const size = bounds('hand' + s, true).getSize(new three.Vector3())
+    const width = size.x * (camera.right - camera.left)
+    const height = size.y * (camera.top - camera.bottom)
+    assert.ok(width > height && width < 1.65 * height, '搭在按钮上的爪子应宽而圆')
+  }
+})
+
 test('四爪各有三个独立趾垫，挥手时腕关节把掌垫翻向正面', async t => {
   const { advance, node, bounds, palm } = await sampleFox(t)
   advance(.5, 'idle', edge)
@@ -227,7 +251,14 @@ test('四爪各有三个独立趾垫，挥手时腕关节把掌垫翻向正面',
   const { position, color } = pads.geometry.attributes
   for (const s of sides) {
     for (const joint of ['hand', 'foot']) {
-      const vertices = groups.get(joint + s)
+      const vertices = [...groups.get(joint + s)]
+      if (joint === 'hand') {
+        // 前趾单独绑定，抬爪时趾垫随趾尖转动，掌垫仍跟随手腕。
+        const digits = groups.get('toes' + s)
+        assert.ok(digits?.length && digits.every(i => color.getX(i) > .6))
+        assert.ok(vertices.every(i => color.getX(i) <= .6))
+        vertices.push(...digits)
+      }
       const toes = vertices.filter(i => color.getX(i) > .6)
       assert.ok(toes.length > 0 && toes.length < vertices.length)
       const xs = toes.map(i => position.getX(i)).sort((a, b) => a - b)
