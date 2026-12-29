@@ -1,6 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { parse } from '@vue/compiler-sfc'
 import * as vue from 'vue'
+import { renderToString } from 'vue/server-renderer'
 import { loadFrontend } from './acceptanceHarness.mjs'
 
 function element(left, top, width = 100, height = 36) {
@@ -171,34 +174,80 @@ test('甩出后继续向上并落回视口，取消拖动不会打开面板', t 
   assert.equal(h.clicks.length, 0)
 })
 
-test('跳跃拖影沿抛物线回采，帧率变化时仍与之前的位置重合，临近落地淡出', t => {
+test('四段流星光痕沿抛物线回采，间隔留白、远端变细变淡，帧率不影响落点', t => {
   const h = harness(t)
   const target = element(100, 400)
   h.shelves.push(target)
+  const [startX] = h.xy()
   h.jumpToElement(target)
   const distance = Math.hypot(750, 300), duration = 210 + distance * .37
-  const interval = duration * h.pet.offsetWidth * .58 / distance
-  h.frame(300 - interval)
-  const [px, py] = h.xy()
-  h.frame(interval)
+  h.frame(340)
   const [x, y] = h.xy()
   const trail = h.trail.value
-  assert.equal(trail.length, 6)
-  assert.ok(Math.abs(x + trail[0].x * .8 - px) < .001)
-  assert.ok(Math.abs(y + trail[0].y * .8 - py) < .001)
-  assert.ok(trail.every((point, i) => point.x > 0 && point.length > 0 && point.opacity > 0 &&
-    (!i || (point.x > trail[i-1].x && point.opacity < trail[i-1].opacity))))
-  assert.notEqual(trail[0].angle, trail[5].angle)
+  assert.equal(trail.length, 4)
+  const replay = harness(t)
+  replay.jumpToElement(target)
+  let elapsed = 0
+  for (const [i, point] of trail.entries()) {
+    assert.ok(point.x > 0 && point.length > 8 * point.thickness && point.thickness > 0)
+    assert.ok(point.opacity > 0 && point.opacity <= .2)
+    if (!i) continue
+    const prev = trail[i - 1]
+    assert.ok(point.x > prev.x && point.opacity < prev.opacity && point.thickness < prev.thickness)
+    assert.ok(Math.hypot(point.x - prev.x, point.y - prev.y) > (prev.length + point.length) / 2)
+    assert.notEqual(point.angle, prev.angle)
+  }
+  // 按横向位置反推四个时刻，逐个对照实际狐狸的位置。
+  for (const point of trail.toReversed()) {
+    const time = (startX - (x + point.x * .8)) / 750 * duration
+    replay.frame(time - elapsed)
+    elapsed = time
+    const [px, py] = replay.xy()
+    assert.ok(Math.abs(x + point.x * .8 - px) < .001)
+    assert.ok(Math.abs(y + point.y * .8 - py) < .001)
+  }
+  replay.frame(340 - elapsed)
+  assert.deepEqual(replay.trail.value, trail)
   assert.equal(h.frames.size, 1)
-  h.frame(duration - 300 - 12)
-  assert.ok(h.trail.value[0].opacity < .2)
+  h.frame(duration - 340 - 12)
+  assert.ok(h.trail.value[0].opacity < .03)
   h.frame(16)
   assert.equal(h.pose.value, 'land')
   assert.equal(h.trail.value.length, 0)
   assert.equal(h.frames.size, 0)
 })
 
-test('拖动打断飞行或中途启用减少动态效果时清除拖影', async t => {
+test('三维与兼容显示共用渐隐光痕，飞行中只绘制一只狐狸', async t => {
+  const h = harness(t)
+  h.jumpToElement(element(100, 400))
+  h.frame(340)
+  const template = name => {
+    const file = new URL(`../src/components/companion/${name}.vue`, import.meta.url)
+    return vue.compile(parse(readFileSync(file, 'utf8')).descriptor.template.content)
+  }
+  const render = template('KitFox')
+  const fox = loadFrontend('../src/components/companion/KitFoxFallback.vue', { vue }).default
+  const fallbackModel = { ...fox, render: template('KitFoxFallback'), setup: (props, ctx) => ({ ...fox.setup(props, ctx) }) }
+  function draw(fallback, reduced = false) {
+    const app = vue.createSSRApp({ render, setup: () => ({
+      pose: h.pose, facing: h.facing, trail: h.trail, seasonal: false, follow: true, playful: true, reduced,
+      streak: 'meteor', fallback, ready: !fallback,
+    }) })
+    app.component('KitFoxFallback', fallbackModel)
+    return renderToString(app)
+  }
+  for (const fallback of [false, true]) {
+    const html = await draw(fallback)
+    assert.equal(html.match(/<canvas\b/g)?.length ?? 0, fallback ? 0 : 1)
+    assert.equal(html.match(/<g class="body"/g)?.length ?? 0, fallback ? 1 : 0)
+    assert.doesNotMatch(html, /<use\b|<image\b/)
+    assert.equal(html.match(/fill="url\(#meteor\)"/g)?.length, 4)
+    assert.match(html, /<stop offset="1"[^>]*stop-opacity="0"/)
+    assert.doesNotMatch(await draw(fallback, true), /jump-trail/)
+  }
+})
+
+test('拖动打断飞行或中途启用减少动态效果时清除光痕', async t => {
   const h = harness(t)
   h.jumpToElement(element(100, 5))
   h.frame(160)
@@ -214,6 +263,16 @@ test('拖动打断飞行或中途启用减少动态效果时清除拖影', async
   await vue.nextTick()
   assert.equal(h.trail.value.length, 0)
   assert.equal(h.frames.size, 0)
+})
+
+test('短距离跳跃只显示放得下的光痕，不覆盖身体', t => {
+  const h = harness(t)
+  h.jumpToElement(element(736, 700))
+  h.frame(175)
+  assert.ok(h.trail.value.length > 0 && h.trail.value.length < 4)
+  for (const point of h.trail.value) {
+    assert.ok(Math.hypot(point.x, point.y) - point.length / 2 >= 40)
+  }
 })
 
 test('关闭飞行后缩放换位，减少动态效果时立即吸附，不自动闲逛', async t => {
@@ -261,6 +320,28 @@ test('遮挡控件时延迟让开，空闲后休眠，恢复输入唤醒；后�
   assert.equal(h.frames.size + h.timers.size, 0)
   assert.ok(h.observers.every(observer => !observer.nodes.size))
   assert.equal(h.style.value.visibility, 'hidden')
+})
+
+test('轻抚后暂停闲逛，空闲计时到点还在飞跃时，等落稳再打盹', async t => {
+  const h = harness(t)
+  h.options.roam.value = h.options.sleep.value = true
+  await vue.nextTick()
+  const previous = [...h.timers.keys()]
+  h.pet.dispatchEvent(new Event('mouseenter'))
+  assert.equal(h.timers.size, 2)
+  assert.ok(previous.every(id => !h.timers.has(id)))
+  h.jumpToElement(element(45, 220))
+  h.fire(75_000)
+  assert.equal(h.pose.value, 'jump')
+  h.frame(900)
+  assert.equal(h.pose.value, 'land')
+  h.fire(320)
+  assert.equal(h.pose.value, 'sleep')
+  assert.equal(h.timers.size, 0)
+  h.document.dispatchEvent(new Event('pointerdown'))
+  assert.equal(h.pose.value, 'wave')
+  h.fire(750)
+  assert.equal(h.pose.value, 'rest')
 })
 
 test('拖动 Ask Kit 保持抓取偏移，不误开窗口，切换停靠边或重置时返回角落', async t => {

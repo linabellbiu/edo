@@ -1,5 +1,6 @@
 import { Color, DirectionalLight, HemisphereLight, OrthographicCamera, Scene, WebGLRenderer } from 'three'
 import { createKitFox } from './kitFoxModel'
+import { createFoxPointer } from './kitFoxIdle'
 import type { Pose } from './useKitMotion'
 
 export interface FoxOptions {
@@ -8,9 +9,10 @@ export interface FoxOptions {
   seasonal: boolean
   reduced: boolean
   follow?: boolean
+  playful?: boolean
 }
 
-export function mountKitFox(canvas: HTMLCanvasElement, ghosts: HTMLCanvasElement[], options: FoxOptions) {
+export function mountKitFox(canvas: HTMLCanvasElement, options: FoxOptions) {
   const context = canvas.getContext('webgl2', { alpha: true, antialias: true, powerPreference: 'low-power' })
   if (!context) return
   const renderer = new WebGLRenderer({ canvas, context, alpha: true, antialias: true })
@@ -24,13 +26,12 @@ export function mountKitFox(canvas: HTMLCanvasElement, ghosts: HTMLCanvasElement
   sun.position.set(-3, 6, 5)
   rim.position.set(3, 4, -5)
   scene.add(model.root, sun, rim, new HemisphereLight(new Color('#fffaff'), new Color('#ffdfd3'), 2.03))
-  const copies = ghosts.map(item => item.getContext('2d'))
-  let x = 0, y = 0, frame = 0, lastTime = 0, lost = false
+  const pointer = createFoxPointer()
+  let frame = 0, lastTime = 0, sleepingSince = 0, lost = false
   const resize = new ResizeObserver(() => {
     const width = Math.min(336, Math.round(canvas.clientWidth * Math.max(2, devicePixelRatio)))
     if (!width || canvas.width === width) return
     renderer.setSize(width, Math.round(width * .9), false)
-    for (const item of ghosts) { item.width = width; item.height = canvas.height }
     request()
   })
   function request() {
@@ -39,31 +40,31 @@ export function mountKitFox(canvas: HTMLCanvasElement, ghosts: HTMLCanvasElement
   function render(now: number) {
     frame = 0
     if (document.hidden || lost) return
-    const { pose, facing, seasonal, reduced, follow } = options
+    const { pose, facing, seasonal, reduced, follow, playful } = options
     const dt = now - lastTime
-    const fps = pose === 'sleep' ? 12 : pose === 'idle' || pose === 'rest' ? 30 : 60
+    sleepingSince = pose === 'sleep' ? sleepingSince || now : 0
+    // 哈欠和趴下要连贯，睡稳后再降低帧率。
+    const asleep = sleepingSince && now - sleepingSince > 2300
+    const fps = asleep ? 12 : pose === 'idle' || pose === 'rest' || pose === 'sleep' ? 30 : 60
     if (!reduced && dt < 1000 / fps - 1) { request(); return }
     lastTime = now
-    model.update(pose, facing, seasonal, reduced, follow && !reduced ? x : 0, follow && !reduced ? y : 0, dt / 1000)
+    const { x, y, near, pet } = pointer.sample(now, !!follow && !reduced, !!playful && !reduced)
+    model.update(pose, facing, seasonal, reduced, x, y, dt / 1000, near, pet)
     renderer.render(scene, camera)
-    // 共享一次渲染，直接在合成前复制透明帧。无需额外 WebGL 上下文或像素回读。
-    if (!reduced && pose === 'jump') {
-      for (const copy of copies) {
-        if (!copy) continue
-        copy.globalCompositeOperation = 'copy'
-        copy.drawImage(canvas, 0, 0)
-      }
-    }
     if (!reduced) request()
   }
   function look(event: PointerEvent) {
-    if (!options.follow || options.reduced || document.hidden || event.pointerType === 'touch') return
+    if ((!options.follow && !options.playful) || options.reduced || document.hidden || event.pointerType === 'touch') return
     const bounds = canvas.getBoundingClientRect()
-    const dx = event.clientX - bounds.left - bounds.width / 2, dy = event.clientY - bounds.top - bounds.height * .42
-    const length = Math.max(130, Math.hypot(dx, dy))
-    x = dx / length; y = dy / length
+    if (!bounds.width) return
+    const dx = event.clientX - bounds.left - bounds.width / 2
+    const lying = options.pose === 'rest' || options.pose === 'sleep'
+    const dy = event.clientY - bounds.top - bounds.height * (lying ? .6 : .42)
+    const width = bounds.width / 1.5
+    const playful = !!options.playful && !event.buttons && (options.pose === 'idle' || options.pose === 'rest')
+    pointer.move(dx / width, dy / width, performance.now(), playful)
   }
-  function reset() { x = y = 0 }
+  function reset() { pointer.reset() }
   function pause() { cancelAnimationFrame(frame); frame = 0; reset() }
   function visibility() { if (document.hidden) pause(); else request() }
   function onLost() { lost = true; pause() }

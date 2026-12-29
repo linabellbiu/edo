@@ -18,7 +18,12 @@ interface Options {
 }
 
 interface Point { x: number; y: number }
-export interface TrailPoint extends Point { angle: number; length: number; opacity: number }
+export interface TrailPoint extends Point { angle: number; length: number; thickness: number; opacity: number }
+// 从近到远的四段流星光痕，尺寸以 100 × 90 的小狐狸画框为基准。
+const streaks = [
+  { thickness: 9, opacity: .2 }, { thickness: 7, opacity: .17 },
+  { thickness: 5.5, opacity: .09 }, { thickness: 4, opacity: .06 },
+]
 type Perch = { kind: 'home' } | { kind: 'floor'; x: number } |
   { kind: 'edge'; element: HTMLElement; ratio: number; guide?: boolean }
 const home: Perch = { kind: 'home' }
@@ -46,7 +51,7 @@ export function useKitMotion(options: Options) {
   let width = 80, height = 72
   const boundedX = (x: number) => clamp(x, 0, window.innerWidth - width)
   const floorY = () => Math.max(0, window.innerHeight - height - 6)
-  let perch: Perch = home, active = false, ignoreClick = false
+  let perch: Perch = home, active = false, ignoreClick = false, sleepy = false
   let motion = 0, layout = 0, idle = 0, reaction = 0, dodge = 0, sleep = 0
   let resize: ResizeObserver | undefined, changes: MutationObserver | undefined
   let cancelPress: (() => void) | undefined
@@ -139,6 +144,7 @@ export function useKitMotion(options: Options) {
 
   function rest() {
     if (atHome.value && position.value) facing.value = position.value.x > window.innerWidth / 2 ? 'left' : 'right'
+    if (sleepy) return react('sleep', Infinity)
     pose.value = perch.kind === 'edge' ? 'rest' : 'idle'
     scheduleIdle()
   }
@@ -153,10 +159,12 @@ export function useKitMotion(options: Options) {
 
   function wake() {
     clearTimeout(sleep)
+    sleepy = false
     if (pose.value === 'sleep') react('wave', 750)
     if (active && options.sleep?.value) sleep = window.setTimeout(() => {
+      // 到点时还在走动就等落稳再睡，不重新等一整个空闲周期。
+      sleepy = true
       if (!motion && !cancelPress && ['idle', 'rest'].includes(pose.value)) react('sleep', Infinity)
-      else wake()
     }, 75_000)
   }
 
@@ -180,7 +188,8 @@ export function useKitMotion(options: Options) {
     observe()
     const distance = from ? Math.hypot(to.x - from.x, to.y - from.y) : 0
     if (!from || options.reduced.value || distance < 3) { place(to); rest(); return }
-    if (Math.abs(to.x - from.x) > 2) facing.value = to.x < from.x ? 'left' : 'right'
+    const dx = to.x - from.x, dy = to.y - from.y
+    if (Math.abs(dx) > 2) facing.value = dx < 0 ? 'left' : 'right'
     const hide = mode === 'jump' && options.flying?.value === false
     pose.value = hide ? 'hide' : mode
     const duration = hide ? 280 : fallSeconds !== undefined ? 1000 * fallSeconds :
@@ -190,24 +199,28 @@ export function useKitMotion(options: Options) {
     const lift = fallSeconds !== undefined ? gravity * fallSeconds ** 2 / 8 :
       mode === 'jump' ? Math.min(ceiling, 145, 34 + distance * .18) : 0
     const at = (t: number) => ({
-      x: from.x + (to.x - from.x) * t,
-      y: from.y + (to.y - from.y) * t - 4 * lift * t * (1 - t),
+      x: from.x + dx * t,
+      y: from.y + dy * t - 4 * lift * t * (1 - t),
     })
-    // 沿同一条抛物线按时间回采，换算到狐狸的 SVG 坐标，避免依赖帧率或读取页面布局。
-    const stride = Math.min(38 / duration, .08, width * .58 / distance)
+    // 沿飞行轨迹回采。用飞行距离和弧高控制间隔，让光痕之间始终留白。
+    const stride = Math.min(80 / duration, width * 1.55 / Math.hypot(distance, 2 * lift))
     function sampleTrail(t: number, current: Point) {
       const samples: TrailPoint[] = []
-      let previous = current
-      for (let i = 1; i <= 6 && i * stride < t; i++) {
-        const past = at(t - i * stride)
-        const dx = previous.x - past.x, dy = previous.y - past.y
-        const length = Math.hypot(dx, dy) * 100 / width
-        const fade = Math.min(1, t / stride - i, (1 - t) * duration / 90, length / 24)
+      const unitsPerPixel = 100 / width
+      for (const [i, streak] of streaks.entries()) {
+        const time = t - (i + .85) * stride
+        if (time <= 0) break
+        const past = at(time)
+        const x = (past.x - current.x) * unitsPerPixel, y = (past.y - current.y) * unitsPerPixel
+        // 光痕朝向采样点的切线。慢速和短跳时缩短光痕，避开狐狸本体。
+        const tangentY = dy - 4 * lift * (1 - 2 * time)
+        const length = Math.min(94, Math.hypot(dx, tangentY) * stride * unitsPerPixel * .6, (Math.hypot(x, y) - 40) * 2)
+        if (length < 1) continue
+        const fade = Math.min(1, time / (stride * .35), (1 - t) * duration / 90, length / 40)
         samples.push({
-          x: (past.x - current.x) * 100 / width, y: (past.y - current.y) * 100 / width,
-          angle: Math.atan2(dy, dx) * 180 / Math.PI, length, opacity: fade * (7 - i) / 6,
+          x, y, angle: Math.atan2(tangentY, dx) * 180 / Math.PI, length,
+          thickness: Math.min(streak.thickness, length / 9), opacity: streak.opacity * fade,
         })
-        previous = past
       }
       trail.value = samples
     }
@@ -312,6 +325,8 @@ export function useKitMotion(options: Options) {
 
   function mouseEnter(e: MouseEvent) {
     wake()
+    // 靠近或轻抚时给小狐狸留出回应时间。遮挡控件时仍按原规则让开。
+    scheduleIdle()
     if (!options.dodge?.value || options.reduced.value || cancelPress || motion) return
     dodge = window.setTimeout(() => {
       if (!position.value || cancelPress || !options.dodge?.value || options.reduced.value) return
@@ -330,6 +345,7 @@ export function useKitMotion(options: Options) {
     changes = new MutationObserver(queueSync)
     function pause() {
       active = false
+      sleepy = false
       cancelPress?.()
       stopMotion()
       clearTimeout(sleep)

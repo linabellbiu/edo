@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed, useId, useTemplateRef, watchEffect } from 'vue'
-import type { Pose, TrailPoint } from './useKitMotion'
+import { createFoxPointer } from './kitFoxIdle'
+import type { Pose } from './useKitMotion'
 
 const props = defineProps<{
   pose: Pose
-  trail: TrailPoint[]
   facing: 'left' | 'right'
   seasonal: boolean
   reduced: boolean
   follow?: boolean
+  playful?: boolean
 }>()
 
 const id = useId()
@@ -20,12 +21,18 @@ const fox = useTemplateRef<SVGSVGElement>('fox')
 // 仅在可跟随时按帧更新视线，避免每次移动都触发整张 SVG 的响应式渲染。
 watchEffect((cleanup) => {
   const el = fox.value
-  if (!el || !props.follow || props.reduced || !['idle', 'rest', 'wave', 'think'].includes(props.pose)) return
+  if (!el || (!props.follow && !props.playful) || props.reduced || !['idle', 'rest', 'wave', 'think'].includes(props.pose)) return
   const direction = props.facing === 'left' ? -1 : 1
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
-  let frame = 0, x = 0, y = 0
+  const pointer = createFoxPointer()
+  const follow = !!props.follow, playful = !!props.playful && (props.pose === 'idle' || props.pose === 'rest')
+  let frame = 0, relax = 0, finish = 0, x = 0, y = 0, held = false
   const reset = () => {
     cancelAnimationFrame(frame)
+    clearTimeout(relax)
+    clearTimeout(finish)
+    pointer.reset()
+    el.classList.remove('petting')
     frame = 0
     el.style.removeProperty('--look-x')
     el.style.removeProperty('--look-y')
@@ -34,15 +41,24 @@ watchEffect((cleanup) => {
     if (event.pointerType === 'touch' || motion.matches) return
     x = event.clientX
     y = event.clientY
+    held = !!event.buttons
     if (frame) return
     frame = requestAnimationFrame(() => {
       frame = 0
       const rect = el.getBoundingClientRect()
       const dx = x - rect.x - rect.width / 2
       const dy = y - rect.y - rect.height * (lying.value ? .7 : .4)
-      const distance = Math.max(110, Math.hypot(dx, dy))
-      el.style.setProperty('--look-x', String(direction * dx / distance))
-      el.style.setProperty('--look-y', String(dy / distance))
+      if (!rect.width) return
+      const now = performance.now()
+      if (pointer.move(dx / rect.width, dy / rect.width, now, playful && !held)) {
+        el.classList.add('petting')
+        finish = window.setTimeout(() => el.classList.remove('petting'), 1400)
+      }
+      const look = pointer.sample(now, follow, playful)
+      el.style.setProperty('--look-x', String(direction * look.x))
+      el.style.setProperty('--look-y', String(look.y))
+      clearTimeout(relax)
+      relax = window.setTimeout(reset, 2400)
     })
   }
   document.addEventListener('pointermove', look, { passive: true })
@@ -83,19 +99,9 @@ const head = computed(() => {
       <linearGradient :id="id + '-boots'" x2="0" y2="1">
         <stop stop-color="#a73e22" /><stop offset=".42" stop-color="#70301f" /><stop offset="1" stop-color="#432021" />
       </linearGradient>
-      <radialGradient :id="id + '-streak'">
-        <stop stop-color="#ff8834" /><stop offset="1" stop-color="#ff8834" stop-opacity="0" />
-      </radialGradient>
     </defs>
     <ellipse v-if="!['jump', 'drag'].includes(pose)" cx="49" cy="87.8" rx="29" ry="2.2" fill="#461b14" opacity=".16" />
-    <g v-if="pose === 'jump' && !reduced" class="jump-trail">
-      <g v-for="(point, i) in trail" :key="i" :transform="`translate(${point.x} ${point.y})`" :opacity="point.opacity">
-        <use v-if="i < 3" :href="'#' + id + '-fox'" :opacity=".22 / (i + 1)" />
-        <ellipse :transform="`rotate(${point.angle} 50 45)`" :cx="50 + point.length / 2" cy="45"
-          :rx="point.length * .43" ry="2.4" :fill="paint('streak')" opacity=".72" />
-      </g>
-    </g>
-    <g v-memo="[pose, facing, seasonal]" :id="id + '-fox'" :transform="facing === 'left' ? 'translate(100 0) scale(-1 1)' : undefined">
+    <g v-memo="[pose, facing, seasonal]" :transform="facing === 'left' ? 'translate(100 0) scale(-1 1)' : undefined">
       <g class="body">
         <g v-if="pose !== 'hide' && pose !== 'sleep'" class="tail-base">
           <g class="tail">
@@ -122,8 +128,8 @@ const head = computed(() => {
           <g v-for="x in [41, 58]" :key="x" :transform="`translate(${x} 72)`">
             <g class="foot">
               <path d="M-7-1L-6 11H6L7-1Z" :fill="paint('fur')" />
-              <path d="M-6 5Q1 8 6 5L6 9Q12 10 10 16Q5 18-5 16Q-8 13-6 5" :fill="paint('boots')" />
-              <path d="M5 12L6 14M2 12L3 14" stroke="#b56948" stroke-width="1.2" stroke-linecap="round" />
+              <path d="M-6 5Q1 8 6 5L6 9Q12 10 9 15Q8 17 5 16Q2 18-1 16Q-7 17-7 13Z" :fill="paint('boots')" />
+              <path d="M4 12Q6 13 5 16M-2 12Q0 13-1 16" stroke="#3e1c1d" stroke-width="1.2" stroke-linecap="round" />
             </g>
           </g>
           <path d="M38 51Q30 61 32 73C34 83 63 85 67 74Q69 61 62 51Z" :fill="paint('fur')" stroke="#b94118" />
@@ -131,7 +137,8 @@ const head = computed(() => {
           <g v-for="sign in [-1, 1]" :key="sign" :transform="`translate(${50 + sign * 13} 61) scale(${sign} 1)`">
             <g class="arm" :class="sign === 1 ? 'near' : 'far'">
               <path d="M-4 1Q-6 8-1 13Q7 18 7 10Q7 2 3-1Z" :fill="paint('fur')" stroke="#be4319" />
-              <path d="M-3 9Q3 11 7 7C12 17 0 19-3 9Z" :fill="paint('boots')" />
+              <path d="M-3 9Q3 11 7 7C10 11 9 16 6 15Q4 18 2 16Q-1 17-1 14Q-5 14-3 9Z" :fill="paint('boots')" />
+              <path d="M5 12Q6 13 6 15M1 13Q2 14 2 16" stroke="#432021" stroke-linecap="round" />
             </g>
           </g>
         </g>
@@ -187,6 +194,9 @@ const head = computed(() => {
             <path d="M-7 6Q-2 2 0-6L7-5Q6 6-4 9" :fill="paint('fur')" stroke="#be4319" />
             <path d="M-1-4C-4-13 0-13 2-11Q5-16 7-11Q12-12 9-5Q5 0-1-4" :fill="paint('boots')" />
             <ellipse cx="4" cy="-6" rx="2.4" ry="1.8" fill="#ffaf8b" />
+            <circle cx=".5" cy="-9.3" r="1" fill="#ffaf8b" />
+            <circle cx="4.1" cy="-10.8" r="1.1" fill="#ffaf8b" />
+            <circle cx="7.7" cy="-9" r="1" fill="#ffaf8b" />
           </g>
         </g>
         <path v-if="pose === 'think'" d="M61 65Q58 60 54 58C48 56 53 48 59 52Q65 54 66 61Z" :fill="paint('boots')" />
@@ -220,8 +230,8 @@ const head = computed(() => {
 .body { transform-origin: 50px 89px; }
 .head { animation: breathe 3.4s ease-in-out infinite; }
 .ear { transform-origin: 20px -8px; animation: flick 6.1s ease-in-out infinite; }
-.ear.back { animation-delay: -.14s; }
-.eye { animation: blink 5.6s linear infinite; }
+.ear.back { animation-duration: 7.3s; animation-delay: -4s; }
+.eye { animation: blink 9.6s linear infinite; }
 .tail, .tail-base { transform-origin: 39px 73px; }
 .tail { animation: swish 2.3s ease-in-out infinite; }
 .moving .tail-base { transform: translate(-9px, -11px) rotate(-19deg) scale(.55, .72); }
@@ -257,15 +267,19 @@ const head = computed(() => {
 .spark + .spark { animation-delay: -.24s; }
 .hide { overflow: hidden; }
 .hide .head { animation: peek 4s ease-in-out infinite; }
+.petting .ear { animation: none; transform: rotate(28deg); }
+.petting .eye { animation: none; transform: scaleY(.12); }
+.petting .head { animation: nuzzle .7s ease-in-out infinite; }
+.petting .tail { animation-duration: .6s; }
 .reduced * { animation: none !important; transition: none; }
 @media (prefers-reduced-motion: reduce) {
   .kit-fox * { animation: none !important; transition: none; }
-  .jump-trail { display: none; }
 }
 
-@keyframes breathe { 50% { transform: translateY(1.5px) rotate(1.7deg); } }
+@keyframes nuzzle { 0%, 100% { transform: rotate(-8deg); } 50% { transform: translateY(-2px) rotate(8deg); } }
+@keyframes breathe { 50% { transform: translateY(2px) rotate(3.5deg); } }
 @keyframes flick { 0%, 68%, 78%, 100% { transform: rotate(0); } 71% { transform: rotate(14deg); } 74% { transform: rotate(-5deg); } }
-@keyframes blink { 0%, 41%, 44%, 89%, 92%, 100% { transform: scaleY(1); } 42.5%, 90.5% { transform: scaleY(.08); } }
+@keyframes blink { 0%, 12%, 14.5%, 46%, 48.5%, 50%, 52.5%, 81%, 83.5%, 100% { transform: scaleY(1); } 13%, 47%, 51%, 82% { transform: scaleY(.08); } }
 @keyframes swish { 0%, 100% { transform: rotate(-6deg); } 50% { transform: rotate(13deg); } }
 @keyframes stride { 0%, 100% { transform: rotate(-33deg); } 25% { transform: translateY(1px); } 50% { transform: rotate(34deg); } 75% { transform: translateY(-6px); } }
 @keyframes trot { 50% { transform: translateY(-3px) rotate(-2deg); } }

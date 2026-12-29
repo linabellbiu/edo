@@ -270,7 +270,8 @@ onBeforeUnmount(() => {
     <button v-if="shown" ref="pet" type="button" class="kit-pet" :class="{ dragging }" :style="style"
       :aria-label="t('kit.pet')" :aria-expanded="expanded" :aria-controls="expanded ? 'edo-assistant-dialog' : undefined" :data-pose="pose"
       @pointerdown="onPointerDown" @click="onClick" @contextmenu.prevent="emit('preferences')">
-      <KitFox :pose="pose" :facing="facing" :trail="trail" :seasonal="prefs.seasonal" :reduced="reduced" :follow="prefs.follow" />
+      <KitFox :pose="pose" :facing="facing" :trail="trail" :seasonal="prefs.seasonal" :reduced="reduced"
+        :follow="prefs.follow" :playful="prefs.playful" />
     </button>
     <KitAdvice v-if="advice" :anchor="shown ? pet : home" :target="current?.target" :step="step" :total="steps.length"
       :model="modelAdvice" :can-setup="canSetup" @setup="setupModel"
