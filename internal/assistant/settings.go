@@ -166,7 +166,7 @@ func (s *Service) TestSettings(ctx context.Context, input SettingsInput) (TestRe
 	if key == "" || row.Model == "" {
 		return TestResult{}, s.failure(ctx, "assistant_model_test", ErrUnavailable, ErrUnavailable)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(row.TimeoutSeconds)*time.Second)
 	defer cancel()
 	provider, err := s.newModel(ctx, row, key)
 	if err == nil {

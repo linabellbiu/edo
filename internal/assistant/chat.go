@@ -5,14 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/http"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"edo/internal/model"
-	"github.com/cloudwego/eino-ext/components/model/openai"
 	"github.com/cloudwego/eino/adk"
 	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/compose"
@@ -23,17 +21,12 @@ const maxReplyBytes = 32 * 1024
 
 type modelFactory func(context.Context, model.AssistantSettings, string) (einomodel.BaseChatModel, error)
 
-func newOpenAIModel(ctx context.Context, settings model.AssistantSettings, key string) (einomodel.BaseChatModel, error) {
-	tokens := 2048
-	return openai.NewChatModel(ctx, &openai.ChatModelConfig{APIKey: key, BaseURL: settings.BaseURL, Model: settings.Model, MaxCompletionTokens: &tokens, HTTPClient: &http.Client{Timeout: time.Duration(settings.TimeoutSeconds) * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("不允许模型服务重定向") }}})
-}
-
 // 模型错误可能带请求头或响应体；只记录分类和脱敏后的短摘要。
 func (s *Service) modelFailure(ctx context.Context, operation string, cause error, key string) error {
 	if errors.Is(cause, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 		return s.failure(ctx, operation, context.Canceled, ErrCanceled)
 	}
-	return s.failure(ctx, operation, errors.New(safeText(redact(cause.Error(), key), 512)), ErrModelRequest)
+	return s.failure(ctx, operation, errors.New(safeText(redact(cause.Error(), key), 512)), modelRequestFailure(cause))
 }
 
 type boundedModel struct {

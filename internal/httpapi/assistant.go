@@ -83,7 +83,7 @@ func assistantHTTPError(err error) (int, string, string) {
 	case errors.Is(err, assistant.ErrActionState):
 		status, code, message = http.StatusConflict, "assistant_action_state", assistant.ErrActionState.Error()
 	case errors.Is(err, assistant.ErrModelRequest):
-		status, code, message = http.StatusBadGateway, "assistant_model_failed", assistant.ErrModelRequest.Error()
+		status, code, message = http.StatusBadGateway, "assistant_model_failed", assistant.ModelRequestMessage(err)
 	case errors.Is(err, assistant.ErrCanceled):
 		status, code, message = http.StatusConflict, "assistant_canceled", assistant.ErrCanceled.Error()
 	case errors.Is(err, assistant.ErrOutputLimit):

@@ -149,8 +149,8 @@ var operationGuides = []knowledgeEntry{
 	},
 	{
 		Source: "edo_manual", ID: "assistant", Title: "助手设置与模型连接", Path: "/settings",
-		keywords: "助手设置 模型配置 模型连接 启用助手 对话失败 助手不可用 模型服务 模型名称 api_key openai",
-		Content: "管理员在「系统设置 → 助手设置」填写兼容的服务地址、模型名称和 API Key，测试连接后保存并启用。" +
+		keywords: "助手设置 模型配置 模型连接 启用助手 对话失败 助手不可用 模型服务 模型名称 api_key openai responses",
+		Content: "管理员在「系统设置 → 助手设置」填写兼容的服务地址、模型名称和 API Key，测试连接后保存并启用。只支持 Responses 的服务填写以 /v1/responses 结尾的完整接口地址，更换地址后重新填写密钥。" +
 			"普通对话可用但诊断失败时，核对模型是否支持工具调用与流式响应，以及账号是否具备相应资源权限。" +
 			"图片分析需要支持视觉输入的模型。请勿发送 API Key 或含有凭据的截图。",
 	},
