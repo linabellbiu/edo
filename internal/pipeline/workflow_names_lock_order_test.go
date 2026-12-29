@@ -10,7 +10,7 @@ func TestWorkflowNameLockAssistantActivationStartsWithApplication(t *testing.T) 
 	service, mock := newPipelineMockService(t)
 	marker := errors.New("本例应用锁失败")
 	mock.ExpectBegin()
-	mock.ExpectExec(`UPDATE "applications"`).WithArgs("app").WillReturnError(marker)
+	mock.ExpectQuery(`SELECT "uuid" FROM "applications".*FOR UPDATE`).WithArgs("app", 1).WillReturnError(marker)
 	mock.ExpectRollback()
 	_, err := service.assistantActivation(context.Background(), "app", "workflow", "admin", "confirmed", false)
 	if !errors.Is(err, marker) {
@@ -22,7 +22,7 @@ func TestWorkflowNameLockAssistantCreateStartsWithApplication(t *testing.T) {
 	service, mock := newPipelineMockService(t)
 	marker := errors.New("本例应用锁失败")
 	mock.ExpectBegin()
-	mock.ExpectExec(`UPDATE "applications"`).WithArgs("app").WillReturnError(marker)
+	mock.ExpectQuery(`SELECT "uuid" FROM "applications".*FOR UPDATE`).WithArgs("app", 1).WillReturnError(marker)
 	mock.ExpectRollback()
 	_, err := service.assistantWorkflow(deliveryTestContext(), "admin", AssistantWorkflowInput{
 		ApplicationID: "app", Name: "独立草稿", Preset: "blank", Branch: "main", Events: []string{"manual"},

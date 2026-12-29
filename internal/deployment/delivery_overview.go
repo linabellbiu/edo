@@ -6,8 +6,6 @@ import (
 	"log/slog"
 	"time"
 
-	"gorm.io/gorm"
-
 	"edo/internal/deliverymetrics"
 	"edo/internal/model"
 )
@@ -39,14 +37,7 @@ type DeliveryOverview struct {
 	Recent []RecentDelivery `json:"recent"`
 }
 
-func deliveryDurationSQL(db *gorm.DB) string {
-	switch db.Dialector.Name() {
-	case "postgres":
-		return "EXTRACT(EPOCH FROM (finished_at - started_at)) * 1000"
-	default:
-		return "TIMESTAMPDIFF(MICROSECOND, started_at, finished_at) / 1000.0"
-	}
-}
+const deliveryDurationSQL = "EXTRACT(EPOCH FROM (finished_at - started_at)) * 1000"
 
 // 兼容应用 ID 仅记录在流水线上的部署。关联时同时约束项目和部门。
 const deliveryRunJoin = "LEFT JOIN pipeline_runs AS r ON r.uuid = deployment_records.pipeline_run_id AND r.project_id = deployment_records.project_id AND r.department_id = deployment_records.department_id AND (deployment_records.application_id = '' OR deployment_records.application_id = r.application_id)"
@@ -60,11 +51,11 @@ func deliveryOverviewError(ctx context.Context, operation string, err error) err
 // DeliveryOverview 统计发布和回退请求。已结束且有完整有效时间的成功、失败记录才计入平均耗时。
 func (s *Service) DeliveryOverview(ctx context.Context, window deliverymetrics.Window, applications, users bool) (DeliveryOverview, error) {
 	db := s.db.WithContext(ctx)
-	duration := deliveryDurationSQL(db)
+	duration := deliveryDurationSQL
 	valid := "(status IN ('succeeded','failed') AND started_at IS NOT NULL AND finished_at IS NOT NULL AND " + duration + " >= 0)"
 	var counts []DeliveryDay
 	err := window.Range(db.Model(&model.DeploymentRecord{})).
-		Select(deliverymetrics.DaySQL(db) + ` AS day_key, COUNT(*) AS total,
+		Select(deliverymetrics.DaySQL + ` AS day_key, COUNT(*) AS total,
 			SUM(CASE WHEN status = 'succeeded' THEN 1 ELSE 0 END) AS succeeded,
 			SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
 			SUM(CASE WHEN operation = 'rollback' THEN 1 ELSE 0 END) AS rollbacks,

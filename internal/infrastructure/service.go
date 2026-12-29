@@ -443,7 +443,7 @@ func (s *Service) Put(ctx context.Context, projectID string, actor *model.User, 
 		if locked.Error != nil {
 			return locked.Error
 		}
-		// MySQL 默认报告实际改变的行数；无变化更新仍取得行锁，存在性由下方 First 核验。
+		// 先取得行锁，存在性由下方 First 核验。
 		project, current, ch, cc, e := s.authorize(ctx, tx, projectID, actor, access.PermissionProjectResourceAssign)
 		if e != nil {
 			return e

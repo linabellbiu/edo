@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -308,7 +307,7 @@ func (s *Service) finish(ctx context.Context, record model.K3sInstallation, err 
 			hosts[index].ProgressUpdatedAt = &now
 		}
 		encoded, _ := json.Marshal(hosts)
-		record.Hosts = datatypes.JSON(encoded)
+		record.Hosts = json.RawMessage(encoded)
 		operation := "安装"
 		if record.Action == "uninstall" {
 			operation = "卸载"
@@ -393,7 +392,7 @@ func (s *Service) hostProgress(record *model.K3sInstallation, hosts []Host, inde
 	hosts[index].Message = message
 	hosts[index].ProgressUpdatedAt = &now
 	encoded, _ := json.Marshal(hosts)
-	record.Hosts = datatypes.JSON(encoded)
+	record.Hosts = json.RawMessage(encoded)
 	return s.persistProgress(record, map[string]any{"hosts": record.Hosts})
 }
 

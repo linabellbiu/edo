@@ -74,7 +74,7 @@ func (s *Service) HandleCheck(ctx context.Context, message task.Message) error {
 		return s.finishCheck(ctx, item, revision, CheckResult{}, ErrStorage)
 	}
 	var target model.ApplicationDatabase
-	if err = s.db.WithContext(ctx).First(&target, "uuid = ? AND project_id = ?", item.DatabaseID, item.ProjectID).Error; err != nil {
+	if err = s.db.WithContext(ctx).First(&target, "uuid = ? AND project_id = ? AND driver = ?", item.DatabaseID, item.ProjectID, model.ApplicationDatabaseDriver).Error; err != nil {
 		return s.finishCheck(ctx, item, revision, CheckResult{}, ErrNotFound)
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, 90*time.Second)

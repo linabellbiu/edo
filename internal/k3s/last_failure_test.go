@@ -1,13 +1,13 @@
 package k3s
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
 	"edo/internal/database"
 	"edo/internal/model"
 	"github.com/google/uuid"
-	"gorm.io/datatypes"
 )
 
 func TestLastFailureFiltersBeforeLimitAndKeepsDepartmentActorAndActionScope(t *testing.T) {
@@ -15,7 +15,7 @@ func TestLastFailureFiltersBeforeLimitAndKeepsDepartmentActorAndActionScope(t *t
 	seed := func(status, action, actor, department, logs string) model.K3sInstallation {
 		t.Helper()
 		now := time.Now().UTC()
-		value := model.K3sInstallation{ID: uuid.NewString(), ProjectID: f.host.ProjectID, DepartmentID: department, CreatedBy: actor, Action: action, Name: "日志测试", Status: status, InputCiphertext: "fixture-only", Preview: datatypes.JSON(`{}`), Hosts: datatypes.JSON(`[]`), Logs: logs, ExpiresAt: now, CreatedAt: now, UpdatedAt: now}
+		value := model.K3sInstallation{ID: uuid.NewString(), ProjectID: f.host.ProjectID, DepartmentID: department, CreatedBy: actor, Action: action, Name: "日志测试", Status: status, InputCiphertext: "fixture-only", Preview: json.RawMessage(`{}`), Hosts: json.RawMessage(`[]`), Logs: logs, ExpiresAt: now, CreatedAt: now, UpdatedAt: now}
 		if err := f.db.Create(&value).Error; err != nil {
 			t.Fatal(err)
 		}

@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"go.yaml.in/yaml/v3"
-	"gorm.io/datatypes"
 
 	"edo/internal/model"
 )
@@ -151,7 +150,7 @@ func TestSourcesHistoryWithoutRecordedSourcesDoesNotInventThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 模拟旧版已保存的公开预览；即使密文可读，也不能伪造当时未展示的来源信息。
-	if err := f.db.Model(&record).Updates(map[string]any{"preview": datatypes.JSON(encoded), "status": "failed"}).Error; err != nil {
+	if err := f.db.Model(&record).Updates(map[string]any{"preview": json.RawMessage(encoded), "status": "failed"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	operation, err := f.service.Get(f.ctx, plan.ID)

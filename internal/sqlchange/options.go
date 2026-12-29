@@ -42,7 +42,7 @@ func (s *Service) Options(ctx context.Context, actorID string) (*OptionsResult, 
 		result.PipelineRuns = append(result.PipelineRuns, RunChoice{ID: run.ID, ApplicationID: run.ApplicationID, Ref: run.Ref, CommitSHA: run.CommitSHA, Message: run.Message, Status: run.Status, CreatedAt: run.CreatedAt})
 	}
 	var targets []model.ApplicationDatabase
-	if err := s.db.WithContext(ctx).Where("project_id = ? AND department_id = ? AND is_active = ?", scope.ProjectID, scope.DepartmentID, true).Order("id DESC").Limit(500).Find(&targets).Error; err != nil {
+	if err := s.db.WithContext(ctx).Where("project_id = ? AND department_id = ? AND is_active = ? AND driver = ?", scope.ProjectID, scope.DepartmentID, true, model.ApplicationDatabaseDriver).Order("id DESC").Limit(500).Find(&targets).Error; err != nil {
 		return nil, s.failure(ctx, "sql_change_options_databases", err, ErrStorage)
 	}
 	var environments []model.Environment

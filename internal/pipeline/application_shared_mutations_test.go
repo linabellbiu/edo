@@ -125,8 +125,8 @@ func TestSharedApplicationUpdateCannotRestoreStaleRepositoryAfterLock(t *testing
 	f.put(t, &newRepository)
 	const callback = "test:replace_owner_application_repository_at_lock"
 	var changed atomic.Bool
-	if err := f.db.Callback().Update().After("gorm:update").Register(callback, func(tx *gorm.DB) {
-		if tx.Statement.Table != "applications" || changed.Swap(true) {
+	if err := f.db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if !isWorkflowApplicationLock(tx) || changed.Swap(true) {
 			return
 		}
 		// 在锁后的读点模拟应用当前仓库与入请求时的原仓库不同。
@@ -137,7 +137,7 @@ func TestSharedApplicationUpdateCannotRestoreStaleRepositoryAfterLock(t *testing
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = f.db.Callback().Update().Remove(callback) })
+	t.Cleanup(func() { _ = f.db.Callback().Query().Remove(callback) })
 	_, err := f.service.UpdateApplication(f.shared, f.app.ID, ApplicationInput{
 		Name: f.app.Name, RepositoryID: f.app.RepositoryID, Description: "不得覆盖原项目的更新",
 	})
@@ -171,8 +171,8 @@ func TestWorkflowSaveRechecksCurrentProjectReferencesInsideApplicationLock(t *te
 	}
 	const callback = "test:remove_application_reference_after_lock"
 	var changed atomic.Bool
-	if err := f.db.Callback().Update().After("gorm:update").Register(callback, func(tx *gorm.DB) {
-		if tx.Statement.Table != "applications" || changed.Swap(true) {
+	if err := f.db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if !isWorkflowApplicationLock(tx) || changed.Swap(true) {
 			return
 		}
 		// 同一个事务内模拟请求预校验后，锁下读到最后一处引用已移除。
@@ -182,7 +182,7 @@ func TestWorkflowSaveRechecksCurrentProjectReferencesInsideApplicationLock(t *te
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = f.db.Callback().Update().Remove(callback) })
+	t.Cleanup(func() { _ = f.db.Callback().Query().Remove(callback) })
 	_, err := f.service.SaveApplicationWorkflow(member, f.app.ID, f.workflow.ID, actor.UserID, WorkflowInput{
 		SchemaVersion: model.WorkflowSchemaVersion, Name: f.workflow.Name, Revision: f.workflow.Revision, Source: trigger, Stages: stages,
 	})

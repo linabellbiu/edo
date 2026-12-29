@@ -2,13 +2,13 @@ package access
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"gorm.io/datatypes"
 
 	"edo/internal/database"
 	"edo/internal/model"
@@ -33,7 +33,7 @@ func TestRoleGrantReferencesPreventDeletionAcrossProjects(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	grant := model.KubernetesRoleGrant{ID: uuid.NewString(), ClusterID: uuid.NewString(), ProjectID: projects[1].ID, DepartmentID: departments[1].ID, RoleID: role.ID, Namespace: "test", Permissions: datatypes.JSON(`["kubernetes.workload.read"]`), CreatedAt: now, UpdatedAt: now}
+	grant := model.KubernetesRoleGrant{ID: uuid.NewString(), ClusterID: uuid.NewString(), ProjectID: projects[1].ID, DepartmentID: departments[1].ID, RoleID: role.ID, Namespace: "test", Permissions: json.RawMessage(`["kubernetes.workload.read"]`), CreatedAt: now, UpdatedAt: now}
 	if err := db.Create(&grant).Error; err != nil {
 		t.Fatal(err)
 	}

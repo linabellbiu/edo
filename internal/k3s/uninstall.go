@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -43,7 +42,7 @@ type uninstallConnection struct {
 	Digest string `json:"digest"`
 }
 
-func uninstallDestructiveStage(value datatypes.JSON) bool {
+func uninstallDestructiveStage(value json.RawMessage) bool {
 	var hosts []Host
 	if json.Unmarshal(value, &hosts) != nil || len(hosts) != 1 {
 		return true
@@ -212,7 +211,7 @@ func (s *Service) ListUninstallTargets(ctx context.Context, actorID, hostID stri
 	}
 	targets = []UninstallTarget{}
 	var removed model.K3sInstallation
-	err = s.db.WithContext(ctx).Select("id").Where("action = ? AND status = ? AND department_id = ?", "uninstall", "succeeded", host.DepartmentID).Where(datatypes.JSONQuery("preview").Equals(hostID, "uninstall", "host_id")).Order("id DESC").First(&removed).Error
+	err = s.db.WithContext(ctx).Select("id").Where("action = ? AND status = ? AND department_id = ?", "uninstall", "succeeded", host.DepartmentID).Where("preview #>> '{uninstall,host_id}' = ?", hostID).Order("id DESC").First(&removed).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
@@ -320,7 +319,7 @@ func (s *Service) recheckUninstallSource(ctx context.Context, snapshot savedInpu
 
 func (s *Service) requireNoUncertainUninstall(ctx context.Context, hostID, taskID string) error {
 	var records []model.K3sInstallation
-	query := s.db.WithContext(ctx).Where("action = ? AND status IN ?", "uninstall", []string{"pending", "running", "failed"}).Where(datatypes.JSONQuery("preview").Equals(hostID, "uninstall", "host_id"))
+	query := s.db.WithContext(ctx).Where("action = ? AND status IN ?", "uninstall", []string{"pending", "running", "failed"}).Where("preview #>> '{uninstall,host_id}' = ?", hostID)
 	if taskID != "" {
 		query = query.Where("uuid <> ?", taskID)
 	}
@@ -410,7 +409,7 @@ func (s *Service) PreviewUninstall(ctx context.Context, actorID string, input Un
 	if projectID == "" {
 		projectID = k3sEffectiveProjectID(scope, departmentID)
 	}
-	record := model.K3sInstallation{ID: plan.ID, ProjectID: projectID, DepartmentID: departmentID, CreatedBy: actorID, Action: "uninstall", Name: source.Name, ClusterID: source.ClusterID, Status: "planned", InputCiphertext: ciphertext, Preview: datatypes.JSON(preview), Hosts: datatypes.JSON(hosts), ExpiresAt: plan.ExpiresAt, CreatedAt: now, UpdatedAt: now}
+	record := model.K3sInstallation{ID: plan.ID, ProjectID: projectID, DepartmentID: departmentID, CreatedBy: actorID, Action: "uninstall", Name: source.Name, ClusterID: source.ClusterID, Status: "planned", InputCiphertext: ciphertext, Preview: json.RawMessage(preview), Hosts: json.RawMessage(hosts), ExpiresAt: plan.ExpiresAt, CreatedAt: now, UpdatedAt: now}
 	if err = s.db.WithContext(ctx).Create(&record).Error; err != nil {
 		return nil, err
 	}
@@ -523,7 +522,7 @@ func (s *Service) ListUninstallations(ctx context.Context, actorID, hostID strin
 	}
 	query := s.db.WithContext(ctx).Where("created_by = ? AND action = ? AND status <> ?", actorID, "uninstall", "planned")
 	if hostID != "" {
-		query = query.Where(datatypes.JSONQuery("preview").Equals(hostID, "uninstall", "host_id"))
+		query = query.Where("preview #>> '{uninstall,host_id}' = ?", hostID)
 	}
 	var records []model.K3sInstallation
 	if err = query.Order("id DESC").Limit(limit).Find(&records).Error; err != nil {

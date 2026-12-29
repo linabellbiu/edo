@@ -16,7 +16,6 @@ import (
 
 	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
-	"gorm.io/datatypes"
 )
 
 func TestProjectHealthLimitsRecordsByScopeAndPermission(t *testing.T) {
@@ -40,7 +39,7 @@ func TestProjectHealthLimitsRecordsByScopeAndPermission(t *testing.T) {
 	}
 	job := model.Job{
 		ID: newID(), Kind: "build", Status: model.JobFailed, ProjectID: deployment.ProjectID,
-		DepartmentID: admin.DepartmentID, Subject: "private-subject", Payload: datatypes.JSON(`{"raw":"private-value"}`),
+		DepartmentID: admin.DepartmentID, Subject: "private-subject", Payload: json.RawMessage(`{"raw":"private-value"}`),
 	}
 	if err := db.Create(&job).Error; err != nil {
 		t.Fatal(err)

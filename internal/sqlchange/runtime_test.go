@@ -57,36 +57,48 @@ func TestSQLCheckOutputAndRuntimeEnvironmentAreBounded(t *testing.T) {
 	}
 }
 
+func TestSQLChangeRuntimeRejectsUnsupportedDriver(t *testing.T) {
+	r := NewRuntime(config.Runtime{}, nil)
+	ctx := context.Background()
+	target := model.ApplicationDatabase{Driver: "legacy"}
+	const source = "SELECT 1;\n"
+	if _, err := r.Check(ctx, target.Driver, source); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("未阻止不支持的检查方言: %v", err)
+	}
+	if err := r.Execute(ctx, target, "", source, uuid.NewString()); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("未阻止不支持的数据库执行: %v", err)
+	}
+}
+
 func TestSQLFluffRuntimeExternal(t *testing.T) {
 	if os.Getenv("EDO_SQL_CHECK_TEST") != "1" {
 		t.Skip("未启用真实 SQLFluff 容器检查")
 	}
 	r := NewRuntime(config.Runtime{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	for _, driver := range []string{"postgres", "mysql"} {
-		result, err := r.Check(context.Background(), driver, "SELECT 1;\n")
-		if err != nil || !result.Passed {
-			t.Fatalf("%s 有效 SQL 检查失败: %+v %v", driver, result, err)
-		}
-		result, err = r.Check(context.Background(), driver, "SELEC broken syntax;\n")
-		if err != nil || result.Passed {
-			t.Fatalf("%s 无效 SQL 未阻断: %+v %v", driver, result, err)
-		}
-		result, err = r.Check(context.Background(), driver, "DELETE FROM users;\n")
-		if err != nil || !result.Passed || !strings.Contains(string(result.Findings), "EDO_ALL_ROWS") {
-			t.Fatalf("%s 全表删除风险未提示: %+v %v", driver, result, err)
-		}
-		result, err = r.Check(context.Background(), driver, "COMMIT;\n")
-		if err != nil || result.Passed || !strings.Contains(string(result.Findings), "EDO_UNSUPPORTED") {
-			t.Fatalf("%s 事务控制没有在执行前拒绝: %+v %v", driver, result, err)
-		}
+	const driver = model.ApplicationDatabaseDriver
+	result, err := r.Check(context.Background(), driver, "SELECT 1;\n")
+	if err != nil || !result.Passed {
+		t.Fatalf("%s 有效 SQL 检查失败: %+v %v", driver, result, err)
+	}
+	result, err = r.Check(context.Background(), driver, "SELEC broken syntax;\n")
+	if err != nil || result.Passed {
+		t.Fatalf("%s 无效 SQL 未阻断: %+v %v", driver, result, err)
+	}
+	result, err = r.Check(context.Background(), driver, "DELETE FROM users;\n")
+	if err != nil || !result.Passed || !strings.Contains(string(result.Findings), "EDO_ALL_ROWS") {
+		t.Fatalf("%s 全表删除风险未提示: %+v %v", driver, result, err)
+	}
+	result, err = r.Check(context.Background(), driver, "COMMIT;\n")
+	if err != nil || result.Passed || !strings.Contains(string(result.Findings), "EDO_UNSUPPORTED") {
+		t.Fatalf("%s 事务控制没有在执行前拒绝: %+v %v", driver, result, err)
 	}
 	for _, source := range []string{
-		"CREATE TABLE other_database.audit_probe (\n    id INT\n);\n",
+		"CREATE TABLE other_database.public.audit_probe (\n    id INT\n);\n",
 		"SELECT 1\n/*!50000 INTO OUTFILE '/tmp/edo-sql-review-not-created' */\nFROM (SELECT 1 AS val) AS q;\n",
 	} {
-		result, err := r.Check(context.Background(), "mysql", source)
+		result, err := r.Check(context.Background(), driver, source)
 		if err != nil || result.Passed {
-			t.Fatalf("MySQL 跨库或可执行注释未阻断: %+v %v", result, err)
+			t.Fatalf("PostgreSQL 跨库或可执行注释未阻断: %+v %v", result, err)
 		}
 	}
 }
@@ -96,7 +108,7 @@ func TestSQLChangeTargetRuntimeExternal(t *testing.T) {
 	if driver == "" {
 		t.Skip("未选择 SQL 工单目标数据库测试")
 	}
-	if driver != "mysql" && driver != "postgres" {
+	if driver != model.ApplicationDatabaseDriver {
 		t.Fatal("目标数据库驱动无效")
 	}
 	port, err := strconv.Atoi(os.Getenv("EDO_SQL_CHANGE_TEST_PORT"))
@@ -119,7 +131,7 @@ func TestSQLChangeTargetRuntimeExternal(t *testing.T) {
 		t.Fatal(err)
 	}
 	var rowID uint64
-	if err = db.QueryRowContext(ctx, "SELECT id FROM edo_sql_change_receipts WHERE execution_id = "+placeholder(driver, 1), executionID).Scan(&rowID); err != nil || rowID == 0 {
+	if err = db.QueryRowContext(ctx, "SELECT id FROM edo_sql_change_receipts WHERE execution_id = $1", executionID).Scan(&rowID); err != nil || rowID == 0 {
 		t.Fatalf("目标账本缺少自增内部行号: %v", err)
 	}
 	if err = r.Execute(ctx, target, password, source, executionID); err != nil {

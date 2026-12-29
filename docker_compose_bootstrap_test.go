@@ -52,7 +52,7 @@ func TestComposeBootstrapFilesystem(t *testing.T) {
 		return output
 	}
 	initialize := func() (string, error) { return run("0:0", nil, "sh", "/init.sh") }
-	if output, err := run("0:0", []string{"EDO_DATABASE_DRIVER=file", "EDO_DATABASE_DSN=/app/data/edo.db"}, "sh", "/init.sh"); err == nil || !strings.Contains(output, "仅支持 PostgreSQL 和 MySQL") {
+	if output, err := run("0:0", []string{"EDO_DATABASE_DRIVER=file", "EDO_DATABASE_DSN=/app/data/edo.db"}, "sh", "/init.sh"); err == nil || !strings.Contains(output, "仅支持 PostgreSQL") {
 		t.Fatal("必须在初始化前拒绝文件数据库配置")
 	}
 	// 应用配置缺失时，任一已有 PostgreSQL 布局都必须阻止生成新密钥。
@@ -110,6 +110,13 @@ func TestComposeBootstrapFilesystem(t *testing.T) {
 	mustRun("0:0", nil, "sh", "-ec", "test ! -e /app/data/bootstrap/postgres-password && mv /app/data/bootstrap/password.backup /app/data/bootstrap/postgres-password; printf fixture > /app/data/edo.db")
 	if output, err := initialize(); err == nil || !strings.Contains(output, "检测到旧数据库文件") {
 		t.Fatal("已有数据时不得静默切换 PostgreSQL")
+	}
+	rejected := exec.Command("docker", "run", "--rm", "--network", "none", "--read-only",
+		"-v", filepath.Join(root, "deploy", "docker-entrypoint.sh")+":/entrypoint.sh:ro",
+		"-e", "EDO_DATABASE_DRIVER=mysql", "-e", "EDO_DATABASE_DSN=private-connection",
+		"alpine:3.22", "sh", "/entrypoint.sh", "migrate")
+	if output, err := rejected.CombinedOutput(); err == nil || !strings.Contains(string(output), "仅支持 PostgreSQL") || strings.Contains(string(output), "private-connection") {
+		t.Fatal("容器入口应拒绝不支持的数据库且不输出连接信息")
 	}
 	// 入口实际将文件配置传给进程；替身只报告是否收到，不输出任何密钥。
 	stub := filepath.Join(t.TempDir(), "edo")

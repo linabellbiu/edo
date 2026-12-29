@@ -1150,100 +1150,96 @@ func TestEnvironmentHostMigrationBackfillsLegacyMembership(t *testing.T) {
 	}
 }
 
+// CI 显式指定数据库时必须使用专用连接，未配置的本地用例使用独立空库。
+func migrationPostgresDSN(t *testing.T) string {
+	t.Helper()
+	driver := os.Getenv("EDO_TEST_DATABASE_DRIVER")
+	if driver != "" && driver != "postgres" {
+		t.Fatal("测试数据库仅支持 PostgreSQL")
+	}
+	if dsn := os.Getenv("EDO_TEST_POSTGRES_DSN"); dsn != "" {
+		return dsn
+	}
+	if driver != "" {
+		t.Fatal("已选择 PostgreSQL，缺少 EDO_TEST_POSTGRES_DSN")
+	}
+	return testpg.Empty(t)
+}
+
+func externalPostgresDSN(t *testing.T) string {
+	t.Helper()
+	if os.Getenv("EDO_TEST_POSTGRES_DSN") == "" && os.Getenv("EDO_TEST_DATABASE_DRIVER") == "" {
+		t.Skip("未设置独立 PostgreSQL 测试连接")
+	}
+	return migrationPostgresDSN(t)
+}
+
 func TestExternalDatabaseMigration(t *testing.T) {
-	selected := os.Getenv("EDO_TEST_DATABASE_DRIVER")
-	switch selected {
-	case "", "postgres", "mysql":
-	default:
-		t.Fatal("数据库测试驱动必须为 postgres 或 mysql")
+	dsn := externalPostgresDSN(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	db, err := Open(ctx, config.Database{
+		Driver: "postgres", DSN: dsn, MaxOpenConns: 4, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
+	}, slog.Default())
+	if err != nil {
+		t.Fatalf("打开 PostgreSQL 失败: %v", err)
 	}
-	tests := []struct {
-		name   string
-		driver string
-		env    string
-	}{
-		{name: "PostgreSQL", driver: "postgres", env: "EDO_TEST_POSTGRES_DSN"},
-		{name: "MySQL", driver: "mysql", env: "EDO_TEST_MYSQL_DSN"},
+	defer func() { _ = Close(db) }()
+	for range 2 {
+		if err := Migrate(ctx, db); err != nil {
+			t.Fatalf("执行 PostgreSQL 迁移失败: %v", err)
+		}
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			// CI 指定驱动时必须真实执行，缺少连接配置不能静默跳过而假绿。
-			if selected != "" && selected != test.driver {
-				t.Skip("当前任务验证其他数据库")
-			}
-			dsn := os.Getenv(test.env)
-			if dsn == "" {
-				if selected == test.driver {
-					t.Fatalf("数据库兼容性任务缺少 %s", test.env)
-				}
-				t.Skipf("未设置 %s", test.env)
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-			defer cancel()
-			db, err := Open(ctx, config.Database{
-				Driver: test.driver, DSN: dsn, MaxOpenConns: 4, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
-			}, slog.Default())
-			if err != nil {
-				t.Fatalf("打开 %s 失败: %v", test.name, err)
-			}
-			defer func() { _ = Close(db) }()
-			for range 2 {
-				if err := Migrate(ctx, db); err != nil {
-					t.Fatalf("执行 %s 迁移失败: %v", test.name, err)
-				}
-			}
-			if err := VerifyMigrations(ctx, db); err != nil {
-				t.Fatalf("验证 %s 迁移失败: %v", test.name, err)
-			}
-			if !db.Migrator().HasTable(&model.User{}) || !db.Migrator().HasTable(&model.DeploymentRecord{}) ||
-				!db.Migrator().HasTable(&model.MonitorCheck{}) || !db.Migrator().HasTable(&model.Application{}) ||
-				!db.Migrator().HasTable(&model.PipelineRun{}) || !db.Migrator().HasTable(&model.BuildRun{}) ||
-				!db.Migrator().HasTable(&model.Artifact{}) {
-				t.Fatalf("%s 核心表不完整", test.name)
-			}
-			if !db.Migrator().HasTable(&model.DeliveryDefault{}) || !db.Migrator().HasIndex(&model.DeliveryDefault{}, "ux_delivery_default") {
-				t.Fatalf("%s 发布默认项表或项目类型唯一索引未创建", test.name)
-			}
-			assertStructuredWorkflowSchema(t, db, test.name)
-			if !db.Migrator().HasColumn(&model.DeploymentRecord{}, "idempotency_key") ||
-				!db.Migrator().HasIndex(&model.DeploymentRecord{}, "IdempotencyKey") {
-				t.Fatalf("%s 流水线发布幂等字段或唯一索引未创建", test.name)
-			}
-			if !db.Migrator().HasColumn(&model.DeploymentRecord{}, "rollback_source_id") ||
-				!db.Migrator().HasColumn(&model.DeploymentRecord{}, "rollback_attempt") ||
-				!db.Migrator().HasIndex(&model.DeploymentRecord{}, "idx_deployment_records_rollback_source_attempt") {
-				t.Fatalf("%s 回滚来源、尝试次数字段或查询索引未创建", test.name)
-			}
-			if !db.Migrator().HasTable(&model.DeploymentLocationLabel{}) ||
-				!db.Migrator().HasIndex(&model.DeploymentLocationLabel{}, "ID") {
-				t.Fatalf("%s 部署位置名称表或唯一索引未创建", test.name)
-			}
-			if !db.Migrator().HasTable(&model.DeploymentInstanceControl{}) ||
-				!db.Migrator().HasColumn(&model.DeploymentRecord{}, "application_id") {
-				t.Fatalf("%s 部署实例运行控制配置或发布记录应用关联字段未创建", test.name)
-			}
-			if db.Migrator().HasIndex(&model.ReleasePlanExecution{}, "idx_release_plan_execution_plan") ||
-				!db.Migrator().HasIndex(&model.ReleasePlanExecution{}, "idx_release_plan_execution_request") ||
-				!db.Migrator().HasIndex(&model.ReleasePlanExecution{}, "ReleasePlanID") {
-				t.Fatalf("%s 发布计划重复执行索引未正确迁移", test.name)
-			}
-			if !db.Migrator().HasColumn(&model.DeploymentPlan{}, "deleted_at") ||
-				!db.Migrator().HasIndex(&model.DeploymentPlan{}, "DeletedAt") {
-				t.Fatalf("%s 部署方案软删除字段或索引未创建", test.name)
-			}
-			if !db.Migrator().HasColumn(&model.ApplicationRepositoryObservation{}, "action") {
-				t.Fatalf("%s PR 监听动作游标字段未创建", test.name)
-			}
-			exerciseDeploymentEnvironmentColumnUpgrade(t, ctx, db, test.driver)
-			exerciseKubernetesIdentityColumnUpgrade(t, db, test.driver)
-			exerciseExternalExecutionConfigUpgrade(t, db, test.driver)
-			exerciseRepositoryObservationEnvironmentUpgrade(t, ctx, db, test.driver)
-			exercisePipelineStatusUpgrade(t, db)
-			exerciseDeploymentObservationUpgrade(t, ctx, db)
-			exerciseProjectDepartmentUpgrade(t, db)
-			exerciseComposeSnapshotUpgrade(t, db)
-		})
+	if err := VerifyMigrations(ctx, db); err != nil {
+		t.Fatalf("验证 PostgreSQL 迁移失败: %v", err)
 	}
+	if !db.Migrator().HasTable(&model.User{}) || !db.Migrator().HasTable(&model.DeploymentRecord{}) ||
+		!db.Migrator().HasTable(&model.MonitorCheck{}) || !db.Migrator().HasTable(&model.Application{}) ||
+		!db.Migrator().HasTable(&model.PipelineRun{}) || !db.Migrator().HasTable(&model.BuildRun{}) ||
+		!db.Migrator().HasTable(&model.Artifact{}) {
+		t.Fatal("PostgreSQL 核心表不完整")
+	}
+	if !db.Migrator().HasTable(&model.DeliveryDefault{}) || !db.Migrator().HasIndex(&model.DeliveryDefault{}, "ux_delivery_default") {
+		t.Fatal("PostgreSQL 发布默认项表或项目类型唯一索引未创建")
+	}
+	assertStructuredWorkflowSchema(t, db, "PostgreSQL")
+	if !db.Migrator().HasColumn(&model.DeploymentRecord{}, "idempotency_key") ||
+		!db.Migrator().HasIndex(&model.DeploymentRecord{}, "IdempotencyKey") {
+		t.Fatal("PostgreSQL 流水线发布幂等字段或唯一索引未创建")
+	}
+	if !db.Migrator().HasColumn(&model.DeploymentRecord{}, "rollback_source_id") ||
+		!db.Migrator().HasColumn(&model.DeploymentRecord{}, "rollback_attempt") ||
+		!db.Migrator().HasIndex(&model.DeploymentRecord{}, "idx_deployment_records_rollback_source_attempt") {
+		t.Fatal("PostgreSQL 回滚来源、尝试次数字段或查询索引未创建")
+	}
+	if !db.Migrator().HasTable(&model.DeploymentLocationLabel{}) ||
+		!db.Migrator().HasIndex(&model.DeploymentLocationLabel{}, "ID") {
+		t.Fatal("PostgreSQL 部署位置名称表或唯一索引未创建")
+	}
+	if !db.Migrator().HasTable(&model.DeploymentInstanceControl{}) ||
+		!db.Migrator().HasColumn(&model.DeploymentRecord{}, "application_id") {
+		t.Fatal("PostgreSQL 部署实例运行控制配置或发布记录应用关联字段未创建")
+	}
+	if db.Migrator().HasIndex(&model.ReleasePlanExecution{}, "idx_release_plan_execution_plan") ||
+		!db.Migrator().HasIndex(&model.ReleasePlanExecution{}, "idx_release_plan_execution_request") ||
+		!db.Migrator().HasIndex(&model.ReleasePlanExecution{}, "ReleasePlanID") {
+		t.Fatal("PostgreSQL 发布计划重复执行索引未正确迁移")
+	}
+	if !db.Migrator().HasColumn(&model.DeploymentPlan{}, "deleted_at") ||
+		!db.Migrator().HasIndex(&model.DeploymentPlan{}, "DeletedAt") {
+		t.Fatal("PostgreSQL 部署方案软删除字段或索引未创建")
+	}
+	if !db.Migrator().HasColumn(&model.ApplicationRepositoryObservation{}, "action") {
+		t.Fatal("PostgreSQL PR 监听动作游标字段未创建")
+	}
+	exerciseDeploymentEnvironmentColumnUpgrade(t, ctx, db, "postgres")
+	exerciseKubernetesIdentityColumnUpgrade(t, db, "postgres")
+	exerciseExternalExecutionConfigUpgrade(t, db, "postgres")
+	exerciseRepositoryObservationEnvironmentUpgrade(t, ctx, db, "postgres")
+	exercisePipelineStatusUpgrade(t, db)
+	exerciseDeploymentObservationUpgrade(t, ctx, db)
+	exerciseProjectDepartmentUpgrade(t, db)
+	exerciseComposeSnapshotUpgrade(t, db)
 }
 
 func exerciseDeploymentObservationUpgrade(t *testing.T, ctx context.Context, db *gorm.DB) {

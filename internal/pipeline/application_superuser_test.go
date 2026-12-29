@@ -53,11 +53,12 @@ func TestApplicationSuperuserReadsOwnerCatalogWithoutAssignment(t *testing.T) {
 	ownerEnvironment := model.Environment{ID: uuid.NewString(), Name: "未关联的原项目环境"}
 	ownerCluster := model.KubernetesCluster{ID: uuid.NewString(), Name: "未关联的原项目集群"}
 	ownerVariable := model.DeliveryVariable{ID: uuid.NewString(), Name: "OWNER_VARIABLE", Kind: "plain", Usage: "deploy", ScopeKey: uuid.NewString()}
-	ownerDatabase := model.ApplicationDatabase{ID: uuid.NewString(), Name: "应用原数据库", ApplicationID: f.app.ID}
+	ownerDatabase := model.ApplicationDatabase{ID: uuid.NewString(), Name: "应用原数据库", ApplicationID: f.app.ID, Driver: model.ApplicationDatabaseDriver}
+	legacyDatabase := model.ApplicationDatabase{ID: uuid.NewString(), Name: "旧数据库", ApplicationID: f.app.ID, Driver: "unsupported"}
 	ownerHost := model.Host{ID: uuid.NewString(), Name: "未关联的原项目主机", Mode: model.HostModeSSH}
 	ownerChannel := model.NotificationChannel{ID: uuid.NewString(), Name: "未关联的原项目通知"}
 	ownerDocker := model.DockerEndpoint{ID: uuid.NewString(), Name: "未关联的原项目Docker", Host: "unix:///owner.sock"}
-	f.put(t, &ownerRepository, &ownerBuild, &ownerRegistry, &ownerPlan, &ownerEnvironment, &ownerCluster, &ownerVariable, &ownerDatabase, &ownerHost, &ownerChannel, &ownerDocker)
+	f.put(t, &ownerRepository, &ownerBuild, &ownerRegistry, &ownerPlan, &ownerEnvironment, &ownerCluster, &ownerVariable, &ownerDatabase, &legacyDatabase, &ownerHost, &ownerChannel, &ownerDocker)
 	// 基础设施按部门共享，访问项目同部门的主机与集群仍是合法候选；业务资源继续按原项目隔离。
 	sharedGroup := model.Environment{ID: uuid.NewString(), Name: "department-shared-group"}
 	sharedCluster := model.KubernetesCluster{ID: uuid.NewString(), Name: "department-shared-cluster"}
@@ -106,6 +107,11 @@ func TestApplicationSuperuserReadsOwnerCatalogWithoutAssignment(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("超管应能选择未关联的原项目%s：%+v", group.name, group.rows)
+		}
+	}
+	for _, row := range result.Databases {
+		if row["id"] == legacyDatabase.ID {
+			t.Fatal("超管的应用数据库候选中不能包含已停用的驱动")
 		}
 	}
 	for _, shared := range []struct {

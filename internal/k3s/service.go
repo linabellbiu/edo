@@ -18,7 +18,6 @@ import (
 
 	"github.com/google/uuid"
 	"go.yaml.in/yaml/v3"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"k8s.io/client-go/kubernetes"
@@ -351,7 +350,7 @@ func (s *Service) normalize(ctx context.Context, input Input) (Input, []Host, ma
 	if err != nil {
 		return input, nil, nil, nil, nil, &ValidationError{Message: err.Error()}
 	}
-	if err := applyDatastore(&input); err != nil {
+	if err := applyDatastore(ctx, &input); err != nil {
 		return input, nil, nil, nil, nil, err
 	}
 	input.AgentOptions, err = ValidateAndMergeOptions("agent", input.AgentOptions, agentOverride)
@@ -599,7 +598,7 @@ func (s *Service) Preview(ctx context.Context, actorID string, input Input) (*Pl
 		departmentID = database.DefaultDepartmentID
 	}
 	projectID := k3sEffectiveProjectID(scope, departmentID)
-	record := model.K3sInstallation{ID: id, ProjectID: projectID, DepartmentID: departmentID, CreatedBy: actorID, Action: input.Action, Name: input.Name, ClusterID: input.ClusterID, Status: "planned", InputCiphertext: ciphertext, Preview: datatypes.JSON(preview), Hosts: datatypes.JSON(hostJSON), Logs: "", ExpiresAt: plan.ExpiresAt, CreatedAt: now, UpdatedAt: now}
+	record := model.K3sInstallation{ID: id, ProjectID: projectID, DepartmentID: departmentID, CreatedBy: actorID, Action: input.Action, Name: input.Name, ClusterID: input.ClusterID, Status: "planned", InputCiphertext: ciphertext, Preview: json.RawMessage(preview), Hosts: json.RawMessage(hostJSON), Logs: "", ExpiresAt: plan.ExpiresAt, CreatedAt: now, UpdatedAt: now}
 	if err := s.db.WithContext(ctx).Create(&record).Error; err != nil {
 		return nil, fmt.Errorf("保存安装计划失败: %w", err)
 	}

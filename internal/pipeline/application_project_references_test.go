@@ -123,8 +123,8 @@ func TestApplicationProjectReferencesRecheckAfterApplicationLock(t *testing.T) {
 	}
 	saved := projectReferenceSave(t, f, ctx, projectReferenceInput(f, selected.ID, current.Revision))
 	injected := false
-	if err := f.db.Callback().Update().Before("gorm:update").Register("test:remove_before_workflow_lock", func(tx *gorm.DB) {
-		if injected || tx.Statement.Table != "applications" {
+	if err := f.db.Callback().Query().Before("gorm:query").Register("test:remove_before_workflow_lock", func(tx *gorm.DB) {
+		if injected || !isWorkflowApplicationLock(tx) {
 			return
 		}
 		injected = true
@@ -135,7 +135,7 @@ func TestApplicationProjectReferencesRecheckAfterApplicationLock(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	defer f.db.Callback().Update().Remove("test:remove_before_workflow_lock")
+	defer f.db.Callback().Query().Remove("test:remove_before_workflow_lock")
 	if _, err := f.service.SaveApplicationWorkflow(ctx, f.app.ID, f.workflow.ID, scope.UserID, projectReferenceInput(f, candidate.ID, saved.Workflow.Revision)); !errors.Is(err, ErrApplicationProjectResourceRemoved) {
 		t.Fatalf("锁前检查后撤销未阻断保存: %v", err)
 	}
@@ -294,9 +294,6 @@ func TestApplicationProjectReferencesUpdateLocksRepositoryBeforeProjectAndRechec
 	events := []string{}
 	injected := false
 	if err := f.db.Callback().Update().Before("gorm:update").Register("test:update_resource_lock_order", func(tx *gorm.DB) {
-		if tx.Statement.Table == "applications" {
-			events = append(events, "app")
-		}
 		if injected || tx.Statement.Table != "git_repositories" {
 			return
 		}
@@ -311,6 +308,9 @@ func TestApplicationProjectReferencesUpdateLocksRepositoryBeforeProjectAndRechec
 	}
 	defer f.db.Callback().Update().Remove("test:update_resource_lock_order")
 	if err := f.db.Callback().Query().Before("gorm:query").Register("test:update_project_lock_order", func(tx *gorm.DB) {
+		if isWorkflowApplicationLock(tx) {
+			events = append(events, "app")
+		}
 		if tx.Statement.Table == "projects" {
 			if _, exists := tx.Statement.Clauses["FOR"]; exists {
 				events = append(events, "project")

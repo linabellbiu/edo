@@ -20,7 +20,8 @@ try { base = new URL(options['base-url'] || 'http://127.0.0.1:18180'); } catch {
 if (!['127.0.0.1', '[::1]'].includes(base.hostname) || !['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.pathname !== '/' || base.search || base.hash) throw new Error('EDO 目标仅允许 loopback IP 根地址');
 const phase = options.phase || 'prepare';
 if (!['prepare', 'target', 'submit', 'recheck', 'review', 'execute', 'verify', 'cleanup', 'all'].includes(phase) || !options['admin-file'] || !options['source-manifest'] || !options.out) throw new Error('缺少私有凭据、来源清单或输出目录');
-const out = resolve(options.out), secretsDir = join(out, 'mysql-secrets');
+const out = resolve(options.out), secretsDir = join(out, 'postgres-secrets');
+const targetImage = 'postgres:18-bookworm';
 const uuid = (value) => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 const identifier = (value) => typeof value === 'string' && /^[a-z][a-z0-9_]{1,62}$/.test(value);
 const safeCode = (value) => typeof value === 'string' && /^[a-zA-Z0-9_.:-]{1,100}$/.test(value) ? value : undefined;
@@ -54,7 +55,7 @@ if (!manifest) {
   const suffix = `${new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14)}_${randomBytes(3).toString('hex')}`;
   manifest = { schema: 1, baseURL: base.origin, sourceRunID: source.runID, prefix: `rbac_sql_${suffix}`, projectID: source.projects.A, otherProjectID: source.projects.B, departmentID: source.departments.D1,
     applicationID: null, pipelineRunID: null, environmentID: source.resources?.A?.environment || null, branch: 'refs/heads/main',
-    container: `edo-rbac-sql-${suffix.replaceAll('_', '-')}`, network: `edo-rbac-sql-${suffix.replaceAll('_', '-')}`, image: 'mysql:8.4', checkImage: 'sqlfluff/sqlfluff:4.4.0',
+    container: `edo-rbac-sql-${suffix.replaceAll('_', '-')}`, network: `edo-rbac-sql-${suffix.replaceAll('_', '-')}`, image: targetImage, checkImage: 'sqlfluff/sqlfluff:4.4.0',
     apiNetworkID: options['api-network-id'], apiHost: options['api-network-id'] ? `edo-rbac-sql-${suffix.replaceAll('_', '-')}` : '127.0.0.1',
     databaseName: `rbac_sql_${randomBytes(6).toString('hex')}`, tableName: `rbac_sql_evidence_${randomBytes(5).toString('hex')}`, marker: randomBytes(12).toString('hex'), created: [], targetReady: false, roles: {}, users: {} };
 }
@@ -71,11 +72,11 @@ const targetName = manifest.prefix.replace('rbac_sql_', 'edo-rbac-sql-').replace
 if (options['api-network-id'] && manifest.apiNetworkID !== options['api-network-id'] ||
     manifest.apiNetworkID && !/^[0-9a-f]{64}$/.test(manifest.apiNetworkID) ||
     manifest.apiHost !== (manifest.apiNetworkID ? targetName : '127.0.0.1')) throw new Error('目标地址或验收专网与计划不匹配，请使用新的验收目录');
-if (manifest.container !== targetName || manifest.network !== targetName || manifest.image !== 'mysql:8.4' || manifest.checkImage !== 'sqlfluff/sqlfluff:4.4.0' || manifest.containerID && !/^[0-9a-f]{64}$/.test(manifest.containerID) || manifest.networkID && !/^[0-9a-f]{64}$/.test(manifest.networkID)) throw new Error('专属 Docker 目标标识无效');
+if (manifest.container !== targetName || manifest.network !== targetName || manifest.image !== targetImage || manifest.checkImage !== 'sqlfluff/sqlfluff:4.4.0' || manifest.containerID && !/^[0-9a-f]{64}$/.test(manifest.containerID) || manifest.networkID && !/^[0-9a-f]{64}$/.test(manifest.networkID)) throw new Error('专属 Docker 目标标识无效');
 const report = { schema: 1, baseURL: base.origin, phase, startedAt: new Date().toISOString(), cases: [], limitations: [
   '使用当前真实的“保存并检查→待审核→执行”流程；不声称存在独立草稿保存或提交接口。',
   '应用与流水线运行必须由正常 EDO 流程提供；本脚本不创建应用、伪造运行或直接写 EDO 数据库。',
-  '仅 MySQL bootstrap 创建专库、账号和授权；业务建表与写入只通过经过审核的 EDO SQL 工单。',
+  'PostgreSQL 初始化仅创建专库、账号和授权。业务建表与写入只通过经过审核的 EDO SQL 工单。',
   '本脚本只记录真实 HTTP、任务状态和专库只读核验，浏览器 UI 验收另行记录。',
 ] };
 function record(id, passed, details = {}) { report.cases.push({ id, status: passed ? '通过' : '失败', at: new Date().toISOString(), ...details }); console.log(`${passed ? 'PASS' : 'FAIL'} ${id}`); }
@@ -96,11 +97,11 @@ function writeAllowed(method, path, body) {
   const sqlAction = path.match(/^\/sql-changes\/([^/]+)\/(check|reviews|execute)$/);
   if (method === 'POST' && sqlAction && own('change', sqlAction[1])) return;
   if (method === 'POST' && path === '/roles' && body?.name?.startsWith(manifest.prefix) && body.description === manifest.prefix) return;
-  if (method === 'POST' && path === '/users' && body?.nickname?.startsWith(manifest.prefix)) return;
+  if (method === 'POST' && path === '/users' && body?.nickname?.startsWith(manifest.prefix) && body.role_ids?.length === 1 && own('role', body.role_ids[0])) return;
   const role = path.match(/^\/roles\/([^/]+)\/permissions$/);
   if (method === 'PUT' && role && own('role', role[1])) return;
   const member = path.match(/^\/projects\/([^/]+)\/members\/([^/]+)$/);
-  if (method === 'PUT' && member && [manifest.projectID, manifest.otherProjectID].includes(member[1]) && own('user', member[2]) && own('role', body?.role_id)) return;
+  if (method === 'PUT' && member && [manifest.projectID, manifest.otherProjectID].includes(member[1]) && own('user', member[2]) && body === undefined) return;
   throw new Error('写入不属于本轮 SQL 专项白名单');
 }
 class Client {
@@ -165,8 +166,13 @@ async function docker(args, input = '', timeout) {
 async function mustDocker(id, args, input = '', timeout) {
   const value = await docker(args, input, timeout); record(id, value.code === 0); if (value.code !== 0) throw new Error('独立 Docker 目标前置失败'); return value.output.trim();
 }
-async function mysql(config, query, id = 'mysql.read', timeout = 15000) {
-  return mustDocker(id, ['exec', '-i', manifest.container, 'mysql', `--defaults-extra-file=/run/edo-rbac-secrets/${config}.cnf`, '--batch', '--raw', '--skip-column-names'], query, timeout);
+function psqlArgs(bootstrap = false) {
+  const auth = bootstrap ? ['--user', 'postgres'] : ['--env', 'PGPASSFILE=/run/edo-rbac-secrets/verifier.pgpass'];
+  return ['exec', '-i', ...auth, manifest.containerID, 'psql', '-XqAtw', '--set=ON_ERROR_STOP=1', '--dbname', manifest.databaseName,
+    '--host', bootstrap ? '/var/run/postgresql' : '127.0.0.1', '--username', bootstrap ? 'postgres' : targetSecret.verifierUser];
+}
+async function verifyQuery(query, id) {
+  return mustDocker(id, psqlArgs(), query, 15000);
 }
 async function containerIdentity({ allowStopped = false, allowAbsent = false } = {}) {
   const result = await docker(['inspect', '--format', '{{.Id}}\t{{index .Config.Labels "edo.rbac.run"}}\t{{.State.Running}}', manifest.container]);
@@ -179,7 +185,7 @@ async function containerIdentity({ allowStopped = false, allowAbsent = false } =
   return values[0];
 }
 async function networkIdentity() {
-  // 已有的 API 验收专网归调用方所有，清理时只删除本轮的 MySQL 容器。
+  // 已有的 API 验收专网归调用方所有，清理时只删除本轮的 PostgreSQL 容器。
   if (manifest.apiNetworkID) return null;
   const result = await docker(['network', 'inspect', '--format', '{{.Id}}\t{{index .Labels "edo.rbac.run"}}', manifest.network]);
   if (result.code !== 0) {
@@ -208,18 +214,18 @@ async function checkContainerBaseline(id) {
 }
 async function loadTargetSecret() {
   targetSecret = await privateJSON(privateTargetPath);
-  if (!['rootPassword', 'runtimePassword', 'verifierPassword'].every((key) => /^[a-zA-Z0-9_-]{40,100}$/.test(targetSecret[key])) || !identifier(targetSecret.runtimeUser) || !identifier(targetSecret.verifierUser)) throw new Error('专用 MySQL 凭据文件不匹配');
+  if (!['runtimePassword', 'verifierPassword'].every((key) => /^[a-zA-Z0-9_-]{40,100}$/.test(targetSecret[key])) || !/^rbac_run_[a-f0-9]{10}$/.test(targetSecret.runtimeUser) || !/^rbac_verify_[a-f0-9]{10}$/.test(targetSecret.verifierUser)) throw new Error('专用 PostgreSQL 凭据文件不匹配');
 }
 async function createTarget() {
-  if (manifest.targetReady || manifest.databaseID) throw new Error('目标已经创建，不重复创建或替换');
+  if (manifest.targetReady || manifest.databaseID || manifest.containerID || manifest.networkID) throw new Error('目标已有登记或专属资源，不重复创建或替换');
   if (![manifest.applicationID, manifest.pipelineRunID, manifest.environmentID].every(uuid)) throw new Error('缺少正常流程创建的应用、运行或环境 UUID');
   const choices = requireResult('fixture.options-valid', await roles.sql_requester.request('GET', '/sql-changes/options'), 200, (data) => data?.applications?.some((item) => item.id === manifest.applicationID) && data?.pipeline_runs?.some((item) => item.id === manifest.pipelineRunID && item.application_id === manifest.applicationID && item.ref === manifest.branch));
   if (!choices.reviewers.some((item) => item.id === source.users.dba_reviewer.id)) throw new Error('原 DBA 审核人不在当前合法候选中');
   await privateDirectory(secretsDir, true);
-  targetSecret = { rootPassword: randomBytes(36).toString('base64url'), runtimePassword: randomBytes(36).toString('base64url'), verifierPassword: randomBytes(36).toString('base64url'), runtimeUser: `rbac_run_${randomBytes(5).toString('hex')}`, verifierUser: `rbac_verify_${randomBytes(5).toString('hex')}`, shadow: {} };
+  targetSecret = { runtimePassword: randomBytes(36).toString('base64url'), verifierPassword: randomBytes(36).toString('base64url'), runtimeUser: `rbac_run_${randomBytes(5).toString('hex')}`, verifierUser: `rbac_verify_${randomBytes(5).toString('hex')}`, shadow: {} };
   await checkpoint();
-  await writeFile(join(secretsDir, 'mysql.env'), `MYSQL_ROOT_PASSWORD=${targetSecret.rootPassword}\nTZ=Asia/Shanghai\n`, { mode: 0o600, flag: 'wx' });
-  for (const [key, user, password] of [['root', 'root', targetSecret.rootPassword], ['verifier', targetSecret.verifierUser, targetSecret.verifierPassword]]) await writeFile(join(secretsDir, `${key}.cnf`), `[client]\nuser=${user}\npassword=${password}\n${key === 'root' ? 'protocol=socket\nsocket=/var/run/mysqld/mysqld.sock' : `protocol=tcp\nhost=127.0.0.1\nport=3306\ndatabase=${manifest.databaseName}`}\n`, { mode: 0o600, flag: 'wx' });
+  await writeFile(join(secretsDir, 'bootstrap-password'), randomBytes(36).toString('base64url'), { mode: 0o600, flag: 'wx' });
+  await writeFile(join(secretsDir, 'verifier.pgpass'), `127.0.0.1:5432:${manifest.databaseName}:${targetSecret.verifierUser}:${targetSecret.verifierPassword}\n`, { mode: 0o600, flag: 'wx' });
   for (const image of [manifest.image, manifest.checkImage]) {
     const present = await docker(['image', 'inspect', '--format', '{{.Id}}', image]);
     if (present.code !== 0) await mustDocker('target.pull-required-image', ['pull', image], '', 180000);
@@ -233,20 +239,21 @@ async function createTarget() {
   } else {
     manifest.networkID = await mustDocker('target.create-private-network', ['network', 'create', '--driver', 'bridge', '--opt', 'com.docker.network.bridge.enable_icc=false', '--label', `edo.rbac.run=${manifest.prefix}`, manifest.network]);
     if (!/^[0-9a-f]{64}$/.test(manifest.networkID)) throw new Error('创建网络未返回准确 UUID');
-    networkArgs.push(manifest.network, '--publish', '127.0.0.1::3306');
+    networkArgs.push(manifest.network, '--publish', '127.0.0.1::5432');
   }
   await checkpoint();
-  manifest.containerID = await mustDocker('target.create-isolated-mysql', ['run', '--detach', '--name', manifest.container, '--label', `edo.rbac.run=${manifest.prefix}`, '--label', 'edo.purpose=rbac-sql-acceptance', ...networkArgs,
+  manifest.containerID = await mustDocker('target.create-isolated-postgres', ['run', '--detach', '--name', manifest.container, '--label', `edo.rbac.run=${manifest.prefix}`, '--label', 'edo.purpose=rbac-sql-acceptance', ...networkArgs,
     '--cpus', '1', '--memory', '1g', '--memory-swap', '1g', '--pids-limit', '256', '--read-only', '--security-opt', 'no-new-privileges',
-    '--tmpfs', '/var/lib/mysql:rw,nosuid,noexec,size=536870912', '--tmpfs', '/var/run/mysqld:rw,nosuid,noexec,size=16777216', '--tmpfs', '/tmp:rw,nosuid,noexec,size=16777216',
-    '--mount', `type=bind,src=${secretsDir},dst=/run/edo-rbac-secrets,readonly`, '--env-file', join(secretsDir, 'mysql.env'), manifest.image,
-    '--innodb-buffer-pool-size=64M', '--innodb-redo-log-capacity=64M', '--performance-schema=OFF', '--max-connections=20', '--skip-log-bin']);
+    '--tmpfs', '/var/lib/postgresql:rw,nosuid,nodev,noexec,size=536870912', '--tmpfs', '/var/run/postgresql:rw,nosuid,nodev,noexec,size=16777216', '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=16777216',
+    '--mount', `type=bind,src=${secretsDir},dst=/run/edo-rbac-secrets,readonly`, '--env', 'POSTGRES_PASSWORD_FILE=/run/edo-rbac-secrets/bootstrap-password',
+    '--env', `POSTGRES_DB=${manifest.databaseName}`, '--env', 'POSTGRES_INITDB_ARGS=--auth-local=peer --auth-host=scram-sha-256', '--env', 'TZ=Asia/Shanghai',
+    manifest.image, '-c', 'shared_buffers=64MB', '-c', 'max_connections=20', '-c', 'log_min_error_statement=panic']);
   if (!/^[0-9a-f]{64}$/.test(manifest.containerID)) throw new Error('创建容器未返回准确 UUID');
   await checkpoint(); await containerIdentity();
   if (manifest.apiNetworkID) {
-    manifest.port = 3306;
+    manifest.port = 5432;
   } else {
-    const mapping = await mustDocker('target.loopback-mapping', ['inspect', '--format', '{{json (index .NetworkSettings.Ports "3306/tcp")}}', manifest.container]);
+    const mapping = await mustDocker('target.loopback-mapping', ['inspect', '--format', '{{json (index .NetworkSettings.Ports "5432/tcp")}}', manifest.containerID]);
     const ports = JSON.parse(mapping);
     if (!Array.isArray(ports) || ports.length !== 1 || ports[0].HostIp !== '127.0.0.1' || !/^\d{1,5}$/.test(ports[0].HostPort)) throw new Error('目标没有唯一 loopback 端口');
     manifest.port = Number(ports[0].HostPort);
@@ -254,23 +261,41 @@ async function createTarget() {
   await checkpoint();
   let ready = false;
   for (let attempt = 0; attempt < 90; attempt++) {
-    const result = await docker(['exec', '-i', manifest.container, 'mysql', '--defaults-extra-file=/run/edo-rbac-secrets/root.cnf', '--batch', '--skip-column-names'], 'SELECT 1;\n');
-    if (result.code === 0 && result.output.trim() === '1') { ready = true; break; }
+    // 初始化阶段只有临时 Unix 套接字。等最终服务开放 TCP 后再创建账号。
+    const result = await docker(['exec', manifest.containerID, 'pg_isready', '-q', '-h', '127.0.0.1', '-U', 'postgres', '-d', manifest.databaseName]);
+    if (result.code === 0) { ready = true; break; }
     await delay(1000);
   }
-  record('target.mysql-ready', ready); if (!ready) throw new Error('MySQL 初始化未完成');
-  const bootstrap = `CREATE DATABASE \`${manifest.databaseName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;\nCREATE USER '${targetSecret.runtimeUser}'@'%' IDENTIFIED BY '${targetSecret.runtimePassword}';\nGRANT SELECT, INSERT, UPDATE, CREATE ON \`${manifest.databaseName}\`.* TO '${targetSecret.runtimeUser}'@'%';\nCREATE USER '${targetSecret.verifierUser}'@'%' IDENTIFIED BY '${targetSecret.verifierPassword}';\nGRANT SELECT ON \`${manifest.databaseName}\`.* TO '${targetSecret.verifierUser}'@'%';\n`;
-  await mysql('root', bootstrap, 'target.bootstrap-only-database-and-grants');
+  record('target.postgres-ready', ready); if (!ready) throw new Error('PostgreSQL 初始化未完成');
+  const { runtimeUser, verifierUser, runtimePassword, verifierPassword } = targetSecret;
+  const bootstrap = `
+    REVOKE ALL ON DATABASE postgres, template1, ${manifest.databaseName} FROM PUBLIC;
+    REVOKE ALL ON SCHEMA public FROM PUBLIC;
+    CREATE ROLE ${runtimeUser} LOGIN PASSWORD '${runtimePassword}';
+    CREATE ROLE ${verifierUser} LOGIN PASSWORD '${verifierPassword}';
+    GRANT CONNECT ON DATABASE ${manifest.databaseName} TO ${runtimeUser}, ${verifierUser};
+    GRANT USAGE, CREATE ON SCHEMA public TO ${runtimeUser};
+    GRANT USAGE ON SCHEMA public TO ${verifierUser};
+    ALTER DEFAULT PRIVILEGES FOR ROLE ${runtimeUser} IN SCHEMA public GRANT SELECT ON TABLES TO ${verifierUser};
+    ALTER ROLE ${verifierUser} SET default_transaction_read_only = on;
+  `;
+  await mustDocker('target.bootstrap-only-database-and-grants', psqlArgs(true), bootstrap);
+  const verified = await verifyQuery(`SELECT current_database() = '${manifest.databaseName}'
+    AND current_user = '${verifierUser}' AND current_setting('transaction_read_only') = 'on'
+    AND NOT has_schema_privilege('public', 'CREATE')
+    AND NOT has_database_privilege(current_database(), 'TEMPORARY');`, 'target.verify-readonly-login');
+  record('target.verifier-is-readonly', verified === 't');
+  if (verified !== 't') throw new Error('专库复核账号权限不符合要求');
   const body = databaseBody(true, 0);
   requireResult('target.normal-form-connectivity', await admin.request('POST', '/application-databases/test', { body }), 200, (data) => uuid(data?.database?.id));
   const saved = requireResult('target.register-project-database', await admin.request('POST', '/application-databases', { body }), 200, (data) => uuid(data?.database?.id) && data.database.project_id === manifest.projectID);
   manifest.databaseID = saved.database.id; manifest.databaseVersion = saved.database.version; manifest.created.push({ kind: 'database', id: saved.database.id }); manifest.targetReady = true; await checkpoint();
   await createShadowIdentities(); await snapshot('target.empty'); await checkContainerBaseline('target.other-containers-unchanged');
 }
-function databaseBody(active, version) { return { name: manifest.prefix, application_id: manifest.applicationID, environment_id: manifest.environmentID, driver: 'mysql', host: manifest.apiHost, port: manifest.port, database: manifest.databaseName, username: targetSecret.runtimeUser, password: targetSecret.runtimePassword, tls_mode: 'disable', is_active: active, expected_version: version }; }
+function databaseBody(active, version) { return { name: manifest.prefix, application_id: manifest.applicationID, environment_id: manifest.environmentID, driver: 'postgres', host: manifest.apiHost, port: manifest.port, database: manifest.databaseName, username: targetSecret.runtimeUser, password: targetSecret.runtimePassword, tls_mode: 'disable', is_active: active, expected_version: version }; }
 const shadowPermissions = {
-  executor: ['project.read', 'sql_change.read', 'sql_change.execute', 'application_database.read'],
-  self: ['project.read', 'sql_change.read', 'sql_change.create', 'sql_change.check', 'sql_change.review', 'application_database.read'],
+  executor: ['sql_change.read', 'sql_change.execute', 'application_database.read'],
+  self: ['sql_change.read', 'sql_change.create', 'sql_change.check', 'sql_change.review', 'application_database.read'],
 };
 async function createShadowIdentities() {
   for (const key of ['executor', 'self']) {
@@ -278,19 +303,23 @@ async function createShadowIdentities() {
     manifest.roles[key] = role.role.id; manifest.created.push({ kind: 'role', id: role.role.id }); await checkpoint();
     const credential = { username: `rs${Date.now().toString(36)}${randomBytes(3).toString('hex')}`, password: `${randomBytes(30).toString('base64url')}!a9` };
     targetSecret.shadow[key] = credential;
-    const user = requireResult(`shadow.user.${key}`, await admin.request('POST', '/users', { body: { ...credential, nickname: `${manifest.prefix}_${key}`, department_id: manifest.departmentID, role_ids: [] } }), 201, (data) => uuid(data?.user?.id));
+    const user = requireResult(`shadow.user.${key}`, await admin.request('POST', '/users', { body: { ...credential, nickname: `${manifest.prefix}_${key}`, department_id: manifest.departmentID, role_ids: [role.role.id] } }), 201, (data) => uuid(data?.user?.id));
     manifest.users[key] = user.user.id; manifest.created.push({ kind: 'user', id: user.user.id }); await checkpoint();
-    for (const project of key === 'executor' ? [manifest.projectID, manifest.otherProjectID] : [manifest.projectID]) requireResult(`shadow.member.${key}`, await admin.request('PUT', `/projects/${project}/members/${user.user.id}`, { body: { role_id: role.role.id } }), 204);
+    for (const project of key === 'executor' ? [manifest.projectID, manifest.otherProjectID] : [manifest.projectID]) requireResult(`shadow.member.${key}`, await admin.request('PUT', `/projects/${project}/members/${user.user.id}`), 204);
   }
 }
 async function shadowClient(key) { const client = new Client(`shadow-${key}`, targetSecret.shadow[key], manifest.users[key]); clients.push(client); await client.login(); return client; }
 async function snapshot(id) {
   await containerIdentity();
-  const names = (await mysql('verifier', `SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '${manifest.databaseName}' ORDER BY TABLE_NAME;\n`, `${id}.table-list`)).split('\n').filter(Boolean);
+  const names = (await verifyQuery("SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = 'public' ORDER BY tablename;", `${id}.table-list`)).split('\n').filter(Boolean);
   const allowed = [manifest.tableName, 'edo_sql_change_receipts', 'edo_sql_change_versions'];
   if (names.some((name) => !allowed.includes(name))) throw new Error('专库出现不属于预期流程的表');
   const counts = {};
-  for (const name of names) { const value = await mysql('verifier', `SELECT COUNT(*) FROM \`${manifest.databaseName}\`.\`${name}\`;\n`, `${id}.count`); if (!/^\d+$/.test(value)) throw new Error('只读核验未返回有效计数'); counts[name] = Number(value); }
+  for (const name of names) {
+    const value = await verifyQuery(`SELECT COUNT(*) FROM public."${name}";`, `${id}.count`);
+    if (!/^\d+$/.test(value)) throw new Error('只读核验未返回有效计数');
+    counts[name] = Number(value);
+  }
   return { tables: names, counts };
 }
 async function unchanged(id, action) {
@@ -403,8 +432,8 @@ async function execute() {
 async function verify() {
   if (!uuid(manifest.executionID) || !/^[0-9a-f]{64}$/.test(manifest.digest)) throw new Error('没有真实执行 UUID 与摘要');
   const state = await snapshot('verify.external-state');
-  const matched = await mysql('verifier', `SELECT COUNT(*) FROM \`${manifest.databaseName}\`.\`${manifest.tableName}\` WHERE id = 1 AND marker = '${manifest.marker}';\n`, 'verify.real-record');
-  const receipt = await mysql('verifier', `SELECT COUNT(*) FROM \`${manifest.databaseName}\`.edo_sql_change_receipts WHERE execution_id = '${manifest.executionID}' AND digest = '${manifest.digest}' AND state = 'succeeded';\n`, 'verify.real-execution-receipt');
+  const matched = await verifyQuery(`SELECT COUNT(*) FROM public."${manifest.tableName}" WHERE id = 1 AND marker = '${manifest.marker}';`, 'verify.real-record');
+  const receipt = await verifyQuery(`SELECT COUNT(*) FROM public.edo_sql_change_receipts WHERE execution_id = '${manifest.executionID}' AND digest = '${manifest.digest}' AND state = 'succeeded';`, 'verify.real-execution-receipt');
   record('verify.only-reviewed-record-and-receipt', state.counts[manifest.tableName] === 1 && state.counts.edo_sql_change_receipts === 1 && matched === '1' && receipt === '1');
   report.externalState = { ...state, matchedRecordCount: Number(matched), matchedReceiptCount: Number(receipt), containerID: manifest.containerID, targetHost: manifest.apiHost, targetPort: manifest.port };
   for (const key of ['sql_requester', 'dba_reviewer', 'dba_executor']) { const value = await detail(roles[key]); record(`verify.${key}.sees-same-success`, value.change.status === 'succeeded' && value.reviews.length === 1 && value.executions.length === 1); }
@@ -416,7 +445,7 @@ async function cleanup() {
   await checkpoint();
   if (manifest.databaseID) {
     const result = requireResult('cleanup.current-database', await admin.request('GET', '/application-databases'), 200, (data) => Array.isArray(data?.databases));
-    const current = result.databases.find((item) => item.id === manifest.databaseID && item.project_id === manifest.projectID && item.application_id === manifest.applicationID && item.environment_id === manifest.environmentID && item.name === manifest.prefix && item.database === manifest.databaseName && item.host === manifest.apiHost && item.port === manifest.port && typeof item.is_active === 'boolean' && Number.isSafeInteger(item.version) && item.version > 0);
+    const current = result.databases.find((item) => item.id === manifest.databaseID && item.project_id === manifest.projectID && item.application_id === manifest.applicationID && item.environment_id === manifest.environmentID && item.name === manifest.prefix && item.driver === 'postgres' && item.username === targetSecret.runtimeUser && item.database === manifest.databaseName && item.host === manifest.apiHost && item.port === manifest.port && typeof item.is_active === 'boolean' && Number.isSafeInteger(item.version) && item.version > 0);
     if (!current) throw new Error('无法确认专属目标配置');
     if (current.is_active) {
       let running = false;

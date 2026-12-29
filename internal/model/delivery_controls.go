@@ -122,6 +122,8 @@ type EnvironmentReleasePolicy struct {
 
 func (EnvironmentReleasePolicy) TableName() string { return "environment_release_policies" }
 
+const ApplicationDatabaseDriver = "postgres"
+
 type ApplicationDatabase struct {
 	RowID         uint64         `gorm:"column:id;primaryKey;autoIncrement" json:"row_id"`
 	ID            string         `gorm:"column:uuid;type:varchar(36);not null;uniqueIndex" json:"id"`

@@ -306,9 +306,9 @@ func runLegacyImport(ctx context.Context, cfg config.Config, logger *slog.Logger
 	if sourceDriver == "" || sourceDSN == "" {
 		return errors.New("请通过 EDO_LEGACY_DATABASE_DRIVER 和 EDO_LEGACY_DATABASE_DSN 配置只读来源数据库")
 	}
-	if sourceDriver != "postgres" && sourceDriver != "mysql" {
+	if sourceDriver != "postgres" {
 		logger.Error("不支持旧数据来源类型", "operation", "legacy_import_source_driver")
-		return errors.New("旧数据来源仅支持 PostgreSQL 和 MySQL")
+		return errors.New("旧数据来源仅支持 PostgreSQL")
 	}
 	if sameDatabase(sourceDriver, sourceDSN, cfg.Database.Driver, cfg.Database.DSN) {
 		return errors.New("旧数据来源数据库不能与 EDO 目标数据库相同")

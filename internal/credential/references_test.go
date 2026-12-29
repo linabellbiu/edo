@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -38,50 +37,40 @@ func TestReferenceLockFailureRollsBackWithoutContinuing(t *testing.T) {
 	}
 }
 
-func TestReferenceChecksUseCurrentRowReadAcrossDialects(t *testing.T) {
-	for _, dialect := range []string{"postgres", "mysql"} {
-		t.Run(dialect, func(t *testing.T) {
-			var actual string
-			conn, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherFunc(func(_, query string) error { actual = query; return nil })))
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if err := mock.ExpectationsWereMet(); err != nil {
-					t.Error(err)
-				}
-				mock.ExpectClose()
-				if err := conn.Close(); err != nil {
-					t.Error(err)
-				}
-			})
-			var driver gorm.Dialector
-			switch dialect {
-			case "postgres":
-				driver = postgres.New(postgres.Config{Conn: conn})
-			case "mysql":
-				driver = mysql.New(mysql.Config{Conn: conn, SkipInitializeWithVersion: true})
-			}
-			db, err := gorm.Open(driver, &gorm.Config{DisableAutomaticPing: true, Logger: logger.Default.LogMode(logger.Silent)})
-			if err != nil {
-				t.Fatal(err)
-			}
-			query := mock.ExpectQuery("current-reference-read")
-			query.WithArgs("selected", "selected", "department", 1)
-			query.WillReturnRows(sqlmock.NewRows([]string{"uuid"}).AddRow("repo"))
-			used, err := ReferencesInUse(db, []string{"selected"}, "department")
-			upper := strings.ToUpper(actual)
-			if err != nil || !used || strings.Contains(upper, "COUNT(") || !strings.Contains(upper, "LIMIT") || strings.Contains(upper, "PROJECT_ID") {
-				t.Fatalf("引用查询不是有界当前行读取: dialect=%s used=%t sql=%q err=%v", dialect, used, actual, err)
-			}
-			if !strings.Contains(upper, "FOR UPDATE") {
-				t.Fatalf("方言锁语句错误: dialect=%s sql=%q", dialect, actual)
-			}
-			for _, predicate := range []string{`(?i)\bdeleted_at\s+IS\s+NULL`, `(?i)\bcredential_id\s+IN\s*\(`, `(?i)\bOR\s+api_credential_id\s+IN\s*\(`, `(?i)\bAND\s+department_id\s*=`} {
-				if !regexp.MustCompile(predicate).MatchString(actual) {
-					t.Fatalf("引用当前读缺少准确过滤条件: dialect=%s predicate=%q sql=%q", dialect, predicate, actual)
-				}
-			}
-		})
+func TestReferenceChecksUseCurrentRowRead(t *testing.T) {
+	var actual string
+	conn, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherFunc(func(_, query string) error { actual = query; return nil })))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Error(err)
+		}
+		mock.ExpectClose()
+		if err := conn.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	driver := postgres.New(postgres.Config{Conn: conn})
+	db, err := gorm.Open(driver, &gorm.Config{DisableAutomaticPing: true, Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := mock.ExpectQuery("current-reference-read")
+	query.WithArgs("selected", "selected", "department", 1)
+	query.WillReturnRows(sqlmock.NewRows([]string{"uuid"}).AddRow("repo"))
+	used, err := ReferencesInUse(db, []string{"selected"}, "department")
+	upper := strings.ToUpper(actual)
+	if err != nil || !used || strings.Contains(upper, "COUNT(") || !strings.Contains(upper, "LIMIT") || strings.Contains(upper, "PROJECT_ID") {
+		t.Fatalf("引用查询不是有界当前行读取: used=%t sql=%q err=%v", used, actual, err)
+	}
+	if !strings.Contains(upper, "FOR UPDATE") {
+		t.Fatalf("方言锁语句错误: sql=%q", actual)
+	}
+	for _, predicate := range []string{`(?i)\bdeleted_at\s+IS\s+NULL`, `(?i)\bcredential_id\s+IN\s*\(`, `(?i)\bOR\s+api_credential_id\s+IN\s*\(`, `(?i)\bAND\s+department_id\s*=`} {
+		if !regexp.MustCompile(predicate).MatchString(actual) {
+			t.Fatalf("引用当前读缺少准确过滤条件: predicate=%q sql=%q", predicate, actual)
+		}
 	}
 }

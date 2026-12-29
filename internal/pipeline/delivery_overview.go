@@ -68,7 +68,7 @@ func (s *Service) runOverview(ctx context.Context, window deliverymetrics.Window
 	}
 	// 执行批次跨天失败时只计在最后一天，数据库端分组避免读取全部运行记录。
 	executions := failed().Where("release_plan_execution_id <> ''").
-		Select("MAX(" + deliverymetrics.DaySQL(db) + ") AS day_key").Group("release_plan_execution_id")
+		Select("MAX(" + deliverymetrics.DaySQL + ") AS day_key").Group("release_plan_execution_id")
 	var counts []struct {
 		DayKey string
 		Total  int64
@@ -83,7 +83,7 @@ func (s *Service) runOverview(ctx context.Context, window deliverymetrics.Window
 		}
 	}
 	if err := failed().Where("release_plan_execution_id = '' OR release_plan_execution_id IS NULL").
-		Select(deliverymetrics.DaySQL(db) + " AS day_key, COUNT(*) AS total").Group("day_key").Find(&counts).Error; err != nil {
+		Select(deliverymetrics.DaySQL + " AS day_key, COUNT(*) AS total").Group("day_key").Find(&counts).Error; err != nil {
 		return fail(err)
 	}
 	for _, row := range counts {

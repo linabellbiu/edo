@@ -8,8 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"gorm.io/datatypes"
-
 	"edo/internal/model"
 )
 
@@ -112,10 +110,10 @@ func (s *Service) runHostOperation(ctx context.Context, record *model.K3sInstall
 		}
 		writeCtx, stop := context.WithTimeout(ctx, 5*time.Second)
 		defer stop()
-		if err := s.persistProgressContext(writeCtx, record, map[string]any{"hosts": datatypes.JSON(encoded), "logs": logs}); err != nil {
+		if err := s.persistProgressContext(writeCtx, record, map[string]any{"hosts": json.RawMessage(encoded), "logs": logs}); err != nil {
 			return err
 		}
-		hosts[index], record.Hosts, record.Logs = host, datatypes.JSON(encoded), logs
+		hosts[index], record.Hosts, record.Logs = host, json.RawMessage(encoded), logs
 		dirty, lastFlush = false, time.Now()
 		return nil
 	}}

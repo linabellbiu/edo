@@ -1,5 +1,5 @@
 # docker compose up -d 直接拉取已发布的 EDO。源码构建使用 docker-compose-build.yaml。
-# Web 与 Go API 独立运行，默认 PostgreSQL；数据库使用 Docker 卷，业务文件与密钥保存在 data。
+# Web 与 Go API 独立运行。数据库仅支持 PostgreSQL，内置实例使用 Docker 卷，业务文件与密钥保存在 data。
 # EDO、依赖和构建器由 Docker 选择本机架构。流水线构建的应用镜像可单独选择目标平台。
 name: edo
 

@@ -30,19 +30,14 @@ func Open(ctx context.Context, cfg config.Database, logger *slog.Logger) (*gorm.
 	return openWithDialector(ctx, cfg, logger, dialector, pool)
 }
 
-// PostgreSQL 的池由 EDO 创建；其他方言仍由 GORM 初始化，失败时统一释放。
+// 连接池由 EDO 创建，初始化失败时统一释放。
 func openWithDialector(ctx context.Context, cfg config.Database, logger *slog.Logger, dialector gorm.Dialector, pool *sql.DB) (db *gorm.DB, resultErr error) {
 	defer func() {
 		if resultErr == nil {
 			return
 		}
-		if pool == nil && db != nil {
-			pool, _ = db.DB()
-		}
-		if pool != nil {
-			if err := pool.Close(); err != nil {
-				logConnectionFailure(ctx, logger, "database_close_failed_open", cfg.Driver, err)
-			}
+		if err := pool.Close(); err != nil {
+			logConnectionFailure(ctx, logger, "database_close_failed_open", cfg.Driver, err)
 		}
 		db = nil
 	}()
@@ -58,10 +53,8 @@ func openWithDialector(ctx context.Context, cfg config.Database, logger *slog.Lo
 	)
 	var err error
 	ormConfig := &gorm.Config{Logger: gormLog, TranslateError: true, DisableAutomaticPing: true}
-	if cfg.Driver == "postgres" {
-		// pgx 按微秒写入时间，保证自动时间戳在写入和读回时生成相同的运行快照键。
-		ormConfig.NowFunc = func() time.Time { return time.Now().Truncate(time.Microsecond) }
-	}
+	// pgx 按微秒写入时间，保证自动时间戳在写入和读回时生成相同的运行快照键。
+	ormConfig.NowFunc = func() time.Time { return time.Now().Truncate(time.Microsecond) }
 	// 先设置连接池再做唯一一次有界 Ping，避免 GORM 使用 Background 连接。
 	db, err = gorm.Open(dialector, ormConfig)
 	if err != nil {
@@ -73,19 +66,13 @@ func openWithDialector(ctx context.Context, cfg config.Database, logger *slog.Lo
 		return db, errors.New("数据库初始化失败，请检查服务日志")
 	}
 
-	sqlDB, err := db.DB()
-	if err != nil {
-		logConnectionFailure(ctx, logger, "database_pool", cfg.Driver, err)
-		return db, errors.New("数据库连接池初始化失败，请检查服务日志")
-	}
-	pool = sqlDB
-	sqlDB.SetMaxOpenConns(cfg.MaxOpenConns)
-	sqlDB.SetMaxIdleConns(cfg.MaxIdleConns)
-	sqlDB.SetConnMaxLifetime(cfg.ConnMaxLifetime)
+	pool.SetMaxOpenConns(cfg.MaxOpenConns)
+	pool.SetMaxIdleConns(cfg.MaxIdleConns)
+	pool.SetConnMaxLifetime(cfg.ConnMaxLifetime)
 
 	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if err := sqlDB.PingContext(pingCtx); err != nil {
+	if err := pool.PingContext(pingCtx); err != nil {
 		logConnectionFailure(ctx, logger, "database_ping", cfg.Driver, err)
 		return db, errors.New("数据库连接检查失败，请检查数据库配置和服务状态")
 	}
@@ -101,18 +88,14 @@ func Close(db *gorm.DB) error {
 }
 
 func makeDialector(cfg config.Database) (gorm.Dialector, *sql.DB, error) {
-	switch cfg.Driver {
-	case "postgres":
-		return postgresDialector(cfg.DSN)
-	case "mysql":
-		return mysqlDialector(cfg.DSN)
-	default:
-		return nil, nil, errors.New("不支持的数据库驱动")
+	if cfg.Driver != "postgres" {
+		return nil, nil, errors.New("仅支持 PostgreSQL 数据库")
 	}
+	return postgresDialector(cfg.DSN)
 }
 
 func logConnectionFailure(ctx context.Context, logger *slog.Logger, operation, driver string, err error) {
-	if driver != "postgres" && driver != "mysql" {
+	if driver != "postgres" {
 		driver = "invalid"
 	}
 	// 驱动解析错误及其 cause 可能含完整 DSN；只记录原错误类型和安全分类。

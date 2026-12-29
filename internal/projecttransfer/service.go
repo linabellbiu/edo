@@ -136,7 +136,7 @@ func (s *Service) run(ctx context.Context, source string, input Input, commit bo
 		neutral := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: actor.UserID, AllDepartments: true})
 		var options []*sql.TxOptions
 		if commit {
-			// MySQL 默认的一致性快照会隐藏等待行锁期间的新引用，提交必须读取锁后现状。
+			// 提交时以获取行锁后的最新引用为准。
 			options = append(options, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 		}
 		err = s.db.WithContext(neutral).Transaction(func(tx *gorm.DB) error {

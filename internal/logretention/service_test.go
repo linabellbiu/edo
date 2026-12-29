@@ -3,14 +3,13 @@ package logretention
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"testing"
 	"time"
 
 	"edo/internal/testutil"
-
-	"gorm.io/datatypes"
 
 	"edo/internal/configuration"
 	"edo/internal/database"
@@ -46,8 +45,8 @@ func TestCleanupUsesIndependentRetentionWindows(t *testing.T) {
 		t.Fatal(err)
 	}
 	audits := []model.AuditLog{
-		{ID: "old", Action: "test", ResourceType: "test", Result: model.AuditSucceeded, Metadata: datatypes.JSON(`{}`), CreatedAt: now.AddDate(0, 0, -181)},
-		{ID: "new", Action: "test", ResourceType: "test", Result: model.AuditSucceeded, Metadata: datatypes.JSON(`{}`), CreatedAt: now.AddDate(0, 0, -2)},
+		{ID: "old", Action: "test", ResourceType: "test", Result: model.AuditSucceeded, Metadata: json.RawMessage(`{}`), CreatedAt: now.AddDate(0, 0, -181)},
+		{ID: "new", Action: "test", ResourceType: "test", Result: model.AuditSucceeded, Metadata: json.RawMessage(`{}`), CreatedAt: now.AddDate(0, 0, -2)},
 	}
 	if err := db.Create(&audits).Error; err != nil {
 		t.Fatal(err)

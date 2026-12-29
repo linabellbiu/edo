@@ -58,7 +58,7 @@ func TestSQLAndSecurityToolsProduceFixedCommands(t *testing.T) {
 			t.Fatal("检查命令或门槛没有固定")
 		}
 	}
-	node := model.WorkflowNode{Type: model.WorkflowNodeShell, Config: model.WorkflowNodeConfig{Check: &model.WorkflowCheckConfig{Tool: "sqlfluff", Dialect: "mysql", Path: "../outside"}}}
+	node := model.WorkflowNode{Type: model.WorkflowNodeShell, Config: model.WorkflowNodeConfig{Check: &model.WorkflowCheckConfig{Tool: "sqlfluff", Dialect: "postgres", Path: "../outside"}}}
 	if err := PrepareCheck(&node); !errors.Is(err, ErrInvalidCheck) {
 		t.Fatal("检查路径越界被接受")
 	}

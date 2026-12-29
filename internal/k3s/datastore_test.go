@@ -46,6 +46,7 @@ func TestDatastoreRejectsInvalidSelectionAndMergedConflicts(t *testing.T) {
 		options                                  map[string]any
 	}{
 		{name: "未知类型", datastore: "mysql"},
+		{name: "不支持的外部连接", overrides: "server:\n  datastore-endpoint: mysql://user:private-test-secret@db.invalid/k3s\n"},
 		{name: "加入节点", datastore: "etcd", action: "join"},
 		{name: "k3d", datastore: "sqlite", mode: "k3d"},
 		{name: "SQLite 冲突", datastore: "sqlite", options: map[string]any{"cluster-init": true}},

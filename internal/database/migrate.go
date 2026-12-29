@@ -500,7 +500,7 @@ func migrateGitCredentialScopes(tx *gorm.DB) error {
 	if err := addColumns(tx, credential, []string{"ProjectID"}); err != nil {
 		return fmt.Errorf("添加令牌所属项目失败: %w", err)
 	}
-	// 先建新索引再删除旧索引，允许 MySQL 中断后从任意一步继续。
+	// 先建新索引再删除旧索引，始终保留唯一约束。
 	if err := addIndexes(tx, credential, []string{"ux_git_credentials_scope_name"}); err != nil {
 		return fmt.Errorf("设置令牌范围名称约束失败: %w", err)
 	}
@@ -578,8 +578,7 @@ var departmentScopedUniqueIndexes = []departmentScopedUniqueIndex{
 }
 
 // migrateDepartmentScopedUniqueIndexes 把部门资源的业务唯一标识从全局唯一收紧为部门内唯一。
-// 三个阶段不能调换：先验证全部数据，避免 MySQL 的非事务 DDL 留下半套结构；再创建新索引；
-// 最后才删除旧全局索引，确保升级过程中始终至少有一层唯一约束。
+// 先验证全部数据并创建新索引，最后删除旧全局索引，确保始终保留唯一约束。
 func migrateDepartmentScopedUniqueIndexes(tx *gorm.DB) error {
 	for _, item := range departmentScopedUniqueIndexes {
 		if !tx.Migrator().HasTable(item.model) || tx.Migrator().HasIndex(item.model, item.newIndex) {
@@ -609,8 +608,6 @@ func migrateDepartmentScopedUniqueIndexes(tx *gorm.DB) error {
 		if !tx.Migrator().HasTable(item.model) || tx.Migrator().HasIndex(item.model, item.newIndex) {
 			continue
 		}
-		// 使用模型中显式命名的组合索引，让 GORM 为 PostgreSQL 和 MySQL
-		// 分别生成正确的标识符引用与建索引语句。
 		if err := tx.Migrator().CreateIndex(item.model, item.newIndex); err != nil {
 			return fmt.Errorf("创建%s部门唯一索引失败: %w", item.description, err)
 		}
@@ -875,9 +872,7 @@ func migrateApplicationWorkflowsOneToMany(tx *gorm.DB) error {
 			return err
 		}
 	}
-	// MySQL 的 DDL 会隐式提交事务，DropTable 后 AutoMigrate 仍可能根据迁移事务
-	// 的旧元数据快照判断表存在，继而探测一个已经删除的表。两张表本就需要完整
-	// 重建，因此直接按依赖顺序 CreateTable，避免再次执行存在性判断。
+	// 两张表需要完整重建，按依赖顺序创建。
 	if err := tx.Migrator().CreateTable(&model.ReleaseWorkflow{}); err != nil {
 		return fmt.Errorf("创建应用流水线表失败: %w", err)
 	}
@@ -1001,8 +996,7 @@ func migrateBuildExecutionConfig(tx *gorm.DB) error {
 	return tx.AutoMigrate(&model.BuildPlan{})
 }
 
-// addBackfilledNotNullColumn 使用“先允许 NULL、回填历史行、再收紧约束”的顺序，
-// 同时兼容 PostgreSQL ALTER COLUMN 和 MySQL MODIFY COLUMN。
+// addBackfilledNotNullColumn 使用“先允许 NULL、回填历史行、再收紧约束”的顺序。
 // 正式结构不保留数据库默认值，后续零值仍由 Go 显式写入。
 func addBackfilledNotNullColumn(
 	tx *gorm.DB,
@@ -1067,8 +1061,7 @@ func physicalColumnExists(tx *gorm.DB, value any, column string) (bool, error) {
 }
 
 func migrateRepositoryAPICredential(tx *gorm.DB) error {
-	// 历史仓库默认不绑定平台 API Token；NULL 同时表达“公开 API 匿名访问”和
-	// “Token 克隆复用自身 Token”，不需要跨数据库不一致的字符串默认值。
+	// 历史仓库默认不绑定平台 API Token。NULL 表示匿名访问公开 API 或复用克隆令牌。
 	if err := addColumns(tx, &model.GitRepository{}, []string{"APICredentialID"}); err != nil {
 		return err
 	}
@@ -1076,8 +1069,7 @@ func migrateRepositoryAPICredential(tx *gorm.DB) error {
 }
 
 func migrateDeploymentPlanLifecycle(tx *gorm.DB) error {
-	// deleted_at 保持 NULL 表示可见方案；不为历史行制造删除时间，也不为
-	// PostgreSQL 或 MySQL 的时间列配置字面量默认值。
+	// 历史方案的 deleted_at 保持 NULL，继续可见。
 	if err := addColumns(tx, &model.DeploymentPlan{}, []string{"DeletedAt"}); err != nil {
 		return err
 	}
@@ -1085,8 +1077,7 @@ func migrateDeploymentPlanLifecycle(tx *gorm.DB) error {
 }
 
 func migrateDeploymentIdempotency(tx *gorm.DB) error {
-	// 历史发布及非流水线发布保持 NULL；PostgreSQL 和 MySQL 的唯一索引
-	// 都允许多条 NULL，因此无需制造无法追溯的历史幂等标识。
+	// PostgreSQL 唯一索引允许多条 NULL，历史发布及非流水线发布无需补写幂等标识。
 	if err := addColumns(tx, &model.DeploymentRecord{}, []string{"IdempotencyKey"}); err != nil {
 		return err
 	}
@@ -1154,7 +1145,7 @@ func migrateStructuredWorkflows(tx *gorm.DB) error {
 	if err := tx.Migrator().DropTable(&model.ReleaseWorkflowTemplate{}); err != nil {
 		return fmt.Errorf("删除旧流水线方案定义失败: %w", err)
 	}
-	// MySQL 的 DDL 会隐式提交事务。先完成表替换，再修改应用行，避免在同一连接上
+	// 先完成表替换，再修改应用行，避免在同一连接上
 	// 持有 applications 行锁时获取关联表的元数据锁。
 	if tx.Migrator().HasTable(&model.Application{}) && tx.Migrator().HasColumn(&model.Application{}, "WorkflowTemplateID") {
 		if err := tx.Unscoped().Model(&model.Application{}).Where("workflow_template_id <> ''").Update("workflow_template_id", "").Error; err != nil {
@@ -1461,31 +1452,15 @@ func migrateLegacyDeploymentEnvironmentColumns(tx *gorm.DB) error {
 func migrateDockerSSHCredentialColumn(tx *gorm.DB) error {
 	const column = "ssh_credential_ciphertext"
 	if !tx.Migrator().HasColumn(&model.DockerEndpoint{}, column) {
-		switch tx.Dialector.Name() {
-		case "mysql", "postgres":
-			// 先允许 NULL，避免已有连接记录导致新增非空列失败，随后统一回填并收紧约束。
-			if err := tx.Exec("ALTER TABLE docker_endpoints ADD COLUMN ssh_credential_ciphertext text NULL").Error; err != nil {
-				return err
-			}
-		default:
-			return tx.Migrator().AddColumn(&model.DockerEndpoint{}, "SSHCredentialCiphertext")
-		}
-	}
-
-	switch tx.Dialector.Name() {
-	case "mysql":
-		if err := tx.Exec("UPDATE docker_endpoints SET ssh_credential_ciphertext = '' WHERE ssh_credential_ciphertext IS NULL").Error; err != nil {
+		// 先允许 NULL，避免已有连接记录导致新增非空列失败，随后统一回填并收紧约束。
+		if err := tx.Exec("ALTER TABLE docker_endpoints ADD COLUMN ssh_credential_ciphertext text NULL").Error; err != nil {
 			return err
 		}
-		return tx.Exec("ALTER TABLE docker_endpoints MODIFY COLUMN ssh_credential_ciphertext text NOT NULL").Error
-	case "postgres":
-		if err := tx.Exec("UPDATE docker_endpoints SET ssh_credential_ciphertext = '' WHERE ssh_credential_ciphertext IS NULL").Error; err != nil {
-			return err
-		}
-		return tx.Exec("ALTER TABLE docker_endpoints ALTER COLUMN ssh_credential_ciphertext SET NOT NULL").Error
-	default:
-		return nil
 	}
+	if err := tx.Exec("UPDATE docker_endpoints SET ssh_credential_ciphertext = '' WHERE ssh_credential_ciphertext IS NULL").Error; err != nil {
+		return err
+	}
+	return tx.Exec("ALTER TABLE docker_endpoints ALTER COLUMN ssh_credential_ciphertext SET NOT NULL").Error
 }
 
 func migrateReleasePlanning(tx *gorm.DB) error {

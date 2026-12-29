@@ -36,8 +36,6 @@
 按[测试指南](../testing.md)配置独立 PostgreSQL 测试库，并准备好 Docker Compose 和 `alpine:3.22` 镜像后，可单独运行新增测试。容器使用独立项目名和临时目录，测试结束后清理。
 
 ```sh
-EDO_TEST_BUSINESS_DRIVER=postgres EDO_TEST_DOCKER_INTEGRATION=1 \
+EDO_TEST_DOCKER_INTEGRATION=1 \
   go test -count=1 -timeout=8m ./internal/httpapi ./internal/pipeline -run '^TestAppConfig'
 ```
-
-切换 MySQL 验收时，使用专用测试实例，将驱动改为 `mysql` 并通过 `EDO_TEST_MYSQL_ADMIN_DSN` 提供测试连接。测试框架为每个用例创建并清理独立数据库。

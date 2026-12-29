@@ -128,11 +128,7 @@ func (s *Service) ExecuteMigration(ctx context.Context, run model.PipelineRun, n
 		return s.failure(ctx, "database_migration_connect", err, ErrDatabaseConnect)
 	}
 	defer db.Close()
-	dialect := goose.DialectMySQL
-	if target.Driver == "postgres" {
-		dialect = goose.DialectPostgres
-	}
-	provider, err := goose.NewProvider(dialect, db, files, goose.WithDisableGlobalRegistry(true), goose.WithTableName("edo_schema_version"), goose.WithLogger(migrationLogger{}))
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, files, goose.WithDisableGlobalRegistry(true), goose.WithTableName("edo_schema_version"), goose.WithLogger(migrationLogger{}))
 	if err != nil {
 		return s.failure(ctx, "database_migration_prepare", err, ErrMigrationChanged)
 	}

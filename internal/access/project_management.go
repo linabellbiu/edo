@@ -59,8 +59,7 @@ func lockProjectMembers(tx *gorm.DB, id string) (*model.Project, error) {
 	if err := lockDefaultProjectMembership(tx); err != nil {
 		return nil, err
 	}
-	// 与回滚任务相同，先取得写锁再读取授权。MySQL/PostgreSQL 锁定此项目行，
-	// 锁定项目行并保留原更新时间。
+	// 先锁定项目行再读取授权，保留原更新时间。
 	if err := tx.Model(&model.Project{}).Where("uuid = ?", id).
 		UpdateColumn("updated_at", gorm.Expr("updated_at")).Error; err != nil {
 		return nil, fmt.Errorf("锁定项目成员配置失败: %w", err)

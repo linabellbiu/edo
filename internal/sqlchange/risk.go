@@ -6,7 +6,7 @@ import (
 )
 
 // 风险规则作用于 SQLFluff 的语法树，不能用关键词搜索猜测 SQL 含义。
-func reviewSQLTree(raw []byte, driver string) (CheckResult, error) {
+func reviewSQLTree(raw []byte) (CheckResult, error) {
 	var files []struct {
 		Segments map[string]any `json:"segments"`
 	}
@@ -58,9 +58,9 @@ func reviewSQLTree(raw []byte, driver string) (CheckResult, error) {
 							}
 						}
 					}
-					if dots >= 2 || driver == "mysql" && dots > 0 {
+					if dots >= 2 {
 						unsupported = true
-						add("EDO_DATABASE_SCOPE", "error", "只支持当前目标数据库内的对象；MySQL 请省略库名前缀，PostgreSQL 可保留当前库的 schema 前缀")
+						add("EDO_DATABASE_SCOPE", "error", "只支持当前目标数据库内的对象，可保留当前库的 schema 前缀")
 					}
 				}
 				if kind == "statement" {

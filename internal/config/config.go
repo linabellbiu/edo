@@ -206,7 +206,7 @@ func Load() (Config, error) {
 			dir = "data"
 		}
 		if _, err := os.Lstat(filepath.Join(dir, "edo.db")); err == nil {
-			return Config{}, errors.New("检测到旧数据库文件，请先迁移数据并配置 PostgreSQL 或 MySQL 连接")
+			return Config{}, errors.New("检测到旧数据库文件，请先迁移数据并配置 PostgreSQL 连接")
 		} else if !errors.Is(err, os.ErrNotExist) {
 			slog.Error("检查旧数据库文件失败", "operation", "database_legacy_check", "err", err)
 			return Config{}, errors.New("无法检查原数据库，请核对数据目录权限")
@@ -319,10 +319,8 @@ func rejectExplicitEmptyValues(values map[string]string, keys ...string) error {
 }
 
 func (c Config) Validate() error {
-	switch c.Database.Driver {
-	case "postgres", "mysql":
-	default:
-		return errors.New("数据库仅支持 PostgreSQL 和 MySQL")
+	if c.Database.Driver != "postgres" {
+		return errors.New("数据库仅支持 PostgreSQL")
 	}
 	if strings.TrimSpace(c.Database.DSN) == "" {
 		return errors.New("数据库连接配置不能为空")

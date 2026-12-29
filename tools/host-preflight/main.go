@@ -230,10 +230,8 @@ func readConfiguration(o options) (config.Database, string, error) {
 	if cfg.DSN == "" {
 		return cfg, "", errors.New("缺少数据库连接配置")
 	}
-	switch cfg.Driver {
-	case "postgres", "mysql":
-	default:
-		return cfg, "", errors.New("数据库类型无效")
+	if cfg.Driver != "postgres" {
+		return cfg, "", errors.New("数据库仅支持 PostgreSQL")
 	}
 	return cfg, values["EDO_SECRETS_KEY"], nil
 }

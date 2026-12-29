@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
 	"edo/internal/database"
@@ -24,7 +23,7 @@ func seedUninstallConnection(t *testing.T, f fixture, source *Plan) model.Kubern
 		&model.HostCapability{HostID: f.host.ID, Kind: model.HostCapabilityKubernetes, RuntimeID: cluster.ID, CreatedAt: now, UpdatedAt: now},
 		&model.HostCapability{HostID: f.host.ID, Kind: model.HostCapabilityDocker, RuntimeID: uuid.NewString(), CreatedAt: now, UpdatedAt: now},
 		&model.KubernetesRBACPolicy{ID: uuid.NewString(), ClusterID: cluster.ID, ProjectID: cluster.ProjectID, DepartmentID: cluster.DepartmentID, UpdatedAt: now},
-		&model.KubernetesRoleGrant{ID: uuid.NewString(), ClusterID: cluster.ID, ProjectID: cluster.ProjectID, DepartmentID: cluster.DepartmentID, RoleID: uuid.NewString(), Permissions: datatypes.JSON(`[]`), CreatedAt: now, UpdatedAt: now},
+		&model.KubernetesRoleGrant{ID: uuid.NewString(), ClusterID: cluster.ID, ProjectID: cluster.ProjectID, DepartmentID: cluster.DepartmentID, RoleID: uuid.NewString(), Permissions: json.RawMessage(`[]`), CreatedAt: now, UpdatedAt: now},
 		&model.KubernetesRBACSubject{ID: uuid.NewString(), ClusterID: cluster.ID, ProjectID: cluster.ProjectID, DepartmentID: cluster.DepartmentID, UserID: f.actor.ID, UpdatedAt: now},
 	} {
 		if err := f.db.Create(value).Error; err != nil {
@@ -193,7 +192,7 @@ func completedLegacyUninstall(t *testing.T, f fixture, source *Plan) *Plan {
 		t.Fatal(err)
 	}
 	hosts, _ := json.Marshal([]Host{{ID: f.host.ID, Role: "server", Status: "succeeded", Stage: "uninstall_verify"}})
-	if err := f.db.Model(&record).Updates(map[string]any{"status": "succeeded", "finished_at": time.Now().UTC(), "hosts": datatypes.JSON(hosts), "input_ciphertext": ciphertext}).Error; err != nil {
+	if err := f.db.Model(&record).Updates(map[string]any{"status": "succeeded", "finished_at": time.Now().UTC(), "hosts": json.RawMessage(hosts), "input_ciphertext": ciphertext}).Error; err != nil {
 		t.Fatal(err)
 	}
 	return plan

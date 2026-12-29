@@ -655,7 +655,7 @@ func TestSQLChangeLogicalSubjectsAndEncryptedReportBounds(t *testing.T) {
 				t.Fatal(err)
 			}
 			if len(revision.CheckReport) > 65535 {
-				t.Fatal("加密报告超过 MySQL TEXT 容量")
+				t.Fatal("加密报告超过存储上限")
 			}
 		})
 	}
@@ -795,8 +795,26 @@ func TestSQLChangeQueuedDuplicateLockFailureCannotOverwriteRunningOwner(t *testi
 	}
 }
 
+func TestSQLChangeExcludesUnsupportedTarget(t *testing.T) {
+	f := fixture(t)
+	f.saved(t)
+	if err := f.s.db.Model(&model.ApplicationDatabase{}).Where("uuid = ?", f.input.DatabaseID).Update("driver", "legacy").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.HandleCheck(context.Background(), f.message(t, "sql_change.check")); !errors.Is(err, ErrCheckFailed) || f.runner.checks.Load() != 0 {
+		t.Fatalf("排队后目标驱动失效，检查任务没有在调用检查器前阻断: %v", err)
+	}
+	options, err := f.s.Options(f.ctx, f.owner)
+	if err != nil || len(options.Databases) != 0 {
+		t.Fatalf("候选项应排除不支持的数据库: %v", err)
+	}
+	if _, err = f.s.Save(f.ctx, f.owner, "", f.input); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("工单仍可选择不支持的数据库: %v", err)
+	}
+}
+
 func TestSQLChangeQueuedExecutionRechecksMembershipProjectAndReviewer(t *testing.T) {
-	for _, change := range []string{"remove-actor", "disable-project", "remove-reviewer", "disable-reviewer", "change-database"} {
+	for _, change := range []string{"remove-actor", "disable-project", "remove-reviewer", "disable-reviewer", "change-database", "unsupported-driver"} {
 		t.Run(change, func(t *testing.T) {
 			f := fixture(t)
 			d := f.approved(t)
@@ -816,6 +834,8 @@ func TestSQLChangeQueuedExecutionRechecksMembershipProjectAndReviewer(t *testing
 				err = f.s.db.Model(&model.User{}).Where("uuid = ?", f.reviewer).Update("is_active", false).Error
 			case "change-database":
 				err = f.s.db.Model(&model.ApplicationDatabase{}).Where("uuid = ?", f.input.DatabaseID).Update("version", 2).Error
+			case "unsupported-driver":
+				err = f.s.db.Model(&model.ApplicationDatabase{}).Where("uuid = ?", f.input.DatabaseID).Update("driver", "legacy").Error
 			}
 			if err != nil {
 				t.Fatal(err)

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
 	"edo/internal/access"
@@ -67,8 +66,8 @@ func TestPlatformInfrastructureAndProjectManagementWithoutProjectMembership(t *t
 	envB := model.Environment{ID: uuid.NewString(), DepartmentID: deptB.ID, ProjectID: projB.ID, Name: "dept-b-env", IsActive: true, CreatedBy: "system", CreatedAt: now, UpdatedAt: now}
 	clusterA := model.KubernetesCluster{ID: uuid.NewString(), DepartmentID: deptA.ID, ProjectID: projA.ID, Name: "dept-a-cluster", Mode: model.KubernetesKubeconfig, APIServer: "https://192.0.2.10:6443", DefaultNamespace: "default", IsActive: true, CreatedBy: "system", CreatedAt: now, UpdatedAt: now}
 	clusterB := model.KubernetesCluster{ID: uuid.NewString(), DepartmentID: deptB.ID, ProjectID: projB.ID, Name: "dept-b-cluster", Mode: model.KubernetesKubeconfig, APIServer: "https://192.0.2.20:6443", DefaultNamespace: "default", IsActive: true, CreatedBy: "system", CreatedAt: now, UpdatedAt: now}
-	accA := model.DNSProviderAccount{ID: uuid.NewString(), DepartmentID: deptA.ID, ProjectID: projA.ID, Name: "dept-a-dns", Provider: model.DNSProviderCloudflare, PublicConfig: datatypes.JSON(`{}`), SecretCiphertext: "fixture", ConfiguredSecretFields: datatypes.JSON(`[]`), IsActive: true, CreatedBy: "system", CreatedAt: now, UpdatedAt: now}
-	accB := model.DNSProviderAccount{ID: uuid.NewString(), DepartmentID: deptB.ID, ProjectID: projB.ID, Name: "dept-b-dns", Provider: model.DNSProviderCloudflare, PublicConfig: datatypes.JSON(`{}`), SecretCiphertext: "fixture", ConfiguredSecretFields: datatypes.JSON(`[]`), IsActive: true, CreatedBy: "system", CreatedAt: now, UpdatedAt: now}
+	accA := model.DNSProviderAccount{ID: uuid.NewString(), DepartmentID: deptA.ID, ProjectID: projA.ID, Name: "dept-a-dns", Provider: model.DNSProviderCloudflare, PublicConfig: json.RawMessage(`{}`), SecretCiphertext: "fixture", ConfiguredSecretFields: json.RawMessage(`[]`), IsActive: true, CreatedBy: "system", CreatedAt: now, UpdatedAt: now}
+	accB := model.DNSProviderAccount{ID: uuid.NewString(), DepartmentID: deptB.ID, ProjectID: projB.ID, Name: "dept-b-dns", Provider: model.DNSProviderCloudflare, PublicConfig: json.RawMessage(`{}`), SecretCiphertext: "fixture", ConfiguredSecretFields: json.RawMessage(`[]`), IsActive: true, CreatedBy: "system", CreatedAt: now, UpdatedAt: now}
 	domA := model.DNSDomain{ID: uuid.NewString(), DepartmentID: deptA.ID, ProjectID: projA.ID, AccountID: accA.ID, Name: "a.example.test", IsActive: true, CreatedBy: "system", CreatedAt: now, UpdatedAt: now}
 	domB := model.DNSDomain{ID: uuid.NewString(), DepartmentID: deptB.ID, ProjectID: projB.ID, AccountID: accB.ID, Name: "b.example.test", IsActive: true, CreatedBy: "system", CreatedAt: now, UpdatedAt: now}
 	for _, record := range []any{&hostA, &hostB, &envA, &envB, &clusterA, &clusterB, &accA, &accB, &domA, &domB} {

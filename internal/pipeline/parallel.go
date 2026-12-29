@@ -473,7 +473,7 @@ func (s *Service) updateNodePhase(ctx context.Context, run *model.PipelineRun, s
 		if result.RowsAffected != 1 {
 			return ErrInvalidWorkflowTransition
 		}
-		// 父运行已加锁。并行任务同一毫秒内仅刷新时间时，MySQL 可能报告零行变化。
+		// 父运行已加锁，多个并行任务可能在同一毫秒内刷新时间。
 		return active.Updates(updates).Error
 	})
 	if err != nil {

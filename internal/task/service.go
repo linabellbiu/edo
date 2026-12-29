@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
 	"edo/internal/database"
@@ -96,7 +95,7 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (*model.Job, er
 		Kind:         input.Kind,
 		Subject:      input.Subject,
 		Status:       model.JobPending,
-		Payload:      datatypes.JSON(payload),
+		Payload:      json.RawMessage(payload),
 		MaxAttempts:  maxAttempts,
 		IsIdempotent: input.Idempotent,
 		CreatedAt:    now,
@@ -119,7 +118,7 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (*model.Job, er
 	if err != nil {
 		return nil, fmt.Errorf("序列化任务消息失败: %w", err)
 	}
-	event.Payload = datatypes.JSON(message)
+	event.Payload = json.RawMessage(message)
 
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(job).Error; err != nil {

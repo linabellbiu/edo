@@ -9,7 +9,6 @@ import (
 
 	"edo/internal/hostidentity"
 	"edo/internal/model"
-	"gorm.io/datatypes"
 )
 
 func TestHostOwnershipRechecksAssociationAfterRemoteValidation(t *testing.T) {
@@ -52,7 +51,7 @@ func TestHostOwnershipRecognizesK3dHostWithoutClaimingPhysicalNode(t *testing.T)
 	cluster := linkedClusterFixture(t, s, "k3d-ownership", "")
 	host := linkedHostFixture(t, s, "k3d-host", "")
 	hosts, _ := json.Marshal([]map[string]string{{"id": host.ID}})
-	record := model.K3sInstallation{ID: "k3d-source", Action: "create", Status: "succeeded", Name: "k3d", ClusterID: cluster.ID, Hosts: datatypes.JSON(hosts), Preview: datatypes.JSON(`{"mode":"k3d"}`), InputCiphertext: "fixture-only", ExpiresAt: time.Now(), CreatedAt: time.Now(), UpdatedAt: time.Now(), DepartmentID: cluster.DepartmentID, ProjectID: cluster.ProjectID}
+	record := model.K3sInstallation{ID: "k3d-source", Action: "create", Status: "succeeded", Name: "k3d", ClusterID: cluster.ID, Hosts: json.RawMessage(hosts), Preview: json.RawMessage(`{"mode":"k3d"}`), InputCiphertext: "fixture-only", ExpiresAt: time.Now(), CreatedAt: time.Now(), UpdatedAt: time.Now(), DepartmentID: cluster.DepartmentID, ProjectID: cluster.ProjectID}
 	if err := s.db.Create(&record).Error; err != nil {
 		t.Fatal(err)
 	}

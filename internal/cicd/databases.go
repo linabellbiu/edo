@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"edo/internal/model"
-	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"gorm.io/gorm"
@@ -44,7 +43,7 @@ func (s *Service) ListDatabases(ctx context.Context) ([]model.ApplicationDatabas
 		return nil, s.failure(ctx, "application_database_scope", err, err)
 	}
 	items := []model.ApplicationDatabase{}
-	err = s.db.WithContext(ctx).Where("project_id = ?", scope.ProjectID).Order("id DESC").Find(&items).Error
+	err = s.db.WithContext(ctx).Where("project_id = ? AND driver = ?", scope.ProjectID, model.ApplicationDatabaseDriver).Order("id DESC").Find(&items).Error
 	if err != nil {
 		return nil, s.failure(ctx, "application_database_list", err, ErrStorage)
 	}
@@ -52,7 +51,7 @@ func (s *Service) ListDatabases(ctx context.Context) ([]model.ApplicationDatabas
 }
 func (s *Service) FindDatabase(ctx context.Context, projectID, appID, id string) (*model.ApplicationDatabase, error) {
 	var item model.ApplicationDatabase
-	err := s.db.WithContext(ctx).Where("uuid = ? AND project_id = ? AND application_id = ? AND is_active = ?", id, projectID, appID, true).First(&item).Error
+	err := s.db.WithContext(ctx).Where("uuid = ? AND project_id = ? AND application_id = ? AND is_active = ? AND driver = ?", id, projectID, appID, true, model.ApplicationDatabaseDriver).First(&item).Error
 	if err != nil {
 		return nil, s.failure(ctx, "application_database_find", err, ErrInvalidDatabase)
 	}
@@ -63,7 +62,7 @@ func (s *Service) SaveDatabase(ctx context.Context, actorID, id string, in Datab
 	if err != nil {
 		return nil, s.failure(ctx, "application_database_scope", err, err)
 	}
-	if strings.TrimSpace(in.Name) == "" || len(in.Name) > 128 || len(in.Host) == 0 || len(in.Host) > 253 || strings.ContainsAny(in.Host, "/\\\n\r\x00") || in.Port < 1 || in.Port > 65535 || in.Database == "" || len(in.Database) > 128 || in.Username == "" || len(in.Username) > 128 || (in.Driver != "mysql" && in.Driver != "postgres") || (in.TLSMode != "disable" && in.TLSMode != "verify-full") || (in.Password != nil && len(*in.Password) > 65536) {
+	if strings.TrimSpace(in.Name) == "" || len(in.Name) > 128 || len(in.Host) == 0 || len(in.Host) > 253 || strings.ContainsAny(in.Host, "/\\\n\r\x00") || in.Port < 1 || in.Port > 65535 || in.Database == "" || len(in.Database) > 128 || in.Username == "" || len(in.Username) > 128 || in.Driver != model.ApplicationDatabaseDriver || (in.TLSMode != "disable" && in.TLSMode != "verify-full") || (in.Password != nil && len(*in.Password) > 65536) {
 		return nil, s.failure(ctx, "application_database_validate", ErrInvalidDatabase, ErrInvalidDatabase)
 	}
 	var app model.Application
@@ -83,7 +82,7 @@ func (s *Service) SaveDatabase(ctx context.Context, actorID, id string, in Datab
 		if item.Version != in.ExpectedVersion {
 			return nil, s.failure(ctx, "application_database_version", ErrVariableConflict, ErrVariableConflict)
 		}
-		if item.ApplicationID != in.ApplicationID || item.EnvironmentID != in.EnvironmentID {
+		if item.Driver != in.Driver || item.ApplicationID != in.ApplicationID || item.EnvironmentID != in.EnvironmentID {
 			return nil, s.failure(ctx, "application_database_identity", ErrInvalidDatabase, ErrInvalidDatabase)
 		}
 		password, err = s.secrets.Decrypt(item.Ciphertext, []byte("application-database:"+item.ID))
@@ -149,30 +148,13 @@ func (s *Service) DeleteDatabase(ctx context.Context, id string, version uint64)
 	})
 }
 func OpenApplicationDatabase(ctx context.Context, item model.ApplicationDatabase, password string) (*sql.DB, error) {
-	var driver, dsn string
-	if item.Driver == "mysql" {
-		cfg := mysql.NewConfig()
-		cfg.User = item.Username
-		cfg.Passwd = password
-		cfg.Net = "tcp"
-		cfg.Addr = net.JoinHostPort(item.Host, strconv.Itoa(item.Port))
-		cfg.DBName = item.Database
-		cfg.ParseTime = true
-		cfg.Timeout = 5 * time.Second
-		cfg.ReadTimeout = 30 * time.Second
-		cfg.WriteTimeout = 30 * time.Second
-		if item.TLSMode == "verify-full" {
-			cfg.TLSConfig = "true"
-		}
-		cfg.Params = map[string]string{"time_zone": "'+08:00'"}
-		driver, dsn = "mysql", cfg.FormatDSN()
-	} else {
-		u := url.URL{Scheme: "postgres", Host: net.JoinHostPort(item.Host, strconv.Itoa(item.Port)), Path: item.Database, User: url.UserPassword(item.Username, password)}
-		q := url.Values{"sslmode": {item.TLSMode}, "connect_timeout": {"5"}, "timezone": {"Asia/Shanghai"}}
-		u.RawQuery = q.Encode()
-		driver, dsn = "pgx", u.String()
+	if item.Driver != model.ApplicationDatabaseDriver {
+		return nil, ErrInvalidDatabase
 	}
-	db, err := sql.Open(driver, dsn)
+	u := url.URL{Scheme: model.ApplicationDatabaseDriver, Host: net.JoinHostPort(item.Host, strconv.Itoa(item.Port)), Path: item.Database, User: url.UserPassword(item.Username, password)}
+	q := url.Values{"sslmode": {item.TLSMode}, "connect_timeout": {"5"}, "timezone": {"Asia/Shanghai"}}
+	u.RawQuery = q.Encode()
+	db, err := sql.Open("pgx", u.String())
 	if err != nil {
 		return nil, err
 	}

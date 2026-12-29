@@ -1,9 +1,8 @@
 package model
 
 import (
+	"encoding/json"
 	"time"
-
-	"gorm.io/datatypes"
 )
 
 type ScheduleAction string
@@ -11,22 +10,22 @@ type ScheduleAction string
 const ScheduleNotification ScheduleAction = "notification"
 
 type ScheduledTask struct {
-	RowID          uint64         `gorm:"column:id;primaryKey;autoIncrement" json:"row_id"`
-	ID             string         `gorm:"column:uuid;type:varchar(36);not null;uniqueIndex" json:"id"`
-	Name           string         `gorm:"type:varchar(128);not null;uniqueIndex:ux_scheduled_tasks_department_name,priority:2;uniqueIndex:ux_scheduled_tasks_project_name,priority:2" json:"name"`
-	CronExpression string         `gorm:"type:varchar(128);not null" json:"cron_expression"`
-	Timezone       string         `gorm:"type:varchar(64);not null" json:"timezone"`
-	Action         ScheduleAction `gorm:"type:varchar(32);not null;index" json:"action"`
-	Payload        datatypes.JSON `gorm:"not null" json:"payload"`
-	IsActive       bool           `gorm:"not null;default:true;index" json:"is_active"`
-	NextRunAt      time.Time      `gorm:"not null;index" json:"next_run_at"`
-	LastRunAt      *time.Time     `json:"last_run_at,omitempty"`
-	LastJobID      string         `gorm:"type:varchar(36);not null;default:'';index" json:"last_job_id"`
-	DepartmentID   string         `gorm:"type:varchar(36);not null;default:'00000000-0000-0000-0000-000000000001';index;uniqueIndex:ux_scheduled_tasks_department_name,priority:1" json:"department_id"`
-	ProjectID      string         `gorm:"type:varchar(36);not null;default:'';index;uniqueIndex:ux_scheduled_tasks_project_name,priority:1" json:"project_id"`
-	CreatedBy      string         `gorm:"type:varchar(36);not null;index" json:"created_by"`
-	CreatedAt      time.Time      `gorm:"not null" json:"created_at"`
-	UpdatedAt      time.Time      `gorm:"not null" json:"updated_at"`
+	RowID          uint64          `gorm:"column:id;primaryKey;autoIncrement" json:"row_id"`
+	ID             string          `gorm:"column:uuid;type:varchar(36);not null;uniqueIndex" json:"id"`
+	Name           string          `gorm:"type:varchar(128);not null;uniqueIndex:ux_scheduled_tasks_department_name,priority:2;uniqueIndex:ux_scheduled_tasks_project_name,priority:2" json:"name"`
+	CronExpression string          `gorm:"type:varchar(128);not null" json:"cron_expression"`
+	Timezone       string          `gorm:"type:varchar(64);not null" json:"timezone"`
+	Action         ScheduleAction  `gorm:"type:varchar(32);not null;index" json:"action"`
+	Payload        json.RawMessage `gorm:"type:jsonb;not null" json:"payload"`
+	IsActive       bool            `gorm:"not null;default:true;index" json:"is_active"`
+	NextRunAt      time.Time       `gorm:"not null;index" json:"next_run_at"`
+	LastRunAt      *time.Time      `json:"last_run_at,omitempty"`
+	LastJobID      string          `gorm:"type:varchar(36);not null;default:'';index" json:"last_job_id"`
+	DepartmentID   string          `gorm:"type:varchar(36);not null;default:'00000000-0000-0000-0000-000000000001';index;uniqueIndex:ux_scheduled_tasks_department_name,priority:1" json:"department_id"`
+	ProjectID      string          `gorm:"type:varchar(36);not null;default:'';index;uniqueIndex:ux_scheduled_tasks_project_name,priority:1" json:"project_id"`
+	CreatedBy      string          `gorm:"type:varchar(36);not null;index" json:"created_by"`
+	CreatedAt      time.Time       `gorm:"not null" json:"created_at"`
+	UpdatedAt      time.Time       `gorm:"not null" json:"updated_at"`
 }
 
 func (ScheduledTask) TableName() string { return "scheduled_tasks" }

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
 	"edo/internal/model"
@@ -45,7 +44,7 @@ func (s *Service) Record(ctx context.Context, input RecordInput) error {
 		ID: uuid.NewString(), ActorUserID: actorUserID, Action: input.Action,
 		ResourceType: input.ResourceType, ResourceID: input.ResourceID,
 		Result: input.Result, RequestID: input.RequestID, ClientIP: input.ClientIP,
-		UserAgent: input.UserAgent, Metadata: datatypes.JSON(metadata), CreatedAt: time.Now().UTC(),
+		UserAgent: input.UserAgent, Metadata: json.RawMessage(metadata), CreatedAt: time.Now().UTC(),
 	}
 	if err := s.db.WithContext(ctx).Create(&entry).Error; err != nil {
 		return fmt.Errorf("写入审计日志失败: %w", err)

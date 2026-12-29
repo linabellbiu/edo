@@ -19,7 +19,7 @@ func TestPowerDNSDestinationChangeRequiresNonemptyExplicitToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 以数据库实际 JSON 表示作为基线，兼容 MySQL 的规范化存储。
+	// 以数据库实际返回的 JSON 表示作为基线。
 	account, err = s.FindProviderAccount(ctx, account.ID)
 	if err != nil {
 		t.Fatal(err)

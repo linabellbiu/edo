@@ -24,11 +24,4 @@ func (w Window) Range(q *gorm.DB) *gorm.DB {
 	return q.Where("created_at >= ? AND created_at <= ?", w.Start, w.End)
 }
 
-func DaySQL(db *gorm.DB) string {
-	switch db.Dialector.Name() {
-	case "postgres":
-		return "to_char(created_at, 'YYYY-MM-DD')"
-	default:
-		return "DATE_FORMAT(created_at, '%Y-%m-%d')"
-	}
-}
+const DaySQL = "to_char(created_at, 'YYYY-MM-DD')"

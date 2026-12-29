@@ -12,7 +12,6 @@ import (
 	"edo/internal/database"
 	"edo/internal/model"
 	"edo/internal/testutil"
-	"gorm.io/datatypes"
 )
 
 func TestTaskDetailUsesUUIDAndKeepsProjectScope(t *testing.T) {
@@ -21,8 +20,8 @@ func TestTaskDetailUsesUUIDAndKeepsProjectScope(t *testing.T) {
 	now := time.Now().UTC()
 	runID := "00000000-0000-4000-8000-000000000001"
 	jobs := []model.Job{
-		{ID: "00000000-0000-4000-8000-000000000009", ProjectID: "project-a", DepartmentID: "department-a", Kind: "pipeline.build", Status: model.JobFailed, Payload: datatypes.JSON(`{"pipeline_run_id":"` + runID + `","password":"private-test-value"}`), MaxAttempts: 4, ErrorMessage: "构建失败，请检查 Dockerfile", CreatedAt: now, UpdatedAt: now},
-		{ID: "00000000-0000-4000-8000-000000000002", ProjectID: "project-b", DepartmentID: "department-a", Kind: "pipeline.build", Status: model.JobFailed, Payload: datatypes.JSON(`{}`), MaxAttempts: 4, CreatedAt: now, UpdatedAt: now},
+		{ID: "00000000-0000-4000-8000-000000000009", ProjectID: "project-a", DepartmentID: "department-a", Kind: "pipeline.build", Status: model.JobFailed, Payload: json.RawMessage(`{"pipeline_run_id":"` + runID + `","password":"private-test-value"}`), MaxAttempts: 4, ErrorMessage: "构建失败，请检查 Dockerfile", CreatedAt: now, UpdatedAt: now},
+		{ID: "00000000-0000-4000-8000-000000000002", ProjectID: "project-b", DepartmentID: "department-a", Kind: "pipeline.build", Status: model.JobFailed, Payload: json.RawMessage(`{}`), MaxAttempts: 4, CreatedAt: now, UpdatedAt: now},
 	}
 	if err := db.Create(&jobs).Error; err != nil {
 		t.Fatal(err)

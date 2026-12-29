@@ -12,7 +12,6 @@ import (
 )
 
 func expectTemplateNameApplicationLock(mock sqlmock.Sqlmock, id string) {
-	mock.ExpectExec(`UPDATE "applications" SET "updated_at"=updated_at WHERE uuid = \$1`).WithArgs(id).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT "uuid" FROM "applications".*FOR UPDATE`).WithArgs(id, 1).WillReturnRows(sqlmock.NewRows([]string{"uuid"}).AddRow(id))
 }
 

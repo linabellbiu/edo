@@ -40,7 +40,7 @@ func ReferencesInUse(tx *gorm.DB, ids []string, departmentID string) (bool, erro
 	var reference struct {
 		ID string `gorm:"column:uuid"`
 	}
-	// Table 避免项目过滤隐藏引用；当前行读取避免 MySQL RR 复用加锁前的旧快照。
+	// 直接查表，避免项目过滤隐藏其他项目中的引用。
 	query := tx.Table("git_repositories").Select("uuid").Where("deleted_at IS NULL").
 		Where("(credential_id IN ? OR api_credential_id IN ?)", ids, ids)
 	if departmentID != "" {

@@ -15,7 +15,7 @@ func TestProjectDepartmentMigration(t *testing.T) {
 	exerciseProjectDepartmentUpgrade(t, openGlobalDefaultProjectDatabase(t))
 }
 
-// 同一流程也由 TestExternalDatabaseMigration 在 MySQL、PostgreSQL 独立测试库中执行。
+// 同一流程也由 TestExternalDatabaseMigration 在 PostgreSQL 独立测试库中执行。
 func exerciseProjectDepartmentUpgrade(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	must := func(err error) {

@@ -217,7 +217,7 @@ func TestOperationsTaskHTTPListsCancelsAndRetriesWithoutExecution(t *testing.T) 
 	}
 }
 
-// MySQL 会规范化 JSON 的空格和键顺序，任务参数应按内容比较。
+// JSONB 会规范化空格和键顺序，任务参数应按内容比较。
 func sameTaskJSON(t *testing.T, left, right []byte) bool {
 	t.Helper()
 	var a, b any

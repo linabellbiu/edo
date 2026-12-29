@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -40,7 +39,7 @@ func RequireHostClusterAvailable(ctx context.Context, db *gorm.DB, hostIDs []str
 	var installations []model.K3sInstallation
 	err = db.WithContext(ctx).Select("uuid", "cluster_id", "hosts").
 		Where("action = ? AND cluster_id <> ? AND cluster_id IN (?)", "create", clusterID, db.WithContext(ctx).Model(&model.KubernetesCluster{}).Select("uuid")).
-		Where(datatypes.JSONQuery("preview").Equals("k3d", "mode")).Find(&installations).Error
+		Where("preview ->> 'mode' = ?", "k3d").Find(&installations).Error
 	if err != nil {
 		slog.ErrorContext(ctx, "查询 k3d 安装主机归属失败", "operation", "host_cluster_availability", "host_ids", hostIDs, "err", err)
 		return ErrClusterHostCheckUnavailable

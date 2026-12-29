@@ -3,8 +3,8 @@
 ## 测试分层
 
 - **单元测试**：使用 `internal/testutil.NewSQLMock`（`go-sqlmock`）验证参数校验、默认值与错误分支。
-- **业务集成测试**：使用真实 PostgreSQL 18 或 MySQL 8.4（`EDO_TEST_BUSINESS_DRIVER` 切换，默认 PostgreSQL），每用例独立数据库与完整权限回调。
-- **数据库兼容与迁移测试**：`internal/database` 在独立空库上分别验证 PostgreSQL 18 和 MySQL 8.4 的全新建库、重复迁移与升级。
+- **业务集成测试**使用真实 PostgreSQL 18，每个用例使用独立数据库与完整权限回调。
+- **数据库迁移测试**在独立的 PostgreSQL 18 空库中验证全新建库、重复迁移与升级。
 - **Docker 链路测试**：验证真实构建、缓存、发布与停止回收（`EDO_TEST_DOCKER_INTEGRATION=1` / `EDO_TEST_DOCKER_STOP=1`）。
 
 ## CI 流水线
@@ -13,8 +13,8 @@
 
 `.github/workflows/ci.yml` 包含五类独立任务，汇总到 `test` 门禁检查：
 
-1. **业务测试**：PostgreSQL 与 MySQL 分别并行运行核心、基础设施、流水线、HTTP 接口、Kubernetes 和仓库测试（`-race`，单包超时 20m）。HTTP 接口按同一正则的匹配与补集分成两组。临时业务库使用上限为 2 GiB 的内存盘，仍为每个用例单独建库。
-2. **真实数据库**：PostgreSQL 18 和 MySQL 8.4 迁移、升级与行标识测试。
+1. **业务测试**并行运行核心、基础设施、流水线、HTTP 接口、Kubernetes 和仓库测试（`-race`，单包超时 20m）。HTTP 接口按同一正则的匹配与补集分成两组。临时业务库使用上限为 2 GiB 的内存盘，仍为每个用例单独建库。
+2. **数据库测试**验证 PostgreSQL 18 迁移、升级、行标识和应用数据库变更。
 3. **Go 检查**：`go vet`、全量构建、Docker 打包契约测试与 `mage_file.go` 检查。
 4. **前端**：Node 回归测试、类型检查与生产构建。
 5. **Docker**：真实构建、缓存与发布链路回归。
@@ -56,17 +56,12 @@ npm run build --prefix web
 
 修改 `cmd/edo-compose` 的工具代码或升级 Go 版本后，执行 `bash tools/build-compose-tools.sh`，一并提交 `deploy/compose-tools/` 中变更的文件。CI 打包时使用 `go.mod` 指定的 Go 版本重新交叉编译，逐字节比对 Linux、macOS 的 AMD64 和 ARM64 工具。部署端只运行本机对应的文件。
 
-MySQL 业务集成（需独立可丢弃 MySQL 8.4 及管理 DSN `EDO_TEST_MYSQL_ADMIN_DSN`）：
+迁移和行标识测试默认用 `EDO_TEST_POSTGRES_ADMIN_DSN` 自动建库。也可以显式指定 `postgres` 驱动和对应的测试库连接。**必须使用独立空库，切勿指向开发或生产库。**
 
 ```sh
-EDO_TEST_BUSINESS_DRIVER=mysql go test -race -p 2 -count=1 -timeout=20m $(go list ./... | grep -v '^edo/internal/database$')
-```
-
-外部数据库迁移与行标识测试（**必须使用独立空库，切勿指向开发或生产库**）：
-
-```sh
-# 迁移与升级（postgres / mysql 二选一，先设置对应 EDO_TEST_*_DSN）
-EDO_TEST_DATABASE_DRIVER=postgres go test -race -count=1 -timeout=20m ./internal/database -run '^TestExternal(Database|Assistant)Migration$'
+# 迁移与升级
+EDO_TEST_DATABASE_DRIVER=postgres EDO_TEST_POSTGRES_DSN="$MIGRATION_DSN" \
+  go test -race -count=1 -timeout=20m ./internal/database -run '^TestExternal(Database|Assistant)Migration$'
 
 # 行标识测试（fresh 与 upgrade 必须使用两个不同空库）
 export EDO_ID_TEST_DRIVER=postgres

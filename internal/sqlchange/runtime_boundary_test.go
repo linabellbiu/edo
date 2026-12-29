@@ -177,7 +177,7 @@ type runtimeBoundaryFixture struct {
 	openCalls   int
 }
 
-func newRuntimeBoundaryFixture(t *testing.T, dialect, executionID string) *runtimeBoundaryFixture {
+func newRuntimeBoundaryFixture(t *testing.T, executionID string) *runtimeBoundaryFixture {
 	t.Helper()
 	name := "edo-runtime-boundary-" + uuid.NewString()
 	base, mock, err := sqlmock.NewWithDSN(name, sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
@@ -197,13 +197,13 @@ func newRuntimeBoundaryFixture(t *testing.T, dialect, executionID string) *runti
 	if version == 0 {
 		version = 1
 	}
-	f := &runtimeBoundaryFixture{runtime: r, mock: mock, base: base, trace: trace, logs: logs, target: model.ApplicationDatabase{Driver: dialect}, executionID: executionID, digest: hex.EncodeToString(checksum[:]), version: version}
+	f := &runtimeBoundaryFixture{runtime: r, mock: mock, base: base, trace: trace, logs: logs, target: model.ApplicationDatabase{Driver: model.ApplicationDatabaseDriver}, executionID: executionID, digest: hex.EncodeToString(checksum[:]), version: version}
 	r.openDatabase = func(ctx context.Context, target model.ApplicationDatabase, password string) (*sql.DB, error) {
 		f.openCalls++
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if target.Driver != dialect || password != boundaryPassword {
+		if target.Driver != model.ApplicationDatabaseDriver || password != boundaryPassword {
 			return nil, errors.New("测试执行器的连接参数不匹配")
 		}
 		return db, nil
@@ -212,33 +212,24 @@ func newRuntimeBoundaryFixture(t *testing.T, dialect, executionID string) *runti
 }
 
 func (f *runtimeBoundaryFixture) receipt(state string, claimErr error) {
-	rowIdentity, markers := "id BIGSERIAL PRIMARY KEY", []string{"$1", "$2", "$3"}
-	if f.target.Driver == "mysql" {
-		rowIdentity, markers = "id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY", []string{"?", "?", "?"}
-	}
-	f.mock.ExpectExec("CREATE TABLE IF NOT EXISTS edo_sql_change_receipts (" + rowIdentity + ", execution_id VARCHAR(36) NOT NULL UNIQUE, digest VARCHAR(64) NOT NULL, migration_version BIGINT NOT NULL UNIQUE, state VARCHAR(16) NOT NULL)").WillReturnResult(sqlmock.NewResult(0, 0))
-	claim := f.mock.ExpectExec("INSERT INTO edo_sql_change_receipts (execution_id,digest,migration_version,state) VALUES ("+strings.Join(markers, ",")+",'running')").WithArgs(f.executionID, f.digest, f.version)
+	f.mock.ExpectExec("CREATE TABLE IF NOT EXISTS edo_sql_change_receipts (id BIGSERIAL PRIMARY KEY, execution_id VARCHAR(36) NOT NULL UNIQUE, digest VARCHAR(64) NOT NULL, migration_version BIGINT NOT NULL UNIQUE, state VARCHAR(16) NOT NULL)").WillReturnResult(sqlmock.NewResult(0, 0))
+	claim := f.mock.ExpectExec("INSERT INTO edo_sql_change_receipts (execution_id,digest,migration_version,state) VALUES ($1,$2,$3,'running')").WithArgs(f.executionID, f.digest, f.version)
 	if claimErr != nil {
 		claim.WillReturnError(claimErr)
 	} else {
 		claim.WillReturnResult(sqlmock.NewResult(1, 1))
 	}
-	f.mock.ExpectQuery("SELECT digest,migration_version,state FROM edo_sql_change_receipts WHERE execution_id = " + markers[0]).WithArgs(f.executionID).WillReturnRows(sqlmock.NewRows([]string{"digest", "migration_version", "state"}).AddRow(f.digest, f.version, state)).RowsWillBeClosed()
+	f.mock.ExpectQuery("SELECT digest,migration_version,state FROM edo_sql_change_receipts WHERE execution_id = $1").WithArgs(f.executionID).WillReturnRows(sqlmock.NewRows([]string{"digest", "migration_version", "state"}).AddRow(f.digest, f.version, state)).RowsWillBeClosed()
 }
 
 func (f *runtimeBoundaryFixture) migration(commitErr error) {
-	marker, tableQuery := "$1", "SELECT EXISTS ( SELECT 1 FROM pg_tables WHERE (current_schema() IS NULL OR schemaname = current_schema()) AND tablename = 'edo_sql_change_versions' )"
-	versionArgs := "$1, $2"
-	if f.target.Driver == "mysql" {
-		marker, versionArgs = "?", "?, ?"
-		tableQuery = "SELECT EXISTS ( SELECT 1 FROM information_schema.tables WHERE (database() IS NULL OR table_schema = database()) AND table_name = 'edo_sql_change_versions' )"
-	}
+	tableQuery := "SELECT EXISTS ( SELECT 1 FROM pg_tables WHERE (current_schema() IS NULL OR schemaname = current_schema()) AND tablename = 'edo_sql_change_versions' )"
 	// 版本表已存在，故障只能落在业务事务提交，不能误测建表重试。
 	f.mock.ExpectQuery(tableQuery).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true)).RowsWillBeClosed()
-	f.mock.ExpectQuery("SELECT tstamp, is_applied FROM edo_sql_change_versions WHERE version_id=" + marker + " ORDER BY tstamp DESC LIMIT 1").WithArgs(f.version).WillReturnRows(sqlmock.NewRows([]string{"tstamp", "is_applied"})).RowsWillBeClosed()
+	f.mock.ExpectQuery("SELECT tstamp, is_applied FROM edo_sql_change_versions WHERE version_id=$1 ORDER BY tstamp DESC LIMIT 1").WithArgs(f.version).WillReturnRows(sqlmock.NewRows([]string{"tstamp", "is_applied"})).RowsWillBeClosed()
 	f.mock.ExpectBegin()
 	f.mock.ExpectExec(boundarySource).WillReturnResult(sqlmock.NewResult(0, 1))
-	f.mock.ExpectExec("INSERT INTO edo_sql_change_versions (version_id, is_applied) VALUES ("+versionArgs+")").WithArgs(f.version, true).WillReturnResult(sqlmock.NewResult(1, 1))
+	f.mock.ExpectExec("INSERT INTO edo_sql_change_versions (version_id, is_applied) VALUES ($1, $2)").WithArgs(f.version, true).WillReturnResult(sqlmock.NewResult(1, 1))
 	commit := f.mock.ExpectCommit()
 	if commitErr != nil {
 		commit.WillReturnError(commitErr)
@@ -277,73 +268,57 @@ func (f *runtimeBoundaryFixture) verify(t *testing.T, calls []string, phase stri
 }
 
 func TestSQLChangeRuntimeTransactionAndReceiptFailuresStayUncertain(t *testing.T) {
-	for _, dialect := range []string{"postgres", "mysql"} {
-		for _, phase := range []string{"apply", "receipt_complete"} {
-			t.Run(dialect+"/"+phase, func(t *testing.T) {
-				f := newRuntimeBoundaryFixture(t, dialect, uuid.NewString())
-				fault := fmt.Errorf("private-transport-detail %s %s: %w", boundarySource, boundaryPassword, io.ErrUnexpectedEOF)
-				f.receipt("running", nil)
-				calls := []string{"exec", "exec", "query", "query", "query", "begin", "business", "exec", "commit"}
-				if phase == "apply" {
-					f.migration(fault)
-				} else {
-					f.migration(nil)
-					markers := []string{"$1", "$2"}
-					if dialect == "mysql" {
-						markers = []string{"?", "?"}
-					}
-					f.mock.ExpectExec("UPDATE edo_sql_change_receipts SET state='succeeded' WHERE execution_id = "+markers[0]+" AND digest = "+markers[1]).WithArgs(f.executionID, f.digest).WillReturnError(fault)
-					calls = append(calls, "receipt_complete")
-				}
-				f.closeExpectations()
-				if err := f.runtime.Execute(context.Background(), f.target, boundaryPassword, boundarySource, f.executionID); !errors.Is(err, ErrExecutionUncertain) || err != ErrExecutionUncertain {
-					t.Fatal("事务或完成回执错误必须保留稳定的不确定结果")
-				}
-				f.verify(t, append(calls, "close"), phase)
-			})
-		}
-	}
-}
-
-func TestSQLChangeRuntimeExistingRunningReceiptDoesNotReplay(t *testing.T) {
-	for _, dialect := range []string{"postgres", "mysql"} {
-		t.Run(dialect, func(t *testing.T) {
-			f := newRuntimeBoundaryFixture(t, dialect, uuid.NewString())
-			f.receipt("running", errors.New("private-transport-detail: 已有执行回执"))
-			f.closeExpectations()
-			if err := f.runtime.Execute(context.Background(), f.target, boundaryPassword, boundarySource, f.executionID); err != ErrExecutionUncertain {
-				t.Fatal("已有未完成回执不能进入迁移器")
+	for _, phase := range []string{"apply", "receipt_complete"} {
+		t.Run(phase, func(t *testing.T) {
+			f := newRuntimeBoundaryFixture(t, uuid.NewString())
+			fault := fmt.Errorf("private-transport-detail %s %s: %w", boundarySource, boundaryPassword, io.ErrUnexpectedEOF)
+			f.receipt("running", nil)
+			calls := []string{"exec", "exec", "query", "query", "query", "begin", "business", "exec", "commit"}
+			if phase == "apply" {
+				f.migration(fault)
+			} else {
+				f.migration(nil)
+				f.mock.ExpectExec("UPDATE edo_sql_change_receipts SET state='succeeded' WHERE execution_id = $1 AND digest = $2").WithArgs(f.executionID, f.digest).WillReturnError(fault)
+				calls = append(calls, "receipt_complete")
 			}
-			f.verify(t, []string{"exec", "exec", "query", "close"}, "receipt_exists")
+			f.closeExpectations()
+			if err := f.runtime.Execute(context.Background(), f.target, boundaryPassword, boundarySource, f.executionID); !errors.Is(err, ErrExecutionUncertain) || err != ErrExecutionUncertain {
+				t.Fatal("事务或完成回执错误必须保留稳定的不确定结果")
+			}
+			f.verify(t, append(calls, "close"), phase)
 		})
 	}
 }
 
+func TestSQLChangeRuntimeExistingRunningReceiptDoesNotReplay(t *testing.T) {
+	f := newRuntimeBoundaryFixture(t, uuid.NewString())
+	f.receipt("running", errors.New("private-transport-detail: 已有执行回执"))
+	f.closeExpectations()
+	if err := f.runtime.Execute(context.Background(), f.target, boundaryPassword, boundarySource, f.executionID); err != ErrExecutionUncertain {
+		t.Fatal("已有未完成回执不能进入迁移器")
+	}
+	f.verify(t, []string{"exec", "exec", "query", "close"}, "receipt_exists")
+}
+
 func TestSQLChangeRuntimeUnconfirmedReceiptCompletionNeverSucceeds(t *testing.T) {
-	for _, dialect := range []string{"postgres", "mysql"} {
-		for _, completion := range []string{"zero_rows", "affected_rows_error", "multiple_rows"} {
-			t.Run(dialect+"/"+completion, func(t *testing.T) {
-				f := newRuntimeBoundaryFixture(t, dialect, uuid.NewString())
-				f.receipt("running", nil)
-				f.migration(nil)
-				markers := []string{"$1", "$2"}
-				if dialect == "mysql" {
-					markers = []string{"?", "?"}
-				}
-				result := sqlmock.NewResult(0, 0)
-				if completion == "affected_rows_error" {
-					result = sqlmock.NewErrorResult(errors.New("合成完成回执计数不可用"))
-				} else if completion == "multiple_rows" {
-					result = sqlmock.NewResult(0, 2)
-				}
-				f.mock.ExpectExec("UPDATE edo_sql_change_receipts SET state='succeeded' WHERE execution_id = "+markers[0]+" AND digest = "+markers[1]).WithArgs(f.executionID, f.digest).WillReturnResult(result)
-				f.closeExpectations()
-				err := f.runtime.Execute(context.Background(), f.target, boundaryPassword, boundarySource, f.executionID)
-				if err != ErrExecutionUncertain {
-					t.Errorf("未确认完成回执不能记为成功: error_type=%T", err)
-				}
-				f.verify(t, []string{"exec", "exec", "query", "query", "query", "begin", "business", "exec", "commit", "receipt_complete", "close"}, "receipt_complete")
-			})
-		}
+	for _, completion := range []string{"zero_rows", "affected_rows_error", "multiple_rows"} {
+		t.Run(completion, func(t *testing.T) {
+			f := newRuntimeBoundaryFixture(t, uuid.NewString())
+			f.receipt("running", nil)
+			f.migration(nil)
+			result := sqlmock.NewResult(0, 0)
+			if completion == "affected_rows_error" {
+				result = sqlmock.NewErrorResult(errors.New("合成完成回执计数不可用"))
+			} else if completion == "multiple_rows" {
+				result = sqlmock.NewResult(0, 2)
+			}
+			f.mock.ExpectExec("UPDATE edo_sql_change_receipts SET state='succeeded' WHERE execution_id = $1 AND digest = $2").WithArgs(f.executionID, f.digest).WillReturnResult(result)
+			f.closeExpectations()
+			err := f.runtime.Execute(context.Background(), f.target, boundaryPassword, boundarySource, f.executionID)
+			if err != ErrExecutionUncertain {
+				t.Errorf("未确认完成回执不能记为成功: error_type=%T", err)
+			}
+			f.verify(t, []string{"exec", "exec", "query", "query", "query", "begin", "business", "exec", "commit", "receipt_complete", "close"}, "receipt_complete")
+		})
 	}
 }

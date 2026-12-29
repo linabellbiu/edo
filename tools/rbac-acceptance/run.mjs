@@ -145,6 +145,7 @@ async function create(client, id, path, body, key, project) {
   return resourceID;
 }
 const ownName = (label) => `${manifest.prefix}-${label}`;
+const sqlRoles = new Set(['sql_requester', 'dba_reviewer', 'dba_executor']);
 const repositoryBody = (label) => ({ name: ownName(label), provider: 'generic', clone_url: `https://example.invalid/${manifest.prefix}/${label}.git`, default_branch: 'main', auth_type: 'none' });
 const environmentBody = (label) => ({ name: ownName(label), description: manifest.prefix, host_ids: [] });
 const variableBody = (name, value = randomBytes(16).toString('hex'), isSecret = false) => ({ name, description: manifest.prefix, kind: 'env', usage: 'build', value, is_secret: isSecret, is_active: true, protected_refs: [] });
@@ -194,7 +195,8 @@ async function seed() {
     if (!departmentID) { skip(`seed.user.${identity.key}`); continue; }
     const userID = await create(admin, `seed.user.${identity.key}`, '/users', {
       username, password, nickname: ownName(identity.key), department_id: departmentID,
-      role_ids: role?.scope === 'platform' ? [role.id] : [],
+      // SQL 岗位仅在创建新账号时绑定本轮角色，项目成员关系只决定资源范围。
+      role_ids: role?.scope === 'platform' || sqlRoles.has(identity.role) ? [role.id] : [],
     }, 'user');
     if (userID) {
       manifest.users[identity.key] = { id: userID, username, password, role: identity.role || null, department: identity.department || 'D1', memberships: {} };
@@ -233,7 +235,7 @@ async function seed() {
 }
 async function member(userKey, projectKey, roleID, actor, label) {
   const user = manifest.users[userKey], project = manifest.projects[projectKey];
-  const result = await actor.request('PUT', `/projects/${project}/members/${user.id}`, { body: { role_id: roleID } });
+  const result = await actor.request('PUT', `/projects/${project}/members/${user.id}`, sqlRoles.has(user.role) ? {} : { body: { role_id: roleID } });
   if (expect(label, result, 204)) { user.memberships[projectKey] = roleID; await checkpoint(); }
 }
 async function getClient(key) {

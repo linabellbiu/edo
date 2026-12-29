@@ -119,6 +119,9 @@ func validateJoinVersion(agent, target string) error {
 }
 
 func (s *Service) recheckRuntime(ctx context.Context, record model.K3sInstallation, snapshot savedInput) error {
+	if err := validateDatastoreEndpoint(ctx, snapshot.Input); err != nil {
+		return err
+	}
 	if err := s.recheck(ctx, record, snapshot); err != nil {
 		return err
 	}

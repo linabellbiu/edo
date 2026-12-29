@@ -111,37 +111,31 @@ func TestLatestReleasePlanExecutionsPreserveDepartmentAndProjectScope(t *testing
 }
 
 func TestLatestReleasePlanExecutionsExternalDatabases(t *testing.T) {
-	for _, target := range []struct{ driver, variable string }{
-		{"postgres", "EDO_TEST_POSTGRES_DSN"}, {"mysql", "EDO_TEST_MYSQL_DSN"},
-	} {
-		t.Run(target.driver, func(t *testing.T) {
-			selected := os.Getenv("EDO_TEST_DATABASE_DRIVER")
-			if selected != "" && selected != target.driver {
-				t.Skip("当前任务验证其他数据库")
-			}
-			dsn := os.Getenv(target.variable)
-			if dsn == "" {
-				if selected == target.driver {
-					t.Fatalf("已选定的数据库缺少 %s", target.variable)
-				}
-				t.Skip("未配置独立的真实数据库测试连接")
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			defer cancel()
-			db, err := database.Open(ctx, config.Database{
-				Driver: target.driver, DSN: dsn, MaxOpenConns: 2, MaxIdleConns: 2,
-			}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			if err != nil {
-				t.Fatal("打开真实测试数据库失败")
-			}
-			t.Cleanup(func() { _ = database.Close(db) })
-			if !db.Migrator().HasTable(&model.ReleasePlanExecution{}) || !db.Migrator().HasTable(&model.ReleasePlanExecutionItem{}) {
-				t.Fatal("请先为可丢弃的测试数据库执行真实迁移测试")
-			}
-			assertLatestExecutionScope(t, db)
-			assertLatestExecutionExternalOrdering(t, db)
-		})
+	selected := os.Getenv("EDO_TEST_DATABASE_DRIVER")
+	if selected != "" && selected != "postgres" {
+		t.Fatal("仅支持 PostgreSQL 测试数据库")
 	}
+	dsn := os.Getenv("EDO_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		if selected == "postgres" {
+			t.Fatal("未配置 EDO_TEST_POSTGRES_DSN")
+		}
+		t.Skip("未配置独立的真实数据库测试连接")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	db, err := database.Open(ctx, config.Database{
+		Driver: "postgres", DSN: dsn, MaxOpenConns: 2, MaxIdleConns: 2,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal("打开真实测试数据库失败")
+	}
+	t.Cleanup(func() { _ = database.Close(db) })
+	if !db.Migrator().HasTable(&model.ReleasePlanExecution{}) || !db.Migrator().HasTable(&model.ReleasePlanExecutionItem{}) {
+		t.Fatal("请先为可丢弃的测试数据库执行真实迁移测试")
+	}
+	assertLatestExecutionScope(t, db)
+	assertLatestExecutionExternalOrdering(t, db)
 }
 
 func assertLatestExecutionExternalOrdering(t *testing.T, db *gorm.DB) {

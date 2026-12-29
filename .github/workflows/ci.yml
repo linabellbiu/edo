@@ -41,7 +41,7 @@ jobs:
           fi
 
   business:
-    name: 业务测试（${{ matrix.driver }} / ${{ matrix.suite }}）
+    name: 业务测试（PostgreSQL / ${{ matrix.suite }}）
     runs-on: ubuntu-latest
     timeout-minutes: 35
     strategy:
@@ -49,11 +49,10 @@ jobs:
       fail-fast: false
       matrix:
         suite: [core, infrastructure, pipeline, httpapi-a, httpapi-b, kube, repository]
-        driver: [postgres, mysql]
     # 每个业务用例都要在独立库中重建表。仅将临时数据库文件放到限额内存盘，避免大量 DDL 等待磁盘同步。
     services:
       postgres:
-        image: ${{ matrix.driver == 'postgres' && 'postgres:18-bookworm' || '' }}
+        image: postgres:18-bookworm
         env:
           POSTGRES_USER: edo
           POSTGRES_PASSWORD: edo_test
@@ -68,19 +67,6 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 20
-      mysql:
-        image: ${{ matrix.driver == 'mysql' && 'mysql:8.4' || '' }}
-        env:
-          MYSQL_ROOT_PASSWORD: edo_test
-          TZ: Asia/Shanghai
-        ports:
-          - 3306:3306
-        options: >-
-          --tmpfs /var/lib/mysql:rw,nosuid,nodev,noexec,size=2g
-          --health-cmd "mysqladmin ping -h 127.0.0.1 -pedo_test"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -91,15 +77,12 @@ jobs:
         shell: bash
         env:
           SUITE: ${{ matrix.suite }}
-          EDO_TEST_BUSINESS_DRIVER: ${{ matrix.driver }}
-          EDO_TEST_POSTGRES_ADMIN_DSN: ${{ matrix.driver == 'postgres' && 'postgresql://edo:edo_test@127.0.0.1:5432/postgres?sslmode=disable' || '' }}
+          EDO_TEST_BUSINESS_DRIVER: postgres
+          EDO_TEST_POSTGRES_ADMIN_DSN: postgresql://edo:edo_test@127.0.0.1:5432/postgres?sslmode=disable
           EDO_TEST_POSTGRES_TEMPLATE: edo_test_template
-          EDO_TEST_MYSQL_ADMIN_DSN: ${{ matrix.driver == 'mysql' && 'root:edo_test@tcp(127.0.0.1:3306)/?charset=utf8mb4' || '' }}
         run: |
-          if [[ "$EDO_TEST_BUSINESS_DRIVER" == postgres ]]; then
-            EDO_DATABASE_DRIVER=postgres EDO_DATABASE_DSN="postgresql://edo:edo_test@127.0.0.1:5432/edo_test_template?sslmode=disable" \
-              EDO_SECRETS_KEY="$(openssl rand -base64 32)" go run ./cmd/edo migrate
-          fi
+          EDO_DATABASE_DRIVER=postgres EDO_DATABASE_DSN="postgresql://edo:edo_test@127.0.0.1:5432/edo_test_template?sslmode=disable" \
+            EDO_SECRETS_KEY="$(openssl rand -base64 32)" go run ./cmd/edo migrate
           args=()
           # 耗时最长的两个包先并行启动。其余新增包自动归到 core。
           infrastructure=(k3s deployment access dockerengine sqlchange)
@@ -120,23 +103,17 @@ jobs:
           go test -race -p 2 -count=1 -timeout=20m "${args[@]}" $packages
 
   database:
-    name: 真实数据库（${{ matrix.driver }}）
+    name: 真实数据库（PostgreSQL）
     runs-on: ubuntu-latest
     timeout-minutes: 35
-    strategy:
-      fail-fast: false
-      matrix:
-        driver: [postgres, mysql]
-    # 平台迁移与应用库测试都需要按当前方言创建独立的 EDO 业务库。
+    # 平台迁移与应用库测试都需要创建独立的 EDO 业务库。
     env:
-      EDO_TEST_BUSINESS_DRIVER: ${{ matrix.driver }}
-      EDO_TEST_POSTGRES_ADMIN_DSN: ${{ matrix.driver == 'postgres' && 'postgresql://edo:edo_test@127.0.0.1:5432/postgres?sslmode=disable' || '' }}
-      EDO_TEST_MYSQL_ADMIN_DSN: ${{ matrix.driver == 'mysql' && 'root:edo_test@tcp(127.0.0.1:3306)/?charset=utf8mb4' || '' }}
-    # 空镜像表示当前迁移分片不需要该服务。
+      EDO_TEST_BUSINESS_DRIVER: postgres
+      EDO_TEST_POSTGRES_ADMIN_DSN: postgresql://edo:edo_test@127.0.0.1:5432/postgres?sslmode=disable
     # 使用 Runner 临时存储和专用测试凭据，绝不连接开发或生产数据库。
     services:
       postgres:
-        image: ${{ matrix.driver == 'postgres' && 'postgres:18-bookworm' || '' }}
+        image: postgres:18-bookworm
         env:
           POSTGRES_USER: edo
           POSTGRES_PASSWORD: edo_test
@@ -150,19 +127,6 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 20
-      mysql:
-        image: ${{ matrix.driver == 'mysql' && 'mysql:8.4' || '' }}
-        env:
-          MYSQL_ROOT_PASSWORD: edo_test
-          MYSQL_DATABASE: edo
-          TZ: Asia/Shanghai
-        ports:
-          - 3306:3306
-        options: >-
-          --health-cmd "mysqladmin ping -h 127.0.0.1 -pedo_test"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 30
 
     steps:
       - uses: actions/checkout@v7
@@ -173,24 +137,20 @@ jobs:
       - name: 空库迁移、幂等升级与业务查询兼容性验证
         shell: bash
         env:
-          EDO_TEST_DATABASE_DRIVER: ${{ matrix.driver }}
-          EDO_TEST_POSTGRES_DSN: ${{ matrix.driver == 'postgres' && 'host=127.0.0.1 port=5432 user=edo password=edo_test dbname=edo sslmode=disable TimeZone=Asia/Shanghai' || '' }}
-          EDO_TEST_MYSQL_DSN: ${{ matrix.driver == 'mysql' && 'root:edo_test@tcp(127.0.0.1:3306)/edo?charset=utf8mb4&parseTime=True&loc=Asia%2FShanghai' || '' }}
+          EDO_TEST_DATABASE_DRIVER: postgres
+          EDO_TEST_POSTGRES_DSN: host=127.0.0.1 port=5432 user=edo password=edo_test dbname=edo sslmode=disable TimeZone=Asia/Shanghai
         run: |
-          if [[ "$EDO_TEST_DATABASE_DRIVER" == postgres ]]; then
-            env -u EDO_TEST_POSTGRES_DSN -u EDO_TEST_DATABASE_DRIVER go test -race -count=1 -timeout=20m ./internal/database
-          fi
-          go test -race -count=1 -timeout=20m ./internal/database -run '^TestExternal(Database|Assistant)Migration$|^TestSQLChangeExternalMigration$|^TestExternal(Postgres|MySQL)SessionTimezoneAndScanning$'
-          # 先完成迁移，再验证真实方言下的窗口查询及项目范围，不能与建表并行。
+          env -u EDO_TEST_POSTGRES_DSN -u EDO_TEST_DATABASE_DRIVER go test -race -count=1 -timeout=20m ./internal/database
+          go test -race -count=1 -timeout=20m ./internal/database -run '^TestExternal(Database|Assistant)Migration$|^TestSQLChangeExternalMigration$|^TestExternalPostgresSessionTimezoneAndScanning$'
+          # 先完成迁移，再验证 PostgreSQL 的窗口查询及项目范围，不能与建表并行。
           go test -race -count=1 -timeout=20m ./internal/pipeline -run '^TestLatestReleasePlanExecutionsExternalDatabases$'
           go test -race -count=1 -timeout=10m ./internal/department -run '^TestDepartmentQueriesExternalDatabases$'
 
       - name: 自增行号新库与升级验证
         shell: bash
         env:
-          EDO_ID_TEST_DRIVER: ${{ matrix.driver }}
+          EDO_ID_TEST_DRIVER: postgres
           POSTGRES_SERVICE_ID: ${{ job.services.postgres.id }}
-          MYSQL_SERVICE_ID: ${{ job.services.mysql.id }}
         run: |
           set -euo pipefail
           # 两种模式都要求空库；每个模式创建独立数据库，不能复用迁移步骤已有的 edo 库。
@@ -199,36 +159,25 @@ jobs:
             mode="${spec%%:*}"
             test_name="${spec#*:}"
             database_name="edo_identity_${mode}"
-            if [[ "$EDO_ID_TEST_DRIVER" == postgres ]]; then
-              docker exec -e PGPASSWORD=edo_test "$POSTGRES_SERVICE_ID" \
-                createdb --host=127.0.0.1 --username=edo --template=template0 "$database_name"
-              dsn="host=127.0.0.1 port=5432 user=edo password=edo_test dbname=${database_name} sslmode=disable TimeZone=Asia/Shanghai"
-            else
-              docker exec -e MYSQL_PWD=edo_test "$MYSQL_SERVICE_ID" \
-                mysql --user=root --execute="CREATE DATABASE ${database_name} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
-              dsn="root:edo_test@tcp(127.0.0.1:3306)/${database_name}?charset=utf8mb4&parseTime=True&loc=Asia%2FShanghai"
-            fi
+            docker exec -e PGPASSWORD=edo_test "$POSTGRES_SERVICE_ID" \
+              createdb --host=127.0.0.1 --username=edo --template=template0 "$database_name"
+            dsn="host=127.0.0.1 port=5432 user=edo password=edo_test dbname=${database_name} sslmode=disable TimeZone=Asia/Shanghai"
             EDO_ID_TEST_DSN="$dsn" go test -race -count=1 -timeout=20m ./internal/database -run "^${test_name}$"
           done
 
       - name: 应用数据库迁移、脚本摘要与防重复执行
         shell: bash
         env:
-          EDO_APP_DB_TEST_DRIVER: ${{ matrix.driver }}
-          EDO_APP_DB_TEST_PORT: ${{ matrix.driver == 'postgres' && '5432' || '3306' }}
+          EDO_APP_DB_TEST_DRIVER: postgres
+          EDO_APP_DB_TEST_PORT: '5432'
           EDO_APP_DB_TEST_DATABASE: edo_application_migration
-          EDO_APP_DB_TEST_USER: ${{ matrix.driver == 'postgres' && 'edo' || 'root' }}
+          EDO_APP_DB_TEST_USER: edo
           EDO_APP_DB_TEST_PASSWORD: edo_test
           POSTGRES_SERVICE_ID: ${{ job.services.postgres.id }}
-          MYSQL_SERVICE_ID: ${{ job.services.mysql.id }}
         run: |
           set -euo pipefail
           # 业务变更测试使用独立空库，不复用 EDO 的平台数据表。
-          if [[ "$EDO_APP_DB_TEST_DRIVER" == postgres ]]; then
-            docker exec -e PGPASSWORD=edo_test "$POSTGRES_SERVICE_ID" createdb -U edo -T template0 edo_application_migration
-          else
-            docker exec -e MYSQL_PWD=edo_test "$MYSQL_SERVICE_ID" mysql -uroot -e 'CREATE DATABASE edo_application_migration CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci'
-          fi
+          docker exec -e PGPASSWORD=edo_test "$POSTGRES_SERVICE_ID" createdb -U edo -T template0 edo_application_migration
           go test -race -count=1 -timeout=10m ./internal/cicd -run '^TestApplicationDatabaseMigrationExternal$'
           EDO_SQL_CHANGE_TEST_DRIVER="$EDO_APP_DB_TEST_DRIVER" \
           EDO_SQL_CHANGE_TEST_PORT="$EDO_APP_DB_TEST_PORT" \

@@ -31,7 +31,7 @@ func TestKubernetesDeploymentIdentityUpgradePreservesHistory(t *testing.T) {
 	exerciseKubernetesIdentityColumnUpgrade(t, db, "Postgres")
 }
 
-// 外部数据库矩阵同时调用本断言，验证真实旧表升级且不回填历史身份。
+// 外部 PostgreSQL 迁移测试也调用本断言，验证旧表升级且不回填历史身份。
 func exerciseKubernetesIdentityColumnUpgrade(t *testing.T, db *gorm.DB, name string) {
 	t.Helper()
 	if db.Migrator().HasColumn(&model.DeploymentRecord{}, "KubernetesUID") {

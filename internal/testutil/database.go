@@ -3,7 +3,7 @@ package testutil
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -16,7 +16,7 @@ import (
 	"edo/internal/testpg"
 )
 
-// NewDatabase 按测试驱动为每个用例创建独立数据库，保留生产连接配置和权限回调。
+// NewDatabase 为每个用例创建独立的 PostgreSQL 数据库，保留生产连接配置和权限回调。
 // 仅用于业务集成测试；迁移测试必须继续从空库执行，不得使用此模板。
 func NewDatabase(t testing.TB) *gorm.DB {
 	t.Helper()
@@ -33,18 +33,6 @@ func OpenDatabase(t testing.TB) (*gorm.DB, error) {
 	return openDatabase(t, true)
 }
 
-func openDatabase(t testing.TB, migrate bool) (*gorm.DB, error) {
-	t.Helper()
-	switch driver := os.Getenv("EDO_TEST_BUSINESS_DRIVER"); driver {
-	case "", "postgres":
-		return openPostgresFixture(t, migrate)
-	case "mysql":
-		return openMySQLFixture(t, migrate)
-	default:
-		return nil, fmt.Errorf("业务测试数据库驱动无效: %s", driver)
-	}
-}
-
 // NewEmptyDatabase 为导入源、预检等自行建表的用例提供空库。
 func NewEmptyDatabase(t testing.TB) *gorm.DB {
 	t.Helper()
@@ -55,8 +43,11 @@ func NewEmptyDatabase(t testing.TB) *gorm.DB {
 	return db
 }
 
-func openPostgresFixture(t testing.TB, migrate bool) (*gorm.DB, error) {
+func openDatabase(t testing.TB, migrate bool) (*gorm.DB, error) {
 	t.Helper()
+	if driver := os.Getenv("EDO_TEST_BUSINESS_DRIVER"); driver != "" && driver != "postgres" {
+		return nil, errors.New("业务测试数据库仅支持 PostgreSQL")
+	}
 	template := migrate && os.Getenv("EDO_TEST_POSTGRES_TEMPLATE") == "edo_test_template"
 	dsn, err := testpg.New(t, template)
 	if err != nil {

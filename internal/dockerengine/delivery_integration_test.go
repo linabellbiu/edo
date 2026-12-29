@@ -63,7 +63,7 @@ func TestDeliveryCheckToolsIntegration(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			node := model.WorkflowNode{Type: model.WorkflowNodeShell, Config: model.WorkflowNodeConfig{Check: &model.WorkflowCheckConfig{Tool: tool, Dialect: "mysql", Path: "checks"}, TimeoutSeconds: 240}}
+			node := model.WorkflowNode{Type: model.WorkflowNodeShell, Config: model.WorkflowNodeConfig{Check: &model.WorkflowCheckConfig{Tool: tool, Dialect: "postgres", Path: "checks"}, TimeoutSeconds: 240}}
 			if err := cicd.PrepareCheck(&node); err != nil {
 				t.Fatal(err)
 			}

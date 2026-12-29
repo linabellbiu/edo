@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
 	"edo/internal/model"
@@ -134,7 +133,7 @@ func (r *Reclaimer) requeue(tx *gorm.DB, job model.Job, now time.Time) (bool, er
 		EventID:       uuid.NewString(),
 		AggregateID:   job.ID,
 		Subject:       job.Subject,
-		Payload:       datatypes.JSON(message),
+		Payload:       json.RawMessage(message),
 		NextAttemptAt: now,
 		CreatedAt:     now,
 	}).Error; err != nil {

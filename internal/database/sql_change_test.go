@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"os"
 	"testing"
 
 	"github.com/google/uuid"
@@ -16,34 +15,16 @@ import (
 )
 
 func TestSQLChangePostgresMigration(t *testing.T) {
-	exerciseSQLChangeMigration(t, "postgres", testpg.Empty(t))
+	exerciseSQLChangeMigration(t, testpg.Empty(t))
 }
 
 func TestSQLChangeExternalMigration(t *testing.T) {
-	selected := os.Getenv("EDO_TEST_DATABASE_DRIVER")
-	if selected != "" && selected != "mysql" && selected != "postgres" {
-		t.Fatal("数据库测试驱动无效")
-	}
-	for _, target := range []struct{ driver, env string }{{"postgres", "EDO_TEST_POSTGRES_DSN"}, {"mysql", "EDO_TEST_MYSQL_DSN"}} {
-		t.Run(target.driver, func(t *testing.T) {
-			if selected != "" && selected != target.driver {
-				t.Skip("当前任务验证其他数据库")
-			}
-			dsn := os.Getenv(target.env)
-			if dsn == "" {
-				if selected == target.driver {
-					t.Fatal("已选择真实数据库测试，但连接配置缺失")
-				}
-				t.Skip("未配置独立迁移测试数据库")
-			}
-			exerciseSQLChangeMigration(t, target.driver, dsn)
-		})
-	}
+	exerciseSQLChangeMigration(t, externalPostgresDSN(t))
 }
 
-func exerciseSQLChangeMigration(t *testing.T, driver, dsn string) {
+func exerciseSQLChangeMigration(t *testing.T, dsn string) {
 	t.Helper()
-	db, err := Open(context.Background(), config.Database{Driver: driver, DSN: dsn, MaxOpenConns: 4, MaxIdleConns: 1}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	db, err := Open(context.Background(), config.Database{Driver: "postgres", DSN: dsn, MaxOpenConns: 4, MaxIdleConns: 1}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}

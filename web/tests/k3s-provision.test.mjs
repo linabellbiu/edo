@@ -1192,7 +1192,7 @@ test('高级数据库连接按YAML优先级回显，默认安装忽略隐藏草�
     assert.equal(ctx.state.customDatastore.value,true);assert.equal(ctx.state.input().datastore,undefined)
     ctx.state.form.overrides='server:\n  datastore-endpoint: null';await settle()
     assert.equal(ctx.state.customDatastore.value,false);assert.equal(ctx.state.input().datastore,'sqlite')
-    ctx.state.form.overrides='server:\n  datastore-endpoint: mysql://db.invalid/k3s';await settle()
+    ctx.state.form.overrides='server:\n  datastore-endpoint: postgres://other.invalid/k3s';await settle()
     assert.equal(ctx.state.customDatastore.value,true)
     ctx.state.form.profile='default';await settle()
     assert.equal(ctx.state.customDatastore.value,false);assert.equal(ctx.state.input().datastore,'sqlite')

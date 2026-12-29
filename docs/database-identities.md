@@ -20,9 +20,6 @@
 
 升级保留资源标识的值，将字符串主键列改名为 `uuid`，再增加整数主键。新增行号按已有创建时间、资源标识依次生成；没有创建时间的关联表按原关联键生成。重复执行不会重排行号。
 
-- PostgreSQL 在事务内调整主键、约束和序列。
-- MySQL 将待恢复的外键定义写入临时升级记录。DDL 中途退出后，再次执行迁移会继续恢复约束，完成后移除临时记录。
-
-MySQL 升级解析已有建表定义，保留引号、默认值、组合唯一约束和外键。两种数据库都需要验证重复执行和升级后继续写入。
+PostgreSQL 在事务内调整主键、约束和序列。升级后应验证重复执行迁移仍能保留原行号，且新写入的记录能获得唯一的自增行号。
 
 实现依据：[GORM 模型](https://gorm.io/docs/models.html)、[PostgreSQL Identity Columns](https://www.postgresql.org/docs/current/ddl-identity-columns.html)。

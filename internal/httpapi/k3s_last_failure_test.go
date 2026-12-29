@@ -8,7 +8,6 @@ import (
 
 	"edo/internal/model"
 	"github.com/google/uuid"
-	"gorm.io/datatypes"
 )
 
 func TestK3sHTTPLastFailureOnlyReturnsLatestFailedLogAndDoesNotInstall(t *testing.T) {
@@ -30,7 +29,7 @@ func TestK3sHTTPLastFailureOnlyReturnsLatestFailedLogAndDoesNotInstall(t *testin
 		if index < 2 {
 			status = "failed"
 		}
-		value := model.K3sInstallation{ID: uuid.NewString(), ProjectID: host.ProjectID, DepartmentID: host.DepartmentID, CreatedBy: actor.ID, Action: "create", Name: "历史安装", Status: status, InputCiphertext: "fixture-only", Preview: datatypes.JSON(`{}`), Hosts: datatypes.JSON(`[]`), Logs: "安全安装日志", CreatedAt: time.Now(), UpdatedAt: time.Now(), ExpiresAt: time.Now()}
+		value := model.K3sInstallation{ID: uuid.NewString(), ProjectID: host.ProjectID, DepartmentID: host.DepartmentID, CreatedBy: actor.ID, Action: "create", Name: "历史安装", Status: status, InputCiphertext: "fixture-only", Preview: json.RawMessage(`{}`), Hosts: json.RawMessage(`[]`), Logs: "安全安装日志", CreatedAt: time.Now(), UpdatedAt: time.Now(), ExpiresAt: time.Now()}
 		if err := db.Create(&value).Error; err != nil {
 			t.Fatal(err)
 		}

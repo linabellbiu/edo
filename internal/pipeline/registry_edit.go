@@ -17,7 +17,7 @@ var (
 	ErrRegistryCredentialRequired = errors.New("更换仓库地址、类型或用户名后，请重新填写密码或 Token")
 )
 
-// 仓库版本按 MySQL 的毫秒精度写入。同一毫秒内连续保存也必须使旧版本失效。
+// 仓库版本按毫秒精度写入。同一毫秒内连续保存也必须使旧版本失效。
 func nextRegistryVersion(previous time.Time) time.Time {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	if now.After(previous) {

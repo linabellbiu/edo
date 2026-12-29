@@ -3,6 +3,7 @@ package outbox
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
 	"edo/internal/config"
@@ -39,7 +39,7 @@ func TestPublishBatchKeepsIDSnapshotOrderAndHundredEventBoundary(t *testing.T) {
 			event := model.OutboxEvent{
 				EventID: "new-event", AggregateID: "new-job", Subject: "edo.external.updated",
 				DepartmentID: database.DefaultDepartmentID, ProjectID: database.DefaultProjectID(database.DefaultDepartmentID),
-				Payload: datatypes.JSON(`{}`), NextAttemptAt: time.Now().UTC().Add(-time.Minute), CreatedAt: time.Now().UTC(),
+				Payload: json.RawMessage(`{}`), NextAttemptAt: time.Now().UTC().Add(-time.Minute), CreatedAt: time.Now().UTC(),
 			}
 			if err := db.Create(&event).Error; err != nil {
 				t.Fatalf("创建新到达事件失败: %v", err)
@@ -156,7 +156,7 @@ func TestPublishBatchPreservesExhaustedRetryAndJobFailure(t *testing.T) {
 	seedBatchEvents(t, db, 1, 256, 0)
 	job := model.Job{
 		ID: "job-0000", DepartmentID: database.DefaultDepartmentID, ProjectID: database.DefaultProjectID(database.DefaultDepartmentID),
-		Kind: "system.noop", Subject: "edo.task.system.noop", Payload: datatypes.JSON(`{}`),
+		Kind: "system.noop", Subject: "edo.task.system.noop", Payload: json.RawMessage(`{}`),
 		Status: model.JobPending, MaxAttempts: 4, CreatedAt: time.Now(), UpdatedAt: time.Now(),
 	}
 	if err := db.Create(&job).Error; err != nil {
@@ -207,7 +207,7 @@ func TestPublishBatchExhaustedRetryResolvesBusinessFailure(t *testing.T) {
 	seedBatchEvents(t, db, 1, 256, 0)
 	job := model.Job{
 		ID: "job-0000", DepartmentID: database.DefaultDepartmentID, ProjectID: database.DefaultProjectID(database.DefaultDepartmentID),
-		Kind: "pipeline.build", Subject: "edo.task.pipeline.build", Payload: datatypes.JSON(`{}`),
+		Kind: "pipeline.build", Subject: "edo.task.pipeline.build", Payload: json.RawMessage(`{}`),
 		Status: model.JobPending, MaxAttempts: 4, CreatedAt: time.Now(), UpdatedAt: time.Now(),
 	}
 	if err := db.Create(&job).Error; err != nil {
@@ -230,7 +230,6 @@ func TestPublishBatchExhaustedRetryResolvesBusinessFailure(t *testing.T) {
 	}
 }
 
-
 func seedBatchEvents(tb testing.TB, db *gorm.DB, count, payloadBytes, errorBytes int) []string {
 	tb.Helper()
 	payload := append([]byte(`{"content":"`), bytes.Repeat([]byte("x"), payloadBytes)...)
@@ -243,7 +242,7 @@ func seedBatchEvents(tb testing.TB, db *gorm.DB, count, payloadBytes, errorBytes
 		events[i] = model.OutboxEvent{
 			EventID: ids[i], AggregateID: fmt.Sprintf("job-%04d", i), Subject: "edo.external.updated",
 			DepartmentID: database.DefaultDepartmentID, ProjectID: database.DefaultProjectID(database.DefaultDepartmentID),
-			Payload: datatypes.JSON(payload), LastError: lastError,
+			Payload: json.RawMessage(payload), LastError: lastError,
 			NextAttemptAt: time.Now().UTC().Add(-time.Minute), CreatedAt: time.Now().UTC(),
 		}
 	}

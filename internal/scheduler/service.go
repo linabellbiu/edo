@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/robfig/cron/v3"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
 	"edo/internal/model"
@@ -82,7 +81,7 @@ func (s *Service) Create(ctx context.Context, actorID string, input Input) (*mod
 	now := time.Now().UTC()
 	item := &model.ScheduledTask{
 		ID: uuid.NewString(), Name: name, CronExpression: expression, Timezone: timezone,
-		Action: action, Payload: datatypes.JSON(payload), IsActive: true, NextRunAt: nextRunAt,
+		Action: action, Payload: json.RawMessage(payload), IsActive: true, NextRunAt: nextRunAt,
 		CreatedBy: actorID, CreatedAt: now, UpdatedAt: now,
 	}
 	if err := s.db.WithContext(ctx).Create(item).Error; err != nil {
@@ -109,7 +108,7 @@ func (s *Service) Update(ctx context.Context, id string, input Input) (*model.Sc
 	now := time.Now().UTC()
 	if err := s.db.WithContext(ctx).Model(&item).Updates(map[string]any{
 		"name": name, "cron_expression": expression, "timezone": timezone,
-		"action": action, "payload": datatypes.JSON(payload), "next_run_at": nextRunAt, "updated_at": now,
+		"action": action, "payload": json.RawMessage(payload), "next_run_at": nextRunAt, "updated_at": now,
 	}).Error; err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
 			return nil, ErrScheduleExists
@@ -117,7 +116,7 @@ func (s *Service) Update(ctx context.Context, id string, input Input) (*model.Sc
 		return nil, fmt.Errorf("更新定时任务失败: %w", err)
 	}
 	item.Name, item.CronExpression, item.Timezone, item.Action = name, expression, timezone, action
-	item.Payload, item.NextRunAt, item.UpdatedAt = datatypes.JSON(payload), nextRunAt, now
+	item.Payload, item.NextRunAt, item.UpdatedAt = json.RawMessage(payload), nextRunAt, now
 	return &item, nil
 }
 

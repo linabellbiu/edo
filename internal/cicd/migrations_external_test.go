@@ -12,12 +12,34 @@ import (
 	"edo/internal/model"
 )
 
+func TestApplicationDatabaseRejectsUnsupportedDriver(t *testing.T) {
+	s, ctx := variableFixture(t)
+	scope, _ := scopeFrom(ctx)
+	target := model.ApplicationDatabase{
+		ID: "legacy-target", ProjectID: scope.ProjectID, DepartmentID: scope.DepartmentID,
+		ApplicationID: "legacy-app", EnvironmentID: "legacy-env", Name: "历史数据库",
+		Driver: "legacy", IsActive: true, Version: 1,
+	}
+	if err := s.db.WithContext(ctx).Create(&target).Error; err != nil {
+		t.Fatal(err)
+	}
+	if targets, err := s.ListDatabases(ctx); err != nil || len(targets) != 0 {
+		t.Fatalf("候选项应排除不支持的数据库: %v", err)
+	}
+	if _, err := s.FindDatabase(ctx, scope.ProjectID, target.ApplicationID, target.ID); !errors.Is(err, ErrInvalidDatabase) {
+		t.Fatalf("仍可选择不支持的迁移目标: %v", err)
+	}
+	if _, err := OpenApplicationDatabase(ctx, target, ""); !errors.Is(err, ErrInvalidDatabase) {
+		t.Fatalf("不支持的数据库不能按 PostgreSQL 连接: %v", err)
+	}
+}
+
 func TestApplicationDatabaseMigrationExternal(t *testing.T) {
 	driver := os.Getenv("EDO_APP_DB_TEST_DRIVER")
 	if driver == "" {
 		t.Skip("未选择应用数据库集成测试")
 	}
-	if driver != "mysql" && driver != "postgres" {
+	if driver != model.ApplicationDatabaseDriver {
 		t.Fatal("应用数据库测试驱动无效")
 	}
 	port, err := strconv.Atoi(os.Getenv("EDO_APP_DB_TEST_PORT"))

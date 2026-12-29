@@ -254,7 +254,9 @@ test('403或卸载中止所有编辑请求，不保留受限图/脚本/内联输
 
 test('SQL 检查仅展示支持的方言，已有未知方言待用户重新选择',async t=>{
   const h=await harness({task:true});t.after(h.stop)
-  assert.deepEqual(h.state.sqlDialects.map(item=>item.value),['mysql','postgres','ansi','tsql','bigquery','snowflake','oracle'])
+  assert.deepEqual(h.state.sqlDialects.map(item=>item.value),['postgres','ansi','tsql','bigquery','snowflake','oracle'])
+  h.state.chooseTool('sqlfluff')
+  assert.equal(h.events.at(-1).values[0].check.dialect,'postgres')
   h.props.node.config.check={tool:'sqlfluff',dialect:'unsupported',path:'sql'}
   assert.equal(h.state.selectedDialect.value,undefined)
   assert.equal(h.props.node.config.check.dialect,'unsupported')

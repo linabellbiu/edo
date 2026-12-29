@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
 	"edo/internal/config"
@@ -19,51 +18,37 @@ import (
 	"edo/internal/testutil"
 )
 
-// 双库验证真实 JSON 路径等值和过滤后分页；Mock 不能替代数据库方言验证。
+// 在 PostgreSQL 上验证 JSON 路径等值和过滤后分页。
 func TestUninstallHistoryHostFilterExternalDatabases(t *testing.T) {
 	selected := os.Getenv("EDO_TEST_DATABASE_DRIVER")
-	if selected != "" && selected != "postgres" && selected != "mysql" {
-		t.Fatal("数据库测试驱动无效")
+	if selected != "" && selected != "postgres" {
+		t.Fatal("仅支持 PostgreSQL 测试数据库")
 	}
-	fixtureDriver := os.Getenv("EDO_TEST_BUSINESS_DRIVER")
-	if fixtureDriver == "" {
-		fixtureDriver = "postgres"
-	}
-	for _, target := range []struct{ driver, variable string }{{"postgres", "EDO_TEST_POSTGRES_DSN"}, {"mysql", "EDO_TEST_MYSQL_DSN"}} {
-		t.Run(target.driver, func(t *testing.T) {
-			if selected != "" && selected != target.driver {
-				t.Skip("当前任务验证其他数据库")
+	var db *gorm.DB
+	if selected == "" && os.Getenv("EDO_TEST_POSTGRES_DSN") == "" {
+		db = testutil.NewDatabase(t)
+	} else {
+		dsn := os.Getenv("EDO_TEST_POSTGRES_DSN")
+		if dsn == "" {
+			t.Fatal("已选择真实数据库测试，但连接配置缺失")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		var err error
+		db, err = database.Open(ctx, config.Database{Driver: "postgres", DSN: dsn, MaxOpenConns: 2, MaxIdleConns: 2}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil {
+			t.Fatal("打开真实测试数据库失败")
+		}
+		t.Cleanup(func() {
+			if err := database.Close(db); err != nil {
+				t.Error("关闭真实测试数据库失败")
 			}
-			var db *gorm.DB
-			if selected == "" && os.Getenv(target.variable) == "" && target.driver == fixtureDriver {
-				db = testutil.NewDatabase(t)
-			} else {
-				dsn := os.Getenv(target.variable)
-				if dsn == "" {
-					if selected == target.driver {
-						t.Fatal("已选择真实数据库测试，但连接配置缺失")
-					}
-					t.Skip("未配置独立真实数据库连接")
-				}
-				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-				defer cancel()
-				var err error
-				db, err = database.Open(ctx, config.Database{Driver: target.driver, DSN: dsn, MaxOpenConns: 2, MaxIdleConns: 2}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-				if err != nil {
-					t.Fatal("打开真实测试数据库失败")
-				}
-				t.Cleanup(func() {
-					if err := database.Close(db); err != nil {
-						t.Error("关闭真实测试数据库失败")
-					}
-				})
-				if !db.Migrator().HasTable(&model.K3sInstallation{}) {
-					t.Fatal("请先对可丢弃数据库执行真实迁移测试")
-				}
-			}
-			assertUninstallJSONHostFilter(t, db)
 		})
+		if !db.Migrator().HasTable(&model.K3sInstallation{}) {
+			t.Fatal("请先对可丢弃数据库执行真实迁移测试")
+		}
 	}
+	assertUninstallJSONHostFilter(t, db)
 }
 
 func assertUninstallJSONHostFilter(t *testing.T, db *gorm.DB) {
@@ -99,13 +84,13 @@ func assertUninstallJSONHostFilter(t *testing.T, db *gorm.DB) {
 			want = id
 		}
 		now := time.Now().UTC()
-		record := model.K3sInstallation{ID: id, ProjectID: project, DepartmentID: database.DefaultDepartmentID, CreatedBy: owner, Action: action, Name: "卸载筛选夹具", Status: status, Preview: datatypes.JSON(preview), Hosts: datatypes.JSON("[]"), InputCiphertext: "fixture-only", ExpiresAt: now, CreatedAt: now, UpdatedAt: now}
+		record := model.K3sInstallation{ID: id, ProjectID: project, DepartmentID: database.DefaultDepartmentID, CreatedBy: owner, Action: action, Name: "卸载筛选夹具", Status: status, Preview: json.RawMessage(preview), Hosts: json.RawMessage("[]"), InputCiphertext: "fixture-only", ExpiresAt: now, CreatedAt: now, UpdatedAt: now}
 		if err := db.WithContext(ctx).Create(&record).Error; err != nil {
 			t.Fatal("写入卸载筛选夹具失败")
 		}
 	}
 	var records []model.K3sInstallation
-	err := db.WithContext(ctx).Where("project_id = ? AND created_by = ? AND action = ? AND status <> ?", project, actor, "uninstall", "planned").Where(datatypes.JSONQuery("preview").Equals(host, "uninstall", "host_id")).Order("id DESC").Limit(1).Find(&records).Error
+	err := db.WithContext(ctx).Where("project_id = ? AND created_by = ? AND action = ? AND status <> ?", project, actor, "uninstall", "planned").Where("preview #>> '{uninstall,host_id}' = ?", host).Order("id DESC").Limit(1).Find(&records).Error
 	if err != nil || len(records) != 1 || records[0].ID != want {
 		t.Fatalf("主机 JSON 筛选、操作者隔离或分页不符: count=%d err=%v", len(records), err)
 	}

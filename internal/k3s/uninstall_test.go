@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"gorm.io/datatypes"
 
 	"edo/internal/access"
 	"edo/internal/database"
@@ -399,7 +398,7 @@ func TestUninstallHistoryFiltersHostBeforeLimit(t *testing.T) {
 	}
 	for index := 0; index < 12; index++ {
 		preview, _ := json.Marshal(Plan{Uninstall: &UninstallSummary{HostID: uuid.NewString()}})
-		record := model.K3sInstallation{ID: uuid.NewString(), ProjectID: f.host.ProjectID, DepartmentID: f.host.DepartmentID, CreatedBy: f.actor.ID, Action: "uninstall", Name: "other", Status: "failed", Preview: datatypes.JSON(preview), Hosts: datatypes.JSON("[]"), InputCiphertext: "fixture", ExpiresAt: time.Now(), CreatedAt: time.Now(), UpdatedAt: time.Now()}
+		record := model.K3sInstallation{ID: uuid.NewString(), ProjectID: f.host.ProjectID, DepartmentID: f.host.DepartmentID, CreatedBy: f.actor.ID, Action: "uninstall", Name: "other", Status: "failed", Preview: json.RawMessage(preview), Hosts: json.RawMessage("[]"), InputCiphertext: "fixture", ExpiresAt: time.Now(), CreatedAt: time.Now(), UpdatedAt: time.Now()}
 		if err := f.db.Create(&record).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -418,7 +417,7 @@ func TestUninstallTargetsPaginationNeverSilentlyLosesOldHost(t *testing.T) {
 		for index := 0; index < count; index++ {
 			hosts, _ := json.Marshal([]Host{{ID: uuid.NewString(), Role: "server"}})
 			now := time.Now().UTC()
-			records = append(records, model.K3sInstallation{ID: uuid.NewString(), ProjectID: f.host.ProjectID, DepartmentID: f.host.DepartmentID, CreatedBy: f.actor.ID, Action: "create", Name: "其他主机", Status: "failed", Preview: datatypes.JSON("{}"), Hosts: datatypes.JSON(hosts), InputCiphertext: "unrelated-fixture", ExpiresAt: now, CreatedAt: now, UpdatedAt: now})
+			records = append(records, model.K3sInstallation{ID: uuid.NewString(), ProjectID: f.host.ProjectID, DepartmentID: f.host.DepartmentID, CreatedBy: f.actor.ID, Action: "create", Name: "其他主机", Status: "failed", Preview: json.RawMessage("{}"), Hosts: json.RawMessage(hosts), InputCiphertext: "unrelated-fixture", ExpiresAt: now, CreatedAt: now, UpdatedAt: now})
 		}
 		if err := f.db.CreateInBatches(&records, 40).Error; err != nil {
 			t.Fatal(err)
@@ -458,7 +457,7 @@ func TestUninstallNativeJoinRoleChoosesExactOfficialScript(t *testing.T) {
 			}
 			record.Action = "join"
 			hosts, _ := json.Marshal([]Host{{ID: f.host.ID, Name: f.host.Name, Address: f.host.Address, Role: role}})
-			record.Hosts = datatypes.JSON(hosts)
+			record.Hosts = json.RawMessage(hosts)
 			if err := f.db.Save(&record).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -508,7 +507,7 @@ func TestUninstallSourceRejectsK3dCustomServiceAmbiguousHostAndForeignScope(t *t
 			case "custom-systemd":
 				snapshot.Input.Installer["INSTALL_K3S_SYSTEMD_DIR"] = "/opt/systemd"
 			case "duplicate-host":
-				record.Hosts = datatypes.JSON(fmt.Sprintf(`[{"id":%q,"role":"server"},{"id":%q,"role":"server"}]`, f.host.ID, f.host.ID))
+				record.Hosts = json.RawMessage(fmt.Sprintf(`[{"id":%q,"role":"server"},{"id":%q,"role":"server"}]`, f.host.ID, f.host.ID))
 			case "foreign-department":
 				record.DepartmentID = uuid.NewString()
 			case "nonterminal":

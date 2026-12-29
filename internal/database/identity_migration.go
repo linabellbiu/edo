@@ -11,10 +11,8 @@ import (
 
 type identityTable struct {
 	name    string
-	value   any
 	columns []string
 	keys    []string
-	renamed bool
 	hasID   bool
 }
 
@@ -27,22 +25,10 @@ func migrateRowIdentities(ctx context.Context, db *gorm.DB) (err error) {
 		}
 	}()
 	return db.WithContext(ctx).Connection(func(conn *gorm.DB) error {
-		switch conn.Dialector.Name() {
-		case "postgres":
-			if err := conn.Exec("SELECT pg_advisory_lock(hashtext(?))", "edo_row_identity_upgrade").Error; err != nil {
-				return err
-			}
-			defer conn.WithContext(context.Background()).Exec("SELECT pg_advisory_unlock(hashtext(?))", "edo_row_identity_upgrade")
-		case "mysql":
-			var acquired int
-			if err := conn.Raw("SELECT GET_LOCK(?, 30)", "edo_row_identity_upgrade").Scan(&acquired).Error; err != nil {
-				return err
-			}
-			if acquired != 1 {
-				return fmt.Errorf("数据库升级正在执行，请稍后重试")
-			}
-			defer conn.WithContext(context.Background()).Exec("SELECT RELEASE_LOCK(?)", "edo_row_identity_upgrade")
+		if err := conn.Exec("SELECT pg_advisory_lock(hashtext(?))", "edo_row_identity_upgrade").Error; err != nil {
+			return err
 		}
+		defer conn.WithContext(context.Background()).Exec("SELECT pg_advisory_unlock(hashtext(?))", "edo_row_identity_upgrade")
 		var tables []identityTable
 		for _, value := range persistedIdentityModels {
 			stmt := &gorm.Statement{DB: conn}
@@ -56,7 +42,7 @@ func migrateRowIdentities(ctx context.Context, db *gorm.DB) (err error) {
 			if err != nil {
 				return err
 			}
-			table := identityTable{name: stmt.Table, value: value}
+			table := identityTable{name: stmt.Table}
 			complete := false
 			for _, column := range columns {
 				table.columns = append(table.columns, column.Name())
@@ -83,20 +69,10 @@ func migrateRowIdentities(ctx context.Context, db *gorm.DB) (err error) {
 			tables = append(tables, table)
 		}
 		if len(tables) == 0 {
-			if conn.Dialector.Name() == "mysql" && conn.Migrator().HasTable("edo_identity_upgrade_journal") {
-				return migrateServerIdentities(conn, nil)
-			}
 			return nil
 		}
 		slog.InfoContext(ctx, "开始升级数据库行号与资源标识", "operation", "database_identity_migrate", "driver", db.Dialector.Name(), "tables", len(tables))
-		var err error
-		switch conn.Dialector.Name() {
-		case "postgres", "mysql":
-			err = migrateServerIdentities(conn, tables)
-		default:
-			err = fmt.Errorf("当前数据库不支持主键升级")
-		}
-		return err
+		return migrateServerIdentities(conn, tables)
 	})
 }
 
@@ -155,7 +131,6 @@ func renameResourceIdentity(db *gorm.DB, table *identityTable) error {
 				table.keys[i] = "uuid"
 			}
 		}
-		table.renamed = true
 		table.hasID = false
 		return nil
 	}
@@ -197,15 +172,8 @@ func verifyRowIdentities(db *gorm.DB) error {
 
 func verifyIdentityGeneration(db *gorm.DB, table string) error {
 	var generated bool
-	switch db.Dialector.Name() {
-	case "postgres":
-		if err := db.Raw("SELECT pg_get_serial_sequence(?, 'id') IS NOT NULL", table).Scan(&generated).Error; err != nil {
-			return err
-		}
-	case "mysql":
-		if err := db.Raw("SELECT COUNT(*) > 0 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME='id' AND EXTRA LIKE '%auto_increment%'", table).Scan(&generated).Error; err != nil {
-			return err
-		}
+	if err := db.Raw("SELECT pg_get_serial_sequence(?, 'id') IS NOT NULL", table).Scan(&generated).Error; err != nil {
+		return err
 	}
 	if !generated {
 		return fmt.Errorf("数据表 %s 的整数主键未配置自增", table)

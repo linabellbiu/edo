@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"gorm.io/datatypes"
 
 	"edo/internal/database"
 	"edo/internal/model"
@@ -32,7 +31,7 @@ func manualGuideFixture(t *testing.T) (fixture, model.KubernetesCluster, model.K
 	if err != nil {
 		t.Fatal(err)
 	}
-	record := model.K3sInstallation{ID: id, ClusterID: cluster.ID, ProjectID: scope.ProjectID, DepartmentID: scope.DepartmentID, CreatedBy: f.actor.ID, Name: cluster.Name, Action: "create", Status: "succeeded", Hosts: datatypes.JSON(hosts), Preview: datatypes.JSON(preview), InputCiphertext: ciphertext, ExpiresAt: time.Now()}
+	record := model.K3sInstallation{ID: id, ClusterID: cluster.ID, ProjectID: scope.ProjectID, DepartmentID: scope.DepartmentID, CreatedBy: f.actor.ID, Name: cluster.Name, Action: "create", Status: "succeeded", Hosts: json.RawMessage(hosts), Preview: json.RawMessage(preview), InputCiphertext: ciphertext, ExpiresAt: time.Now()}
 	if err := f.db.Create(&record).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +82,7 @@ func TestManualUninstallGuideRejectsRevokedPermissionsAndForeignDepartment(t *te
 func TestManualUninstallGuideUsesReviewedNameInsteadOfReconstructingHistoricalNames(t *testing.T) {
 	f, cluster, record, _ := manualGuideFixture(t)
 	preview, _ := json.Marshal(Plan{ID: record.ID, Mode: "k3d", Commands: []string{"edo_cli cluster create 'historical-resource-name' --servers 1"}})
-	if err := f.db.Model(&record).Update("preview", datatypes.JSON(preview)).Error; err != nil {
+	if err := f.db.Model(&record).Update("preview", json.RawMessage(preview)).Error; err != nil {
 		t.Fatal(err)
 	}
 	guide, err := f.service.ManualUninstall(f.ctx, f.actor.ID, cluster.ID)
@@ -119,7 +118,7 @@ func TestManualUninstallGuideWorksWithoutUsableInstallationRecord(t *testing.T) 
 					t.Fatal(err)
 				}
 			case "missing-name":
-				if err := f.db.Model(&record).Update("preview", datatypes.JSON(`{"mode":"k3d"}`)).Error; err != nil {
+				if err := f.db.Model(&record).Update("preview", json.RawMessage(`{"mode":"k3d"}`)).Error; err != nil {
 					t.Fatal(err)
 				}
 			default:

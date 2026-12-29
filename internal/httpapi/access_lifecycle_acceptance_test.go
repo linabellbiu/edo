@@ -16,7 +16,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
 	"edo/internal/access"
@@ -208,12 +207,12 @@ func TestAuditLifecycleHTTPPaginationDepartmentScopeAndFailure(t *testing.T) {
 	base := time.Now().UTC().Add(24 * time.Hour).Truncate(time.Second)
 	entries := make([]model.AuditLog, 55)
 	for index := range entries {
-		entries[index] = model.AuditLog{ID: uuid.NewString(), DepartmentID: database.DefaultDepartmentID, ProjectID: database.DefaultProjectID(database.DefaultDepartmentID), Action: "audit.pagination", ResourceType: "acceptance", ResourceID: fmt.Sprint(index), Result: model.AuditSucceeded, Metadata: datatypes.JSON(`{}`), CreatedAt: base.Add(time.Duration(index) * time.Second)}
+		entries[index] = model.AuditLog{ID: uuid.NewString(), DepartmentID: database.DefaultDepartmentID, ProjectID: database.DefaultProjectID(database.DefaultDepartmentID), Action: "audit.pagination", ResourceType: "acceptance", ResourceID: fmt.Sprint(index), Result: model.AuditSucceeded, Metadata: json.RawMessage(`{}`), CreatedAt: base.Add(time.Duration(index) * time.Second)}
 	}
 	if err := db.Create(&entries).Error; err != nil {
 		t.Fatal(err)
 	}
-	foreign := model.AuditLog{ID: uuid.NewString(), DepartmentID: foreignDepartment, ProjectID: database.DefaultProjectID(foreignDepartment), Action: "audit.foreign", ResourceType: "acceptance", Result: model.AuditSucceeded, Metadata: datatypes.JSON(`{}`), CreatedAt: base.Add(time.Hour)}
+	foreign := model.AuditLog{ID: uuid.NewString(), DepartmentID: foreignDepartment, ProjectID: database.DefaultProjectID(foreignDepartment), Action: "audit.foreign", ResourceType: "acceptance", Result: model.AuditSucceeded, Metadata: json.RawMessage(`{}`), CreatedAt: base.Add(time.Hour)}
 	if err := db.Create(&foreign).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +318,7 @@ func TestAuditLifecyclePaginationKeepsEqualTimestampRowsHTTP(t *testing.T) {
 	stamp := time.Now().UTC().Add(24 * time.Hour).Truncate(time.Second)
 	entries := make([]model.AuditLog, 5)
 	for index := range entries {
-		entries[index] = model.AuditLog{ID: uuid.NewString(), DepartmentID: database.DefaultDepartmentID, ProjectID: database.DefaultProjectID(database.DefaultDepartmentID), Action: "audit.same_timestamp", ResourceType: "acceptance", Result: model.AuditSucceeded, Metadata: datatypes.JSON(`{}`), CreatedAt: stamp}
+		entries[index] = model.AuditLog{ID: uuid.NewString(), DepartmentID: database.DefaultDepartmentID, ProjectID: database.DefaultProjectID(database.DefaultDepartmentID), Action: "audit.same_timestamp", ResourceType: "acceptance", Result: model.AuditSucceeded, Metadata: json.RawMessage(`{}`), CreatedAt: stamp}
 	}
 	// 时间可由历史导入或事务交错而不随写入顺序递增，游标必须遵守实际的行号排序。
 	entries[0].CreatedAt = stamp.Add(time.Hour)
@@ -368,7 +367,7 @@ func TestAuditLifecycleCursorSurvivesConcurrentWritesAndDeletedAnchorHTTP(t *tes
 	stamp := time.Now().UTC().Truncate(time.Second)
 	entries := make([]model.AuditLog, 5)
 	for index := range entries {
-		entries[index] = model.AuditLog{ID: uuid.NewString(), DepartmentID: departmentID, ProjectID: database.DefaultProjectID(departmentID), Action: "audit.cursor", ResourceType: "acceptance", Result: model.AuditSucceeded, Metadata: datatypes.JSON(`{}`), CreatedAt: stamp.Add(time.Duration(index) * time.Second)}
+		entries[index] = model.AuditLog{ID: uuid.NewString(), DepartmentID: departmentID, ProjectID: database.DefaultProjectID(departmentID), Action: "audit.cursor", ResourceType: "acceptance", Result: model.AuditSucceeded, Metadata: json.RawMessage(`{}`), CreatedAt: stamp.Add(time.Duration(index) * time.Second)}
 	}
 	if err := db.Create(&entries).Error; err != nil {
 		t.Fatal(err)

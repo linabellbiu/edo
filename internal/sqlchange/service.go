@@ -373,7 +373,7 @@ func (s *Service) save(ctx context.Context, actorID, id string, input Input, per
 			return ErrNotFound
 		}
 		var target model.ApplicationDatabase
-		if e := tx.First(&target, "uuid = ? AND project_id = ? AND application_id = ? AND is_active = ?", input.DatabaseID, scope.ProjectID, app.ID, true).Error; e != nil {
+		if e := tx.First(&target, "uuid = ? AND project_id = ? AND application_id = ? AND is_active = ? AND driver = ?", input.DatabaseID, scope.ProjectID, app.ID, true, model.ApplicationDatabaseDriver).Error; e != nil {
 			return ErrNotFound
 		}
 		if input.EnvironmentID != "" && input.EnvironmentID != target.EnvironmentID {

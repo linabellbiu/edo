@@ -95,19 +95,8 @@ func TestGlobalDefaultProjectMigrationOnSelectedDatabase(t *testing.T) {
 		verifyGlobalDefaultProjectUpgrade(t, openGlobalDefaultProjectDatabase(t))
 		return
 	}
-	var dsn string
-	switch driver {
-	case "postgres":
-		dsn = os.Getenv("EDO_TEST_POSTGRES_DSN")
-	case "mysql":
-		dsn = os.Getenv("EDO_TEST_MYSQL_DSN")
-	default:
-		t.Fatal("不支持的测试数据库")
-	}
-	if dsn == "" {
-		t.Fatal("真实迁移测试缺少独立数据库连接")
-	}
-	db, err := Open(t.Context(), config.Database{Driver: driver, DSN: dsn, MaxOpenConns: 4, MaxIdleConns: 2}, slog.Default())
+	dsn := externalPostgresDSN(t)
+	db, err := Open(t.Context(), config.Database{Driver: "postgres", DSN: dsn, MaxOpenConns: 4, MaxIdleConns: 2}, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}

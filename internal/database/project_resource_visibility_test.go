@@ -161,35 +161,27 @@ func TestProjectResourceVisibilityRestrictsBodyReferencesWithoutChangingGrantedA
 }
 
 func TestProjectResourceVisibilityUsesDialectIdentifiersAndBoundValues(t *testing.T) {
-	for _, driver := range []string{"postgres", "mysql"} {
-		t.Run(driver, func(t *testing.T) {
-			pool, mock, dialect := mockConnectionDialect(t, driver)
-			t.Cleanup(func() { _ = pool.Close() })
-			db, err := gorm.Open(dialect, &gorm.Config{DisableAutomaticPing: true, DryRun: true})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := registerProjectResourceVisibility(db); err != nil {
-				t.Fatal(err)
-			}
-			ctx := WithProjectResourceVisibility(t.Context(), ProjectResourceVisibility{ProjectID: "current-project", Kind: "application", Table: "applications"})
-			query := db.WithContext(ctx).Table("applications AS listed").Find(&[]visibilityApplication{})
-			if query.Error != nil {
-				t.Fatal(query.Error)
-			}
-			quote := "`"
-			if driver == "postgres" {
-				quote = `"`
-			}
-			if !strings.Contains(query.Statement.SQL.String(), quote+"listed"+quote+"."+quote+"uuid"+quote) || !strings.Contains(query.Statement.SQL.String(), "NOT EXISTS") {
-				t.Fatalf("关联列应复用方言引用，不能拼接错误别名: %s", query.Statement.SQL.String())
-			}
-			if !reflect.DeepEqual(query.Statement.Vars, []any{"current-project", "application", true}) {
-				t.Fatalf("关联数据须使用绑定参数: %#v", query.Statement.Vars)
-			}
-			if err := mock.ExpectationsWereMet(); err != nil {
-				t.Fatal(err)
-			}
-		})
+	pool, mock, dialect := mockConnectionDialect(t)
+	t.Cleanup(func() { _ = pool.Close() })
+	db, err := gorm.Open(dialect, &gorm.Config{DisableAutomaticPing: true, DryRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registerProjectResourceVisibility(db); err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithProjectResourceVisibility(t.Context(), ProjectResourceVisibility{ProjectID: "current-project", Kind: "application", Table: "applications"})
+	query := db.WithContext(ctx).Table("applications AS listed").Find(&[]visibilityApplication{})
+	if query.Error != nil {
+		t.Fatal(query.Error)
+	}
+	if !strings.Contains(query.Statement.SQL.String(), "\"listed\".\"uuid\"") || !strings.Contains(query.Statement.SQL.String(), "NOT EXISTS") {
+		t.Fatalf("关联列应复用方言引用，不能拼接错误别名: %s", query.Statement.SQL.String())
+	}
+	if !reflect.DeepEqual(query.Statement.Vars, []any{"current-project", "application", true}) {
+		t.Fatalf("关联数据须使用绑定参数: %#v", query.Statement.Vars)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }

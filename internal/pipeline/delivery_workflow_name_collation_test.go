@@ -22,7 +22,6 @@ func TestCreateDeliveryWorkflowNameCollationGate(t *testing.T) {
 			mock.MatchExpectationsInOrder(false)
 			project := database.DefaultProjectID(database.DefaultDepartmentID)
 			mock.ExpectBegin()
-			mock.ExpectExec(`UPDATE "applications" SET "updated_at"=updated_at WHERE uuid = \$1`).WithArgs("app").WillReturnResult(sqlmock.NewResult(0, 0))
 			mock.ExpectQuery(`SELECT "uuid" FROM "applications".*FOR UPDATE`).WithArgs("app", 1).WillReturnRows(sqlmock.NewRows([]string{"uuid"}).AddRow("app"))
 			mock.ExpectQuery(`SELECT .* FROM "projects".*FOR UPDATE`).WithArgs(project, 1).WillReturnRows(sqlmock.NewRows([]string{"uuid", "department_id", "is_active"}).AddRow(project, database.DefaultDepartmentID, true))
 			mock.ExpectQuery(`SELECT .* FROM "applications" WHERE uuid =`).WithArgs("app", 1).WillReturnRows(sqlmock.NewRows([]string{"uuid", "name", "repository_id", "is_active", "project_id", "department_id"}).AddRow("app", "test_app", "repo", true, project, database.DefaultDepartmentID))

@@ -37,6 +37,17 @@ async function harness({ routeName = 'application-databases', get } = {}) {
   return { state, auth, route, requests, stop() { unmounts.forEach(fn => fn()); scope.stop() } }
 }
 
+test('新建应用数据库使用 PostgreSQL，端口可按目标调整', async t => {
+  const h = await harness(); t.after(h.stop)
+  h.state.editDatabase()
+  assert.equal(h.state.payload().driver, 'postgres')
+  assert.equal(h.state.payload().port, 5432)
+  h.state.dbForm.port = 15432
+  assert.equal(h.state.payload().port, 15432)
+  const form = parse(readFileSync(new URL('../src/views/DeliveryControlsView.vue', import.meta.url), 'utf8')).descriptor.template.content
+  assert.doesNotMatch(form, /v-model[^=]*="dbForm\.driver"/)
+})
+
 test('相同身份权限校准不关闭数据库抽屉、不清密码草稿或触发额外读取', async t => {
   const h = await harness(); t.after(h.stop)
   h.state.editDatabase(); h.state.dbForm.name = '尚未保存的名称'; h.state.dbForm.password = '仅测试草稿'

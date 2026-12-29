@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -27,45 +26,21 @@ type assistantMigrationFixture struct {
 }
 
 func TestAssistantPostgresMigration(t *testing.T) {
-	db := openAssistantMigrationDatabase(t, "postgres", testpg.Empty(t))
+	db := openAssistantMigrationDatabase(t, testpg.Empty(t))
 	exerciseAssistantMigration(t, db)
 }
 
 func TestExternalAssistantMigration(t *testing.T) {
-	selected := os.Getenv("EDO_TEST_DATABASE_DRIVER")
-	switch selected {
-	case "", "postgres", "mysql":
-	default:
-		t.Fatal("数据库测试驱动必须为 postgres 或 mysql")
-	}
-	for _, item := range []struct{ name, driver, env string }{
-		{"PostgreSQL", "postgres", "EDO_TEST_POSTGRES_DSN"},
-		{"MySQL", "mysql", "EDO_TEST_MYSQL_DSN"},
-	} {
-		t.Run(item.name, func(t *testing.T) {
-			if selected != "" && selected != item.driver {
-				t.Skip("当前任务验证其他数据库")
-			}
-			dsn := os.Getenv(item.env)
-			if dsn == "" {
-				if selected == item.driver {
-					t.Fatalf("数据库兼容性任务缺少 %s", item.env)
-				}
-				t.Skipf("未设置 %s", item.env)
-			}
-			// 与现有外部迁移测试相同，这里只接受可丢弃的专用测试库。
-			db := openAssistantMigrationDatabase(t, item.driver, dsn)
-			exerciseAssistantMigration(t, db)
-		})
-	}
+	db := openAssistantMigrationDatabase(t, externalPostgresDSN(t))
+	exerciseAssistantMigration(t, db)
 }
 
-func openAssistantMigrationDatabase(t *testing.T, driver, dsn string) *gorm.DB {
+func openAssistantMigrationDatabase(t *testing.T, dsn string) *gorm.DB {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	connections := 4
 	db, err := Open(context.Background(), config.Database{
-		Driver: driver, DSN: dsn, MaxOpenConns: connections, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
+		Driver: "postgres", DSN: dsn, MaxOpenConns: connections, MaxIdleConns: 1, ConnMaxLifetime: time.Minute,
 	}, logger)
 	if err != nil {
 		t.Fatalf("打开助手迁移测试库失败: %v", err)

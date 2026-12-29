@@ -22,7 +22,7 @@ func TestSQLRiskTreeUsesStatementScopeNotKeywords(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			raw := []byte(`[{"segments":{"file":[` + test.tree + `]}}]`)
-			result, err := reviewSQLTree(raw, "postgres")
+			result, err := reviewSQLTree(raw)
 			if err != nil || result.Passed != test.pass || !json.Valid(result.Findings) {
 				t.Fatalf("风险判定错误: %+v %v", result, err)
 			}
@@ -35,22 +35,22 @@ func TestSQLRiskTreeUsesStatementScopeNotKeywords(t *testing.T) {
 		})
 	}
 	for _, raw := range []string{"null", "[]", "[{}]", `[{"segments":{"file":[]}}]`, `[{"segments":{"file":{"statement":{"select_statement":` + strings.Repeat("[", 140) + "0" + strings.Repeat("]", 140) + `}}}}]`} {
-		if _, err := reviewSQLTree([]byte(raw), "postgres"); err == nil {
+		if _, err := reviewSQLTree([]byte(raw)); err == nil {
 			t.Fatal("无效或超深报告未阻断")
 		}
 	}
 }
 
 func TestSQLRiskTreeRejectsHiddenOrCrossDatabaseChanges(t *testing.T) {
-	for _, test := range []struct{ driver, tree, code string }{
-		{"mysql", `{"statement":{"select_statement":{"block_comment":"/*!50000 INTO OUTFILE '/tmp/hidden' */"}}}`, "EDO_EXECUTABLE_COMMENT"},
-		{"mysql", `{"statement":{"select_statement":{"block_comment":"/*M! DROP TABLE items */"}}}`, "EDO_EXECUTABLE_COMMENT"},
-		{"mysql", `{"statement":{"create_table_statement":{"table_reference":[{"naked_identifier":"other_database"},{"dot":"."},{"naked_identifier":"items"}]}}}`, "EDO_DATABASE_SCOPE"},
-		{"postgres", `{"statement":{"select_statement":{"table_reference":[{"naked_identifier":"other"},{"dot":"."},{"naked_identifier":"public"},{"dot":"."},{"naked_identifier":"items"}]}}}`, "EDO_DATABASE_SCOPE"},
-		{"postgres", `{"statement":{"select_statement":{"table_reference":[{"naked_identifier":"public"},{"dot":"."},{"naked_identifier":"items"}]}}}`, ""},
+	for _, test := range []struct{ tree, code string }{
+		{`{"statement":{"select_statement":{"block_comment":"/*!50000 INTO OUTFILE '/tmp/hidden' */"}}}`, "EDO_EXECUTABLE_COMMENT"},
+		{`{"statement":{"select_statement":{"block_comment":"/*M! DROP TABLE items */"}}}`, "EDO_EXECUTABLE_COMMENT"},
+		{`{"statement":{"create_table_statement":{"table_reference":[{"naked_identifier":"other_database"},{"dot":"."},{"naked_identifier":"public"},{"dot":"."},{"naked_identifier":"items"}]}}}`, "EDO_DATABASE_SCOPE"},
+		{`{"statement":{"select_statement":{"table_reference":[{"naked_identifier":"other"},{"dot":"."},{"naked_identifier":"public"},{"dot":"."},{"naked_identifier":"items"}]}}}`, "EDO_DATABASE_SCOPE"},
+		{`{"statement":{"select_statement":{"table_reference":[{"naked_identifier":"public"},{"dot":"."},{"naked_identifier":"items"}]}}}`, ""},
 	} {
 		raw := []byte(`[{"segments":{"file":[` + test.tree + `]}}]`)
-		result, err := reviewSQLTree(raw, test.driver)
+		result, err := reviewSQLTree(raw)
 		if err != nil || result.Passed != (test.code == "") || test.code != "" && !strings.Contains(string(result.Findings), test.code) {
 			t.Fatalf("隐藏或跨库变更边界无效: %+v %v", result, err)
 		}

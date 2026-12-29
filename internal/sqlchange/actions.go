@@ -75,7 +75,7 @@ func executionRecord(item *model.SQLChange, revision *model.SQLChangeRevision, a
 }
 func (s *Service) currentTarget(ctx context.Context, db *gorm.DB, item *model.SQLChange) (*model.ApplicationDatabase, error) {
 	var target model.ApplicationDatabase
-	if err := db.WithContext(ctx).First(&target, "uuid = ? AND project_id = ? AND department_id = ? AND application_id = ? AND environment_id = ? AND is_active = ?", item.DatabaseID, item.ProjectID, item.DepartmentID, item.ApplicationID, item.EnvironmentID, true).Error; err != nil {
+	if err := db.WithContext(ctx).First(&target, "uuid = ? AND project_id = ? AND department_id = ? AND application_id = ? AND environment_id = ? AND is_active = ? AND driver = ?", item.DatabaseID, item.ProjectID, item.DepartmentID, item.ApplicationID, item.EnvironmentID, true, model.ApplicationDatabaseDriver).Error; err != nil {
 		return nil, ErrNotFound
 	}
 	if target.Version != item.DatabaseVersion || target.Fingerprint != item.DatabaseFingerprint {

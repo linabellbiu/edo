@@ -19,7 +19,6 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/pressly/goose/v3"
@@ -55,7 +54,7 @@ type checkFinding struct {
 
 // 检查器只接收标准输入，没有数据库凭据、源码目录和网络权限。
 func (r *Runtime) Check(ctx context.Context, driver, source string) (CheckResult, error) {
-	if (driver != "mysql" && driver != "postgres") || !validateSQL(source) {
+	if driver != model.ApplicationDatabaseDriver || !validateSQL(source) {
 		return CheckResult{}, ErrInvalid
 	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -72,7 +71,7 @@ func (r *Runtime) Check(ctx context.Context, driver, source string) (CheckResult
 	if err != nil || code != 0 {
 		return CheckResult{}, ErrUnavailable
 	}
-	return reviewSQLTree(raw, driver)
+	return reviewSQLTree(raw)
 }
 
 func (r *Runtime) runCheckTool(ctx context.Context, driver, source, mode string) ([]byte, int, error) {
@@ -199,7 +198,7 @@ func (quietMigrationLogger) Fatalf(string, ...any) {}
 
 // Execute 只执行本次已审核的内容，独立于仓库目录迁移和其他工单。
 func (r *Runtime) Execute(ctx context.Context, target model.ApplicationDatabase, password, source, executionID string) error {
-	if _, err := uuid.Parse(executionID); err != nil || (target.Driver != "mysql" && target.Driver != "postgres") || !validateSQL(source) {
+	if _, err := uuid.Parse(executionID); err != nil || target.Driver != model.ApplicationDatabaseDriver || !validateSQL(source) {
 		return ErrInvalid
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
@@ -218,23 +217,16 @@ func (r *Runtime) Execute(ctx context.Context, target model.ApplicationDatabase,
 		version = 1
 	}
 	// 一个固定账本保存 UUID 和摘要，不为每条 SQL 创建一张历史表。
-	rowIdentity := "id BIGSERIAL PRIMARY KEY"
-	if target.Driver == "mysql" {
-		rowIdentity = "id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY"
-	}
-	_, err = db.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS edo_sql_change_receipts ("+rowIdentity+", execution_id VARCHAR(36) NOT NULL UNIQUE, digest VARCHAR(64) NOT NULL, migration_version BIGINT NOT NULL UNIQUE, state VARCHAR(16) NOT NULL)")
+	_, err = db.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS edo_sql_change_receipts (id BIGSERIAL PRIMARY KEY, execution_id VARCHAR(36) NOT NULL UNIQUE, digest VARCHAR(64) NOT NULL, migration_version BIGINT NOT NULL UNIQUE, state VARCHAR(16) NOT NULL)")
 	if err != nil {
 		r.executionError(executionID, "receipt_schema", err)
 		return ErrExecutionFailed
 	}
-	query := "INSERT INTO edo_sql_change_receipts (execution_id,digest,migration_version,state) VALUES (?,?,?,'running')"
-	if target.Driver == "postgres" {
-		query = "INSERT INTO edo_sql_change_receipts (execution_id,digest,migration_version,state) VALUES ($1,$2,$3,'running')"
-	}
+	query := "INSERT INTO edo_sql_change_receipts (execution_id,digest,migration_version,state) VALUES ($1,$2,$3,'running')"
 	_, claimErr := db.ExecContext(ctx, query, executionID, digest, version)
 	var storedDigest, state string
 	var storedVersion int64
-	query = "SELECT digest,migration_version,state FROM edo_sql_change_receipts WHERE execution_id = " + placeholder(target.Driver, 1)
+	query = "SELECT digest,migration_version,state FROM edo_sql_change_receipts WHERE execution_id = $1"
 	if err = db.QueryRowContext(ctx, query, executionID).Scan(&storedDigest, &storedVersion, &state); err != nil || storedDigest != digest || storedVersion != version {
 		r.executionError(executionID, "receipt_claim", errors.Join(claimErr, err))
 		return ErrExecutionUncertain
@@ -247,14 +239,10 @@ func (r *Runtime) Execute(ctx context.Context, target model.ApplicationDatabase,
 		r.executionError(executionID, "receipt_exists", claimErr)
 		return ErrExecutionUncertain
 	}
-	dialect := goose.DialectPostgres
-	if target.Driver == "mysql" {
-		dialect = goose.DialectMySQL
-	}
 	// 使用 Goose 的语句解析器，不用 strings.Split 处理字符串或注释中的分号。
 	data := "-- +goose Up\n" + source + "\n"
 	file := strconv.FormatInt(version, 10) + "_reviewed.sql"
-	provider, err := goose.NewProvider(dialect, db, fstest.MapFS{file: &fstest.MapFile{Data: []byte(data)}},
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, fstest.MapFS{file: &fstest.MapFile{Data: []byte(data)}},
 		goose.WithTableName("edo_sql_change_versions"), goose.WithDisableGlobalRegistry(true),
 		goose.WithAllowOutofOrder(true), goose.WithLogger(quietMigrationLogger{}))
 	if err != nil {
@@ -265,7 +253,7 @@ func (r *Runtime) Execute(ctx context.Context, target model.ApplicationDatabase,
 		r.executionError(executionID, "apply", err)
 		return ErrExecutionUncertain
 	}
-	query = "UPDATE edo_sql_change_receipts SET state='succeeded' WHERE execution_id = " + placeholder(target.Driver, 1) + " AND digest = " + placeholder(target.Driver, 2)
+	query = "UPDATE edo_sql_change_receipts SET state='succeeded' WHERE execution_id = $1 AND digest = $2"
 	result, err := db.ExecContext(ctx, query, executionID, digest)
 	if err == nil {
 		var affected int64
@@ -281,25 +269,14 @@ func (r *Runtime) Execute(ctx context.Context, target model.ApplicationDatabase,
 	return nil
 }
 
-func placeholder(driver string, index int) string {
-	if driver == "postgres" {
-		return "$" + strconv.Itoa(index)
-	}
-	return "?"
-}
-
 func (r *Runtime) executionError(executionID, phase string, err error) {
 	// Goose 错误包含执行过的 SQL；只保留错误类型，不能把字面值或密码写入日志。
-	state, number := "", uint16(0)
+	state := ""
 	var postgresError *pgconn.PgError
-	var mysqlError *mysql.MySQLError
 	if errors.As(err, &postgresError) {
 		state = postgresError.Code
 	}
-	if errors.As(err, &mysqlError) {
-		number = mysqlError.Number
-	}
-	r.logger.Error("SQL 执行器失败", "operation", "sql_change_execute_runtime", "execution_id", executionID, "phase", phase, "error_type", fmt.Sprintf("%T", err), "sqlstate", state, "mysql_code", number)
+	r.logger.Error("SQL 执行器失败", "operation", "sql_change_execute_runtime", "execution_id", executionID, "phase", phase, "error_type", fmt.Sprintf("%T", err), "sqlstate", state)
 }
 
 var _ Runner = (*Runtime)(nil)

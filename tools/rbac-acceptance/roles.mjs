@@ -7,6 +7,7 @@ const read = [
 ];
 const unique = (codes) => [...new Set(codes)].sort();
 const actions = (resource, ...verbs) => verbs.map((verb) => `${resource}.${verb}`);
+const sqlRead = ['application.read', 'pipeline_run.read', 'application_database.read', 'sql_change.read'];
 const projectConfiguration = [
   ...read, ...actions('project', 'update', 'delete', 'member.update'),
   ...actions('application', 'create', 'update', 'execute'),
@@ -48,9 +49,9 @@ export const roleTemplates = [
     'kubernetes.node.read', 'kubernetes.workload.read', 'kubernetes.workload.update', 'kubernetes.workload.execute',
     'kubernetes.config.read', 'kubernetes.storage.read', 'kubernetes.network.read',
   ] },
-  { key: 'dba_reviewer', label: 'DBA 审核人员', scope: 'project', permissions: [...read, 'sql_change.check', 'sql_change.review'] },
-  { key: 'sql_requester', label: 'SQL 变更申请人员', scope: 'project', permissions: [...read, ...actions('sql_change', 'create', 'update', 'delete', 'check')] },
-  { key: 'dba_executor', label: 'DBA 执行人员', scope: 'project', permissions: [...read, 'sql_change.execute', 'application_database.execute'] },
+  { key: 'dba_reviewer', label: 'DBA 审核人员', scope: 'project', permissions: [...sqlRead, 'sql_change.check', 'sql_change.review'] },
+  { key: 'sql_requester', label: 'SQL 变更申请人员', scope: 'project', permissions: [...sqlRead, ...actions('sql_change', 'create', 'update', 'delete', 'check')] },
+  { key: 'dba_executor', label: 'DBA 执行人员', scope: 'project', permissions: [...sqlRead, 'sql_change.execute', 'application_database.execute'] },
   { key: 'viewer', label: '项目只读审计人员', scope: 'project', permissions: read },
   { key: 'security_auditor', label: '平台安全审计人员', scope: 'platform', permissions: ['audit.read', 'monitor.read', 'system.read'] },
   { key: 'credential_owner', label: '个人 Git 凭据所有者', scope: 'platform', permissions: actions('credential', 'read', 'create', 'update', 'delete') },

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
 	"edo/internal/database"
@@ -74,7 +73,7 @@ func (s *Service) completeK3d(ctx context.Context, record *model.K3sInstallation
 		// 先占住任务行，失去租约的旧执行者不能注册或覆盖新执行者。
 		updated := tx.Model(&model.K3sInstallation{}).
 			Where("uuid = ? AND status = ? AND lease_owner = ? AND lease_expires_at > ? AND cluster_id = ?", record.ID, "running", s.owner, now, "").
-			Updates(map[string]any{"status": "succeeded", "cluster_id": cluster.ID, "hosts": datatypes.JSON(encoded), "logs": record.Logs, "error_message": "", "finished_at": now, "updated_at": now, "lease_owner": "", "lease_expires_at": nil})
+			Updates(map[string]any{"status": "succeeded", "cluster_id": cluster.ID, "hosts": json.RawMessage(encoded), "logs": record.Logs, "error_message": "", "finished_at": now, "updated_at": now, "lease_owner": "", "lease_expires_at": nil})
 		if updated.Error != nil {
 			return updated.Error
 		}
@@ -98,11 +97,11 @@ func (s *Service) completeK3d(ctx context.Context, record *model.K3sInstallation
 		}
 		return installationError("record", err)
 	}
-	record.Status, record.ClusterID, record.Hosts = "succeeded", cluster.ID, datatypes.JSON(encoded)
+	record.Status, record.ClusterID, record.Hosts = "succeeded", cluster.ID, json.RawMessage(encoded)
 	return nil
 }
 
-func k3dFailureHosts(value datatypes.JSON, message string, now time.Time) datatypes.JSON {
+func k3dFailureHosts(value json.RawMessage, message string, now time.Time) json.RawMessage {
 	var hosts []Host
 	if json.Unmarshal(value, &hosts) != nil {
 		return value
@@ -112,7 +111,7 @@ func k3dFailureHosts(value datatypes.JSON, message string, now time.Time) dataty
 		hosts[index].ProgressUpdatedAt = &now
 	}
 	encoded, _ := json.Marshal(hosts)
-	return datatypes.JSON(encoded)
+	return json.RawMessage(encoded)
 }
 
 // finishK3d 只补偿仍归本执行者拥有的未成功任务；清理失败保留证明及主机锁供恢复重试。
@@ -173,7 +172,7 @@ func (s *Service) finishK3d(parent context.Context, record model.K3sInstallation
 				hosts[index].StageStartedAt = &now
 			}
 			encoded, _ := json.Marshal(hosts)
-			current.Hosts = datatypes.JSON(encoded)
+			current.Hosts = json.RawMessage(encoded)
 		}
 	}
 	ciphertext, err := s.encodeK3dSnapshot(current.ID, snapshot)
@@ -246,7 +245,7 @@ func (s *Service) finishK3d(parent context.Context, record model.K3sInstallation
 	}
 }
 
-func k3dCreationMayHaveStarted(value datatypes.JSON) bool {
+func k3dCreationMayHaveStarted(value json.RawMessage) bool {
 	var hosts []Host
 	if json.Unmarshal(value, &hosts) != nil {
 		return true
@@ -352,7 +351,7 @@ func (s *Service) recoverK3d(ctx context.Context, record model.K3sInstallation, 
 		return true, s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			updated := tx.Model(&model.K3sInstallation{}).
 				Where("uuid = ? AND status = ? AND lease_owner = ? AND lease_expires_at < ?", record.ID, record.Status, record.LeaseOwner, now).
-				Updates(map[string]any{"lease_owner": s.owner, "lease_expires_at": waitUntil, "error_message": message, "hosts": datatypes.JSON(encoded), "updated_at": now})
+				Updates(map[string]any{"lease_owner": s.owner, "lease_expires_at": waitUntil, "error_message": message, "hosts": json.RawMessage(encoded), "updated_at": now})
 			if updated.Error != nil || updated.RowsAffected != 1 {
 				return updated.Error
 			}

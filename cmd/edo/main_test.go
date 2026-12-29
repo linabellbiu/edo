@@ -132,8 +132,18 @@ func TestLoadRuntimeEnvironmentFileReportsFileAccessFailure(t *testing.T) {
 	}
 }
 
+func TestLegacyImportRejectsUnsupportedSourceBeforeOpeningDestination(t *testing.T) {
+	t.Setenv("EDO_LEGACY_DATABASE_DRIVER", "mysql")
+	t.Setenv("EDO_LEGACY_DATABASE_DSN", "private-source")
+	var logs bytes.Buffer
+	err := runLegacyImport(t.Context(), config.Config{}, slog.New(slog.NewTextHandler(&logs, nil)), []string{"--dry-run"})
+	if err == nil || err.Error() != "旧数据来源仅支持 PostgreSQL" || !strings.Contains(logs.String(), "legacy_import_source_driver") || strings.Contains(logs.String(), "private-source") {
+		t.Fatal("应在打开数据库前拒绝旧来源类型且不记录连接信息")
+	}
+}
+
 func TestSameDatabase(t *testing.T) {
-	if !sameDatabase("postgres", " dbname=edo ", "postgres", "dbname=edo") || sameDatabase("mysql", "a", "mysql", "b") {
+	if !sameDatabase("postgres", " dbname=edo ", "postgres", "dbname=edo") || sameDatabase("postgres", "a", "postgres", "b") {
 		t.Fatal("来源与目标数据库判定错误")
 	}
 }

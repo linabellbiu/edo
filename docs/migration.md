@@ -7,19 +7,19 @@
 3. 对 EDO 目标库先执行 `edo migrate`。
 4. 设置固定且已备份的 `EDO_SECRETS_KEY`。迁移的配置值会使用该密钥加密，丢失密钥无法恢复。
 
-来源和目标数据库必须不同，均只支持 PostgreSQL 和 MySQL。用以下临时环境变量传入来源驱动与 DSN，避免凭据进入命令历史。
-
-```text
-EDO_LEGACY_DATABASE_DRIVER
-EDO_LEGACY_DATABASE_DSN
-```
+来源和目标必须是两个不同的 PostgreSQL 数据库。`legacy-import` 仅导入下列旧系统业务数据，不能转换数据库类型。EDO 升级时不会自动搬迁旧库。
 
 ## 先预检
 
+通过临时环境变量提供只读连接，避免将凭据直接写入命令历史。
+
 ```bash
-EDO_LEGACY_DATABASE_DRIVER=mysql \
-EDO_LEGACY_DATABASE_DSN='readonly:password@tcp(127.0.0.1:3306)/edo_legacy?charset=utf8mb4&parseTime=True&loc=UTC' \
-./edo legacy-import --dry-run
+(
+  read -rs -p '请输入旧系统的 PostgreSQL 只读 DSN ' EDO_LEGACY_DATABASE_DSN
+  echo
+  export EDO_LEGACY_DATABASE_DRIVER=postgres EDO_LEGACY_DATABASE_DSN
+  ./edo legacy-import --dry-run
+)
 ```
 
 预检只读取来源与目标并输出 JSON 统计，不写入目标库。确认 `planned`、`skipped` 和 `*_omitted` 数量后，去掉 `--dry-run` 执行迁移。命令可重复执行：用户、角色、关系、配置和仓库均按稳定 ID 或唯一键去重。

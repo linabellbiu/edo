@@ -11,10 +11,9 @@ import (
 	"edo/internal/testutil"
 )
 
-func TestUserLockUsesCurrentReadAfterNoopZeroRows(t *testing.T) {
+func TestUserLockReadsForUpdate(t *testing.T) {
 	db, mock := testutil.NewSQLMock(t)
 	mock.ExpectBegin()
-	mock.ExpectExec(`UPDATE "users" SET "updated_at"=updated_at WHERE uuid = \$1`).WithArgs("owner").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT .* FROM "users".*FOR UPDATE`).WithArgs("owner", 1).
 		WillReturnRows(sqlmock.NewRows([]string{"uuid", "department_id"}).AddRow("owner", database.DefaultDepartmentID))
 	mock.ExpectCommit()
@@ -25,14 +24,13 @@ func TestUserLockUsesCurrentReadAfterNoopZeroRows(t *testing.T) {
 		}
 		return err
 	}); err != nil {
-		t.Fatalf("no-op零行数误判缺失用户: %v", err)
+		t.Fatalf("锁定读取用户失败: %v", err)
 	}
 }
 
 func TestUserLockMissingRecordRollsBack(t *testing.T) {
 	db, mock := testutil.NewSQLMock(t)
 	mock.ExpectBegin()
-	mock.ExpectExec(`UPDATE "users"`).WithArgs("missing").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT .* FROM "users".*FOR UPDATE`).WithArgs("missing", 1).WillReturnRows(sqlmock.NewRows([]string{"uuid"}))
 	mock.ExpectRollback()
 	if err := db.Transaction(func(tx *gorm.DB) error { _, err := database.LockUser(tx, "missing"); return err }); !errors.Is(err, gorm.ErrRecordNotFound) {

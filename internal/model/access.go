@@ -1,9 +1,8 @@
 package model
 
 import (
+	"encoding/json"
 	"time"
-
-	"gorm.io/datatypes"
 )
 
 type Role struct {
@@ -85,20 +84,20 @@ const (
 )
 
 type AuditLog struct {
-	RowID        uint64         `gorm:"column:id;primaryKey;autoIncrement" json:"row_id"`
-	ID           string         `gorm:"column:uuid;type:varchar(36);not null;uniqueIndex" json:"id"`
-	DepartmentID string         `gorm:"type:varchar(36);not null;default:'00000000-0000-0000-0000-000000000001';index" json:"department_id"`
-	ProjectID    string         `gorm:"type:varchar(36);not null;default:'';index" json:"project_id"`
-	ActorUserID  *string        `gorm:"type:varchar(36);index" json:"actor_user_id,omitempty"`
-	Action       string         `gorm:"type:varchar(96);not null;index" json:"action"`
-	ResourceType string         `gorm:"type:varchar(64);not null;index" json:"resource_type"`
-	ResourceID   string         `gorm:"type:varchar(128);not null;default:'';index" json:"resource_id,omitempty"`
-	Result       AuditResult    `gorm:"type:varchar(16);not null;index" json:"result"`
-	RequestID    string         `gorm:"type:varchar(64);not null;default:'';index" json:"request_id,omitempty"`
-	ClientIP     string         `gorm:"type:varchar(64);not null;default:''" json:"client_ip"`
-	UserAgent    string         `gorm:"type:varchar(512);not null;default:''" json:"user_agent"`
-	Metadata     datatypes.JSON `gorm:"not null" json:"metadata"`
-	CreatedAt    time.Time      `gorm:"not null;index" json:"created_at"`
+	RowID        uint64          `gorm:"column:id;primaryKey;autoIncrement" json:"row_id"`
+	ID           string          `gorm:"column:uuid;type:varchar(36);not null;uniqueIndex" json:"id"`
+	DepartmentID string          `gorm:"type:varchar(36);not null;default:'00000000-0000-0000-0000-000000000001';index" json:"department_id"`
+	ProjectID    string          `gorm:"type:varchar(36);not null;default:'';index" json:"project_id"`
+	ActorUserID  *string         `gorm:"type:varchar(36);index" json:"actor_user_id,omitempty"`
+	Action       string          `gorm:"type:varchar(96);not null;index" json:"action"`
+	ResourceType string          `gorm:"type:varchar(64);not null;index" json:"resource_type"`
+	ResourceID   string          `gorm:"type:varchar(128);not null;default:'';index" json:"resource_id,omitempty"`
+	Result       AuditResult     `gorm:"type:varchar(16);not null;index" json:"result"`
+	RequestID    string          `gorm:"type:varchar(64);not null;default:'';index" json:"request_id,omitempty"`
+	ClientIP     string          `gorm:"type:varchar(64);not null;default:''" json:"client_ip"`
+	UserAgent    string          `gorm:"type:varchar(512);not null;default:''" json:"user_agent"`
+	Metadata     json.RawMessage `gorm:"type:jsonb;not null" json:"metadata"`
+	CreatedAt    time.Time       `gorm:"not null;index" json:"created_at"`
 }
 
 func (AuditLog) TableName() string { return "audit_logs" }

@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go/jetstream"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
 	"edo/internal/config"
@@ -485,7 +484,7 @@ func (w *Worker) finishFailure(ctx context.Context, queueMessage queueMessage, m
 		return tx.Create(&model.OutboxEvent{
 			ProjectID: job.ProjectID, DepartmentID: job.DepartmentID,
 			EventID: uuid.NewString(), AggregateID: job.ID, Subject: w.nats.DeadSubject,
-			Payload: datatypes.JSON(payload), NextAttemptAt: failedAt, CreatedAt: failedAt,
+			Payload: json.RawMessage(payload), NextAttemptAt: failedAt, CreatedAt: failedAt,
 		}).Error
 	})
 	if err != nil {

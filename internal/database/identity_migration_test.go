@@ -114,6 +114,31 @@ func frozenIdentityValue(value any) (any, error) {
 	return copy.Interface(), nil
 }
 
+func TestRowIdentityUpgradeRollsBackOnIndexConflict(t *testing.T) {
+	db := identityTestDatabase(t)
+	for _, statement := range []string{
+		"CREATE TABLE users(id varchar(36) PRIMARY KEY)",
+		"INSERT INTO users(id) VALUES ('legacy-user')",
+		"CREATE TABLE identity_test_link(user_uuid varchar(36) REFERENCES users(id))",
+		// 在改名和移除外键后制造索引命名冲突，验证 PostgreSQL 整段回滚。
+		"CREATE TABLE ux_edo_identity_users(id bigint)",
+	} {
+		if err := db.Exec(statement).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := migrateRowIdentities(t.Context(), db); err == nil || !strings.Contains(err.Error(), "ux_edo_identity_users") {
+		t.Fatalf("未在创建唯一索引时中断升级: %v", err)
+	}
+	var id string
+	if err := db.Raw("SELECT id FROM users").Scan(&id).Error; err != nil || id != "legacy-user" {
+		t.Fatalf("原主键未恢复: id=%q err=%v", id, err)
+	}
+	if err := db.Exec("INSERT INTO identity_test_link(user_uuid) VALUES ('missing')").Error; !errors.Is(err, gorm.ErrForeignKeyViolated) {
+		t.Fatalf("原外键未恢复: %v", err)
+	}
+}
+
 func TestRowIdentitiesUpgrade(t *testing.T) {
 	db := identityTestDatabase(t)
 	for _, value := range persistedIdentityModels {
@@ -162,24 +187,11 @@ func TestRowIdentitiesUpgrade(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	keyType := "integer PRIMARY KEY AUTOINCREMENT"
-	if db.Dialector.Name() == "postgres" {
-		keyType = "bigserial PRIMARY KEY"
-	}
-	if db.Dialector.Name() == "mysql" {
-		keyType = "bigint unsigned PRIMARY KEY AUTO_INCREMENT"
-	}
-	if err := db.Exec("CREATE TABLE identity_test_link(id " + keyType + ", user_uuid varchar(36) NOT NULL, CONSTRAINT identity_link_user FOREIGN KEY(user_uuid) REFERENCES users(id))").Error; err != nil {
+	if err := db.Exec("CREATE TABLE identity_test_link(id bigserial PRIMARY KEY, user_uuid varchar(36) NOT NULL, CONSTRAINT identity_link_user FOREIGN KEY(user_uuid) REFERENCES users(id))").Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Exec("INSERT INTO identity_test_link(user_uuid) VALUES (?)", userID).Error; err != nil {
 		t.Fatal(err)
-	}
-	if db.Dialector.Name() == "mysql" {
-		if err := db.Migrator().RenameColumn("users", "id", "uuid"); err != nil {
-			t.Fatal(err)
-		}
-		interruptIdentityConstraints(t, db)
 	}
 	if err := Migrate(context.Background(), db); err != nil {
 		t.Fatal(err)
@@ -218,9 +230,6 @@ func TestRowIdentitiesUpgrade(t *testing.T) {
 		t.Fatalf("部门拒绝规则丢失: %+v %v", rule, err)
 	}
 	before := runs[1].RowID
-	if db.Dialector.Name() == "mysql" {
-		interruptIdentityConstraints(t, db)
-	}
 	if err := Migrate(context.Background(), db); err != nil {
 		t.Fatal(err)
 	}
@@ -229,21 +238,6 @@ func TestRowIdentitiesUpgrade(t *testing.T) {
 		t.Fatalf("重复迁移改写行号: %+v %v", same, err)
 	}
 	assertIdentityInsert(t, db)
-}
-
-// 模拟 MySQL DDL 已提交、进程在恢复外键前中断；再次升级必须从数据库记录恢复约束。
-func interruptIdentityConstraints(t *testing.T, db *gorm.DB) {
-	t.Helper()
-	keys, err := identityForeignKeys(db, []identityTable{{name: "users"}})
-	if err != nil || len(keys) != 1 {
-		t.Fatalf("读取升级恢复夹具失败: %+v %v", keys, err)
-	}
-	if _, err := persistIdentityForeignKeys(db, keys); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Exec("ALTER TABLE identity_test_link DROP FOREIGN KEY identity_link_user").Error; err != nil {
-		t.Fatal(err)
-	}
 }
 
 func assertIdentityInsert(t *testing.T, db *gorm.DB) {
@@ -262,16 +256,6 @@ func assertIdentityInsert(t *testing.T, db *gorm.DB) {
 	var stored model.User
 	if err := db.First(&stored, "uuid = ?", user.ID).Error; err != nil || stored.RowID != user.RowID {
 		t.Fatalf("UUID 定位失败: %+v %v", stored, err)
-	}
-}
-
-func TestIdentityDDLRetainsExpressions(t *testing.T) {
-	fields, err := identityDDLFields("CREATE TABLE sample (`id` varchar(36) PRIMARY KEY, note text DEFAULT 'a,b', CHECK(length(note)>0), CONSTRAINT fk FOREIGN KEY (`note`) REFERENCES x(`uuid`))")
-	if err != nil || len(fields) != 4 {
-		t.Fatalf("字段和约束拆分错误: %v %v", fields, err)
-	}
-	if _, err := identityDDLFields("CREATE TABLE sample (note text DEFAULT 'missing)"); err == nil {
-		t.Fatal("未拒绝不完整定义")
 	}
 }
 

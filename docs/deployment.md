@@ -94,8 +94,8 @@ curl --fail http://localhost:8080/api/v1/health/ready
 | `EDO_HTTP_BIND` | `0.0.0.0` | Web 监听地址（仅本机代理可设 `127.0.0.1`） |
 | `EDO_HTTP_PORT` | `8080` | Web 对外端口 |
 | `EDO_AUTH_COOKIE_SECURE` | `false` | 启用 HTTPS 代理后改为 `true` |
-| `EDO_COMPOSE_DATABASE_DRIVER` | `postgres` | 首次可选 `postgres` 或 `mysql` |
-| `EDO_COMPOSE_DATABASE_DSN` | 留空 | 内置 PostgreSQL 留空，外部数据库必须填实际 DSN |
+| `EDO_COMPOSE_DATABASE_DRIVER` | `postgres` | 仅支持 `postgres` |
+| `EDO_COMPOSE_DATABASE_DSN` | 留空 | 使用内置 PostgreSQL 时留空，使用外部 PostgreSQL 时填写实际 DSN |
 | `EDO_SECRETS_KEY` | 留空 | 正式 Compose 首次自动生成；已有部署可提供原密钥 |
 
 - **部署文件目录**：默认挂载宿主机 `~/edo/deply` 到容器 `/app/data/edo/deply`，可通过 `EDO_DEPLOY_HOST_DIRECTORY` 修改。
@@ -104,6 +104,8 @@ curl --fail http://localhost:8080/api/v1/health/ready
 - **监控历史**：持久化于 `./data/redis`（AOF 按秒同步），最多保留最近 72 小时并自动轮转；7 天视图超出保留期部分留空，切换范围仅读历史。
 
 ## 更新发布
+
+**升级前请先确认现有数据库是 PostgreSQL。** 如果旧版使用其他数据库，请先停止写入，自行将数据迁入 PostgreSQL 并核对数据及原加密密钥，再配置目标连接。EDO 不会自动迁移或删除旧库。不要直接清空连接配置或把驱动改成 `postgres`，以免连接到空库。
 
 升级前先暂停接单并等待运行中的任务结束。保留原项目名、配置、挂载和密钥。Git 安装首次使用新脚本时，在原部署目录执行 `git pull --ff-only origin main`。后续只需更新镜像时，按原角色执行上表的 `upgrade` 命令。
 
@@ -158,14 +160,10 @@ docker compose run --rm --no-deps --user 0 --entrypoint tar -v "$PWD:/backup" po
 
 ## 数据库 DSN 示例
 
-首次初始化默认使用内置 PostgreSQL，也可接入外部 PostgreSQL 或 MySQL。使用旧数据库文件的安装须在升级前迁移数据并配置目标连接。EDO 会保留原文件，不会自动搬迁数据。
+首次初始化默认使用内置 PostgreSQL。使用外部 PostgreSQL 时，将 `EDO_COMPOSE_DATABASE_DSN` 设为容器可访问的连接地址。
 
 ```text
-# 外部 PostgreSQL
 postgres://edo:password@postgres.example.com:5432/edo?sslmode=require&TimeZone=Asia%2FShanghai
-
-# 外部 MySQL（服务器需预装 Asia/Shanghai 时区表）
-edo:password@tcp(mysql.example.com:3306)/edo?charset=utf8mb4&parseTime=True&loc=Asia%2FShanghai&tls=true
 ```
 
 ## 主机 SSH 私钥

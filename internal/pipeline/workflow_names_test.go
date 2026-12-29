@@ -11,69 +11,63 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 
 	"edo/internal/model"
 	"edo/internal/testutil"
 )
 
-func TestWorkflowNameLockNoopZeroRowsUsesCurrentRead(t *testing.T) {
+func isWorkflowApplicationLock(tx *gorm.DB) bool {
+	lock, ok := tx.Statement.Clauses["FOR"].Expression.(clause.Locking)
+	return tx.Statement.Table == "applications" && ok && lock.Strength == "UPDATE"
+}
+
+func TestWorkflowNameLockUsesSingleCurrentRead(t *testing.T) {
 	db, mock := testutil.NewSQLMock(t)
 	mock.ExpectBegin()
-	mock.ExpectExec(`UPDATE "applications" SET "updated_at"=updated_at WHERE uuid = \$1`).WithArgs("app").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT "uuid" FROM "applications".*FOR UPDATE`).WithArgs("app", 1).
 		WillReturnRows(sqlmock.NewRows([]string{"uuid"}).AddRow("app"))
 	mock.ExpectCommit()
 	if err := db.Transaction(func(tx *gorm.DB) error { return lockWorkflowApplication(tx, "app") }); err != nil {
-		t.Fatalf("MySQL changed rows语义不应误拒绝零行no-op: %v", err)
+		t.Fatalf("应根据加锁读取结果判断应用是否存在: %v", err)
 	}
 }
 
-func TestWorkflowNameLockCurrentNameAcrossDialects(t *testing.T) {
-	for _, dialect := range []string{"postgres", "mysql"} {
-		t.Run(dialect, func(t *testing.T) {
-			var actual string
-			conn, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherFunc(func(_, query string) error { actual = query; return nil })))
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if err := mock.ExpectationsWereMet(); err != nil {
-					t.Error(err)
-				}
-				mock.ExpectClose()
-				if err := conn.Close(); err != nil {
-					t.Error(err)
-				}
-			})
-			var driver gorm.Dialector
-			switch dialect {
-			case "postgres":
-				driver = postgres.New(postgres.Config{Conn: conn})
-			case "mysql":
-				driver = mysql.New(mysql.Config{Conn: conn, SkipInitializeWithVersion: true})
-			}
-			db, err := gorm.Open(driver, &gorm.Config{DisableAutomaticPing: true, Logger: logger.Default.LogMode(logger.Silent)})
-			if err != nil {
-				t.Fatal(err)
-			}
-			query := mock.ExpectQuery("current-name")
-			query.WithArgs("app", "name", "self", 1)
-			query.WillReturnRows(sqlmock.NewRows([]string{"uuid"}))
-			err = workflowNameAvailable(db, "app", "self", "name")
-			upper := strings.ToUpper(actual)
-			if err != nil || strings.Contains(upper, "COUNT(") || !strings.Contains(upper, "LIMIT") || !strings.Contains(upper, "FOR UPDATE") {
-				t.Fatalf("不是方言当前行读取: dialect=%s sql=%q err=%v", dialect, actual, err)
-			}
-			for _, predicate := range []string{"application_id =", "name =", "uuid <>", "deleted_at"} {
-				if !strings.Contains(actual, predicate) {
-					t.Fatalf("名称检查缺少约束: predicate=%s sql=%q", predicate, actual)
-				}
-			}
-		})
+func TestWorkflowNameLockCurrentNamePostgres(t *testing.T) {
+	var actual string
+	conn, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherFunc(func(_, query string) error { actual = query; return nil })))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Error(err)
+		}
+		mock.ExpectClose()
+		if err := conn.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	driver := postgres.New(postgres.Config{Conn: conn})
+	db, err := gorm.Open(driver, &gorm.Config{DisableAutomaticPing: true, Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := mock.ExpectQuery("current-name")
+	query.WithArgs("app", "name", "self", 1)
+	query.WillReturnRows(sqlmock.NewRows([]string{"uuid"}))
+	err = workflowNameAvailable(db, "app", "self", "name")
+	upper := strings.ToUpper(actual)
+	if err != nil || strings.Contains(upper, "COUNT(") || !strings.Contains(upper, "LIMIT") || !strings.Contains(upper, "FOR UPDATE") {
+		t.Fatalf("未锁定当前名称记录: sql=%q err=%v", actual, err)
+	}
+	for _, predicate := range []string{"application_id =", "name =", "uuid <>", "deleted_at"} {
+		if !strings.Contains(actual, predicate) {
+			t.Fatalf("名称检查缺少约束: predicate=%s sql=%q", predicate, actual)
+		}
 	}
 }
 
@@ -83,7 +77,7 @@ func TestWorkflowNameLockFailureIsSafeAndLogs(t *testing.T) {
 	service.logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	marker := errors.New("mock-storage-canary")
 	mock.ExpectBegin()
-	mock.ExpectExec(`UPDATE "applications"`).WithArgs("app").WillReturnError(marker)
+	mock.ExpectQuery(`SELECT "uuid" FROM "applications".*FOR UPDATE`).WithArgs("app", 1).WillReturnError(marker)
 	mock.ExpectRollback()
 	err := service.db.Transaction(func(tx *gorm.DB) error { return lockWorkflowApplication(tx, "app") })
 	if !errors.Is(err, marker) {

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
 	"edo/internal/database"
@@ -46,7 +45,7 @@ func TestDiscoverDependenciesUsesPersistedRelationsAndTaskConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	schedule := &model.ScheduledTask{ID: uuid.NewString(), Name: "通知回调", Action: model.ScheduleNotification, Payload: datatypes.JSON(schedulePayload), NextRunAt: time.Now().UTC().Add(time.Hour)}
+	schedule := &model.ScheduledTask{ID: uuid.NewString(), Name: "通知回调", Action: model.ScheduleNotification, Payload: json.RawMessage(schedulePayload), NextRunAt: time.Now().UTC().Add(time.Hour)}
 	for _, item := range []any{repo, app, registry, build, environment, host, cluster, overrideCluster, targetRow, configFile, buildVariable, scheduleChannel, plan, workflow, releasePlan, group, schedule,
 		&model.EnvironmentHost{EnvironmentID: environment.ID, HostID: host.ID},
 		&model.HostCapability{HostID: host.ID, Kind: model.HostCapabilityKubernetes, RuntimeID: cluster.ID},

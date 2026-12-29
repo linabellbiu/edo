@@ -21,7 +21,6 @@ import (
 	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
-	"gorm.io/datatypes"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -182,7 +181,7 @@ func TestDiagnosticResourceSearchAndTasksDoNotExposePayload(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	job := model.Job{ID: newID(), Kind: "build", Status: model.JobFailed, ProjectID: project, DepartmentID: user.DepartmentID, Subject: "private-subject", Payload: datatypes.JSON(`{"raw":"private-payload"}`), ErrorMessage: "password=private-error-value", MaxAttempts: 4}
+	job := model.Job{ID: newID(), Kind: "build", Status: model.JobFailed, ProjectID: project, DepartmentID: user.DepartmentID, Subject: "private-subject", Payload: json.RawMessage(`{"raw":"private-payload"}`), ErrorMessage: "password=private-error-value", MaxAttempts: 4}
 	if err := db.Create(&job).Error; err != nil {
 		t.Fatal(err)
 	}

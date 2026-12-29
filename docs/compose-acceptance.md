@@ -1,6 +1,6 @@
 # EDO 默认 Compose 启动验收
 
-默认安装使用内置 PostgreSQL。宿主机和开发 Compose 可连接 PostgreSQL 或 MySQL，开发 Compose 需要显式配置连接。
+EDO 仅支持 PostgreSQL。默认安装使用内置实例，开发 Compose 需要显式配置容器可达的 PostgreSQL 连接。
 
 | ID | 角色与前置 | 操作 | 预期 |
 | --- | --- | --- | --- |

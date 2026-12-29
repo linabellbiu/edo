@@ -92,13 +92,15 @@ func TestLoadRejectsInvalidBoolean(t *testing.T) {
 	}
 }
 
-func TestValidateSupportedDatabases(t *testing.T) {
-	for _, driver := range []string{"postgres", "mysql"} {
-		cfg := validConfig()
-		cfg.Database.Driver = driver
-		if err := cfg.Validate(); err != nil {
-			t.Fatalf("数据库 %s 应被支持: %v", driver, err)
-		}
+func TestValidateOnlyPostgres(t *testing.T) {
+	cfg := validConfig()
+	cfg.Database.Driver = "postgres"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("PostgreSQL 应被支持: %v", err)
+	}
+	cfg.Database.Driver = "mysql"
+	if err := cfg.Validate(); err == nil || err.Error() != "数据库仅支持 PostgreSQL" {
+		t.Fatalf("不支持的数据库必须在启动前拒绝: %v", err)
 	}
 }
 

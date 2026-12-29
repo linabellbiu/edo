@@ -1,5 +1,11 @@
 package k3s
 
+import (
+	"context"
+	"log/slog"
+	"strings"
+)
+
 func validateDatastoreSelection(input Input) error {
 	if input.Datastore == "" {
 		return nil
@@ -13,7 +19,23 @@ func validateDatastoreSelection(input Input) error {
 	return nil
 }
 
-func applyDatastore(input *Input) error {
+// 预览使用合并后的选项，执行时复核保存的快照。连接串可能包含凭据。
+func validateDatastoreEndpoint(ctx context.Context, input Input) error {
+	endpoint, _ := input.ServerOptions["datastore-endpoint"].(string)
+	scheme, _, _ := strings.Cut(strings.TrimSpace(endpoint), ":")
+	switch strings.ToLower(scheme) {
+	case "mysql", "mariadb":
+		err := &ValidationError{Message: "不支持该外部数据库，请更换 K3s 数据存储"}
+		slog.WarnContext(ctx, "K3s 外部数据库类型不受支持", "operation", "k3s_validate_datastore", "err", err)
+		return err
+	}
+	return nil
+}
+
+func applyDatastore(ctx context.Context, input *Input) error {
+	if err := validateDatastoreEndpoint(ctx, *input); err != nil {
+		return err
+	}
 	// 未指定类型的调用沿用原有自定义配置，保留外部数据库能力。
 	if input.Datastore == "" {
 		return nil

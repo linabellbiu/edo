@@ -403,7 +403,7 @@ func (s *Service) applicationResourceSnapshot(ctx context.Context, appID, actorD
 		return !wanted
 	})
 	if ids := d.refs.ids.ids("application_database"); len(ids) > 0 {
-		if err := db.Select("uuid", "name", "driver", "application_id", "environment_id", "is_active", "project_id").Where("uuid IN ? AND application_id = ?", ids, appID).Order("name, uuid").Find(&d.databases).Error; err != nil {
+		if err := db.Select("uuid", "name", "driver", "application_id", "environment_id", "is_active", "project_id").Where("uuid IN ? AND application_id = ? AND driver = ?", ids, appID, model.ApplicationDatabaseDriver).Order("name, uuid").Find(&d.databases).Error; err != nil {
 			return nil, err
 		}
 		for _, row := range d.databases {
@@ -515,7 +515,7 @@ func (s *Service) applicationOwnerResourceSnapshot(ctx, hostCtx context.Context,
 	if err := db.Where("application_id IN ?", []string{"", d.app.ID}).Find(&d.variables).Error; err != nil {
 		return nil, err
 	}
-	if err := db.Select("uuid,name,driver,application_id,environment_id,is_active,project_id").Where("application_id = ?", d.app.ID).Find(&d.databases).Error; err != nil {
+	if err := db.Select("uuid,name,driver,application_id,environment_id,is_active,project_id").Where("application_id = ? AND driver = ?", d.app.ID, model.ApplicationDatabaseDriver).Find(&d.databases).Error; err != nil {
 		return nil, err
 	}
 	for _, environment := range d.environments {

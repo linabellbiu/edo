@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"testing"
 
-	"gorm.io/datatypes"
-
 	"edo/internal/model"
 	"edo/internal/task"
 )
@@ -30,7 +28,7 @@ func TestTransportSubjectOnlyMapsValidatedTaskEnvelopes(t *testing.T) {
 		{"无效 JSON", "edo.task.pipeline.build", "job-1", `{`, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			event := model.OutboxEvent{Subject: tt.subject, AggregateID: tt.aggregate, Payload: datatypes.JSON(tt.payload)}
+			event := model.OutboxEvent{Subject: tt.subject, AggregateID: tt.aggregate, Payload: json.RawMessage(tt.payload)}
 			got, err := publisher.transportSubject(&event)
 			if tt.want == "" {
 				if err == nil || got != "" {

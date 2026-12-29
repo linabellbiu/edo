@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
-	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 
@@ -156,70 +154,60 @@ func TestOpenPostgresConfigFailureDoesNotExposeCredentials(t *testing.T) {
 	}
 }
 
-func mockConnectionDialect(t *testing.T, driver string) (*sql.DB, sqlmock.Sqlmock, gorm.Dialector) {
+func mockConnectionDialect(t *testing.T) (*sql.DB, sqlmock.Sqlmock, gorm.Dialector) {
 	t.Helper()
 	pool, mock, err := sqlmock.New(sqlmock.MonitorPingsOption(true))
 	if err != nil {
 		t.Fatal(err)
 	}
-	switch driver {
-	case "postgres":
-		return pool, mock, postgres.New(postgres.Config{Conn: pool})
-	case "mysql":
-		return pool, mock, mysql.New(mysql.Config{Conn: pool, SkipInitializeWithVersion: true})
-	default:
-		t.Fatalf("未知测试驱动 %s", driver)
-		return nil, nil, nil
-	}
+	return pool, mock, postgres.New(postgres.Config{Conn: pool})
 }
 
 func TestOpenConnectionPoolLifecycle(t *testing.T) {
-	for _, driver := range []string{"postgres", "mysql"} {
-		for _, scenario := range []string{"success", "ping-failure", "canceled", "deadline"} {
-			t.Run(driver+"/"+scenario, func(t *testing.T) {
-				pool, mock, dialect := mockConnectionDialect(t, driver)
-				ctx := context.Background()
-				var cancel context.CancelFunc
-				switch scenario {
-				case "canceled":
-					ctx, cancel = context.WithCancel(ctx)
-					cancel()
-				case "deadline":
-					ctx, cancel = context.WithTimeout(ctx, 20*time.Millisecond)
-					defer cancel()
-					mock.ExpectPing().WillDelayFor(time.Second)
-				case "ping-failure":
-					mock.ExpectPing().WillReturnError(errors.New("fixture_private_connection_error"))
-				default:
-					mock.ExpectPing()
+	for _, scenario := range []string{"success", "ping-failure", "canceled", "deadline"} {
+		t.Run(scenario, func(t *testing.T) {
+			pool, mock, dialect := mockConnectionDialect(t)
+			ctx := context.Background()
+			var cancel context.CancelFunc
+			switch scenario {
+			case "canceled":
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			case "deadline":
+				ctx, cancel = context.WithTimeout(ctx, 20*time.Millisecond)
+				defer cancel()
+				mock.ExpectPing().WillDelayFor(time.Second)
+			case "ping-failure":
+				mock.ExpectPing().WillReturnError(errors.New("fixture_private_connection_error"))
+			default:
+				mock.ExpectPing()
+			}
+			if scenario != "success" {
+				mock.ExpectClose()
+			}
+			var output bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&output, nil))
+			db, err := openWithDialector(ctx, config.Database{Driver: "postgres", MaxOpenConns: 3, MaxIdleConns: 2, ConnMaxLifetime: time.Minute}, logger, dialect, pool)
+			if scenario == "success" {
+				if err != nil || db == nil || pool.Stats().MaxOpenConnections != 3 || pool.Stats().OpenConnections != 1 {
+					t.Fatal("连接池配置或唯一一次 Ping 不正确")
 				}
-				if scenario != "success" {
-					mock.ExpectClose()
+				mock.ExpectClose()
+				if err := Close(db); err != nil {
+					t.Fatal("成功连接未交由调用者释放")
 				}
-				var output bytes.Buffer
-				logger := slog.New(slog.NewJSONHandler(&output, nil))
-				db, err := openWithDialector(ctx, config.Database{Driver: driver, MaxOpenConns: 3, MaxIdleConns: 2, ConnMaxLifetime: time.Minute}, logger, dialect, pool)
-				if scenario == "success" {
-					if err != nil || db == nil || pool.Stats().MaxOpenConnections != 3 || pool.Stats().OpenConnections != 1 {
-						t.Fatal("连接池配置或唯一一次 Ping 不正确")
-					}
-					mock.ExpectClose()
-					if err := Close(db); err != nil {
-						t.Fatal("成功连接未交由调用者释放")
-					}
-				} else {
-					if db != nil || err == nil || err.Error() != "数据库连接检查失败，请检查数据库配置和服务状态" || pool.PingContext(context.Background()) == nil {
-						t.Fatal("失败或取消后仍返回连接，或连接池没有关闭")
-					}
-					if strings.Contains(err.Error()+output.String(), "fixture_private_connection_error") || !strings.Contains(output.String(), "database_ping") {
-						t.Fatal("连接失败泄密或缺少安全日志")
-					}
+			} else {
+				if db != nil || err == nil || err.Error() != "数据库连接检查失败，请检查数据库配置和服务状态" || pool.PingContext(context.Background()) == nil {
+					t.Fatal("失败或取消后仍返回连接，或连接池没有关闭")
 				}
-				if err := mock.ExpectationsWereMet(); err != nil {
-					t.Fatal(err)
+				if strings.Contains(err.Error()+output.String(), "fixture_private_connection_error") || !strings.Contains(output.String(), "database_ping") {
+					t.Fatal("连接失败泄密或缺少安全日志")
 				}
-			})
-		}
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
@@ -231,7 +219,7 @@ func (d failingConnectionDialect) Initialize(db *gorm.DB) error {
 }
 
 func TestOpenInitializationFailureClosesOwnedPool(t *testing.T) {
-	pool, mock, dialect := mockConnectionDialect(t, "postgres")
+	pool, mock, dialect := mockConnectionDialect(t)
 	mock.ExpectClose()
 	var output bytes.Buffer
 	db, err := openWithDialector(context.Background(), config.Database{Driver: "postgres"}, slog.New(slog.NewJSONHandler(&output, nil)), failingConnectionDialect{dialect}, pool)
@@ -261,16 +249,7 @@ func TestPostgresConnectionDiagnosticOnlyRecordsSafeState(t *testing.T) {
 }
 
 func TestExternalPostgresSessionTimezoneAndScanning(t *testing.T) {
-	if driver := os.Getenv("EDO_TEST_DATABASE_DRIVER"); driver != "" && driver != "postgres" {
-		t.Skip("当前任务验证其他数据库")
-	}
-	dsn := os.Getenv("EDO_TEST_POSTGRES_DSN")
-	if dsn == "" {
-		if os.Getenv("EDO_TEST_DATABASE_DRIVER") == "postgres" {
-			t.Fatal("已选择 PostgreSQL，但连接配置缺失")
-		}
-		t.Skip("未提供独立 PostgreSQL 连接，仅跳过真实时区读取验证")
-	}
+	dsn := externalPostgresDSN(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	db, err := Open(ctx, config.Database{Driver: "postgres", DSN: dsn, MaxOpenConns: 2, MaxIdleConns: 1}, slog.Default())

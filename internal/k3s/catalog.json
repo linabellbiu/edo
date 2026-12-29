@@ -513,7 +513,7 @@
       "label": "外部数据库连接",
       "group": "数据库与备份",
       "type": "string",
-      "description": "Specify etcd, NATS, MySQL, Postgres, or SQLite (default) data source name",
+      "description": "指定 etcd、NATS、PostgreSQL 或 SQLite（默认）的数据源",
       "source": "https://github.com/k3s-io/k3s/blob/v1.37.1%2Bk3s1/pkg/cli/cmds/server.go",
       "environment_variables": [
         "K3S_DATASTORE_ENDPOINT"

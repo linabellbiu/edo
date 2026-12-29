@@ -59,12 +59,12 @@ const variableOptions=computed(()=>{
  }))
 })
 const tool=computed(()=>props.node.config.migration?'migration':props.node.config.check?.tool||'script')
-const sqlDialects=['mysql','postgres','ansi','tsql','bigquery','snowflake','oracle'].map(value=>({value,label:value}))
+const sqlDialects=['postgres','ansi','tsql','bigquery','snowflake','oracle'].map(value=>({value,label:value}))
 const selectedDialect=computed(()=>sqlDialects.find(item=>item.value===props.node.config.check?.dialect)?.value)
 function chooseTool(value:string){
  if(value==='migration'){change({check:undefined,cache:undefined,variable_names:[],toolchain_language:undefined,toolchain_version:undefined,migration:{database_id:'',directory:'migrations'},reports:[],script:'echo 数据库迁移由 EDO 执行',runtime_image:'alpine:3.22',timeout_seconds:600});return}
  const images:Record<string,string>={sqlfluff:'sqlfluff/sqlfluff:4.4.0',trivy:'aquasec/trivy:0.76.1',gitleaks:'zricethezav/gitleaks:v8.30.1'}
- change({migration:undefined,cache:undefined,toolchain_language:undefined,toolchain_version:undefined,check:value==='script'?undefined:{tool:value,dialect:value==='sqlfluff'?'mysql':undefined,path:'.'},runtime_image:images[value]||'alpine:3.22',script:value==='script'?'echo 检查开始':'echo 由 EDO 生成检查命令',reports:[]})
+ change({migration:undefined,cache:undefined,toolchain_language:undefined,toolchain_version:undefined,check:value==='script'?undefined:{tool:value,dialect:value==='sqlfluff'?'postgres':undefined,path:'.'},runtime_image:images[value]||'alpine:3.22',script:value==='script'?'echo 检查开始':'echo 由 EDO 生成检查命令',reports:[]})
 }
 function updateReport(index:number,update:Record<string,unknown>){const reports=JSON.parse(JSON.stringify(props.node.config.reports||[]));Object.assign(reports[index]!,update);change({reports})}
 function updateCache(update:Record<string,unknown>){change({cache:{key:'dependencies',lock_files:[],paths:[],...props.node.config.cache,...update}})}

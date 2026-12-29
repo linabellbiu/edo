@@ -15,8 +15,8 @@ import (
 	"edo/internal/testpg"
 )
 
-// 使用专用空库运行两种数据库新建、087升级、重复迁移及继续写入验证。
-// EDO_PROJECT_AUTH_TEST_DRIVER=postgres|mysql 时必须显式提供独立 DSN，不允许静默跳过。
+// 使用专用空库运行 PostgreSQL 新建、087升级、重复迁移及继续写入验证。
+// EDO_PROJECT_AUTH_TEST_DRIVER=postgres 时必须显式提供独立 DSN，不允许静默跳过。
 func TestIndependentProjectAuthorizationMigration(t *testing.T) {
 	driver := os.Getenv("EDO_PROJECT_AUTH_TEST_DRIVER")
 	dsn := os.Getenv("EDO_PROJECT_AUTH_TEST_DSN")
@@ -24,7 +24,7 @@ func TestIndependentProjectAuthorizationMigration(t *testing.T) {
 		driver = "postgres"
 		dsn = testpg.Empty(t)
 	}
-	if driver != "postgres" && driver != "mysql" {
+	if driver != "postgres" {
 		t.Fatal("项目授权迁移测试驱动无效")
 	}
 	if dsn == "" {

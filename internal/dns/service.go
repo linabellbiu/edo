@@ -19,7 +19,6 @@ import (
 	digitaloceandns "github.com/libdns/digitalocean"
 	"github.com/libdns/libdns"
 	"golang.org/x/net/idna"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -604,7 +603,7 @@ func (s *Service) encodeAccountConfig(
 	id string,
 	publicConfig, secretConfig map[string]string,
 	secretFields []string,
-) (datatypes.JSON, string, datatypes.JSON, error) {
+) (json.RawMessage, string, json.RawMessage, error) {
 	publicJSON, err := json.Marshal(publicConfig)
 	if err != nil {
 		return nil, "", nil, fmt.Errorf("序列化 DNS 厂商公开配置失败: %w", err)
@@ -621,7 +620,7 @@ func (s *Service) encodeAccountConfig(
 	if err != nil {
 		return nil, "", nil, fmt.Errorf("序列化 DNS 厂商凭据状态失败: %w", err)
 	}
-	return datatypes.JSON(publicJSON), ciphertext, datatypes.JSON(secretFieldsJSON), nil
+	return json.RawMessage(publicJSON), ciphertext, json.RawMessage(secretFieldsJSON), nil
 }
 
 func (s *Service) decodeAccountConfig(account *model.DNSProviderAccount) (map[string]string, map[string]string, error) {
