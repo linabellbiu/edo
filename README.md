@@ -1,5 +1,5 @@
 <!-- readme-skill:begin hero -->
-<h1 align="center">EDO <sub>EasyDevOps</sub></h1>
+<h1 align="center">EDO</h1>
 
 <p align="center">自托管的 CI/CD 平台。从 Git 仓库构建镜像，审批发布，管理主机、Kubernetes 和域名证书。</p>
 
