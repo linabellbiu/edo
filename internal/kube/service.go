@@ -390,8 +390,7 @@ func (s *Service) SetActive(ctx context.Context, id string, active bool) error {
 }
 
 func (s *Service) Ping(ctx context.Context, id string) (string, error) {
-	// 成功探测直接回填连接状态缓存；不能清空缓存，否则主机运行状态等后台每秒探测
-	// 会让集群列表一直停留在“检测中”。
+	// 主动测试始终现场核验，后台主机巡检单独读取快照。
 	connection, err := s.clusterQueries(ctx, id)
 	if err != nil {
 		return "", err
@@ -404,7 +403,7 @@ func (s *Service) Ping(ctx context.Context, id string) (string, error) {
 	if err := json.Unmarshal(body, &info); err != nil {
 		return "", fmt.Errorf("解析 Kubernetes API 版本失败: %w", err)
 	}
-	s.recordConnectionSuccess(connection)
+	s.recordConnectionSuccess(connection, info.GitVersion)
 	return info.GitVersion, nil
 }
 

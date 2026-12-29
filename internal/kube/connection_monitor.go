@@ -25,6 +25,14 @@ type connectionMonitorTarget struct {
 // RunConnectionMonitoring 检测已保存的连接和已同步的原生授权身份。
 // 扫描与探测都随服务运行，不依赖浏览器读取或登录。
 func (s *Service) RunConnectionMonitoring(ctx context.Context) error {
+	s.connections.mu.Lock()
+	s.connections.monitoring = true
+	s.connections.mu.Unlock()
+	defer func() {
+		s.connections.mu.Lock()
+		s.connections.monitoring = false
+		s.connections.mu.Unlock()
+	}()
 	ticker := time.NewTicker(connectionMonitorInterval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
@@ -117,8 +125,13 @@ func (s *Service) refreshConnectionMonitoring(ctx context.Context) {
 		// 同步快照只用于查找候选及排序，探测前仍复核真实授权。
 		authorization := &clusterAuthorization{CacheKey: subject.ProjectID + "/" + subject.UserID, Version: subject.PolicyHash}
 		key := connectionStatusKey(cluster, authorization)
+		entry := cache.entries[key]
+		base := cache.monitorEntries[connectionStatusKey(cluster, nil)]
+		if cache.backgroundStateLocked(base) != "" && (entry == nil || !entry.requested) {
+			continue
+		}
 		if _, delayed := cache.subjectRetries[key]; !delayed {
-			addDue(cluster, subject, key, cache.entries[key])
+			addDue(cluster, subject, key, entry)
 		}
 	}
 	cache.mu.Unlock()

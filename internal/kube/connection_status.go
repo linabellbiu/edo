@@ -45,15 +45,42 @@ type ConnectionStatus struct {
 }
 
 type connectionStatusEntry struct {
-	value     ConnectionStatus
-	checking  bool
-	requested bool
-	stalled   bool
-	startedAt time.Time
-	sequence  uint64
-	lease     *connectionCheckLease
-	lastUsed  time.Time
-	cancel    context.CancelFunc
+	value      ConnectionStatus
+	failures   int
+	gitVersion string
+	checking   bool
+	requested  bool
+	stalled    bool
+	startedAt  time.Time
+	sequence   uint64
+	lease      *connectionCheckLease
+	lastUsed   time.Time
+	cancel     context.CancelFunc
+}
+
+// 仅已完成的探测改变连续失败次数，排队、取消和被作废的检查不计入。
+func (e *connectionStatusEntry) record(value ConnectionStatus, gitVersion string, now time.Time) {
+	delay := connectionStatusTTL
+	switch value.Status {
+	case "unreachable":
+		e.failures = min(e.failures+1, 11)
+		switch {
+		case e.failures <= 3:
+			delay = 10 * time.Second
+		case e.failures <= 6:
+			delay = 30 * time.Second
+		case e.failures <= 10:
+			delay = time.Minute
+		default:
+			delay = 5 * time.Minute
+		}
+	case "connected", "restricted":
+		// API 返回权限错误时网络已通，权限仍由各调用方独立校验。
+		e.failures = 0
+	}
+	expires := now.Add(delay)
+	value.CheckedAt, value.ExpiresAt = &now, &expires
+	e.value, e.gitVersion = value, gitVersion
 }
 
 // connectionCheckLease 是一次后台检查占用的名额；释放可重复调用且只生效一次，
@@ -99,10 +126,55 @@ func (g *connectionCheckGate) activeCount() int {
 
 type connectionStatusCache struct {
 	mu             sync.Mutex
+	monitoring     bool
 	entries        map[string]*connectionStatusEntry
 	monitorEntries map[string]*connectionStatusEntry
 	subjectRetries map[string]time.Time
 	checks         *connectionCheckGate
+}
+
+// 只由基础 /version 探测确认恢复。即使到了重试时间，也不让每种资源各自试连。
+func (c *connectionStatusCache) backgroundPaused(version [32]byte) bool {
+	return c.backgroundState(version) != ""
+}
+
+func (c *connectionStatusCache) backgroundState(version [32]byte) string {
+	if c == nil {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.backgroundStateLocked(c.monitorEntries[connectionStatusVersionKey(version, nil)])
+}
+
+func (c *connectionStatusCache) backgroundStateLocked(entry *connectionStatusEntry) string {
+	if entry != nil && entry.failures > 0 {
+		return "unreachable"
+	}
+	// 启动与连接变更时先探测一次，避免同时拉取所有资源。
+	if c.monitoring && (entry == nil || entry.value.CheckedAt == nil) {
+		return "pending"
+	}
+	return ""
+}
+
+// 两轮探测之间断网时，首个传输错误就暂停剩余资源请求。不同资源的失败不累计。
+func (c *connectionStatusCache) recordTransportFailure(version [32]byte, started time.Time, err error) {
+	if c == nil {
+		return
+	}
+	switch nodeArchitectureReadError(err) {
+	case ErrNodeArchitectureConnection, ErrNodeArchitectureTLS:
+	default:
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry := c.monitorEntries[connectionStatusVersionKey(version, nil)]
+	if entry == nil || entry.checking || entry.failures > 0 || entry.value.CheckedAt == nil || entry.value.CheckedAt.After(started) {
+		return
+	}
+	entry.record(connectionFailureStatus(entry.value.ClusterID, err), "", time.Now().UTC())
 }
 
 func newConnectionStatusCache() *connectionStatusCache {
@@ -209,12 +281,11 @@ func (s *Service) readCachedConnectionStatus(cluster *model.KubernetesCluster, a
 	if s.connections != nil {
 		s.connections.mu.Lock()
 		defer s.connections.mu.Unlock()
-		// 未启用原生身份映射时，使用独立后台任务以集群连接凭据取得的基础结果。
-		// 该快照与人工检测及模拟用户的结果分开，不能替代当前操作者的权限判断。
-		if !authorization.enforced() {
-			if entry := s.connections.monitorEntries[connectionStatusKey(cluster, nil)]; entry != nil {
-				value = entry.status()
-			}
+		// 失联时身份探测也会暂停，避免继续显示过时的已连接状态。
+		// 基础连接成功不能替代原生身份的授权结果。
+		base := s.connections.monitorEntries[connectionStatusKey(cluster, nil)]
+		if base != nil && (!authorization.enforced() || base.value.Status == "unreachable") {
+			value = base.status()
 		}
 		if entry := s.connections.entries[connectionStatusKey(cluster, authorization)]; entry != nil {
 			value = newerConnectionStatus(value, entry.status())
@@ -423,29 +494,62 @@ func (s *Service) cachedConnectionStatus(ctx context.Context, cluster *model.Kub
 	go func() {
 		defer cancel()
 		defer cache.checks.release(lease)
-		value := s.checkConnection(checkContext, &clusterSnapshot, authorizationSnapshot)
+		value, gitVersion := s.checkConnection(checkContext, &clusterSnapshot, authorizationSnapshot)
 		checked := time.Now().UTC()
-		expires := checked.Add(connectionStatusTTL)
-		value.CheckedAt, value.ExpiresAt = &checked, &expires
 		cache.mu.Lock()
 		defer cache.mu.Unlock()
 		// 被回收或被替换的旧检查不能覆盖新结果。
 		if entries[key] == entry && entry.sequence == sequence {
-			entry.value, entry.checking, entry.stalled, entry.cancel, entry.lease, entry.startedAt = value, false, false, nil, nil, time.Time{}
+			entry.record(value, gitVersion, checked)
+			entry.checking, entry.stalled, entry.cancel, entry.lease, entry.startedAt = false, false, nil, nil, time.Time{}
 		}
 	}()
 	return entry.status()
 }
 
-// recordConnectionSuccess 用一次真实成功的探测回填连接状态缓存。
-// 后台主机运行状态探测会频繁调用 Ping，不能借此清空缓存。
-func (s *Service) recordConnectionSuccess(connection *clusterQueries) {
+// MonitoredVersion 供主机巡检复用后台结果。尚无样本时保留原状态，不额外访问集群。
+func (s *Service) MonitoredVersion(ctx context.Context, id string) (string, bool, error) {
+	cluster, err := s.Find(ctx, id)
+	if err != nil {
+		return "", false, err
+	}
+	if !cluster.IsActive {
+		return "", false, ErrClusterNotFound
+	}
+	auth, err := s.resolveClusterAuthorization(ctx, cluster, false)
+	if err != nil {
+		return "", false, err
+	}
+	cache := s.connections
+	if cache == nil {
+		return "", false, nil
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	entry := cache.monitorEntries[connectionStatusKey(cluster, nil)]
+	if auth.enforced() {
+		entry = cache.entries[connectionStatusKey(cluster, auth)]
+	}
+	if entry == nil || entry.value.CheckedAt == nil || entry.value.Status == "unknown" {
+		return "", false, nil
+	}
+	switch entry.value.Status {
+	case "connected":
+		return entry.gitVersion, true, nil
+	case "restricted":
+		return "", true, ErrRBACForbidden
+	default:
+		return "", true, ErrClusterUnreachable
+	}
+}
+
+// recordConnectionSuccess 用一次真实成功的探测回填当前操作者的连接状态缓存。
+func (s *Service) recordConnectionSuccess(connection *clusterQueries, gitVersion string) {
 	cache := s.connections
 	if cache == nil || connection == nil || connection.internal || connection.authorization == nil || !connection.authorization.identityBound() {
 		return
 	}
 	now := time.Now().UTC()
-	expires := now.Add(connectionStatusTTL)
 	key := connectionStatusVersionKey(connection.connectionVersion, connection.authorization)
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
@@ -466,7 +570,7 @@ func (s *Service) recordConnectionSuccess(connection *clusterQueries) {
 	entry.sequence++
 	entry.checking, entry.requested, entry.stalled, entry.cancel, entry.lease, entry.startedAt = false, false, false, nil, nil, time.Time{}
 	entry.lastUsed = now
-	entry.value = ConnectionStatus{ClusterID: connection.clusterID, Status: "connected", Reason: "connected", Message: "连接正常", CheckedAt: &now, ExpiresAt: &expires}
+	entry.record(ConnectionStatus{ClusterID: connection.clusterID, Status: "connected", Reason: "connected", Message: "连接正常"}, gitVersion, now)
 }
 
 // 调用者已持锁；只终止本次检查并回收其名额，迟到结果因 sequence 变化被丢弃。
@@ -521,7 +625,8 @@ func (s *Service) invalidateConnectionStatuses(id string) {
 	}
 }
 
-func (s *Service) checkConnection(ctx context.Context, cluster *model.KubernetesCluster, authorization *clusterAuthorization) ConnectionStatus {
+func (s *Service) checkConnection(ctx context.Context, cluster *model.KubernetesCluster, authorization *clusterAuthorization) (ConnectionStatus, string) {
+	var info version.Info
 	err := func() error {
 		cfg, err := s.restConfigForCluster(cluster)
 		if err != nil {
@@ -534,11 +639,10 @@ func (s *Service) checkConnection(ctx context.Context, cluster *model.Kubernetes
 		if err != nil {
 			return err
 		}
-		body, err := client.Discovery().RESTClient().Get().AbsPath("/version").Do(ctx).Raw()
+		body, err := client.Discovery().RESTClient().Get().AbsPath("/version").MaxRetries(0).Do(ctx).Raw()
 		if err != nil {
 			return err
 		}
-		var info version.Info
 		if err := json.Unmarshal(body, &info); err != nil {
 			return err
 		}
@@ -549,9 +653,9 @@ func (s *Service) checkConnection(ctx context.Context, cluster *model.Kubernetes
 	}()
 	if err != nil {
 		slog.WarnContext(ctx, "检查 Kubernetes 集群连接失败", "operation", "kubernetes_connection_check", "cluster_id", cluster.ID, "project_id", cluster.ProjectID, "err", err)
-		return connectionFailureStatus(cluster.ID, err)
+		return connectionFailureStatus(cluster.ID, err), ""
 	}
-	return ConnectionStatus{ClusterID: cluster.ID, Status: "connected", Reason: "connected", Message: "连接正常"}
+	return ConnectionStatus{ClusterID: cluster.ID, Status: "connected", Reason: "connected", Message: "连接正常"}, info.GitVersion
 }
 
 func connectionFailureStatus(clusterID string, err error) ConnectionStatus {

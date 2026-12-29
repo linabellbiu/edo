@@ -101,6 +101,9 @@ func (s *Service) collectNodeMonitoring(ctx context.Context) {
 	slots := make(chan struct{}, 4)
 	var pending sync.WaitGroup
 	for _, cluster := range clusters {
+		if s.connections.backgroundPaused(clusterQueryVersion(&cluster)) {
+			continue
+		}
 		select {
 		case slots <- struct{}{}:
 		case <-ctx.Done():
@@ -115,7 +118,9 @@ func (s *Service) collectNodeMonitoring(ctx context.Context) {
 			scoped = WithInternalClusterAccess(scoped, "node-monitor")
 			collectCtx, cancel := context.WithTimeout(scoped, 25*time.Second)
 			defer cancel()
+			started := time.Now()
 			if err := s.collectClusterNodes(collectCtx, cluster.ID); err != nil && ctx.Err() == nil {
+				s.connections.recordTransportFailure(clusterQueryVersion(&cluster), started, err)
 				s.nodeMonitor.logger.Warn("采集节点监控失败", "operation", "kubernetes_node_monitor_collect", "cluster_id", cluster.ID, "err", err)
 			}
 		}(cluster)

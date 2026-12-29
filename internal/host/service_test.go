@@ -49,6 +49,10 @@ func (kubernetesProbeStub) Ping(context.Context, string) (string, error) {
 	return "v1.31.2", nil
 }
 
+func (kubernetesProbeStub) MonitoredVersion(context.Context, string) (string, bool, error) {
+	return "v1.31.2", true, nil
+}
+
 func (kubernetesProbeStub) ValidateHost(context.Context, string, model.Host) error { return nil }
 
 func (kubernetesProbeStub) ValidateHostForSave(context.Context, string, model.Host) (func(*gorm.DB) error, error) {

@@ -106,6 +106,10 @@ func (q *clusterQueries) observer(def ResourceDefinition, namespace string) *res
 	listed := 0
 	lw := &cache.ListWatch{
 		ListWithContextFunc: func(ctx context.Context, options metav1.ListOptions) (runtime.Object, error) {
+			if q.connections.backgroundPaused(q.connectionVersion) {
+				entry.fail()
+				return nil, ErrClusterUnreachable
+			}
 			timeout := q.config.Timeout
 			if timeout <= 0 || timeout > 30*time.Second {
 				timeout = 30 * time.Second
@@ -130,6 +134,10 @@ func (q *clusterQueries) observer(def ResourceDefinition, namespace string) *res
 			return list, err
 		},
 		WatchFuncWithContext: func(ctx context.Context, options metav1.ListOptions) (watch.Interface, error) {
+			if q.connections.backgroundPaused(q.connectionVersion) {
+				entry.fail()
+				return nil, ErrClusterUnreachable
+			}
 			options.AllowWatchBookmarks = true
 			stream, err := api.Watch(ctx, options)
 			if err != nil {

@@ -130,11 +130,18 @@ func TestKubernetesHostRequiresIdentityValidator(t *testing.T) {
 }
 
 type associatedClusterProbe struct {
-	err error
+	err     error
+	pending bool
+	pings   int
 }
 
 func (p *associatedClusterProbe) Ping(context.Context, string) (string, error) {
+	p.pings++
 	return "v1.35.5+k3s1", p.err
+}
+
+func (p *associatedClusterProbe) MonitoredVersion(context.Context, string) (string, bool, error) {
+	return "v1.35.5+k3s1", !p.pending, p.err
 }
 
 func TestExplicitKubernetesAssociationRefreshUsesClusterAPIWithoutSSHOrHostBinaries(t *testing.T) {
@@ -165,6 +172,14 @@ func TestExplicitKubernetesAssociationRefreshUsesClusterAPIWithoutSSHOrHostBinar
 	if current.RuntimeID != capability.RuntimeID || current.Status != model.HostCapabilityReady || current.Version != "v1.35.5+k3s1" {
 		t.Fatalf("关联集群可达时无需在主机中发现 kubelet/kubectl: %+v", current)
 	}
+	probe.pending = true
+	if _, err := service.RefreshRuntimeStatuses(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if current := readCapability(); current.Status != model.HostCapabilityReady || probe.pings != 0 {
+		t.Fatalf("探测排队期间应保留状态且不单独发送请求: %+v ping=%d", current, probe.pings)
+	}
+	probe.pending = false
 	probe.err = errors.New("temporary cluster API failure")
 	if _, err := service.RefreshRuntimeStatuses(context.Background()); err != nil {
 		t.Fatal(err)

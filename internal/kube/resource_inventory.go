@@ -182,6 +182,9 @@ func (s *Service) scheduleInventory(ctx context.Context, finished chan<- invento
 		cluster := &clusters[i]
 		version := clusterQueryVersion(cluster)
 		versions[cluster.ID] = version
+		if s.connections.backgroundPaused(version) {
+			continue
+		}
 		for _, def := range definitions {
 			key := inventoryKey(cluster.ID, version, def, "")
 			entry := consider(key, cluster, def)
@@ -315,6 +318,11 @@ func (s *Service) inventorySubjectTargets(ctx context.Context, denied map[string
 }
 
 func (s *Service) fetchInventory(ctx context.Context, target inventoryTarget) {
+	started := time.Now()
+	// 排队时可达的连接在实际执行前可能已经断开。
+	if s.connections.backgroundPaused(target.key.version) {
+		return
+	}
 	request, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	cluster := target.cluster
@@ -343,6 +351,9 @@ func (s *Service) fetchInventory(ctx context.Context, target inventoryTarget) {
 		return
 	}
 	if err != nil {
+		if query != nil {
+			s.connections.recordTransportFailure(target.key.version, started, err)
+		}
 		diagnostic := logredact.Text(err.Error())
 		if _, delivery := progressiveDeliveryDefinition(target.def.Resource); delivery || target.def.Resource == "secrets" {
 			diagnostic = string(apierrors.ReasonForError(err))

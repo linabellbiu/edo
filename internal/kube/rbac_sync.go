@@ -508,6 +508,9 @@ func (s *Service) RunRBACSynchronization(ctx context.Context) error {
 				if err != nil || !cluster.IsActive {
 					return
 				}
+				if s.connections.backgroundPaused(clusterQueryVersion(cluster)) {
+					return
+				}
 				if err := s.syncRBACCluster(clusterCtx, cluster, policy.Revision); err != nil {
 					s.recordRBACSyncFailure(clusterCtx, policy.ClusterID, policy.Revision, err)
 				}

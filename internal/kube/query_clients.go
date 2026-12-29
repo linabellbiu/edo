@@ -75,6 +75,7 @@ type clusterQueries struct {
 	backoff            *flowcontrol.Backoff
 	clusterID          string
 	connectionVersion  [32]byte
+	connections        *connectionStatusCache
 	authorization      *clusterAuthorization
 	scope              database.DepartmentScope
 	internal           bool
@@ -246,6 +247,7 @@ func (s *Service) newClusterQueries(ctx, lookupCtx context.Context, cluster *mod
 	}
 	child, cancel := context.WithCancel(ctx)
 	result := &clusterQueries{clusterID: cluster.ID, connectionVersion: clusterQueryVersion(cluster), authorization: cloneClusterAuthorization(authorization), scope: identityScope(lookupCtx, cluster), internal: internalClusterAccess(lookupCtx), version: authorizedQueryVersion(cluster, authorization, internalClusterAccess(lookupCtx)), config: cfg, ctx: child, cancel: cancel, watchers: map[string]*resourceObserver{}, subscribers: map[chan ResourceChange]resourceSubscription{}, metrics: utilcache.NewExpiring(), overviews: utilcache.NewLRUExpireCache(maxOverviewEntries), backoff: flowcontrol.NewBackOff(time.Second, 30*time.Second), activeAccess: map[string]*activeClusterAccess{}}
+	result.connections = s.connections
 	result.lastUsed.Store(time.Now().UnixNano())
 	result.ephemeral = s.queries == nil || s.queries.ctx == nil
 	if result.authorization.enforced() {

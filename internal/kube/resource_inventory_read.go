@@ -63,6 +63,7 @@ func (s *Service) inventoryRead(ctx context.Context) bool {
 
 func (cache *resourceInventory) collection(ctx context.Context, q *clusterQueries, def ResourceDefinition, namespace string) (*inventoryCollection, error) {
 	key := inventoryKey(q.clusterID, q.connectionVersion, def, "")
+	unreachable := q.connections.backgroundState(q.connectionVersion) == "unreachable"
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	entry := cache.entries[key]
@@ -80,11 +81,14 @@ func (cache *resourceInventory) collection(ctx context.Context, q *clusterQuerie
 		entry = cache.entries[key]
 	}
 	if entry.last != nil && time.Since(entry.last.at) <= inventoryMaxAge {
-		noteInventoryRead(ctx, entry.last.at, entry.err != nil || time.Since(entry.last.at) > 2*inventoryRefreshInterval)
+		noteInventoryRead(ctx, entry.last.at, unreachable || entry.err != nil || time.Since(entry.last.at) > 2*inventoryRefreshInterval)
 		return entry.last, nil
 	}
 	if entry.err != nil {
 		return nil, entry.err
+	}
+	if unreachable {
+		return nil, ErrClusterUnreachable
 	}
 	return nil, ErrInventoryPending
 }

@@ -70,6 +70,7 @@ type dockerArchitectureProbe interface {
 
 type kubernetesProbe interface {
 	Ping(context.Context, string) (string, error)
+	MonitoredVersion(context.Context, string) (string, bool, error)
 }
 
 type kubernetesHostValidator interface {
@@ -480,9 +481,13 @@ func (s *Service) probeRuntime(ctx context.Context, host model.Host, capability 
 			result.err = ErrCapabilityUnavailable
 			return result
 		}
-		version, err := s.kubernetes.Ping(ctx, capability.RuntimeID)
+		version, ready, err := s.kubernetes.MonitoredVersion(ctx, capability.RuntimeID)
 		if err != nil {
 			result.err = err
+			return result
+		}
+		if !ready {
+			result.status = result.previous
 			return result
 		}
 		result.status, result.version = model.HostCapabilityReady, version
