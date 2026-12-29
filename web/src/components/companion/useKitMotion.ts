@@ -72,9 +72,10 @@ export function useKitMotion(options: Options) {
       return { x: boundedX(center - width / 2), y: Math.max(0, r.top - height) }
     }
     const center = clamp(r.left + r.width * target.ratio, 1, window.innerWidth - 1)
-    if (target.guide && r.top < height && r.bottom > 0) {
-      // 顶栏上方空间不足时停在下方，保留按钮点击区域。
-      return { x: boundedX(center - width / 2), y: Math.min(r.bottom, floorY()) }
+    if (target.guide) {
+      // 引导已指定控件，按其几何位置停靠。表单刚加载时过渡层可能仍在拦截指针。
+      if (r.bottom <= 0 || center < r.left || center > r.right) return
+      return { x: boundedX(center - width / 2), y: r.top < height ? Math.min(r.bottom, floorY()) : r.top - height }
     }
     if (r.top < height || center < r.left || center > r.right ||
         !element.contains(underneath(center, r.top + 1) ?? null)) return

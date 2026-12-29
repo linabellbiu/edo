@@ -101,6 +101,22 @@ test('胶囊和对话框上沿随尺寸、位置和路由变化，顶部引导�
   assert.deepEqual(h.xy(), [686, 60])
 })
 
+test('切换设置页时即使加载层仍拦截指针，狐狸也停靠在第一项引导控件上方', t => {
+  const h = harness(t)
+  const control = element(120, 340, 560, 80)
+  h.shelves.push(element(30, 150, 880, 540), control)
+  h.goHome()
+  h.jumpToElement(control)
+  h.frame(800)
+  assert.equal(h.atHome.value, false)
+  assert.deepEqual(h.xy(), [360, 268])
+  control.isConnected = false
+  h.syncPosition()
+  h.frame(800)
+  assert.equal(h.atHome.value, true)
+  assert.deepEqual(h.xy(), [860, 628])
+})
+
 test('拖拽捕获主指针，吸附可见列表，跟随滚动，目标移除后回巢', t => {
   const h = harness(t)
   const menu = element(20, 290, 200), shelf = element(230, 300, 550)
