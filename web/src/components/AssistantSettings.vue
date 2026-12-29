@@ -5,6 +5,7 @@ import { message } from 'ant-design-vue'
 import { Bot, RefreshCw } from 'lucide-vue-next'
 import { getAssistantSettings, saveAssistantSettings, testAssistantSettings, type AssistantSettings, type AssistantSettingsInput } from '@/api/assistant'
 import { apiErrorMessage } from '@/api/resources'
+import DeploymentFieldHelp from '@/components/DeploymentFieldHelp.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const { t } = useI18n(), auth = useAuthStore()
@@ -95,7 +96,15 @@ onBeforeUnmount(() => { disposed = true; revision++; controller?.abort(); form.a
         <a-form-item data-kit-model="Model" :label="t('assistant.model')" :required="form.enabled"><a-input v-model:value="form.model" autocomplete="off" placeholder="model-name" @change="testResult = ''" /></a-form-item>
         <a-form-item data-kit-model="Key" :label="t('assistant.apiKey')" :extra="t('assistant.keyHint')"><a-input-password v-model:value="form.api_key" :disabled="form.clear_api_key || !canUpdate || busy" :placeholder="t(settings?.has_api_key ? 'assistant.keySaved' : 'assistant.keyEmpty')" autocomplete="new-password" @change="testResult = ''" /></a-form-item>
         <a-form-item v-if="settings?.has_api_key" :extra="form.clear_api_key ? t('assistant.clearKeyHint') : ''"><a-checkbox v-model:checked="form.clear_api_key" @change="form.api_key = ''; testResult = ''">{{ t('assistant.clearKey') }}</a-checkbox></a-form-item>
-        <div class="assistant-setting-limits"><a-form-item :label="t('assistant.maxSteps')"><a-input-number v-model:value="form.max_steps" :min="1" :max="20" :precision="0" /></a-form-item><a-form-item :label="t('assistant.timeout')"><a-input-number v-model:value="form.timeout_seconds" :min="10" :max="180" :precision="0" /></a-form-item></div>
+        <div class="assistant-setting-limits">
+          <a-form-item>
+            <template #label>
+              <span>{{ t('assistant.maxSteps') }}<DeploymentFieldHelp :label="t('assistant.maxStepsHelp')" :text="t('assistant.maxStepsHint')" /></span>
+            </template>
+            <a-input-number v-model:value="form.max_steps" :aria-label="t('assistant.maxSteps')" :min="1" :max="20" :precision="0" />
+          </a-form-item>
+          <a-form-item :label="t('assistant.timeout')"><a-input-number v-model:value="form.timeout_seconds" :min="10" :max="180" :precision="0" /></a-form-item>
+        </div>
         <a-alert v-if="!hasKey" :type="form.enabled?'warning':'info'" :message="t('assistant.unconfigured')" :description="t('assistant.setupHint')" show-icon />
         <div v-if="canUpdate" class="assistant-setting-actions"><a-button data-kit-model="Save" type="primary" html-type="submit" :loading="saving" :disabled="busy || !settings">{{ t('assistant.save') }}</a-button><a-button data-kit-model="Test" :loading="testing" :disabled="busy || !settings || !hasKey" @click="testConnection">{{ t('assistant.test') }}</a-button></div>
       </a-form>
