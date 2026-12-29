@@ -69,7 +69,7 @@ const perchSelector = [
 const getPerches = () => document.querySelectorAll<HTMLElement>(perchSelector)
 function goHome() { pet.value?.goHome() }
 const { launcherStyle, dialogStyle, onLauncherDown, onLauncherClick, resetPosition } = useKitDock({
-  launcher, dialog, side: computed(() => prefs.side), open: expanded, height,
+  userId: auth.user!.id, launcher, dialog, side: computed(() => prefs.side), open: expanded, height,
   syncPosition: () => pet.value?.syncPosition(), onClick: () => emit('show'),
 })
 let expiry = 0, firstTip = 0, lastAlert = 0

@@ -155,7 +155,8 @@ onBeforeUnmount(() => {
               <div class="assistant-key-value" @keydown.esc="hideKey">
                 <code v-if="revealedKey" dir="ltr">{{ revealedKey }}</code>
                 <span v-else class="assistant-key-mask"><span aria-hidden="true">••••••••••••</span>{{ t('assistant.keySaved') }}</span>
-                <a-button v-if="canReveal" type="text" size="small" :loading="revealing" :disabled="busy || form.clear_api_key"
+                <a-button v-if="canReveal" type="text" size="small" :class="{ 'is-busy': revealing }"
+                  :aria-busy="revealing" :disabled="busy || revealing || form.clear_api_key"
                   :aria-label="keyAction" :title="keyAction" :aria-pressed="Boolean(revealedKey)" @click="toggleKey">
                   <EyeOff v-if="revealedKey" :size="16" /><Eye v-else :size="16" />
                 </a-button>

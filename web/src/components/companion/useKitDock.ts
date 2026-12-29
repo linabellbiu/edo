@@ -2,7 +2,9 @@ import { computed, ref, watch, type CSSProperties, type Ref } from 'vue'
 import { captureKitPointer } from '../../../packages/kit-pet/index'
 
 type Input<T> = Readonly<Ref<T>>
+type Position = { x: number; y: number }
 interface DockOptions {
+  userId: string
   launcher: Input<HTMLButtonElement | null | undefined>
   dialog: Input<HTMLElement | null | undefined>
   side: Input<'left' | 'right'>
@@ -23,9 +25,28 @@ const clamp = (value: number, min: number, max: number) => Math.max(min, Math.mi
 export function useKitDock(options: DockOptions) {
   const view = ref(viewport())
   const button = ref({ width: 100, height: 36 }), panel = ref({ width: 388, height: 0 })
-  const dragged = ref<{ x: number; y: number }>()
+  const positionKey = 'edo.kit.position.' + options.userId
+  const dragged = ref<Position | undefined>(readPosition())
   const dragging = ref(false)
   let cancelPress: (() => void) | undefined, ignoreClick = false
+
+  // 助手状态刷新可能重新挂载入口。仅在当前标签页按账号记住落点。
+  function readPosition(): Position | undefined {
+    try {
+      const saved = JSON.parse(window.sessionStorage.getItem(positionKey) || 'null')
+      if (saved?.side === options.side.value && Number.isFinite(saved.x) && Number.isFinite(saved.y)) {
+        return { x: saved.x, y: saved.y }
+      }
+    } catch { /* 存储不可用时使用默认停靠边。 */ }
+  }
+
+  function commitPosition(position?: Position) {
+    dragged.value = position
+    try {
+      if (position) window.sessionStorage.setItem(positionKey, JSON.stringify({ ...position, side: options.side.value }))
+      else window.sessionStorage.removeItem(positionKey)
+    } catch { /* 禁用存储时仍保留本次拖动的位置。 */ }
+  }
 
   function measure() {
     view.value = viewport()
@@ -65,14 +86,14 @@ export function useKitDock(options: DockOptions) {
   function onLauncherDown(event: PointerEvent) {
     const launcher = options.launcher.value
     if (!launcher || options.open.value || cancelPress || event.button !== 0 || !event.isPrimary) return
-    const origin = anchor.value, previous = dragged.value
+    const origin = anchor.value
     ignoreClick = false
     cancelPress = captureKitPointer(launcher, event, (_, dx, dy) => {
       ignoreClick = dragging.value = true
       dragged.value = { x: origin.x + dx, y: origin.y + dy }
-    }, up => {
-      if (!up) dragged.value = previous
-      else if (dragging.value) dragged.value = anchor.value
+    }, () => {
+      // 失焦或丢失指针捕获时也保留最后可见的落点，忽略取消事件里的坐标。
+      if (dragging.value) commitPosition(anchor.value)
       cancelPress = undefined
       dragging.value = false
     })
@@ -85,7 +106,7 @@ export function useKitDock(options: DockOptions) {
 
   function resetPosition() {
     cancelPress?.()
-    dragged.value = undefined
+    commitPosition()
   }
 
   watch(options.side, resetPosition)

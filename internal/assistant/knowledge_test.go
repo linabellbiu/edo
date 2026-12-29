@@ -18,6 +18,7 @@ func TestManualKnowledgeRecognizesQuestionsAndProvidesMenuPaths(t *testing.T) {
 		{name: "registration", query: "怎么接入独立构建机？", id: "agent_setup", path: "/settings"},
 		{name: "cluster", query: "如何添加集群", id: "clusters", path: "/hosts?view=clusters"},
 		{name: "assistant", query: "助手设置里提示模型连接失败", id: "assistant", path: "/settings"},
+		{name: "kit position", query: "拖动 Ask Kit 为什么会回弹", id: "kit_preferences", path: "/settings"},
 		{name: "responses", query: "只支持 Responses 怎么配置", id: "assistant", path: "/settings"},
 		{name: "checkout", query: "私有仓库检出失败应该检查什么", id: "repositories", path: "/repositories"},
 		{name: "trigger", query: "推送代码后为什么没触发流水线", id: "trigger", path: "/pipeline-plans"},

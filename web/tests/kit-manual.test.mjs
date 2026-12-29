@@ -57,6 +57,7 @@ test('手册按当前页面优先展示，支持中文问题和英文报错搜�
   assert.equal(filterGuides(guides, '怎么回退镜像', '/projects')[0].id, 'rollback')
   assert.equal(filterGuides(guides, '如何创建角色并选择权限', '/')[0].id, 'roles')
   assert.equal(filterGuides(guides, '怎么接入独立构建机？', '/')[0].id, 'agent_setup')
+  assert.equal(filterGuides(guides, '拖动 Ask Kit 回弹', '/applications')[0].id, 'kit_preferences')
   assert.equal(filterGuides(guides, 'CrashLoopBackOff', '/projects')[0].id, 'kubernetes')
   assert.deepEqual(filterGuides(guides, 'digital', '/'), [])
 })

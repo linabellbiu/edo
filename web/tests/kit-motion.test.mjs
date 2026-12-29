@@ -91,11 +91,11 @@ function harness(t) {
   function xy() {
     return state.style.value.transform.match(/translate3d\(([-\d.]+)px,([-\d.]+)px/).slice(1).map(Number)
   }
-  function dock() {
+  function dock(userId = 'one') {
     const { useKitDock } = loadFrontend('../src/components/companion/useKitDock.ts', {
       vue, '../../../packages/kit-pet/index': modules['./kitPointer'],
     }, globals)
-    const data = { launcher: options.home, dialog: vue.shallowRef(), open: vue.ref(false), height: vue.ref(72),
+    const data = { userId, launcher: options.home, dialog: vue.shallowRef(), open: vue.ref(false), height: vue.ref(72),
       side: vue.ref('right'), syncPosition: state.syncPosition, onClick: () => clicks.push('launcher') }
     return { ...data, ...scope.run(() => useKitDock(data)) }
   }
@@ -689,6 +689,94 @@ test('拖动 Ask Kit 保持抓取偏移，不误开窗口，切换停靠边或�
   dock.side.value = 'left'
   await vue.nextTick()
   assert.deepEqual(xy(), ['18px', '746px'])
+})
+
+test('拖动入口中断后保留最后的可见位置，迟到的松手和点击不回弹也不打开面板', t => {
+  const h = harness(t), dock = h.dock()
+  const xy = () => [dock.launcherStyle.value.left, dock.launcherStyle.value.top]
+  const down = (clientX, clientY) => dock.onLauncherDown({ pointerId: 1, button: 0, isPrimary: true, clientX, clientY })
+  down(912, 760)
+  h.pointer('pointermove', 280, 294)
+  h.launcher.dispatchEvent(Object.assign(new Event('lostpointercapture'), { pointerId: 1 }))
+  h.pointer('pointerup', 912, 760)
+  dock.onLauncherClick({ detail: 1, preventDefault() {} })
+  assert.deepEqual(xy(), ['250px', '280px'])
+  assert.equal(h.clicks.length, 0)
+  assert.equal(h.launcher.captured, undefined)
+
+  down(280, 294)
+  h.pointer('pointermove', 430, 364)
+  h.window.dispatchEvent(new Event('blur'))
+  h.pointer('pointermove', 880, 700)
+  assert.deepEqual(xy(), ['400px', '350px'])
+
+  down(430, 364)
+  h.pointer('pointermove', 1200, -100)
+  h.pointer('pointercancel', 0, 0)
+  h.window.innerWidth = 1400
+  h.window.dispatchEvent(new Event('resize'))
+  assert.deepEqual(xy(), ['892px', '80px'])
+  down(922, 94)
+  h.pointer('pointerup', 922, 94)
+  dock.onLauncherClick({ detail: 1 })
+  assert.deepEqual(h.clicks, ['launcher'])
+})
+
+test('入口轻触中断仍随停靠边定位，拖动中展开再收起面板则沿用新落点', async t => {
+  const h = harness(t), dock = h.dock()
+  const down = clientX => dock.onLauncherDown({ pointerId: 1, button: 0, isPrimary: true, clientX, clientY: 760 })
+  down(912)
+  h.pointer('pointermove', 914, 761)
+  h.pointer('pointercancel', 0, 0)
+  h.window.innerWidth += 100
+  h.window.dispatchEvent(new Event('resize'))
+  assert.equal(dock.launcherStyle.value.left, '982px')
+
+  down(1012)
+  h.pointer('pointermove', 280, 294)
+  dock.dialog.value = element(0, 0, 388, 280)
+  dock.open.value = true
+  await vue.nextTick()
+  assert.equal(h.launcher.captured, undefined)
+  h.pointer('pointerup', 1012, 760)
+  dock.open.value = false
+  await vue.nextTick()
+  assert.equal(dock.launcherStyle.value.left, '250px')
+  assert.equal(dock.launcherStyle.value.top, '280px')
+})
+
+test('重新加载入口时按当前账号恢复落点，只在拖动结束时记录，切换停靠边或重置后清除', async t => {
+  const h = harness(t), saved = new Map()
+  h.window.sessionStorage = {
+    getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key),
+  }
+  const dock = h.dock()
+  const drag = () => {
+    dock.onLauncherDown({ pointerId: 1, button: 0, isPrimary: true, clientX: 912, clientY: 760 })
+    h.pointer('pointermove', 550, 374)
+    assert.equal(saved.size, 0)
+    h.window.dispatchEvent(new Event('blur'))
+  }
+  drag()
+  assert.equal(h.dock('two').launcherStyle.value.left, '882px')
+  const restored = h.dock()
+  assert.equal(restored.launcherStyle.value.left, '520px')
+  assert.equal(restored.launcherStyle.value.top, '360px')
+  h.window.innerWidth = 400
+  h.window.dispatchEvent(new Event('resize'))
+  assert.equal(h.dock().launcherStyle.value.left, '292px')
+  restored.side.value = 'left'
+  await vue.nextTick()
+  assert.equal(saved.size, 0)
+  assert.equal(restored.launcherStyle.value.left, '18px')
+  h.window.innerWidth = 1000
+  h.window.dispatchEvent(new Event('resize'))
+  dock.resetPosition()
+  drag()
+  assert.equal(saved.size, 1)
+  dock.resetPosition()
+  assert.equal(h.dock().launcherStyle.value.left, '882px')
+  assert.equal(saved.size, 0)
 })
 
 test('胶囊与窗口在手机、键盘弹出和内容高度变化时为狐狸保留空间', async t => {
