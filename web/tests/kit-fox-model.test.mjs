@@ -168,6 +168,9 @@ test('坐在入口时头身比例平衡，后腿收起，前爪越过按钮边�
 
 test('理毛时抬爪擦到眼旁，随后俯身歇一会儿，另一爪保持支撑，翻腕连续', async t => {
   const { node, at, rotation, bounds, advance } = await sampleFox(t)
+  const armLength = s => at('arm' + s).distanceTo(at('elbow' + s))
+  const forearmLength = s => at('elbow' + s).distanceTo(at('hand' + s))
+  const upper = armLength('_R'), lower = forearmLength('_R')
   advance(.6, 'idle', edge)
   const upright = at('head').y
   let wipe = 0, lounge = 0, resumed = false
@@ -182,12 +185,19 @@ test('理毛时抬爪擦到眼旁，随后俯身歇一会儿，另一爪保持�
       wipe++
     }
     if (at('head').y < upright - .65 && node('eye_R').scale.x > .9) {
-      assert.ok(sides.every(s => bounds('hand' + s).min.y < -.12))
+      for (const s of sides) {
+        assert.ok(bounds('hand' + s).min.y < -.12)
+        assert.ok(Math.abs(bounds('foot' + s).min.y) < .01, '俯身时后爪仍应贴地')
+        assert.ok(Math.abs(armLength(s) - upper) < upper * .08, '弯肘不能压短上臂')
+      }
       lounge++
     }
     if (lounge && at('head').y > upright - .2) resumed = true
   }
   assert.ok(wipe > 10 && lounge > 30 && resumed)
+  advance(.65, 'think', edge)
+  assert.ok(Math.abs(armLength('_R') - upper) < .01 && Math.abs(forearmLength('_R') - lower) < .01,
+    '托腮时通过弯肘让爪子贴近脸颊，保持骨长')
 })
 
 test('落地后前掌朝下，走跑交替支撑，抬起的前爪和对侧后爪同步', async t => {
