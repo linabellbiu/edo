@@ -20,6 +20,7 @@ const (
 	PermissionAssistantRead         = "assistant.read"
 	PermissionAssistantExecute      = "assistant.execute"
 	PermissionAssistantPlatformRead = "assistant.platform.read"
+	PermissionAssistantAPIKeyRead   = "assistant.api_key.read"
 
 	PermissionUserRead          = "user.read"
 	PermissionUserCreate        = "user.create"
@@ -252,6 +253,7 @@ var catalog = append([]Permission{
 	permission(PermissionAuditRead, "系统与安全", "audit", "审计日志", "read", "查看", "查看「审计日志」中的操作记录", false),
 
 	permission(PermissionAssistantPlatformRead, "系统与安全", "assistant.platform", "AI 助手平台排障", "read", "查看", "允许 AI 助手读取 EDO 平台运行指标及脱敏系统日志，包含跨项目运行信息", false),
+	permission(PermissionAssistantAPIKeyRead, "系统与安全", "assistant.api_key", "AI 助手密钥原文", "read", "查看", "查看已保存的模型 API Key 并记录审计，需同时具备查看和修改系统设置权限", true),
 }, workspacePermissions()...)
 
 // LegacyPermissionExpansions 供迁移代码把旧的聚合权限展开为细粒度权限。

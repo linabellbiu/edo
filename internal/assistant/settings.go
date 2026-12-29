@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
+	"edo/internal/access"
 	"edo/internal/audit"
 	"edo/internal/model"
 	"github.com/cloudwego/eino/schema"
@@ -39,6 +41,45 @@ func settingsView(row model.AssistantSettings) SettingsView {
 func (s *Service) Settings(ctx context.Context) (SettingsView, error) {
 	row, err := s.settings(ctx)
 	return settingsView(row), err
+}
+
+const RevealAPIKeyAction = "assistant.settings.api_key.reveal"
+
+// RevealAPIKey 独立于设置读写和助手工具，仅向当前仍有三项权限的操作者提供已核对版本的密钥。
+func (s *Service) RevealAPIKey(ctx context.Context, actor *model.User, expectedVersion uint64) (string, error) {
+	if actor == nil || s.deps.Access == nil {
+		return "", s.failure(ctx, "assistant_key_actor", ErrForbidden, ErrForbidden)
+	}
+	// 在同一快照复核身份、角色和个人拒绝，避免分次鉴权拼出从未同时拥有的权限。
+	permissions, err := s.deps.Access.CurrentUserPermissions(ctx, actor)
+	if err != nil {
+		return "", s.failure(ctx, "assistant_key_permissions", err, ErrForbidden, "actor_id", actor.ID)
+	}
+	if !slices.Contains(permissions, "*") {
+		for _, code := range []string{access.PermissionConfigRead, access.PermissionConfigUpdate, access.PermissionAssistantAPIKeyRead} {
+			if !slices.Contains(permissions, code) {
+				return "", s.failure(ctx, "assistant_key_permission", ErrForbidden, ErrForbidden, "actor_id", actor.ID, "permission", code)
+			}
+		}
+	}
+	row, err := s.settings(ctx)
+	if err != nil {
+		return "", err
+	}
+	if row.Version != expectedVersion {
+		return "", s.failure(ctx, "assistant_key_version", ErrConflict, ErrConflict, "actor_id", actor.ID, "expected_version", expectedVersion)
+	}
+	if row.APIKeyCiphertext == "" {
+		return "", s.failure(ctx, "assistant_key_missing", ErrUnavailable, ErrUnavailable, "actor_id", actor.ID)
+	}
+	key, err := s.deps.Secrets.Decrypt(row.APIKeyCiphertext, []byte("assistant:global:api_key"))
+	if err != nil {
+		return "", s.failure(ctx, "assistant_key_reveal", err, ErrUnavailable, "actor_id", actor.ID)
+	}
+	if err := s.audit(ctx, actor.ID, RevealAPIKeyAction, settingsID, model.AuditSucceeded, map[string]any{"version": row.Version}); err != nil {
+		return "", err
+	}
+	return key, nil
 }
 
 func (s *Service) Status(ctx context.Context) (StatusView, error) {
