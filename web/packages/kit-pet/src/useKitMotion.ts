@@ -1,26 +1,24 @@
 import { computed, ref, shallowRef, watch, type CSSProperties, type Ref } from 'vue'
 import { captureKitPointer } from './kitPointer'
 import { carryKit } from './kitCarry'
+import type { FoxFlight, Point, Pose, Reaction, TrailPoint } from './types'
 
 type Input<T> = Readonly<Ref<T>>
-type Reaction = 'wave' | 'think' | 'celebrate' | 'hide' | 'rest' | 'sleep'
-export type Pose = Reaction | 'idle' | 'jump' | 'run' | 'walk' | 'drag' | 'land' | 'lookUp' | 'crouch'
 interface Options {
   pet: Input<HTMLElement | null | undefined>
   home: Input<HTMLElement | null | undefined>
   enabled: Input<boolean>
-  expanded: Input<boolean>
+  pinned: Input<boolean>
+  endInset?: Input<number | undefined>
   reduced: Input<boolean>
   sleep?: Input<boolean>
   dodge?: Input<boolean>
   flying?: Input<boolean>
-  routeKey?: Input<string>
+  resetKey?: Input<string | number | undefined>
+  getPerches?: Input<(() => Iterable<HTMLElement>) | undefined>
   onClick: (event: MouseEvent) => void
 }
 
-interface Point { x: number; y: number }
-export interface FoxFlight { upright: number; dive: number; brace: number }
-export interface TrailPoint extends Point { angle: number; length: number; thickness: number; opacity: number }
 // 从近到远的四段流星光痕，尺寸以 100 × 90 的小狐狸画框为基准。
 const streaks = [
   { thickness: 9, opacity: .2 }, { thickness: 7, opacity: .17 },
@@ -31,12 +29,6 @@ type Perch = { kind: 'home' } | { kind: 'floor'; x: number } |
 const home: Perch = { kind: 'home' }
 const gravity = 2800
 const sleepDelay = 75_000
-const edges = [
-  '.vben-card', '.page-toolbar', '.ant-table-wrapper', '.ant-list', '.ant-card',
-  '.ant-menu', '.ant-menu-item', '.ant-menu-submenu-title', '.ant-dropdown-menu',
-  '.ant-modal-content', '.ant-drawer-content', '.ant-select-dropdown', '.resource-panel',
-  '.ant-tabs-nav', '[role="listbox"]', '[data-kit-perch]',
-].join(',')
 const controls = 'a,button,input,select,textarea,[role="button"],[role="menuitem"],[contenteditable="true"]'
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(n, hi))
 
@@ -85,11 +77,14 @@ export function useKitMotion(options: Options) {
   function point(target: Perch): Point | undefined {
     if (target.kind === 'floor') return { x: boundedX(target.x), y: floorY() }
     const element = target.kind === 'home' ? options.home.value : target.element
+    if (!element && target.kind === 'home') return { x: boundedX(window.innerWidth - width - 18), y: floorY() }
     if (!element?.isConnected) return
     const r = element.getBoundingClientRect()
     if (r.width <= 0 || r.height <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) return
     if (target.kind === 'home') {
-      const center = options.expanded.value ? Math.max(r.left + width / 2, r.right - 64) : r.left + r.width / 2
+      const inset = options.endInset?.value
+      const center = inset == null || r.width < width ? r.left + r.width / 2
+        : clamp(r.right - inset, r.left + width / 2, r.right - width / 2)
       return { x: boundedX(center - width / 2), y: Math.max(0, r.top - height) }
     }
     const center = clamp(r.left + r.width * target.ratio, 1, window.innerWidth - 1)
@@ -139,7 +134,7 @@ export function useKitMotion(options: Options) {
     pose.value = perch.kind === 'edge' ? 'rest' : 'idle'
   }
 
-  function react(next: Reaction, durationMs = 1600) {
+  function react(next: Reaction, durationMs = next === 'sleep' ? Infinity : 1600) {
     if (!active || cancelPress || motion) return
     clearTimeout(reaction)
     pose.value = next
@@ -275,8 +270,7 @@ export function useKitMotion(options: Options) {
 
   function goHome() { travel(home) }
 
-  // 面板立即接收输入，狐狸原地抬头、屈膝，起跳时再读一次实际落点。
-  // 拖放后先收住余摆，等待期间不能拦截面板上的按钮和输入框。
+  // 原地抬头、屈膝，起跳时再读一次实际落点。等待和归位期间不拦截宿主操作。
   function prepareJump(released: boolean) {
     if (!active || cancelPress) return
     const dest = point(home), from = position.value
@@ -312,12 +306,13 @@ export function useKitMotion(options: Options) {
     const left = (seconds: number) => boundedX(p.x + vx * seconds / (1 + seconds))
     const reach = Math.max(38, height / 2 + 4)
     const nest = options.home.value?.getBoundingClientRect()
-    // 拖到胶囊或聊天框上时回巢，避免松手后遮住入口。
+    // 拖到锚点上时归位，避免遮住宿主控件。
     if (nest?.width && p.x + width >= nest.left && p.x <= nest.right &&
         p.y + height >= nest.top - reach && p.y <= nest.bottom) return prepareJump(true)
     let seconds = time(floorY()), nearest = Infinity
     let target: Perch = { kind: 'floor', x: left(seconds) }
-    for (const element of document.querySelectorAll<HTMLElement>(edges)) {
+    const perches = options.getPerches?.value?.() ?? document.querySelectorAll<HTMLElement>('[data-kit-perch]')
+    for (const element of perches) {
       const r = element.getBoundingClientRect(), dy = r.top - height - p.y
       if (r.width < 36 || dy < -reach || r.top < height || r.top >= window.innerHeight) continue
       const snap = Math.abs(dy) <= reach
@@ -373,10 +368,10 @@ export function useKitMotion(options: Options) {
       cancelPress = undefined
       dragging.value = false
       if (ignoreClick && e && position.value) {
-        if (options.expanded.value || options.reduced.value) return prepareJump(true)
+        if (options.pinned.value || options.reduced.value) return prepareJump(true)
         const toss = e.timeStamp - last.timeStamp < 85
         drop(goal, toss ? vx : 0, toss ? vy : 0)
-      } else if (options.expanded.value) goHome()
+      } else if (options.pinned.value) goHome()
       else travel(perch, { dropped: temporaryPerch() })
     })
   }
@@ -409,13 +404,13 @@ export function useKitMotion(options: Options) {
   function mouseEnter(e: MouseEvent) {
     if (motion || cancelPress || passingThrough.value) return
     wake()
-    if (!atHome.value || options.expanded.value || !options.dodge?.value) return
+    if (!atHome.value || options.pinned.value || !options.dodge?.value) return
     // 挡住操作时原地淡出。穿透会触发狐狸自己的 mouseleave，需等指针移出原区域再恢复。
     hoverX = e.clientX
     hoverY = e.clientY
     dodge = window.setTimeout(() => {
       dodge = 0
-      if (!position.value || cancelPress || !options.dodge?.value || !atHome.value || options.expanded.value) return
+      if (!position.value || cancelPress || !options.dodge?.value || !atHome.value || options.pinned.value) return
       if (!underneath(hoverX, hoverY)?.closest(controls)) return
       passingThrough.value = true
       document.addEventListener('pointermove', checkPointer, true)
@@ -474,8 +469,9 @@ export function useKitMotion(options: Options) {
     })
   }, { immediate: true, flush: 'post' })
 
-  watch(options.home, () => options.expanded.value ? prepareJump(false) : goHome(), { flush: 'post' })
-  if (options.routeKey) watch(options.routeKey, goHome, { flush: 'post' })
+  watch([options.home, options.pinned, () => options.endInset?.value],
+    () => options.pinned.value ? prepareJump(false) : goHome(), { flush: 'post' })
+  if (options.resetKey) watch(options.resetKey, goHome, { flush: 'post' })
   if (options.sleep) watch(options.sleep, wake)
   if (options.dodge) watch(options.dodge, enabled => { if (!enabled) restorePointer() })
   watch(options.reduced, reduced => {

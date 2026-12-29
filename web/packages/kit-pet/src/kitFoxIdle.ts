@@ -66,8 +66,14 @@ export function createFoxIdle(random = Math.random) {
   }
 }
 
+// 趴稳后第一次呼气。胸腹和呼噜符号共用同一周期，吸气短、呼气长。
+export const sleepCycle = 3.6, firstExhale = 2.12
+
 export function foxDoze(age: number) {
+  const inhale = 1.36
+  const phase = Math.max(0, age - firstExhale + inhale) % sleepCycle
   return {
+    breath: beat(phase, 0, inhale + 1.94, inhale, 1.94),
     yawn: beat(age, .08, 1.42, .46, .6),
     lids: .61 * beat(age, 0, .52, .31, .21) + ease((age - .58) / .46),
     settle: ease((age - .73) / 1.26),

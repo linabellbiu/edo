@@ -32,13 +32,14 @@ function dock(t, codes = ['config.read', 'config.update']) {
     'vue-router': { useRoute: () => route, useRouter: () => ({ push: async target => Object.assign(route, target) }) },
     '@/stores/auth': { useAuthStore: () => auth },
     './kitPreferences': options, './kitContext': context,
-    './useKitMotion': { useKitMotion: () => ({ jumpToElement: target => jumps.push(target.name), goHome() {}, dragging: vue.ref(false) }) },
+    '../../../packages/kit-pet/index': {},
     './useKitDock': { useKitDock: () => ({}) },
   }, {
     window: { setTimeout() {}, clearTimeout() {} },
     matchMedia: () => ({ matches: false, addEventListener() {} }),
   }).default
   const state = scope.run(() => component.setup(props, { expose() {}, emit: name => events.push(name) }))
+  state.pet.value = { jumpToElement: target => jumps.push(target.name), goHome() {}, dragging: false }
   t.after(() => scope.stop())
   return { state, route, props, permissions, root, jumps, events }
 }

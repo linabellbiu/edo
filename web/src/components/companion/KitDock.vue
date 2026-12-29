@@ -8,9 +8,8 @@ import { findNavigationItem } from '@/router/navigation'
 import { useAuthStore } from '@/stores/auth'
 import { pageContext, pageTip, type KitSignal } from './kitContext'
 import { useKitPreferences } from './kitPreferences'
-import { useKitMotion } from './useKitMotion'
+import { KitPet, type KitPetInstance } from '../../../packages/kit-pet/index'
 import { useKitDock } from './useKitDock'
-import KitFox from './KitFox.vue'
 import KitSettings from './KitSettings.vue'
 import KitAdvice from './KitAdvice.vue'
 
@@ -21,7 +20,9 @@ const props = defineProps<{
 const emit = defineEmits<{ toggle: [value: boolean]; show: []; minimize: []; close: []; preferences: []; back: [] }>()
 const route = useRoute(), router = useRouter(), auth = useAuthStore(), { t } = useI18n()
 const { prefs, memory, clear, reset } = useKitPreferences(auth.user!.id, auth.user?.project_id || '')
-const launcher = ref<HTMLButtonElement>(), dialog = ref<HTMLElement>(), pet = ref<HTMLElement>()
+const launcher = ref<HTMLButtonElement>(), dialog = ref<HTMLElement>()
+const pet = shallowRef<KitPetInstance>()
+const dragging = computed(() => !!pet.value?.dragging)
 const panel = ref<InstanceType<typeof AssistantPanel>>()
 const expanded = computed(() => props.open || props.settings)
 const home = computed(() => expanded.value ? dialog.value : launcher.value)
@@ -51,13 +52,18 @@ const setupHint = computed(() => {
   return props.service.configured ? 'modelOff' : 'noModel'
 })
 const inSettings = computed(() => route.path === '/settings' && route.query.section === 'assistant')
-const { style, pose, facing, trail, swing, flight, atHome, dragging, onClick, onPointerDown, react, goHome, jumpToElement, syncPosition } = useKitMotion({
-  pet, home, expanded, enabled: shown, reduced, routeKey: page, onClick: tap,
-  sleep: computed(() => prefs.sleep && !busy.value && !advice.value),
-  dodge: computed(() => prefs.dodge && !advice.value), flying: computed(() => prefs.flying),
-})
+// 可停靠的业务控件由宿主指定，仅在松手时查询当前页面。
+const perchSelector = [
+  '.vben-card', '.page-toolbar', '.ant-table-wrapper', '.ant-list', '.ant-card',
+  '.ant-menu', '.ant-menu-item', '.ant-menu-submenu-title', '.ant-dropdown-menu',
+  '.ant-modal-content', '.ant-drawer-content', '.ant-select-dropdown', '.resource-panel',
+  '.ant-tabs-nav', '[role="listbox"]', '[data-kit-perch]',
+].join(',')
+const getPerches = () => document.querySelectorAll<HTMLElement>(perchSelector)
+function goHome() { pet.value?.goHome() }
 const { launcherStyle, dialogStyle, onLauncherDown, onLauncherClick, resetPosition } = useKitDock({
-  launcher, dialog, side: computed(() => prefs.side), open: expanded, height, syncPosition, onClick: () => emit('show'),
+  launcher, dialog, side: computed(() => prefs.side), open: expanded, height,
+  syncPosition: () => pet.value?.syncPosition(), onClick: () => emit('show'),
 })
 let expiry = 0, firstTip = 0, lastAlert = 0
 const alerts = new Map<string, number>()
@@ -76,7 +82,7 @@ function rememberPage() {
   if (!memory.pages.includes(page.value)) memory.pages.push(page.value)
 }
 function tap(event: MouseEvent) {
-  if (prefs.playful) react('wave')
+  if (prefs.playful) pet.value?.react('wave')
   if (event.shiftKey) {
     prefs.tips = !prefs.tips
     tell(prefs.tips ? 'tipsOn' : 'tipsOff', 3500)
@@ -100,7 +106,7 @@ function notify(item?: KitSignal) {
   if (item.kind === 'created' || item.kind === 'success') {
     if (!prefs.celebrate || memory.milestones.includes(item.kind) || problem.value) return
     memory.milestones.push(item.kind)
-    react('celebrate', 2600); tell(item.kind, 5000)
+    pet.value?.react('celebrate', 2600); tell(item.kind, 5000)
     return
   }
   if (!prefs.proactive || (prefs.frequency === 'low' && !item.urgent) || (problem.value?.urgent && !item.urgent)) return
@@ -177,7 +183,7 @@ function advance(change: number) {
   const { target, key } = steps.value[index]
   advice.value = key
   target.scrollIntoView({ block: modelAdvice.value ? 'center' : 'nearest', inline: 'nearest', behavior: 'instant' })
-  jumpToElement(target)
+  pet.value?.jumpToElement(target)
 }
 function minimize() {
   emit('minimize')
@@ -203,7 +209,7 @@ watch([page, shown], () => {
     if (expanded.value || dragging.value || advice.value || document.hidden || !prefs.tips || memory.pages.includes(page.value)) return
     tell(memory.pages.length ? 'tip' + page.value : 'first')
     rememberPage()
-    if (prefs.playful) react('wave')
+    if (prefs.playful) pet.value?.react('wave')
   }, 1250)
 }, { immediate: true })
 watch(() => props.signal, notify, { immediate: true })
@@ -227,8 +233,8 @@ watch([setupHint, () => props.enabled, expanded], ([hint, enabled, showing]) => 
   modelAdvice.value = true
 }, { immediate: true })
 watch(busy, value => {
-  if (value) react('think', Infinity)
-  else react('wave', 900)
+  if (value) pet.value?.react('think', Infinity)
+  else pet.value?.react('wave', 900)
 })
 watch(() => props.initialized, value => { if (!value) { busy.value = false; prompt.value = '' } })
 onBeforeUnmount(() => {
@@ -266,13 +272,12 @@ onBeforeUnmount(() => {
         :page="context" :prompt="prompt" :resume="resume" :builder-page="['Build','Pipelines','Runs','Settings'].includes(page)"
         @consumed="prompt = ''" @busy="busy = $event" @guide="guide" />
     </section>
-    <button v-if="shown" ref="pet" type="button" class="kit-pet" :class="{ dragging }" :style="style"
-      :aria-label="t('kit.pet')" :aria-expanded="expanded" :aria-controls="expanded ? 'edo-assistant-dialog' : undefined" :data-pose="pose"
-      @pointerdown="onPointerDown" @click="onClick" @contextmenu.prevent="emit('preferences')">
-      <KitFox :pose="pose" :facing="facing" :trail="trail" :swing="swing" :flight="flight" :perched="atHome" :seasonal="prefs.seasonal" :reduced="reduced"
-        :follow="prefs.follow" :playful="prefs.playful" />
-    </button>
-    <KitAdvice v-if="advice" :anchor="shown ? pet : home" :target="current?.target" :step="step" :total="steps.length"
+    <KitPet v-if="shown" ref="pet" :anchor="home" :pinned="expanded" :end-inset="expanded ? 64 : undefined"
+      :get-perches="getPerches" :reset-key="page" :height="height" :reduced="reduced" :seasonal="prefs.seasonal"
+      :sleep="prefs.sleep && !busy && !advice" :dodge="prefs.dodge && !advice" :flying="prefs.flying"
+      :follow="prefs.follow" :playful="prefs.playful" :aria-label="t('kit.pet')" :aria-expanded="expanded"
+      :aria-controls="expanded ? 'edo-assistant-dialog' : undefined" @click="tap" @contextmenu.prevent="emit('preferences')" />
+    <KitAdvice v-if="advice" :anchor="pet?.element ?? home" :target="current?.target" :step="step" :total="steps.length"
       :model="modelAdvice" :can-setup="canSetup" @setup="setupModel"
       :title="modelAdvice ? 'Ask Kit' : current ? t('kit.tour') : title" :text="t('kit.' + advice)" :problem="!!problem" :resume="resume"
       :can-ask="!!service?.enabled && service.configured && auth.canAny(['assistant.execute'])" :reduced="reduced" @close="dismiss" @ask="investigate" @guide="guide" @advance="advance" />
@@ -280,13 +285,11 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.kit-root{--kit-accent:#c7460a;--kit-ink:#bc420c;color:var(--edo-text);font-size:13px;line-height:1.5}
-:global([data-theme="dark"]) .kit-root{--kit-ink:#ff995c}
-.kit-dialog,.kit-launcher,.kit-pet{z-index:950;box-sizing:border-box}
+.kit-root{--kit-accent:#c7460a;--kit-ink:#bc420c;--kit-pet-z-index:952;color:var(--edo-text);font-size:13px;line-height:1.5}
+:global([data-theme="dark"] .kit-root){--kit-ink:#ff995c;--kit-pet-snore-color:#d0ceff;--kit-pet-snore-outline:#343362}
+.kit-dialog,.kit-launcher{z-index:950;box-sizing:border-box}
 .kit-launcher{border:1px solid #b83e08;display:flex;gap:6px;align-items:center;justify-content:center;height:35px;min-width:94px;padding:0 13px;border-radius:24px;background:var(--kit-accent);color:white;box-shadow:0 3px 12px #6c2c1129;font-weight:600;font-size:13px;white-space:nowrap}
 .kit-launcher:hover{background:#b33b05}
-.kit-pet{z-index:952;display:block;overflow:visible;width:calc(var(--fox-height) * 10 / 9);height:var(--fox-height);border:0;padding:0;background:none;cursor:grab;-webkit-tap-highlight-color:transparent}
-.kit-pet.dragging{cursor:grabbing;z-index:1100}
 .kit-dialog{display:flex;flex-direction:column;background:var(--edo-surface);width:min(388px,calc(100vw - 24px));max-height:min(644px,calc(100dvh - var(--fox-height) - 32px));border:1px solid var(--edo-border);border-radius:16px;box-shadow:0 4px 12px rgba(16,24,40,.06),0 14px 46px rgba(16,24,40,.14);outline:none}
 .kit-dialog>header{display:flex;align-items:center;padding:10px 10px 10px 16px;gap:2px;border-bottom:1px solid var(--edo-border);flex:none}
 header>div{min-width:0;flex:1}

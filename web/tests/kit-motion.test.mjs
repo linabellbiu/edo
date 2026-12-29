@@ -7,7 +7,10 @@ import * as vue from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { loadFrontend } from './acceptanceHarness.mjs'
 
-const kitCarry = loadFrontend('../src/components/companion/kitCarry.ts', { popmotion: { spring } })
+const kitCarry = loadFrontend('../packages/kit-pet/src/kitCarry.ts', { popmotion: { spring } })
+const timing = loadFrontend('../packages/kit-pet/src/kitFoxIdle.ts')
+const foxTemplate = parse(readFileSync(new URL('../packages/kit-pet/src/KitFox.vue', import.meta.url), 'utf8'))
+const renderFox = vue.compile(foxTemplate.descriptor.template.content)
 
 function element(left, top, width = 100, height = 36) {
   return Object.assign(new EventTarget(), {
@@ -47,12 +50,12 @@ function harness(t) {
     clearTimeout: id => timers.delete(id), requestAnimationFrame(fn) { frames.set(++id, fn); return id },
     cancelAnimationFrame: id => frames.delete(id),
   }
-  const modules = { vue, './kitCarry': kitCarry, './kitPointer': loadFrontend('../src/components/companion/kitPointer.ts', {}, globals) }
-  const { useKitMotion } = loadFrontend('../src/components/companion/useKitMotion.ts', modules, globals)
+  const modules = { vue, './kitCarry': kitCarry, './kitPointer': loadFrontend('../packages/kit-pet/src/kitPointer.ts', {}, globals) }
+  const { useKitMotion } = loadFrontend('../packages/kit-pet/src/useKitMotion.ts', modules, globals)
   const scope = vue.effectScope()
   const options = { pet: vue.shallowRef(pet), home: vue.shallowRef(launcher), enabled: vue.ref(true),
-    expanded: vue.ref(false), reduced: vue.ref(false), sleep: vue.ref(false), flying: vue.ref(true),
-    dodge: vue.ref(false), routeKey: vue.ref('/hosts'), onClick: e => clicks.push(e) }
+    pinned: vue.ref(false), endInset: vue.ref(), reduced: vue.ref(false), sleep: vue.ref(false), flying: vue.ref(true),
+    dodge: vue.ref(false), getPerches: vue.shallowRef(), resetKey: vue.ref('/hosts'), onClick: e => clicks.push(e) }
   const state = scope.run(() => useKitMotion(options))
   t.after(() => scope.stop())
   function frame(ms = 16) {
@@ -89,18 +92,38 @@ function harness(t) {
     return state.style.value.transform.match(/translate3d\(([-\d.]+)px,([-\d.]+)px/).slice(1).map(Number)
   }
   function dock() {
-    const { useKitDock } = loadFrontend('../src/components/companion/useKitDock.ts', modules, globals)
+    const { useKitDock } = loadFrontend('../src/components/companion/useKitDock.ts', {
+      vue, '../../../packages/kit-pet/index': modules['./kitPointer'],
+    }, globals)
     const data = { launcher: options.home, dialog: vue.shallowRef(), open: vue.ref(false), height: vue.ref(72),
       side: vue.ref('right'), syncPosition: state.syncPosition, onClick: () => clicks.push('launcher') }
     return { ...data, ...scope.run(() => useKitDock(data)) }
   }
   async function panel(open) {
-    options.expanded.value = open
+    options.pinned.value = open; options.endInset.value = open ? 64 : undefined
     options.home.value = open ? element(500, 150, 400, 600) : launcher
     await vue.nextTick()
   }
   return { ...state, options, launcher, pet, frame, advance, fire, pointer, xy, frames, timers, observers, window, document, shelves, clicks, dock, panel }
 }
+
+test('独立宠物无需按钮或宿主选择器，接入和移除停靠按钮后仍能定位', async t => {
+  const h = harness(t)
+  h.options.reduced.value = true
+  h.options.home.value = undefined
+  await vue.nextTick()
+  assert.deepEqual(h.xy(), [902, 722])
+  h.window.innerWidth -= 100
+  h.window.dispatchEvent(new Event('resize'))
+  h.frame()
+  assert.deepEqual(h.xy(), [802, 722])
+  h.options.home.value = element(80, 450)
+  await vue.nextTick()
+  assert.deepEqual(h.xy(), [90, 378])
+  h.options.home.value = null
+  await vue.nextTick()
+  assert.deepEqual(h.xy(), [802, 722])
+})
 
 test('胶囊和对话框上沿随尺寸、位置和路由变化，顶部引导不遮住控件', async t => {
   const h = harness(t)
@@ -119,7 +142,7 @@ test('胶囊和对话框上沿随尺寸、位置和路由变化，顶部引导�
   h.jumpToElement(element(60, 5, 150, 40))
   assert.deepEqual(h.xy(), [85, 45])
   assert.equal(h.atHome.value, false)
-  h.options.routeKey.value = '/projects'
+  h.options.resetKey.value = '/projects'
   await vue.nextTick()
   assert.equal(h.atHome.value, true)
   assert.deepEqual(h.xy(), [686, 60])
@@ -276,6 +299,9 @@ test('拖拽捕获主指针，吸附可见列表，跟随滚动，目标移除�
   const h = harness(t)
   const menu = element(20, 290, 200), shelf = element(230, 300, 550)
   h.shelves.push(menu, shelf)
+  let queries = 0
+  h.options.getPerches.value = () => { queries++; return h.shelves }
+  h.document.querySelectorAll = () => assert.fail('宿主传入落点后不扫描页面')
   h.pointer('pointerdown', 900, 664, 0)
   assert.equal(h.pet.captured, 1)
   h.pointer('pointermove', 100, 250, 30, 2)
@@ -283,7 +309,9 @@ test('拖拽捕获主指针，吸附可见列表，跟随滚动，目标移除�
   h.pointer('pointermove', 410, 266, 300)
   assert.equal(h.pose.value, 'drag')
   h.advance(200)
+  assert.equal(queries, 0)
   h.pointer('pointerup', 410, 266, 500)
+  assert.equal(queries, 1)
   assert.equal(h.pet.captured, undefined)
   h.frame(500)
   assert.deepEqual(h.xy(), [370, 228])
@@ -430,13 +458,8 @@ test('三维与兼容显示共用渐隐光痕，飞行中只绘制一只狐狸',
   const h = harness(t)
   h.jumpToElement(element(100, 400))
   h.frame(340)
-  const template = name => {
-    const file = new URL(`../src/components/companion/${name}.vue`, import.meta.url)
-    return vue.compile(parse(readFileSync(file, 'utf8')).descriptor.template.content)
-  }
-  const render = template('KitFox')
   function draw(fallback, reduced = false) {
-    const app = vue.createSSRApp({ render, setup: () => ({
+    const app = vue.createSSRApp({ render: renderFox, setup: () => ({
       pose: h.pose, facing: h.facing, trail: h.trail, perched: h.atHome, seasonal: false, follow: true, playful: true, reduced,
       streak: 'meteor', fallback, ready: !fallback, poster: 'kit-jump.webp',
     }) })
@@ -452,6 +475,27 @@ test('三维与兼容显示共用渐隐光痕，飞行中只绘制一只狐狸',
     assert.match(html, /<stop offset="1"[^>]*stop-opacity="0"/)
     assert.doesNotMatch(await draw(fallback, true), /jump-trail/)
   }
+})
+
+test('呼噜符号只在睡眠显示，复用胸腹呼气时刻，减少动态或唤醒立即收起', async t => {
+  const h = harness(t)
+  async function draw(reduced = false) {
+    return renderToString(vue.createSSRApp({ render: renderFox, setup: () => ({
+      ...timing, pose: h.pose, facing: h.facing, trail: h.trail, ready: true, fallback: false, reduced,
+    }) }))
+  }
+  h.react('rest')
+  assert.doesNotMatch(await draw(), /fox-snore/)
+  h.react('sleep')
+  h.advance(5000)
+  const html = await draw()
+  assert.equal(html.match(/>Z<\/span>/g)?.length, 3)
+  assert.ok(html.includes('--exhale:' + timing.firstExhale + 's'))
+  assert.ok(html.includes('--cycle:' + timing.sleepCycle + 's'))
+  assert.doesNotMatch(await draw(true), /fox-snore/)
+  h.document.dispatchEvent(new Event('keydown'))
+  assert.equal(h.pose.value, 'wave')
+  assert.doesNotMatch(await draw(), /fox-snore/)
 })
 
 test('拖动打断飞行或中途启用减少动态效果时清除光痕', async t => {

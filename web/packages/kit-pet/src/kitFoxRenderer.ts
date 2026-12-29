@@ -1,12 +1,13 @@
 import { Color, DirectionalLight, HemisphereLight, Scene, Vector3, WebGLRenderer } from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js'
-import foxUrl from './kit/kit.glb?url'
+import foxUrl from './assets/kit.glb?url'
 import { createKitFox } from './kitFoxModel'
 import { createFoxPass } from './kitFoxPass'
 import { createFoxCamera, releaseFox } from './kitFoxRig'
 import { createFoxPointer } from './kitFoxIdle'
-import type { FoxFlight, Pose } from './useKitMotion'
+import type { FoxFlight, Pose } from './types'
+export type { FoxFlight, Pose } from './types'
 
 export interface FoxOptions {
   pose: Pose
@@ -20,8 +21,9 @@ export interface FoxOptions {
   playful?: boolean
 }
 
-export async function mountKitFox(canvas: HTMLCanvasElement, options: FoxOptions, signal: AbortSignal,
-  show: (visible: boolean) => void) {
+export async function mountKitFox(canvas: HTMLCanvasElement, options: FoxOptions, signal = new AbortController().signal,
+  show: (visible: boolean) => void = () => {}) {
+  signal.throwIfAborted()
   const context = canvas.getContext('webgl2', { alpha: true, antialias: false, powerPreference: 'low-power' })
   if (!context) return
   const response = await fetch(foxUrl, { signal })
@@ -30,7 +32,7 @@ export async function mountKitFox(canvas: HTMLCanvasElement, options: FoxOptions
   const asset = await loader.parseAsync(await response.arrayBuffer(), '')
   try {
     signal.throwIfAborted()
-    return start(canvas, context, options, createKitFox(asset), show)
+    return start(canvas, context, options, createKitFox(asset), signal, show)
   } catch (error) {
     releaseFox(asset.scene)
     throw error
@@ -38,7 +40,7 @@ export async function mountKitFox(canvas: HTMLCanvasElement, options: FoxOptions
 }
 
 function start(canvas: HTMLCanvasElement, context: WebGL2RenderingContext, options: FoxOptions,
-  model: ReturnType<typeof createKitFox>, show: (visible: boolean) => void) {
+  model: ReturnType<typeof createKitFox>, signal: AbortSignal, show: (visible: boolean) => void) {
   const renderer = new WebGLRenderer({ canvas, context, alpha: true })
   const pass = createFoxPass(renderer)
   const scene = new Scene()
@@ -49,7 +51,7 @@ function start(canvas: HTMLCanvasElement, context: WebGL2RenderingContext, optio
   scene.add(model.root, sun, rim, new HemisphereLight(new Color('#fffaff'), new Color('#ffdfd3'), 1.86))
   const pointer = createFoxPointer(), face = new Vector3()
   let frame = 0, timer = 0, lastTime = 0, nextTime = 0, lost = false, shown = false
-  let width = canvas.clientWidth, height = canvas.clientHeight
+  let width = canvas.clientWidth, height = canvas.clientHeight, disposed = false
   function fit() {
     if (pass.resize(width, height, window.devicePixelRatio || 1)) request()
   }
@@ -64,11 +66,11 @@ function start(canvas: HTMLCanvasElement, context: WebGL2RenderingContext, optio
     schedule()
   }
   function schedule() {
-    if (!frame && !document.hidden && !lost) frame = requestAnimationFrame(render)
+    if (!disposed && !frame && !document.hidden && !lost) frame = requestAnimationFrame(render)
   }
   function render(now: number) {
     frame = timer = 0
-    if (document.hidden || lost) return
+    if (disposed || document.hidden || lost) return
     if (now + 3 < nextTime) { schedule(); return }
     const { pose, facing, seasonal, reduced, follow, playful } = options
     const dt = lastTime ? now - lastTime : 0
@@ -77,6 +79,7 @@ function start(canvas: HTMLCanvasElement, context: WebGL2RenderingContext, optio
     const fps = model.update(pose, facing, seasonal, reduced, x, y, dt / 1000, near, pet, options.perched, options)
     pass.render(scene, camera, pose === 'jump' || pose === 'drag' ? undefined : model.contacts)
     if (!shown) { shown = true; show(true) }
+    if (disposed) return
     // 直接取这一帧头部投影。俯身、转向、趴下时，抚摸区域也跟着移动。
     face.setFromMatrixPosition(model.head.matrixWorld).project(camera)
     if (reduced) return
@@ -115,10 +118,14 @@ function start(canvas: HTMLCanvasElement, context: WebGL2RenderingContext, optio
   document.addEventListener('visibilitychange', visibility)
   canvas.addEventListener('webglcontextlost', onLost)
   canvas.addEventListener('webglcontextrestored', onRestored)
+  signal.addEventListener('abort', dispose, { once: true })
   resize.observe(canvas)
   fit()
   request()
-  return { request, dispose() {
+  function dispose() {
+    if (disposed) return
+    disposed = true
+    signal.removeEventListener('abort', dispose)
     pause()
     resize.disconnect()
     document.removeEventListener('pointermove', look)
@@ -132,5 +139,6 @@ function start(canvas: HTMLCanvasElement, context: WebGL2RenderingContext, optio
     pass.dispose()
     renderer.dispose()
     renderer.forceContextLoss()
-  } }
+  }
+  return { request, dispose }
 }

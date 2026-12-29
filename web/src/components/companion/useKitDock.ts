@@ -1,5 +1,5 @@
 import { computed, ref, watch, type CSSProperties, type Ref } from 'vue'
-import { captureKitPointer } from './kitPointer'
+import { captureKitPointer } from '../../../packages/kit-pet/index'
 
 type Input<T> = Readonly<Ref<T>>
 interface DockOptions {

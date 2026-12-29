@@ -4,7 +4,7 @@ import * as three from 'three'
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js'
 import { loadFrontend } from './acceptanceHarness.mjs'
 
-const { createFoxPass, foxResolution } = loadFrontend('../src/components/companion/kitFoxPass.ts', {
+const { createFoxPass, foxResolution } = loadFrontend('../packages/kit-pet/src/kitFoxPass.ts', {
   three, 'three/addons/postprocessing/Pass.js': { FullScreenQuad },
 })
 
@@ -87,7 +87,7 @@ test('静坐和熟睡降频，高刷屏连续摆尾，起跳立即唤醒，隐�
     ResizeObserver: class { observe() {} disconnect() { ++releases } },
     fetch: async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(0) }),
   }
-  const { mountKitFox } = loadFrontend('../src/components/companion/kitFoxRenderer.ts', {
+  const { mountKitFox } = loadFrontend('../packages/kit-pet/src/kitFoxRenderer.ts', {
     three: { ...three, WebGLRenderer: class { dispose() { ++releases } forceContextLoss() { ++releases } } },
     'three/addons/loaders/GLTFLoader.js': { GLTFLoader: class {
       setMeshoptDecoder() { return this }
@@ -100,10 +100,11 @@ test('静坐和熟睡降频，高刷屏连续摆尾，起跳立即唤醒，隐�
       resize() {}, render(scene, camera, support) { shadow = support; ++draws }, dispose() { ++releases },
     }) },
     './kitFoxRig': { createFoxCamera: () => new three.OrthographicCamera() },
-    './kitFoxIdle': loadFrontend('../src/components/companion/kitFoxIdle.ts'),
+    './kitFoxIdle': loadFrontend('../packages/kit-pet/src/kitFoxIdle.ts'),
   }, globals)
   const options = { pose: 'idle', reduced: false }
-  const view = await mountKitFox(canvas, options, new AbortController().signal, v => visible.push(v))
+  const controller = new AbortController()
+  const view = await mountKitFox(canvas, options, controller.signal, v => visible.push(v))
   function tick(count, hz = 60) {
     const before = draws
     for (let i = 0; i < count; ++i) {
@@ -160,7 +161,10 @@ test('静坐和熟睡降频，高刷屏连续摆尾，起跳立即唤醒，隐�
   canvas.dispatchEvent(new Event('webglcontextrestored'))
   assert.equal(tick(60), 1)
   assert.deepEqual(visible, [true, false, true])
+  controller.abort()
+  assert.equal(releases, 5)
   view.dispose()
+  view.request()
   document.dispatchEvent(new Event('visibilitychange'))
   assert.equal(tick(60), 0)
   assert.equal(releases, 5)

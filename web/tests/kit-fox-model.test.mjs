@@ -6,12 +6,12 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js'
 import { loadFrontend } from './acceptanceHarness.mjs'
 
-const idle = loadFrontend('../src/components/companion/kitFoxIdle.ts')
-const rig = loadFrontend('../src/components/companion/kitFoxRig.ts', { three })
-const { createKitFox } = loadFrontend('../src/components/companion/kitFoxModel.ts', {
+const idle = loadFrontend('../packages/kit-pet/src/kitFoxIdle.ts')
+const rig = loadFrontend('../packages/kit-pet/src/kitFoxRig.ts', { three })
+const { createKitFox } = loadFrontend('../packages/kit-pet/src/kitFoxModel.ts', {
   three, './kitFoxRig': rig, './kitFoxIdle': idle,
 })
-const bytes = readFileSync(new URL('../src/components/companion/kit/kit.glb', import.meta.url))
+const bytes = readFileSync(new URL('../packages/kit-pet/src/assets/kit.glb', import.meta.url))
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
 // Node 没有浏览器的位图解码器。检查内嵌材质字节，蒙皮、动作和顶点仍走实际加载器。
 loader.register(parser => ({
@@ -461,6 +461,41 @@ test('打盹先打哈欠、闭眼，再趴下收尾，睡着仍有轻微呼吸�
   assert.ok(breath > .01 && breath < .13)
   advance(.6, 'wave')
   assert.ok(at('head').y > asleep + .75 && sides.every(s => node('eye' + s).scale.x > .9))
+})
+
+test('熟睡呼吸带动胸腹和头部，低帧率下仍按呼气节奏起伏，四爪贴地', async t => {
+  const { advance, update, at, root, bounds } = await sampleFox(t)
+  advance(.5, 'idle', edge)
+  advance(3, 'sleep', edge)
+  let age = 3
+  const contacts = ['toes_L', 'toes_R', 'foot_L', 'foot_R']
+  const anchors = contacts.map(at)
+  const peaks = [], lows = []
+  // 交替模拟 80/120 ms 的熟睡帧间隔，检查真实蒙皮表面，不能整只抬起。
+  for (let i = 0; i < 108; i++) {
+    const dt = i % 2 ? .12 : .08
+    age += dt
+    assert.equal(update('sleep', 'left', false, false, 0, 0, dt, 0, 0, true), 10)
+    root.updateMatrixWorld(true)
+    contacts.forEach((name, j) => assert.ok(at(name).distanceTo(anchors[j]) < .002, name))
+    const phase = (age - idle.firstExhale) % idle.sleepCycle
+    const peak = phase < .1
+    if (!peak && Math.abs(phase - 2.1) > .045) continue
+    const sample = ['chest', 'spine', 'head'].map(name => bounds(name).max.y)
+    ;(peak ? peaks : lows).push(sample)
+    for (const s of sides) assert.ok(Math.abs(bounds('hand' + s).min.y) < .02)
+  }
+  assert.equal(peaks.length, 3)
+  assert.equal(lows.length, 3)
+  for (let i = 0; i < peaks.length; i++) {
+    const [chest, belly, head] = peaks[i].map((y, j) => y - lows[i][j])
+    assert.ok(chest > .13 && chest < .17)
+    assert.ok(belly > .06 && belly < chest && head > .07 && head < chest)
+  }
+  advance(.1, 'sleep', { ...edge, reduced: true })
+  const still = at('chest')
+  advance(1.6, 'sleep', { ...edge, reduced: true })
+  assert.ok(at('chest').distanceTo(still) < .0001)
 })
 
 test('狐狸在三维空间里渐进侧身，转向时头、尾和四肢分别运动', async t => {

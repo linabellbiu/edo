@@ -1,7 +1,7 @@
-import { Group } from 'three'
+import { Group, Matrix3, Vector3, type Bone } from 'three'
 import { createFoxIdle, foxDoze } from './kitFoxIdle'
 import { readFoxRig, releaseFox, type FoxAsset } from './kitFoxRig'
-import type { FoxFlight, Pose } from './useKitMotion'
+import type { FoxFlight, Pose } from './types'
 
 const { exp, max, min, sin, abs, PI } = Math
 
@@ -14,6 +14,16 @@ export function createKitFox(asset: FoxAsset, random = Math.random) {
   const { scene } = asset
   const { joint, pivot, blend, settle } = readFoxRig(asset)
   const head = joint('head'), neck = joint('neck'), jaw = joint('jaw'), nose = joint('nose')
+  const spine = joint('spine'), chest = joint('chest')
+  const forelegs = ['_L', '_R'].map(s => ({ elbow: joint('elbow' + s), paw: joint('hand' + s) }))
+  const axis = new Vector3(), local = new Matrix3()
+  // 趴下后各节骨骼朝向不同，将竖直位移换算到父关节坐标，避免呼吸时爪子前后滑动。
+  function lift(bone: Bone, height: number) {
+    const parent = bone.parent!
+    parent.updateWorldMatrix(true, false)
+    local.setFromMatrix4(parent.matrixWorld).invert()
+    bone.position.addScaledVector(axis.setFromMatrix3Column(local, 1), height)
+  }
   const bell = pivot(joint('bell')), fringe = pivot(joint('quiff'))
   const tail = Array.from({ length: 6 }, (_, i) => pivot(joint(i ? 'tail' + i : 'tail')))
   const contacts = {
@@ -37,6 +47,7 @@ export function createKitFox(asset: FoxAsset, random = Math.random) {
   let last: Pose | undefined, age = 0, time = 0, stride = 0, prone = false, touchdown = false
   let yaw = 0, lookX = 0, lookY = 0, interest = 0, tilt = 0, relaxed = 0, settled = 0
   let paws = 0, plumeLag = 0, travel = 0, sleep = 0, drag = 0, wave = 0, happy = 0
+  let chestRise = 0
 
   function update(pose: Pose, facing: 'left' | 'right', seasonal: boolean, reduced: boolean, x: number, y: number, dt: number,
     near = 0, pet = 0, perched = false, movement: { swing?: number; flight?: FoxFlight } = {}) {
@@ -48,7 +59,8 @@ export function createKitFox(asset: FoxAsset, random = Math.random) {
       last = pose
       age = 0
     }
-    age += reduced ? 0 : delta
+    // 熟睡只渲染 10 帧，保留实际间隔，避免与呼气提示逐渐错开。
+    age += reduced ? 0 : pose === 'sleep' ? dt : delta
     time += reduced ? 0 : delta
     const ease = (rate: number) => first || reduced ? 1 : 1 - exp(-rate * delta)
     const damp = (from: number, to: number, rate: number) => from + (to - from) * ease(rate)
@@ -124,7 +136,18 @@ export function createKitFox(asset: FoxAsset, random = Math.random) {
     root.position.y = .08 * happy * (reduced ? 0 : abs(sin(time * 6))) + .26 * travel * (jumping ? (1 - up) * (1 - brace) : 0)
 
     const vitality = reduced ? 0 : 1 - drag
-    const breath = vitality * ((1 - sleep) * sin(time * 2.32 + .32 * sin(time * 1.27)) + sleep * sin(time * 1.68))
+    const breath = vitality * (1 - sleep) * sin(time * 2.32 + .32 * sin(time * 1.27))
+    chestRise = damp(chestRise, .15 * sleep * (doze?.breath ?? 0), 16)
+    if (chestRise > .0001) {
+      // 胸腹带动肩颈，肘腕屈伸吸收位移，掌垫和后腿留在原处。
+      lift(spine, .4 * chestRise)
+      lift(chest, .6 * chestRise)
+      lift(neck, -.33 * chestRise)
+      for (const { elbow, paw } of forelegs) {
+        lift(elbow, -.65 * chestRise)
+        lift(paw, -.35 * chestRise)
+      }
+    }
     const sniff = motion.sniff * quiet
     neck.position.y += .012 * breath
     head.position.y += .012 * breath + .02 * curious - .027 * relaxed + .018 * sniff

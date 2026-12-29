@@ -1,0 +1,40 @@
+{
+  "name": "@edo/kit-pet",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "带骨骼动画、拖动和停靠交互的 Kit 三维小狐狸",
+  "scripts": {
+    "build": "vite build && vue-tsc --declaration --emitDeclarationOnly",
+    "prepack": "npm run build"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./renderer": {
+      "types": "./dist/src/kitFoxRenderer.d.ts",
+      "import": "./dist/renderer.js"
+    }
+  },
+  "files": ["dist", "USAGE.md"],
+  "peerDependencies": {
+    "vue": "^3.5.0"
+  },
+  "peerDependenciesMeta": {
+    "vue": { "optional": true }
+  },
+  "dependencies": {
+    "popmotion": "11.0.5",
+    "three": "0.188.0"
+  },
+  "devDependencies": {
+    "@types/three": "0.188.0",
+    "@vitejs/plugin-vue": "6.0.7",
+    "typescript": "5.9.3",
+    "vite": "8.1.6",
+    "vue": "3.5.42",
+    "vue-tsc": "3.3.1"
+  }
+}
