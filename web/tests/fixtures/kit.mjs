@@ -13,6 +13,7 @@ import App from '/src/App.vue'
 import AppLayout from '/src/layouts/AppLayout.vue'
 import DevOpsView from '/src/views/DevOpsView.vue'
 import SettingsView from '/src/views/SettingsView.vue'
+import foxUrl from '../../packages/kit-pet/src/assets/kit.glb?url'
 
 // 浏览器验收入口 /tests/fixtures/kit.html，可组合 ?issue&dark&en、?denied、?offline、?unconfigured、?offline&readonly。
 const options = new URLSearchParams(location.search)
@@ -118,8 +119,12 @@ client.defaults.adapter = async config => {
   return { data: structuredClone(data), status: 200, statusText: 'OK', headers: {}, config }
 }
 
-// 使用真实的客户端 SSE 解析、取消和会话回读逻辑。只允许合成项目中的模拟对话。
+// 只放行同源的狐狸模型和内存中的贴图。其余请求只允许合成项目中的模拟对话。
+const fetchAsset = window.fetch.bind(window)
 window.fetch = async (url, init) => {
+  if ((url === foxUrl || String(url).startsWith('blob:' + location.origin + '/')) && (init?.method ?? 'GET') === 'GET') {
+    return fetchAsset(url, { mode: 'same-origin', redirect: 'error', signal: init?.signal })
+  }
   const match = String(url).match(/^\/api\/v1\/assistant\/conversations\/(\d+)\/messages$/)
   const thread = match && conversations.get(match[1])
   if (!thread || !settings.enabled || !ready() || denied || init.method !== 'POST' || init.headers['X-EDO-Project-ID'] !== project.id) {

@@ -20,7 +20,8 @@ const form = {
 
 function dock(t, codes = ['config.read', 'config.update']) {
   const scope = vue.effectScope(), root = vue.shallowRef(), jumps = [], events = []
-  const props = vue.reactive({ enabled: true, service: null })
+  const props = vue.reactive({ enabled: true, service: null, open: false, settings: false })
+  const timers = new Map()
   const permissions = vue.reactive(new Set(codes))
   const auth = { user: { id: 'one', project_id: 'alpha' }, canAny: required => required.some(code => permissions.has(code)) }
   const route = vue.reactive({ path: '/applications', query: {}, meta: {} })
@@ -35,14 +36,61 @@ function dock(t, codes = ['config.read', 'config.update']) {
     '../../../packages/kit-pet/index': {},
     './useKitDock': { useKitDock: () => ({}) },
   }, {
-    window: { setTimeout() {}, clearTimeout() {} },
+    window: { setTimeout(fn, delay) { timers.set(fn, delay); return fn }, clearTimeout(fn) { timers.delete(fn) } },
     matchMedia: () => ({ matches: false, addEventListener() {} }),
   }).default
   const state = scope.run(() => component.setup(props, { expose() {}, emit: name => events.push(name) }))
   state.pet.value = { jumpToElement: target => jumps.push(target.name), goHome() {}, dragging: false }
   t.after(() => scope.stop())
-  return { state, route, props, permissions, root, jumps, events }
+  return { state, route, props, permissions, root, jumps, events, timers }
 }
+
+test('首次展开等对话内容就绪后才切换停靠点，刷新与切换动效偏好不重复展开', async t => {
+  const { state, props, timers } = dock(t)
+  let focused = 0
+  state.launcher.value = { name: 'launcher' }
+  props.open = true
+  await vue.nextTick()
+  state.dialog.value = { name: 'dialog', focus() {} }
+  state.panel.value = { loading: true, focusInput() { focused++ } }
+  await vue.nextTick()
+  assert.equal(state.home.value, state.launcher.value)
+  assert.equal(state.revealed.value, false)
+  state.panel.value.loading = false
+  await vue.nextTick()
+  assert.equal(state.home.value, state.dialog.value)
+  assert.equal(state.animateOpen.value, true)
+  assert.equal(timers.size, 0)
+  state.panel.value.loading = true
+  state.prefs.reduced = true
+  await vue.nextTick()
+  assert.equal(state.revealed.value, true)
+  assert.equal(state.animateOpen.value, false)
+  state.prefs.reduced = false
+  state.panel.value.loading = false
+  await vue.nextTick()
+  assert.equal(state.animateOpen.value, false)
+  assert.equal(focused, 1)
+})
+
+test('慢加载时可提前收起，重开超时显示等待界面，减少动态时直接定位', async t => {
+  const { state, props, timers } = dock(t)
+  props.open = true
+  await vue.nextTick()
+  assert.equal(timers.size, 1)
+  props.open = false
+  await vue.nextTick()
+  assert.equal(timers.size, 0)
+  state.prefs.reduced = true
+  props.open = true
+  await vue.nextTick()
+  const [[reveal, delay]] = timers
+  assert.equal(delay, 180)
+  reveal()
+  await vue.nextTick()
+  assert.equal(state.revealed.value, true)
+  assert.equal(state.animateOpen.value, false)
+})
 
 test('Ask Kit 只在确认未配置后提示一次，等待模型表单就绪，按实际字段引导且不接触输入或自动提交', async t => {
   const { state, route, props, root, jumps, events } = dock(t)

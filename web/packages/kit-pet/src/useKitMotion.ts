@@ -284,14 +284,16 @@ export function useKitMotion(options: Options) {
     atHome.value = false
     facing.value = dest.x < from.x ? 'left' : 'right'
     const start = performance.now(), settle = released ? 265 : 0
+    // 面板展开时先看向上沿，等界面稳定后再蹬地。拖放仍按原节奏落稳、归位。
+    const crouchAt = settle + (!released && options.pinned.value ? 430 : 350)
     function prepare(now: number) {
       const elapsed = Math.max(0, now - start)
       swing.value = elapsed < settle ? angle * (1 - elapsed / settle) ** 3 : 0
-      if (elapsed >= settle + 570) {
+      if (elapsed >= crouchAt + 220) {
         motion = 0
         return travel(home, { returningHome: true })
       }
-      pose.value = elapsed < settle ? 'land' : elapsed < settle + 350 ? 'lookUp' : 'crouch'
+      pose.value = elapsed < settle ? 'land' : elapsed < crouchAt ? 'lookUp' : 'crouch'
       motion = requestAnimationFrame(prepare)
     }
     prepare(start)

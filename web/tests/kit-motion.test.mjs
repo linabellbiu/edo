@@ -95,7 +95,7 @@ function harness(t) {
     const { useKitDock } = loadFrontend('../src/components/companion/useKitDock.ts', {
       vue, '../../../packages/kit-pet/index': modules['./kitPointer'],
     }, globals)
-    const data = { userId, launcher: options.home, dialog: vue.shallowRef(), open: vue.ref(false), height: vue.ref(72),
+    const data = { userId, launcher: vue.shallowRef(launcher), dialog: vue.shallowRef(), open: vue.ref(false), height: vue.ref(72),
       side: vue.ref('right'), syncPosition: state.syncPosition, onClick: () => clicks.push('launcher') }
     return { ...data, ...scope.run(() => useKitDock(data)) }
   }
@@ -672,6 +672,47 @@ test('轻抚延后休眠，空闲计时到点还在引导飞跃时，等落稳�
   assert.equal(h.pose.value, 'rest')
 })
 
+test('首次展开和再次展开时，宿主重排不能抢在宠物蓄力前把它移到面板上沿', async t => {
+  const h = harness(t), dock = h.dock(), start = h.xy()
+  const dialog = element(562, 672, 388, 64)
+  async function expand() {
+    // 宿主先展开，再把新的停靠点传给宠物，两个组件在同一轮更新后同步位置。
+    dock.open.value = true
+    dock.dialog.value = dialog
+    h.options.home.value = dialog
+    h.options.pinned.value = true
+    h.options.endInset.value = 64
+    await vue.nextTick()
+    await vue.nextTick()
+    assert.deepEqual(h.xy(), start)
+    assert.equal(h.pose.value, 'lookUp')
+    assert.equal(h.style.value.pointerEvents, 'none')
+  }
+  await expand()
+  h.advance(80)
+  dialog.top = 280
+  dialog.offsetHeight = 456
+  h.observers.forEach(observer => { if (observer.nodes.has(dialog)) observer.fire() })
+  await vue.nextTick()
+  h.advance(400)
+  assert.deepEqual(h.xy(), start)
+  assert.equal(h.pose.value, 'crouch')
+  h.advance(370)
+  assert.equal(h.pose.value, 'jump')
+  assert.ok(h.xy()[1] < start[1] && h.xy()[1] > 208)
+  h.advance(1050)
+  assert.deepEqual(h.xy(), [846, 208])
+  assert.equal(h.pose.value, 'idle')
+  dock.open.value = false
+  await h.panel(false)
+  h.advance(1000)
+  assert.deepEqual(h.xy(), start)
+  await expand()
+  h.advance(1900)
+  assert.deepEqual(h.xy(), [846, 208])
+  assert.equal(h.style.value.pointerEvents, undefined)
+})
+
 test('拖动 Ask Kit 保持抓取偏移，不误开窗口，切换停靠边或重置时返回角落', async t => {
   const h = harness(t), dock = h.dock()
   const xy = () => [dock.launcherStyle.value.left, dock.launcherStyle.value.top]
@@ -794,10 +835,13 @@ test('胶囊与窗口在手机、键盘弹出和内容高度变化时为狐狸�
   const style = () => dock.dialogStyle.value
   assert.equal(style().left, '12px')
   assert.equal(style().bottom, '436px')
+  // 按钮中心在 (58, 98)，相对面板左上角始终是 (46, 14)。
+  assert.equal(style()['--kit-origin'], '46px calc(100% - 266px)')
   assert.equal(dock.launcherStyle.value.visibility, 'hidden')
   dock.dialog.value.offsetHeight = 420
   h.observers.at(-1).fire()
   assert.equal(style().bottom, '296px')
+  assert.equal(style()['--kit-origin'], '46px calc(100% - 406px)')
   viewport.height = 450
   viewport.dispatchEvent(new Event('resize'))
   assert.equal(style().bottom, '362px')

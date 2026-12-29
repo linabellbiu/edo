@@ -1,4 +1,4 @@
-import { computed, ref, watch, type CSSProperties, type Ref } from 'vue'
+import { computed, nextTick, ref, watch, type CSSProperties, type Ref } from 'vue'
 import { captureKitPointer } from '../../../packages/kit-pet/index'
 
 type Input<T> = Readonly<Ref<T>>
@@ -71,13 +71,17 @@ export function useKitDock(options: DockOptions) {
   const dialogStyle = computed<CSSProperties>(() => {
     const v = view.value, a = anchor.value
     const width = Math.min(panel.value.width, v.width - 24)
-    const left = a.x + button.value.width / 2 < v.left + v.width / 2 ? a.x : a.x + button.value.width - width
+    const center = a.x + button.value.width / 2
+    const left = clamp(center < v.left + v.width / 2 ? a.x : a.x + button.value.width - width,
+      v.left + 12, v.left + v.width - width - 12)
     const limit = v.top + v.height - 12
     const top = v.top + options.height.value + 12
     const bottom = clamp(a.y + button.value.height, Math.min(top + panel.value.height, limit), limit)
     return {
-      position: 'fixed', left: clamp(left, v.left + 12, v.left + v.width - width - 12) + 'px',
+      position: 'fixed', left: left + 'px',
       bottom: (v.layoutHeight - bottom) + 'px',
+      // 拖到屏幕上方时面板会向下让位，展开中心仍跟随按钮。
+      '--kit-origin': `${center - left}px calc(100% - ${bottom - a.y - button.value.height / 2}px)`,
       // 部分手机弹出键盘后只有可视视口变矮，vh 不变。
       maxHeight: v.height < v.layoutHeight - 1 ? Math.max(0, limit - top) + 'px' : undefined,
     }
@@ -110,7 +114,8 @@ export function useKitDock(options: DockOptions) {
   }
 
   watch(options.side, resetPosition)
-  watch([anchor, dialogStyle, options.open], () => options.syncPosition(), { flush: 'post' })
+  // 停靠点切换时，先让宠物接管起跳或归位，再同步本轮布局，保留起点。
+  watch([anchor, dialogStyle], () => { void nextTick(options.syncPosition) }, { flush: 'post' })
   watch([options.launcher, options.dialog, options.open], ([launcher, dialog], _, cleanup) => {
     if (!launcher && !dialog) return
     measure()

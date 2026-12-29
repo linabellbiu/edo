@@ -250,7 +250,7 @@ watch([() => props.prompt, loading], ([prompt, waiting]) => {
   }
 }, { flush: 'post' })
 watch(loading, value => { if (!value && props.compact) focusInput() })
-defineExpose({ showCapabilities, historyOpen, newConversation, focusInput, streaming, pendingAction })
+defineExpose({ showCapabilities, historyOpen, newConversation, focusInput, loading, streaming, pendingAction })
 function pageHidden() { invalidate() }
 watch([() => auth.user?.id, () => auth.user?.project_id, canRead, canExecute, () => props.service?.enabled, () => props.service?.configured], () => void load(), { immediate: true })
 onMounted(() => {
