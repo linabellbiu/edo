@@ -28,6 +28,7 @@ type Perch = { kind: 'home' } | { kind: 'floor'; x: number } |
   { kind: 'edge'; element: HTMLElement; ratio: number; guide?: boolean }
 const home: Perch = { kind: 'home' }
 const gravity = 2800
+const sleepDelay = 75_000
 const edges = [
   '.vben-card', '.page-toolbar', '.ant-table-wrapper', '.ant-list', '.ant-card',
   '.ant-menu', '.ant-menu-item', '.ant-menu-submenu-title', '.ant-dropdown-menu',
@@ -52,7 +53,7 @@ export function useKitMotion(options: Options) {
   const boundedX = (x: number) => clamp(x, 0, window.innerWidth - width)
   const floorY = () => Math.max(0, window.innerHeight - height - 6)
   let perch: Perch = home, active = false, ignoreClick = false, sleepy = false
-  let motion = 0, layout = 0, idle = 0, reaction = 0, dodge = 0, sleep = 0
+  let motion = 0, layout = 0, idle = 0, reaction = 0, dodge = 0, sleep = 0, petActiveUntil = 0
   let resize: ResizeObserver | undefined, changes: MutationObserver | undefined
   let cancelPress: (() => void) | undefined
 
@@ -160,12 +161,28 @@ export function useKitMotion(options: Options) {
   function wake() {
     clearTimeout(sleep)
     sleepy = false
+    petActiveUntil = 0
     if (pose.value === 'sleep') react('wave', 750)
-    if (active && options.sleep?.value) sleep = window.setTimeout(() => {
-      // 到点时还在走动就等落稳再睡，不重新等一整个空闲周期。
-      sleepy = true
-      if (!motion && !cancelPress && ['idle', 'rest'].includes(pose.value)) react('sleep', Infinity)
-    }, 75_000)
+    if (active && options.sleep?.value) sleep = window.setTimeout(doze, sleepDelay)
+  }
+
+  function doze() {
+    // 抚摸时只更新期限，避免每个指针事件都重建定时器。
+    const remaining = petActiveUntil - performance.now()
+    if (remaining > 0) {
+      sleep = window.setTimeout(doze, remaining)
+      return
+    }
+    // 到点时还在走动就等落稳再睡，不重新等一整个空闲周期。
+    sleepy = true
+    if (!motion && !cancelPress && ['idle', 'rest'].includes(pose.value)) react('sleep', Infinity)
+  }
+
+  function onPetMove(event: PointerEvent) {
+    if (!active || !options.sleep?.value || motion || cancelPress) return
+    if (!event.isPrimary || event.buttons || event.pointerType === 'touch') return
+    if (sleepy) wake()
+    else petActiveUntil = performance.now() + sleepDelay
   }
 
   function stopMotion() {
@@ -324,10 +341,11 @@ export function useKitMotion(options: Options) {
   }
 
   function mouseEnter(e: MouseEvent) {
+    if (motion || cancelPress) return
     wake()
     // 靠近或轻抚时给小狐狸留出回应时间。遮挡控件时仍按原规则让开。
     scheduleIdle()
-    if (!options.dodge?.value || options.reduced.value || cancelPress || motion) return
+    if (!options.dodge?.value || options.reduced.value) return
     dodge = window.setTimeout(() => {
       if (!position.value || cancelPress || !options.dodge?.value || options.reduced.value) return
       if (!underneath(e.clientX, e.clientY)?.closest(controls)) return
@@ -365,6 +383,7 @@ export function useKitMotion(options: Options) {
     }
     visibility()
     pet.addEventListener('mouseenter', mouseEnter)
+    pet.addEventListener('pointermove', onPetMove, { passive: true })
     pet.addEventListener('mouseleave', leave)
     window.addEventListener('resize', queueSync)
     window.addEventListener('scroll', queueSync, true)
@@ -377,6 +396,7 @@ export function useKitMotion(options: Options) {
       atHome.value = true
       position.value = undefined
       pet.removeEventListener('mouseenter', mouseEnter)
+      pet.removeEventListener('pointermove', onPetMove)
       pet.removeEventListener('mouseleave', leave)
       window.removeEventListener('resize', queueSync)
       window.removeEventListener('scroll', queueSync, true)

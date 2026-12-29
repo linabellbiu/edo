@@ -322,6 +322,33 @@ test('遮挡控件时延迟让开，空闲后休眠，恢复输入唤醒；后�
   assert.equal(h.style.value.visibility, 'hidden')
 })
 
+test('指针留在头顶时，持续抚摸推迟入睡，睡着后原地轻抚也能唤醒', async t => {
+  const h = harness(t)
+  h.options.sleep.value = true
+  await vue.nextTick()
+  h.pet.dispatchEvent(new Event('mouseenter'))
+  const stroke = () => h.pet.dispatchEvent(Object.assign(new Event('pointermove'), {
+    isPrimary: true, pointerType: 'mouse', buttons: 0,
+  }))
+  h.frame(74_900)
+  stroke()
+  h.frame(100)
+  h.fire(75_000)
+  assert.equal(h.pose.value, 'idle')
+  assert.equal(h.timers.size, 1)
+  h.frame(74_900)
+  h.fire(74_900)
+  assert.equal(h.pose.value, 'sleep')
+  stroke()
+  assert.equal(h.pose.value, 'wave')
+  h.fire(750)
+  assert.equal(h.pose.value, 'idle')
+  h.options.enabled.value = false
+  await vue.nextTick()
+  stroke()
+  assert.equal(h.timers.size, 0)
+})
+
 test('轻抚后暂停闲逛，空闲计时到点还在飞跃时，等落稳再打盹', async t => {
   const h = harness(t)
   h.options.roam.value = h.options.sleep.value = true
@@ -333,6 +360,8 @@ test('轻抚后暂停闲逛，空闲计时到点还在飞跃时，等落稳再�
   h.jumpToElement(element(45, 220))
   h.fire(75_000)
   assert.equal(h.pose.value, 'jump')
+  // 飞行经过静止指针时触发的进入事件不算用户唤醒。
+  h.pet.dispatchEvent(new Event('mouseenter'))
   h.frame(900)
   assert.equal(h.pose.value, 'land')
   h.fire(320)
