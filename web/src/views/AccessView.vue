@@ -6,7 +6,7 @@ import { Modal, message } from 'ant-design-vue'
 import { isAxiosError } from 'axios'
 import { v4 as uuidv4 } from 'uuid'
 import {
-  Building2, Plus, RefreshCw, Search, Shield, UserRound, UsersRound,
+  Building2, ChevronLeft, ChevronRight, Plus, RefreshCw, Search, Shield, UserRound, UsersRound,
 } from 'lucide-vue-next'
 
 import client from '@/api/client'
@@ -784,13 +784,38 @@ onMounted(() => {
             </template>
           </ResourceTable>
         </div>
-        <div class="audit-pagination" aria-label="审计日志分页">
-          <span class="edo-meta"><span class="edo-tag">第 {{ auditPage }} 页</span>本页 {{ audits.length }} 条（每页 {{ auditPageSize }} 条）</span>
-          <a-space>
-            <a-button :disabled="!authorizationReady || auditLoading || auditPage <= 1" @click="previousAuditPage">上一页</a-button>
-            <a-button :disabled="!authorizationReady || auditLoading || !auditHasMore" @click="nextAuditPage">下一页</a-button>
-          </a-space>
-        </div>
+        <nav
+          v-if="audits.length || auditPage > 1 || auditHasMore || auditLayout"
+          class="audit-pagination"
+          :class="{ 'audit-pagination-pending': auditLayout }"
+          :aria-label="t('auditPagination.label')"
+          :aria-busy="auditLoading || !authorizationReady"
+        >
+          <span class="audit-page-count">{{ t('auditPagination.count', { count: audits.length }) }}</span>
+          <a-button
+            type="text"
+            :aria-label="t('auditPagination.previous')"
+            :title="t('auditPagination.previous')"
+            :disabled="!authorizationReady || auditLoading || auditPage <= 1"
+            @click="previousAuditPage"
+          >
+            <template #icon><ChevronLeft :size="17" aria-hidden="true" /></template>
+          </a-button>
+          <output
+            class="audit-page-number"
+            aria-current="page"
+            :aria-label="t('auditPagination.page', { page: auditPage })"
+          >{{ auditPage }}</output>
+          <a-button
+            type="text"
+            :aria-label="t('auditPagination.next')"
+            :title="t('auditPagination.next')"
+            :disabled="!authorizationReady || auditLoading || !auditHasMore"
+            @click="nextAuditPage"
+          >
+            <template #icon><ChevronRight :size="17" aria-hidden="true" /></template>
+          </a-button>
+        </nav>
       </template>
     </div>
 
@@ -891,12 +916,35 @@ onMounted(() => {
 
 .audit-pagination {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 12px;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 16px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.audit-pagination-pending { visibility: hidden; }
+.audit-page-count {
+  padding-inline-end: 14px;
+  border-inline-end: 1px solid var(--edo-border);
   color: var(--edo-muted);
+  line-height: 16px;
+  white-space: nowrap;
+}
+.audit-page-number {
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  height: 32px;
+  padding-inline: 8px;
+  border-radius: 6px;
+  background: var(--edo-primary-soft);
+  color: var(--edo-tabs-selected-color);
+  font-weight: 600;
+}
+@media (max-width: 480px) {
+  .audit-pagination { justify-content: flex-start; padding-inline: 10px; gap: 4px; }
+  .audit-page-count { padding-inline-end: 10px; }
 }
 
 .access-tabs { margin-bottom: 14px; }

@@ -3,8 +3,12 @@ import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 import {parse} from '@vue/compiler-sfc'
 import * as vue from 'vue'
+import {renderToString} from 'vue/server-renderer'
+import {createI18n} from 'vue-i18n'
+import {Button} from 'ant-design-vue'
+import {ChevronLeft, ChevronRight} from 'lucide-vue-next'
 import {AxiosError,isAxiosError} from 'axios'
-import {componentHarness} from './acceptanceHarness.mjs'
+import {componentHarness,loadFrontend} from './acceptanceHarness.mjs'
 
 const records=(prefix,count)=>Array.from({length:count},(_,i)=>({id:`${prefix}-${i}`,action:prefix,resource_type:'test',result:'succeeded'}))
 const page=(prefix,count,next='')=>({audit_logs:records(prefix,count),has_more:Boolean(next),next_cursor:next})
@@ -247,12 +251,44 @@ test('审计结果按真实枚举展示中文与状态色，未知值不冒充�
   for(const value of ['success','unexpected','',null,undefined])assert.deepEqual(h.state.auditResult(value),{label:'未知',color:'default'})
 })
 
-test('模板绑定：仅审计ResourceTable关闭本地分页，其他列表继续使用默认分页',()=>{
+function accessElements() {
   const source=readFileSync(new URL('../src/views/AccessView.vue',import.meta.url),'utf8')
   const ast=parse(source).descriptor.template.ast
   const elements=[]
   function visit(node){if(node.type===1)elements.push(node);for(const child of node.children||[])visit(child)}
   visit(ast)
+  return elements
+}
+
+test('审计分页显示当前页和实收条数，翻页箭头有名称并遵循游标边界',async t=>{
+  const pager=accessElements().find(node=>node.tag==='nav'&&node.props.some(prop=>prop.value?.content==='audit-pagination'))
+  const render=vue.compile(pager.loc.source)
+  const {default:i18n}=loadFrontend('../src/locales/index.ts',{'vue-i18n':{createI18n}})
+  const h=audit(t,{get:async url=>url.searchParams.has('cursor')?page('last',7):page('first',100,'101')})
+  const html=()=>renderToString(vue.createSSRApp({
+    render,components:{'a-button':Button,ChevronLeft,ChevronRight},
+    setup:()=>({...h.state,t:i18n.global.t}),
+  }))
+  assert.doesNotMatch(await html(),/<nav/)
+  await h.state.refresh()
+  const first=await html()
+  assert.match(first,/本页 100 条/)
+  assert.doesNotMatch(first,/每页|共 100 条/)
+  assert.match(first,/<button(?=[^>]*aria-label="上一页")[^>]*disabled/)
+  assert.match(first,/<button(?![^>]*disabled)[^>]*aria-label="下一页"/)
+  await h.state.nextAuditPage()
+  const last=await html()
+  assert.match(last,/本页 7 条/)
+  assert.match(last,/<output[^>]*aria-current="page"[^>]*>2<\/output>/)
+  assert.match(last,/<button(?![^>]*disabled)[^>]*aria-label="上一页"/)
+  assert.match(last,/<button(?=[^>]*aria-label="下一页")[^>]*disabled/)
+  h.state.auditLayout.value={'--audit-table-height':'6842px'}
+  h.state.resetAuditPagination(false,true)
+  assert.match(await html(),/audit-pagination-pending/)
+})
+
+test('模板绑定：仅审计ResourceTable关闭本地分页，其他列表继续使用默认分页',()=>{
+  const elements=accessElements()
   const tables=elements.filter(node=>node.tag==='ResourceTable')
   const binding=(node,name)=>node.props.find(prop=>prop.type===7&&prop.name==='bind'&&prop.arg?.content===name)?.exp?.content
   const audits=tables.filter(node=>binding(node,'rows')==='audits')
