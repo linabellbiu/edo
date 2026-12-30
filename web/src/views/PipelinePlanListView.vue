@@ -13,6 +13,8 @@ import PageToolbar from '@/components/PageToolbar.vue'
 import ResourceDetailDrawer from '@/components/ResourceDetailDrawer.vue'
 import ResourceRowActions from '@/components/ResourceRowActions.vue'
 import { useResourceList } from '@/utils/resourceList'
+import EdoPagination from '@/components/EdoPagination.vue'
+import { pageRows } from '@/utils/pagination'
 import { useI18n } from 'vue-i18n'
 import DeliveryDefaultsDrawer from '@/components/DeliveryDefaultsDrawer.vue'
 import { oneDeliveryTask } from '@/api/delivery'
@@ -124,7 +126,8 @@ const {
   pagination,
   openDetails: revealDetails,
   changePage,
-} = useResourceList(() => filteredRows.value)
+} = useResourceList(() => filteredRows.value, undefined, 'pipeline-plans')
+const pagedRows = computed(() => pageRows(filteredRows.value, pagination.value))
 const columns = [
   { title: '流水线', key: 'name', width: 280 },
   { title: '关联应用', key: 'application', width: 295 },
@@ -596,10 +599,9 @@ async function openCreatedTemplate(
       </PageToolbar>
       <a-table
         :columns="tableColumns"
-        :data-source="filteredRows"
+        :data-source="pagedRows"
         :loading="loading"
-        :pagination="pagination"
-        @change="changePage"
+        :pagination="false"
         class="resource-list-table"
         table-layout="fixed"
         :scroll="{ x: compact ? '100%' : 1255 }"
@@ -721,6 +723,8 @@ async function openCreatedTemplate(
           </a-empty>
         </template>
       </a-table>
+      <EdoPagination :current="pagination.current" :page-size="pagination.pageSize" :total="filteredRows.length"
+        @change="(current, pageSize) => changePage({ current, pageSize })" />
     </div>
     <a-modal :open="!!linking" :width="480" :confirm-loading="!!busyID"
       :closable="!busyID" :mask-closable="!busyID" :keyboard="!busyID"

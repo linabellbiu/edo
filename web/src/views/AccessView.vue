@@ -6,11 +6,12 @@ import { Modal, message } from 'ant-design-vue'
 import { isAxiosError } from 'axios'
 import { v4 as uuidv4 } from 'uuid'
 import {
-  Building2, ChevronLeft, ChevronRight, Plus, RefreshCw, Search, Shield, UserRound, UsersRound,
+  Building2, Plus, RefreshCw, Search, Shield, UserRound, UsersRound,
 } from 'lucide-vue-next'
 
 import client from '@/api/client'
 import { apiErrorMessage, isMutationAcknowledged, type ResourceRecord } from '@/api/resources'
+import EdoPagination from '@/components/EdoPagination.vue'
 import PageToolbar from '@/components/PageToolbar.vue'
 import ResourceTable from '@/components/ResourceTable.vue'
 import ClusterRbacDrawer from '@/components/ClusterRbacDrawer.vue'
@@ -18,6 +19,7 @@ import { useAuthStore } from '@/stores/auth'
 import PermissionCatalog from '@/components/PermissionCatalog.vue'
 import MemberAccessDrawer from '@/components/MemberAccessDrawer.vue'
 import { effectiveRoleIDs, permissionRows, type AccountAccess } from '@/utils/memberPermissions'
+import { pageSizes, readPageSize, savePageSize } from '@/utils/pagination'
 import { directProjectChange, explicitProjectIDs, isUserProjectsConflict, projectSelectOptions, type ProjectOptionSource } from '@/utils/projectOptions'
 
 const {t}=useI18n()
@@ -72,10 +74,15 @@ interface AuditLog extends ResourceRecord {
   created_at: string
 }
 
-interface AuditPage {
+interface AuditQuery {
+  page: number
+  limit: number
+  snapshot: string
+}
+
+interface AuditPage extends AuditQuery {
   audit_logs: AuditLog[]
-  has_more: boolean
-  next_cursor: string
+  total: number
 }
 
 const route = useRoute()
@@ -87,20 +94,23 @@ const projects = ref<ProjectOptionSource[]>([])
 const roles = ref<Role[]>([])
 const permissions = ref<Permission[]>([])
 const audits = ref<AuditLog[]>([])
-const auditPageSize = 100
-const auditCursorStack = ref<string[]>([''])
-const auditNextCursor = ref('')
-const auditHasMore = ref(false)
+const auditPage = ref(1)
+// 恢复旧历史时使用当时的条数，不改写当前用户在本项目的新选择。
+let preferredAuditSize = readAuditPageSize()
+const auditPageSize = ref(preferredAuditSize)
+const auditSnapshot = ref('')
+const auditTotal = ref(0)
 const auditLoading = ref(false)
 const auditError = ref('')
 const auditTable = ref<HTMLElement>()
 const auditLayout = ref<Record<string, string>>()
-const auditPage = computed(() => auditCursorStack.value.length)
 let auditRevision = 0
 let auditDisposed = false
 let auditController: AbortController | undefined
-const mutationIdentity = () => JSON.stringify([auth.user?.id, auth.user?.department_id, auth.user?.project_id,
-  typeof localStorage === 'undefined' ? '' : localStorage.getItem('edo.project') ?? ''])
+function selectedProjectID() {
+  try { return localStorage.getItem('edo.project') ?? '' } catch { return '' }
+}
+const mutationIdentity = () => JSON.stringify([auth.user?.id, auth.user?.department_id, auth.user?.project_id, selectedProjectID()])
 let mutationIdentityRevision = 0
 watch(mutationIdentity, () => { mutationIdentityRevision++ }, { flush: 'sync' })
 function beginMutation() {
@@ -164,20 +174,22 @@ const auditScope = computed(() => JSON.stringify([
   auth.user?.is_superuser,
   [...auth.permissions].sort(),
 ]))
-const auditContext = computed(() => JSON.stringify([route.query.view, active.value, auditScope.value]))
-interface AuditPosition { position: string; cursors: string[]; savedAt: number }
+const auditContext = computed(() => JSON.stringify([active.value, auditScope.value]))
+interface AuditPosition extends AuditQuery { position: string; savedAt: number }
 interface AuditPositions { scope: string; positions: AuditPosition[] }
 const auditPositionKey = 'edo.audit.positions'
 const auditPositionTTL = 30 * 60_000
-const auditPositionLimit = 40, auditPositionCursorLimit = 1000, auditPositionByteLimit = 256 * 1024
+const auditPositionLimit = 40, auditPositionByteLimit = 256 * 1024
 let auditPositionsMemory: AuditPositions | undefined
 let lastAuditScope = auditScope.value
 const auditRouteWrites = new Map<string, number>()
 
-function validAuditCursors(value: unknown): value is string[] {
-  if (!Array.isArray(value) || !value.length || value.length > auditPositionCursorLimit || value[0] !== '') return false
-  return value.slice(1).every((cursor, index) => typeof cursor === 'string' && /^[1-9]\d{0,18}$/.test(cursor)
-    && BigInt(cursor) <= 9223372036854775807n && (index === 0 || BigInt(value[index]) > BigInt(cursor)))
+function readAuditPageSize() {
+  return readPageSize(auth.user?.id, auth.user?.project_id, 'audit', 100)
+}
+
+function validAuditSnapshot(value: unknown): value is string {
+  return typeof value === 'string' && /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n
 }
 
 function clearAuditPositions() {
@@ -194,8 +206,9 @@ function readAuditPositions(): AuditPositions {
         const value = JSON.parse(raw)
         if (value?.scope === scope && Array.isArray(value.positions) && value.positions.length <= auditPositionLimit
           && Object.keys(value).sort().join() === 'positions,scope'
-          && value.positions.every((item: AuditPosition) => item && Object.keys(item).sort().join() === 'cursors,position,savedAt'
-            && typeof item.position === 'string' && /^[a-f0-9]{24}$/.test(item.position) && validAuditCursors(item.cursors)
+          && value.positions.every((item: AuditPosition) => item && Object.keys(item).sort().join() === 'limit,page,position,savedAt,snapshot'
+            && typeof item.position === 'string' && /^[a-f0-9]{24}$/.test(item.position) && validAuditSnapshot(item.snapshot)
+            && Number.isSafeInteger(item.page) && item.page > 1 && pageSizes.includes(item.limit)
             && Number.isSafeInteger(item.savedAt) && item.savedAt <= now)
           && new Set(value.positions.map((item: AuditPosition) => item.position)).size === value.positions.length) auditPositionsMemory = value
       }
@@ -227,31 +240,30 @@ function replaceAuditPosition(position?: string) {
   })
 }
 
-function restoreAuditPosition(): string[] {
+function restoreAuditPosition(): AuditQuery {
   const position = route.query.audit_position
   const entry = typeof position === 'string' && /^[a-f0-9]{24}$/.test(position)
     ? readAuditPositions().positions.find(item => item.position === position) : undefined
-  if (!entry) { replaceAuditPosition(); return [''] }
-  return [...entry.cursors]
+  if (!entry) { replaceAuditPosition(); return { page: 1, limit: preferredAuditSize, snapshot: '' } }
+  return { page: entry.page, limit: entry.limit, snapshot: entry.snapshot }
 }
 
-function saveAuditPosition(cursors: string[]) {
-  if (cursors.length === 1 || !validAuditCursors(cursors)) { replaceAuditPosition(); return }
+function saveAuditPosition({ page, limit, snapshot }: AuditQuery) {
+  if (page === 1) { replaceAuditPosition(); return }
   const cache = readAuditPositions(), existing = cache.positions.find(item => item.position === route.query.audit_position)
-    || cache.positions.find(item => JSON.stringify(item.cursors) === JSON.stringify(cursors))
   let position = existing?.position
   if (!position) {
     try { position = Array.from(window.crypto.getRandomValues(new Uint8Array(12)), value => value.toString(16).padStart(2, '0')).join('') }
     catch { replaceAuditPosition(); return }
     if (cache.positions.some(item => item.position === position)) { replaceAuditPosition(); return }
   }
-  const entry = { position, cursors: [...cursors], savedAt: Date.now() }
+  const entry = { position, page, limit, snapshot, savedAt: Date.now() }
   const positions = [...cache.positions.filter(item => item.position !== position), entry].slice(-auditPositionLimit)
   const next = { scope: auditScope.value, positions }
   while (new TextEncoder().encode(JSON.stringify(next)).byteLength > auditPositionByteLimit && positions.length > 1) positions.shift()
   if (new TextEncoder().encode(JSON.stringify(next)).byteLength > auditPositionByteLimit) { replaceAuditPosition(); return }
   auditPositionsMemory = next
-  try { window.sessionStorage?.setItem(auditPositionKey, JSON.stringify(next)) } catch { /* 当前组件仍保留有界游标，刷新时安全回到首页。 */ }
+  try { window.sessionStorage?.setItem(auditPositionKey, JSON.stringify(next)) } catch { /* 当前组件仍保留有界位置，刷新时安全回到首页。 */ }
   replaceAuditPosition(position)
 }
 
@@ -348,7 +360,7 @@ let accessRevision = 0
 async function refresh() {
   if (!authorizationReady.value || auditDisposed) return
   if (active.value === 'audit') {
-    await loadAuditPage([''])
+    await loadAuditPage({ page: 1, limit: auditPageSize.value, snapshot: '' })
     return
   }
   loading.value = true
@@ -380,9 +392,15 @@ async function refresh() {
 
 function preserveAuditLayout() {
   if (auditLayout.value) return
-  const bounds = auditTable.value?.querySelector('table')?.getBoundingClientRect()
-  if (bounds && bounds.width > 0 && bounds.height > 0) {
-    auditLayout.value = { '--audit-table-width': `${bounds.width}px`, '--audit-table-height': `${bounds.height}px` }
+  const container = auditTable.value
+  const bounds = container?.querySelector('table')?.getBoundingClientRect()
+  if (container && bounds && bounds.width > 0 && bounds.height > 0) {
+    // 分页在窄屏可能换行。按实测总高度占位，核验期间不显示旧的条数与页码。
+    auditLayout.value = {
+      minHeight: `${container.getBoundingClientRect().height}px`,
+      '--audit-table-width': `${bounds.width}px`,
+      '--audit-table-height': `${bounds.height}px`,
+    }
   }
 }
 
@@ -392,46 +410,59 @@ function resetAuditPagination(preservePosition = false, preserveLayout = false) 
   auditController = undefined
   if (!preserveLayout) auditLayout.value = undefined
   audits.value = []
-  if (!preservePosition) auditCursorStack.value = ['']
-  auditNextCursor.value = ''
-  auditHasMore.value = false
+  if (!preservePosition) auditPage.value = 1
+  auditSnapshot.value = ''
+  auditTotal.value = 0
   auditLoading.value = false
   auditError.value = ''
 }
 
-async function loadAuditPage(cursors: string[]) {
-  if (auditDisposed || active.value !== 'audit' || !canAny(['audit.read'])) return
+function validAuditPage(data: AuditPage, query: AuditQuery) {
+  if (!data || !Number.isSafeInteger(data.total) || data.total < 0 || data.limit !== query.limit) return false
+  const page = Math.min(query.page, Math.max(1, Math.ceil(data.total / query.limit)))
+  return data.page === page && Array.isArray(data.audit_logs)
+    && data.audit_logs.length === Math.min(query.limit, data.total - (page - 1) * query.limit)
+    && (data.total === 0 ? data.snapshot === '' : validAuditSnapshot(data.snapshot)
+      && (!query.snapshot || BigInt(data.snapshot) <= BigInt(query.snapshot)))
+}
+
+async function loadAuditPage(query: AuditQuery, rememberSize = false) {
+  if (auditDisposed || !auth.user?.id || active.value !== 'audit' || !canAny(['audit.read'])) return
   auditController?.abort()
   const controller = new AbortController()
   auditController = controller
   const revision = ++auditRevision
   const context = auditContext.value
-  const nextStack = [...cursors]
-  const cursor = nextStack.at(-1) || ''
   const isCurrent = () => !auditDisposed && revision === auditRevision && !controller.signal.aborted
     && context === auditContext.value && active.value === 'audit' && canAny(['audit.read'])
   auditLoading.value = true
   auditError.value = ''
   try {
-    const response = await client.get<AuditPage>(
-      `/audit-logs?limit=${auditPageSize}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
-      { signal: controller.signal },
-    )
+    const params = new URLSearchParams({ page: String(query.page), limit: String(query.limit) })
+    if (query.snapshot) params.set('snapshot', query.snapshot)
+    const { data } = await client.get<AuditPage>(`/audit-logs?${params}`, { signal: controller.signal })
     if (!isCurrent()) return
-    const nextCursor = typeof response.data.next_cursor === 'string' ? response.data.next_cursor : ''
-    audits.value = response.data.audit_logs || []
-    auditCursorStack.value = nextStack
-    auditNextCursor.value = nextCursor
-    auditHasMore.value = Boolean(response.data.has_more && nextCursor)
-    if (isCurrent()) saveAuditPosition(nextStack)
+    // 服务端按当前可见范围校正末页。页码、数量和正文一起更新，失败保留上次成功的结果。
+    if (!validAuditPage(data, query)) throw new Error('审计分页数据不完整')
+    audits.value = data.audit_logs
+    auditPage.value = data.page
+    auditPageSize.value = data.limit
+    auditSnapshot.value = data.snapshot
+    auditTotal.value = data.total
+    if (rememberSize) {
+      preferredAuditSize = data.limit
+      savePageSize(auth.user.id, auth.user.project_id, 'audit', data.limit)
+    }
+    saveAuditPosition(data)
   } catch (error) {
     if (!isCurrent()) return
-    if (isAxiosError(error) && (error.response?.status === 401 || error.response?.status === 403)) {
+    const denied = isAxiosError(error) && (error.response?.status === 401 || error.response?.status === 403 || error.code === 'EDO_PROJECT_CHANGED')
+    if (denied) {
       clearAuditPositions()
       resetAuditPagination()
       replaceAuditPosition()
     }
-    auditError.value = apiErrorMessage(error)
+    auditError.value = t(denied ? 'auditPagination.denied' : 'auditPagination.failed')
     message.error(auditError.value)
   } finally {
     if (revision === auditRevision) {
@@ -442,14 +473,13 @@ async function loadAuditPage(cursors: string[]) {
   }
 }
 
-async function nextAuditPage() {
-  if (auditLoading.value || !auditHasMore.value || !auditNextCursor.value) return
-  await loadAuditPage([...auditCursorStack.value, auditNextCursor.value])
-}
-
-async function previousAuditPage() {
-  if (auditLoading.value || auditCursorStack.value.length <= 1) return
-  await loadAuditPage(auditCursorStack.value.slice(0, -1))
+async function changeAuditPage(page: number, limit: number) {
+  if (auditLoading.value || !auditTotal.value || !pageSizes.includes(limit)) return
+  const resize = limit !== auditPageSize.value
+  if (resize) page = 1
+  if (!Number.isSafeInteger(page) || page < 1 || page > Math.ceil(auditTotal.value / limit)) return
+  if (!resize && page === auditPage.value) return
+  await loadAuditPage({ page, limit, snapshot: auditSnapshot.value }, resize)
 }
 
 async function loadAllUsers(current: () => boolean = () => true) {
@@ -640,10 +670,9 @@ async function saveAccess() {
 
 watch(
   active,
-  (value, previous) => {
+  value => {
     if (!authorizationReady.value) return
     if (value && route.query.view !== value) selectTab(value)
-    if (previous === 'audit' && value && value !== 'audit') void refresh()
   },
   { immediate: true },
 )
@@ -656,8 +685,12 @@ function closeAccessEditors() {
 watch(() => JSON.stringify([auditContext.value, route.query.audit_position ?? null, auth.authorizationState, mutationIdentity()]), () => {
   const scopeChanged = lastAuditScope !== auditScope.value
   lastAuditScope = auditScope.value
-  if (scopeChanged) clearAuditPositions()
-  const selectedProject = typeof localStorage === 'undefined' ? '' : localStorage.getItem('edo.project') ?? ''
+  if (scopeChanged) {
+    clearAuditPositions()
+    preferredAuditSize = readAuditPageSize()
+    auditPageSize.value = preferredAuditSize
+  }
+  const selectedProject = selectedProjectID()
   const sameAuditScope = !scopeChanged && active.value === 'audit' && auth.user
     && selectedProject === (auth.user.project_id ?? '') && auth.authorizationState !== 'unavailable'
   // 同一身份的短暂核验只暂停操作；真正失权、断线或切换范围仍关闭旧编辑上下文。
@@ -677,8 +710,7 @@ watch(() => JSON.stringify([auditContext.value, route.query.audit_position ?? nu
   if (!scopeChanged && auditRouteWrites.has(internalWrite)) return
   resetAuditPagination(false, Boolean(sameAuditScope))
   if (active.value === 'audit' && canAny(['audit.read'])) {
-    if (scopeChanged) replaceAuditPosition()
-    void loadAuditPage(scopeChanged ? [''] : restoreAuditPosition())
+    void loadAuditPage(restoreAuditPosition())
   } else {
     replaceAuditPosition()
     void refresh()
@@ -783,39 +815,18 @@ onMounted(() => {
               <a-tag :color="auditResult(value).color">{{ auditResult(value).label }}</a-tag>
             </template>
           </ResourceTable>
+          <EdoPagination
+            v-if="auditTotal"
+            data-kit-id="audit-pagination"
+            :aria-label="t('auditPagination.label')"
+            :aria-busy="auditLoading || !authorizationReady"
+            :current="auditPage"
+            :page-size="auditPageSize"
+            :total="auditTotal"
+            :disabled="auditLoading || !authorizationReady"
+            @change="changeAuditPage"
+          />
         </div>
-        <nav
-          v-if="audits.length || auditPage > 1 || auditHasMore || auditLayout"
-          class="audit-pagination"
-          :class="{ 'audit-pagination-pending': auditLayout }"
-          :aria-label="t('auditPagination.label')"
-          :aria-busy="auditLoading || !authorizationReady"
-        >
-          <span class="audit-page-count">{{ t('auditPagination.count', { count: audits.length }) }}</span>
-          <a-button
-            type="text"
-            :aria-label="t('auditPagination.previous')"
-            :title="t('auditPagination.previous')"
-            :disabled="!authorizationReady || auditLoading || auditPage <= 1"
-            @click="previousAuditPage"
-          >
-            <template #icon><ChevronLeft :size="17" aria-hidden="true" /></template>
-          </a-button>
-          <output
-            class="audit-page-number"
-            aria-current="page"
-            :aria-label="t('auditPagination.page', { page: auditPage })"
-          >{{ auditPage }}</output>
-          <a-button
-            type="text"
-            :aria-label="t('auditPagination.next')"
-            :title="t('auditPagination.next')"
-            :disabled="!authorizationReady || auditLoading || !auditHasMore"
-            @click="nextAuditPage"
-          >
-            <template #icon><ChevronRight :size="17" aria-hidden="true" /></template>
-          </a-button>
-        </nav>
       </template>
     </div>
 
@@ -913,45 +924,6 @@ onMounted(() => {
 }
 .audit-table :deep(.table-scroll) { min-height: var(--audit-table-height, 0px); }
 .audit-table :deep(.resource-table) { min-width: var(--audit-table-width, 0px); }
-
-.audit-pagination {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 10px 16px;
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-}
-.audit-pagination-pending { visibility: hidden; }
-.audit-page-count {
-  padding-inline-end: 14px;
-  border-inline-end: 1px solid var(--edo-border);
-  color: var(--edo-muted);
-  line-height: 16px;
-  white-space: nowrap;
-}
-.audit-page-number {
-  display: grid;
-  place-items: center;
-  min-width: 32px;
-  height: 32px;
-  padding-inline: 8px;
-  border-radius: 6px;
-  background: var(--edo-primary-soft);
-  color: var(--edo-tabs-selected-color);
-  font-weight: 600;
-}
-@media (max-width: 480px) {
-  .audit-pagination { justify-content: flex-start; padding-inline: 10px; gap: 4px; }
-  .audit-page-count { padding-inline-end: 10px; }
-}
-/* 小屏给右下角的助手留出空位，保留两个翻页按钮的点击面积。 */
-@media (max-width: 360px) {
-  .audit-pagination { padding-inline: 8px; gap: 2px; }
-  .audit-page-count { padding-inline-end: 0; border: 0; font-size: 12px; }
-  .audit-page-number { padding-inline: 4px; }
-}
 
 .access-tabs { margin-bottom: 14px; }
 .access-tabs > .edo-tab-item,

@@ -1,3 +1,4 @@
+import * as pagination from '../src/utils/pagination.ts'
 import {runFilterModule} from './pipelineRunTestHarness.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -134,6 +135,8 @@ test('停止流水线需要确认；请求期间防重复，使用确认时的�
   const requests = []
   const modules = {
     vue: {...vue, onMounted() {}, onBeforeUnmount() {}, watch() {}},
+    '@/composables/usePageSizePreference': { usePageSizePreference() {} },
+    '@/utils/pagination': pagination,
     'vue-router': {useRoute: () => ({query: {view: 'runs'}}), useRouter: () => ({})},
     'vue-i18n': {useI18n: () => ({t: key => key, locale: vue.ref('zh-CN')})},
     'ant-design-vue': {Modal: {confirm: value => { confirmation = value }}, message: {success() {}, error() {}}},
@@ -197,6 +200,8 @@ test('流水线列表连接正常时不再每 5 秒请求；变更、重新可�
   const document = {hidden: false}
   const modules = {
     vue: {...vue, onMounted() {}, onBeforeUnmount() {}, watch() {}},
+    '@/composables/usePageSizePreference': { usePageSizePreference() {} },
+    '@/utils/pagination': pagination,
     'vue-router': {useRoute: () => ({query: {view: 'runs'}}), useRouter: () => ({})},
     'vue-i18n': {useI18n: () => ({t: key => key, locale: vue.ref('zh-CN')})},
     '@/stores/auth': {useAuthStore: () => ({canAny: () => true})},

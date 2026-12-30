@@ -1,3 +1,4 @@
+import { resourcePaginationModules } from './acceptanceHarness.mjs'
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {readFileSync} from 'node:fs'
@@ -49,7 +50,7 @@ test('刷新深链接恢复列表参数；隐藏详情时保留对象，编辑�
 })
 test('后台刷新暂时清空列表时不强制回到第一页，数据返回后才校正超出范围的页码',async()=>{
  const events=[],props=vue.reactive({rows:Array.from({length:45},(_,id)=>({id,name:String(id)})),columns:[{key:'name',label:'Name'}],currentPage:4,rowsPerPage:10,pagination:true,loading:false,rowKey:'id'}),scope=vue.effectScope()
- const component=load('../src/components/ResourceTable.vue',{vue,'vue-i18n':{useI18n:()=>({t:translate})}}).default;let state
+ const component=load('../src/components/ResourceTable.vue',{...resourcePaginationModules(),vue,'vue-i18n':{useI18n:()=>({t:translate})}}).default;let state
  scope.run(()=>{state=component.setup(props,{expose(){},emit:(event,value)=>{events.push([event,value]);if(event==='update:currentPage')props.currentPage=value}})})
  assert.equal(state.visibleRows.value[0].id,30);props.loading=true;props.rows=[];await settle();assert.equal(props.currentPage,4)
  props.rows=Array.from({length:25},(_,id)=>({id,name:String(id)}));props.loading=false;await settle();assert.equal(props.currentPage,3);assert.equal(state.visibleRows.value[0].id,20);scope.stop()

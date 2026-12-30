@@ -1,4 +1,5 @@
 import type { LocationQueryRaw } from 'vue-router'
+import { pageSizes } from '@/utils/pagination'
 
 export type PipelineRunStatusFilter = '' | 'succeeded' | 'failed'
 export type PipelineRunOrder = 'asc' | 'desc'
@@ -15,7 +16,6 @@ export interface PipelineRunFilters {
 }
 
 type Query = Record<string, unknown>
-const pageSizes = [10, 20, 50, 100]
 const shanghaiOffset = 8 * 60 * 60 * 1000
 const dayMilliseconds = 24 * 60 * 60 * 1000
 
@@ -29,7 +29,7 @@ function instant(value: unknown) {
   return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(text) && Number.isFinite(Date.parse(text)) ? new Date(text).toISOString() : ''
 }
 
-export function parsePipelineRunFilters(query: Query): PipelineRunFilters {
+export function parsePipelineRunFilters(query: Query, preferredPageSize = 10): PipelineRunFilters {
   const status = single(query.status)
   const page = Number(single(query.page))
   const pageSize = Number(single(query.page_size))
@@ -40,7 +40,7 @@ export function parsePipelineRunFilters(query: Query): PipelineRunFilters {
     from, to,
     order: query.order === 'asc' ? 'asc' : 'desc',
     page: Number.isSafeInteger(page) && page > 0 ? page : 1,
-    pageSize: pageSizes.includes(pageSize) ? pageSize : 10,
+    pageSize: pageSizes.includes(pageSize) ? pageSize : pageSizes.includes(preferredPageSize) ? preferredPageSize : 10,
     application: scopeID(query.application),
     workflow: scopeID(query.workflow),
   }
@@ -67,7 +67,7 @@ export function pipelineRunRouteQuery(query: LocationQueryRaw, filters: Pipeline
   if (filters.to) next.to = filters.to
   if (filters.order !== 'desc') next.order = filters.order
   if (filters.page !== 1) next.page = String(filters.page)
-  if (filters.pageSize !== 10) next.page_size = String(filters.pageSize)
+  next.page_size = String(filters.pageSize)
   if (filters.application) next.application = filters.application
   if (filters.workflow) next.workflow = filters.workflow
   return next

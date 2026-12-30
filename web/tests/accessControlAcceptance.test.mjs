@@ -21,11 +21,12 @@ function access(t,options={}) {
 const writes=h=>h.requests.filter(item=>item.method!=='get')
 
 test('访问控制页签与数据读取逐项按权限决定，审计只读不会加载用户角色和凭据',async t=>{
-  const h=access(t,{codes:['audit.read'],query:{view:'roles'}})
+  const h=access(t,{codes:['audit.read'],query:{view:'roles'},api:{get:async()=>({data:{audit_logs:[],total:0,page:1,limit:100,snapshot:''}})}})
   assert.deepEqual(h.state.tabs.value.map(item=>item.key),['audit'])
   assert.equal(h.state.active.value,'audit')
   await h.state.refresh()
-  assert.deepEqual(h.requests.map(item=>item.path),['/audit-logs?limit=100'])
+  assert.deepEqual(h.requests.map(item=>item.path),['/audit-logs?page=1&limit=100'])
+  assert.deepEqual(h.notifications,[])
   assert.deepEqual(h.state.users.value,[])
   assert.deepEqual(h.state.roles.value,[])
   assert.equal(h.state.canDelegatePermission('user.delete'),false)

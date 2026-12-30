@@ -601,43 +601,69 @@ func (h accessHandler) deleteRole(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-func (h accessHandler) listAuditLogs(c *gin.Context) {
-	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
-	var cursor uint64
-	if values, present := c.Request.URL.Query()["cursor"]; present {
-		value := ""
-		if len(values) == 1 {
-			value = values[0]
-		}
-		// 各数据库共同支持有符号 BIGINT 行号；字符串游标避免浏览器丢失整数精度。
-		parsed, err := strconv.ParseUint(value, 10, 63)
-		if err != nil || parsed == 0 || strconv.FormatUint(parsed, 10) != value {
-			// 只记录解析失败原因，不把客户端提交的原始游标带入日志。
-			if numberError, ok := err.(*strconv.NumError); ok {
-				err = numberError.Err
-			}
-			if err == nil {
-				err = errors.New("分页游标超出有效范围")
-			}
-			h.logger.Warn("审计日志行号游标无效", "operation", "audit_list_cursor", "request_id", requestIDFrom(c), "err", err)
-			writeError(c, http.StatusBadRequest, "invalid_cursor", "审计日志分页游标无效")
-			return
-		}
-		cursor = parsed
+// 页码、行号游标和快照均为正十进制整数，限制在有符号 BIGINT 范围内。
+func auditPageValue(values []string) (uint64, error) {
+	if len(values) != 1 {
+		return 0, errors.New("分页参数缺失或重复")
 	}
+	value, err := strconv.ParseUint(values[0], 10, 63)
+	if err != nil {
+		// 保留解析失败原因，避免将不可信参数原文带入日志。
+		if numberError, ok := errors.AsType[*strconv.NumError](err); ok {
+			return 0, numberError.Err
+		}
+		return 0, err
+	}
+	if value == 0 || strconv.FormatUint(value, 10) != values[0] {
+		return 0, errors.New("分页参数必须是规范的正整数")
+	}
+	return value, nil
+}
+
+func (h accessHandler) listAuditLogs(c *gin.Context) {
+	query := c.Request.URL.Query()
+	limit, _ := strconv.Atoi(query.Get("limit"))
 	var before time.Time
-	if value := c.Query("before"); value != "" {
+	if value := query.Get("before"); value != "" {
 		parsed, err := time.Parse(time.RFC3339Nano, value)
 		if err != nil {
-			h.logger.Warn("审计日志游标无效", "operation", "audit_list_cursor", "request_id", requestIDFrom(c), "err", err)
+			h.logger.Warn("审计日志游标无效", "operation", "audit_list_cursor", "request_id", requestIDFrom(c), "err", errors.New("时间游标格式无效"))
 			writeError(c, http.StatusBadRequest, "invalid_cursor", "审计日志分页游标无效")
 			return
 		}
 		before = parsed
 	}
-	page, err := h.audits.ListPage(c.Request.Context(), limit, before, cursor)
+	var page any
+	var err error
+	if query.Has("page") || query.Has("snapshot") {
+		number, parseErr := auditPageValue(query["page"])
+		var snapshot uint64
+		if parseErr == nil && query.Has("snapshot") {
+			snapshot, parseErr = auditPageValue(query["snapshot"])
+		}
+		if parseErr == nil && query.Has("cursor") {
+			parseErr = errors.New("页码和行号游标不能同时使用")
+		}
+		if parseErr != nil {
+			h.logger.Warn("审计日志分页参数无效", "operation", "audit_list_page", "request_id", requestIDFrom(c), "err", parseErr)
+			writeError(c, http.StatusBadRequest, "invalid_page", "审计日志分页参数无效")
+			return
+		}
+		page, err = h.audits.ListNumberedPage(c.Request.Context(), int64(number), limit, before, snapshot)
+	} else {
+		var cursor uint64
+		if query.Has("cursor") {
+			cursor, err = auditPageValue(query["cursor"])
+			if err != nil {
+				h.logger.Warn("审计日志行号游标无效", "operation", "audit_list_cursor", "request_id", requestIDFrom(c), "err", err)
+				writeError(c, http.StatusBadRequest, "invalid_cursor", "审计日志分页游标无效")
+				return
+			}
+		}
+		page, err = h.audits.ListPage(c.Request.Context(), limit, before, cursor)
+	}
 	if err != nil {
-		h.logger.Error("查询审计日志失败", "operation", "audit_list", "request_id", requestIDFrom(c), "err", err)
+		h.logger.Error("查询审计日志失败", "operation", "audit_list", "request_id", requestIDFrom(c), "limit", limit, "numbered", query.Has("page"), "err", err)
 		writeInternalError(c)
 		return
 	}

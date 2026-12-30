@@ -4,7 +4,7 @@ import {test} from 'node:test'
 import {compileScript, parse} from '@vue/compiler-sfc'
 import * as vue from 'vue'
 import ts from 'typescript'
-import {componentHarness, loadFrontend} from './acceptanceHarness.mjs'
+import {componentHarness, loadFrontend, resourcePaginationModules} from './acceptanceHarness.mjs'
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 function compile(descriptor, modules = {}) {
@@ -21,6 +21,7 @@ function compile(descriptor, modules = {}) {
 
 const ResourceDetailDrawer = compile(parse(read('../src/components/ResourceDetailDrawer.vue')).descriptor)
 const ResourceTable = compile(parse(read('../src/components/ResourceTable.vue')).descriptor, {
+  ...resourcePaginationModules(),
   'vue-i18n': {useI18n: () => ({t: key => key})},
   '@/components/ResourceDetailDrawer.vue': {__esModule: true, default: ResourceDetailDrawer},
   '@/directives/copyFullText': {vCopyFullText: {}, selectAndCopyFullText: () => false},

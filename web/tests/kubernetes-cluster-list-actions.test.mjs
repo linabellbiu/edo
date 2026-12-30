@@ -1,9 +1,11 @@
+import * as pagination from '../src/utils/pagination.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as vue from 'vue'
+import { loadFrontend } from './acceptanceHarness.mjs'
 
 // 集群列表：删除默认命名空间列，操作列提供“查看集群”进入该集群的 Kubernetes 工作区。
 const inventorySource = readFileSync(new URL('../src/components/ClusterInventory.vue', import.meta.url), 'utf8')
@@ -28,7 +30,7 @@ function setup(initialPermissions = ['cluster.read', 'kubernetes.node.read', 'cl
   const auth = { canAny: values => values.some(value => permissions.has(value)) }
   const mockedVue = { ...vue, onBeforeUnmount: callback => cleanups.push(callback), onMounted() {} }
   const route = vue.reactive({ path: '/hosts', query: { view: 'clusters' } })
-  const list = load('../src/utils/resourceList.ts', { vue: mockedVue, 'vue-i18n': { useI18n: () => ({ t: key => key }) } })
+  const list = loadFrontend('../src/utils/resourceList.ts', { vue: mockedVue, '@/stores/auth': { useAuthStore: () => auth } })
   const modules = {
     vue: mockedVue,
     'vue-i18n': { useI18n: () => ({ t: key => key }) },
@@ -39,6 +41,7 @@ function setup(initialPermissions = ['cluster.read', 'kubernetes.node.read', 'cl
     '@/stores/auth': { useAuthStore: () => auth },
     '@/utils/infrastructureRelations': relations,
     '@/utils/resourceList': list,
+    '@/utils/pagination': pagination,
     '@/utils/time': time,
   }
   const component = load('../src/components/ClusterInventory.vue', modules).default
@@ -65,6 +68,22 @@ test('集群列表不再展示默认命名空间列，操作列仍固定在右�
   assert.equal(actions.fixed, 'right')
   assert.ok(actions.width >= 180, '操作列需要容纳查看集群与编辑')
   fixture.stop()
+})
+
+test('表格与连接状态共用当前页集群，筛选后更正越界页码', async t => {
+  const fixture = setup()
+  t.after(fixture.stop)
+  fixture.props.clusters = Array.from({ length: 23 }, (_, i) => ({ ...clusters[0], id: `cluster-${i}`, name: `测试集群-${i}` }))
+  fixture.state.changePage({ current: 3 })
+  await vue.nextTick()
+  const shown = () => fixture.state.connectionClusters.value.map(row => row.id)
+  assert.deepEqual(shown(), ['cluster-20', 'cluster-21', 'cluster-22'])
+  fixture.state.query.value = '测试集群-11'
+  await vue.nextTick()
+  assert.deepEqual(shown(), ['cluster-11'])
+  assert.equal(fixture.state.pagination.value.current, 1)
+  assert.match(inventorySource, /:data-source="connectionClusters"/)
+  assert.match(inventorySource, /:clusters="connectionClusters"/)
 })
 
 test('操作列的查看集群按集群打开 Kubernetes 总览，不进入本地主机页', () => {

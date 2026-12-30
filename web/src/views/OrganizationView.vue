@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import EdoPagination from '@/components/EdoPagination.vue'
+import { usePageSizePreference } from '@/composables/usePageSizePreference'
+import { pageRows } from '@/utils/pagination'
 import { Modal, message } from 'ant-design-vue'
 import { Ban, CircleCheck, Plus, RefreshCw, Building2, FolderClosed, UserRound, UserPlus, MoreHorizontal, ChevronRight } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
@@ -239,7 +242,13 @@ const memberColumns=computed(()=>[
  {title:t('workspace.lastLogin'),key:'last_login_at',width:160},
  ...(showMemberActions.value?[{title:t('workspace.actions'),key:'actions',width:148,fixed:'right' as const}]:[]),
 ])
-const memberPagination=computed(()=>({current:memberPage.value,pageSize:15,showSizeChanger:false,hideOnSinglePage:true,showTotal:(count:number)=>t('planList.total',{count}),onChange:(page:number)=>{memberPage.value=page}}))
+const memberPageSize=ref(10)
+usePageSizePreference('organization-members',memberPageSize)
+const pagedMembers=computed(()=>pageRows(filteredMembers.value,{current:memberPage.value,pageSize:memberPageSize.value}))
+function changeMemberPage(current:number,pageSize:number){
+ memberPage.value=current
+ memberPageSize.value=pageSize
+}
 const userStatusTabs=computed(()=>[
  {key:'all' as const,label:t('workspace.allStatus')},
  {key:'active' as const,label:t('workspace.enabled')},
@@ -267,7 +276,7 @@ function selectOrganizationNode(keys:(string|number)[]){
 }
 function memberInitial(member:DepartmentMember){return Array.from(member.nickname||member.username||'?')[0]}
 watch([()=>selected.value?.id,memberQuery,userStatus,userRoleID],()=>{memberPage.value=1})
-watch(filteredMembers,list=>{if((memberPage.value-1)*15>=list.length)memberPage.value=1})
+watch([filteredMembers,memberPageSize],([list,size])=>{if((memberPage.value-1)*size>=list.length)memberPage.value=1})
 watch(()=>addUserForm.department_id,departmentID=>{
  if(!departmentID)return
  const blocked=new Set(candidateUsers.value.filter(u=>u.is_superuser||u.department_id===departmentID).map(u=>u.id))
@@ -787,7 +796,8 @@ onMounted(load)
   <div v-if="!memberDirectoryAllowed" class="directory-message"><a-alert :message="t('workspace.memberAccessDenied')" type="info" show-icon/></div>
   <div v-else-if="membersError" class="directory-message"><a-alert :message="membersError" type="warning" show-icon/></div>
   <div v-else-if="membersMissing" class="directory-message"><a-alert :message="t('workspace.membersUnavailable')" type="warning" show-icon/></div>
-  <a-table v-else class="directory-member-table" :columns="memberColumns" :data-source="filteredMembers" row-key="id" :loading="membersLoading||loading" :pagination="memberPagination" :scroll="{x:860}">
+  <template v-else>
+  <a-table class="directory-member-table" :columns="memberColumns" :data-source="pagedMembers" row-key="id" :loading="membersLoading||loading" :pagination="false" :scroll="{x:860}">
    <template #bodyCell="{column,record}">
     <div v-if="column.key==='name'" class="directory-member" :data-member-id="record.id"><span class="directory-avatar" :class="{'is-disabled':record.is_active===false}" aria-hidden="true">{{memberInitial(record)}}</span><span><strong>{{record.nickname||record.username}}</strong><small>{{record.username}}</small></span></div>
     <template v-else-if="column.key==='department'">
@@ -836,6 +846,8 @@ onMounted(load)
    </template>
    <template #emptyText><div class="directory-empty"><UserRound :size="30" aria-hidden="true"/><p>{{!membersLoaded?t('workspace.loading'):hasMemberFilters?t('workspace.noMatchingMembers'):t('workspace.noMembers')}}</p></div></template>
   </a-table>
+  <EdoPagination :current="memberPage" :page-size="memberPageSize" :total="filteredMembers.length" @change="changeMemberPage" />
+  </template>
  </section>
 </div>
 <a-drawer v-model:open="companyOpen" :title="t('workspace.company')" width="min(560px,94vw)" :closable="!saving" :mask-closable="!saving" :keyboard="!saving"><a-form layout="vertical"><a-form-item :label="t('workspace.companyName')" required><a-input v-model:value="companyForm.name" :maxlength="96"/></a-form-item><a-form-item :label="t('workspace.companyDescription')"><a-textarea v-model:value="companyForm.description" :rows="3" :maxlength="255"/></a-form-item></a-form><template #footer><div class="drawer-actions"><a-button :disabled="saving" @click="companyOpen=false">{{t('workspace.cancel')}}</a-button><a-button type="primary" :loading="saving" @click="saveCompany">{{t('workspace.save')}}</a-button></div></template></a-drawer>
@@ -935,7 +947,7 @@ onMounted(load)
 .directory-role-filter{width:180px;max-width:100%}
 .directory-status-tabs{flex:none}
 .directory-message{margin:0 24px 24px}
-.directory-member-table{padding:0 24px 24px}
+.directory-member-table{padding:0 24px}
 .directory-main :deep(.ant-table-thead>tr>th){padding:10px 14px;background:var(--edo-surface-soft);color:var(--edo-muted);font-size:12px;font-weight:500}
 .directory-main :deep(.ant-table-tbody>tr>td){padding:12px 14px;vertical-align:middle}
 .directory-member{display:flex;align-items:center;gap:10px;min-width:0}
@@ -966,7 +978,7 @@ button.directory-department:focus-visible{outline:2px solid var(--edo-primary);o
 .directory-empty p{margin:0}
 .drawer-alert{margin-bottom:16px}
 .drawer-actions{display:flex;justify-content:flex-end;gap:8px}
-@media(max-width:1050px){.directory-workspace{grid-template-columns:256px minmax(0,1fr)}.directory-member-toolbar{padding:12px 18px}.directory-member-table{padding:0 18px 18px}}
-@media(max-width:760px){.directory-workspace{grid-template-columns:minmax(0,1fr);min-height:0}.directory-nav{max-height:290px;overflow-y:auto;border-right:0;border-bottom:1px solid var(--edo-border)}.directory-nav-heading{padding-top:16px}.directory-member-toolbar{padding:12px 16px}.directory-member-search,.directory-role-filter{flex:1;min-width:160px;width:auto}.directory-member-table{padding:0 12px 16px}.directory-message{margin:0 16px 16px}}
+@media(max-width:1050px){.directory-workspace{grid-template-columns:256px minmax(0,1fr)}.directory-member-toolbar{padding:12px 18px}.directory-member-table{padding:0 18px}}
+@media(max-width:760px){.directory-workspace{grid-template-columns:minmax(0,1fr);min-height:0}.directory-nav{max-height:290px;overflow-y:auto;border-right:0;border-bottom:1px solid var(--edo-border)}.directory-nav-heading{padding-top:16px}.directory-member-toolbar{padding:12px 16px}.directory-member-search,.directory-role-filter{flex:1;min-width:160px;width:auto}.directory-member-table{padding:0 12px}.directory-message{margin:0 16px 16px}}
 @media(prefers-reduced-motion:reduce){.directory-chevron{transition:none}}
 </style>

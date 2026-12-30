@@ -40,9 +40,32 @@ test('筛选和分页交给服务端，超过200条仍能准确翻页，刷新�
   await state.loadRunPage()
   assert.equal(requests[0].params.status,'failed');assert.equal(requests[0].params.order,'asc')
   assert.equal(state.runTotal.value,113);assert.equal(state.runs.value[0].id,'run-201')
-  assert.equal(state.runPagination.value.current,11)
+  assert.equal(state.runFilters.value.page,11)
   await state.refreshRunState();assert.equal(route.query.page,'11');assert.equal(state.runs.value[0].id,'run-201')
   state.changeRunFilters({status:'succeeded'});assert.equal(route.query.page,undefined);assert.equal(route.query.status,'succeeded')
+})
+test('运行记录优先使用网址条数，切换条数保留上一页查询，返回时不重复截取服务端结果',async()=>{
+  const saved=[]
+  const pagePreferences={readPageSize:()=>20,savePageSize:(...args)=>saved.push(args)}
+  const {state,route,requests,history}=runListHarness({records,query:{page:'3'},pagePreferences})
+  state.planExecutionSelectedProject.value='project'
+  await state.loadRunPage()
+  assert.equal(requests[0].params.page_size,20)
+  assert.deepEqual(state.runListEntries.value.map(row=>row.id),records.slice(40,60).map(row=>row.id))
+  await state.changeRunPage(4,20)
+  await state.changeRunPage(1,10)
+  assert.deepEqual(history.map(query=>[query.page,query.page_size]),[['3','20'],['4','20'],[undefined,'10']])
+  assert.deepEqual(saved,[['reviewer','project','pipeline-runs',10]])
+  await state.changeRunPage(5,10)
+  await state.loadRunPage()
+  assert.equal(requests[1].params.page_size,10)
+  assert.equal(requests[1].params.page,5)
+  assert.deepEqual(state.runListEntries.value.map(row=>row.id),records.slice(40,50).map(row=>row.id))
+  assert.equal(saved.length,1)
+  route.query=history[0]
+  await state.loadRunPage()
+  assert.equal(requests[2].params.page_size,20)
+  assert.equal(requests[2].params.page,3)
 })
 test('准确打开筛选列表之外的历史运行，关闭后恢复原列表与分页',async()=>{
   const {state,route}=runListHarness({records,query:{status:'succeeded',page:'2',run:'run-225'}})

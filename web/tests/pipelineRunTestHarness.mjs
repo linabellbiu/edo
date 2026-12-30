@@ -2,6 +2,7 @@ import {readFileSync} from 'node:fs'
 import {parse,compileScript} from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as vue from 'vue'
+import * as pagination from '../src/utils/pagination.ts'
 
 export function compile(path, modules={}) {
   const source=readFileSync(new URL(path,import.meta.url),'utf8')
@@ -11,11 +12,13 @@ export function compile(path, modules={}) {
   new Function('require','module','exports',output)(name=>modules[name]||{},module,module.exports)
   return module.exports
 }
-export const runFilterModule=compile('../src/utils/pipelineRunFilters.ts')
-export function runListHarness({records=[],query={},get,post,user={id:'reviewer',project_id:'project',permissions:['deployment.read','deployment.review']},canAny=()=>true}={}) {
+export const runFilterModule=compile('../src/utils/pipelineRunFilters.ts',{'@/utils/pagination':pagination})
+export function runListHarness({records=[],query={},get,post,user={id:'reviewer',project_id:'project',permissions:['deployment.read','deployment.review']},canAny=()=>true,pagePreferences=pagination}={}) {
   const route=vue.reactive({query:{view:'runs',...query}}), requests=[],posts=[],errors=[]
   const auth=vue.reactive({user,canAny}),confirmations=[]
-  const update=async value=>{route.query=value.query}
+  const history=[route.query]
+  const push=async value=>{route.query=value.query;history.push(route.query)}
+  const replace=async value=>{route.query=value.query;history[history.length-1]=route.query}
   const client={async get(path,options={}){
     requests.push({path,...options})
     if(get)return get(path,options)
@@ -27,13 +30,15 @@ export function runListHarness({records=[],query={},get,post,user={id:'reviewer'
   const component=compile('../src/views/DevOpsView.vue',{
     '@/utils/applicationProject':compile('../src/utils/applicationProject.ts'),
     vue:{...vue,onMounted(){},onBeforeUnmount(){},watch(){}},
-    'vue-router':{useRoute:()=>route,useRouter:()=>({push:update,replace:update})},
+    'vue-router':{useRoute:()=>route,useRouter:()=>({push,replace})},
     'vue-i18n':{useI18n:()=>({t:key=>key,locale:vue.ref('zh-CN')})},
     'ant-design-vue':{Modal:{confirm:value=>confirmations.push(value)},message:{error:error=>errors.push(error)}},
     '@/stores/auth':{useAuthStore:()=>auth},
     '@/api/client':{default:client},
     '@/api/resources':{apiErrorMessage:error=>error.message},
     '@/utils/pipelineRunFilters':runFilterModule,
+    '@/utils/pagination':pagePreferences,
+    '@/composables/usePageSizePreference':{usePageSizePreference(){}},
   }).default
-  return {state:component.setup({section:'release-plans'},{expose(){}}),route,requests,posts,errors,auth,confirmations}
+  return {state:component.setup({section:'release-plans'},{expose(){}}),route,requests,posts,errors,auth,confirmations,history}
 }

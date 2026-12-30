@@ -345,7 +345,7 @@ onMounted(load)
 .project-members :deep(.resource-row-actions>.ant-btn-dangerous){color:var(--edo-muted)}
 .project-members :deep(.resource-row-actions>.ant-btn-link:not(:disabled):hover){background:var(--edo-primary-soft)}
 .project-members :deep(.resource-row-actions>.ant-btn-dangerous:not(:disabled):hover){color:var(--edo-danger,#dd4051);background:color-mix(in srgb,currentColor 8%,transparent)}
-.project-members :deep(.resource-pagination){margin:10px 0 0;flex-wrap:wrap}
+
 @container (max-width:520px){
  .project-membership section{padding:12px}
  .member-add{width:100%}

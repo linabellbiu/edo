@@ -1,3 +1,4 @@
+import * as pagination from '../src/utils/pagination.ts'
 import * as gitReference from '../src/utils/gitReference.ts'
 import * as applicationProject from '../src/utils/applicationProject.ts'
 import * as preferences from '../src/utils/applicationBrowsingPreferences.ts'
@@ -34,6 +35,8 @@ function harness({ allowed = true, executeAllowed = true, logsAllowed = true, te
     },
   }
   const modules = {
+    '@/composables/usePageSizePreference': { usePageSizePreference() {} },
+    '@/utils/pagination': pagination,
     '@/utils/applicationProject': applicationProject,
     '@/utils/gitReference': gitReference,
     '@/utils/applicationBrowsingPreferences': preferences,
@@ -458,6 +461,17 @@ test('搜索覆盖应用、仓库和流水线，状态筛选与数量联动', ()
   assert.equal(state.visibleApplicationCards.value[0].application.id, 'web')
   state.resetApplicationFilters()
   assert.equal(state.visibleApplicationCards.value.length, 2)
+})
+
+test('应用表格只显示当前页，筛选项数量按完整列表统计', () => {
+  const { state } = harness()
+  state.applications.value = Array.from({ length: 23 }, (_, i) => application(`app-${i}`))
+  state.changeApplicationPage(3, 10)
+  assert.deepEqual(state.pagedApplicationCards.value.map(card => card.application.id), ['app-20', 'app-21', 'app-22'])
+  assert.equal(state.applicationFilters.value.find(item => item.key === 'all').count, 23)
+  state.changeApplicationPage(1, 20)
+  assert.equal(state.pagedApplicationCards.value.length, 20)
+  assert.equal(state.pagedApplicationCards.value[0].application.id, 'app-0')
 })
 
 test('应用详情始终绑定当前抽屉，切换资源与后台同步保留上下文，关闭后停止刷新', async () => {

@@ -8,6 +8,8 @@ import client from '@/api/client'
 import { apiErrorMessage, isMutationAcknowledged } from '@/api/resources'
 import { useAuthStore } from '@/stores/auth'
 import PageToolbar from '@/components/PageToolbar.vue'
+import EdoPagination from '@/components/EdoPagination.vue'
+import { usePageSizePreference } from '@/composables/usePageSizePreference'
 import ResourceTable from '@/components/ResourceTable.vue'
 import KubeEditorSelect from '@/components/KubeEditorSelect.vue'
 import type { ProjectResource, ProjectResourceKind, ProjectResourceList } from '@/types/projectResources'
@@ -17,6 +19,7 @@ const emit = defineEmits<{ dismiss: []; changed: [projectID: string] }>()
 const { t, te } = useI18n(), auth = useAuthStore()
 const rows = ref<ProjectResource[]>([]), kinds = ref<ProjectResourceKind[]>([]), total = ref(0)
 const kind = ref(''), query = ref(''), search = ref(''), includeRemoved = ref(false), page = ref(1), pageSize = ref(10)
+usePageSizePreference(() => 'project-resources:' + props.project.id, pageSize)
 const loading = ref(false), refreshing = ref(false), saving = ref(false), error = ref(''), loadedIdentity = ref('')
 const confirmation = ref<{ item: ProjectResource; projectID: string; projectName: string; identity: string }>()
 const confirmationError = ref(''), reloadRequired = ref(false)
@@ -118,7 +121,7 @@ onBeforeUnmount(() => { disposed = true; invalidate(); if (typeof window !== 'un
       <template #cell-association="{ row }"><span class="project-association-tag" :class="{ removed: row.association === 'removed' }">{{ t(`projectResources.${row.association}`) }}</span></template>
       <template #actions="{ row }"><a-button v-if="row.can_change" size="small" :class="row.association === 'removed' ? 'edo-button-soft' : undefined" :data-tone="row.association === 'removed' ? 'success' : undefined" :disabled="saving || loading || !ready" @click="requestAssociation(row as ProjectResource)">{{ t(row.association === 'removed' ? 'projectResources.restore' : 'projectResources.remove') }}</a-button><span v-else class="project-resource-readonly">—</span></template>
     </ResourceTable>
-    <div v-if="total" class="project-resource-pagination"><a-pagination :current="page" :page-size="pageSize" :total="total" show-size-changer :page-size-options="['10', '20', '50', '100']" :disabled="saving" :show-total="(count: number) => t('projectResources.total', { count })" @change="changePage" /></div>
+    <EdoPagination :current="page" :page-size="pageSize" :total="total" :disabled="saving || loading" @change="changePage" />
   </section>
   <a-modal :open="Boolean(confirmation)" :title="t(confirmation?.item.association === 'removed' ? 'projectResources.confirmRestore' : 'projectResources.confirmRemove')" :closable="!saving" :mask-closable="false" :keyboard="!saving" @cancel="cancelConfirmation">
     <template v-if="confirmation"><dl class="project-resource-confirm-facts"><div><dt>{{ t('projectResources.project') }}</dt><dd>{{ confirmation.projectName }}</dd></div><div><dt>{{ t('projectResources.resource') }}</dt><dd>{{ confirmation.item.name }}</dd></div><div><dt>{{ t('projectResources.kind') }}</dt><dd>{{ kindLabel(confirmation.item.kind) }}</dd></div></dl><p class="project-resource-impact">{{ t(confirmation.item.association === 'removed' ? 'projectResources.restoreHint' : 'projectResources.removeHint') }}</p></template>
@@ -134,8 +137,8 @@ onBeforeUnmount(() => { disposed = true; invalidate(); if (typeof window !== 'un
 .project-resource-feedback { display: flex; align-items: center; gap: 8px; padding: 10px 14px; color: var(--edo-button-danger-text); font-size: 13px; }
 .project-association-tag { font-size: 12px; color: var(--edo-text); }
 .project-association-tag.removed, .project-resource-readonly { color: var(--edo-muted); }
-.project-resource-pagination { display: flex; justify-content: flex-end; margin: 14px 16px; }
-.project-resource-pagination :deep(.ant-pagination) { display: flex; flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
+
+
 @container (max-width: 640px) {
   .project-resource-body :deep(.page-toolbar) { align-items: flex-start; gap: 8px; padding: 10px; }
   .project-resource-body :deep(.page-toolbar-filters) { flex: 1 1 0; }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { UploadProps } from 'ant-design-vue'
 import {
@@ -7,6 +7,9 @@ import {
 } from 'lucide-vue-next'
 
 import type { ResourceRecord } from '@/api/resources'
+import EdoPagination from '@/components/EdoPagination.vue'
+import { usePageSizePreference } from '@/composables/usePageSizePreference'
+import { pageRows } from '@/utils/pagination'
 import PageToolbar from '@/components/PageToolbar.vue'
 import ResourceTable from '@/components/ResourceTable.vue'
 import ResourceDetailDrawer from '@/components/ResourceDetailDrawer.vue'
@@ -113,13 +116,9 @@ const overviewPlan = computed(() => props.plans.find(plan => plan.id === overvie
 const drawerPlan = computed(() => artifactsOpen.value ? selected.value : overviewPlan.value)
 const artifactsOpen = computed(() => Boolean(props.canReadArtifacts && selected.value && props.activeView === 'artifacts'))
 const pageState = reactive({ current: 1, pageSize: 10 })
+usePageSizePreference('build-plans', toRef(pageState, 'pageSize'))
+const pagedPlans = computed(() => pageRows(props.plans, pageState))
 const highlightedID = ref('')
-const planPagination = computed(() => ({
-  ...pageState,
-  showSizeChanger: true,
-  pageSizeOptions: ['10', '20', '50', '100'],
-  showTotal: (total: number) => t('planList.total', { count: total }),
-}))
 const planColumns = computed(() => [
   { key: 'name', title: t('nav.buildPlans'), width: 260 },
   { key: 'entry', title: t('buildPlanWorkspace.entry'), width: 185 },
@@ -131,7 +130,7 @@ const planColumns = computed(() => [
   { key: 'actions', title: t('planList.actions'), width: 245, align: 'right' as const, fixed: 'right' as const },
 ])
 let revealedID = ''
-watch(() => ({ ids: props.plans.map(plan => plan.id), requested: props.requestedID }), ({ ids, requested }) => {
+watch(() => ({ ids: props.plans.map(plan => plan.id), requested: props.requestedID, size: pageState.pageSize }), ({ ids, requested }) => {
   pageState.current = Math.min(pageState.current, Math.max(1, Math.ceil(ids.length / pageState.pageSize)))
   if (!ids.includes(highlightedID.value)) highlightedID.value = ''
   if (!ids.includes(overviewID.value)) overviewOpen.value = false
@@ -270,11 +269,10 @@ function formatTime(value: string) {
     </PageToolbar>
     <a-table
       class="plan-table resource-list-table" row-key="id" size="small" table-layout="fixed"
-      :columns="planColumns" :data-source="plans" :loading="loading"
-      :pagination="planPagination" :scroll="{ x: 1505 }"
+      :columns="planColumns" :data-source="pagedPlans" :loading="loading"
+      :pagination="false" :scroll="{ x: 1505 }"
       :row-class-name="(plan: BuildPlan) => ['plan-table-row', highlightedID === plan.id ? 'is-current' : ''].join(' ')"
       :locale="{ emptyText: t('buildPlanWorkspace.empty') }"
-      @change="changePlanPage"
     >
       <template #bodyCell="{ column, record: plan }">
         <div v-if="column.key === 'name'" class="plan-cell">
@@ -313,6 +311,8 @@ function formatTime(value: string) {
         </ResourceRowActions>
       </template>
     </a-table>
+    <EdoPagination :current="pageState.current" :page-size="pageState.pageSize" :total="plans.length"
+      @change="(current, pageSize) => changePlanPage({ current, pageSize })" />
   </div>
 
   <ResourceDetailDrawer :open="overviewOpen || artifactsOpen" :title="drawerPlan?.name" :mask-closable="!artifactUploading" :closable="!artifactUploading" :keyboard="!artifactUploading" @update:open="!$event && closeDrawer()">

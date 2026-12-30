@@ -23,7 +23,7 @@ async function harness(section = 'plans', write = async () => ({ status: 204 }),
   const modules = {
     vue: { ...vue, onMounted() {}, onBeforeUnmount: fn => unmounts.push(fn) },
     'ant-design-vue': { Modal, message }, '@/stores/auth': { useAuthStore: () => auth },
-    '@/utils/resourceList': { useResourceList: () => ({ detailOpen: vue.ref(false), selected: vue.ref(), openDetails() {} }) },
+    '@/utils/resourceList': loadFrontend('../src/utils/resourceList.ts', { vue, '@/stores/auth': { useAuthStore: () => auth } }),
     '@/api/infrastructure': { listHosts: async () => [], listEnvironments: async () => [], environmentIDsOf: () => [] },
     '@/utils/deploymentInstances': loadFrontend('../src/utils/deploymentInstances.ts'),
   }

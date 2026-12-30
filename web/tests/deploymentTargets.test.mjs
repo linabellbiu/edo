@@ -34,7 +34,8 @@ function harness(t, denied = [], props = {}, query = {}, operationResources) {
     '@/utils/dockerDeployment': loadFrontend('../src/utils/dockerDeployment.ts'),
     '@/utils/deploymentHostAvailability': loadFrontend('../src/utils/deploymentHostAvailability.ts'),
     '@/stores/auth': { useAuthStore: () => auth },
-    '@/utils/resourceList': { useResourceList: () => ({ detailOpen: vue.ref(false), selected: vue.ref(), openDetails() {} }) },
+    '@/utils/resourceList': loadFrontend('../src/utils/resourceList.ts', { vue, '@/stores/auth': { useAuthStore: () => auth } }),
+    '@/utils/pagination': loadFrontend('../src/utils/pagination.ts'),
     '@/api/resources': { apiErrorMessage: () => '请求失败' },
     '@/api/infrastructure': { environmentIDsOf: host => host.environment_ids || [] },
     '@/api/client': { __esModule: true, default: {

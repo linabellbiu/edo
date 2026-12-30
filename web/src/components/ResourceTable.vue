@@ -2,6 +2,9 @@
 import type { ResourceRecord } from '@/api/resources'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import EdoPagination from '@/components/EdoPagination.vue'
+import { usePageSizePreference } from '@/composables/usePageSizePreference'
+import { pageRows } from '@/utils/pagination'
 import ResourceDetailDrawer from '@/components/ResourceDetailDrawer.vue'
 import { vCopyFullText } from '@/directives/copyFullText'
 
@@ -30,6 +33,9 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ 'update:currentPage': [page:number]; 'update:rowsPerPage': [size:number]; sort: [key:string] }>()
 const { t } = useI18n()
 const current = ref(1), pageSize = ref(10), detailID = ref(''), detailOpen = ref(false)
+usePageSizePreference(() => props.pagination && props.rowsPerPage === undefined
+  ? 'resource:' + props.columns.map(column => column.key).join(',')
+  : '', pageSize)
 const scrollContainer = ref<HTMLDivElement | null>(null), tableElement = ref<HTMLTableElement | null>(null)
 const hasRightOverflow = ref(false)
 function syncRightOverflow() {
@@ -47,11 +53,17 @@ watch([scrollContainer, tableElement], ([container, table], _previous, onCleanup
 const page = computed({get:()=>props.currentPage??current.value,set:(value:number)=>{current.value=value;emit('update:currentPage',value)}})
 const limit = computed({get:()=>props.rowsPerPage??pageSize.value,set:(value:number)=>{pageSize.value=value;emit('update:rowsPerPage',value)}})
 const keyOf = (row: T, index: number) => String(row[props.rowKey] ?? props.rows.indexOf(row) ?? index)
-const visibleRows = computed(() => props.pagination ? props.rows.slice((page.value - 1) * limit.value, page.value * limit.value) : props.rows)
+const visibleRows = computed(() => props.pagination ? pageRows(props.rows, { current: page.value, pageSize: limit.value }) : props.rows)
 const selected = computed(() => props.rows.find((row, index) => keyOf(row, index) === detailID.value))
-watch(() => props.rows, rows => {
-  if(props.currentPage===undefined)current.value=Math.min(current.value,Math.max(1,Math.ceil(rows.length/limit.value)))
-  else if(!props.loading&&rows.length)page.value=Math.min(page.value,Math.max(1,Math.ceil(rows.length/limit.value)))
+function changePage(next: number, size: number) {
+  if (limit.value !== size) limit.value = size
+  if (page.value !== next) page.value = next
+}
+watch([() => props.rows, () => props.rows.length, limit, () => props.loading], ([rows]) => {
+  if (props.pagination && !props.loading && (rows.length || props.currentPage === undefined)) {
+    const last = Math.max(1, Math.ceil(rows.length / limit.value))
+    if (page.value > last) page.value = last
+  }
   if (detailOpen.value && !selected.value) detailOpen.value = false
 })
 watch(() => props.activeRowKey, value => {
@@ -98,9 +110,7 @@ function displayValue(value: unknown): string {
           </tbody>
         </table>
       </div>
-      <slot v-if="pagination && rows.length" name="pagination" :page="page" :limit="limit" :total="rows.length" :change-page="(value: number) => page = value" :change-limit="(value: number) => { limit = value; page = 1 }">
-        <a-pagination v-model:current="page" v-model:page-size="limit" :total="rows.length" show-size-changer :page-size-options="['10', '20', '50', '100']" :show-total="(count: number) => t('planList.total', { count })" class="resource-pagination" @show-size-change="page = 1" />
-      </slot>
+      <EdoPagination v-if="pagination" :current="page" :page-size="limit" :total="rows.length" @change="changePage" />
     </a-spin>
   </div>
   <ResourceDetailDrawer v-if="details" v-model:open="detailOpen" :title="String(selected?.name || selected?.nickname || t('resourceList.details'))">
@@ -124,6 +134,5 @@ tbody tr.active td { background: var(--edo-primary-soft); }
 .copy-full-text:focus-visible { outline:2px solid var(--edo-primary); outline-offset:3px; }
 .table-actions,.table-action-heading { position:sticky; right:0; width:1%; white-space:nowrap; background:var(--edo-surface); }
 .has-right-overflow .table-actions,.has-right-overflow .table-action-heading { box-shadow:-5px 0 7px -5px rgb(31 35 41 / 16%); }
-.resource-pagination { display:flex; justify-content:flex-end; margin:14px 16px; }
 .column-sort{display:flex;align-items:center;gap:8px;padding:0;border:0;background:none;color:inherit;font:inherit;cursor:pointer}.column-sort span{color:var(--edo-muted)}.column-sort:focus-visible{outline:2px solid var(--edo-primary);outline-offset:4px}.table-empty-cell{height:220px!important;text-align:center}
 </style>

@@ -21,6 +21,8 @@ import {
 } from 'lucide-vue-next'
 import { formatDateTime, formatRelativeTime } from '@/utils/time'
 import { useResourceList } from '@/utils/resourceList'
+import EdoPagination from '@/components/EdoPagination.vue'
+import { pageRows } from '@/utils/pagination'
 import PageToolbar from '@/components/PageToolbar.vue'
 import ResourceDetailDrawer from '@/components/ResourceDetailDrawer.vue'
 import ResourceRowActions from '@/components/ResourceRowActions.vue'
@@ -129,7 +131,9 @@ const { t, locale } = useI18n()
 const { detailID: selectedPlanID, detailOpen, selected: detailPlan, pagination: planPagination, openDetails, changePage: changePlanPage } = useResourceList(
   () => props.plans,
   () => props.activePlanID || '',
+  'release-plans',
 )
+const pagedPlans = computed(() => pageRows(props.plans, planPagination.value))
 const planColumns = computed(() => [
   { key: 'name', title: t('planList.releaseName'), width: 250 },
   { key: 'status', title: t('planList.status'), width: 120 },
@@ -332,10 +336,9 @@ function sourceMeta(item: ReleaseGroupApplication) {
 
     <div v-else-if="plans.length" class="expandable-plan-list">
     <a-table
-      class="plan-table resource-list-table" row-key="id" size="small" table-layout="fixed" :columns="planColumns" :data-source="plans"
-      :pagination="planPagination" :scroll="{ x: 1300 }"
+      class="plan-table resource-list-table" row-key="id" size="small" table-layout="fixed" :columns="planColumns" :data-source="pagedPlans"
+      :pagination="false" :scroll="{ x: 1300 }"
       :row-class-name="(plan: ReleasePlanItem) => detailOpen && selectedPlanID === plan.id ? 'resource-selected' : ''"
-      @change="changePlanPage"
     >
       <template #bodyCell="{ column, record: plan }">
         <div v-if="column.key === 'name'" class="plan-cell">
@@ -374,6 +377,8 @@ function sourceMeta(item: ReleaseGroupApplication) {
         </ResourceRowActions>
       </template>
     </a-table>
+    <EdoPagination :current="planPagination.current" :page-size="planPagination.pageSize" :total="plans.length"
+      @change="(current, pageSize) => changePlanPage({ current, pageSize })" />
   </div>
 
     <div v-else class="plan-empty">

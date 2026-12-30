@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PaginatedRows from '@/components/PaginatedRows.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { GitBranch } from 'lucide-vue-next'
@@ -113,9 +114,11 @@ function color(status:string){return ({triggered:'green',succeeded:'green',passe
         <span v-for="metric in summary(report)" :key="metric.label" class="edo-tag" :data-tone="metric.tone">{{metric.label}}</span>
       </span>
     </template>
-    <a-list size="small" :data-source="findings(report)" :pagination="findings(report).length>10?{pageSize:10}:false">
+    <PaginatedRows v-slot="{ rows }" :rows="findings(report)" preference-key="report-findings">
+     <a-list size="small" :data-source="rows" :pagination="false">
      <template #renderItem="{item}"><a-list-item><div><a-tag>{{item.severity}}</a-tag><strong>{{item.file}}{{item.line?`:${item.line}`:''}}</strong><code> {{item.rule}}</code><p class="finding-message">{{item.message}}</p></div></a-list-item></template>
-    </a-list>
+     </a-list>
+    </PaginatedRows>
    </a-collapse-panel>
   </a-collapse>
  </div>

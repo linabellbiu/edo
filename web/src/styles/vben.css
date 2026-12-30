@@ -430,6 +430,8 @@ button { color: inherit; }
   .desktop-collapse { display: none; }
   .header-search span, .header-search kbd, .optional-action { display: none; }
   .vben-content { padding: 12px; }
+  /* 窄屏允许把整组页码滚到悬浮助手上方。 */
+  body:has(.kit-launcher) .vben-content:has(.edo-pagination) { padding-bottom: 136px; }
   .ant-segmented.ant-segmented.edo-page-tabs, .edo-segmented-tabs.edo-page-tabs { width: 100%; }
   .content-grid.four, .content-grid.two { grid-template-columns: 1fr; }
 }

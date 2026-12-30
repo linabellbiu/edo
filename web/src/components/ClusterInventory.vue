@@ -6,6 +6,8 @@ import { useRoute, useRouter } from 'vue-router'
 import client from '@/api/client'
 import type { InfrastructureCluster, InfrastructureHost } from '@/api/infrastructure'
 import { apiErrorMessage } from '@/api/resources'
+import EdoPagination from '@/components/EdoPagination.vue'
+import { pageRows } from '@/utils/pagination'
 import ClusterHostDrawer from '@/components/ClusterHostDrawer.vue'
 import KubernetesClusterDrawer from '@/components/KubernetesClusterDrawer.vue'
 import ClusterRbacDrawer from '@/components/ClusterRbacDrawer.vue'
@@ -61,12 +63,9 @@ const filtered = computed(() => props.clusters.filter(cluster => {
 const { pagination, changePage } = useResourceList(
   () => filtered.value,
   () => typeof route.query.cluster === 'string' ? route.query.cluster : '',
+  'clusters',
 )
-const connectionClusters = computed(() => {
-  const { current, pageSize } = pagination.value
-  const visible = filtered.value.slice((current - 1) * pageSize, current * pageSize)
-  return visible
-})
+const connectionClusters = computed(() => pageRows(filtered.value, pagination.value))
 const columns = [
   { title: '集群名称', key: 'name', width: 210 },
   { title: 'API 地址', dataIndex: 'api_server', key: 'api_server', width: 280 },
@@ -178,7 +177,7 @@ onBeforeUnmount(() => { mounted = false })
       </header>
       <a-alert v-if="error" class="cluster-load-error" type="error" show-icon message="集群列表加载失败" :description="error"><template #action><a-button size="small" @click="emit('refresh')">重试</a-button></template></a-alert>
       <div v-if="connectionError" class="connection-load-error" role="status"><span>连接状态读取失败：{{ connectionError }}</span><a-button size="small" type="link" :loading="connectionPending" @click="refreshConnections()">重试</a-button></div>
-      <a-table :columns="columns" :data-source="filtered" :pagination="pagination" :scroll="{ x: 1110 }" :row-class-name="(record: InfrastructureCluster) => route.query.cluster === record.id ? 'resource-selected' : ''" table-layout="fixed" class="cluster-table resource-list-table" row-key="id" size="middle" @change="changePage">
+      <a-table :columns="columns" :data-source="connectionClusters" :pagination="false" :scroll="{ x: 1110 }" :row-class-name="(record: InfrastructureCluster) => route.query.cluster === record.id ? 'resource-selected' : ''" table-layout="fixed" class="cluster-table resource-list-table" row-key="id" size="middle">
         <template #bodyCell="{ column, record }: { column: { key: string }, record: InfrastructureCluster }">
           <template v-if="column.key === 'name'">
             <div class="cluster-identity">
@@ -231,6 +230,8 @@ onBeforeUnmount(() => { mounted = false })
         </template>
         <template #emptyText><a-empty :description="error ? '集群列表加载失败' : loading ? '正在读取集群' : query || association !== 'all' ? '没有匹配的集群' : '暂无 Kubernetes 集群'" /></template>
       </a-table>
+      <EdoPagination :current="pagination.current" :page-size="pagination.pageSize" :total="filtered.length"
+        @change="(current, pageSize) => changePage({ current, pageSize })" />
       <ClusterHostDrawer v-model:open="associationOpen" :cluster="associationCluster" :clusters="clusters" :hosts="hosts" @saved="emit('refresh')" />
       <KubernetesClusterDrawer v-model:open="createOpen" :can-test="auth.canAny(['cluster.execute'])" @created="clusterCreated" />
       <KubernetesClusterDrawer v-model:open="editOpen" :cluster="editingCluster" :can-test="auth.canAny(['cluster.execute'])" @saved="clusterSaved" />

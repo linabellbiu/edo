@@ -10,7 +10,9 @@ export function loadFrontend(path, modules = {}, globals = {}) {
   const script = path.endsWith('.vue') ? compileScript(parse(source).descriptor, {id:'acceptance-test'}).content : source
   const output = ts.transpileModule(script, {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText
   const module = {exports:{}}
-  new Function('require','module','exports',...Object.keys(globals),output)(name => modules[name] ?? (name === '@/utils/applicationProject' ? loadFrontend('../src/utils/applicationProject.ts') : name === '@/api/projectInfrastructureAuthorization' ? loadFrontend('../src/api/projectInfrastructureAuthorization.ts', modules, globals) : name === '@/composables/useApplicationOperationResources' ? loadFrontend('../src/composables/useApplicationOperationResources.ts', {...modules, vue: {...vue, ...modules.vue, inject:()=>undefined, provide(){}}}, globals) : name === 'uuid' ? uuid : name === '@/utils/deploymentCommandPreview' ? loadFrontend('../src/utils/deploymentCommandPreview.ts') : name === '@/utils/kubernetesPlanOverride' ? loadFrontend('../src/utils/kubernetesPlanOverride.ts') : name === '@/utils/kubernetesCommonOptions' ? loadFrontend('../src/utils/kubernetesCommonOptions.ts') : name === '@/utils/hostRuntime' ? loadFrontend('../src/utils/hostRuntime.ts') : name === '@/utils/deploymentHostAvailability' ? loadFrontend('../src/utils/deploymentHostAvailability.ts') : name === '@/utils/kubernetesDeployment' ? loadFrontend('../src/utils/kubernetesDeployment.ts') : name === '@/utils/projectOptions' ? loadFrontend('../src/utils/projectOptions.ts') : name === '@/utils/buildTarget' ? loadFrontend('../src/utils/buildTarget.ts') : name === '@/utils/pipelineRunFilters' ? runFilterModule : {}),module,module.exports,...Object.values(globals))
+  new Function('require','module','exports',...Object.keys(globals),output)(name => modules[name] ?? (name === '@/utils/pagination' ? loadFrontend('../src/utils/pagination.ts',modules,globals)
+    : name === '@/composables/usePageSizePreference' ? loadFrontend('../src/composables/usePageSizePreference.ts',{vue,'@/stores/auth':{useAuthStore:()=>({})},...modules},globals)
+    : name === '@/utils/applicationProject' ? loadFrontend('../src/utils/applicationProject.ts') : name === '@/api/projectInfrastructureAuthorization' ? loadFrontend('../src/api/projectInfrastructureAuthorization.ts', modules, globals) : name === '@/composables/useApplicationOperationResources' ? loadFrontend('../src/composables/useApplicationOperationResources.ts', {...modules, vue: {...vue, ...modules.vue, inject:()=>undefined, provide(){}}}, globals) : name === 'uuid' ? uuid : name === '@/utils/deploymentCommandPreview' ? loadFrontend('../src/utils/deploymentCommandPreview.ts') : name === '@/utils/kubernetesPlanOverride' ? loadFrontend('../src/utils/kubernetesPlanOverride.ts') : name === '@/utils/kubernetesCommonOptions' ? loadFrontend('../src/utils/kubernetesCommonOptions.ts') : name === '@/utils/hostRuntime' ? loadFrontend('../src/utils/hostRuntime.ts') : name === '@/utils/deploymentHostAvailability' ? loadFrontend('../src/utils/deploymentHostAvailability.ts') : name === '@/utils/kubernetesDeployment' ? loadFrontend('../src/utils/kubernetesDeployment.ts') : name === '@/utils/projectOptions' ? loadFrontend('../src/utils/projectOptions.ts') : name === '@/utils/buildTarget' ? loadFrontend('../src/utils/buildTarget.ts') : name === '@/utils/pipelineRunFilters' ? runFilterModule : {}),module,module.exports,...Object.values(globals))
   return module.exports
 }
 
@@ -48,4 +50,12 @@ export function componentHarness(path, {codes = [], superuser = false, query = {
   }).default
   scope.run(()=>{state=component.setup(props, {expose(){},emit:(name,...args)=>events.push({name,args})})})
   return {state,auth,route,requests,notifications,confirmations,replacements,locations,events,stop:()=>scope.stop()}
+}
+
+export function resourcePaginationModules() {
+  return {
+    '@/components/EdoPagination.vue': { __esModule: true, default: { render: () => null } },
+    '@/utils/pagination': loadFrontend('../src/utils/pagination.ts'),
+    '@/composables/usePageSizePreference': loadFrontend('../src/composables/usePageSizePreference.ts', { vue, '@/stores/auth': { useAuthStore: () => ({}) } }),
+  }
 }

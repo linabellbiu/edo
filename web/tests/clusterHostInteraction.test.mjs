@@ -1,9 +1,11 @@
+import * as pagination from '../src/utils/pagination.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as vue from 'vue'
+import { loadFrontend } from './acceptanceHarness.mjs'
 
 function load(path, modules = {}) {
   const source = readFileSync(new URL(path, import.meta.url), 'utf8')
@@ -24,7 +26,7 @@ function setup(path, initialProps, extra = {}, initialPermissions = ['cluster.re
   const auth = { canAny: values => values.some(value => permissions.has(value)) }
   const mockedVue = { ...vue, onBeforeUnmount: callback => cleanups.push(callback), onMounted() {} }
   const route = vue.reactive({ path: '/hosts', query: { view: 'clusters' } })
-  const list = load('../src/utils/resourceList.ts', { vue: mockedVue, 'vue-i18n': { useI18n: () => ({ t }) } })
+  const list = loadFrontend('../src/utils/resourceList.ts', { vue: mockedVue, '@/stores/auth': { useAuthStore: () => auth } })
   const modules = {
     vue: mockedVue,
     'vue-i18n': { useI18n: () => ({ t }) },
@@ -35,6 +37,7 @@ function setup(path, initialProps, extra = {}, initialPermissions = ['cluster.re
     '@/utils/infrastructureRelations': relations,
     '@/utils/hostRuntime': load('../src/utils/hostRuntime.ts'),
     '@/utils/resourceList': list,
+    '@/utils/pagination': pagination,
     ...extra,
   }
   const component = load(path, modules).default

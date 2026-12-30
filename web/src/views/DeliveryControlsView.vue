@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PaginatedRows from '@/components/PaginatedRows.vue'
 import ResourceCreateButton from '@/components/ResourceCreateButton.vue'
 import type { CreatedResource } from '@/types/resourceCreation'
 import { ownsProjectApplication } from '@/utils/applicationProject'
@@ -72,12 +73,16 @@ onBeforeUnmount(()=>{disposed=true;revision++;dbForm.password=''})
    <a-button :loading="loading" @click="load">刷新</a-button><a-button data-kit-id="delivery-control-create" v-if="auth.canAny([`${permission}.${policyMode?'update':'create'}`])" type="primary" @click="policyMode?editPolicy():editDatabase()">{{policyMode?'配置主机组保护':'添加数据库'}}</a-button>
   </PageToolbar>
   <a-alert v-if="error" type="error" show-icon :message="error"/>
-   <a-table v-if="policyMode" bordered :loading="loading" row-key="id" :data-source="policies" :columns="[{title:'主机组',key:'environment'},{title:'状态',key:'active'},{title:'允许版本',key:'refs'},{title:'审核',key:'review'},{title:'发布时间（上海）',key:'window'},{title:'操作',key:'actions'}]">
-    <template #bodyCell="{column,record}"><template v-if="column.key==='environment'">{{label(record.environment_id,environments)}}</template><template v-else-if="column.key==='active'"><a-tag :color="record.is_active?'blue':'default'">{{record.is_active?'已启用':'已关闭'}}</a-tag></template><template v-else-if="column.key==='refs'">{{record.allowed_refs?.join('、')||'不限制'}}</template><template v-else-if="column.key==='review'">{{record.require_approval?`${record.minimum_approvals} 人通过`:'不需要'}}</template><template v-else-if="column.key==='window'">{{record.window_start?`${record.window_start} — ${record.window_end}`:'不限制'}}</template><template v-else-if="column.key==='actions'"><a-button v-if="auth.canAny(['environment_policy.update'])" type="link" @click="editPolicy(record)">编辑</a-button></template></template>
-   </a-table>
-   <a-table v-else bordered :loading="loading" row-key="id" :data-source="databases" :scroll="{x:950}" :columns="[{title:'名称',dataIndex:'name'},{title:'应用',key:'application'},{title:'主机组',key:'environment'},{title:'PostgreSQL 连接',key:'connection'},{title:'状态',key:'active'},{title:'操作',key:'actions'}]">
-    <template #bodyCell="{column,record}"><template v-if="column.key==='application'">{{label(record.application_id,apps)}}</template><template v-else-if="column.key==='environment'">{{label(record.environment_id,environments)}}</template><template v-else-if="column.key==='connection'">{{record.host}}:{{record.port}} / {{record.database}}</template><template v-else-if="column.key==='active'"><a-tag :color="record.is_active?'green':'default'">{{record.is_active?'已启用':'已停用'}}</a-tag></template><template v-else-if="column.key==='actions'"><a-button type="link" @click="showHistory(record)">变更记录</a-button><a-button v-if="auth.canAny(['application_database.update'])" type="link" @click="editDatabase(record)">编辑</a-button><a-button v-if="auth.canAny(['application_database.delete'])" type="link" danger @click="remove(record)">删除</a-button></template></template>
-   </a-table>
+   <PaginatedRows v-if="policyMode" v-slot="{ rows }" :rows="policies" preference-key="delivery-policies">
+    <a-table :pagination="false" bordered :loading="loading" row-key="id" :data-source="rows" :columns="[{title:'主机组',key:'environment'},{title:'状态',key:'active'},{title:'允许版本',key:'refs'},{title:'审核',key:'review'},{title:'发布时间（上海）',key:'window'},{title:'操作',key:'actions'}]">
+     <template #bodyCell="{column,record}"><template v-if="column.key==='environment'">{{label(record.environment_id,environments)}}</template><template v-else-if="column.key==='active'"><a-tag :color="record.is_active?'blue':'default'">{{record.is_active?'已启用':'已关闭'}}</a-tag></template><template v-else-if="column.key==='refs'">{{record.allowed_refs?.join('、')||'不限制'}}</template><template v-else-if="column.key==='review'">{{record.require_approval?`${record.minimum_approvals} 人通过`:'不需要'}}</template><template v-else-if="column.key==='window'">{{record.window_start?`${record.window_start} — ${record.window_end}`:'不限制'}}</template><template v-else-if="column.key==='actions'"><a-button v-if="auth.canAny(['environment_policy.update'])" type="link" @click="editPolicy(record)">编辑</a-button></template></template>
+    </a-table>
+   </PaginatedRows>
+   <PaginatedRows v-else v-slot="{ rows }" :rows="databases" preference-key="delivery-databases">
+    <a-table :pagination="false" bordered :loading="loading" row-key="id" :data-source="rows" :scroll="{x:950}" :columns="[{title:'名称',dataIndex:'name'},{title:'应用',key:'application'},{title:'主机组',key:'environment'},{title:'PostgreSQL 连接',key:'connection'},{title:'状态',key:'active'},{title:'操作',key:'actions'}]">
+     <template #bodyCell="{column,record}"><template v-if="column.key==='application'">{{label(record.application_id,apps)}}</template><template v-else-if="column.key==='environment'">{{label(record.environment_id,environments)}}</template><template v-else-if="column.key==='connection'">{{record.host}}:{{record.port}} / {{record.database}}</template><template v-else-if="column.key==='active'"><a-tag :color="record.is_active?'green':'default'">{{record.is_active?'已启用':'已停用'}}</a-tag></template><template v-else-if="column.key==='actions'"><a-button type="link" @click="showHistory(record)">变更记录</a-button><a-button v-if="auth.canAny(['application_database.update'])" type="link" @click="editDatabase(record)">编辑</a-button><a-button v-if="auth.canAny(['application_database.delete'])" type="link" danger @click="remove(record)">删除</a-button></template></template>
+    </a-table>
+   </PaginatedRows>
   </div>
   </template>
   <a-drawer v-model:open="open" :closable="!saving" :keyboard="!saving" :mask-closable="!saving" :title="policyMode?'主机组保护':(editingID?'编辑数据库':'添加数据库')" width="min(600px, 100vw)" destroy-on-close @after-open-change="(v:boolean)=>{if(!v)dbForm.password=''}">
@@ -108,7 +113,11 @@ onBeforeUnmount(()=>{disposed=true;revision++;dbForm.password=''})
    </a-form>
     <template #footer><div class="edo-drawer-actions"><a-button :disabled="saving" @click="open=false">取消</a-button><a-button :form="controlFormID" type="primary" html-type="submit" :loading="saving">保存</a-button></div></template>
   </a-drawer>
-  <a-drawer v-model:open="historyOpen" title="数据库变更记录" width="min(800px, 100vw)"><a-table bordered :data-source="history" row-key="id" :columns="[{title:'状态',dataIndex:'status'},{title:'Commit',dataIndex:'commit_sha'},{title:'目录',dataIndex:'directory'},{title:'开始时间',dataIndex:'started_at'},{title:'说明',dataIndex:'message'}]"/></a-drawer>
+  <a-drawer v-model:open="historyOpen" title="数据库变更记录" width="min(800px, 100vw)">
+    <PaginatedRows v-slot="{ rows }" :rows="history" preference-key="database-history">
+      <a-table :pagination="false" bordered :data-source="rows" row-key="id" :columns="[{title:'状态',dataIndex:'status'},{title:'Commit',dataIndex:'commit_sha'},{title:'目录',dataIndex:'directory'},{title:'开始时间',dataIndex:'started_at'},{title:'说明',dataIndex:'message'}]"/>
+    </PaginatedRows>
+  </a-drawer>
  </div>
 </template>
 <style scoped>.delivery-controls{display:grid;gap:16px}.controls-card{overflow:hidden}.controls-card>.ant-alert{margin:10px 14px}</style>

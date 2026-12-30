@@ -29,6 +29,8 @@ import PageToolbar from '@/components/PageToolbar.vue'
 import ResourceDetailDrawer from '@/components/ResourceDetailDrawer.vue'
 import ResourceRowActions from '@/components/ResourceRowActions.vue'
 import { useResourceList } from '@/utils/resourceList'
+import EdoPagination from '@/components/EdoPagination.vue'
+import { pageRows } from '@/utils/pagination'
 import RuntimeBrandIcon from '@/components/RuntimeBrandIcon.vue'
 import { useAuthStore } from '@/stores/auth'
 import { formatDateTime } from '@/utils/time'
@@ -123,16 +125,12 @@ const hosts = computed(() => mergeApplicationResourceOptions<InfrastructureHostO
 const environments = computed(() => mergeApplicationResourceOptions<Omit<InfrastructureEnvironment,'hosts'> & {hosts:InfrastructureHostOption[]}>(projectEnvironments.value, assignedApplication.value ? operationResources?.rows('environments', props.applicationID) : [], assignedApplication.value))
 const docker = computed(() => mergeApplicationResourceOptions<Runtime>(projectDocker.value, assignedApplication.value ? operationResources?.rows('docker_endpoints', props.applicationID) : [], assignedApplication.value))
 const clusters = computed(() => mergeApplicationResourceOptions<Runtime>(projectClusters.value, assignedApplication.value ? operationResources?.rows('clusters', props.applicationID) : [], assignedApplication.value))
-const { detailOpen, selected: detailPlan, openDetails } = useResourceList(() => plans.value)
+const { detailOpen, selected: detailPlan, openDetails, pageState, pagination: planPagination, changePage } = useResourceList(
+  () => plans.value, undefined, 'deployment-plans',
+)
+const pagedPlans = computed(() => pageRows(plans.value, planPagination.value))
 const selectedPlanID = ref('')
-const pageState = reactive({ current: 1, pageSize: 10 })
 const tooltipDelay = 0.1
-const planPagination = computed(() => ({
-  ...pageState,
-  showSizeChanger: true,
-  pageSizeOptions: ['10', '20', '50', '100'],
-  showTotal: (total: number) => t('planList.total', { count: total }),
-}))
 const planColumns = computed(() => [
   { key: 'name', title: t('planList.deploymentName'), width: 250 },
   { key: 'status', title: t('planList.status'), width: 90 },
@@ -155,9 +153,7 @@ function revealPlan(id: string) {
 }
 
 function changePlanPage(page: { current?: number; pageSize?: number }) {
-  const pageSize = page.pageSize || pageState.pageSize
-  pageState.current = pageSize === pageState.pageSize ? page.current || 1 : 1
-  pageState.pageSize = pageSize
+  changePage(page)
   selectedPlanID.value = ''
 }
 
@@ -167,7 +163,6 @@ function planRowClass(plan: DeploymentPlan) {
 
 watch(() => ({ ids: plans.value.map(plan => plan.id), requested: route.query.plan }), ({ ids, requested }) => {
   if (!ids.includes(selectedPlanID.value)) selectedPlanID.value = ''
-  pageState.current = Math.min(pageState.current, Math.max(1, Math.ceil(ids.length / pageState.pageSize)))
   if (typeof requested !== 'string' || !requested) revealedPlanID = ''
   else if (requested !== revealedPlanID && revealPlan(requested)) revealedPlanID = requested
 })
@@ -916,10 +911,9 @@ onBeforeUnmount(() => { disposed = true; resetMutation(); reset(); window.remove
         <a-button data-kit-id="deployment-create" v-if="canCreate" type="primary" @click="create"><Plus :size="15" />新建部署方案</a-button>
       </PageToolbar>
       <a-table
-        class="plan-table resource-list-table" row-key="id" size="small" table-layout="fixed" :columns="planColumns" :data-source="plans"
-        :loading="loading&&!plans.length" :pagination="planPagination" :scroll="{ x: 1520 }" :row-class-name="planRowClass"
+        class="plan-table resource-list-table" row-key="id" size="small" table-layout="fixed" :columns="planColumns" :data-source="pagedPlans"
+        :loading="loading&&!plans.length" :pagination="false" :scroll="{ x: 1520 }" :row-class-name="planRowClass"
         :locale="{ emptyText: t('planList.deploymentEmpty') }"
-        @change="changePlanPage"
       >
         <template #bodyCell="{ column, record: plan }">
           <div v-if="column.key === 'name'" class="plan-cell">
@@ -959,6 +953,8 @@ onBeforeUnmount(() => { disposed = true; resetMutation(); reset(); window.remove
           </ResourceRowActions>
         </template>
       </a-table>
+      <EdoPagination :current="planPagination.current" :page-size="planPagination.pageSize" :total="plans.length"
+        @change="(current, pageSize) => changePlanPage({ current, pageSize })" />
     </div>
 
     <ResourceDetailDrawer v-model:open="detailOpen" :title="detailPlan?.name">

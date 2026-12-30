@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as vue from 'vue'
+import * as pagination from '../src/utils/pagination.ts'
 
 const source = readFileSync(new URL('../src/components/BuildPlanWorkspace.vue', import.meta.url), 'utf8')
 const script = compileScript(parse(source).descriptor, { id: 'build-edit-handoff', inlineTemplate: true }).content
@@ -15,6 +16,9 @@ const actions = { setup: (_, { slots }) => () => vue.h('div', [slots.default?.()
 const modules = {
   vue, 'vue-i18n': { useI18n: () => ({ t: key => key }) },
   'lucide-vue-next': Object.fromEntries(['Download', 'FileCode2', 'Package', 'Plus', 'RefreshCw', 'Upload'].map(name => [name, pass('i')])),
+  '@/composables/usePageSizePreference': { usePageSizePreference() {} },
+  '@/utils/pagination': pagination,
+  '@/components/EdoPagination.vue': { __esModule: true, default: pass('nav') },
   '@/components/PageToolbar.vue': { __esModule: true, default: pass('div') },
   '@/components/ResourceDetailDrawer.vue': { __esModule: true, default: detail },
   '@/components/ResourceRowActions.vue': { __esModule: true, default: actions },
@@ -50,7 +54,6 @@ function harness() {
     canUpdate: true, canReadArtifacts: true, artifactUploading: false,
   })
   const events = [], editor = vue.ref(null), root = element('root')
-  let table
   const find = (predicate, node = root) => [...(predicate(node) ? [node] : []), ...node.children.flatMap(child => find(predicate, child))]
   const text = node => node.text + node.children.map(text).join('')
   const app = renderer.createApp({ setup: () => () => vue.h('main', [
@@ -62,8 +65,8 @@ function harness() {
     }),
     editor.value ? vue.h('section', { 'data-editor': editor.value.id }) : null,
   ]) })
-  app.component('a-table', { props: ['columns', 'dataSource', 'pagination'], setup: (p, { attrs, slots }) => {
-    table = { props: p, attrs }
+  app.component('a-table', { props: ['columns', 'dataSource', 'pagination'], setup: (p, { slots }) => {
+    assert.equal(p.pagination, false)
     return () => vue.h('table', p.dataSource.map(record => vue.h('tr', { 'data-plan': record.id },
       p.columns.map(column => vue.h('td', slots.bodyCell({ column, record }))))))
   } })
@@ -71,6 +74,7 @@ function harness() {
   app.mount(root)
   const one = predicate => { const nodes = find(predicate); assert.equal(nodes.length, 1); return nodes[0] }
   const click = async node => { node.props.onClick(); await vue.nextTick() }
+  const pager = () => one(node => node.tag === 'nav').props
   const row = id => one(node => node.props['data-plan'] === id)
   const rowButton = (id, label) => {
     const nodes = find(node => node.tag === 'button' && text(node) === label, row(id))
@@ -80,8 +84,8 @@ function harness() {
   const toolbarEdit = () => one(node => node.tag === 'button' && text(node) === 'planList.edit' && node.parent?.props['data-detail'])
   return { props, events, editor, find, text, click, rowButton, toolbarEdit,
     detailCount: () => find(node => Boolean(node.props['data-detail'])).length,
-    changePage: async () => { table.attrs.onChange({ current: 2, pageSize: 10 }); await vue.nextTick() },
-    page: () => table.props.pagination.current, stop: () => app.unmount() }
+    changePage: async (current = 2, pageSize = 10) => { pager().onChange(current, pageSize); await vue.nextTick() },
+    page: () => pager().current, stop: () => app.unmount() }
 }
 
 for (const view of ['overview', 'artifacts']) test(`真实${view}详情模板编辑回调先关闭本地抽屉，保留列表及选择上下文`, async t => {
@@ -104,6 +108,7 @@ for (const view of ['overview', 'artifacts']) test(`真实${view}详情模板编
 
 test('表格实际编辑菜单也关闭详情，并只发送当前列表中的准确对象', async t => {
   const h = harness(); t.after(h.stop)
+  await h.changePage()
   await h.click(h.rowButton('p11', 'Plan 11'))
   const oldClick = h.rowButton('p11', 'planList.edit').props.onClick
   h.props.plans = h.props.plans.map(plan => plan.id === 'p11' ? { ...plan, name: 'Current plan' } : plan)
@@ -116,6 +121,7 @@ test('表格实际编辑菜单也关闭详情，并只发送当前列表中的�
 
 for (const entry of ['toolbar', 'menu']) for (const reason of ['uploading', 'revoked', 'removed']) test(`真实${entry}旧回调在${reason}后不得发出编辑`, async t => {
   const h = harness(); t.after(h.stop)
+  await h.changePage()
   await h.click(h.rowButton('p11', 'Plan 11'))
   const editButton = () => entry === 'toolbar' ? h.toolbarEdit() : h.rowButton('p11', 'planList.edit')
   const callback = editButton().props.onClick

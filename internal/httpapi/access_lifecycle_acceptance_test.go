@@ -179,6 +179,10 @@ type accessLifecycleAuditPageResult struct {
 	Logs       []model.AuditLog `json:"audit_logs"`
 	NextCursor string           `json:"next_cursor"`
 	HasMore    bool             `json:"has_more"`
+	Page       int64            `json:"page"`
+	Limit      int              `json:"limit"`
+	Total      int64            `json:"total"`
+	Snapshot   string           `json:"snapshot"`
 }
 
 func accessLifecycleAuditPageDetails(t *testing.T, router *gin.Engine, cookie *http.Cookie, query string) accessLifecycleAuditPageResult {
@@ -252,11 +256,118 @@ func TestAuditLifecycleHTTPPaginationDepartmentScopeAndFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Callback().Query().Remove(callback) })
-	logs.Reset()
-	failed := performJSONRequest(t, router, http.MethodGet, "/api/v1/audit-logs", nil, reader)
-	accessLifecycleError(t, failed.Code, failed.Body.Bytes(), http.StatusInternalServerError, "internal_error", "服务暂时不可用，请稍后重试")
-	if strings.Contains(failed.Body.String(), diagnostic) || !strings.Contains(logs.String(), diagnostic) || !strings.Contains(logs.String(), "audit_list") {
-		t.Fatal("审计存储故障未区分诊断日志与安全提示")
+	for _, query := range []string{"", "?page=1"} {
+		logs.Reset()
+		failed := performJSONRequest(t, router, http.MethodGet, "/api/v1/audit-logs"+query, nil, reader)
+		accessLifecycleError(t, failed.Code, failed.Body.Bytes(), http.StatusInternalServerError, "internal_error", "服务暂时不可用，请稍后重试")
+		if strings.Contains(failed.Body.String(), diagnostic) || !strings.Contains(logs.String(), diagnostic) || !strings.Contains(logs.String(), "audit_list") {
+			t.Fatal("审计存储故障未区分诊断日志与安全提示")
+		}
+	}
+}
+
+func TestAuditLifecycleNumberedPagesHTTP(t *testing.T) {
+	var db *gorm.DB
+	router, cleanup := newAuthTestRouter(t, func(_ *Dependencies, value *gorm.DB) { db = value })
+	t.Cleanup(cleanup)
+	admin := loginForDepartmentTest(t, router, "admin")
+	departmentID := createDepartmentForHTTPTest(t, router, admin, "审计页码部门")
+	roleID := createRoleForHTTPTest(t, router, admin, "audit-page-reader", []string{access.PermissionAuditRead})
+	createUserForHTTPTest(t, router, admin, "audit-page-reader", departmentID, []string{roleID})
+	reader := loginForDepartmentTest(t, router, "audit-page-reader")
+	const firstID = 1<<53 + 1
+	stamp := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+	entry := func(index uint64, department string) model.AuditLog {
+		return model.AuditLog{
+			RowID: firstID + index, ID: uuid.NewString(), DepartmentID: department, ProjectID: database.DefaultProjectID(department),
+			Action: "audit.numbered", ResourceType: "acceptance", Result: model.AuditSucceeded, Metadata: json.RawMessage(`{}`), CreatedAt: stamp,
+		}
+	}
+	entries := make([]model.AuditLog, 199)
+	for i := range entries {
+		entries[i] = entry(uint64(i), departmentID)
+	}
+	if err := db.Create(&entries).Error; err != nil {
+		t.Fatal(err)
+	}
+	foreign := entry(200, database.DefaultDepartmentID)
+	if err := db.Create(&foreign).Error; err != nil {
+		t.Fatal(err)
+	}
+	base := "?before=" + url.QueryEscape(stamp.Add(time.Second).Format(time.RFC3339Nano)) + "&project_id=" + foreign.ProjectID
+	read := func(params string) accessLifecycleAuditPageResult {
+		t.Helper()
+		return accessLifecycleAuditPageDetails(t, router, reader, base+params)
+	}
+	// 在统计与明细之间新增旧时间日志，验证本次读取一致，随后跨页仍沿用首次上界。
+	added := entry(201, departmentID)
+	added.CreatedAt = stamp.Add(-time.Hour)
+	const callback = "test:audit_insert_after_count"
+	queries := 0
+	if err := db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "audit_logs" {
+			queries++
+			if queries == 1 {
+				tx.AddError(db.Create(&added).Error)
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	first := read("&page=1&limit=2")
+	if err := db.Callback().Query().Remove(callback); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := strconv.FormatUint(entries[198].RowID, 10)
+	if queries != 2 || first.Page != 1 || first.Limit != 2 || first.Total != 199 || first.Snapshot != snapshot ||
+		len(first.Logs) != 2 || first.Logs[0].ID != entries[198].ID || first.Logs[1].ID != entries[197].ID ||
+		!first.HasMore || first.NextCursor != strconv.FormatUint(entries[197].RowID, 10) {
+		t.Fatalf("首屏统计、快照或同一批次的明细错误: queries=%d page=%+v", queries, first)
+	}
+	for _, number := range []int{100, 70, 2, 50, 1} {
+		page := read(fmt.Sprintf("&page=%d&limit=2&snapshot=%s", number, snapshot))
+		start := 198 - (number-1)*2
+		if page.Page != int64(number) || page.Total != 199 || page.Snapshot != snapshot || page.Limit != 2 ||
+			len(page.Logs) != min(2, start+1) || page.HasMore != (number < 100) {
+			t.Fatalf("直接跳转第%d页时分页信息错误: %+v", number, page)
+		}
+		for i, row := range page.Logs {
+			if row.ID != entries[start-i].ID || row.DepartmentID != departmentID {
+				t.Fatalf("跳转第%d页时顺序或部门范围错误: %+v", number, row)
+			}
+		}
+		if page.HasMore && page.NextCursor != strconv.FormatUint(entries[start-1].RowID, 10) || !page.HasMore && page.NextCursor != "" {
+			t.Fatalf("第%d页的后续游标错误: %q", number, page.NextCursor)
+		}
+	}
+	last := read("&limit=2&page=9223372036854775807&snapshot=" + snapshot)
+	if last.Page != 100 || last.Total != 199 || len(last.Logs) != 1 || last.Logs[0].ID != entries[0].ID || last.HasMore {
+		t.Fatalf("超出范围应返回末页: %+v", last)
+	}
+	empty := read("&page=5&snapshot=1")
+	if empty.Page != 1 || empty.Total != 0 || empty.Snapshot != "" || empty.Logs == nil || len(empty.Logs) != 0 || empty.HasMore || empty.NextCursor != "" {
+		t.Fatalf("无匹配记录时应返回空的第一页: %+v", empty)
+	}
+	refresh := read("&page=1&limit=201")
+	if refresh.Total != 200 || refresh.Limit != 50 || len(refresh.Logs) != 50 || refresh.Logs[0].ID != added.ID || refresh.Snapshot != strconv.FormatUint(added.RowID, 10) {
+		t.Fatal("刷新未包含新增日志或每页条数未沿用原有回退规则")
+	}
+	global := accessLifecycleAuditPageDetails(t, router, admin, base+"&limit=100&page=1&snapshot="+strconv.FormatUint(foreign.RowID, 10))
+	if global.Total != 200 || len(global.Logs) != 100 || global.Logs[0].ID != foreign.ID || global.Snapshot != strconv.FormatUint(foreign.RowID, 10) {
+		t.Fatal("超管查询未按快照统计跨部门记录")
+	}
+	direct := read("&page=2&limit=100")
+	if direct.Page != 2 || direct.Total != 200 || direct.Snapshot != refresh.Snapshot || len(direct.Logs) != 100 ||
+		direct.Logs[0].ID != entries[99].ID || direct.Logs[99].ID != entries[0].ID || direct.HasMore || direct.NextCursor != "" {
+		t.Fatal("首次请求直接指定第二页时应按最新总数返回准确的满页记录")
+	}
+	if err := db.Where("uuid = ?", entries[198].ID).Delete(&model.AuditLog{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	reduced := read("&page=100&limit=2&snapshot=" + snapshot)
+	if reduced.Total != 198 || reduced.Page != 99 || reduced.Snapshot != strconv.FormatUint(entries[197].RowID, 10) ||
+		len(reduced.Logs) != 2 || reduced.Logs[0].ID != entries[1].ID || reduced.Logs[1].ID != entries[0].ID {
+		t.Fatal("原快照对应行被删除后，应按剩余可见日志更新总数、末页和最高行号")
 	}
 }
 
@@ -446,6 +557,22 @@ func TestAuditLifecycleRejectsMalformedCursorSafelyHTTP(t *testing.T) {
 			}
 			if cursor == "synthetic-audit-cursor-secret" && (strings.Contains(response.Body.String(), cursor) || strings.Contains(logs.String(), cursor)) {
 				t.Fatal("游标解析错误不应回显或记录不可信原始参数")
+			}
+		})
+	}
+	const untrusted = "synthetic-audit-page-secret"
+	for _, query := range []string{
+		"page=", "page=0", "page=-1", "page=01", "page=9223372036854775808", "page=1&page=2",
+		"page=1&cursor=2", "snapshot=2", "page=1&snapshot=0", "page=1&snapshot=9223372036854775808",
+		"page=1&snapshot=1&snapshot=2", "page=" + untrusted, "page=1&snapshot=" + untrusted,
+	} {
+		t.Run(query, func(t *testing.T) {
+			logs.Reset()
+			response := performJSONRequest(t, router, http.MethodGet, "/api/v1/audit-logs?"+query, nil, admin)
+			accessLifecycleError(t, response.Code, response.Body.Bytes(), http.StatusBadRequest, "invalid_page", "审计日志分页参数无效")
+			if !strings.Contains(logs.String(), "audit_list_page") || !strings.Contains(logs.String(), `"err"`) ||
+				strings.Contains(response.Body.String(), untrusted) || strings.Contains(logs.String(), untrusted) {
+				t.Fatal("页码和快照校验应记录操作和错误原因，并排除不可信参数原文")
 			}
 		})
 	}

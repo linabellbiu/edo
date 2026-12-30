@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as vue from 'vue'
+import * as pagination from '../src/utils/pagination.ts'
 import { componentHarness, loadFrontend } from './acceptanceHarness.mjs'
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
@@ -17,7 +18,7 @@ function compile(source, modules) {
   return module.exports
 }
 const i18n = { useI18n: () => ({ t: key => key, locale: vue.ref('zh-CN') }) }
-const list = compile(read('../src/utils/resourceList.ts'), { vue, 'vue-i18n': i18n })
+const list = loadFrontend('../src/utils/resourceList.ts', { vue })
 const pass = tag => ({ inheritAttrs: false, setup: (_, { attrs, slots }) => () => vue.h(tag, attrs, slots.default?.()) })
 const detail = { props: ['open', 'title'], setup: (props, { slots }) => () => props.open ? vue.h('section', { 'data-detail': props.title }, [slots.actions?.(), slots.default?.()]) : null }
 const actions = { setup: (_, { slots }) => () => vue.h('div', [slots.default?.(), slots.more?.()]) }
@@ -27,6 +28,8 @@ const component = compile(compileScript(parse(source).descriptor, { id: 'release
   'lucide-vue-next': Object.fromEntries(['Boxes', 'ChevronRight', 'Clock3', 'GitBranch', 'GitCommit', 'ListChecks', 'Pencil', 'Play', 'Plus', 'Power', 'PowerOff', 'Route', 'TerminalSquare', 'Trash2'].map(name => [name, pass('i')])),
   '@/utils/time': { formatDateTime: value => value || '', formatRelativeTime: value => value || '' },
   '@/utils/resourceList': list,
+  '@/utils/pagination': pagination,
+  '@/components/EdoPagination.vue': { __esModule: true, default: pass('nav') },
   '@/components/PageToolbar.vue': { __esModule: true, default: pass('div') },
   '@/components/ResourceDetailDrawer.vue': { __esModule: true, default: detail },
   '@/components/ResourceRowActions.vue': { __esModule: true, default: actions },

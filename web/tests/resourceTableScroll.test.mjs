@@ -23,7 +23,7 @@ test('资源表末行和固定操作列保留行底线，内外分页都不重�
   assert.deepEqual(valuesFor(table, /tr:last-child.*td/, 'border-bottom'), [])
   assert.deepEqual(valuesFor(table, '.resource-table', 'border-collapse'), ['separate'])
   assert.deepEqual(valuesFor(styles('../src/views/DevOpsView.vue'), /registry-table.*table-scroll/, 'border-bottom'), [])
-  assert.deepEqual(valuesFor(styles('../src/views/KubernetesView.vue'), '.kube-pagination', 'border-top'), [])
+  assert.deepEqual(valuesFor(styles('../src/components/EdoPagination.vue'), /edo-pagination/, 'border-top'), [])
 })
 
 function harness(t) {

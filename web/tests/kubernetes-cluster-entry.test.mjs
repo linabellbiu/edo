@@ -91,6 +91,7 @@ function inventory(permissions, navigations = []) {
     'vue-router': { useRoute: () => ({ query: {} }), useRouter: () => ({ replace(route) { navigations.push({kind:'replace',route}) }, push(route) { navigations.push({kind:'push',route}) } }) },
     '@/stores/auth': { useAuthStore: () => ({ canAny: codes => codes.some(code => permissions.has(code)) }) },
     '@/utils/resourceList': loadFrontend('../src/utils/resourceList.ts', { vue, 'vue-i18n': { useI18n: () => ({ t: key => key }) } }),
+    '@/utils/pagination': loadFrontend('../src/utils/pagination.ts'),
     '@/utils/infrastructureRelations': loadFrontend('../src/utils/infrastructureRelations.ts'),
   })
 }

@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as vue from 'vue'
+import * as pagination from '../src/utils/pagination.ts'
 import { loadFrontend } from './acceptanceHarness.mjs'
 import { Drawer } from 'ant-design-vue'
 import { renderToString } from '@vue/server-renderer'
@@ -20,7 +21,7 @@ function load(content, modules, globals = {}) {
 const source = readFileSync(new URL('../src/views/DeploymentPlanView.vue', import.meta.url), 'utf8')
 const script = compileScript(parse(source).descriptor, { id: 'deployment-edit-handoff', inlineTemplate: true }).content
 const i18n = { useI18n: () => ({ t: key => key, locale: vue.ref('zh-CN') }) }
-const resourceList = load(readFileSync(new URL('../src/utils/resourceList.ts', import.meta.url), 'utf8'), { vue, 'vue-i18n': i18n })
+const resourceList = loadFrontend('../src/utils/resourceList.ts', { vue })
 const pass = tag => ({ inheritAttrs: false, setup: (_, { attrs, slots }) => () => vue.h(tag, attrs, slots.default?.()) })
 
 async function harness(initialPermissions = ['deployment_plan.read', 'deployment_plan.update'], request = null, readRequest = null) {
@@ -80,6 +81,8 @@ async function harness(initialPermissions = ['deployment_plan.read', 'deployment
     '@/components/DeploymentScriptEditor.vue': { __esModule: true, default: pass('div') },
     '@/components/YamlCodeEditor.vue': { __esModule: true, default: pass('div') },
     '@/utils/kubernetesYaml': {},
+    '@/utils/pagination': pagination,
+    '@/components/EdoPagination.vue': { __esModule: true, default: pass('nav') },
     '@/components/PageToolbar.vue': { __esModule: true, default: pass('header') },
     '@/components/RuntimeBrandIcon.vue': { __esModule: true, default: pass('i') },
     '@/components/DeliveryDefaultsDrawer.vue': { __esModule: true, default: { setup: () => () => null } },
@@ -89,9 +92,8 @@ async function harness(initialPermissions = ['deployment_plan.read', 'deployment
   modules['@/api/projectInfrastructureAuthorization'] = loadFrontend('../src/api/projectInfrastructureAuthorization.ts', modules, { localStorage: storage })
   const component = load(script, modules, { localStorage: storage, window: { addEventListener() {}, removeEventListener() {} } }).default
   const root = element('root'), app = renderer.createApp(component)
-  let table
-  app.component('a-table', { props: ['columns', 'dataSource', 'pagination', 'rowClassName'], setup: (p, { attrs, slots }) => {
-    table = { props: p, attrs }
+  app.component('a-table', { props: ['columns', 'dataSource', 'pagination', 'rowClassName'], setup: (p, { slots }) => {
+    assert.equal(p.pagination, false)
     return () => vue.h('table', p.dataSource.map(record => vue.h('tr', { 'data-plan': record.id, class: p.rowClassName(record) }, p.columns.map(column => vue.h('td', slots.bodyCell({ column, record }))))))
   } })
   app.component('a-drawer', editor)
@@ -106,6 +108,7 @@ async function harness(initialPermissions = ['deployment_plan.read', 'deployment
   const text = node => node.text + node.children.map(text).join('')
   const one = predicate => { const nodes = find(predicate); assert.equal(nodes.length, 1); return nodes[0] }
   const click = async node => { node.props.onClick(); await flush() }
+  const pager = () => one(node => node.tag === 'nav').props
   const row = id => one(node => node.props['data-plan'] === id)
   const rowButton = (id, label) => { const nodes = find(node => node.tag === 'button' && text(node) === label, row(id)); assert.equal(nodes.length, 1); return nodes[0] }
   const toolbarEdit = () => one(node => node.tag === 'button' && text(node) === 'planList.edit' && Boolean(node.parent?.props['data-detail']))
@@ -122,9 +125,9 @@ async function harness(initialPermissions = ['deployment_plan.read', 'deployment
     visibleIDs: () => find(node => Boolean(node.props['data-plan'])).map(node => node.props['data-plan']),
     editorWidth: () => editorProps.width,
     name: () => one(node => node.tag === 'input' && node.props.placeholder === '例如：生产后端部署').props.value,
-    page: () => table.props.pagination.current,
+    page: () => pager().current,
     selected: () => find(node => node.tag === 'tr' && node.props.class.includes('is-current')).map(node => node.props['data-plan']),
-    changePage: async () => { table.attrs.onChange({ current: 2, pageSize: 10 }); await flush() },
+    changePage: async (current = 2, pageSize = 10) => { pager().onChange(current, pageSize); await flush() },
     refresh: async () => { await click(one(node => node.tag === 'button' && text(node) === '刷新')) },
     stop: () => app.unmount(),
   }
@@ -151,6 +154,7 @@ for (const entry of ['toolbar', 'row']) test(`真实${entry}编辑入口先关�
 
 test('真实表格旧回调只使用刷新后相同UUID的当前方案，不填旧对象', async t => {
   const h = await harness(); t.after(h.stop)
+  await h.changePage()
   const callback = h.rowButton('p11', 'planList.edit').props.onClick
   h.records.value = h.records.value.map(plan => plan.id === 'p11' ? { ...plan, name: 'Current Plan' } : plan)
   await h.refresh()
@@ -163,6 +167,7 @@ test('真实表格旧回调只使用刷新后相同UUID的当前方案，不填�
 
 for (const entry of ['toolbar', 'row']) for (const reason of ['revoked', 'removed']) test(`真实${entry}旧回调在${reason}后不改变表单/详情状态`, async t => {
   const h = await harness(); t.after(h.stop)
+  await h.changePage()
   await h.click(h.rowButton('p11', 'Plan 11'))
   const callback = (entry === 'toolbar' ? h.toolbarEdit() : h.rowButton('p11', 'planList.edit')).props.onClick
   if (reason === 'revoked') h.permissions.delete('deployment_plan.update')
@@ -180,6 +185,7 @@ for (const entry of ['toolbar', 'row']) for (const reason of ['revoked', 'remove
 
 test('真实编辑模板把随视口收缩且保留桌面上限的宽度传给 Ant 抽屉', async t => {
   const h = await harness(); t.after(h.stop)
+  await h.changePage()
   await h.click(h.rowButton('p11', 'planList.edit'))
   assert.equal(h.countEditors(), 1)
   assert.equal(h.editorWidth(), 'min(720px, 100vw)')
@@ -192,6 +198,7 @@ test('真实编辑模板把随视口收缩且保留桌面上限的宽度传给 A
 
 for (const action of ['read', 'update']) test(`打开编辑器后撤销${action}权限立即收起，旧保存回调不能发请求`, async t => {
   const h = await harness(); t.after(h.stop)
+  await h.changePage()
   await h.click(h.rowButton('p11', 'planList.edit'))
   await h.setName('未提交草稿')
   const save = h.saveButton().props.onClick
@@ -203,6 +210,7 @@ for (const action of ['read', 'update']) test(`打开编辑器后撤销${action}
 
 for (const key of ['id', 'department_id', 'project_id']) test(`编辑中${key}变化立即收起，旧保存不能写入新范围`, async t => {
   const h = await harness(); t.after(h.stop)
+  await h.changePage()
   await h.click(h.rowButton('p11', 'planList.edit'))
   const save = h.saveButton().props.onClick
   await h.changeIdentity(key, 'other')
@@ -228,6 +236,7 @@ test('新建表单撤销创建权限后收起，旧创建和保存回调均无�
 
 test('无关权限增加仍保留当前有权编辑的草稿', async t => {
   const h = await harness(); t.after(h.stop)
+  await h.changePage()
   await h.click(h.rowButton('p11', 'planList.edit'))
   await h.setName('仍应保留的草稿')
   await h.setPermissions(['deployment_plan.read', 'deployment_plan.update', 'artifact.read'])
@@ -239,6 +248,7 @@ test('无关权限增加仍保留当前有权编辑的草稿', async t => {
 test('同一保存回调并发调用仅提交一次，等待时显示忙碌', async t => {
   let settle
   const h = await harness(undefined, () => new Promise(resolve => { settle = resolve })); t.after(h.stop)
+  await h.changePage()
   await h.click(h.rowButton('p11', 'planList.edit'))
   const save = h.saveButton().props.onClick
   const first = save(), second = save()
@@ -253,6 +263,7 @@ test('同一保存回调并发调用仅提交一次，等待时显示忙碌', as
 test('撤权取消在途保存，恢复后旧成功不关闭或清空新草稿', async t => {
   let settle
   const h = await harness(undefined, () => new Promise(resolve => { settle = resolve })); t.after(h.stop)
+  await h.changePage()
   await h.click(h.rowButton('p11', 'planList.edit'))
   const save = h.saveButton().props.onClick
   const pending = save()
@@ -262,6 +273,7 @@ test('撤权取消在途保存，恢复后旧成功不关闭或清空新草稿',
   assert.equal(h.countEditors(), 0)
   assert.equal(h.writes[0].signal?.aborted, true)
   await h.setPermissions(['deployment_plan.read', 'deployment_plan.update'])
+  await h.changePage()
   await h.click(h.rowButton('p12', 'planList.edit'))
   await h.setName('新草稿不可被旧成功清除')
   settle({ data: { deployment_plan: { id: 'p11', name: 'Plan 11' } } })
@@ -273,6 +285,7 @@ test('撤权取消在途保存，恢复后旧成功不关闭或清空新草稿',
 
 test('当前保存失败保留草稿并恢复按钮，不吞掉有效错误', async t => {
   const h = await harness(undefined, async () => { throw Error('保存失败') }); t.after(h.stop)
+  await h.changePage()
   await h.click(h.rowButton('p11', 'planList.edit'))
   await h.setName('失败仍保留的草稿')
   await h.saveButton().props.onClick()
@@ -285,10 +298,12 @@ test('当前保存失败保留草稿并恢复按钮，不吞掉有效错误', as
 test('撤权后旧失败不能污染恢复后的新草稿', async t => {
   let reject
   const h = await harness(undefined, () => new Promise((_resolve, fail) => { reject = fail })); t.after(h.stop)
+  await h.changePage()
   await h.click(h.rowButton('p11', 'planList.edit'))
   const pending = h.saveButton().props.onClick()
   await h.setPermissions(['deployment_plan.read'])
   await h.setPermissions(['deployment_plan.read', 'deployment_plan.update'])
+  await h.changePage()
   await h.click(h.rowButton('p12', 'planList.edit'))
   await h.setName('新的编辑草稿')
   reject(Error('过时保存错误'))
@@ -302,6 +317,7 @@ test('撤权后旧失败不能污染恢复后的新草稿', async t => {
 test('页面卸载取消保存，迟到失败不再展示错误', async () => {
   let reject
   const h = await harness(undefined, () => new Promise((_resolve, fail) => { reject = fail }))
+  await h.changePage()
   await h.click(h.rowButton('p11', 'planList.edit'))
   const pending = h.saveButton().props.onClick()
   h.stop()
@@ -313,6 +329,7 @@ test('页面卸载取消保存，迟到失败不再展示错误', async () => {
 
 for (const mode of ['create', 'update']) test(`${mode}表单不因移除另一操作权限丢草稿`, async t => {
   const h = await harness(['deployment_plan.read', 'deployment_plan.create', 'deployment_plan.update']); t.after(h.stop)
+  await h.changePage()
   if (mode === 'create') await h.click(h.createButton())
   else await h.click(h.rowButton('p11', 'planList.edit'))
   await h.setName('当前仍有权的草稿')
@@ -324,11 +341,13 @@ for (const mode of ['create', 'update']) test(`${mode}表单不因移除另一�
 
 test('撤权后恢复修改权限重新打开仅使用已保存配置', async t => {
   const h = await harness(); t.after(h.stop)
+  await h.changePage()
   await h.click(h.rowButton('p11', 'planList.edit'))
   await h.setName('不能复活的未提交草稿')
   await h.setPermissions(['deployment_plan.read'])
   await h.setPermissions(['deployment_plan.read', 'deployment_plan.update'])
   assert.equal(h.countEditors(), 0)
+  await h.changePage()
   await h.click(h.rowButton('p11', 'planList.edit'))
   assert.equal(h.name(), 'Plan 11')
   assert.deepEqual(h.writes, [])
@@ -342,6 +361,8 @@ test('权限核验期间先应用新权限，恢复就绪后自动重载部署�
   const reads = h.planReads()
   await h.setAuthorizationReady(true)
   assert.equal(h.planReads(), reads + 1)
+  assert.equal(h.visibleIDs().length, 10)
+  await h.changePage(1, 50)
   assert.equal(h.visibleIDs().length, 21)
   assert.ok(h.rowButton('p11', 'planList.edit'))
   assert.deepEqual(h.writes, [])
@@ -355,6 +376,8 @@ test('同权限重新核验与恢复也清除旧列表再读取，不停留在�
   const reads = h.planReads()
   await h.setAuthorizationReady(true)
   assert.equal(h.planReads(), reads + 1)
+  assert.equal(h.visibleIDs().length, 10)
+  await h.changePage(1, 50)
   assert.equal(h.visibleIDs().length, 21)
   assert.deepEqual(h.writes, [])
 })
@@ -381,6 +404,8 @@ test('核验前的迟到列表不覆盖恢复就绪后的当前数据', async t 
   await h.setAuthorizationReady(true)
   finish()
   for (let i = 0; i < 4; i++) await vue.nextTick()
+  assert.equal(h.visibleIDs().length, 10)
+  await h.changePage(1, 50)
   assert.equal(h.visibleIDs().length, 21)
   assert.equal(h.visibleIDs().includes('stale'), false)
   assert.deepEqual(h.writes, [])
@@ -391,7 +416,7 @@ test('执行配置由部署方案保存，修改其他字段不丢失来源、�
  let payload
  const h=await harness(undefined,async(_method,_path,body)=>{payload=body;return {data:{deployment_plan:{id:'p11',name:'Plan 11'}}}});t.after(h.stop)
  h.records.value=h.records.value.map(plan=>plan.id==='p11'?{...plan,execution_config:{deployment_registry_id:'saved-registry',deployment_input_version:1,deployment_inputs:[{kind:'configuration',configuration_id:'settings',path:'runtime.env'}],deployment_script:'printf plan',variable_names:['SETTING']}}:plan)
- await h.refresh();await h.click(h.rowButton('p11','planList.edit'))
+ await h.refresh();await h.changePage();await h.click(h.rowButton('p11','planList.edit'))
  await h.setName('配置保持');await h.saveButton().props.onClick()
  assert.deepEqual(payload.execution_config,{deployment_registry_id:'saved-registry',deployment_input_version:1,deployment_inputs:[{kind:'configuration',configuration_id:'settings',path:'runtime.env'}],deployment_script:'printf plan',variable_names:['SETTING']})
  assert.ok(!Object.hasOwn(payload.execution_config,'notifications'))

@@ -7,7 +7,7 @@ import { buildRuntimeImageError, DEFAULT_RUNTIME_IMAGE, dockerTargetError, docke
 import BuildPlanFields from '@/components/BuildPlanFields.vue'
 import type {PipelineBuildPlan} from '@/types/pipeline'
 import DeliveryVariablesView from './DeliveryVariablesView.vue'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, watch, type Ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, toRef, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { Modal, message } from 'ant-design-vue'
@@ -38,6 +38,9 @@ import DeploymentComposeResources from '@/components/DeploymentComposeResources.
 import ComposeContainerControlModal from '@/components/ComposeContainerControlModal.vue'
 import GitCredentialDrawer from '@/components/GitCredentialDrawer.vue'
 import PageToolbar from '@/components/PageToolbar.vue'
+import EdoPagination from '@/components/EdoPagination.vue'
+import { usePageSizePreference } from '@/composables/usePageSizePreference'
+import { pageRows, readPageSize, savePageSize } from '@/utils/pagination'
 import RefreshControl from '@/components/RefreshControl.vue'
 import { APPLICATION_STATUS_FILTERS, applicationRefreshInterval, readApplicationBrowsingPreferences, writeApplicationBrowsingPreferences, type ApplicationRefreshMode, type ApplicationStatusFilter } from '@/utils/applicationBrowsingPreferences'
 import ApplicationInstanceUsage from '@/components/ApplicationInstanceUsage.vue'
@@ -399,11 +402,12 @@ const runListEntries=computed<RunListEntry[]>(()=>{
  }
  return entries
 })
-const runFilters=computed(()=>parsePipelineRunFilters(route.query))
+const runFilters=computed(()=>parsePipelineRunFilters(route.query,
+ props.section==='release-plans'&&releaseView.value==='runs'
+  ?readPageSize(auth.user?.id,planExecutionSelectedProject.value,'pipeline-runs'):10))
 const runDateRange=computed(()=>pipelineRunDateRange(runFilters.value))
 const runTotal=ref(0),runListLoading=ref(false),runListError=ref('')
 let runQueryRevision=0,runListController:AbortController|undefined,executionRevision=0,executionController:AbortController|undefined,lastRunQuery=''
-const runPagination=computed(()=>({current:runFilters.value.page,pageSize:runFilters.value.pageSize,total:runTotal.value,showSizeChanger:true,pageSizeOptions:['10','20','50','100'],showTotal:(total:number)=>`共 ${total} 条运行记录`}))
 // 从某条流水线打开时只读取该应用与流水线的运行；筛选和分页沿用同一作用域，直到显式查看全部记录。
 const runScopeActive=computed(()=>Boolean(runFilters.value.application||runFilters.value.workflow))
 const runScopeApplication=computed(()=>runFilters.value.application?applications.value.find(item=>item.id===runFilters.value.application):undefined)
@@ -711,10 +715,16 @@ const applicationConfigGroup=ref('')
 const applicationDrawerCard=computed(()=>applicationCards.value.find(card=>!card.assigned&&card.application.id===applicationDrawerID.value))
 const applicationDrawerOpen=computed({get:()=>Boolean(applicationDrawerCard.value&&applicationDrawerID.value),set:(value:boolean)=>{if(!value)closeApplicationDetails()}})
 const applicationPageState=reactive({current:1,pageSize:10})
-const applicationPagination=computed(()=>({...applicationPageState,showSizeChanger:true,pageSizeOptions:['10','20','50','100'],showTotal:(count:number)=>t('planList.total',{count})}))
-function changeApplicationPage(page:{current?:number;pageSize?:number}){const size=page.pageSize||applicationPageState.pageSize;applicationPageState.current=size===applicationPageState.pageSize?page.current||1:1;applicationPageState.pageSize=size}
+usePageSizePreference(()=>props.section==='applications'?'applications':'',toRef(applicationPageState,'pageSize'))
+const pagedApplicationCards=computed(()=>pageRows(visibleApplicationCards.value,applicationPageState))
+function changeApplicationPage(current:number,pageSize:number){
+ applicationPageState.current=current
+ applicationPageState.pageSize=pageSize
+}
 function closeApplicationDetails(){expandedApplications.value={};applicationHistoryID.value='';applicationDrawerID.value='';applicationConfigGroup.value=''}
-watch(()=>visibleApplicationCards.value.map(card=>card.application.id).join(','),()=>{applicationPageState.current=Math.min(applicationPageState.current,Math.max(1,Math.ceil(visibleApplicationCards.value.length/applicationPageState.pageSize)))})
+watch([()=>visibleApplicationCards.value.length,()=>applicationPageState.pageSize],([count,size])=>{
+ applicationPageState.current=Math.min(applicationPageState.current,Math.max(1,Math.ceil(count/size)))
+})
 watch([applicationSearch,applicationFilter],()=>{applicationPageState.current=1})
 watch(()=>applicationCards.value.map(card=>card.application.id).join(','),()=>{if(applicationDrawerID.value&&!applicationDrawerCard.value)closeApplicationDetails()})
 const expandedApplicationIDs=computed(()=>visibleApplicationCards.value.filter(card=>applicationDetailsOpen(card.application.id)).map(card=>card.application.id))
@@ -1602,10 +1612,20 @@ function collapseAllRuns(){
  executionController?.abort();executionRevision++;executionDrawer.value=null;detachedRun.value=null
  if(requestedRunID.value)void router.replace({path:'/release-plans',query:{...route.query,view:'runs',run:undefined}})
 }
-function changeRunPage(pagination:{current?:number;pageSize?:number}){
- const pageSize=pagination.pageSize||10
- const filters={...runFilters.value,pageSize,page:pageSize!==runFilters.value.pageSize?1:pagination.current||1}
- void router.push({query:pipelineRunRouteQuery(route.query,filters)})
+async function changeRunPage(current:number,pageSize:number){
+ const scope=resourceScopeKey()
+ const previous=runFilters.value
+ const sizeChanged=pageSize!==previous.pageSize
+ if(route.query.page_size!==String(previous.pageSize)){
+  // 先补全旧页的条数，回退时按当时的范围读取。
+  const failure=await router.replace({query:{...route.query,page_size:String(previous.pageSize)}})
+  if(failure||planExecutionDisposed||scope!==resourceScopeKey()||releaseView.value!=='runs')return
+ }
+ const filters={...previous,pageSize,page:sizeChanged?1:current}
+ const failure=await router.push({query:pipelineRunRouteQuery(route.query,filters)})
+ if(!failure&&sizeChanged&&!planExecutionDisposed&&scope===resourceScopeKey()){
+  savePageSize(auth.user?.id,planExecutionSelectedProject.value,'pipeline-runs',pageSize)
+ }
 }
 
 async function readResourceAfterAuthorization<T>(read:()=>Promise<T>,signal:AbortSignal,current:()=>boolean):Promise<T|undefined>{
@@ -3092,11 +3112,11 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
     <RefreshControl :model-value="applicationRefreshMode" :refreshing="applicationManualRefreshing" :refresh-disabled="loading" :errors="resourceStatusErrors" :pending="resourceStatusPending" :labels="resourceLabels" @update:model-value="setApplicationRefreshMode" @refresh="manuallyRefreshApplications" @retry="retryResourceReads"/>
     <a-button data-kit-id="application-create" v-if="canCreate" type="primary" @click="create"><Plus :size="15"/>{{ t('applicationWorkspace.create') }}</a-button>
   </PageToolbar>
-  <ApplicationTableColumns v-if="visibleApplicationCards.length" :columns="applicationColumns" :user-id="auth.user?.id"
+  <ApplicationTableColumns v-if="visibleApplicationCards.length" class="apps-table-card" :columns="applicationColumns" :user-id="auth.user?.id"
     :project-id="planExecutionSelectedProject" v-slot="{columns,scrollX,resize}">
   <a-table class="apps-table resource-list-table" size="small" table-layout="fixed"
-    :columns="columns" :data-source="visibleApplicationCards" :row-key="(card:ApplicationCard)=>card.application.id"
-    :pagination="applicationPagination" :scroll="{x:scrollX}" @resize-column="resize" @change="changeApplicationPage"
+    :columns="columns" :data-source="pagedApplicationCards" :row-key="(card:ApplicationCard)=>card.application.id"
+    :pagination="false" :scroll="{x:scrollX}" @resize-column="resize"
     :row-class-name="applicationTableRowClass" :custom-row="applicationTableRow">
     <template #bodyCell="{column,record:card}">
       <div v-if="column.key==='application'" class="apps-identity">
@@ -3201,6 +3221,8 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
       </ResourceRowActions>
     </template>
   </a-table>
+  <EdoPagination :current="applicationPageState.current" :page-size="applicationPageState.pageSize"
+    :total="visibleApplicationCards.length" @change="changeApplicationPage" />
   </ApplicationTableColumns>
   <ResourceDetailDrawer v-model:open="applicationDrawerOpen">
     <template v-if="applicationDrawerCard" #title>
@@ -3487,10 +3509,9 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
     :columns="runColumns"
     :data-source="runListEntries"
     :loading="(runListLoading||loading)&&!runs.length"
-    :pagination="runPagination"
+    :pagination="false"
     :scroll="{x:1580}"
     :row-class-name="runListRowClass"
-    @change="changeRunPage"
   >
     <template #emptyText><a-empty :description="runFilters.status||runFilters.from||runFilters.to?'没有符合条件的运行记录':runScopeActive?'这条流水线还没有运行记录':'还没有流水线运行'"/></template>
     <template #bodyCell="{column,record}">
@@ -3533,6 +3554,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
       <PipelineRunProgress v-else-if="column.key==='progress'" :run="record"/>
     </template>
   </a-table>
+  <EdoPagination :current="runFilters.page" :page-size="runFilters.pageSize" :total="runTotal" @change="changeRunPage" />
   <ResourceDetailDrawer v-model:open="runDrawerOpen" :title="runDrawerEntry ? (isRunExecutionGroup(runDrawerEntry) ? runEntryPlanName(runDrawerEntry) : applicationName(runDrawerEntry)) : '运行详情'">
     <a-alert v-if="executionDrawerError" type="error" show-icon :message="executionDrawerError" />
     <a-spin v-if="executionDrawerLoading" />
@@ -3971,7 +3993,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
 .run-table :deep(.ant-table-tbody>tr.run-row-expanded>td){background:color-mix(in srgb,var(--edo-primary) 5%,var(--edo-surface));border-bottom-color:color-mix(in srgb,var(--edo-primary) 22%,var(--edo-border))}
 .run-table :deep(.ant-table-tbody>tr.run-row-current>td){background:var(--edo-primary-soft)}
 .run-table :deep(.ant-table-expanded-row>td){padding:10px 12px 14px 36px;border-bottom:2px solid var(--edo-border);background:color-mix(in srgb,var(--edo-border) 45%,var(--edo-bg))}
-.run-table :deep(.ant-table-pagination){margin:16px;row-gap:10px}.run-table :deep(.ant-tag){margin-inline-end:0}
+.run-table :deep(.ant-tag){margin-inline-end:0}
 .run-row-toggle{display:grid;width:28px;height:28px;place-items:center;padding:0;border:0;border-radius:6px;color:var(--edo-muted);background:transparent;cursor:pointer}
 .run-row-toggle:hover{color:var(--edo-primary);background:var(--edo-primary-soft)}.run-row-toggle:focus-visible,.run-resource-link:focus-visible{outline:2px solid var(--edo-primary);outline-offset:2px}
 .run-row-toggle svg{transition:transform 160ms ease}.run-row-toggle svg.expanded{transform:rotate(90deg)}

@@ -37,11 +37,11 @@ const hostSource = `<script setup lang="ts">
 import {computed} from 'vue'
 import {ArrowUpRight,Workflow,ChevronRight,Layers3,MessageSquareText,Server} from 'lucide-vue-next'
 const props=defineProps<{state:any}>()
-const visibleApplicationCards=computed(()=>props.state.applicationCards.value)
-const applicationColumns=[{key:'run'}], applicationPagination={current:1,pageSize:10}
+const pagedApplicationCards=computed(()=>props.state.pagedApplicationCards.value)
+const applicationColumns=[{key:'run'}]
 const columns=applicationColumns, scrollX=900, resize=()=>{}
 const applicationTableRow=(card:any)=>({id:'application-'+card.application.id})
-const applicationTableRowClass=()=>'', changeApplicationPage=()=>{}
+const applicationTableRowClass=()=>''
 const t=props.state.t
 const {applicationDetailsOpen,applicationDetailTab,openApplicationRuns,auth}=props.state
 const formatApplicationTime=props.state.formatApplicationTime,runReferenceLabel=props.state.runReferenceLabel

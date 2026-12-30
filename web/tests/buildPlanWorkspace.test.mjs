@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { parse, compileScript } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as vue from 'vue'
+import * as pagination from '../src/utils/pagination.ts'
 
 const source = readFileSync(new URL('../src/components/BuildPlanWorkspace.vue', import.meta.url), 'utf8')
 const { outputText } = ts.transpileModule(compileScript(parse(source).descriptor, { id: 'build-plan-list-test' }).content, {
@@ -19,7 +20,11 @@ function harness(changes = {}) {
     canReadArtifacts: true,
     ...changes,
   })
-  const modules = { vue, 'vue-i18n': { useI18n: () => ({ t: key => key }) } }
+  const modules = {
+    vue, 'vue-i18n': { useI18n: () => ({ t: key => key }) },
+    '@/utils/pagination': pagination,
+    '@/composables/usePageSizePreference': { usePageSizePreference() {} },
+  }
   const module = { exports: {} }
   new Function('require', 'module', 'exports', outputText)(name => modules[name] || {}, module, module.exports)
   const state = module.exports.default.setup(props, { expose() {}, emit(event, value) {
@@ -44,8 +49,9 @@ test('构建方案以单张分页表展示，详情及制品从对应行打开�
 
 test('默认每页 10 条，深链接定位准确页码，刷新与关闭制品不覆盖用户翻页', async () => {
   const { props, state } = harness({ requestedID: 'p21' })
-  assert.equal(state.planPagination.value.pageSize, 10)
+  assert.equal(state.pageState.pageSize, 10)
   assert.equal(state.pageState.current, 3)
+  assert.deepEqual(state.pagedPlans.value.map(plan => plan.id), ['p21'])
   state.changePlanPage({ current: 2 })
   state.openArtifacts(props.plans[10])
   state.closeArtifacts()
@@ -67,7 +73,8 @@ test('切换条数回第一页，末页记录删除后回到合法页码', async
   assert.equal(state.pageState.current, 2)
   state.changePlanPage({ current: 2, pageSize: 20 })
   assert.equal(state.pageState.current, 1)
-  assert.equal(state.planPagination.value.pageSize, 20)
+  assert.equal(state.pageState.pageSize, 20)
+  assert.equal(state.pagedPlans.value.length, 20)
 })
 
 test('打开制品绑定所点方案并清空旧应用筛选，上传期间不切换或关闭上下文', () => {

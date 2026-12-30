@@ -45,6 +45,8 @@ import HostResourceSummary from '@/components/HostResourceSummary.vue'
 import ResourceDetailDrawer from '@/components/ResourceDetailDrawer.vue'
 import ResourceRowActions from '@/components/ResourceRowActions.vue'
 import { useResourceList } from '@/utils/resourceList'
+import EdoPagination from '@/components/EdoPagination.vue'
+import { pageRows } from '@/utils/pagination'
 import KubernetesClusterDrawer from '@/components/KubernetesClusterDrawer.vue'
 import ClusterInventory from '@/components/ClusterInventory.vue'
 import KubeHostRoleBadge from '@/components/KubeHostRoleBadge.vue'
@@ -212,7 +214,8 @@ const filteredHosts = computed(() => {
   return searchAndStatusHosts.value.filter(host => environmentIDsOf(host).some(id => ids.has(id)))
 })
 
-const { pagination: hostPagination, changePage: changeHostPage } = useResourceList(() => filteredHosts.value)
+const { pagination: hostPagination, changePage: changeHostPage } = useResourceList(() => filteredHosts.value, undefined, 'hosts')
+const pagedHosts = computed(() => pageRows(filteredHosts.value, hostPagination.value))
 
 const ungroupedHostCount = computed(() => searchAndStatusHosts.value.filter(isUngroupedHost).length)
 const groupTree = computed(() => {
@@ -843,8 +846,8 @@ onBeforeUnmount(() => {
 
         <a-table
           :columns="tableColumns"
-          :data-source="filteredHosts"
-          :pagination="{ ...hostPagination, showSizeChanger: false }" @change="changeHostPage"
+          :data-source="pagedHosts"
+          :pagination="false"
           :scroll="{ x: 1304 }"
           table-layout="fixed"
           row-key="id"
@@ -927,7 +930,8 @@ onBeforeUnmount(() => {
           </template>
           <template #emptyText><a-empty :description="hostLoadError ? '主机列表加载失败' : loading ? '正在读取主机' : '当前筛选条件下没有主机'" /></template>
         </a-table>
-        <label class="host-page-size">每页条数<select :value="hostPagination.pageSize" aria-label="每页条数" @change="changeHostPage({ current: 1, pageSize: Number(($event.target as HTMLSelectElement).value) })"><option v-for="size in [10, 20, 50, 100]" :key="size" :value="size">{{ size }}</option></select></label>
+        <EdoPagination :current="hostPagination.current" :page-size="hostPagination.pageSize" :total="filteredHosts.length"
+          @change="(current, pageSize) => changeHostPage({ current, pageSize })" />
       </main>
     </div>
 
@@ -1059,10 +1063,9 @@ onBeforeUnmount(() => {
 .host-page .host-cluster-link{color:var(--host-link)}
 .host-page :deep(.host-node-roles .ant-tag-processing){color:var(--host-link)}
 .host-group-filter{display:flex;min-width:150px;max-width:100%;align-items:center}
-.host-group-filter select,.host-page-size select{min-height:32px;max-width:100%;padding:4px 28px 4px 10px;border:1px solid var(--edo-border);border-radius:6px;background:var(--edo-surface);color:var(--edo-text);font:inherit;font-size:13px}
+.host-group-filter select{min-height:32px;max-width:100%;padding:4px 28px 4px 10px;border:1px solid var(--edo-border);border-radius:6px;background:var(--edo-surface);color:var(--edo-text);font:inherit;font-size:13px}
 .host-group-filter select{width:100%}
-.host-group-filter select:focus-visible,.host-page-size select:focus-visible{outline:2px solid var(--edo-primary);outline-offset:2px}
-.host-page-size{display:flex;justify-content:flex-end;align-items:center;gap:10px;padding:0 16px 14px;color:var(--edo-muted);font-size:12px}
+.host-group-filter select:focus-visible{outline:2px solid var(--edo-primary);outline-offset:2px}
 .host-table :deep(.ant-table-thead>tr>th){background:var(--edo-surface-soft);color:var(--edo-text);border-right:1px solid var(--edo-border)}
 .host-table :deep(.ant-table-tbody>tr>td){border-right:1px solid var(--edo-border)}
 .host-table :deep(.ant-table-tbody>tr:last-child>td){border-bottom:1px solid var(--edo-border)}

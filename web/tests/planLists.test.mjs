@@ -16,7 +16,7 @@ function loadModule(source, modules) {
   return module.exports
 }
 
-const resourceList = loadModule(readFileSync(new URL('../src/utils/resourceList.ts', import.meta.url), 'utf8'), { vue, 'vue-i18n': i18n })
+const resourceList = loadFrontend('../src/utils/resourceList.ts', { vue })
 const records = () => Array.from({ length: 25 }, (_, i) => ({ id: `plan-${i + 1}` }))
 
 function listHarness(t, requested = '') {

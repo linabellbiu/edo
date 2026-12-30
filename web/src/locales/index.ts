@@ -23,7 +23,8 @@ import { deploymentResourcesZh, deploymentResourcesEn } from './deploymentResour
 
 export const messages = {
   'zh-CN': {
-    auditPagination: { label: '审计日志分页', count: '本页 {count} 条', page: '第 {page} 页', previous: '上一页', next: '下一页' },
+    auditPagination: { label: '审计日志分页', denied: '当前身份无法读取审计日志，请重新登录或联系管理员。', failed: '审计日志加载失败，请重试。' },
+    pagination: { label: '列表分页', page: '第 {page} 页', size: '每页条数', perPage: '{size} 条/页' },
     dockerUpdate: {
       force: '强制更新', forceHelp: '旧容器在 10 秒内未正常退出时，允许 Docker 强制停止。关闭后只等待正常退出。仅对内置更新生效。',
       command: '自定义更新命令', help: '更新命令变量和示例', placeholder: '部署前执行，留空由 EDO 自动更新',
@@ -347,7 +348,8 @@ export const messages = {
     },
   },
   'en-US': {
-    auditPagination: { label: 'Audit log pagination', count: 'Showing {count}', page: 'Page {page}', previous: 'Previous page', next: 'Next page' },
+    auditPagination: { label: 'Audit log pagination', denied: 'You cannot view audit logs. Sign in again or contact your administrator.', failed: 'Could not load the audit logs. Try again.' },
+    pagination: { label: 'Pagination', page: 'Page {page}', size: 'Rows per page', perPage: '{size} / page' },
     dockerUpdate: {
       force: 'Force update', forceHelp: 'Allow Docker to force-stop the old container after 10 seconds. Turn off for graceful shutdown only. Applies to built-in updates.',
       command: 'Custom update command', help: 'Update variables and example', placeholder: 'Runs before deployment. Leave empty for automatic updates.',

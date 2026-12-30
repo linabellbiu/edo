@@ -37,6 +37,7 @@ function formHarness({ section = 'applications', repositoryCreate = true, creden
     },
   }
   const modules = {
+    '@/composables/usePageSizePreference': { usePageSizePreference() {} },
     '@/utils/applicationProject': applicationProject,
     vue: { ...vue, onMounted() {}, onBeforeUnmount() {}, watch() {} },
     'vue-router': { useRoute: () => ({ query: {} }), useRouter: () => ({ push: path => navigation.push(path) }) },

@@ -5,9 +5,10 @@ import { test } from 'node:test'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as vue from 'vue'
+import { loadFrontend } from './acceptanceHarness.mjs'
+import * as pagination from '../src/utils/pagination.ts'
 
 const source = readFileSync(new URL('../src/components/ReleasePlanWorkspace.vue', import.meta.url), 'utf8')
-const resourceListSource = readFileSync(new URL('../src/utils/resourceList.ts', import.meta.url), 'utf8')
 const transpile = value => ts.transpileModule(value, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText
 const script = compileScript(parse(source).descriptor, { id: 'release-edit-handoff', inlineTemplate: true }).content
 const output = transpile(script)
@@ -16,17 +17,15 @@ const detail = { props: ['open', 'title'], setup: (props, { slots }) => () => pr
   ? vue.h('section', { 'data-detail': props.title }, [slots.actions?.(), slots.default?.()]) : null }
 const actions = { setup: (_, { slots }) => () => vue.h('div', [slots.default?.(), vue.h('menu', slots.more?.())]) }
 const i18n = { useI18n: () => ({ t: key => key, locale: vue.ref('zh-CN') }) }
-const resourceModule = { exports: {} }
-new Function('require', 'module', 'exports', transpile(resourceListSource))(name => {
-  assert.ok(['vue', 'vue-i18n'].includes(name), `未登记的列表状态依赖 ${name}`)
-  return name === 'vue' ? vue : i18n
-}, resourceModule, resourceModule.exports)
+const resourceList = loadFrontend('../src/utils/resourceList.ts', { vue })
 let lastListState
 const modules = {
   vue, 'vue-i18n': i18n, 'ant-design-vue': { Empty: { PRESENTED_IMAGE_SIMPLE: 'simple' } },
   'lucide-vue-next': Object.fromEntries(['Boxes', 'ChevronRight', 'Clock3', 'GitBranch', 'GitCommit', 'ListChecks', 'Pencil', 'Play', 'Plus', 'Power', 'PowerOff', 'Route', 'TerminalSquare', 'Trash2'].map(name => [name, pass('i')])),
   '@/utils/time': { formatDateTime: value => value || '', formatRelativeTime: value => value || '' },
-  '@/utils/resourceList': { useResourceList: (...args) => { lastListState = resourceModule.exports.useResourceList(...args); return lastListState } },
+  '@/utils/resourceList': { useResourceList: (...args) => { lastListState = resourceList.useResourceList(...args); return lastListState } },
+  '@/utils/pagination': pagination,
+  '@/components/EdoPagination.vue': { __esModule: true, default: pass('nav') },
   '@/components/PageToolbar.vue': { __esModule: true, default: pass('div') },
   '@/components/ResourceDetailDrawer.vue': { __esModule: true, default: detail },
   '@/components/ResourceRowActions.vue': { __esModule: true, default: actions },
@@ -60,15 +59,15 @@ function harness() {
     canUpdate: true, canCreate: false, canExecute: false, canDelete: false, executingPlanIds: [], mutatingPlanID: '',
   })
   const events = [], editor = vue.ref(null), rootNode = element('root')
-  let table, listState
+  let listState
   const find = (predicate, node = rootNode) => [...(predicate(node) ? [node] : []), ...node.children.flatMap(child => find(predicate, child))]
   const text = node => node.text + node.children.map(text).join('')
   const app = renderer.createApp({ setup: () => () => vue.h('main', [
     vue.h(component, { ...props, onEdit: id => { events.push({ id, detailOpenOnEmit: listState.detailOpen.value }); editor.value = id } }),
     editor.value ? vue.h('section', { 'data-editor': editor.value }) : null,
   ]) })
-  app.component('a-table', { props: ['columns', 'dataSource', 'pagination'], setup: (p, { attrs, slots }) => {
-    table = { props: p, attrs }
+  app.component('a-table', { props: ['columns', 'dataSource', 'pagination'], setup: (p, { slots }) => {
+    assert.equal(p.pagination, false)
     return () => vue.h('table', p.dataSource.map(record => vue.h('tr', { 'data-plan': record.id }, p.columns.map(column => vue.h('td', slots.bodyCell({ column, record }))))))
   } })
   for (const [name, tag] of [['a-button', 'button'], ['a-menu-item', 'button'], ['a-tooltip', 'span'], ['a-menu-divider', 'hr'], ['a-popconfirm', 'div'], ['a-empty', 'span'], ['a-skeleton', 'div']]) app.component(name, pass(tag))
@@ -76,6 +75,7 @@ function harness() {
   listState = lastListState
   const one = predicate => { const nodes = find(predicate); assert.equal(nodes.length, 1); return nodes[0] }
   const click = async node => { node.props.onClick(); await vue.nextTick() }
+  const pager = () => one(node => node.tag === 'nav').props
   const row = id => one(node => node.props['data-plan'] === id)
   const rowButton = (id, label) => { const nodes = find(node => node.tag === 'button' && text(node) === label, row(id)); assert.equal(nodes.length, 1); return nodes[0] }
   const toolbarEdit = () => one(node => node.tag === 'button' && text(node) === 'releasePlan.actions.edit' && node.parent?.props['data-detail'])
@@ -83,8 +83,8 @@ function harness() {
     details: () => find(node => Boolean(node.props['data-detail'])).length,
     editors: () => find(node => Boolean(node.props['data-editor'])).length,
     selected: () => listState.detailID.value,
-    page: () => table.props.pagination.current,
-    changePage: async () => { table.attrs.onChange({ current: 2, pageSize: 10 }); await vue.nextTick() },
+    page: () => pager().current,
+    changePage: async (current = 2, pageSize = 10) => { pager().onChange(current, pageSize); await vue.nextTick() },
     stop: () => app.unmount() }
 }
 
@@ -114,6 +114,7 @@ test('真实行编辑菜单共用交接，旧回调只发送准确UUID并保留�
 
 for (const entry of ['toolbar', 'menu']) for (const reason of ['revoked', 'removed', 'pending', 'running', 'executing', 'mutating']) test(`真实${entry}旧编辑回调在${reason}后不得emit`, async t => {
   const h = harness(); t.after(h.stop)
+  await h.changePage()
   await h.click(h.rowButton('p11', 'Plan 11'))
   const button = () => entry === 'toolbar' ? h.toolbarEdit() : h.rowButton('p11', 'releasePlan.actions.edit')
   const callback = button().props.onClick

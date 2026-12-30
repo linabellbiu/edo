@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as vue from 'vue'
-import { componentHarness } from './acceptanceHarness.mjs'
+import { componentHarness, resourcePaginationModules } from './acceptanceHarness.mjs'
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 function compile(descriptor, modules = {}) {
@@ -20,6 +20,7 @@ function compile(descriptor, modules = {}) {
 }
 const ResourceDetailDrawer = compile(parse(read('../src/components/ResourceDetailDrawer.vue')).descriptor)
 const ResourceTable = compile(parse(read('../src/components/ResourceTable.vue')).descriptor, {
+  ...resourcePaginationModules(),
   'vue-i18n': { useI18n: () => ({ t: key => key }) },
   '@/components/ResourceDetailDrawer.vue': { __esModule: true, default: ResourceDetailDrawer },
   '@/directives/copyFullText': { vCopyFullText: {}, selectAndCopyFullText: () => false },
@@ -58,6 +59,7 @@ function mount(t, view, row, options = {}) {
   else h.state.audits.value = [row]
   const root = node('root'), app = renderer.createApp({ setup: () => ({ ...h.state }), render: rendered.exports.render })
   app.component('ResourceTable', ResourceTable)
+  app.component('EdoPagination', () => null)
   app.component('MoreHorizontal', () => vue.h('svg'))
   for (const name of ['a-spin', 'a-tag', 'a-tooltip', 'a-button', 'a-pagination', 'a-empty', 'a-alert', 'a-space', 'a-dropdown', 'a-menu', 'a-menu-item', 'a-menu-divider']) app.component(name, { inheritAttrs: false, setup: (_props, { attrs, slots }) => () => vue.h(name === 'a-button' ? 'button' : 'span', attrs, slots.default?.()) })
   app.component('a-drawer', { props: ['open', 'title'], emits: ['update:open'], setup: (props, { slots, emit }) => () => props.open ? vue.h('aside', [vue.h('button', { onClick: () => emit('update:open', false) }, '关闭详情'), props.title, slots.default?.()]) : null })

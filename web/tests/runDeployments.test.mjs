@@ -1,3 +1,4 @@
+import * as pagination from '../src/utils/pagination.ts'
 import {runFilterModule} from './pipelineRunTestHarness.mjs'
 import * as applicationProject from '../src/utils/applicationProject.ts'
 import assert from 'node:assert/strict'
@@ -32,6 +33,8 @@ function harness(t, records = [run('failed-run')]) {
     return Promise.resolve({ data: { applications: [...state.applications.value], pipeline_runs: serverRuns, deployments: [], deployment_plans: [], repositories: [], credentials: [], build_plans: [], image_registries: [], release_plans: [], workflow_templates: [] } })
   } }
   const modules = {
+    '@/composables/usePageSizePreference': { usePageSizePreference() {} },
+    '@/utils/pagination': pagination,
     '@/utils/applicationProject': applicationProject,
     vue: { ...vue, onMounted() {}, onBeforeUnmount: callback => destructors.push(callback) },
     'vue-router': { useRoute: () => route, useRouter: () => ({ replace: async value => { route.query = value.query } }) },
