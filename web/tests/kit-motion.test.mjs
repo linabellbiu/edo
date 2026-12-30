@@ -176,6 +176,95 @@ test('打开面板先原地抬头、屈膝，再跃上最新的右上沿，全�
   assert.equal(h.frames.size + h.timers.size, 0)
 })
 
+test('收起时留在上沿压低重心，蹬起后俯身回到按钮，先探爪再落稳', async t => {
+  const h = harness(t), button = h.xy()
+  await h.panel(true)
+  h.advance(1900)
+  const start = h.xy()
+  await h.panel(false)
+  h.syncPosition()
+  h.advance(190)
+  assert.deepEqual(h.xy(), start)
+  assert.equal(h.pose.value, 'crouch')
+  assert.equal(h.style.value.pointerEvents, 'none')
+  h.advance(120)
+  assert.equal(h.pose.value, 'jump')
+  assert.ok(h.xy()[1] < start[1] - 16 && h.flight.value.upright > 0)
+  h.advance(470)
+  assert.ok(h.xy()[1] > start[1] && h.xy()[1] < button[1])
+  assert.ok(h.flight.value.dive > .8 && !h.flight.value.brace)
+  assert.ok(h.trail.value.length)
+  assert.equal(h.style.value.pointerEvents, 'none')
+  h.advance(225)
+  assert.ok(h.flight.value.brace > .5)
+  h.advance(120)
+  assert.deepEqual(h.xy(), button)
+  assert.equal(h.pose.value, 'land')
+  assert.equal(h.style.value.pointerEvents, undefined)
+  assert.equal(h.trail.value.length, 0)
+  h.advance(350)
+  assert.equal(h.pose.value, 'idle')
+  assert.equal(h.frames.size + h.timers.size, 0)
+})
+
+test('收起时靠近屏幕顶部也能起跳，入口移动后在空中转向，不在落地帧跳位', async t => {
+  const h = harness(t)
+  await h.panel(true)
+  h.options.home.value.top = 84
+  h.advance(1900)
+  assert.equal(h.xy()[1], 12)
+  await h.panel(false)
+  h.launcher.left = 720
+  h.advance(290)
+  assert.ok(h.xy()[0] < 796 && h.xy()[1] >= 6 && h.xy()[1] < 12)
+  const turning = h.xy()
+  for (let i = 1; i <= 8; i++) {
+    h.launcher.left -= 75
+    h.launcher.top -= 30
+    h.syncPosition()
+    h.frame()
+    assert.equal(h.pose.value, 'jump')
+  }
+  assert.ok(h.xy()[0] < turning[0] - 35)
+  let previous = h.xy()
+  for (let i = 0; i < 60 && h.pose.value === 'jump'; i++) {
+    h.advance(16)
+    const [x, y] = h.xy()
+    assert.ok(Math.hypot(x - previous[0], y - previous[1]) < 45)
+    previous = [x, y]
+  }
+  assert.deepEqual(h.xy(), [130, 388])
+  assert.equal(h.pose.value, 'land')
+  h.advance(350)
+  assert.equal(h.pose.value, 'idle')
+  assert.equal(h.frames.size + h.timers.size, 0)
+})
+
+test('回跳中重新展开直接转向面板，减少动态会立即结束当前归位', async t => {
+  const h = harness(t)
+  await h.panel(true)
+  h.advance(1900)
+  const panel = h.xy()
+  await h.panel(false)
+  h.advance(850)
+  const airborne = h.xy()
+  await h.panel(true)
+  assert.equal(h.pose.value, 'jump')
+  assert.deepEqual(h.xy(), airborne)
+  h.advance(80)
+  assert.ok(h.xy()[1] < airborne[1])
+  h.advance(1200)
+  assert.deepEqual(h.xy(), panel)
+  assert.equal(h.frames.size + h.timers.size, 0)
+  await h.panel(false)
+  h.advance(400)
+  h.options.reduced.value = true
+  await vue.nextTick()
+  assert.deepEqual(h.xy(), [860, 628])
+  assert.equal(h.style.value.pointerEvents, undefined)
+  assert.equal(h.frames.size + h.timers.size, 0)
+})
+
 test('手持左右换向有惯性，停手后回摆衰减，抓取偏移不变且静止后停止绘制', t => {
   const h = harness(t)
   h.pointer('pointerdown', 900, 664)
@@ -837,6 +926,7 @@ test('胶囊与窗口在手机、键盘弹出和内容高度变化时为狐狸�
   assert.equal(style().bottom, '436px')
   // 按钮中心在 (58, 98)，相对面板左上角始终是 (46, 14)。
   assert.equal(style()['--kit-origin'], '46px calc(100% - 266px)')
+  assert.ok(parseFloat(style()['--kit-exit-y']) < 0)
   assert.equal(dock.launcherStyle.value.visibility, 'hidden')
   dock.dialog.value.offsetHeight = 420
   h.observers.at(-1).fire()

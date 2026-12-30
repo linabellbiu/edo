@@ -27,7 +27,8 @@ const dragging = computed(() => !!pet.value?.dragging)
 const panel = ref<InstanceType<typeof AssistantPanel>>()
 const expanded = computed(() => props.open || props.settings)
 const revealed = ref(false), animateOpen = ref(false)
-const pinned = computed(() => revealed.value && !!dialog.value)
+const panelVisible = ref(false), viewSettings = ref(props.settings)
+const pinned = computed(() => revealed.value && panelVisible.value && !!dialog.value)
 const home = computed(() => pinned.value ? dialog.value : launcher.value)
 const page = computed(() => pageTip(route.path, route.query))
 const title = computed(() => {
@@ -199,6 +200,15 @@ function minimize() {
   emit('minimize')
   void nextTick(() => launcher.value?.focus({ preventScroll: true }))
 }
+function enterPanel() {
+  // v-show 在更新后的钩子里恢复布局，过早切换落点会量到零高度。
+  panelVisible.value = revealed.value
+}
+function leavePanel(element: Element) {
+  panelVisible.value = false
+  // 关闭时 Vue 会先卸载会话，退场中的旧节点也要立即让出焦点和点击。
+  element.setAttribute('inert', '')
+}
 function close() {
   if (props.settings && props.open) { emit('back'); return }
   prompt.value = ''; busy.value = false
@@ -224,12 +234,15 @@ watch([page, shown], () => {
 }, { immediate: true })
 watch(() => props.signal, notify, { immediate: true })
 watch(dragging, value => { if (value) dismiss() })
-watch(expanded, value => {
-  if (!value) return
+watch([expanded, () => props.settings], ([open, settings], [wasOpen]) => {
+  // 收起时沿用当前内容和高度，避免设置先切回对话、上沿从脚下跳开。
+  if (!open) return
+  viewSettings.value = settings
+  if (wasOpen) return
   manual.value = undefined
   dismiss()
 }, { immediate: true })
-watch(revealed, visible => {
+watch(pinned, visible => {
   if (!visible) return
   dialog.value?.focus({ preventScroll: true })
   if (!props.settings) panel.value?.focusInput()
@@ -270,38 +283,40 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="kit-root" :style="{ '--fox-height': height + 'px' }" :class="{ 'kit-enter': animateOpen }">
+  <div class="kit-root" :style="{ '--fox-height': height + 'px' }" :class="{ 'kit-enter': animateOpen, 'kit-still': reduced }">
     <button v-if="enabled" ref="launcher" class="kit-launcher" type="button"
       :style="[launcherStyle, modelAdvice && current && shown ? { visibility: 'hidden' } : {}]"
       :aria-expanded="revealed" :inert="expanded" aria-label="Ask Kit" :aria-controls="expanded ? 'edo-assistant-dialog' : undefined"
       @pointerdown="onLauncherDown" @click="onLauncherClick" @contextmenu.prevent="emit('preferences')">
       <MessageCircleMore :size="16" />Ask Kit
     </button>
-    <!-- 外层只负责定位，避免面板的进场变换改变狐狸测到的落点。 -->
-    <section v-if="expanded || initialized" v-show="revealed" id="edo-assistant-dialog" ref="dialog" :style="dialogStyle"
-      class="kit-dialog" role="dialog" aria-modal="false" :aria-label="settings ? t('kit.prefs') : 'Ask Kit'" tabindex="-1" @keydown.esc.stop.prevent="minimize">
-      <div class="kit-surface">
-        <header>
-          <div><strong>{{ settings ? t('kit.prefs') : 'Ask Kit' }}</strong>
-            <small>{{ settings ? t('kit.personal') : title }}</small>
-          </div>
-          <template v-if="!settings && initialized && panel">
-            <button type="button" :title="t('assistant.capabilities')" :aria-label="t('assistant.capabilities')" @click="panel.showCapabilities()"><ShieldCheck /></button>
-            <button type="button" :title="t('kit.history')" :aria-label="t('kit.history')" :aria-pressed="panel.historyOpen" @click="panel.historyOpen = !panel.historyOpen"><History /></button>
-          </template>
-          <button v-if="!settings || enabled" type="button" :title="t(settings ? 'kit.chat' : 'kit.prefs')" :aria-label="t(settings ? 'kit.chat' : 'kit.prefs')" :aria-pressed="settings" @click="togglePreferences"><SlidersHorizontal /></button>
-          <button v-if="!settings && initialized" type="button" :title="t('assistant.minimize')" :aria-label="t('assistant.minimize')" @click="minimize"><Minus /></button>
-          <button type="button" :title="t(settings ? 'assistant.close' : 'kit.closeChat')" :aria-label="t(settings ? 'assistant.close' : 'kit.closeChat')" @click="close"><X /></button>
-        </header>
-        <a-spin v-if="!settings && !panel" class="kit-initial" />
-        <KitSettings v-if="settings" :model-value="prefs" :enabled="enabled" :pages="memory.pages.length" :tours="memory.tours"
-          @toggle="emit('toggle', $event)" @clear="clear" @reset="reset(); resetPosition(); goHome()" @close="minimize" />
-        <AssistantPanel v-if="initialized || open" v-show="!settings" ref="panel" compact :hidden="!open || settings" :service="service"
-          :setup-hint="setupHint ? t('kit.' + setupHint) : ''" :can-setup="canSetup" @setup="setupModel"
-          :page="context" :prompt="prompt" :resume="resume" :builder-page="['Build','Pipelines','Runs','Settings'].includes(page)"
-          @consumed="prompt = ''" @busy="busy = $event" @guide="guide" @manual="startManual" />
-      </div>
-    </section>
+    <!-- 最小化保留对话，关闭直接卸载。只变换内层，狐狸始终按外层的真实位置落脚。 -->
+    <Transition name="kit-panel" :css="!reduced" @enter="enterPanel" @before-leave="leavePanel" @after-leave="viewSettings = settings">
+      <section v-if="expanded || initialized" v-show="revealed" :inert="!revealed" id="edo-assistant-dialog" ref="dialog" :style="dialogStyle"
+        class="kit-dialog" role="dialog" aria-modal="false" :aria-label="viewSettings ? t('kit.prefs') : 'Ask Kit'" tabindex="-1" @keydown.esc.stop.prevent="minimize">
+        <div class="kit-surface">
+          <header>
+            <div><strong>{{ viewSettings ? t('kit.prefs') : 'Ask Kit' }}</strong>
+              <small>{{ viewSettings ? t('kit.personal') : title }}</small>
+            </div>
+            <template v-if="!viewSettings && initialized && panel">
+              <button type="button" :title="t('assistant.capabilities')" :aria-label="t('assistant.capabilities')" @click="panel.showCapabilities()"><ShieldCheck /></button>
+              <button type="button" :title="t('kit.history')" :aria-label="t('kit.history')" :aria-pressed="panel.historyOpen" @click="panel.historyOpen = !panel.historyOpen"><History /></button>
+            </template>
+            <button v-if="!viewSettings || enabled" type="button" :title="t(viewSettings ? 'kit.chat' : 'kit.prefs')" :aria-label="t(viewSettings ? 'kit.chat' : 'kit.prefs')" :aria-pressed="viewSettings" @click="togglePreferences"><SlidersHorizontal /></button>
+            <button v-if="!viewSettings && initialized" type="button" :title="t('assistant.minimize')" :aria-label="t('assistant.minimize')" @click="minimize"><Minus /></button>
+            <button type="button" :title="t(viewSettings ? 'assistant.close' : 'kit.closeChat')" :aria-label="t(viewSettings ? 'assistant.close' : 'kit.closeChat')" @click="close"><X /></button>
+          </header>
+          <a-spin v-if="!viewSettings && !panel" class="kit-initial" />
+          <KitSettings v-if="viewSettings" :model-value="prefs" :enabled="enabled" :pages="memory.pages.length" :tours="memory.tours"
+            @toggle="emit('toggle', $event)" @clear="clear" @reset="reset(); resetPosition(); goHome()" @close="minimize" />
+          <AssistantPanel v-if="initialized || open" v-show="!viewSettings" ref="panel" compact :hidden="!open || viewSettings" :service="service"
+            :setup-hint="setupHint ? t('kit.' + setupHint) : ''" :can-setup="canSetup" @setup="setupModel"
+            :page="context" :prompt="prompt" :resume="resume" :builder-page="['Build','Pipelines','Runs','Settings'].includes(page)"
+            @consumed="prompt = ''" @busy="busy = $event" @guide="guide" @manual="startManual" />
+        </div>
+      </section>
+    </Transition>
     <KitPet v-if="shown" ref="pet" :anchor="home" :pinned="pinned" :end-inset="pinned ? 64 : undefined"
       :get-perches="getPerches" :reset-key="page" :height="height" :reduced="reduced" :seasonal="prefs.seasonal"
       :sleep="prefs.sleep && !busy && !advice" :dodge="prefs.dodge && !advice" :flying="prefs.flying"
@@ -334,11 +349,17 @@ header button svg{width:16px;height:16px}
 header button:hover,header button[aria-pressed=true]{color:var(--kit-ink);background:var(--edo-surface-soft)}
 button:focus-visible{outline:2px solid var(--kit-ink);outline-offset:2px}
 .kit-enter .kit-launcher[aria-expanded=true]{opacity:0;transition:opacity .18s ease-out,visibility .18s}
-.kit-enter .kit-surface{animation:kit-open .32s cubic-bezier(.23,1,.32,1)}
+.kit-root:not(.kit-still) .kit-launcher[aria-expanded=false]{transition:opacity .2s ease-out}
+.kit-panel-enter-active{--kit-transition:.32s cubic-bezier(.23,1,.32,1)}
+.kit-panel-leave-active{--kit-transition:.22s cubic-bezier(.55,0,.85,.45);pointer-events:none}
+.kit-panel-enter-active,.kit-panel-leave-active{transition:opacity var(--kit-transition)}
+.kit-panel-enter-active .kit-surface,.kit-panel-leave-active .kit-surface{transition:transform var(--kit-transition)}
+.kit-panel-enter-from,.kit-panel-leave-to{opacity:0}
+.kit-panel-enter-from .kit-surface,.kit-panel-leave-to .kit-surface{transform:translateY(var(--kit-exit-y)) scale(.98)}
+.kit-still .kit-dialog,.kit-still .kit-surface{transition:none}
 .kit-enter .kit-surface :deep(.kit-choices button){animation:kit-choice .3s ease-out backwards}
 .kit-enter .kit-surface :deep(.kit-choices button:nth-child(2)){animation-delay:40ms}
 .kit-enter .kit-surface :deep(.kit-choices button:nth-child(3)){animation-delay:80ms}
 .kit-enter .kit-surface :deep(.kit-choices button:nth-child(4)){animation-delay:120ms}
-@keyframes kit-open{from{opacity:0;transform:translateY(12px) scale(.98)}}
 @keyframes kit-choice{from{opacity:0;transform:translateY(5px)}}
 </style>

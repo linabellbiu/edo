@@ -58,6 +58,9 @@ test('首次展开等对话内容就绪后才切换停靠点，刷新与切换�
   assert.equal(state.revealed.value, false)
   state.panel.value.loading = false
   await vue.nextTick()
+  assert.equal(state.home.value, state.launcher.value)
+  state.enterPanel()
+  await vue.nextTick()
   assert.equal(state.home.value, state.dialog.value)
   assert.equal(state.animateOpen.value, true)
   assert.equal(timers.size, 0)
@@ -71,6 +74,44 @@ test('首次展开等对话内容就绪后才切换停靠点，刷新与切换�
   await vue.nextTick()
   assert.equal(state.animateOpen.value, false)
   assert.equal(focused, 1)
+})
+
+test('收起立即切回按钮并让退场窗口失去交互，重开要等窗口恢复布局', async t => {
+  const { state, props, timers } = dock(t)
+  const attrs = new Map()
+  state.launcher.value = { name: 'launcher' }
+  state.dialog.value = { focus() {}, setAttribute: (key, value) => attrs.set(key, value) }
+  state.panel.value = { loading: false, focusInput() {} }
+  props.open = props.initialized = true
+  await vue.nextTick()
+  state.enterPanel()
+  assert.equal(state.pinned.value, true)
+  props.open = false
+  await vue.nextTick()
+  state.leavePanel(state.dialog.value)
+  assert.ok(attrs.has('inert'))
+  assert.equal(state.home.value, state.launcher.value)
+  assert.equal(state.animateOpen.value, false)
+  assert.equal(timers.size, 0)
+  props.open = true
+  await vue.nextTick()
+  assert.equal(state.home.value, state.launcher.value)
+  state.enterPanel()
+  assert.equal(state.home.value, state.dialog.value)
+})
+
+test('从设置收起时保持当前内容，退场期间重新打开对话则立即切回', async t => {
+  const { state, props } = dock(t)
+  props.open = props.initialized = props.settings = true
+  await vue.nextTick()
+  state.enterPanel()
+  props.open = props.settings = false
+  await vue.nextTick()
+  assert.equal(state.revealed.value, false)
+  assert.equal(state.viewSettings.value, true)
+  props.open = true
+  await vue.nextTick()
+  assert.equal(state.viewSettings.value, false)
 })
 
 test('慢加载时可提前收起，重开超时显示等待界面，减少动态时直接定位', async t => {

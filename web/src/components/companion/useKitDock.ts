@@ -77,11 +77,13 @@ export function useKitDock(options: DockOptions) {
     const limit = v.top + v.height - 12
     const top = v.top + options.height.value + 12
     const bottom = clamp(a.y + button.value.height, Math.min(top + panel.value.height, limit), limit)
+    const originFromBottom = bottom - a.y - button.value.height / 2
     return {
       position: 'fixed', left: left + 'px',
       bottom: (v.layoutHeight - bottom) + 'px',
       // 拖到屏幕上方时面板会向下让位，展开中心仍跟随按钮。
-      '--kit-origin': `${center - left}px calc(100% - ${bottom - a.y - button.value.height / 2}px)`,
+      '--kit-origin': `${center - left}px calc(100% - ${originFromBottom}px)`,
+      '--kit-exit-y': clamp((panel.value.height / 2 - originFromBottom) * .08, -12, 12) + 'px',
       // 部分手机弹出键盘后只有可视视口变矮，vh 不变。
       maxHeight: v.height < v.layoutHeight - 1 ? Math.max(0, limit - top) + 'px' : undefined,
     }

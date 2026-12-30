@@ -26,17 +26,36 @@ const streaks = [
 ]
 type Perch = { kind: 'home' } | { kind: 'floor'; x: number } |
   { kind: 'edge'; element: HTMLElement; ratio: number; guide?: boolean }
+type Journey = { fallSeconds?: number; dropped?: boolean; returningHome?: 'jump' | 'unpin' | 'redirect' }
 const home: Perch = { kind: 'home' }
 const gravity = 2800
 const sleepDelay = 75_000
 const controls = 'a,button,input,select,textarea,[role="button"],[role="menuitem"],[contenteditable="true"]'
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(n, hi))
 
+function jumpPath(from: Point, to: Point, height: number, distance: number, { fallSeconds, returningHome }: Journey) {
+  if (fallSeconds !== undefined) return { duration: 1000 * fallSeconds, lift: gravity * fallSeconds ** 2 / 8 }
+  const dy = to.y - from.y
+  // 用距顶点的两段高度反求抛物线系数，避免落差大时没有蹬起，或在屏幕上沿被截平。
+  const arc = (up: number, down: number) => (Math.sqrt(up) + Math.sqrt(down)) ** 2 / 4
+  if (returningHome === 'unpin') {
+    const headroom = Math.max(0, Math.min(from.y, to.y) - 6)
+    const rise = Math.min(height * .56, distance * .24, headroom)
+    return { duration: clamp(390 + 18 * Math.sqrt(distance), 440, 860), lift: arc(rise, rise + Math.abs(dy)) }
+  }
+  const ceiling = arc(from.y, to.y)
+  if (returningHome === 'jump') {
+    return { duration: clamp(480 + distance * .44, 540, 850), lift: Math.min(ceiling, Math.max(90, -dy * .46), 34 + distance * .4) }
+  }
+  const lift = returningHome === 'redirect' ? Math.abs(dy) * .12 : Math.min(ceiling, 145, 34 + distance * .18)
+  return { duration: clamp(210 + distance * .37, 240, 780), lift }
+}
+
 // 和光痕使用同一条抛物线的切线。速度单位为 px/ms，接近顶点时平滑换向。
-export function flightPose(dx: number, dy: number, lift: number, duration: number, t: number): FoxFlight {
+export function flightPose(dx: number, dy: number, lift: number, duration: number, t: number, elapsed = t): FoxFlight {
   const vy = (dy - 4 * lift * (1 - 2 * t)) / duration
   const slope = vy / Math.hypot(dx / duration, vy, .24)
-  const reach = clamp(1 - (1 - t) * duration / Math.min(132, duration * .32), 0, 1)
+  const reach = clamp(1 - (1 - elapsed) * duration / Math.min(132, duration * .32), 0, 1)
   return { upright: Math.max(0, -slope), dive: Math.max(0, slope), brace: reach * reach * (3 - 2 * reach) }
 }
 
@@ -60,6 +79,7 @@ export function useKitMotion(options: Options) {
   const floorY = () => Math.max(0, window.innerHeight - height - 6)
   let perch: Perch = home, active = false, ignoreClick = false, sleepy = false
   let motion = 0, layout = 0, reaction = 0, dodge = 0, sleep = 0, petActiveUntil = 0
+  let checkLanding = false
   let returnTimer = 0, hoverX = 0, hoverY = 0
   let resize: ResizeObserver | undefined, changes: MutationObserver | undefined
   let cancelPress: (() => void) | undefined
@@ -115,7 +135,11 @@ export function useKitMotion(options: Options) {
   }
 
   function syncPosition() {
-    if (!active || cancelPress || motion) return
+    if (!active || cancelPress) return
+    if (motion) {
+      checkLanding = returning.value && pose.value === 'jump'
+      return
+    }
     width = options.pet.value?.offsetWidth || width
     height = options.pet.value?.offsetHeight || height
     const p = point(perch)
@@ -172,6 +196,7 @@ export function useKitMotion(options: Options) {
   function stopMotion() {
     cancelAnimationFrame(motion)
     motion = 0
+    checkLanding = false
     trail.value = []
     scale.value = 1
     swing.value = 0
@@ -182,10 +207,10 @@ export function useKitMotion(options: Options) {
     clearTimeout(returnTimer)
   }
 
-  function travel(target: Perch, journey: { fallSeconds?: number; dropped?: boolean; returningHome?: boolean } = {}) {
+  function travel(target: Perch, journey: Journey = {}, destination?: Point) {
     if (!active || cancelPress) return
-    const { fallSeconds, dropped, returningHome = false } = journey
-    const from = position.value, to = point(target)
+    const { dropped, returningHome } = journey
+    const from = position.value, to = destination ?? point(target)
     if (!to) return
     stopMotion()
     perch = target
@@ -194,20 +219,15 @@ export function useKitMotion(options: Options) {
     const distance = from ? Math.hypot(to.x - from.x, to.y - from.y) : 0
     function settle() {
       rest()
-      if (dropped) returnTimer = window.setTimeout(() => prepareJump(false), 360)
+      if (dropped) returnTimer = window.setTimeout(() => prepareJump('return'), 360)
     }
     if (!from || options.reduced.value || distance < 3) { place(to); settle(); return }
-    returning.value = returningHome
+    returning.value = !!returningHome
     const dx = to.x - from.x, dy = to.y - from.y
     if (Math.abs(dx) > 2) facing.value = dx < 0 ? 'left' : 'right'
     const hide = options.flying?.value === false
     pose.value = hide ? 'hide' : 'jump'
-    const duration = hide ? 280 : returningHome ? clamp(480 + distance * .44, 540, 850) :
-      fallSeconds !== undefined ? 1000 * fallSeconds : clamp(210 + distance * .37, 240, 780)
-    // 限制抛物线的最高点，避免在顶栏附近跳跃时沿屏幕上边缘滑行。
-    const ceiling = (Math.sqrt(from.y) + Math.sqrt(to.y)) ** 2 / 4
-    const arc = returningHome ? Math.min(Math.max(90, -dy * .46), 34 + distance * .4) : Math.min(145, 34 + distance * .18)
-    const lift = fallSeconds !== undefined ? gravity * fallSeconds ** 2 / 8 : Math.min(ceiling, arc)
+    const { duration, lift } = hide ? { duration: 280, lift: 0 } : jumpPath(from, to, height, distance, journey)
     if (!hide) flight.value = flightPose(dx, dy, lift, duration, 0)
     const at = (t: number) => ({
       x: from.x + dx * t,
@@ -238,15 +258,22 @@ export function useKitMotion(options: Options) {
     const start = performance.now()
     const frame = (now: number) => {
       const t = clamp((now - start) / duration, 0, 1)
-      if (t < 1) {
+      // 只在布局或落点发生变化时重测。先沿原轨迹走完本帧，持续拖动也不会悬停。
+      const next = checkLanding ? point(home) : undefined
+      checkLanding = false
+      const redirect = next && Math.hypot(next.x - to.x, next.y - to.y) > 1
+      if (t < 1 || redirect) {
         if (hide) {
           place(t < .5 ? from : to)
           scale.value = Math.abs(Math.cos(t * Math.PI))
         } else {
-          const current = at(t)
+          // 收脚前逐渐减速，骨骼和光痕沿同一轨迹，探爪仍按离落地的实际时间。
+          const progress = returningHome === 'unpin' || returningHome === 'redirect' ? t + .85 * t * t * (1 - t) : t
+          const current = at(progress)
           place(current)
-          flight.value = flightPose(dx, dy, lift, duration, t)
-          sampleTrail(t, current)
+          if (redirect) return travel(home, { returningHome: 'redirect' }, next)
+          flight.value = flightPose(dx, dy, lift, duration, progress, t)
+          sampleTrail(progress, current)
         }
         motion = requestAnimationFrame(frame)
         return
@@ -271,27 +298,29 @@ export function useKitMotion(options: Options) {
   function goHome() { travel(home) }
 
   // 原地抬头、屈膝，起跳时再读一次实际落点。等待和归位期间不拦截宿主操作。
-  function prepareJump(released: boolean) {
+  function prepareJump(reason: 'release' | 'return' | 'unpin') {
     if (!active || cancelPress) return
     const dest = point(home), from = position.value
     if (!dest || !from || options.reduced.value || options.flying?.value === false ||
         Math.hypot(dest.x - from.x, dest.y - from.y) < 3) return goHome()
-    const angle = swing.value
+    // 连续开合时从空中转向，不能在半空重复屈膝或等候上一段动作。
+    if (pose.value === 'jump') return travel(home, { returningHome: 'redirect' }, dest)
+    const angle = swing.value, unpin = reason === 'unpin'
     stopMotion()
     perch = home
     observe()
     returning.value = true
-    atHome.value = false
+    atHome.value = unpin
     facing.value = dest.x < from.x ? 'left' : 'right'
-    const start = performance.now(), settle = released ? 265 : 0
-    // 面板展开时先看向上沿，等界面稳定后再蹬地。拖放仍按原节奏落稳、归位。
-    const crouchAt = settle + (!released && options.pinned.value ? 430 : 350)
+    const start = performance.now(), settle = reason === 'release' ? 265 : 0
+    // 离开上沿时直接压低重心。跃上高处前先抬头，拖放仍按原节奏落稳、归位。
+    const crouchAt = unpin ? 0 : settle + (reason === 'return' && options.pinned.value ? 430 : 350)
     function prepare(now: number) {
       const elapsed = Math.max(0, now - start)
       swing.value = elapsed < settle ? angle * (1 - elapsed / settle) ** 3 : 0
       if (elapsed >= crouchAt + 220) {
         motion = 0
-        return travel(home, { returningHome: true })
+        return travel(home, { returningHome: unpin ? 'unpin' : 'jump' })
       }
       pose.value = elapsed < settle ? 'land' : elapsed < crouchAt ? 'lookUp' : 'crouch'
       motion = requestAnimationFrame(prepare)
@@ -310,7 +339,7 @@ export function useKitMotion(options: Options) {
     const nest = options.home.value?.getBoundingClientRect()
     // 拖到锚点上时归位，避免遮住宿主控件。
     if (nest?.width && p.x + width >= nest.left && p.x <= nest.right &&
-        p.y + height >= nest.top - reach && p.y <= nest.bottom) return prepareJump(true)
+        p.y + height >= nest.top - reach && p.y <= nest.bottom) return prepareJump('release')
     let seconds = time(floorY()), nearest = Infinity
     let target: Perch = { kind: 'floor', x: left(seconds) }
     const perches = options.getPerches?.value?.() ?? document.querySelectorAll<HTMLElement>('[data-kit-perch]')
@@ -331,7 +360,7 @@ export function useKitMotion(options: Options) {
       seconds = t
     }
     if (target.kind === 'floor' && nest?.width && target.x + width > nest.left && target.x < nest.right &&
-        floorY() < nest.bottom) return prepareJump(true)
+        floorY() < nest.bottom) return prepareJump('release')
     travel(target, { fallSeconds: seconds || undefined, dropped: true })
   }
 
@@ -370,7 +399,7 @@ export function useKitMotion(options: Options) {
       cancelPress = undefined
       dragging.value = false
       if (ignoreClick && e && position.value) {
-        if (options.pinned.value || options.reduced.value) return prepareJump(true)
+        if (options.pinned.value || options.reduced.value) return prepareJump('release')
         const toss = e.timeStamp - last.timeStamp < 85
         drop(goal, toss ? vx : 0, toss ? vy : 0)
       } else if (options.pinned.value) goHome()
@@ -471,8 +500,11 @@ export function useKitMotion(options: Options) {
     })
   }, { immediate: true, flush: 'post' })
 
-  watch([options.home, options.pinned, () => options.endInset?.value],
-    () => options.pinned.value ? prepareJump(false) : goHome(), { flush: 'post' })
+  watch([options.home, options.pinned, () => options.endInset?.value], ([, pinned], [, wasPinned]) => {
+    if (pinned) prepareJump('return')
+    else if (wasPinned) prepareJump('unpin')
+    else goHome()
+  }, { flush: 'post' })
   if (options.resetKey) watch(options.resetKey, goHome, { flush: 'post' })
   if (options.sleep) watch(options.sleep, wake)
   if (options.dodge) watch(options.dodge, enabled => { if (!enabled) restorePointer() })
