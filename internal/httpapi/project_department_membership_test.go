@@ -404,6 +404,7 @@ func TestProjectDepartmentRevokeClosesStateWebSocket(t *testing.T) {
 	if err := conn.ReadJSON(&event); err != nil || event.Type != "resync" {
 		t.Fatalf("状态订阅未就绪 %v %v", event, err)
 	}
+	subscribeTestResources(t, conn, "applications")
 	assertChanged := func() {
 		t.Helper()
 		f.deps.Realtime.Changed(f.scope(), "applications", "")

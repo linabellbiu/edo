@@ -63,6 +63,7 @@ function harness(t, records = [run('failed-run')]) {
   t.after(() => { destructors.forEach(callback => callback()); scope.stop(); timers.clear() })
   return {
     state, route, props, allowed, requests, pending, errors, timers,
+    scope: () => subscription.scope(),
     event: value => subscription.event(value),
     setServerRuns: value => { serverRuns = value },
     fire: () => { const [id, callback] = [...timers][0]; timers.delete(id); return callback() },
@@ -135,6 +136,22 @@ test('读取失败明确保留错误且可重试，成功重试后才恢复入�
   await retry
   assert.equal(h.state.runHasDeployments('failed-run'), true)
   assert.equal(h.state.runDeploymentErrors.value['failed-run'], undefined)
+})
+
+test('运行空页收到新增通知后只校准一次，打开和关闭运行详情单独调整部署订阅',async t=>{
+  const h=harness(t,[])
+  h.state.connectDeliveryEvents()
+  assert.deepEqual(h.scope(),{pipeline_runs:[],pipeline_run_list:[]})
+  h.setServerRuns([run('new')])
+  for(let i=0;i<3;i++)h.event({type:'changed',resources:['pipeline_run_list']})
+  assert.equal(h.timers.size,1)
+  await h.fire();await flush()
+  assert.deepEqual(h.requests,['/pipeline-runs'])
+  assert.deepEqual(h.scope(),{pipeline_runs:['new'],pipeline_run_list:[]})
+  h.state.expandPipelineRun(true,h.state.runs.value[0])
+  assert.deepEqual(h.scope().deployments,['app:api'])
+  h.state.collapseAllRuns()
+  assert.equal(h.scope().deployments,undefined)
 })
 
 test('终态和部署 WebSocket 更新重新同步当前 run，后台失败后记录异步出现也能进入回退', async t => {

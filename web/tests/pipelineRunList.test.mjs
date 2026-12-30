@@ -52,6 +52,7 @@ test('运行记录优先使用网址条数，切换条数保留上一页查询�
   await state.loadRunPage()
   assert.equal(requests[0].params.page_size,20)
   assert.deepEqual(state.runListEntries.value.map(row=>row.id),records.slice(40,60).map(row=>row.id))
+  assert.deepEqual(state.deliveryEventScope().pipeline_runs,records.slice(40,60).map(row=>row.id))
   await state.changeRunPage(4,20)
   await state.changeRunPage(1,10)
   assert.deepEqual(history.map(query=>[query.page,query.page_size]),[['3','20'],['4','20'],[undefined,'10']])
@@ -61,6 +62,7 @@ test('运行记录优先使用网址条数，切换条数保留上一页查询�
   assert.equal(requests[1].params.page_size,10)
   assert.equal(requests[1].params.page,5)
   assert.deepEqual(state.runListEntries.value.map(row=>row.id),records.slice(40,50).map(row=>row.id))
+  assert.deepEqual(state.deliveryEventScope().pipeline_runs,records.slice(40,50).map(row=>row.id))
   assert.equal(saved.length,1)
   route.query=history[0]
   await state.loadRunPage()
@@ -72,7 +74,10 @@ test('准确打开筛选列表之外的历史运行，关闭后恢复原列表�
   await state.loadRunPage();await state.revealRequestedRun()
   assert.equal(state.detachedRun.value.id,'run-225');assert.equal(state.runDrawerEntry.value.id,'run-225')
   assert.equal(state.runs.value.some(row=>row.id==='run-225'),false)
+  assert.equal(state.deliveryEventScope().pipeline_runs.length,11)
+  assert.equal(state.deliveryEventScope().pipeline_runs.at(-1),'run-225')
   state.collapseAllRuns();assert.equal(route.query.run,undefined);assert.equal(route.query.status,'succeeded');assert.equal(route.query.page,'2')
+  assert.equal(state.deliveryEventScope().pipeline_runs.length,10)
 })
 test('切换项目后丢弃原项目迟到的运行详情，即使地址栏仍是同一个运行',async()=>{
   let complete
@@ -103,5 +108,6 @@ test('同次发布跨页的运行由独立请求完整载入，筛选不截断�
   await state.loadRunPage();const group=state.runListEntries.value[0]
   state.runDrawerEntryID.value=group.id;await state.loadExecutionGroup(group)
   assert.equal(state.runDrawerEntry.value.runs.length,12)
+  assert.deepEqual(state.deliveryEventScope().pipeline_runs,groupRuns.map(item=>item.id))
   assert.equal(requests[1].params.release_plan_execution_id,'batch');assert.equal(requests[1].params.status,undefined)
 })

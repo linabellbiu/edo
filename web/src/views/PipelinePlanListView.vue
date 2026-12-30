@@ -20,13 +20,13 @@ import DeliveryDefaultsDrawer from '@/components/DeliveryDefaultsDrawer.vue'
 import { oneDeliveryTask } from '@/api/delivery'
 import WorkflowPresetModal from '@/components/WorkflowPresetModal.vue'
 import { useAuthStore } from '@/stores/auth'
-import { subscribeDeliveryEvents } from '@/utils/deliveryEvents'
+import { subscribeDeliveryEvents, type DeliveryScope } from '@/utils/deliveryEvents'
 import type { WorkflowCatalogEntry } from '@/types/pipeline'
 import { pipelineTaskCount } from '@/utils/pipelineRunProgress'
 
 type Application = { id: string; name: string; project_id: string; owner_project_id?: string; is_shared?: boolean }
 type LatestCommit = { row_id: number; project_id: string; application_id: string; workflow_id: string; commit_message?: string }
-type Row = WorkflowCatalogEntry & { resource_id: string; applications: Map<string, string>; aliases: string[]; latest?: LatestCommit }
+type Row = WorkflowCatalogEntry & { resource_id: string; workflowIDs: string[]; applications: Map<string, string>; aliases: string[]; latest?: LatestCommit }
 const latestCommits = ref(new Map<string, LatestCommit>())
 const commitError = ref('')
 const { t } = useI18n(),
@@ -102,10 +102,11 @@ const rows = computed<Row[]>(() => {
     const key = `${definition.kind}:${definition.id}`
     let row = grouped.get(key)
     if (!row) {
-      row = { ...definition, resource_id: definition.id, id: key, applications: new Map(), aliases: [] }
+      row = { ...definition, resource_id: definition.id, id: key, workflowIDs: [], applications: new Map(), aliases: [] }
       grouped.set(key, row)
     }
     if (item.kind === 'application' && item.application_id) {
+      row.workflowIDs.push(item.id)
       row.applications.set(item.application_id, item.application_name || '应用不可用')
       if (item.name !== row.name) row.aliases.push(item.name)
       const run = latestCommits.value.get(`${item.application_id}:${item.id}`)
@@ -522,11 +523,27 @@ function scheduleRefresh(catalog: boolean) {
 function visibility() {
   if (!document.hidden) flushRefresh()
 }
+function catalogScope(): DeliveryScope {
+  if (!canRead.value || suspended) return {}
+  // 一行模板可能汇总多条应用流水线。运行事件使用关联记录的 ID，不使用表格行键。
+  const visible = new Set(pagedRows.value)
+  if (detailOpen.value && selected.value) visible.add(selected.value)
+  const items = [...visible]
+  const workflows = [...new Set(items.flatMap(row => row.workflowIDs))]
+  const scope: DeliveryScope = {
+    workflows,
+    workflow_templates: items.filter(row => row.kind === 'template').map(row => row.resource_id),
+  }
+  if (allowed('application.read')) scope.applications = [...new Set(items.flatMap(row => [...row.applications.keys()]))]
+  if (allowed('pipeline_run.read') && workflows.length) scope.pipeline_runs = workflows.map(id => 'workflow:' + id)
+  return scope
+}
 function connect() {
   unsubscribe?.()
   unsubscribe = undefined
   if (!mounted || !canRead.value || suspended) return
   unsubscribe = subscribeDeliveryEvents({
+    scope: catalogScope,
     initial: () => { if (document.hidden) catalogDirty = true; else void refresh() },
     event: (event) => {
       if (event.type === 'resync' || event.resources?.some(resource =>
@@ -561,6 +578,9 @@ function projectChanged(event: Event) {
 }
 watch(identity, reset, { flush: 'sync' })
 watch(search, () => changePage({ current: 1 }))
+watch([search, pagination], () => {
+  if (unsubscribe && entries.value.length) scheduleRefresh(true)
+})
 onMounted(async () => {
   mounted = true
   narrowScreen?.addEventListener('change', updateLayout)

@@ -43,9 +43,21 @@ func New(db *gorm.DB, client *redis.Client, prefix string, logger *slog.Logger) 
 
 func (b *Bus) Changed(ctx context.Context, resource, id string) {
 	switch resource {
-	case "applications", "application_sync", "pipeline_runs", "release_plans", "deployments", "deployment_plans",
-		"deployment_runtime", "artifacts", "workflow_runtime", "workflows", "workflow_templates", "application_domains", "domain_certificates", "k3s_installations", "cluster_rbac", "hosts", "host_resources", "docker_containers", "clusters", "health", "assistant_settings":
+	case "applications", "application_sync", "pipeline_runs", "pipeline_run_list", "release_plans", "deployments", "deployment_plans", "cluster_list",
+		"deployment_runtime", "artifacts", "workflow_runtime", "workflows", "workflow_templates", "application_domains", "domain_certificates", "k3s_installations", "cluster_rbac", "cluster_topology", "hosts", "host_resources", "docker_containers", "clusters", "health", "assistant_settings":
 		b.enqueue(ctx, resource, id)
+	}
+}
+
+// 新运行既影响应用和流水线当前状态，也可能改变运行列表页。后者只发给订阅列表的页面。
+func (b *Bus) PipelineRunCreated(ctx context.Context, run *model.PipelineRun) {
+	if b == nil || run == nil || run.ID == "" {
+		return
+	}
+	b.Changed(ctx, "pipeline_runs", run.ID)
+	if run.ProjectID != "" && run.DepartmentID != "" {
+		scope := database.DepartmentScope{ProjectID: run.ProjectID, DepartmentID: run.DepartmentID}
+		b.Changed(database.WithDepartmentScope(ctx, scope), "pipeline_run_list", "")
 	}
 }
 
@@ -95,7 +107,11 @@ func (b *Bus) run() {
 			if b.overflow.Swap(false) {
 				b.invalidateAll()
 			}
+			b.publishTopologyBatch(batch)
 			for item := range batch {
+				if item.resource == "cluster_topology" {
+					continue
+				}
 				if b.ctx.Err() != nil {
 					return
 				}
@@ -131,7 +147,15 @@ func (b *Bus) publishChanged(ctx context.Context, resource, id string) {
 		record = &model.DeploymentRecord{}
 	case "artifacts":
 		record = &model.BuildPlan{}
-	case "workflows", "workflow_templates":
+	case "workflows":
+		record = &model.ReleaseWorkflow{}
+	case "workflow_templates":
+		record = &model.ReleaseWorkflowTemplate{}
+	case "pipeline_run_list":
+		scope, ok := database.DepartmentScopeFromContext(ctx)
+		if !ok || scope.ProjectID == "" || scope.DepartmentID == "" {
+			return
+		}
 		id = ""
 	case "application_domains", "domain_certificates", "workflow_runtime":
 		// 由写入方传入已核验的项目和部门，适用于已释放的绑定和运行时准备结果。
@@ -157,10 +181,18 @@ func (b *Bus) publishChanged(ctx context.Context, resource, id string) {
 	}
 	if id != "" {
 		// 软删除后仍从原资源读取冻结的部门，不能按管理员当前部门推断。
-		var row struct{ DepartmentID, ProjectID, ApplicationID, WorkflowID string }
+		var row struct {
+			DepartmentID, ProjectID, ApplicationID, WorkflowID string
+			DeletedAt                                          *time.Time
+		}
 		columns := []string{"department_id", "project_id"}
-		if resource == "pipeline_runs" {
+		switch resource {
+		case "pipeline_runs":
 			columns = append(columns, "application_id", "workflow_id")
+		case "deployments", "deployment_runtime":
+			columns = append(columns, "application_id")
+		case "applications", "workflows", "release_plans", "deployment_plans":
+			columns = append(columns, "deleted_at")
 		}
 		if err := b.db.WithContext(ctx).Unscoped().Model(record).Select(columns).Where("uuid = ?", id).Take(&row).Error; err != nil {
 			if err != gorm.ErrRecordNotFound {
@@ -170,11 +202,9 @@ func (b *Bus) publishChanged(ctx context.Context, resource, id string) {
 		}
 		departmentID = row.DepartmentID
 		projectID = row.ProjectID
-		// 旧运行可能未绑定流水线，使用整类通知。仅来源项目可获得定位字段。
-		if resource == "pipeline_runs" && row.WorkflowID != "" {
+		// 仅来源项目可获得定位字段。旧运行没有绑定流水线时仍可定位运行和应用。
+		if row.DeletedAt == nil {
 			detail.ID, detail.ApplicationID, detail.WorkflowID = id, row.ApplicationID, row.WorkflowID
-		} else if resource == "deployment_runtime" || resource == "artifacts" {
-			detail.ID = id
 		}
 	}
 	if departmentID == "" {
@@ -197,8 +227,10 @@ func (b *Bus) publishChanged(ctx context.Context, resource, id string) {
 			b.publishProjectState(ctx, pipe, target.ID, targetDepartment, resource)
 		}
 	}
-	pipe.Publish(ctx, b.prefix+"department:"+departmentID, resource)
-	pipe.Publish(ctx, b.prefix+"administrators", resource)
+	if resource != "pipeline_run_list" {
+		pipe.Publish(ctx, b.prefix+"department:"+departmentID, resource)
+		pipe.Publish(ctx, b.prefix+"administrators", resource)
+	}
 	if _, err := pipe.Exec(ctx); err != nil {
 		b.logger.Warn("发送状态变更通知失败", "operation", "realtime_publish", "resource", resource, "resource_id", id, "err", err)
 	}

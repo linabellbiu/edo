@@ -310,17 +310,21 @@ async function websocketCases() {
   try {
     // Node 内置客户端支持带请求头的 WebSocketInit；不把 Cookie 放入 URL 或文件。
     socket = new WebSocket(url, { protocols: ['edo-state-v1'], headers: { Cookie: worker.cookieHeader(), 'X-EDO-Project-ID': manifest.projects.A } });
-    socket.addEventListener('open', () => { state.open = true; });
+    socket.addEventListener('open', () => {
+      state.open = true;
+      socket.send(JSON.stringify({type: 'subscribe', revision: 1, scope: {applications: ['*']}}));
+    });
     socket.addEventListener('error', () => { state.error = true; });
     socket.addEventListener('close', (event) => { state.closed = true; state.code = event.code; });
     socket.addEventListener('message', (event) => {
       try {
         const data = JSON.parse(String(event.data));
+        if (data.type === 'subscribed' && data.revision === 1) state.subscribed = true;
         if (['resync', 'heartbeat', 'changed'].includes(data.type)) state.events.push({ type: data.type, resources: Array.isArray(data.resources) ? data.resources.filter((value) => ['applications', 'application_sync', 'pipeline_runs', 'release_plans', 'deployment_plans', 'deployments'].includes(value)) : [] });
       } catch { /* 不保存未知消息或内容。 */ }
     });
-    const connected = await until(() => state.error || state.closed || state.open && state.events.some((event) => event.type === 'resync'), 12000);
-    const valid = connected && state.open && socket.protocol === 'edo-state-v1' && state.events.some((event) => event.type === 'resync');
+    const connected = await until(() => state.error || state.closed || state.open && state.subscribed && state.events.some((event) => event.type === 'resync'), 12000);
+    const valid = connected && state.open && state.subscribed && socket.protocol === 'edo-state-v1' && state.events.some((event) => event.type === 'resync');
     if (!valid) { skip('ws.revoke', '正常状态 WS 没有成功完成协议与 resync 前置，不断言撤权'); return; }
     record('ws.revoke.connected-and-resync', true, { protocol: socket.protocol });
     const started = Date.now();

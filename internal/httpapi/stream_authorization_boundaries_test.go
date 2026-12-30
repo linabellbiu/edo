@@ -218,6 +218,7 @@ func TestStateWebSocketClosesAfterProjectAccessRevocation(t *testing.T) {
 			if err := connection.ReadJSON(&event); err != nil || event.Type != "resync" {
 				t.Fatalf("连接未进入已建立状态: event=%+v err=%v", event, err)
 			}
+			subscribeTestResources(t, connection, "applications")
 			test.revoke(t, f)
 			// 事件触发正式路由持续鉴权，测试不依赖 20 秒心跳，也不更改生产定时器。
 			f.deps.Realtime.Changed(f.scope(), "applications", "")

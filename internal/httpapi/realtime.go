@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -30,6 +31,7 @@ type stateEvent struct {
 	Type      string            `json:"type"`
 	Resources []string          `json:"resources,omitempty"`
 	Changes   []realtime.Change `json:"changes,omitempty"`
+	Revision  uint64            `json:"revision,omitempty"`
 }
 
 // 状态推送与集群目录、连接状态接口共用准入权限，部门范围仍取当前账号。
@@ -38,7 +40,7 @@ var clusterListPermissions = append([]string{access.PermissionClusterRead, kuber
 // 项目与基础设施独立订阅。每次推送按资源复核读取权限，多个资源共享本批核验。
 var statePermissions = map[string][]string{
 	"applications": {"application.read"}, "application_sync": {"application.read"},
-	"pipeline_runs": {"pipeline_run.read"}, "release_plans": {"release_plan.read"},
+	"pipeline_runs": {"pipeline_run.read"}, "pipeline_run_list": {"pipeline_run.read"}, "release_plans": {"release_plan.read"},
 	"deployments": {access.PermissionDeploymentRead}, "deployment_runtime": {access.PermissionDeploymentRead},
 	"deployment_plans": {"deployment_plan.read"}, "artifacts": {"artifact.read"},
 	"hosts": {access.PermissionClusterRead, access.PermissionDeploymentRead}, "host_resources": {access.PermissionClusterRead, access.PermissionDeploymentRead},
@@ -47,6 +49,7 @@ var statePermissions = map[string][]string{
 	"workflows": {"workflow.read"}, "workflow_templates": {"workflow.read"}, "workflow_runtime": {"workflow.read"},
 	"application_domains": {"application.read"}, "domain_certificates": {access.PermissionDNSRead},
 	"cluster_rbac":      {kubernetesRBACRead, kubernetesRBACManage},
+	"cluster_topology":  {"kubernetes.node.read"},
 	"k3s_installations": {access.PermissionClusterCreate, "kubernetes.node.create", access.PermissionK3sUninstall},
 }
 
@@ -77,16 +80,42 @@ func realtimeMutation(bus *realtime.Bus) gin.HandlerFunc {
 		if resource == "dns" && len(parts) >= 4 && parts[3] == "certificates" {
 			resource = "domain_certificates"
 		}
-		if resource == "applications" && len(parts) > 2 && parts[2] == "domain" {
-			resource = "application_domains"
-		}
-		if resource == "applications" && len(parts) > 2 && parts[2] != "status" {
-			// 嵌套资源变化只刷新当前项目，不向应用分配目标转发。
-			id = ""
-		}
 		ctx := pipelineRequestContext(c)
-		if resource == "applications" && len(parts) > 2 && parts[2] == "workflows" {
+		switch c.FullPath() {
+		case "/api/v1/applications/:id/compose-file", "/api/v1/applications/:id/delivery-profile", "/api/v1/applications/:id/compose-services",
+			"/api/v1/applications/:id/workflows/:workflow_id/validate", "/api/v1/workflows/compose-services",
+			"/api/v1/workflow-templates/validate", "/api/v1/workflows/deployment-script/check", "/api/v1/deployment-plans/script/check":
+			// 解析和校验不写入资源。
+			return
+		case "/api/v1/applications/:id/workflows/:workflow_id/pipeline-runs":
+			// 由运行创建事务提交后统一通知，不使应用和流水线目录失效。
+			return
+		case "/api/v1/workflows/:id/applications":
+			// 这里的 id 是模板 ID，关联后应用与流水线的列表结构同时改变。
+			bus.Changed(ctx, "applications", "")
 			bus.Changed(ctx, "workflows", "")
+			return
+		}
+		if resource == "applications" && len(parts) > 2 {
+			switch parts[2] {
+			case "domain":
+				resource = "application_domains"
+			case "sync":
+				resource = "application_sync"
+			case "status":
+				// 状态改变可能使对象移入或移出当前筛选结果。
+				bus.Changed(ctx, "applications", "")
+			case "workflows", "delivery-workflows", "compose-delivery-workflows":
+				bus.Changed(ctx, "workflows", c.Param("workflow_id"))
+				id = ""
+			default:
+				// 嵌套资源变化只刷新当前项目，不向应用分配目标转发。
+				id = ""
+			}
+		}
+		if resource == "workflow_templates" && c.Request.Method == http.MethodDelete {
+			// 模板已物理删除，使用本次授权通过的项目范围。
+			id = ""
 		}
 		bus.Changed(ctx, resource, id)
 	}
@@ -197,9 +226,12 @@ func streamState(deps Dependencies) gin.HandlerFunc {
 		}
 		defer connection.Close()
 		logger := deps.Logger.With("operation", "realtime_state_stream", "request_id", requestIDFrom(c), "user_id", user.ID)
-		done := readSocketControl(connection, logger)
+		subscriptions := make(chan stateSubscription, 1)
+		done := readSocketFrames(connection, logger, subscriptions)
 		defer closeSocketNormally(connection, done)
 		authorized := streamAuthorization(deps, c, stateStreamPermissions...)
+		var scope stateScope
+		var revision uint64
 		write := func(event stateEvent) error {
 			err := connection.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			if err == nil {
@@ -224,9 +256,21 @@ func streamState(deps Dependencies) gin.HandlerFunc {
 				return
 			case <-done:
 				return
+			case update := <-subscriptions:
+				if update.Revision <= revision {
+					continue
+				}
+				scope, revision = update.index(), update.Revision
+				// 只确认版本，不回显对象是否存在或可访问。发送前仍须核验权限。
+				if err := write(stateEvent{Type: "subscribed", Revision: revision}); err != nil {
+					return
+				}
 			case incoming, open := <-messages:
 				if !open {
 					return
+				}
+				if len(scope) == 0 {
+					continue
 				}
 				switch event := incoming.(type) {
 				case *redis.Subscription:
@@ -235,6 +279,9 @@ func streamState(deps Dependencies) gin.HandlerFunc {
 				case *redis.Message:
 					change := realtime.ParseChange(event.Payload)
 					resource := change.Resource
+					if resource != "resync" && !scope.matches(change) {
+						continue
+					}
 					if resource == "resync" {
 						dirty["resync"] = nil
 					} else if _, ok := statePermissions[resource]; ok {
@@ -246,7 +293,7 @@ func streamState(deps Dependencies) gin.HandlerFunc {
 						// 无定位信息或批量过大时，退化为本资源一次校准。
 						all := realtime.Change{Resource: resource}
 						if _, generic := items[all]; !generic {
-							if change.ID == "" || len(items) >= 256 {
+							if change.ID == "" || (resource != "cluster_topology" && len(items) >= 256) {
 								clear(items)
 								change = all
 							}
@@ -259,6 +306,23 @@ func streamState(deps Dependencies) gin.HandlerFunc {
 				}
 			case <-flush:
 				flush = nil
+				// 合并等待期间可能已经翻页、收起详情或取消订阅。
+				for resource, changes := range dirty {
+					if resource == "resync" && len(scope) > 0 {
+						continue
+					}
+					for change := range changes {
+						if !scope.matches(change) {
+							delete(changes, change)
+						}
+					}
+					if len(changes) == 0 {
+						delete(dirty, resource)
+					}
+				}
+				if len(dirty) == 0 {
+					continue
+				}
 				if !authorized() {
 					closeSocketPolicy(connection)
 					return
@@ -287,9 +351,35 @@ func streamState(deps Dependencies) gin.HandlerFunc {
 						if !allowed {
 							continue
 						}
+						if resource == "cluster_topology" {
+							if deps.Kubernetes == nil {
+								continue
+							}
+							ids := make([]string, 0, len(changes))
+							for change := range changes {
+								ids = append(ids, change.ID)
+							}
+							if len(ids) == 0 {
+								continue
+							}
+							// 拓扑和主机接口按操作者部门读取，不能沿用跨部门项目的所属部门。
+							scope := database.DepartmentScope{UserID: user.ID, DepartmentID: user.DepartmentID, AllDepartments: user.IsSuperuser}
+							ctx, cancel := context.WithTimeout(database.WithDepartmentScope(c.Request.Context(), scope), 3*time.Second)
+							visible := deps.Kubernetes.ReadableTopologyChanges(ctx, ids)
+							cancel()
+							for change := range changes {
+								if !visible[change.ID] {
+									delete(changes, change)
+								}
+							}
+							if len(changes) == 0 {
+								continue
+							}
+						}
 						outgoing.Resources = append(outgoing.Resources, resource)
 						for change := range changes {
-							if change.ID != "" {
+							// 概览需要知道总量变化，未点名的对象不向浏览器发送标识。
+							if change.ID != "" && scope.explicit(change) {
 								outgoing.Changes = append(outgoing.Changes, change)
 							}
 						}
@@ -330,17 +420,86 @@ func requestedSocketProtocol(request *http.Request, expected string) bool {
 
 // 即使不接收业务输入也必须持续读帧，才能处理 Close/Ping/Pong。
 func readSocketControl(connection *websocket.Conn, logger *slog.Logger) <-chan struct{} {
+	return readSocketFrames(connection, logger, nil)
+}
+
+type stateSubscription struct {
+	Type     string              `json:"type"`
+	Revision uint64              `json:"revision"`
+	Scope    map[string][]string `json:"scope"`
+}
+
+type stateScope map[string]map[string]bool
+
+func (s stateSubscription) index() stateScope {
+	scope := make(stateScope)
+	for resource, ids := range s.Scope {
+		if _, ok := statePermissions[resource]; !ok {
+			continue
+		}
+		selected := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			if id != "" && (resource != "cluster_topology" || id != "*") {
+				selected[id] = true
+			}
+		}
+		scope[resource] = selected
+	}
+	return scope
+}
+
+// 空集合只关注列表增删等结构变化。概览统计才需要订阅整类变更。
+func (scope stateScope) matches(change realtime.Change) bool {
+	ids, subscribed := scope[change.Resource]
+	if !subscribed {
+		return false
+	}
+	if change.ID == "" {
+		return change.Resource != "cluster_topology"
+	}
+	return ids["*"] || scope.explicit(change)
+}
+
+func (scope stateScope) explicit(change realtime.Change) bool {
+	ids := scope[change.Resource]
+	return ids[change.ID] ||
+		change.ApplicationID != "" && ids["app:"+change.ApplicationID] ||
+		change.WorkflowID != "" && ids["workflow:"+change.WorkflowID]
+}
+
+func readSocketFrames(connection *websocket.Conn, logger *slog.Logger, subscriptions chan stateSubscription) <-chan struct{} {
 	done := make(chan struct{})
-	connection.SetReadLimit(4096)
+	if subscriptions == nil {
+		connection.SetReadLimit(4096)
+	} else {
+		// 只允许有界的订阅帧，普通日志等连接保持原限制。
+		connection.SetReadLimit(256 << 10)
+	}
 	_ = connection.SetReadDeadline(time.Now().Add(60 * time.Second))
 	connection.SetPongHandler(func(string) error { return connection.SetReadDeadline(time.Now().Add(60 * time.Second)) })
 	go func() {
 		defer close(done)
 		for {
-			if _, _, err := connection.ReadMessage(); err != nil {
+			kind, frame, err := connection.ReadMessage()
+			if err != nil {
 				logSocketControlError(logger, err)
 				return
 			}
+			if subscriptions == nil || kind != websocket.TextMessage {
+				continue
+			}
+			var subscription stateSubscription
+			if err := json.Unmarshal(frame, &subscription); err != nil || subscription.Type != "subscribe" || subscription.Revision == 0 {
+				logger.Warn("状态连接订阅格式无效", "operation", "realtime_subscribe", "err", err)
+				closeSocketPolicy(connection)
+				return
+			}
+			// 每帧都是完整范围，快速切换时仅保留最后一帧。这里是唯一写入方。
+			select {
+			case <-subscriptions:
+			default:
+			}
+			subscriptions <- subscription
 		}
 	}()
 	return done

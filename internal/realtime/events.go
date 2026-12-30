@@ -71,8 +71,14 @@ func (b *Bus) publishInfrastructure(ctx context.Context, resource, id string) {
 	switch resource {
 	case "health", "assistant_settings":
 		targets = []string{"platform"}
-	case "host_list":
+	case "host_list", "cluster_list":
+		if id == "" {
+			return
+		}
 		detail.Resource = "hosts"
+		if resource == "cluster_list" {
+			detail.Resource = "clusters"
+		}
 		targets = []string{"infra:department:" + id, "infra:administrators"}
 	case "hosts", "host_resources":
 		record = &model.Host{}
@@ -80,12 +86,8 @@ func (b *Bus) publishInfrastructure(ctx context.Context, resource, id string) {
 		record = &model.DockerEndpoint{}
 	case "clusters", "cluster_rbac":
 		record = &model.KubernetesCluster{}
-		if resource == "cluster_rbac" {
-			detail.ID = id
-		}
 	case "k3s_installations":
 		record = &model.K3sInstallation{}
-		detail.ID = id
 	default:
 		return
 	}
@@ -106,6 +108,7 @@ func (b *Bus) publishInfrastructure(ctx context.Context, resource, id string) {
 		if row.DepartmentID == "" {
 			return
 		}
+		detail.ID = id
 		if resource == "k3s_installations" {
 			if row.CreatedBy == "" {
 				return
@@ -123,5 +126,52 @@ func (b *Bus) publishInfrastructure(ctx context.Context, resource, id string) {
 	}
 	if _, err := pipe.Exec(ctx); err != nil {
 		b.logger.WarnContext(ctx, "发送基础设施变更通知失败", "operation", "realtime_infra_publish", "resource", resource, "err", err)
+	}
+}
+
+// 同批节点或主机身份变更只查一次集群归属。成员专属快照不能唤醒其他成员。
+func (b *Bus) publishTopologyBatch(batch map[change]struct{}) {
+	var ids []string
+	seen := make(map[string]bool)
+	for item := range batch {
+		if item.resource == "cluster_topology" && item.id != "" && !seen[item.id] {
+			seen[item.id] = true
+			ids = append(ids, item.id)
+		}
+	}
+	if len(ids) == 0 || b.db == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(b.ctx, time.Second)
+	defer cancel()
+	var clusters []model.KubernetesCluster
+	if err := b.db.WithContext(ctx).Select("uuid", "department_id").Where("uuid IN ?", ids).Find(&clusters).Error; err != nil {
+		b.logger.WarnContext(ctx, "读取节点拓扑通知范围失败", "operation", "realtime_topology_scope", "count", len(ids), "err", err)
+		return
+	}
+	departments := make(map[string]string, len(clusters))
+	for _, cluster := range clusters {
+		departments[cluster.ID] = cluster.DepartmentID
+	}
+	pipe := b.client.Pipeline()
+	for item := range batch {
+		if item.resource != "cluster_topology" {
+			continue
+		}
+		dept := departments[item.id]
+		if dept == "" || (item.scope.DepartmentID != "" && item.scope.DepartmentID != dept) {
+			continue
+		}
+		department, admin := "infra:department:"+dept, "infra:administrators"
+		if user := item.scope.UserID; user != "" {
+			personal := "infra:user:" + user + ":"
+			department, admin = personal+dept, personal+"all"
+		}
+		payload := Change{Resource: item.resource, ID: item.id}.payload()
+		pipe.Publish(ctx, b.prefix+department, payload)
+		pipe.Publish(ctx, b.prefix+admin, payload)
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		b.logger.WarnContext(ctx, "发送节点拓扑变更通知失败", "operation", "realtime_topology_publish", "count", len(ids), "err", err)
 	}
 }

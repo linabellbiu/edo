@@ -136,7 +136,9 @@ test('变更响应返回后再次核对项目，旧项目采样不进入新范�
 test('切换版本只响应所选语言版本，空闲无请求，隐藏时合并更新且切回非语言预设取消订阅', async t => {
   const h = await harness({ get: request => request.path === '/workflow-runtime-versions' ? { data: { runtime_versions: [runtime('go', { preparation_status: 'preparing' }), runtime('go', { version: '1.25', recommended: false, preparation_status: 'preparing' })] } } : undefined }); t.after(h.stop)
   h.state.selectCategory('go'); await settle(); assert.equal(h.timers.size, 0)
+  assert.deepEqual(h.subscriber.scope(), {workflow_runtime:['go:1.26']})
   h.state.selectedRuntimeVersion.value = '1.25'; await settle()
+  assert.deepEqual(h.subscriber.scope(), {workflow_runtime:['go:1.25']})
   h.changed('go:1.26'); h.changed('nodejs:1.25'); await settle()
   assert.equal(h.requests.length, 2)
   h.document.hidden = true

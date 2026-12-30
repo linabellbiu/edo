@@ -211,6 +211,9 @@ func (s *Service) Create(ctx context.Context, actorID string, input Input) (*mod
 		}
 		return nil, fmt.Errorf("创建 Kubernetes 集群失败: %w", err)
 	}
+	if s.realtime != nil {
+		s.realtime.Changed(ctx, "cluster_list", cluster.DepartmentID)
+	}
 	return cluster, nil
 }
 
@@ -275,6 +278,7 @@ func (s *Service) Update(ctx context.Context, id string, input Input) (*model.Ku
 		return nil, err
 	}
 	candidate := *existing
+	renamed := existing.Name != name
 	candidate.Name, candidate.DefaultNamespace, candidate.Mode = name, namespace, input.Mode
 	candidate.APIServer, candidate.KubeconfigCiphertext = apiServer, encrypted
 	connectionChanged := candidate.Mode != existing.Mode || candidate.APIServer != existing.APIServer || candidate.KubeconfigCiphertext != existing.KubeconfigCiphertext
@@ -361,6 +365,13 @@ func (s *Service) Update(ctx context.Context, id string, input Input) (*model.Ku
 	existing.Name, existing.Mode, existing.APIServer = name, input.Mode, apiServer
 	existing.DefaultNamespace, existing.KubeconfigCiphertext, existing.UpdatedAt = namespace, encrypted, now
 	s.invalidateClusterQueries(id)
+	if s.realtime != nil {
+		if renamed {
+			s.realtime.Changed(ctx, "cluster_list", existing.DepartmentID)
+		} else {
+			s.realtime.Changed(ctx, "clusters", id)
+		}
+	}
 	if policyChanged {
 		s.notifyRBAC(ctx, id)
 	}
@@ -407,6 +418,9 @@ func (s *Service) SetActive(ctx context.Context, id string, active bool) error {
 		return err
 	}
 	s.invalidateClusterQueries(id)
+	if s.realtime != nil && cluster.IsActive != active {
+		s.realtime.Changed(ctx, "clusters", id)
+	}
 	return nil
 }
 

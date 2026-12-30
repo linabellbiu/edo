@@ -1573,6 +1573,7 @@ func (s *Service) createPendingRun(ctx context.Context, application *model.Appli
 	}); err != nil {
 		return nil, fmt.Errorf("创建流水线运行失败: %w", err)
 	}
+	s.realtime.PipelineRunCreated(ctx, run)
 	run.Repositories = components
 	return run, nil
 }
@@ -1918,8 +1919,8 @@ func (s *Service) createObservedRun(
 	if !created {
 		return nil, nil
 	}
+	s.realtime.PipelineRunCreated(ctx, run)
 	s.notifyWorkflowTrigger(ctx, run, source)
-	s.realtime.Changed(ctx, "pipeline_runs", run.ID)
 	run.Repositories = []model.PipelineRunRepository{component}
 	if workflow == nil || !workflow.IsActive {
 		return run, nil

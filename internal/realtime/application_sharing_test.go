@@ -88,6 +88,22 @@ func (f *applicationNotificationFixture) expect(t *testing.T, resource string, s
 	}
 }
 
+func (f *applicationNotificationFixture) ownerChange(resource string) Change {
+	switch resource {
+	case "applications", "application_sync":
+		if resource == "applications" && f.app.DeletedAt.Valid {
+			return Change{Resource: resource}
+		}
+		return Change{Resource: resource, ID: f.app.ID}
+	case "pipeline_runs":
+		return Change{Resource: resource, ID: f.run.ID, ApplicationID: f.app.ID, WorkflowID: f.run.WorkflowID}
+	case "deployments", "deployment_runtime":
+		return Change{Resource: resource, ID: f.deployment.ID, ApplicationID: f.app.ID}
+	default:
+		return Change{Resource: resource}
+	}
+}
+
 func (f *applicationNotificationFixture) receive(t *testing.T, resource string, sharedTargets ...string) {
 	t.Helper()
 	wanted := map[string]bool{
@@ -103,7 +119,14 @@ func (f *applicationNotificationFixture) receive(t *testing.T, resource string, 
 	for len(wanted) > 0 {
 		select {
 		case message := <-f.messages:
-			if message == nil || !wanted[message.Channel] || message.Payload != resource {
+			if message == nil || !wanted[message.Channel] {
+				t.Fatalf("共享通知范围错误: %+v", message)
+			}
+			expected := resource
+			if message.Channel == f.bus.prefix+"project:"+f.app.ProjectID {
+				expected = f.ownerChange(resource).payload()
+			}
+			if message.Payload != expected {
 				t.Fatalf("共享通知范围或纯资源类型载荷错误: %+v", message)
 			}
 			delete(wanted, message.Channel)
@@ -146,7 +169,7 @@ func TestAssignedProjectsOnlyReceiveApplicationChanges(t *testing.T) {
 	f.expect(t, "applications", f.targets[0].ID)
 	f.bus.publishChanged(f.owner, "pipeline_runs", f.run.ID)
 	f.expect(t, "pipeline_runs")
-	if err := f.db.WithContext(f.owner).Delete(&model.Application{}, "uuid = ?", f.app.ID).Error; err != nil {
+	if err := f.db.WithContext(f.owner).Delete(&f.app).Error; err != nil {
 		t.Fatal(err)
 	}
 	f.bus.publishChanged(f.owner, "applications", f.app.ID)

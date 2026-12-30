@@ -65,6 +65,7 @@ func inventoryKey(cluster string, version [32]byte, def ResourceDefinition, name
 type inventoryCollection struct {
 	items      []unstructured.Unstructured
 	signatures map[string][32]byte
+	topology   *topologySnapshot
 	at         time.Time
 	bytes      int
 }
@@ -400,7 +401,17 @@ func (s *Service) fetchInventory(ctx context.Context, target inventoryTarget) {
 			}
 		}
 	}
-	s.inventory.store(target.key, target.def, collection, err)
+	s.storeInventory(ctx, target, collection, err)
+}
+
+func (s *Service) storeInventory(ctx context.Context, target inventoryTarget, collection *inventoryCollection, err error) {
+	if collection != nil && target.def.Resource == "nodes" && target.def.APIVersion == "v1" {
+		collection.topology = nodeTopologySnapshot(ctx, target, collection.items)
+	}
+	// 快照已经替换且库存锁已释放，收到通知的读者可以立即读取新结果。
+	for _, change := range s.inventory.store(target.key, target.def, collection, err) {
+		s.notifyTopology(ctx, change.clusterID, change.scope)
+	}
 }
 
 func collectInventory(ctx context.Context, query *clusterQueries, def ResourceDefinition, namespace string) (*inventoryCollection, error) {
@@ -488,7 +499,7 @@ func (cache *resourceInventory) deleteLocked(key inventoryCollectionKey, entry i
 	delete(cache.entries, key)
 }
 
-func (cache *resourceInventory) store(key inventoryCollectionKey, def ResourceDefinition, collection *inventoryCollection, err error) {
+func (cache *resourceInventory) store(key inventoryCollectionKey, def ResourceDefinition, collection *inventoryCollection, err error) (topologyChanges []*topologySnapshot) {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	previous := cache.entries[key]
@@ -506,11 +517,18 @@ func (cache *resourceInventory) store(key inventoryCollectionKey, def ResourceDe
 				oldestKey, oldestAt = k, item.attempt
 			}
 		}
-		cache.deleteLocked(oldestKey, cache.entries[oldestKey])
+		evicted := cache.entries[oldestKey]
+		if evicted.last != nil && evicted.last.topology != nil && cache.topologyVisibleLocked(oldestKey) {
+			topologyChanges = append(topologyChanges, evicted.last.topology)
+		}
+		cache.deleteLocked(oldestKey, evicted)
 	}
 	cache.entries[key] = entry
 	if entry.last != nil {
 		cache.bytes += entry.last.bytes
+	}
+	if change := changedTopology(previous.last, entry.last); change != nil && cache.topologyVisibleLocked(key) {
+		topologyChanges = append(topologyChanges, change)
 	}
 	// 只推送已变化的资源类别，不包含对象、名称、命名空间或授权身份。
 	before, after := inventorySignatures(previous.last), inventorySignatures(entry.last)
@@ -545,6 +563,7 @@ func (cache *resourceInventory) store(key inventoryCollectionKey, def ResourceDe
 			channel <- change
 		}
 	}
+	return topologyChanges
 }
 
 func inventorySignatures(collection *inventoryCollection) map[string][32]byte {

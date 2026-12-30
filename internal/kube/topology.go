@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"edo/internal/cache"
+	"edo/internal/database"
 	"edo/internal/hostidentity"
 	"edo/internal/model"
 )
@@ -458,6 +460,7 @@ type topologyIdentityCacheEntry struct {
 	identity hostidentity.Identity
 	err      error
 	expires  time.Time
+	missed   bool
 }
 
 type topologyHostIdentityCache struct {
@@ -469,27 +472,40 @@ func newTopologyHostIdentityCache() *topologyHostIdentityCache {
 	return &topologyHostIdentityCache{entries: map[string]topologyIdentityCacheEntry{}}
 }
 
+type topologyHostTarget struct {
+	model.Host
+	ClusterID string
+}
+
 func (s *Service) RunTopologyHostSync(ctx context.Context) error {
-	return cache.RunSnapshotWorkers(ctx, 10*time.Second, "kubernetes_topology_host_sync", 4, func(ctx context.Context, yield func(string, model.Host) bool) error {
-		linked := s.db.WithContext(ctx).Model(&model.HostCapability{}).Select("host_id").
-			Where("kind = ? AND runtime_id <> ''", model.HostCapabilityKubernetes)
-		var hosts []model.Host
-		return s.db.WithContext(ctx).Where("uuid IN (?) AND is_active = ? AND is_builtin = ? AND mode = ?", linked, true, false, model.HostModeSSH).
-			FindInBatches(&hosts, 100, func(_ *gorm.DB, _ int) error {
-				for _, host := range hosts {
-					if !yield(host.ID, host) {
-						return ctx.Err()
-					}
+	return cache.RunSnapshotWorkers(ctx, 10*time.Second, "kubernetes_topology_host_sync", 4, s.scanTopologyHosts, s.syncTopologyHost)
+}
+
+func (s *Service) scanTopologyHosts(ctx context.Context, yield func(string, topologyHostTarget) bool) error {
+	var hosts []topologyHostTarget
+	return s.db.WithContext(ctx).Model(&topologyHostTarget{}).Select("hosts.*, hc.runtime_id AS cluster_id").
+		Joins("JOIN host_capabilities AS hc ON hc.host_id = hosts.uuid AND hc.kind = ? AND hc.runtime_id <> ''", model.HostCapabilityKubernetes).
+		Where("hosts.is_active = ? AND hosts.is_builtin = ? AND hosts.mode = ?", true, false, model.HostModeSSH).
+		FindInBatches(&hosts, 100, func(_ *gorm.DB, _ int) error {
+			for _, host := range hosts {
+				if !yield(host.ID, host) {
+					return ctx.Err()
 				}
-				return nil
-			}).Error
-	}, func(ctx context.Context, host model.Host) {
-		request, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-		if _, err := s.topologyHosts.read(request, host, s.readHostIdentity); err != nil && ctx.Err() == nil {
-			slog.WarnContext(request, "后台同步集群主机身份失败", "operation", "kubernetes_topology_host_sync", "host_id", host.ID, "err", err)
-		}
-	})
+			}
+			return nil
+		}).Error
+}
+
+func (s *Service) syncTopologyHost(ctx context.Context, target topologyHostTarget) {
+	request, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	_, changed, err := s.topologyHosts.refresh(request, target.Host, s.readHostIdentity)
+	if err != nil && ctx.Err() == nil {
+		slog.WarnContext(request, "后台同步集群主机身份失败", "operation", "kubernetes_topology_host_sync", "host_id", target.ID, "err", err)
+	}
+	if changed && ctx.Err() == nil {
+		s.notifyTopology(ctx, target.ClusterID, database.DepartmentScope{})
+	}
 }
 
 func topologyHostDigest(host model.Host) [32]byte {
@@ -499,17 +515,27 @@ func topologyHostDigest(host model.Host) [32]byte {
 func (cache *topologyHostIdentityCache) peek(host model.Host) (hostidentity.Identity, error) {
 	digest := topologyHostDigest(host)
 	cache.mu.Lock()
+	defer cache.mu.Unlock()
 	entry, found := cache.entries[host.ID]
-	cache.mu.Unlock()
 	if !found || entry.digest != digest || time.Now().After(entry.expires) {
+		// 有读者在身份过期与下一次采集之间读到不可用，回填后需要再通知一次。
+		if found && !entry.missed {
+			entry.missed = true
+			cache.entries[host.ID] = entry
+		}
 		return hostidentity.Identity{}, hostidentity.ErrUnavailable
 	}
 	return entry.identity, entry.err
 }
 
 func (cache *topologyHostIdentityCache) read(ctx context.Context, host model.Host, reader hostIdentityReader) (hostidentity.Identity, error) {
+	identity, _, err := cache.refresh(ctx, host, reader)
+	return identity, err
+}
+
+func (cache *topologyHostIdentityCache) refresh(ctx context.Context, host model.Host, reader hostIdentityReader) (hostidentity.Identity, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return hostidentity.Identity{}, err
+		return hostidentity.Identity{}, false, err
 	}
 	digest := topologyHostDigest(host)
 	now := time.Now()
@@ -517,12 +543,12 @@ func (cache *topologyHostIdentityCache) read(ctx context.Context, host model.Hos
 	entry, found := cache.entries[host.ID]
 	if found && entry.digest == digest && now.Before(entry.expires) {
 		cache.mu.Unlock()
-		return entry.identity, entry.err
+		return entry.identity, false, entry.err
 	}
 	cache.mu.Unlock()
 	identity, err := reader(ctx, host)
 	if ctx.Err() != nil {
-		return hostidentity.Identity{}, ctx.Err()
+		return hostidentity.Identity{}, false, ctx.Err()
 	}
 	ttl := 30 * time.Second
 	if err != nil {
@@ -530,7 +556,8 @@ func (cache *topologyHostIdentityCache) read(ctx context.Context, host model.Hos
 	}
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	if len(cache.entries) >= 512 {
+	entry, found = cache.entries[host.ID]
+	if !found && len(cache.entries) >= 512 {
 		for id, value := range cache.entries {
 			if !now.Before(value.expires) {
 				delete(cache.entries, id)
@@ -544,5 +571,10 @@ func (cache *topologyHostIdentityCache) read(ctx context.Context, host model.Hos
 		}
 	}
 	cache.entries[host.ID] = topologyIdentityCacheEntry{digest: digest, identity: identity, err: err, expires: time.Now().Add(ttl)}
-	return identity, err
+	// SSH 探测已规范化标识并对 IP 排序去重。续期本身不改变徽章。
+	before, after := found && entry.err == nil, err == nil
+	changed := before != after || after && (entry.missed || entry.identity.MachineID != identity.MachineID ||
+		entry.identity.SystemUUID != identity.SystemUUID || entry.identity.BootID != identity.BootID ||
+		!slices.Equal(entry.identity.Addresses, identity.Addresses))
+	return identity, changed, err
 }

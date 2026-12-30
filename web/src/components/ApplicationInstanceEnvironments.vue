@@ -58,6 +58,7 @@ const filters = computed(() => {
   ]
 })
 const matches = (id?: string) => !selected.value || environmentFor(id) === selected.value
+defineExpose({ matches })
 const instances = computed(() => props.instances.filter(item => matches(item.workflow_id)))
 const history = computed(() => props.history.filter(item => matches(item.workflow_id)))
 const waiting = computed(() => props.waiting.flatMap(item => {

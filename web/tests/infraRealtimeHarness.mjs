@@ -18,6 +18,10 @@ export function infrastructureEvents() {
     broad(resource) { subscribers.forEach(entry => entry.event({type: 'changed', resources: [resource]})) },
     change(resource, id) { subscribers.forEach(entry => entry.event({type: 'changed', resources: [resource], changes: [{resource,id}]})) },
     reconnect() { subscribers.forEach(entry => entry.event({type: 'resync'})) },
-    visible(visible) { document.hidden = !visible; document.dispatchEvent(new Event('visibilitychange')) },
+    visible(visible) {
+      document.hidden = !visible
+      document.dispatchEvent(new Event('visibilitychange'))
+      if (visible) subscribers.forEach(entry => entry.event({type: 'resync'}))
+    },
   }
 }

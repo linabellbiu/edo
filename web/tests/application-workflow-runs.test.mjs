@@ -57,6 +57,8 @@ test('同一应用的两条流水线可同时展开，各自翻页、收起和�
   const first = harness(), second = harness()
   second.props.workflowId = 'other'
   await vue.nextTick()
+  assert.deepEqual(first.subscriber.scope(), {pipeline_runs:['workflow:flow']})
+  assert.deepEqual(second.subscriber.scope(), {pipeline_runs:['workflow:other']})
   first.state.toggleHistory({}); second.state.toggleHistory({}); await vue.nextTick()
   first.resolve(1, pageRows(23), 23); second.resolve(2, pageRows(14, 10, 'other'), 14); await flush()
   first.state.onHistoryScroll({ currentTarget: { scrollHeight: 900, clientHeight: 300, scrollTop: 10 } })

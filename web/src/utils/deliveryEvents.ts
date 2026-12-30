@@ -1,69 +1,163 @@
+import { watch } from 'vue'
 import { openLiveSocket, type LiveSocketState } from './liveSocket'
 
 export interface DeliveryChange { resource: string; id?: string; application_id?: string; workflow_id?: string }
 export interface DeliveryEvent { type: 'resync' | 'changed'; resources?: string[]; changes?: DeliveryChange[] }
+// 数组列出当前可见对象，空数组只收列表结构变化。true 用于概览等整类统计。
+export type DeliveryScope = Record<string, true | readonly string[] | undefined>
 interface Subscriber {
+  scope: () => DeliveryScope
   event: (event: DeliveryEvent) => void
   state: (state: LiveSocketState) => void
   initial?: () => void
 }
-const subscribers = new Set<Subscriber>()
+interface Entry extends Subscriber {
+  project: string
+  ready: boolean
+  timer?: ReturnType<typeof setTimeout>
+}
+const subscribers = new Set<Entry>()
 let dispose: (() => void) | undefined
 let state: LiveSocketState = 'stopped'
-let ready = false
 let project = ''
+let send: ((data: unknown) => void) | undefined
+let queued = false, revision = 0, confirmed = 0, requested = ''
+const currentProject = () => localStorage.getItem('edo.project') || ''
+const hidden = () => typeof document !== 'undefined' && document.hidden
+
+function desiredScope() {
+  const union = new Map<string, Set<string>>()
+  if (!hidden()) for (const entry of subscribers) {
+    if (entry.project !== project) continue
+    for (const [name, ids] of Object.entries(entry.scope())) {
+      if (!ids) continue
+      const values = union.get(name) ?? new Set<string>()
+      if (ids === true) values.add('*')
+      else for (const id of ids) if (id) values.add(id)
+      union.set(name, values)
+    }
+  }
+  return Object.fromEntries([...union.keys()].sort().map(name => [name, [...union.get(name)!].sort()]))
+}
+
+function initialize(entry: Entry) {
+  clearTimeout(entry.timer)
+  const load = entry.initial
+  entry.initial = undefined
+  if (load) load()
+  else entry.event({ type: 'resync' })
+}
+
+function activate() {
+  if (!send || !confirmed || confirmed !== revision || hidden()) return
+  for (const entry of subscribers) {
+    if (entry.project !== project || entry.ready) continue
+    entry.ready = true
+    initialize(entry)
+  }
+}
+
+// 合并同一轮渲染中列表、抽屉和行组件的变化。每次提交完整范围，重连无需重放中间操作。
+function syncScope() {
+  if (queued || !send) return
+  queued = true
+  queueMicrotask(() => {
+    queued = false
+    if (!send || project !== currentProject()) return
+    const scope = desiredScope()
+    const key = JSON.stringify(scope)
+    if (key === requested) return activate()
+    requested = key
+    send({ type: 'subscribe', revision: ++revision, scope })
+  })
+}
+
+function visibilityChanged() {
+  if (hidden()) for (const entry of subscribers) entry.ready = false
+  syncScope()
+}
+
+// 同一套连接上的消费者仍需分别过滤，详情不能让列表接收页外对象。
+function dispatch(data: unknown) {
+  if (project !== currentProject() || hidden()) return
+  const message = data as { type?: string; revision?: number }
+  if (message?.type === 'subscribed' && message.revision === revision) {
+    confirmed = revision
+    activate()
+    return
+  }
+  const event = data as DeliveryEvent
+  if (event?.type !== 'resync' && event?.type !== 'changed') return
+  for (const entry of subscribers) {
+    if (entry.project !== project || !entry.ready) continue
+    if (event.type === 'resync') {
+      entry.event(event)
+      continue
+    }
+    const scope = entry.scope()
+    const changes: DeliveryChange[] = []
+    const resources = event.resources?.filter(name => {
+      const ids = scope[name]
+      if (!ids) return false
+      const items = event.changes?.filter(change => change.resource === name)
+      if (!items?.length) return true
+      const matched = items.filter(change => ids === true || !change.id || ids.includes(change.id)
+        || (change.application_id && ids.includes('app:' + change.application_id))
+        || (change.workflow_id && ids.includes('workflow:' + change.workflow_id)))
+      changes.push(...matched)
+      return matched.length > 0
+    })
+    if (resources?.length) entry.event({ type: 'changed', resources, changes })
+  }
+}
 
 // 页面会话共用一个状态连接，日志和终端单独按需连接。
 export function subscribeDeliveryEvents(subscriber: Subscriber) {
-  const current = localStorage.getItem('edo.project') || ''
+  const current = currentProject()
   if (dispose && project !== current) {
     dispose()
     dispose = undefined
-    ready = false
   }
   project = current
-  let first = subscriber.initial
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const initialize = () => {
-    clearTimeout(timer)
-    const load = first
-    first = undefined
-    load?.()
-  }
-  const entry: Subscriber = {
-    state: subscriber.state,
-    event(event) {
-      // 握手成功后再读取首屏，避免与首次校准重复。慢连接先显示快照，恢复后补齐。
-      if (first && event.type === 'resync') initialize()
-      else subscriber.event(event)
-    },
-  }
+  const entry: Entry = { ...subscriber, project, ready: false }
+  if (!subscribers.size && typeof document !== 'undefined') document.addEventListener('visibilitychange', visibilityChanged)
   subscribers.add(entry)
   subscriber.state(state)
-  if (first) {
-    if (ready) initialize()
-    else timer = setTimeout(initialize, 250)
-  }
+  // 慢连接先显示快照，握手成功后再补齐。
+  if (entry.initial) entry.timer = setTimeout(() => {
+    if (entry.initial && !hidden() && entry.project === currentProject()) initialize(entry)
+  }, 250)
+  const stopWatch = watch(subscriber.scope, syncScope, { deep: true, flush: 'post' })
   if (!dispose) {
     dispose = openLiveSocket({
       path: '/api/v1/events/ws', protocol: 'edo-state-v1',
+      onOpen: post => { send = post; syncScope() },
       onState: value => {
-        if (value !== 'connected') ready = false
         state = value
-        subscribers.forEach(item => item.state(value))
+        if (value !== 'connected') {
+          send = undefined
+          requested = ''
+          confirmed = 0
+        }
+        for (const item of subscribers) {
+          if (item.project !== project) continue
+          if (!send) item.ready = false
+          item.state(value)
+        }
       },
-      onEvent: data => {
-        if ((localStorage.getItem('edo.project') || '') !== project) return
-        const event = data as DeliveryEvent
-        if (event?.type === 'resync') ready = true
-        if (event?.type === 'resync' || event?.type === 'changed') subscribers.forEach(item => item.event(event))
-      },
+      onEvent: dispatch,
     })
   }
+  syncScope()
   return () => {
-    clearTimeout(timer)
+    clearTimeout(entry.timer)
+    stopWatch()
     subscribers.delete(entry)
-    if (!subscribers.size) { dispose?.(); dispose = undefined; ready = false }
+    if (!subscribers.size) {
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', visibilityChanged)
+      dispose?.()
+      dispose = undefined
+    } else syncScope()
   }
 }
 
@@ -77,21 +171,14 @@ export function observeChanges(resources: string[], read: () => Promise<void>, i
     void read().finally(() => { reading = false; flush() })
   }
   function request() { dirty = true; flush() }
-  document.addEventListener('visibilitychange', flush)
   const stop = subscribeDeliveryEvents({
+    scope: () => Object.fromEntries(resources.map(name => [name, id ? [id] : true])),
     state() {},
     initial: request,
-    event(event) {
-      if (event.type === 'resync' || event.resources?.some(name => {
-        if (!resources.includes(name)) return false
-        const changes = event.changes?.filter(change => change.resource === name)
-        return !id || !changes?.length || changes.some(change => !change.id || change.id === id)
-      })) request()
-    },
+    event: request,
   })
   return () => {
     stopped = true
-    document.removeEventListener('visibilitychange', flush)
     stop()
   }
 }

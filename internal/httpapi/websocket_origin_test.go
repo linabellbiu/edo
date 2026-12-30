@@ -126,12 +126,25 @@ func TestAllRegisteredWebSocketRoutesRejectUntrustedOriginBeforeLookup(t *testin
 	router, cleanup := newAuthTestRouter(t)
 	defer cleanup()
 	cookie := realtimeLogin(t, router)
-	count := 0
+	expected := map[string]bool{
+		"/api/v1/auth/events/ws":                                        true,
+		"/api/v1/events/ws":                                             true,
+		"/api/v1/system/metrics/ws":                                     true,
+		"/api/v1/pipeline-runs/:id/logs/ws":                             true,
+		"/api/v1/docker/endpoints/:id/containers/:container_id/logs/ws": true,
+		"/api/v1/kubernetes/clusters/:id/namespaces/:namespace/pods/:pod/containers/:container/logs/ws":     true,
+		"/api/v1/terminals/docker/:endpoint_id/containers/:container_id/ws":                                 true,
+		"/api/v1/terminals/kubernetes/:cluster_id/namespaces/:namespace/pods/:pod/containers/:container/ws": true,
+		"/api/v1/terminals/hosts/:host_id/ws":                                                               true,
+	}
 	for _, route := range router.Routes() {
 		if route.Method != http.MethodGet || !strings.HasSuffix(route.Path, "/ws") {
 			continue
 		}
-		count++
+		if !expected[route.Path] {
+			t.Errorf("新增 WebSocket 路由，请复核来源校验覆盖: %s", route.Path)
+		}
+		delete(expected, route.Path)
 		parts := strings.Split(route.Path, "/")
 		for index, part := range parts {
 			if strings.HasPrefix(part, ":") {
@@ -150,8 +163,8 @@ func TestAllRegisteredWebSocketRoutesRejectUntrustedOriginBeforeLookup(t *testin
 			t.Errorf("来源不可信时仍进入资源查询: route=%s status=%d", route.Path, response.Code)
 		}
 	}
-	if count != 8 {
-		t.Fatalf("WebSocket 路由数量变化，需复核门禁覆盖: %d", count)
+	for path := range expected {
+		t.Errorf("未覆盖 WebSocket 路由: %s", path)
 	}
 	response := performJSONRequest(t, router, http.MethodGet, "/api/v1/auth/me", nil, cookie)
 	if response.Code != http.StatusOK {

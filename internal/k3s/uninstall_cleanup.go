@@ -84,6 +84,7 @@ func (s *Service) cleanupUninstallRecords(ctx context.Context, record model.K3sI
 		return "", ErrUninstallChanged
 	}
 	removed := false
+	var detachedHostID string
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var department model.Department
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&department, "uuid = ?", record.DepartmentID).Error; err != nil {
@@ -162,6 +163,9 @@ func (s *Service) cleanupUninstallRecords(ctx context.Context, record model.K3sI
 		if detached.Error != nil {
 			return detached.Error
 		}
+		if detached.RowsAffected > 0 {
+			detachedHostID = host.ID
+		}
 		var remaining int64
 		if err := tx.Model(&model.HostCapability{}).Where("kind = ? AND runtime_id = ?", model.HostCapabilityKubernetes, current.ClusterID).Count(&remaining).Error; err != nil {
 			return err
@@ -187,6 +191,16 @@ func (s *Service) cleanupUninstallRecords(ctx context.Context, record model.K3sI
 	})
 	if err != nil {
 		return "", err
+	}
+	if s.realtime != nil {
+		if detachedHostID != "" {
+			s.realtime.Changed(ctx, "hosts", detachedHostID)
+		}
+		if removed {
+			s.realtime.Changed(ctx, "cluster_list", record.DepartmentID)
+		} else if detachedHostID != "" {
+			s.realtime.Changed(ctx, "clusters", record.ClusterID)
+		}
 	}
 	if removed {
 		if cache, ok := s.kubernetes.(interface{ InvalidateClusterConnection(string) }); ok {

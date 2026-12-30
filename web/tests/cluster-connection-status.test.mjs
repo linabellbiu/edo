@@ -45,10 +45,11 @@ test('快速发布省略连接开关时读取现有快照，显式禁用后清�
   await settle()
   assert.equal(h.calls.length, 1)
   assert.equal(h.calls[0].path, '/kubernetes/clusters/connection-statuses')
-  assert.deepEqual(h.calls[0].options.params, { ids: 'active,other' })
+  assert.deepEqual(h.calls[0].options.params, { ids: 'active' })
+  assert.deepEqual([...h.subscriptions].map(item => item.scope()), [{ clusters: ['active'] }])
   assert.equal(h.calls[0].options.headers['X-EDO-Project-ID'], 'project-a')
   assert.equal(state.selectedConnection.value.status, 'connected')
-  assert.deepEqual(state.options.value.map(option => option.label), ['active (已连接)', 'other (访问受限)'])
+  assert.deepEqual(state.options.value.map(option => option.label), ['active (已连接)', 'other (未检测)'])
   props.readConnectionStatus = false
   await settle()
   assert.equal(state.selectedConnection.value, undefined)
@@ -128,19 +129,51 @@ test('集群选择保留失联值且允许保存配置，失联与权限受限�
   assert.equal(helpers.clusterConnectionLabel(cluster('disabled', false), status('disabled', 'connected')), '已停用')
 })
 
-test('大目录只探测搜索前100项和当前目标，搜索与异步状态不改变已选目标', t => {
+test('选择框收起只订阅已选项，展开只增加实际可见项，滚动、搜索及关闭立即释放旧范围', t => {
   const helpers = loadFrontend('../src/utils/clusterConnection.ts', { vue })
   const props = vue.reactive({ clusters: Array.from({ length: 600 }, (_, index) => cluster(`cluster-${index}`)), value: 'cluster-599' })
-  let requested
-  const h = componentHarness('../src/components/KubernetesClusterSelect.vue', { props, modules: { '@/utils/clusterConnection': { ...helpers, useClusterConnections: getter => { requested = getter; return { statuses: vue.ref({}), error: vue.ref(''), pending: vue.ref(false), refresh() {} } } } } })
+  let requested, observer, commitVisible
+  class IntersectionObserver {
+    nodes = new Set()
+    constructor(callback) { this.callback = callback; observer = this }
+    observe(node) { this.nodes.add(node) }
+    unobserve(node) { this.nodes.delete(node) }
+    disconnect() { this.nodes.clear() }
+    show(...ids) {
+      this.callback([...this.nodes].map(target => ({ target, isIntersecting: ids.includes(target.id), intersectionRatio: ids.includes(target.id) ? 1 : 0 })), this)
+    }
+  }
+  const h = componentHarness('../src/components/KubernetesClusterSelect.vue', { props, globals: {
+    IntersectionObserver,
+    setTimeout: callback => { commitVisible = callback; return 1 },
+    clearTimeout: () => { commitVisible = undefined },
+  }, modules: { '@/utils/clusterConnection': { ...helpers, useClusterConnections: getter => { requested = getter; return { statuses: vue.ref({}), error: vue.ref(''), pending: vue.ref(false), refresh() {} } } } } })
   t.after(h.stop)
-  assert.equal(requested().length, 101)
-  assert.equal(requested().at(-1).id, 'cluster-599')
-  h.state.search.value = 'cluster-55'
-  assert.ok(requested().some(cluster => cluster.id === 'cluster-550'))
-  assert.ok(requested().some(cluster => cluster.id === 'cluster-599'))
+  const ids = () => requested().map(row => row.id)
+  const nodes = [0, 1, 2, 3, 599].map(id => ({ id }))
+  const option = h.state.vClusterOption
+  nodes.forEach(node => option.mounted(node, { value: `cluster-${node.id}` }))
+  assert.deepEqual(ids(), ['cluster-599'])
+  h.state.dropdownChanged(true)
+  observer.show(0, 1, 599)
+  assert.deepEqual(ids(), ['cluster-599'])
+  commitVisible()
+  assert.deepEqual(ids(), ['cluster-599', 'cluster-0', 'cluster-1'])
+  observer.show(2, 3)
+  commitVisible()
+  assert.deepEqual(ids(), ['cluster-599', 'cluster-2', 'cluster-3'])
+  option.unmounted(nodes[2])
+  option.updated(nodes[3], { value: 'cluster-550', oldValue: 'cluster-3' })
+  commitVisible()
+  assert.deepEqual(ids(), ['cluster-599', 'cluster-550'])
+  h.state.dropdownChanged(false)
+  assert.equal(observer.nodes.size, 0)
+  assert.equal(commitVisible, undefined)
+  assert.deepEqual(ids(), ['cluster-599'])
   assert.equal(props.value, 'cluster-599')
   assert.deepEqual(h.events, [])
+  props.value = ''
+  assert.deepEqual(ids(), [])
 })
 
 test('首屏读取和后台更新只显示静态状态，手动刷新动画在结果完成时停止', async t => {
@@ -195,10 +228,53 @@ test('隐藏期间合并连接状态通知，恢复和断线重连仅按需读�
   assert.equal(h.calls.length, 1)
   h.document.hidden = false
   h.callbacks.get('visibilitychange')()
+  assert.equal(h.calls.length, 1, '等待恢复订阅后统一校准')
+  h.emit({ type: 'resync' })
   await settle()
   h.callbacks.get('visibilitychange')()
   assert.equal(h.calls.length, 2)
   h.emit({ type: 'resync' })
   await settle()
   assert.equal(h.calls.length, 3)
+})
+
+test('一百个集群仅订阅和查询当页十个，翻页释放旧范围，隐藏取消在途请求，离开和撤权停止', async t => {
+  const h = connectionAPI(() => Promise.resolve({ data: { statuses: [] } }))
+  const rows = Array.from({ length: 100 }, (_, index) => cluster(`cluster-${index}`))
+  const list = componentHarness('../src/components/ClusterInventory.vue', {
+    props: { clusters: rows, hosts: [], loading: false }, codes: ['cluster.read'],
+    modules: {
+      '@/utils/resourceList': loadFrontend('../src/utils/resourceList.ts', { vue }),
+      '@/utils/infrastructureRelations': loadFrontend('../src/utils/infrastructureRelations.ts'),
+    },
+  })
+  t.after(list.stop)
+  const scope = vue.effectScope()
+  t.after(() => scope.stop())
+  scope.run(() => h.api.useClusterConnections(() => list.state.connectionClusters.value))
+  const active = () => [...h.subscriptions].map(subscriber => subscriber.scope())
+  const ids = offset => rows.slice(offset, offset + 10).map(row => row.id)
+  await settle()
+  assert.deepEqual(active(), [{ clusters: ids(0) }])
+  assert.equal(h.calls.length, 1)
+  assert.equal(h.calls[0].options.params.ids, ids(0).join(','))
+  list.state.changePage({ current: 2 })
+  assert.deepEqual(active(), [{ clusters: ids(10) }])
+  assert.equal(h.calls.length, 2)
+  assert.equal(h.calls[1].options.params.ids, ids(10).join(','))
+  h.document.hidden = true
+  h.callbacks.get('visibilitychange')()
+  assert.ok(h.calls[1].options.signal.aborted)
+  h.document.hidden = false
+  h.callbacks.get('visibilitychange')()
+  h.emit({ type: 'resync' })
+  await settle()
+  h.emit({ type: 'changed', resources: ['clusters'], changes: [{ resource: 'clusters', id: rows[0].id }] })
+  assert.equal(h.calls.length, 3)
+  h.auth.authorizationReady = false
+  assert.deepEqual(active(), [])
+  h.auth.authorizationReady = true
+  assert.deepEqual(active(), [{ clusters: ids(10) }])
+  scope.stop()
+  assert.deepEqual(active(), [])
 })

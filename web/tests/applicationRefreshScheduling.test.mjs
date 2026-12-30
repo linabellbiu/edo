@@ -4,13 +4,13 @@ import * as vue from 'vue'
 import * as instances from '../src/utils/deploymentInstances.ts'
 import {loadFrontend} from './acceptanceHarness.mjs'
 
-function harness() {
+function harness(watch = () => {}) {
   const timers=new Map(),requests=[],subscriptions=[],storage=new Map([['edo.project','project-a']])
   const document={hidden:false},auth=vue.reactive({user:{id:'operator'},authorizationReady:true,canAny:()=>true})
   let id=0
   const globals={document,localStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value)},setTimeout:(callback,delay)=>{timers.set(++id,{callback,delay});return id},clearTimeout:key=>timers.delete(key)}
   const component=loadFrontend('../src/views/DevOpsView.vue',{
-    vue:{...vue,watch(){},onMounted(){},onBeforeUnmount(){}},
+    vue:{...vue,watch,onMounted(){},onBeforeUnmount(){},onActivated(){},onDeactivated(){}},
     'vue-i18n':{useI18n:()=>({t:key=>key,locale:vue.ref('zh-CN')})},
     'vue-router':{useRoute:()=>({query:{}}),useRouter:()=>({})},
     '@/stores/auth':{useAuthStore:()=>auth},
@@ -23,6 +23,55 @@ function harness() {
   async function fire(delay){const entry=[...timers].find(([,timer])=>timer.delay===delay);assert.ok(entry,`未找到 ${delay}ms 定时器`);timers.delete(entry[0]);await entry[1].callback()}
   return {state,timers,requests,subscriptions,document,auth,storage,fire}
 }
+
+test('100 个应用只订阅当前 10 行，翻页和搜索替换范围，详情独立保留，分配应用只订阅基本信息',async()=>{
+  const h=harness(vue.watch), s=h.state
+  s.applications.value=Array.from({length:100},(_,index)=>({
+    id:'app-'+index,name:'app-'+index,project_id:'project-a',is_active:index!==99,
+    workflows:[{id:'flow-'+index,workflow_template_id:'tpl-'+index,source:{config:{}},stages:[
+      {tasks:[{type:'deploy',config:{deployment_plan_id:'plan-'+index}}]},
+    ]}],
+  }))
+  await vue.nextTick()
+  s.resourceReady.value.applications=true
+  s.connectDeliveryEvents()
+  const {scope}=h.subscriptions[0].subscriber
+  const ids=(prefix,start=0,count=10)=>Array.from({length:count},(_,i)=>prefix+(i+start))
+  assert.deepEqual(scope().applications,ids('app-'))
+  assert.deepEqual(scope().application_sync,ids('app-'))
+  assert.deepEqual(scope().pipeline_runs,ids('app:app-'))
+  assert.deepEqual(scope().workflows,ids('flow-'))
+  assert.deepEqual(scope().workflow_templates,ids('tpl-'))
+  assert.deepEqual(scope().deployment_plans,ids('plan-'))
+  assert.deepEqual(scope().deployments,ids('app:app-'))
+  s.changeApplicationPage(2,10); await vue.nextTick()
+  assert.deepEqual(scope().applications,ids('app-',10))
+  assert.deepEqual(scope().pipeline_runs,ids('app:app-',10))
+  assert.equal(h.timers.size,1)
+  s.toggleApplicationDetails(s.pagedApplicationCards.value[0])
+  s.applicationSearch.value='app-99'; await vue.nextTick()
+  assert.deepEqual(scope().applications,['app-99','app-10'])
+  s.closeApplicationDetails()
+  assert.deepEqual(scope().applications,['app-99'])
+  s.applicationSearch.value='';s.applicationFilter.value='inactive';await vue.nextTick()
+  assert.deepEqual(scope().pipeline_runs,['app:app-99'])
+  Object.assign(s.applications.value[99],{project_id:'owner',owner_project_id:'owner',access_project_id:'project-a',is_shared:true})
+  assert.deepEqual(scope(),{applications:['app-99']})
+  s.applicationFilter.value='running';await vue.nextTick()
+  assert.deepEqual(scope(),{applications:[],pipeline_run_list:[]})
+  s.applicationFilter.value='all';await vue.nextTick()
+  s.changeApplicationPage(2,20);await vue.nextTick()
+  assert.deepEqual(scope().applications,ids('app-',20,20))
+  h.auth.canAny=codes=>codes.includes('application.read')
+  assert.deepEqual(scope(),{applications:ids('app-',20,20),application_sync:ids('app-',20,20)})
+  assert.equal(h.timers.size,1)
+  await h.fire(300)
+  assert.deepEqual(h.requests,['/applications'])
+  assert.deepEqual(scope(),{applications:[]})
+  s.stopDeliveryUpdates()
+  assert.equal(h.subscriptions[0].stopped,true)
+  assert.deepEqual(scope(),{})
+})
 
 test('关闭应用自动更新后不订阅事件、不轮询；手动刷新仍可执行',async()=>{
   const h=harness();h.state.connectDeliveryEvents()

@@ -170,6 +170,35 @@ function harness({
     },
   }
 }
+test('流水线按分页后真实 ID 订阅，合并多应用，切页、搜索和撤权不保留旧范围', async t => {
+  const workflows = Array.from({length: 100}, (_, i) => ({
+    ...application, id: 'flow-' + i, application_id: 'app-' + i, application_name: '应用-' + i,
+  }))
+  workflows.push(template, {...application, id:'bound-1', workflow_template_id:template.id},
+    {...application, id:'bound-2', application_id:'app2', workflow_template_id:template.id})
+  const h = harness({codes: ['workflow.read', 'application.read', 'pipeline_run.read'],
+    get: path => ({data: path === '/workflows' ? {workflows} : {pipeline_runs:[]}})})
+  t.after(h.stop)
+  await h.mounted[0](); await settle()
+  const {scope} = h.subscriber
+  assert.deepEqual(scope().workflows, workflows.slice(0, 10).map(item => item.id))
+  assert.deepEqual(scope().applications, workflows.slice(0, 10).map(item => item.application_id))
+  h.state.changePage({current:2}); await vue.nextTick()
+  assert.deepEqual(scope().pipeline_runs, workflows.slice(10, 20).map(item => 'workflow:' + item.id))
+  h.state.openDetails(h.state.pagedRows.value[0])
+  h.state.changePage({current:11}); await vue.nextTick()
+  assert.deepEqual(scope().workflows,['bound-1','bound-2','flow-10'])
+  h.state.detailOpen.value=false
+  assert.deepEqual(scope().workflow_templates,[template.id])
+  assert.deepEqual(scope().pipeline_runs,['workflow:bound-1','workflow:bound-2'])
+  h.state.search.value='应用-75';await vue.nextTick()
+  assert.deepEqual(scope().workflows,['flow-75'])
+  h.state.search.value='未匹配';await vue.nextTick()
+  assert.deepEqual(scope(),{workflows:[],workflow_templates:[],applications:[]})
+  h.auth.user.permissions=[];await settle()
+  assert.equal(h.subscriber,undefined)
+})
+
 test('流水线目录首屏只读一次，后台运行变化只补读提交信息', async t => {
   const h = harness({codes: ['workflow.read', 'pipeline_run.read']})
   t.after(h.stop)

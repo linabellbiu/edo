@@ -1,4 +1,4 @@
-import { computed, onScopeDispose, ref, watch } from 'vue'
+import { computed, getCurrentInstance, onActivated, onDeactivated, onScopeDispose, ref, watch } from 'vue'
 import client from '@/api/client'
 import { apiErrorMessage } from '@/api/resources'
 import { useAuthStore } from '@/stores/auth'
@@ -54,6 +54,11 @@ export function useClusterConnections(clusters: () => ConnectionCluster[], enabl
   const error = ref('')
   const reading = ref(false)
   const projectRevision = ref(0)
+  const active = ref(true)
+  if (getCurrentInstance()) {
+    onDeactivated(() => { active.value = false })
+    onActivated(() => { active.value = true })
+  }
   const manualIDs = new Set<string>()
   let disposed = false
   let revision = 0
@@ -63,8 +68,8 @@ export function useClusterConnections(clusters: () => ConnectionCluster[], enabl
   const identity = () => JSON.stringify([projectRevision.value, auth.user?.id, auth.user?.project_id, auth.user?.department_id, auth.user?.is_superuser, auth.user?.permissions, auth.authorizationReady, project()])
   const snapshotKey = (cluster: ConnectionCluster) => JSON.stringify([identity(), cluster.id, cluster.is_active, cluster.updated_at])
   const visible = () => typeof document === 'undefined' || !document.hidden
-  const allowed = () => enabled() && auth.authorizationReady !== false && Boolean(auth.user?.id && auth.user?.project_id === project()) && auth.canAny(readPermissions)
-  const scope = () => JSON.stringify([identity(), enabled(), clusters().map(cluster => [cluster.id, cluster.is_active, cluster.updated_at])])
+  const allowed = () => active.value && enabled() && auth.authorizationReady !== false && Boolean(auth.user?.id && auth.user?.project_id === project()) && auth.canAny(readPermissions)
+  const scope = () => JSON.stringify([identity(), allowed(), clusters().map(cluster => [cluster.id, cluster.is_active, cluster.updated_at])])
   const pending = computed(() => Object.values(statuses.value).some(status => status.refreshing))
 
   function cancel() {
@@ -155,7 +160,8 @@ export function useClusterConnections(clusters: () => ConnectionCluster[], enabl
     statuses.value = {}
     error.value = ''
     manualIDs.clear()
-    if (!allowed() || !clusters().length) return
+    if (!allowed() || !auth.user || !clusters().length) return
+    showSnapshots(connectionSnapshots(auth.user))
     const ids = new Set(clusters().map(cluster => cluster.id))
     const invalidate = () => {
       if (disposed || current !== scope()) return
@@ -163,6 +169,7 @@ export function useClusterConnections(clusters: () => ConnectionCluster[], enabl
       flush()
     }
     cleanup(subscribeDeliveryEvents({
+      scope: () => ({ clusters: [...ids] }),
       initial: invalidate,
       state() {},
       event(event) {
@@ -173,21 +180,21 @@ export function useClusterConnections(clusters: () => ConnectionCluster[], enabl
     }))
   }, { immediate: true, flush: 'sync' })
   const projectChanged = () => { projectRevision.value++ }
-  const resume = () => {
-    if (visible()) flush()
-    else if (reading.value) { dirty = true; cancel() }
+  const pause = () => {
+    // 恢复可见后由共享连接确认订阅，统一补读一次。
+    if (!visible() && reading.value) { dirty = false; cancel() }
   }
   if (typeof window !== 'undefined') {
     window.addEventListener('edo:projects-changed', projectChanged)
   }
-  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', resume)
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', pause)
   onScopeDispose(() => {
     disposed = true
     cancel()
     if (typeof window !== 'undefined') {
       window.removeEventListener('edo:projects-changed', projectChanged)
     }
-    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', resume)
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', pause)
   })
   return { statuses, error, pending, refresh }
 }

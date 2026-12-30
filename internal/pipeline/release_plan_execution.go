@@ -285,6 +285,7 @@ func (s *Service) CreateReleasePlanExecution(
 	}
 	for i := range prepared.items {
 		item := &prepared.items[i]
+		s.realtime.PipelineRunCreated(ctx, &item.run)
 		s.notifyWorkflowTrigger(ctx, &item.run, item.source)
 	}
 	return s.FindReleasePlanExecution(ctx, prepared.execution.ID)

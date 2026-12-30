@@ -877,6 +877,30 @@ test('实例采样仅重读变更的部署，读取期间连续更新只补读�
   assert.equal(state.deploymentRuntimeStates.value.docker.usage.samples[0].cpu_millicores,2)
 })
 
+test('部署实例与 Docker 端点订阅随环境筛选变化，关闭详情后不再订阅',async()=>{
+  const {state,record,requests}=singleDockerInstance({hidden:false})
+  const target={...state.deploymentPlans.value[0].deployment_target,id:'worker-target',runtime_id:'worker-endpoint',container_name:'worker'}
+  state.deploymentPlans.value.push({id:'worker-plan',kind:'docker',deployment_target:target})
+  state.applications.value[0].workflows.push({...workflow('worker-flow','测试发布'),stages:[{tasks:[{type:'deploy',config:{deployment_plan_id:'worker-plan'}}]}]})
+  state.deployments.value.push({...record,...target,id:'worker',target_id:target.id,workflow_id:'worker-flow',deployment_plan_id:'worker-plan'})
+  const selected=vue.ref('worker-flow')
+  state.setDeploymentEnvironment({matches:id=>!selected.value||selected.value===id})
+  const scope=state.deliveryEventScope
+  assert.deepEqual(scope().deployment_runtime,['worker'])
+  assert.deepEqual(scope().docker_containers,['worker-endpoint'])
+  const before=requests.length
+  state.refreshVisibleDeploymentRuntime(new Map([['deployment_runtime',new Set(['docker'])],['docker_containers',new Set(['endpoint'])]]))
+  assert.equal(requests.length,before)
+  selected.value=''
+  assert.deepEqual(scope().deployment_runtime.sort(),['docker','worker'])
+  assert.deepEqual(scope().docker_containers.sort(),['endpoint','worker-endpoint'])
+  state.refreshVisibleDeploymentRuntime(new Map([['docker_containers',new Set(['worker-endpoint'])]]))
+  assert.deepEqual(requests.slice(before),['/docker/endpoints/worker-endpoint/containers?all=true'])
+  state.closeApplicationDetails()
+  assert.equal(scope().deployment_runtime,undefined)
+  assert.equal(scope().docker_containers,undefined)
+})
+
 test('3 天与 7 天复用同一段历史，缩回小时范围后只补读最后选定的精度', async () => {
   const {state,record,runtimePending}=singleDockerInstance()
   const ranges=()=>runtimePending.map(request=>request.minutes)

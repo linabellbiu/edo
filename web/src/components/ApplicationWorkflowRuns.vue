@@ -17,7 +17,7 @@ const props = defineProps<{ applicationId: string; workflowId: string; scopeKey:
 const emit = defineEmits<{ logs: [run: Run]; 'task-logs': [run: Run, node: Pick<PipelineRunGraphNode, 'id' | 'name'>] }>()
 const auth = useAuthStore()
 const { t } = useI18n()
-const allowed = computed(() => auth.authorizationState === 'ready' && auth.canAny(['pipeline_run.read']))
+const allowed = computed(() => !!props.applicationId && !!props.workflowId && auth.authorizationState === 'ready' && auth.canAny(['pipeline_run.read']))
 const historyExpanded = ref(false)
 const selectedRun = ref<Run>()
 const detailHeading = ref<HTMLElement>()
@@ -233,6 +233,7 @@ function connect(first = false) {
   }
   if (props.pauseEvents) { initial(); return }
   unsubscribe = subscribeDeliveryEvents({
+    scope: () => ({ pipeline_runs: ['workflow:' + props.workflowId] }),
     initial,
     event: event => {
       if (event.type === 'resync') return schedule(true)

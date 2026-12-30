@@ -2765,6 +2765,7 @@ func (s *Service) retryRun(ctx context.Context, runID, actorID string, artifactI
 	}); err != nil {
 		return nil, fmt.Errorf("创建重新执行的流水线运行失败: %w", err)
 	}
+	s.realtime.PipelineRunCreated(ctx, run)
 	s.notifyWorkflowTrigger(ctx, run, *source)
 	run.Repositories = components
 	for _, item := range skipped {

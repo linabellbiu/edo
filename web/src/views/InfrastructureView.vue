@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { subscribeHostEvents } from '@/composables/useHostEvents'
+import { useInfrastructureEvents } from '@/composables/useInfrastructureEvents'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { ChevronDown, ChevronRight, FileText, LayoutGrid, RefreshCw, Server, TerminalSquare } from 'lucide-vue-next'
@@ -53,6 +54,8 @@ const unboundClusters = computed(() => clusters.value.filter(item => !linkedRunt
 const hasUnboundRuntimes = computed(() => unboundDocker.value.length > 0 || unboundClusters.value.length > 0)
 const totalRuntimes = computed(() => runtimeHosts.value.reduce((total, host) => total + runtimeCapabilities(host).filter(item => item.runtime_id).length, 0) + unboundDocker.value.length + unboundClusters.value.length)
 const hostForSelectedRuntime = computed(() => runtimeHosts.value.find(host => runtimeCapabilities(host).some(capability => capability.runtime_id === (selectedDockerID.value || selectedClusterID.value))))
+const canRead = computed(() => auth.authorizationReady !== false && auth.canAny(['cluster.read']))
+const runtimeContext = computed(() => JSON.stringify([auth.user?.id, auth.user?.project_id, auth.user?.department_id, selectedNode.value, canRead.value]))
 
 function runtimeCapabilities(host: InfrastructureHost): RuntimeCapability[] {
   return host.capabilities.filter(
@@ -129,6 +132,8 @@ function chooseCapability(kind: RuntimeCapabilityKind, runtimeID: string) {
 }
 
 async function loadRuntime() {
+  if (!canRead.value) return
+  const context = runtimeContext.value
   resourceLoading.value = true
   try {
     if (selectedDockerID.value) {
@@ -136,15 +141,15 @@ async function loadRuntime() {
         `/docker/endpoints/${selectedDockerID.value}/containers?all=true`,
         { timeout: 35_000 },
       )
-      containers.value = response.data.containers ?? []
-    }
-    if (selectedClusterID.value) {
-      pods.value = await getResources(`/kubernetes/clusters/${selectedClusterID.value}/pods?namespace=${encodeURIComponent(namespace.value)}`, 'pods')
+      if (runtimeContext.value === context) containers.value = response.data.containers ?? []
+    } else if (selectedClusterID.value) {
+      const rows = await getResources(`/kubernetes/clusters/${selectedClusterID.value}/pods?namespace=${encodeURIComponent(namespace.value)}`, 'pods')
+      if (runtimeContext.value === context) pods.value = rows
     }
   } catch (error) {
-    message.error(apiErrorMessage(error))
+    if (runtimeContext.value === context) message.error(apiErrorMessage(error))
   } finally {
-    resourceLoading.value = false
+    if (runtimeContext.value === context) resourceLoading.value = false
   }
 }
 
@@ -179,10 +184,16 @@ function openContainerLogs(row: ResourceRecord) {
   }
 }
 
-watch([selectedDockerID, selectedClusterID], () => {
+watch(runtimeContext, () => {
+  containers.value = []
+  pods.value = []
+  resourceLoading.value = false
   if (selectedCluster.value) namespace.value = String(selectedCluster.value.default_namespace || 'default')
-  if (selectedDockerID.value || selectedClusterID.value) void loadRuntime()
+  if (selectedCluster.value && canRead.value) void loadRuntime()
 })
+
+useInfrastructureEvents('docker_containers', () => canRead.value && selectedDocker.value ? selectedDockerID.value : undefined,
+  runtimeContext, loadRuntime, () => resourceLoading.value)
 
 watch(selectedNode, () => {
   if (hostForSelectedRuntime.value) expandedHosts.value[hostForSelectedRuntime.value.id] = true
@@ -190,11 +201,19 @@ watch(selectedNode, () => {
 
 function connectHostEvents() {
   stopEvents ??= subscribeHostEvents({
+    scope() {
+      const scope: Record<string, string[]> = {}
+      if (canRead.value) {
+        scope.hosts = hostForSelectedRuntime.value ? [hostForSelectedRuntime.value.id] : []
+        scope.clusters = selectedCluster.value ? [selectedClusterID.value] : []
+      }
+      return scope
+    },
     initial: async () => {
       await refresh()
-      if (selectedDockerID.value || selectedClusterID.value) await loadRuntime()
+      if (selectedCluster.value) await loadRuntime()
     },
-    blocked: () => loading.value || !auth.canAny(['cluster.read']),
+    blocked: () => loading.value || !canRead.value,
     hosts: refreshStatuses,
     clusters: refreshClusterStatuses,
   })

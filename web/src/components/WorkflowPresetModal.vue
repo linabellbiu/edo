@@ -227,7 +227,7 @@ async function loadRuntimeVersions(language: Exclude<CategoryKey, 'quickstart' |
     if (!currentScope(scope) || token !== runtimeLoadToken || controller.signal.aborted || activeCategory.value !== language) return
     runtimeVersions.value = (result.data.runtime_versions || []).filter(item => item.language === language)
     if (dirtyVersions.delete('*')) for (const item of runtimeVersions.value) dirtyVersions.add(item.version)
-    selectedRuntimeVersion.value = runtimeVersions.value.find(item => item.recommended)?.version || runtimeVersions.value[0]?.version || ''
+    if (!selectedRuntime.value) selectedRuntimeVersion.value = runtimeVersions.value.find(item => item.recommended)?.version || runtimeVersions.value[0]?.version || ''
   } catch (error) {
     if (currentScope(scope) && token === runtimeLoadToken && !controller.signal.aborted && activeCategory.value === language) message.error(apiErrorMessage(error))
   } finally {
@@ -237,8 +237,10 @@ async function loadRuntimeVersions(language: Exclude<CategoryKey, 'quickstart' |
 }
 
 function connectRuntimeEvents(language: WorkflowRuntimeVersion['language']) {
+  if (suspended.value || !canUse('workflow.read')) return
   // 先订阅再取目录，下载在提交回执之前完成时也不会漏掉通知。
   stopRuntimeEvents = subscribeDeliveryEvents({
+    scope: () => ({ workflow_runtime: selectedRuntime.value ? [language + ':' + selectedRuntime.value.version] : [] }),
     state() {},
     initial: () => { void loadRuntimeVersions(language) },
     event(event) {
@@ -360,8 +362,16 @@ onMounted(() => {
   window.addEventListener('edo:projects-changed', syncSelectedProject)
   window.addEventListener('storage', syncSelectedProject)
 })
-onDeactivated(() => { suspended.value = true })
-onActivated(() => { suspended.value = false })
+onDeactivated(() => {
+  suspended.value = true
+  stopRuntimeRequests()
+})
+onActivated(() => {
+  if (!suspended.value) return
+  suspended.value = false
+  const language = activeCategory.value
+  if (language === 'go' || language === 'nodejs' || language === 'python') connectRuntimeEvents(language)
+})
 onBeforeUnmount(() => {
   disposed = true
   resetContext()

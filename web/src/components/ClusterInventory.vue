@@ -66,6 +66,7 @@ const { pagination, changePage } = useResourceList(
   'clusters',
 )
 const connectionClusters = computed(() => pageRows(filtered.value, pagination.value))
+defineExpose({ connectionClusters })
 const columns = [
   { title: '集群名称', key: 'name', width: 210 },
   { title: 'API 地址', dataIndex: 'api_server', key: 'api_server', width: 280 },

@@ -60,7 +60,7 @@ import RuntimeResourcePanel from '@/components/RuntimeResourcePanel.vue'
 import { useAuthStore } from '@/stores/auth'
 import { hostSupportsTerminal, useHostTerminalsStore } from '@/stores/hostTerminals'
 import { formatDateTime } from '@/utils/time'
-import { clusterForHost, clusterHostIDs } from '@/utils/infrastructureRelations'
+import { clusterForHost, clusterHostIDs, hostsForCluster } from '@/utils/infrastructureRelations'
 
 type ClusterOption = InfrastructureCluster
 type HostWorkflow={id:string;name:string;application_id:string;application_name:string;is_active:boolean}
@@ -152,7 +152,7 @@ watch(() => auth.authorizationState, state => {
   if (state === 'checking' || state === 'unavailable') {
     inventoryRead++; statusRead++; inventoryController?.abort(); statusController?.abort()
     loading.value = false; statusRefreshing = false
-  } else if (state === 'ready' && mounted && !suspended) void refresh()
+  } else if (state === 'ready' && mounted && !suspended && !stopEvents) void refresh()
 }, { flush: 'sync' })
 const canUninstallK3s = computed(() => auth.canAny(['cluster.read']) && auth.canAny(['kubernetes.k3s.uninstall']))
 const canReadClusters = computed(() => auth.canAny(['cluster.read', 'kubernetes.node.read', 'kubernetes.workload.read', 'kubernetes.config.read', 'kubernetes.namespace_policy.read', 'kubernetes.service_account.read', 'kubernetes.storage.read', 'kubernetes.network.read', 'kubernetes.rbac.read', 'kubernetes.rbac.update']))
@@ -214,6 +214,39 @@ const filteredHosts = computed(() => {
 
 const { pagination: hostPagination, changePage: changeHostPage } = useResourceList(() => filteredHosts.value, undefined, 'hosts')
 const pagedHosts = computed(() => pageRows(filteredHosts.value, hostPagination.value))
+const clusterInventory = ref<{ connectionClusters: ClusterOption[] }>()
+
+const hostEventScope = computed(() => {
+  const scope: Record<string, string[]> = {}
+  if (auth.authorizationState && auth.authorizationState !== 'ready') return scope
+  const onClusters = activeWorkspace.value === 'clusters'
+  const hostIDs = new Set<string>(), clusterIDs = new Set<string>()
+  if (onClusters) {
+    for (const cluster of clusterInventory.value?.connectionClusters ?? []) {
+      clusterIDs.add(cluster.id)
+      if (canReadHosts.value) {
+        for (const host of hostsForCluster(cluster, hosts.value)) hostIDs.add(host.id)
+      }
+    }
+  } else {
+    for (const host of pagedHosts.value) {
+      hostIDs.add(host.id)
+      const cluster = clusterForHost(host, clusters.value)
+      if (cluster) clusterIDs.add(cluster.id)
+    }
+  }
+  if (detailVisible.value && selected.value) {
+    hostIDs.add(selected.value.id)
+    if (selectedCluster.value) clusterIDs.add(selectedCluster.value.id)
+  }
+  if (canReadHosts.value) {
+    scope.hosts = [...hostIDs]
+    if (!onClusters) scope.host_resources = scope.hosts
+    else if (detailVisible.value && selected.value && detailTab.value === 'info') scope.host_resources = [selected.value.id]
+  }
+  if (canReadClusters.value) scope.clusters = [...clusterIDs]
+  return scope
+})
 
 const ungroupedHostCount = computed(() => searchAndStatusHosts.value.filter(isUngroupedHost).length)
 const groupTree = computed(() => {
@@ -405,6 +438,7 @@ async function refreshClusterStatuses() {
 function connectHostEvents() {
   stopEvents?.()
   stopEvents = subscribeHostEvents({
+    scope: () => hostEventScope.value,
     initial: refresh,
     blocked: () => loading.value || !canReadHosts.value && !canReadClusters.value,
     hosts: refreshStatuses,
@@ -805,7 +839,7 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="host-page">
-    <ClusterInventory v-if="activeWorkspace === 'clusters'" :clusters="clusters" :hosts="hosts" :loading="loading" :refreshing="refreshingInventory" :error="clusterLoadError" :host-error="hostLoadError" @refresh="manual => manual ? refreshFromToolbar() : refresh()" @provision="clusterProvisionOpen = true" />
+    <ClusterInventory v-if="activeWorkspace === 'clusters'" ref="clusterInventory" :clusters="clusters" :hosts="hosts" :loading="loading" :refreshing="refreshingInventory" :error="clusterLoadError" :host-error="hostLoadError" @refresh="manual => manual ? refreshFromToolbar() : refresh()" @provision="clusterProvisionOpen = true" />
 
     <div v-else class="host-workspace vben-card">
       <aside v-if="canReadGroups" class="host-group-tree" aria-label="主机组">
@@ -968,7 +1002,7 @@ onBeforeUnmount(() => {
         </a-space>
       </template>
 
-      <template v-if="detailTab === 'info' && selected">
+      <template v-if="detailVisible && detailTab === 'info' && selected">
         <section class="resource-detail-section">
           <h4>{{ t('resourceList.basic') }}</h4>
           <dl class="resource-facts">
@@ -1002,13 +1036,15 @@ onBeforeUnmount(() => {
           <p v-else class="muted-text association-empty">未关联集群</p>
         </section>
       </template>
-      <RuntimeResourcePanel
-        v-else-if="detailTab === 'resources' && resourcePanelMounted"
-        :hosts="hosts"
-        :host-id="resourceHostID"
-        :node="resourceNode"
-        @update:node="updateResourceNode"
-      />
+      <template v-else-if="detailTab === 'resources' && resourcePanelMounted">
+        <RuntimeResourcePanel
+          v-if="detailVisible"
+          :hosts="hosts"
+          :host-id="resourceHostID"
+          :node="resourceNode"
+          @update:node="updateResourceNode"
+        />
+      </template>
     </ResourceDetailDrawer>
 
     <a-drawer v-model:open="groupDrawerOpen" :title="groupTitle" width="min(620px, 100vw)">

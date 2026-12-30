@@ -16,6 +16,26 @@ import (
 	"edo/internal/model"
 )
 
+func subscribeTestResources(t *testing.T, conn *websocket.Conn, resources ...string) {
+	t.Helper()
+	scope := make(map[string][]string)
+	for _, name := range resources {
+		scope[name] = []string{"*"}
+	}
+	subscribeTestScope(t, conn, 1, scope)
+}
+
+func subscribeTestScope(t *testing.T, conn *websocket.Conn, revision uint64, scope map[string][]string) {
+	t.Helper()
+	if err := conn.WriteJSON(stateSubscription{Type: "subscribe", Revision: revision, Scope: scope}); err != nil {
+		t.Fatal(err)
+	}
+	var ack stateEvent
+	if err := conn.ReadJSON(&ack); err != nil || ack.Type != "subscribed" || ack.Revision != revision {
+		t.Fatalf("未确认订阅范围: %+v %v", ack, err)
+	}
+}
+
 func realtimeLogin(t *testing.T, handler http.Handler) *http.Cookie {
 	t.Helper()
 	response := performJSONRequest(t, handler, http.MethodPost, "/api/v1/auth/login", map[string]string{"username": "admin", "password": "correct horse battery staple"}, nil)
@@ -59,6 +79,7 @@ func TestStateWebSocketUsesAuthAndIgnoresFailedMutation(t *testing.T) {
 	if err := connection.ReadJSON(&event); err != nil || event.Type != "resync" {
 		t.Fatalf("首次连接没有补同步: %+v %v", event, err)
 	}
+	subscribeTestResources(t, connection, "release_plans", "deployment_plans")
 	result := performJSONRequest(t, router, http.MethodPost, "/api/v1/release-plans", map[string]any{"description": "事件测试"}, cookie)
 	if result.Code < 400 {
 		t.Fatalf("无应用计划应校验失败: %d", result.Code)
@@ -90,6 +111,7 @@ func TestStateWebSocketPushAndLogout(t *testing.T) {
 	if err := connection.ReadJSON(&event); err != nil {
 		t.Fatal(err)
 	}
+	subscribeTestResources(t, connection, "applications", "pipeline_runs")
 	ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: database.DefaultDepartmentID})
 	if err := db.Create(&model.GitRepository{ID: "state-repository", Name: "state_repository", Provider: model.GitProviderGeneric, CloneURL: "https://example.com/repo.git", IsActive: true}).Error; err != nil {
 		t.Fatal(err)
@@ -122,6 +144,7 @@ func TestGlobalDefaultProjectWebSocketSuperuserReceivesAllDepartments(t *testing
 	if err := connection.ReadJSON(&event); err != nil || event.Type != "resync" {
 		t.Fatalf("超管连接未完成同步: %+v %v", event, err)
 	}
+	subscribeTestResources(t, connection, "applications")
 	for _, departmentID := range []string{foreignDepartment, database.DefaultDepartmentID} {
 		ctx := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: departmentID, ProjectID: database.GlobalDefaultProjectID()})
 		deps.Realtime.Changed(ctx, "applications", "")
@@ -162,6 +185,7 @@ func TestStateAndLogsWebSocketEnforceDepartmentAndPermission(t *testing.T) {
 	if err := connection.ReadJSON(&event); err != nil {
 		t.Fatal(err)
 	}
+	subscribeTestResources(t, connection, "applications", "pipeline_runs")
 	other := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: "other-department"})
 	current := database.WithDepartmentScope(context.Background(), database.DepartmentScope{DepartmentID: database.DefaultDepartmentID})
 	deps.Realtime.Changed(other, "pipeline_runs", "")
@@ -287,6 +311,7 @@ func TestStateWebSocketCoalescesOnlyRelevantChanges(t *testing.T) {
 	if err := conn.ReadJSON(&event); err != nil || event.Type != "resync" {
 		t.Fatal("首次同步失败", err)
 	}
+	subscribeTestScope(t, conn, 1, map[string][]string{"domain_certificates": {"*"}, "health": {"*"}, "pipeline_runs": {"workflow:test-workflow"}})
 	other := database.WithDepartmentScope(t.Context(), database.DepartmentScope{DepartmentID: database.DefaultDepartmentID, ProjectID: "different-project"})
 	deps.Realtime.Changed(other, "domain_certificates", "foreign-zone")
 	checks := &healthChanges{bus: deps.Realtime}
@@ -335,9 +360,10 @@ func TestStateWebSocketClusterResourceReader(t *testing.T) {
 	if err := db.Create(&cluster).Error; err != nil {
 		t.Fatal(err)
 	}
+	subscribeTestScope(t, conn, 1, map[string][]string{"clusters": {cluster.ID}, "cluster_rbac": {cluster.ID}})
 	deps.Realtime.Changed(t.Context(), "cluster_rbac", cluster.ID)
 	deps.Realtime.Changed(t.Context(), "clusters", cluster.ID)
-	if err := conn.ReadJSON(&event); err != nil || len(event.Resources) != 1 || event.Resources[0] != "clusters" || len(event.Changes) != 0 {
+	if err := conn.ReadJSON(&event); err != nil || len(event.Resources) != 1 || event.Resources[0] != "clusters" || len(event.Changes) != 1 || event.Changes[0].Resource != "clusters" || event.Changes[0].ID != cluster.ID {
 		t.Fatalf("仅有节点读取权限时应只收到连接状态变更: %+v %v", event, err)
 	}
 }

@@ -239,9 +239,13 @@ func (s *Service) connectionStatuses(ctx context.Context, ids []string, refresh,
 }
 
 func (s *Service) loadConnectionTargets(ctx context.Context, ids []string) ([]model.KubernetesCluster, map[string]connectionAuthorization, error) {
+	return s.loadAuthorizedClusters(ctx, ids, canReadConnectionStatuses)
+}
+
+func (s *Service) loadAuthorizedClusters(ctx context.Context, ids []string, allowed func(*access.FreshProjectAuthorization) bool) ([]model.KubernetesCluster, map[string]connectionAuthorization, error) {
 	scope, ok := database.DepartmentScopeFromContext(ctx)
 	if !ok || scope.UserID == "" || (!scope.AllDepartments && scope.DepartmentID == "") {
-		slog.WarnContext(ctx, "查询集群连接状态缺少操作者范围", "operation", "kubernetes_connection_status", "err", ErrRBACForbidden)
+		slog.WarnContext(ctx, "读取集群授权缺少操作者范围", "operation", "kubernetes_connection_status", "err", ErrRBACForbidden)
 		return nil, nil, ErrRBACForbidden
 	}
 	var clusters []model.KubernetesCluster
@@ -252,10 +256,10 @@ func (s *Service) loadConnectionTargets(ctx context.Context, ids []string) ([]mo
 			return ErrRBACForbidden
 		}
 		if err != nil {
-			slog.WarnContext(ctx, "核验集群连接状态读取权限失败", "operation", "kubernetes_connection_status_authorization", "user_id", scope.UserID, "project_id", scope.ProjectID, "err", err)
+			slog.WarnContext(ctx, "核验集群读取权限失败", "operation", "kubernetes_connection_status_authorization", "user_id", scope.UserID, "project_id", scope.ProjectID, "err", err)
 			return err
 		}
-		if !canReadConnectionStatuses(fresh) {
+		if !allowed(fresh) {
 			return ErrRBACForbidden
 		}
 		query := tx.Order("name ASC")
@@ -272,7 +276,7 @@ func (s *Service) loadConnectionTargets(ctx context.Context, ids []string) ([]mo
 		return err
 	})
 	if err != nil {
-		slog.WarnContext(ctx, "查询集群连接状态失败", "operation", "kubernetes_connection_status", "user_id", scope.UserID, "project_id", scope.ProjectID, "err", err)
+		slog.WarnContext(ctx, "读取集群授权失败", "operation", "kubernetes_cluster_authorization", "user_id", scope.UserID, "project_id", scope.ProjectID, "err", err)
 		return nil, nil, err
 	}
 	return clusters, authorizations, nil

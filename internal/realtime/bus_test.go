@@ -12,6 +12,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"edo/internal/database"
+	"edo/internal/model"
 )
 
 func TestBusRetainsScopeAfterRequestCanceled(t *testing.T) {
@@ -35,6 +36,83 @@ func TestBusRetainsScopeAfterRequestCanceled(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("请求结束后通知丢失")
+	}
+}
+
+func TestNewPipelineRunOnlyInvalidatesItsOwnProjectList(t *testing.T) {
+	f := newApplicationNotificationFixture(t)
+	f.run.WorkflowID = "workflow"
+	if err := f.db.WithContext(f.owner).Model(&f.run).Update("workflow_id", f.run.WorkflowID).Error; err != nil {
+		t.Fatal(err)
+	}
+	subscription, err := f.bus.SubscribeProject(f.owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer subscription.Close()
+	wait := func() string {
+		t.Helper()
+		select {
+		case message := <-subscription.Channel():
+			return message.Payload
+		case <-time.After(2 * time.Second):
+			t.Fatal("未收到运行变更")
+			return ""
+		}
+	}
+	f.bus.PipelineRunCreated(f.owner, &f.run)
+	got := map[string]bool{wait(): true, wait(): true}
+	if !got["pipeline_run_list"] || !got[f.ownerChange("pipeline_runs").payload()] {
+		t.Fatal("新运行应同时通知运行列表和对应应用、流水线", got)
+	}
+	f.bus.Changed(f.owner, "pipeline_runs", f.run.ID)
+	if got := wait(); got != f.ownerChange("pipeline_runs").payload() {
+		t.Fatal("运行状态更新不应使整个列表失效", got)
+	}
+	f.bus.publishChanged(f.owner, "applications", "")
+	if got := wait(); got != "applications" {
+		t.Fatal("运行状态更新附带了未预期的通知", got)
+	}
+}
+
+func TestRealtimeInfrastructureAndWorkflowUseStableIDs(t *testing.T) {
+	f := newApplicationNotificationFixture(t)
+	sub, err := f.bus.SubscribeEvents(f.owner, &model.User{ID: "operator", DepartmentID: f.app.DepartmentID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	for _, value := range []any{
+		&model.Host{ID: "host", Name: "host"},
+		&model.DockerEndpoint{ID: "endpoint", Name: "docker", HostID: "host"},
+		&model.KubernetesCluster{ID: "cluster", Name: "cluster"},
+		&model.ReleaseWorkflow{ID: "workflow", Name: "workflow", ApplicationID: f.app.ID},
+	} {
+		if err := f.db.WithContext(f.owner).Create(value).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, change := range []Change{
+		{Resource: "hosts", ID: "host"}, {Resource: "host_resources", ID: "host"},
+		{Resource: "docker_containers", ID: "endpoint"}, {Resource: "clusters", ID: "cluster"},
+		{Resource: "workflows", ID: "workflow"}, {Resource: "hosts"}, {Resource: "clusters"},
+	} {
+		switch {
+		case change.ID != "":
+			f.bus.publishChanged(f.owner, change.Resource, change.ID)
+		case change.Resource == "hosts":
+			f.bus.HostListChanged(f.owner, f.app.DepartmentID)
+		default:
+			f.bus.Changed(f.owner, "cluster_list", f.app.DepartmentID)
+		}
+		select {
+		case msg := <-sub.Channel():
+			if msg == nil || msg.Payload != change.payload() {
+				t.Fatalf("期望 %+v，收到 %+v", change, msg)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("缺少资源变更通知 %+v", change)
+		}
 	}
 }
 

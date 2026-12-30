@@ -911,6 +911,7 @@ func (s *Service) Update(ctx context.Context, id string, input Input) (*Detail, 
 	}
 	candidate := existing
 	candidate.Name, candidate.Address, candidate.SSHPort = normalized.Name, normalized.Address, normalized.SSHPort
+	renamed := existing.Name != candidate.Name
 	candidate.SSHUsername, candidate.SSHAuthType = normalized.SSHUsername, normalized.SSHAuthType
 	candidate.SSHCredentialCiphertext, candidate.SSHHostKeyFingerprint = ciphertext, tested.Fingerprint
 	candidate.Architecture = tested.Architecture
@@ -951,6 +952,9 @@ func (s *Service) Update(ctx context.Context, id string, input Input) (*Detail, 
 			return nil, err
 		}
 		return nil, fmt.Errorf("更新主机失败: %w", err)
+	}
+	if renamed {
+		s.realtime.HostListChanged(ctx, existing.DepartmentID)
 	}
 	return s.Get(ctx, existing.ID)
 }
@@ -1037,6 +1041,9 @@ func (s *Service) updateLocal(ctx context.Context, existing *model.Host, input I
 			return nil, err
 		}
 		return nil, fmt.Errorf("更新本地主机失败: %w", err)
+	}
+	if existing.Name != normalized.Name {
+		s.realtime.HostListChanged(ctx, existing.DepartmentID)
 	}
 	existing.Name, existing.UpdatedAt = normalized.Name, now
 	environmentIDs, err := s.listEnvironmentIDs(ctx, []string{existing.ID})

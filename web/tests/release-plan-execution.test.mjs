@@ -70,6 +70,33 @@ const posts = h => h.requests.filter(request => request.method === 'post')
 const open = async (h, membership = '') => { h.state.openReleasePlan('plan-a', membership); await settle(); return h.state.planExecutionItems() }
 const changeProject = async (h, project) => { h.storage.selected = project; h.window.dispatchEvent(new Event('edo:projects-changed')); h.auth.user.project_id = project; await settle() }
 
+test('发布计划只订阅当前页及抽屉的计划和成员，翻页只校准一次，切到运行列表释放计划',async t=>{
+  const plans=Array.from({length:25},(_,i)=>({...plan(),id:'plan-'+i,groups:[{applications:[{application_id:'app-'+i}]}]}))
+  const h=await harness({hidden:false,get:r=>r.path==='/release-plans'?{data:{release_plans:plans}}:undefined})
+  t.after(h.stop)
+  const list=loadFrontend('../src/components/ReleasePlanWorkspace.vue',{
+    vue,'vue-i18n':{useI18n:()=>({t:translate,locale:vue.ref('zh-CN')})},
+    '@/utils/resourceList':loadFrontend('../src/utils/resourceList.ts',{vue}),
+  }).default
+  const effects=vue.effectScope();t.after(()=>effects.stop())
+  const props=vue.reactive({plans,applications:[]})
+  const panel=effects.run(()=>list.setup(props,{expose:value=>{h.state.releasePlanWorkspace.value=value}}))
+  const {scope}=h.subscriptions.at(-1)
+  await settle()
+  assert.deepEqual(scope().release_plans,plans.slice(0,10).map(row=>row.id))
+  assert.equal(h.timers.size,0)
+  panel.openDetails(props.plans[0]);panel.changePlanPage({current:3});await settle()
+  assert.deepEqual(scope().release_plans,['plan-20','plan-21','plan-22','plan-23','plan-24','plan-0'])
+  assert.deepEqual(scope().pipeline_runs,['app:app-0','app:app-20','app:app-21','app:app-22','app:app-23','app:app-24'])
+  panel.detailOpen.value=false
+  assert.deepEqual(scope().applications,['app-20','app-21','app-22','app-23','app-24'])
+  assert.equal(h.timers.size,1)
+  await h.flushTimers()
+  assert.equal(h.requests.filter(r=>r.path==='/release-plans').length,2)
+  h.route.query={view:'runs'};await settle()
+  assert.deepEqual(scope(),{pipeline_runs:[],pipeline_run_list:[]})
+})
+
 test('普通 HTTP 缺少 randomUUID 时仍可打开发布计划，每次确认使用独立 UUID', async t => {
   const h = await harness({ crypto: { getRandomValues: globalThis.crypto.getRandomValues.bind(globalThis.crypto) } }); t.after(h.stop)
   await open(h)

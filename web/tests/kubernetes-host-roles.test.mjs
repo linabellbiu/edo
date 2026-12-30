@@ -15,7 +15,7 @@ function topologyFor(cluster, { state = 'matched', roles = ['control-plane'], ho
     metrics_state: 'unavailable', collected_at: new Date().toISOString(),
   }
 }
-function badgeHarness({ cluster = 'cluster-a', host = 'host-a', permissions = defaultPermissions, superuser = false } = {}) {
+function badgeHarness({ cluster = 'cluster-a', host = 'host-a', permissions = defaultPermissions, superuser = false, api } = {}) {
   const props = vue.reactive({ cluster, host }), reads = [], cleanups = [], scope = vue.effectScope()
   const auth = vue.reactive({
     user: { id: 'user-a', project_id: 'project-a', is_superuser: superuser, permissions: [...permissions] },
@@ -25,7 +25,10 @@ function badgeHarness({ cluster = 'cluster-a', host = 'host-a', permissions = de
     vue: { ...vue, onMounted() {}, onActivated() {}, onDeactivated() {}, onBeforeUnmount: callback => cleanups.push(callback) },
     'vue-i18n': { useI18n: () => ({ t: key => key }) },
     '@/stores/auth': { useAuthStore: () => auth },
-    '@/api/kubernetesTopology': { subscribeHostTopology:()=>()=>{}, getHostNodeTopology: (cluster, permissionScope) => { const pending = deferred(); reads.push({ cluster, scope: permissionScope, ...pending }); return pending.promise } },
+    '@/api/kubernetesTopology': api ?? {
+      subscribeHostTopology(cluster, scope, project, initial) { void initial(); return () => {} },
+      getHostNodeTopology(cluster, permissionScope) { const pending = deferred(); reads.push({ cluster, scope: permissionScope, ...pending }); return pending.promise },
+    },
     '@/api/resources': { apiErrorMessage: error => error.message },
     '@/utils/kubernetesRoles': roleHelpers,
   }, { localStorage: { getItem: () => 'project-a' } }).default
@@ -124,17 +127,45 @@ test('权限集和管理员状态改变会使用不同缓存scope，即使节点
   fixture.auth.user.id = 'user-b'; await vue.nextTick()
   assert.equal(fixture.reads.length, 5)
   assert.notEqual(fixture.reads[4].scope, fixture.reads[3].scope)
+  fixture.auth.user.department_id = 'other-department'; await vue.nextTick()
+  assert.equal(fixture.reads.length, 6)
+  assert.notEqual(fixture.reads[5].scope, fixture.reads[4].scope)
   fixture.stop()
 })
 
 function cacheHarness() {
   const reads = [], clock = { now: 1_000_000 }
-  const subscriptions=[]
+  const subscriptions = [], document = Object.assign(new EventTarget(), { hidden: false })
+  const storage = { project: 'project-a', getItem: () => storage.project }
+  let ready = false
   const api = loadFrontend('../src/api/kubernetesTopology.ts', {
-    vue,'@/composables/useKubeResourceEvents':{useKubeResourceEvents:stream=>{subscriptions.push(stream);vue.onScopeDispose(()=>{stream.closed=true})}},
+    '@/utils/deliveryEvents': { subscribeDeliveryEvents(subscriber) {
+      subscriptions.push(subscriber)
+      if (ready) subscriber.initial()
+      return () => { subscriber.closed = true }
+    } },
     '@/api/client': { __esModule: true, default: { get: (path, options) => { const pending = deferred(); reads.push({ path, options, ...pending }); return pending.promise } } },
-  }, { Date: { now: () => clock.now } })
-  return { api, reads, clock, subscriptions }
+  }, { Date: { now: () => clock.now }, document, localStorage: storage })
+  function emit(event) {
+    for (const item of subscriptions) {
+      if (item.closed) continue
+      if (!ready && event.type === 'resync') item.initial()
+      else item.event(event)
+    }
+    if (event.type === 'resync') ready = true
+  }
+  const changed = (...ids) => emit({ type: 'changed', resources: ['cluster_topology'], changes: ids.map(id => ({ resource: 'cluster_topology', id })) })
+  const visible = value => {
+    document.hidden = !value
+    document.dispatchEvent(new Event('visibilitychange'))
+    if (value) emit({ type: 'resync' })
+  }
+  const clusters = () => reads.map(read => read.path.split('/')[3])
+  async function finish() {
+    for (const [index, cluster] of clusters().entries()) reads[index].resolve({ data: topologyFor(cluster) })
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  return { api, reads, clock, subscriptions, emit, changed, visible, clusters, finish, storage }
 }
 
 test('同集群同scope的并发主机徽标共用一个请求，成功结果只在TTL内复用', async () => {
@@ -180,33 +211,88 @@ test('请求失败不会留下失败缓存，后续重试会重新请求；独�
   reads[2].resolve({ data: topologyFor('team/cluster') }); await direct
 })
 
-test('同集群角色徽标复用节点通知，变更使短期缓存失效，最后一个徽标卸载后断开',async()=>{
-  const {api,reads,subscriptions}=cacheHarness()
-  const load=()=>api.getHostNodeTopology('cluster-a','user-scope')
-  const first=load()
-  reads[0].resolve({data:topologyFor('cluster-a')});await first
-  const stopA=api.subscribeHostTopology('cluster-a','user-scope','project-a',()=>load())
-  const stopB=api.subscribeHostTopology('cluster-a','user-scope','project-a',()=>load())
-  assert.equal(subscriptions.length,1);assert.equal(subscriptions[0].resource,'nodes')
-  subscriptions[0].refresh();assert.equal(reads.length,2)
-  reads[1].resolve({data:topologyFor('cluster-a')});await settle()
-  stopA();assert.ok(!subscriptions[0].closed);stopB();assert.ok(subscriptions[0].closed)
+test('主机徽标随共享状态连接握手加载，同集群只订阅和读取一次，最后一行卸载后退订', async () => {
+  const { api, reads, subscriptions, emit, changed, finish } = cacheHarness()
+  const first = badgeHarness({ api }), second = badgeHarness({ api })
+  assert.equal(reads.length, 0)
+  assert.equal(subscriptions.length, 1)
+  assert.deepEqual(subscriptions[0].scope(), { cluster_topology: ['cluster-a'] })
+  emit({ type: 'resync' })
+  assert.equal(reads.length, 1)
+  const late = badgeHarness({ api })
+  await finish()
+  assert.equal(reads.length, 1)
+  for (const badge of [first, second, late]) assert.deepEqual([...badge.state.roles.value], ['control-plane'])
+  first.stop()
+  assert.ok(!subscriptions[0].closed)
+  changed('cluster-a')
+  assert.equal(reads.length, 2)
+  reads[1].resolve({ data: topologyFor('cluster-a', { roles: ['worker'] }) })
+  await finish()
+  for (const badge of [second, late]) assert.deepEqual([...badge.state.roles.value], ['worker'])
+  second.stop()
+  assert.ok(!subscriptions[0].closed)
+  late.stop()
+  assert.ok(subscriptions[0].closed)
 })
 
-test('主机徽标为操作请求保留连接，排队集群支持手动刷新并在有空位时校准', async () => {
-  const { api, subscriptions } = cacheHarness()
-  const loaded = []
-  const stops = ['a', 'b', 'c', 'd'].map(cluster =>
-    api.subscribeHostTopology(cluster, 'scope', 'project', () => loaded.push(cluster)))
-  assert.deepEqual(subscriptions.map(item => item.cluster()), ['a', 'b'])
+test('四个集群同时接收节点变化，精确刷新受影响集群，手动刷新和断线恢复校准所有在看的集群', async () => {
+  const { api, subscriptions, emit, changed, clusters, finish } = cacheHarness()
+  emit({ type: 'resync' })
+  const ids = ['a', 'b', 'c', 'd']
+  const badges = ids.map(cluster => badgeHarness({ api, cluster }))
+  assert.deepEqual(subscriptions.flatMap(item => item.scope().cluster_topology), ids)
+  await finish()
+  assert.deepEqual(clusters(), ids)
+  emit({ type: 'changed', resources: ['clusters'], changes: [{ resource: 'clusters', id: 'c' }] })
+  changed('other')
+  assert.deepEqual(clusters(), ids)
+  changed('c', 'd', 'c')
+  assert.deepEqual(clusters(), [...ids, 'c', 'd'])
+  await finish()
+  badges[0].stop()
+  changed('a')
   api.refreshHostTopologies()
-  assert.deepEqual(loaded, ['a', 'b', 'c', 'd'])
-  stops[0]()
-  await settle()
-  assert.deepEqual(subscriptions.filter(item => !item.closed).map(item => item.cluster()), ['b', 'c'])
-  assert.equal(subscriptions[2].initial, true)
-  stops.forEach(stop => stop())
-  await settle()
+  assert.deepEqual(clusters().slice(6), ['b', 'c', 'd'])
+  await finish()
+  emit({ type: 'resync' })
+  assert.deepEqual(clusters().slice(9), ['b', 'c', 'd'])
+  await finish()
+  badges.slice(1).forEach(badge => badge.stop())
   assert.ok(subscriptions.every(item => item.closed))
-  assert.equal(subscriptions.length, 3)
+  assert.equal(subscriptions.length, 4)
+})
+
+test('在途与后台变更合并一次，切换项目、撤销权限和卸载后不读取旧集群', async () => {
+  const { api, emit, changed, visible, clusters, finish, subscriptions, storage } = cacheHarness()
+  const badge = badgeHarness({ api, cluster: 'c' })
+  visible(false)
+  emit({ type: 'resync' })
+  changed('c')
+  assert.deepEqual(clusters(), [])
+  visible(true)
+  changed('c'); changed('c')
+  assert.deepEqual(clusters(), ['c'])
+  await finish()
+  assert.deepEqual(clusters(), ['c', 'c'])
+  visible(false)
+  changed('c'); changed('c')
+  await finish()
+  assert.deepEqual(clusters(), ['c', 'c'])
+  visible(true)
+  assert.deepEqual(clusters(), ['c', 'c', 'c'])
+  await finish()
+  storage.project = 'project-b'
+  emit({ type: 'resync' })
+  api.refreshHostTopologies()
+  assert.equal(clusters().length, 3)
+  badge.auth.user.permissions = ['cluster.read']
+  await vue.nextTick()
+  assert.ok(subscriptions[0].closed)
+  assert.equal(badge.state.data.value, undefined)
+  storage.project = 'project-a'
+  visible(true)
+  changed('c')
+  assert.equal(clusters().length, 3)
+  badge.stop()
 })

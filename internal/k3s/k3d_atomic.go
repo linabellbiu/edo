@@ -94,12 +94,18 @@ func (s *Service) completeK3d(ctx context.Context, record *model.K3sInstallation
 		if readErr := s.db.WithContext(checkCtx).First(&durable, "uuid = ?", record.ID).Error; readErr == nil && durable.Status == "succeeded" && durable.ClusterID == cluster.ID {
 			*record = durable
 			s.notifyInstallation(ctx, record.ID)
+			if s.realtime != nil {
+				s.realtime.Changed(ctx, "cluster_list", cluster.DepartmentID)
+			}
 			return nil
 		}
 		return installationError("record", err)
 	}
 	record.Status, record.ClusterID, record.Hosts = "succeeded", cluster.ID, json.RawMessage(encoded)
 	s.notifyInstallation(ctx, record.ID)
+	if s.realtime != nil {
+		s.realtime.Changed(ctx, "cluster_list", cluster.DepartmentID)
+	}
 	return nil
 }
 

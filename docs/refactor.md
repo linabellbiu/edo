@@ -16,7 +16,9 @@ EDO 采用前后端分离架构，由独立 Web 静态站点与单一 Go 后端�
 
 ## 实时同步与 WebSocket
 
-- **状态同步（`/api/v1/events/ws`）**：推送资源变更类型信号，前端合并后通过常规 HTTP 接口拉取最新快照，配合低频校准与页面可见性补同步。
+- **状态同步（`/api/v1/events/ws`）** 同一浏览器标签页的当前项目共用一条状态连接。列表只订阅当前页，展开详情时并入目标，关闭时释放。翻页、筛选和切换项目后不沿用旧范围。页面隐藏清空订阅，恢复可见或连接重建时核对快照。空闲时无需轮询。
+- **订阅协议** 客户端发送 `{"type":"subscribe","revision":1,"scope":{"clusters":["c1","c2"],"pipeline_runs":["app:a1"]}}`。每帧完整替换订阅，服务端只确认版本号，推送前复核权限。直接 ID 表示一条记录，`app:` 和 `workflow:` 按应用和流水线匹配，空数组仅接收列表结构变化，`*` 用于概览。新增运行通过 `pipeline_run_list` 通知运行列表，避免无关应用刷新。前端合并变更后通过原有鉴权接口读取快照。
+- **选型依据** 沿用 Vue 的响应式监听、现有 WebSocket 和 Redis Pub/Sub，参考 [Grafana Live 的单连接复用](https://grafana.com/docs/grafana/latest/setup-grafana/set-up-grafana-live/) 与 [RTK Query 的分页失效策略](https://redux.js.org/toolkit/rtk-query/usage/pagination)。EDO 已有项目隔离、授权复核和快照接口，引入另一套状态库会重复管理缓存与会话。订阅范围取决于各页面的分页和详情状态，新增列表须覆盖翻页、无数据、断线及撤权测试。
 - **流水线日志（`edo-pipeline-logs-v1`）**：基于日志 ID 增量补读与 Redis Pub/Sub 唤醒。
 - **交互终端与容器日志**：通过 WebSocket 承载双向 PTY 数据、resize 与实时日志，受会话、RBAC、Origin 校验与审计保护，详见 [终端工作区](terminal-workspace.md)。
 

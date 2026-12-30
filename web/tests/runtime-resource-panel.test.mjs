@@ -59,6 +59,10 @@ test('运行资源首次缺少快照显示等待，后台只读更新后保留�
   let response = { containers: [], snapshot: { state: 'pending', collected_at: null } }
   const h = harness({ get: path => path.includes('/containers?') ? { data: response } : undefined }); t.after(h.stop)
   await h.mount()
+  assert.deepEqual([...h.realtime.subscribers].map(item => item.scope()), [{ docker_containers: ['d1'] }])
+  h.realtime.change('docker_containers', 'd2')
+  await settle()
+  assert.equal(h.requests.length, 2)
   assert.equal(h.state.snapshot.value.state, 'pending')
   assert.equal(h.state.resourceLoaded.value, false)
   assert.equal(h.state.resourceLoading.value, false)

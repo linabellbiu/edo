@@ -8,6 +8,7 @@ export function openLiveSocket(options: {
   onEvent: (data: unknown) => boolean | void
   onState: (state: LiveSocketState) => void
   onDenied?: () => void
+  onOpen?: (send: (data: unknown) => void) => void
 }) {
   let stopped = false
   let socket: WebSocket | undefined
@@ -77,6 +78,10 @@ export function openLiveSocket(options: {
       if (stopped || socket !== current) { current.close(1000); return }
       options.onState('connected')
       watchConnection(45_000)
+      options.onOpen?.(data => {
+        if (stopped || socket !== current || current.readyState !== WebSocket.OPEN) return
+        try { current.send(JSON.stringify(data)) } catch { reconnect() }
+      })
     }
     current.onmessage = event => {
       if (stopped || socket !== current) return

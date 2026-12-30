@@ -49,15 +49,15 @@ func TestGlobalDefaultAndAssignedProjectNotificationsKeepTheirDepartments(t *tes
 	}
 	f.bus.publishChanged(f.owner, "applications", f.app.ID)
 	expect(projectMessages, "applications")
-	expect(ownerMessages, "applications")
+	expect(ownerMessages, f.ownerChange("applications").payload())
 	// 仅带部门的失效事件使用固定默认项目，已有资源仍使用冻结项目。
 	departmentOnly := database.WithDepartmentScope(t.Context(), database.DepartmentScope{DepartmentID: department.ID})
 	f.bus.Changed(departmentOnly, "release_plans", "")
 	expect(defaultMessages, "release_plans")
 	f.bus.publishChanged(f.owner, "pipeline_runs", f.run.ID)
-	expect(ownerMessages, "pipeline_runs")
+	expect(ownerMessages, f.ownerChange("pipeline_runs").payload())
 	f.bus.publishChanged(f.owner, "deployments", f.deployment.ID)
-	expect(ownerMessages, "deployments")
+	expect(ownerMessages, f.ownerChange("deployments").payload())
 	f.bus.publishChanged(f.owner, "applications", f.app.ID)
 	expect(projectMessages, "applications")
 }

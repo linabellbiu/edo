@@ -10,8 +10,13 @@ import type { NodeTopologyData } from '@/utils/kubernetesTopology'
 const props = defineProps<{ cluster: string; host: string }>()
 const { t } = useI18n(), auth = useAuthStore()
 const data = ref<NodeTopologyData>(), loading = ref(false), error = ref(''), active = ref(true)
-const allowed = computed(() => auth.canAny(['kubernetes.node.read']))
-const scope = computed(() => `${auth.user?.id ?? ''}:${auth.user?.project_id ?? ''}:${typeof localStorage === 'undefined' ? '' : localStorage.getItem('edo.project') ?? ''}:${auth.canAny(['cluster.read','deployment.read'])}:${Boolean(auth.user?.is_superuser)}:${[...(auth.user?.permissions ?? [])].sort().join(',')}`)
+const allowed = computed(() => auth.authorizationReady !== false && auth.canAny(['kubernetes.node.read']))
+const scope = computed(() => JSON.stringify([
+  auth.user?.id, auth.user?.department_id, auth.user?.project_id,
+  typeof localStorage === 'undefined' ? '' : localStorage.getItem('edo.project') ?? '',
+  auth.canAny(['cluster.read', 'deployment.read']), auth.user?.is_superuser,
+  [...(auth.user?.permissions ?? [])].sort(),
+]))
 const association = computed(() => data.value?.hosts?.find(host => host.id === props.host))
 const roles = computed(() => association.value?.state === 'matched' ? association.value.roles as NodeRole[] : [])
 const description = computed(() => {
@@ -36,12 +41,10 @@ async function load() {
   } finally { if (mounted && current === revision) loading.value = false }
 }
 watch(() => [props.cluster, props.host, scope.value, allowed.value, active.value], (_, __, cleanup) => {
-  revision++; data.value = undefined
-  if (!active.value) { loading.value = false; return }
-  if (allowed.value && props.cluster && props.host) {
-    cleanup(subscribeHostTopology(props.cluster, scope.value, auth.user?.project_id ?? '', load))
-  }
-  void load()
+  revision++; data.value = undefined; error.value = ''
+  loading.value = active.value && allowed.value && !!props.cluster && !!props.host
+  if (!loading.value) return
+  cleanup(subscribeHostTopology(props.cluster, scope.value, auth.user?.project_id ?? '', load))
 }, { immediate: true })
 onActivated(() => { active.value = true })
 onDeactivated(() => { active.value = false })

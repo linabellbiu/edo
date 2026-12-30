@@ -14,7 +14,7 @@ function loadSource(path, modules = {}, globals = {}) {
   const code = path.endsWith('.vue') ? compileScript(parse(source).descriptor, {id: 'realtime-test'}).content : source
   const compiled = ts.transpileModule(code, {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022}}).outputText
   const module = {exports: {}}
-  new Function('require', 'module', 'exports', ...Object.keys(globals), compiled)(name => modules[name] || (name === '@/utils/pipelineRunFilters' ? runFilterModule : {}), module, module.exports, ...Object.values(globals))
+  new Function('require', 'module', 'exports', ...Object.keys(globals), compiled)(name => modules[name] || (name === 'vue' ? vue : name === '@/utils/pipelineRunFilters' ? runFilterModule : {}), module, module.exports, ...Object.values(globals))
   return module.exports
 }
 
@@ -103,14 +103,17 @@ test('超时及离开后未完成的握手会被回收', () => {
   assert.equal(timedOut.timers.size, 0)
 })
 
-test('多个页面订阅者只建立一个共享状态连接', () => {
+test('多个页面订阅者只建立一个共享状态连接', async () => {
   let options, connects = 0, closes = 0
   const shared = loadSource('../src/utils/deliveryEvents.ts', {'./liveSocket': {openLiveSocket: value => { connects++; options = value; return () => closes++ }}})
   const firstEvents = [], secondEvents = []
-  const first = shared.subscribeDeliveryEvents({state() {}, event: value => firstEvents.push(value)})
-  const second = shared.subscribeDeliveryEvents({state() {}, event: value => secondEvents.push(value)})
+  const first = shared.subscribeDeliveryEvents({scope:()=>({health:true}), state() {}, event: value => firstEvents.push(value)})
+  const second = shared.subscribeDeliveryEvents({scope:()=>({health:true}), state() {}, event: value => secondEvents.push(value)})
   assert.equal(connects, 1)
+  options.onOpen(()=>{})
   options.onEvent({type: 'resync'})
+  await Promise.resolve()
+  options.onEvent({type:'subscribed',revision:1})
   assert.equal(firstEvents.length, 1); assert.equal(secondEvents.length, 1)
   first(); assert.equal(closes, 0)
   second(); assert.equal(closes, 1)
@@ -246,17 +249,27 @@ test('变更订阅在握手时首次读取，按对象过滤，隐藏及在途�
   const changed = id => socket.onEvent({type:'changed', resources:['domain_certificates'], changes:[{resource:'domain_certificates',id}]})
   const complete = async () => { finish(); await new Promise(resolve => setImmediate(resolve)) }
   assert.equal(reads, 0)
+  const sent=[]
+  socket.onOpen(data=>sent.push(data))
   socket.onEvent({ type:'resync' })
+  await Promise.resolve()
+  socket.onEvent({type:'subscribed',revision:1})
   assert.equal(reads, 1)
   changed('zone-b')
   socket.onEvent({ type:'heartbeat' })
   await complete()
   assert.equal(reads, 1)
   doc.hidden = true
+  doc.dispatchEvent(new Event('visibilitychange'))
+  await Promise.resolve()
+  assert.deepEqual(sent.at(-1).scope,{})
   changed('zone-a'); changed('zone-a')
   assert.equal(reads, 1)
   doc.hidden = false
   doc.dispatchEvent(new Event('visibilitychange'))
+  await Promise.resolve()
+  assert.deepEqual(sent.at(-1).scope,{domain_certificates:['zone-a']})
+  socket.onEvent({type:'subscribed',revision:3})
   assert.equal(reads, 2)
   changed('zone-a'); changed('zone-a')
   await complete()
@@ -269,4 +282,105 @@ test('变更订阅在握手时首次读取，按对象过滤，隐藏及在途�
   await complete()
   assert.equal(reads, 4)
   assert.equal(closed, 1)
+})
+
+test('主机角色共用页面连接，合并多集群范围并在确认后校准，断线、翻页和卸载不残留订阅', async () => {
+  const h = socketHarness()
+  h.stop()
+  const shared = loadSource('../src/utils/deliveryEvents.ts', {'./liveSocket':h.socketModule},
+    {localStorage:{getItem:()=> 'project-test'}})
+  const page = [], reads = [], sent = []
+  const stopPage = shared.subscribeDeliveryEvents({scope:()=>({hosts:[]}),state(){}, event:event=>page.push(event.type)})
+  function watch(id) {
+    return shared.subscribeDeliveryEvents({
+      scope:()=>({cluster_topology:[id]}), state(){}, initial:()=>reads.push(id),
+      event(event) { if (event.type==='resync' || event.changes?.some(change=>change.id===id)) reads.push(id) },
+    })
+  }
+  const stops = ['a','b','c','d'].map(watch)
+  async function connect(socket) {
+    socket.send = data=>sent.push(JSON.parse(data))
+    socket.open()
+    socket.message({type:'resync'})
+    await Promise.resolve()
+  }
+  const ack = (socket,revision)=>socket.message({type:'subscribed',revision})
+  assert.equal(h.sockets.length,2,'四个订阅共用一个新连接')
+  const socket = h.sockets[1]
+  await connect(socket)
+  assert.deepEqual(sent,[{type:'subscribe',revision:1,scope:{cluster_topology:['a','b','c','d'],hosts:[]}}])
+  assert.deepEqual(reads,[])
+  ack(socket,1)
+  assert.deepEqual(reads.splice(0),['a','b','c','d'])
+  socket.message({type:'changed',resources:['cluster_topology'],changes:[{resource:'cluster_topology',id:'d'}]})
+  assert.deepEqual(reads.splice(0),['d'])
+  stops[0]()
+  const stopE=watch('e')
+  await Promise.resolve()
+  stops[1]()
+  await Promise.resolve()
+  ack(socket,2)
+  assert.deepEqual(reads,[],'过期确认不能完成新订阅')
+  assert.deepEqual(sent.at(-1).scope.cluster_topology,['c','d','e'])
+  ack(socket,3)
+  assert.deepEqual(reads.splice(0),['e'])
+  socket.close(1006)
+  h.fireTimer(delay=>delay<2000)
+  const recovered=h.sockets.at(-1)
+  await connect(recovered)
+  assert.deepEqual(sent.at(-1),{type:'subscribe',revision:4,scope:{cluster_topology:['c','d','e'],hosts:[]}})
+  ack(recovered,4)
+  assert.deepEqual(reads.splice(0),['c','d','e'])
+  stopE();stops[2]();stops[3]()
+  await Promise.resolve()
+  assert.deepEqual(sent.at(-1).scope,{hosts:[]})
+  assert.equal(recovered.readyState,1)
+  assert.deepEqual(page,['resync','resync'])
+  stopPage()
+  assert.equal(recovered.readyState,3)
+})
+
+test('100 个对象同屏只订阅 10 个，详情复用、翻页、清空和迟到消息按各自范围处理', async () => {
+  const sent = [], changed = [], details = []
+  let socket
+  const shared = loadSource('../src/utils/deliveryEvents.ts', {
+    './liveSocket': {openLiveSocket(options) { socket = options; return () => options.onState('stopped') }},
+  })
+  const items = Array.from({length:100},(_,i)=>String(i+100))
+  const page = vue.ref(items.slice(0,10))
+  const stop = shared.subscribeDeliveryEvents({
+    scope:()=>({pipeline_runs:page.value.map(id=>'app:'+id), applications:page.value}),
+    state(){}, initial(){}, event:event=>changed.push(event),
+  })
+  socket.onOpen(data=>sent.push(data))
+  const confirm = async () => {
+    await vue.nextTick()
+    await Promise.resolve()
+    socket.onEvent({type:'subscribed',revision:sent.at(-1).revision})
+  }
+  await confirm()
+  assert.deepEqual(sent[0].scope.applications,items.slice(0,10))
+  assert.equal(sent[0].scope.pipeline_runs.length,10)
+  const detail = shared.subscribeDeliveryEvents({
+    scope:()=>({pipeline_runs:['app:103']}), state(){}, initial(){}, event:event=>details.push(event),
+  })
+  await confirm()
+  assert.equal(sent.length,1)
+  page.value=items.slice(10,20)
+  await confirm()
+  assert.deepEqual(sent.at(-1).scope.pipeline_runs,['app:103',...page.value.map(id=>'app:'+id)])
+  const changes = ['103','111','199'].map(application_id=>({resource:'pipeline_runs',id:'run-'+application_id,application_id}))
+  const signal = {type:'changed',resources:['pipeline_runs'],changes}
+  socket.onEvent(signal)
+  assert.deepEqual(changed[0].changes, [changes[1]])
+  assert.deepEqual(details[0].changes, [changes[0]])
+  detail()
+  page.value=[]
+  await confirm()
+  assert.deepEqual(sent.at(-1).scope,{applications:[],pipeline_runs:[]})
+  socket.onEvent(signal)
+  assert.equal(changed.length,1)
+  socket.onEvent({type:'changed',resources:['applications']})
+  assert.equal(changed.length,2,'空列表仍能收到新建通知')
+  stop()
 })

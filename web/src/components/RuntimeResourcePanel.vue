@@ -161,7 +161,7 @@ async function refresh() {
 const watchContext = computed(() => !logPaused.value && canRead.value && hostEnabled.value && selectedRuntime.value?.enabled &&
   requestedContext.value === resourceContext() ? requestedContext.value : '')
 function watchRuntimeSnapshots() {
-  useInfrastructureEvents('docker_containers', () => selectedDocker.value ? watchContext.value : '', watchContext,
+  useInfrastructureEvents('docker_containers', () => selectedDocker.value && watchContext.value ? selectedRuntime.value?.id : undefined, watchContext,
     () => loadRuntime(true), () => suspended.value || runtimeReading.value || metadataLoading.value, false)
 
   // 资源列表和资源事件分别授权；只监听用户最后一次点「加载」的命名空间。

@@ -96,6 +96,7 @@ func TestStateWebSocketFreshAuthorizationFiltersRevokedResourceWhileAnotherReadR
 	if err := connection.ReadJSON(&event); err != nil || event.Type != "resync" {
 		t.Fatalf("隔离连接未通过正常权限控制: event=%+v err=%v", event, err)
 	}
+	subscribeTestResources(t, connection, "applications", "pipeline_runs")
 	revokeStreamGrantWithoutPolicyReload(t, f, roleID, "application.read", "role_action_removed")
 	f.deps.Realtime.Changed(f.scope(), "applications", "")
 	f.deps.Realtime.Changed(f.scope(), "pipeline_runs", "")

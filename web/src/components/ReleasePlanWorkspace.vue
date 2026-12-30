@@ -134,6 +134,12 @@ const { detailID: selectedPlanID, detailOpen, selected: detailPlan, pagination: 
   'release-plans',
 )
 const pagedPlans = computed(() => pageRows(props.plans, planPagination.value))
+const visiblePlanIDs = computed(() => {
+  const ids = new Set(pagedPlans.value.map(item => item.id))
+  if (detailOpen.value && detailPlan.value) ids.add(detailPlan.value.id)
+  return [...ids]
+})
+defineExpose({ visiblePlanIDs, planPagination })
 const planColumns = computed(() => [
   { key: 'name', title: t('planList.releaseName'), width: 250 },
   { key: 'status', title: t('planList.status'), width: 120 },
