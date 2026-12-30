@@ -946,6 +946,12 @@ onMounted(() => {
   .audit-pagination { justify-content: flex-start; padding-inline: 10px; gap: 4px; }
   .audit-page-count { padding-inline-end: 10px; }
 }
+/* 小屏给右下角的助手留出空位，保留两个翻页按钮的点击面积。 */
+@media (max-width: 360px) {
+  .audit-pagination { padding-inline: 8px; gap: 2px; }
+  .audit-page-count { padding-inline-end: 0; border: 0; font-size: 12px; }
+  .audit-page-number { padding-inline: 4px; }
+}
 
 .access-tabs { margin-bottom: 14px; }
 .access-tabs > .edo-tab-item,
