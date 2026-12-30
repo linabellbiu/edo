@@ -37,6 +37,16 @@ const (
 type workflowRuntimePreparation struct {
 	Status  string
 	Message string
+	waiting map[database.DepartmentScope]struct{}
+}
+
+// 同一镜像只下载一次，只通知发起下载或读到准备中的项目。调用时持有 workflowRuntimeMu。
+func (p workflowRuntimePreparation) observe(ctx context.Context) {
+	scope, ok := database.DepartmentScopeFromContext(ctx)
+	if !ok || scope.DepartmentID == "" || scope.ProjectID == "" || p.waiting == nil {
+		return
+	}
+	p.waiting[database.DepartmentScope{DepartmentID: scope.DepartmentID, ProjectID: scope.ProjectID}] = struct{}{}
 }
 
 // WorkflowRuntimeManager 把语言版本管理限定在 EDO 的构建运行时。
@@ -107,7 +117,7 @@ func (s *Service) ListWorkflowRuntimeVersions(ctx context.Context, language stri
 		result[i].Installed = status.Installed
 		if status.Installed {
 			s.clearWorkflowRuntimePreparation(result[i].Image)
-		} else if preparation, exists := s.workflowRuntimePreparation(result[i].Image); exists {
+		} else if preparation, exists := s.workflowRuntimePreparation(ctx, result[i].Image); exists {
 			result[i].PreparationStatus = preparation.Status
 			result[i].PreparationMessage = preparation.Message
 		}
@@ -147,21 +157,30 @@ func (s *Service) StartPrepareWorkflowRuntimeVersion(ctx context.Context, langua
 		s.workflowRuntimeJobs = make(map[string]workflowRuntimePreparation)
 	}
 	if current, exists := s.workflowRuntimeJobs[runtime.Image]; exists && current.Status == workflowRuntimePreparing {
+		current.observe(ctx)
 		s.workflowRuntimeMu.Unlock()
 		runtime.PreparationStatus = workflowRuntimePreparing
 		return &runtime, nil
 	}
-	s.workflowRuntimeJobs[runtime.Image] = workflowRuntimePreparation{Status: workflowRuntimePreparing}
+	preparation := workflowRuntimePreparation{Status: workflowRuntimePreparing, waiting: make(map[database.DepartmentScope]struct{})}
+	preparation.observe(ctx)
+	s.workflowRuntimeJobs[runtime.Image] = preparation
 	s.workflowRuntimeMu.Unlock()
 
-	go s.prepareWorkflowRuntimeVersion(runtime)
+	go s.prepareWorkflowRuntimeVersion(runtime, preparation)
 	runtime.PreparationStatus = workflowRuntimePreparing
 	return &runtime, nil
 }
 
-func (s *Service) prepareWorkflowRuntimeVersion(runtime WorkflowRuntimeVersion) {
+func (s *Service) prepareWorkflowRuntimeVersion(runtime WorkflowRuntimeVersion, preparation workflowRuntimePreparation) {
 	ctx, cancel := context.WithTimeout(context.Background(), workflowRuntimeTimeout)
 	defer cancel()
+	// 成功删除任务或失败替换任务后，读取方不会再向原任务登记订阅范围。
+	defer func() {
+		for scope := range preparation.waiting {
+			s.realtime.Changed(database.WithDepartmentScope(context.Background(), scope), "workflow_runtime", runtime.Language+":"+runtime.Version)
+		}
+	}()
 	status, err := s.workflowRuntimes.PrepareScriptRuntimeImage(ctx, runtime.Image)
 	if err == nil && status.Installed {
 		s.clearWorkflowRuntimePreparation(runtime.Image)
@@ -184,10 +203,11 @@ func (s *Service) prepareWorkflowRuntimeVersion(runtime WorkflowRuntimeVersion) 
 	s.workflowRuntimeMu.Unlock()
 }
 
-func (s *Service) workflowRuntimePreparation(image string) (workflowRuntimePreparation, bool) {
+func (s *Service) workflowRuntimePreparation(ctx context.Context, image string) (workflowRuntimePreparation, bool) {
 	s.workflowRuntimeMu.Lock()
 	defer s.workflowRuntimeMu.Unlock()
 	preparation, exists := s.workflowRuntimeJobs[image]
+	preparation.observe(ctx)
 	return preparation, exists
 }
 

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
+import { subscribeHostEvents } from '@/composables/useHostEvents'
 import { Modal, message } from 'ant-design-vue'
 import {
   Boxes,
@@ -21,6 +22,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 
 import client from '@/api/client'
+import { refreshHostTopologies } from '@/api/kubernetesTopology'
 import HostRuntimeDot from '@/components/HostRuntimeDot.vue'
 import { hostRuntimeState } from '@/utils/hostRuntime'
 import { hostGroupDescendants, hostGroupOptions, hostGroupTree } from '@/utils/hostGroups'
@@ -123,11 +125,10 @@ const groupSaving = ref(false)
 const groupMode = ref<GroupFormMode>('create')
 const editingGroupID = ref('')
 const groupForm = reactive({ parent_id: '', name: '', description: '', host_ids: [] as string[] })
-let statusTimer: number | undefined
+let stopEvents: (() => void) | undefined
+let suspended = false
 let statusRefreshing = false
 let statusErrorShown = false
-let lastStatusRefreshAt = 0
-let lastResourceReadAt = 0
 let initialized = false
 let mounted = true
 let inventoryRead = 0
@@ -135,9 +136,6 @@ let statusRead = 0
 let inventoryController: AbortController | undefined
 let statusController: AbortController | undefined
 
-const statusPollInterval = 5000
-const resourceReadInterval = 30_000
-const statusRefreshDeduplicationWindow = 1000
 // 旧版自动环境仅供已有部署兼容，不作为用户创建的主机分组展示。
 const legacyLocalEnvironmentID = 'edo-local-environment'
 const ungroupedGroupKey = 'ungrouped'
@@ -154,7 +152,7 @@ watch(() => auth.authorizationState, state => {
   if (state === 'checking' || state === 'unavailable') {
     inventoryRead++; statusRead++; inventoryController?.abort(); statusController?.abort()
     loading.value = false; statusRefreshing = false
-  } else if (state === 'ready' && mounted) void refresh()
+  } else if (state === 'ready' && mounted && !suspended) void refresh()
 }, { flush: 'sync' })
 const canUninstallK3s = computed(() => auth.canAny(['cluster.read']) && auth.canAny(['kubernetes.k3s.uninstall']))
 const canReadClusters = computed(() => auth.canAny(['cluster.read', 'kubernetes.node.read', 'kubernetes.workload.read', 'kubernetes.config.read', 'kubernetes.namespace_policy.read', 'kubernetes.service_account.read', 'kubernetes.storage.read', 'kubernetes.network.read', 'kubernetes.rbac.read', 'kubernetes.rbac.update']))
@@ -338,7 +336,6 @@ async function refresh() {
     hostWorkflows.value=workflowResult.status==='fulfilled'?workflowResult.value:{}
     workflowLoadError.value=workflowResult.status==='rejected'?apiErrorMessage(workflowResult.reason):''
     hosts.value = hostResult.status === 'fulfilled' ? hostResult.value : []
-    if (hostResult.status === 'fulfilled') lastResourceReadAt = Date.now()
     resourceRevision.value += 1
     hostLoadError.value = hostResult.status === 'rejected' ? apiErrorMessage(hostResult.reason) : ''
     environments.value = environmentResult.status === 'fulfilled' ? environmentResult.value : []
@@ -364,18 +361,14 @@ async function refresh() {
   }
 }
 
-async function refreshStatuses() {
-  const now = Date.now()
-  if (!canReadHosts.value || document.hidden || loading.value || statusRefreshing || now - lastStatusRefreshAt < statusRefreshDeduplicationWindow) return
+async function refreshStatuses(readResources = false) {
+  if (!canReadHosts.value || document.hidden || loading.value || statusRefreshing || suspended) return
   statusRefreshing = true
-  lastStatusRefreshAt = now
   const read = ++statusRead
   const context = hostReadContext()
   statusController?.abort()
   statusController = new AbortController()
   try {
-    const readResources = now - lastResourceReadAt >= resourceReadInterval
-    if (readResources) lastResourceReadAt = now
     const signal = statusController.signal
     const latest = readResources ? await listHosts(signal) : undefined
     const statuses = latest ?? await listHostStatuses(signal)
@@ -397,8 +390,26 @@ async function refreshStatuses() {
   }
 }
 
-function refreshVisibleStatuses() {
-  if (!document.hidden) void refreshStatuses()
+async function refreshClusterStatuses() {
+  if (!canReadClusters.value || !mounted || suspended) return
+  const read = inventoryRead, context = hostReadContext()
+  const current = () => mounted && !suspended && read === inventoryRead && context === hostReadContext() && canReadClusters.value
+  try {
+    const { data } = await client.get<{ clusters: ClusterOption[] }>('/kubernetes/clusters', { signal: inventoryController?.signal })
+    if (current()) { clusters.value = data.clusters ?? []; clusterLoadError.value = '' }
+  } catch (error) {
+    if (current()) clusterLoadError.value = apiErrorMessage(error)
+  }
+}
+
+function connectHostEvents() {
+  stopEvents?.()
+  stopEvents = subscribeHostEvents({
+    initial: refresh,
+    blocked: () => loading.value || !canReadHosts.value && !canReadClusters.value,
+    hosts: refreshStatuses,
+    clusters: refreshClusterStatuses,
+  })
 }
 
 async function refreshFromToolbar() {
@@ -406,6 +417,7 @@ async function refreshFromToolbar() {
   refreshingInventory.value = true
   try {
     await refresh()
+    if (mounted && !suspended) refreshHostTopologies()
   } finally {
     refreshingInventory.value = false
   }
@@ -771,16 +783,15 @@ watch(hostReadContext, () => {
   groupDrawerOpen.value = false
   k3sUninstallOpen.value = false
   k3sUninstallHostID.value = ''
-  if (mounted) void refresh()
+  if (mounted && !suspended) {
+    if (stopEvents) connectHostEvents()
+    else void refresh()
+  }
 })
 
-onMounted(() => {
-  lastStatusRefreshAt = Date.now()
-  statusTimer = window.setInterval(refreshVisibleStatuses, statusPollInterval)
-  document.addEventListener('visibilitychange', refreshVisibleStatuses)
-  window.addEventListener('focus', refreshVisibleStatuses)
-  void refresh()
-})
+onMounted(connectHostEvents)
+onDeactivated(() => { suspended = true; stopEvents?.(); stopEvents = undefined })
+onActivated(() => { if (suspended) { suspended = false; connectHostEvents() } })
 
 onBeforeUnmount(() => {
   mounted = false
@@ -788,9 +799,7 @@ onBeforeUnmount(() => {
   statusRead += 1
   inventoryController?.abort()
   statusController?.abort()
-  if (statusTimer !== undefined) window.clearInterval(statusTimer)
-  document.removeEventListener('visibilitychange', refreshVisibleStatuses)
-  window.removeEventListener('focus', refreshVisibleStatuses)
+  stopEvents?.()
 })
 </script>
 

@@ -80,6 +80,9 @@ type Deployment struct {
 }
 
 type Service struct {
+	realtime interface {
+		Changed(context.Context, string, string)
+	}
 	db                    *gorm.DB
 	secrets               *secret.Manager
 	config                config.Runtime
@@ -91,6 +94,18 @@ type Service struct {
 	hostIdentityProbe     hostIdentityReader
 	authorizationResolver func(context.Context, *model.KubernetesCluster, bool) (*clusterAuthorization, error)
 	queryTransaction      bool
+}
+
+func (s *Service) ConfigureRealtime(bus interface {
+	Changed(context.Context, string, string)
+}) {
+	s.realtime = bus
+}
+
+func (s *Service) notifyRBAC(ctx context.Context, clusterID string) {
+	if s.realtime != nil {
+		s.realtime.Changed(ctx, "cluster_rbac", clusterID)
+	}
 }
 
 // WithTransaction 让集群连接校验与上层聚合资源共享同一个数据库事务。
@@ -294,6 +309,7 @@ func (s *Service) Update(ctx context.Context, id string, input Input) (*model.Ku
 		}
 	}
 	now := time.Now().UTC()
+	var policyChanged bool
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var current model.KubernetesCluster
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "uuid = ?", existing.ID).Error; err != nil {
@@ -326,9 +342,11 @@ func (s *Service) Update(ctx context.Context, id string, input Input) (*model.Ku
 			return err
 		}
 		if connectionChanged {
-			if err := s.WithTransaction(tx).MarkRBACConnectionChanged(ctx, existing.ID); err != nil {
+			changed, err := s.WithTransaction(tx).markRBACConnectionChanged(ctx, existing.ID)
+			if err != nil {
 				return err
 			}
+			policyChanged = changed
 		}
 		if input.HostIDs != nil {
 			return replaceClusterHosts(tx, existing, *input.HostIDs, verified)
@@ -343,6 +361,9 @@ func (s *Service) Update(ctx context.Context, id string, input Input) (*model.Ku
 	existing.Name, existing.Mode, existing.APIServer = name, input.Mode, apiServer
 	existing.DefaultNamespace, existing.KubeconfigCiphertext, existing.UpdatedAt = namespace, encrypted, now
 	s.invalidateClusterQueries(id)
+	if policyChanged {
+		s.notifyRBAC(ctx, id)
+	}
 	return existing, nil
 }
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { openLiveSocket } from "@/utils/liveSocket";
 import PaginatedRows from '@/components/PaginatedRows.vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { message } from "ant-design-vue";
@@ -70,7 +71,8 @@ watch(() => props.editable, editable => {
 const invalid = computed(() => ![form.wait_seconds, form.heartbeat_seconds, form.offline_seconds].every(n => Number.isInteger(n) && n > 0)
   || form.wait_seconds > 60 || form.heartbeat_seconds > 60 || form.offline_seconds > 600 || form.offline_seconds <= form.heartbeat_seconds);
 const dirty = computed(() => !!state.value && (Object.keys(form) as (keyof typeof form)[]).some(key => form[key] !== state.value![key]));
-let disposed = false, reading = false, read = 0, timer: ReturnType<typeof setInterval> | undefined;
+let disposed = false, reading = false, read = 0;
+let unsubscribe: (() => void) | undefined, pending: Settings | undefined;
 const request = new AbortController();
 
 function apply(data: Settings) {
@@ -80,6 +82,23 @@ function apply(data: Settings) {
   conflict.value = false;
   error.value = "";
 }
+function receive(data: Settings) {
+  if (disposed) return;
+  if (reading || saving.value) { pending = data; return; }
+  if (state.value && data.version < state.value.version) return;
+  if (!state.value || (!dirty.value && !editing.value)) apply(data);
+  else if (data.version !== state.value.version) conflict.value = true;
+  else {
+    state.value.nodes = data.nodes;
+    state.value.queued = data.queued;
+    error.value = "";
+  }
+}
+function flush() {
+  const data = pending;
+  pending = undefined;
+  if (data) receive(data);
+}
 async function load(manual = true) {
   if (saving.value || reading) return;
   reading = true;
@@ -88,17 +107,12 @@ async function load(manual = true) {
   try {
     const { data } = await client.get<Settings>(endpoint, { signal: request.signal });
     if (disposed || revision !== read) return;
-    if (manual || !state.value || (!dirty.value && !editing.value)) apply(data);
-    else if (data.version !== state.value.version) conflict.value = true;
-    else {
-      state.value.nodes = data.nodes;
-      state.value.queued = data.queued;
-      error.value = "";
-    }
+    if (manual) apply(data);
+    else pending ??= data;
   } catch (err) {
     if (!disposed && revision === read) error.value = apiErrorMessage(err);
   } finally {
-    if (revision === read) { loading.value = false; reading = false; }
+    if (revision === read) { loading.value = false; reading = false; flush(); }
   }
 }
 function edit(item?: Machine) {
@@ -137,7 +151,7 @@ async function save(method: "post" | "put" | "delete", id: string, values: objec
     else message.success(method === "delete" ? "已删除构建机" : "已保存");
   } catch (err) {
     if (!disposed) message.error(apiErrorMessage(err));
-  } finally { saving.value = false; }
+  } finally { saving.value = false; flush(); }
 }
 function status(item: Machine) {
   if (!item.enabled) return "已暂停";
@@ -147,14 +161,34 @@ function status(item: Machine) {
   if (!item.effective_capacity) return "负载达到上限，暂停接收新任务";
   return item.effective_capacity < item.capacity ? "在线，已按负载降低并发" : "在线";
 }
+function subscribe() {
+  if (document.hidden) {
+    unsubscribe?.();
+    unsubscribe = undefined;
+    return;
+  }
+  if (unsubscribe) return;
+  let fallback = false;
+  unsubscribe = openLiveSocket({
+    path: "/api/v1" + endpoint + "/ws", protocol: "edo-state-v1",
+    onState(value) {
+      if (value === "disconnected" && !state.value && !fallback) { fallback = true; void load(false); }
+    },
+    onEvent(value) {
+      const event = value as { type: string; data?: Settings };
+      if (event.type === "snapshot" && event.data) receive(event.data);
+    },
+  });
+}
 onMounted(() => {
-  void load();
-  timer = setInterval(() => { if (!document.hidden) void load(false); }, 5000);
+  subscribe();
+  document.addEventListener("visibilitychange", subscribe);
 });
 onBeforeUnmount(() => {
   disposed = true;
   request.abort();
-  clearInterval(timer);
+  unsubscribe?.();
+  document.removeEventListener("visibilitychange", subscribe);
   issued.value = undefined;
 });
 </script>

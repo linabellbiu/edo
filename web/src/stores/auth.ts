@@ -289,8 +289,7 @@ export const useAuthStore = defineStore('auth', () => {
     window.addEventListener('edo:permissions-stale', denied)
     window.addEventListener('focus', sync)
     document.addEventListener('visibilitychange', sync)
-    // 只校准当前用户权限，不依赖业务通知权限，也不轮询业务列表。
-    const interval = window.setInterval(sync, 60_000)
+    // 授权事件、重新连接、恢复可见及被拒绝的请求触发核验。
     const stopIdentity = watch([() => user.value?.id ?? '', identityRevision], ([id]) => {
       rejectedReads.clear()
       const epoch = ++socketEpoch
@@ -351,7 +350,6 @@ export const useAuthStore = defineStore('auth', () => {
       if (stopSync === stop) stopSync = undefined
       if (schedulePermissionSync === schedule) schedulePermissionSync = undefined
       if (refresh) { refresh.cancelled = true; refresh = undefined }
-      window.clearInterval(interval)
       if (retry !== undefined) window.clearTimeout(retry)
       window.removeEventListener('edo:permissions-stale', denied)
       window.removeEventListener('focus', sync)

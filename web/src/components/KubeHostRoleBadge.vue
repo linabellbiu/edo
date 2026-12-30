@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { getHostNodeTopology } from '@/api/kubernetesTopology'
+import { getHostNodeTopology, subscribeHostTopology } from '@/api/kubernetesTopology'
 import { apiErrorMessage } from '@/api/resources'
 import { useAuthStore } from '@/stores/auth'
 import { kubernetesRolesText, type NodeRole } from '@/utils/kubernetesRoles'
@@ -9,7 +9,7 @@ import type { NodeTopologyData } from '@/utils/kubernetesTopology'
 
 const props = defineProps<{ cluster: string; host: string }>()
 const { t } = useI18n(), auth = useAuthStore()
-const data = ref<NodeTopologyData>(), loading = ref(false), error = ref('')
+const data = ref<NodeTopologyData>(), loading = ref(false), error = ref(''), active = ref(true)
 const allowed = computed(() => auth.canAny(['kubernetes.node.read']))
 const scope = computed(() => `${auth.user?.id ?? ''}:${auth.user?.project_id ?? ''}:${typeof localStorage === 'undefined' ? '' : localStorage.getItem('edo.project') ?? ''}:${auth.canAny(['cluster.read','deployment.read'])}:${Boolean(auth.user?.is_superuser)}:${[...(auth.user?.permissions ?? [])].sort().join(',')}`)
 const association = computed(() => data.value?.hosts?.find(host => host.id === props.host))
@@ -23,7 +23,7 @@ const description = computed(() => {
   const names = data.value?.nodes.filter(item => association.value?.node_uids.includes(item.node.metadata.uid)).map(item => item.node.metadata.name).join(', ')
   return `${kubernetesRolesText(roles.value,t)}${names ? ` (${names})` : ''}`
 })
-let revision = 0, mounted = true, timer: ReturnType<typeof setInterval> | undefined
+let revision = 0, mounted = true
 async function load() {
   if (!allowed.value || !props.cluster || !props.host) { data.value = undefined; loading.value = false; error.value = ''; return }
   const current = ++revision
@@ -35,9 +35,17 @@ async function load() {
     if (mounted && current === revision) { data.value = undefined; error.value = apiErrorMessage(reason) }
   } finally { if (mounted && current === revision) loading.value = false }
 }
-watch(() => [props.cluster, props.host, scope.value, allowed.value], () => { revision++; data.value = undefined; void load() }, { immediate: true })
-onMounted(() => { timer = setInterval(() => { if (!document.hidden) void load() }, 30_000) })
-onBeforeUnmount(() => { mounted = false; revision++; if (timer) clearInterval(timer) })
+watch(() => [props.cluster, props.host, scope.value, allowed.value, active.value], (_, __, cleanup) => {
+  revision++; data.value = undefined
+  if (!active.value) { loading.value = false; return }
+  if (allowed.value && props.cluster && props.host) {
+    cleanup(subscribeHostTopology(props.cluster, scope.value, auth.user?.project_id ?? '', load))
+  }
+  void load()
+}, { immediate: true })
+onActivated(() => { active.value = true })
+onDeactivated(() => { active.value = false })
+onBeforeUnmount(() => { mounted = false; revision++ })
 </script>
 
 <template>

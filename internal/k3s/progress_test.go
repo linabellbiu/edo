@@ -174,8 +174,25 @@ func runningProgressFixture(t *testing.T) (fixture, *model.K3sInstallation, []Ho
 	return f, record, hosts
 }
 
+type progressEvents func(context.Context, string, string)
+
+func (publish progressEvents) Changed(ctx context.Context, resource, id string) {
+	publish(ctx, resource, id)
+}
+
 func TestHostOperationPersistsStageBeforeReturningAndGetSurvivesServiceRecreation(t *testing.T) {
 	f, record, hosts := runningProgressFixture(t)
+	var savedLogs string
+	f.service.ConfigureRealtime(progressEvents(func(ctx context.Context, resource, id string) {
+		if resource != "k3s_installations" || id != record.ID {
+			t.Fatal("进度通知目标错误", resource, id)
+		}
+		var current model.K3sInstallation
+		if err := f.db.First(&current, "uuid = ?", id).Error; err != nil {
+			t.Fatal(err)
+		}
+		savedLogs = current.Logs
+	}))
 	err := f.service.runHostOperation(f.ctx, record, hosts, 0, "ssh", func(_ context.Context, output io.Writer) error {
 		if _, err := io.WriteString(output, "EDO_K3S_STAGE\tinstaller\n[INFO] systemd: Enabling private-fixture-service unit\n[INFO]  systemd: Starting private-fixture-service\nsecret=private-fixture-token\n"); err != nil {
 			return err
@@ -193,6 +210,9 @@ func TestHostOperationPersistsStageBeforeReturningAndGetSurvivesServiceRecreatio
 		}
 		if saved[0].Status != "installing" {
 			t.Fatal("真实步骤执行中未标记当前主机")
+		}
+		if savedLogs != current.Logs {
+			t.Fatal("进度更新未在提交后通知")
 		}
 		return nil
 	})

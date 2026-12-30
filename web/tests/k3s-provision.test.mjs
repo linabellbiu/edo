@@ -1,3 +1,4 @@
+import {infrastructureEvents} from './infraRealtimeHarness.mjs'
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {readFileSync} from 'node:fs'
@@ -45,8 +46,9 @@ function harness({action='create',codes=permissions,api={},assumeDetected=true}=
     getK3sInstallation:async(id,signal)=>{requests.push({method:'poll',id,signal});return {id,action,mode:previewed?.mode,k3d:previewed?.k3d,status:'running',hosts:[],logs:'installing'}},
     ...api,
   }
+  const realtime=infrastructureEvents()
   const ctx=componentHarness('../src/components/K3sProvisionDrawer.vue',{
-    codes,props,modules:{vue:{...vue,onMounted:fn=>mounts.push(fn),onBeforeUnmount:fn=>unmounts.push(fn)},'@/api/k3s':methods,'@/utils/k3sProvision':helpers,'@/utils/k3sDatastore':datastoreHelpers,'@/utils/k3dProvision':k3dHelpers,'@/api/infrastructure':{listHosts:async()=>{requests.push({method:'hosts',project:storage.project});return props.hosts}},'@/utils/time':{formatDateTime:String},'@/stores/auth':{useAuthStore:()=>auth}},
+    codes,props,modules:{...realtime.modules,vue:{...vue,onMounted:fn=>mounts.push(fn),onBeforeUnmount:fn=>unmounts.push(fn)},'@/api/k3s':methods,'@/utils/k3sProvision':helpers,'@/utils/k3sDatastore':datastoreHelpers,'@/utils/k3dProvision':k3dHelpers,'@/api/infrastructure':{listHosts:async()=>{requests.push({method:'hosts',project:storage.project});return props.hosts}},'@/utils/time':{formatDateTime:String},'@/stores/auth':{useAuthStore:()=>auth}},
     globals:{window:{addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:(name,fn)=>{if(listeners.get(name)===fn)listeners.delete(name)}},localStorage:{getItem:()=>storage.project},setTimeout:(fn,delay)=>{fn.delay=delay;timers.push(fn);return timers.length},clearTimeout(){},setInterval(){return 1},clearInterval(){}},
   })
   // 父抽屉逻辑测试模拟镜像子表单已读取到一个国内版本，子表单另有真实加载交互覆盖。
@@ -58,7 +60,7 @@ function harness({action='create',codes=permissions,api={},assumeDetected=true}=
     if(assumeDetected&&ctx.state.isK3d.value&&ctx.state.canCheck.value){ctx.state.preflight.value=reportFor(ctx.state.input());ctx.state.checkedInput.value=ctx.state.signature.value;ctx.state.checkedContext.value=ctx.state.context.value}
     return preview()
   }
-  return {...ctx,auth,props,requests,timers,listeners,storage,stop(){unmounts.forEach(fn=>fn());ctx.stop()},async open(){props.open=true;await settle()},ready(){Object.assign(ctx.state.form,{name:'Production',server_host_id:action==='create'?'1':'',worker_host_ids:action==='create'?['1']:[],join_host_ids:action==='join'?['2']:[]})}}
+  return {...ctx,realtime,auth,props,requests,timers,listeners,storage,stop(){unmounts.forEach(fn=>fn());ctx.stop()},async open(){props.open=true;await settle()},ready(){Object.assign(ctx.state.form,{name:'Production',server_host_id:action==='create'?'1':'',worker_host_ids:action==='create'?['1']:[],join_host_ids:action==='join'?['2']:[]})}}
 }
 
 test('K3s 参数目录按用途和搜索词筛选，默认值保留 false、0 和独立数组',()=>{
@@ -1017,15 +1019,15 @@ test('上一次失败只展示日志，新建保持配置步骤，真实任务�
   }finally{ctx.stop()}
 })
 
-test('安装进度断线继续重试，关闭停止请求，重开保留本次真实运行任务',async()=>{
+test('安装进度断线恢复后校准，关闭停止请求，重开保留本次真实运行任务',async()=>{
   let fail=true
   const ctx=harness({api:{startK3sInstallation:async()=>({id:'persisted-run',status:'running',logs:'23:20:28 开始安装'}),getK3sInstallation:async id=>{if(fail)throw Error('进度暂时不可用');return {id,status:'running',hosts:[{id:'1',stage:'installer_start',stage_started_at:'2026-10-28T23:20:28+08:00',progress_updated_at:'2026-10-28T23:21:28+08:00'}],logs:'23:21:28 等待服务启动'}}}})
   try{
-    await ctx.open();ctx.ready();await ctx.state.preview();await ctx.state.execute();await ctx.timers.shift()();await settle()
-    assert.equal(ctx.state.installation.value.logs,'23:20:28 开始安装');assert.equal(ctx.state.pollError.value,'进度暂时不可用');assert.equal(ctx.timers.length,1)
-    fail=false;await ctx.timers.shift()();await settle();assert.equal(ctx.state.installation.value.hosts[0].stage,'installer_start');assert.equal(ctx.state.pollError.value,'')
+    await ctx.open();ctx.ready();await ctx.state.preview();await ctx.state.execute();await settle()
+    assert.equal(ctx.state.installation.value.logs,'23:20:28 开始安装');assert.equal(ctx.state.pollError.value,'进度暂时不可用');assert.equal(ctx.timers.length,0)
+    fail=false;ctx.realtime.reconnect();await settle();assert.equal(ctx.state.installation.value.hosts[0].stage,'installer_start');assert.equal(ctx.state.pollError.value,'')
     ctx.props.open=false;await settle();const before=ctx.requests.length
-    await ctx.timers.shift()();await settle();assert.equal(ctx.requests.length,before)
+    assert.equal(ctx.realtime.subscribers.size,0);ctx.realtime.change('k3s_installations','persisted-run');await settle();assert.equal(ctx.requests.length,before)
     ctx.props.open=true;await settle();assert.equal(ctx.state.installation.value.id,'persisted-run')
   }finally{ctx.stop()}
 })
@@ -1034,24 +1036,32 @@ test('关闭重开拒绝迟到日志覆盖，失权清空上次日志及本次�
   const pending=deferred();let reads=0
   const ctx=harness({api:{getLastFailedK3sInstallation:async()=>({id:'old',action:'create',status:'failed',logs:'旧失败'}),getK3sInstallation:async id=>++reads===1?pending.promise:{id,status:'running',logs:'重新打开后的当前日志'}}})
   try{
-    await ctx.open();ctx.ready();await ctx.state.preview();await ctx.state.execute();const oldPoll=ctx.state.refreshInstallation()
+    await ctx.open();ctx.ready();await ctx.state.preview();await ctx.state.execute();await settle();assert.equal(reads,1)
     ctx.props.open=false;await settle();ctx.props.open=true;await settle()
-    pending.resolve({id:'run-1',status:'running',logs:'迟到日志'});await oldPoll;await settle()
+    pending.resolve({id:'run-1',status:'running',logs:'迟到日志'});await settle()
     assert.equal(ctx.state.installation.value.logs,'重新打开后的当前日志')
     ctx.auth.user=null;await settle();assert.equal(ctx.state.installation.value,undefined);assert.equal(ctx.state.previousFailure.value,undefined)
     const count=ctx.requests.length;await ctx.state.refreshInstallation();await ctx.state.loadPreviousFailure();assert.equal(ctx.requests.length,count)
   }finally{ctx.stop()}
 })
 
-test('断线重试使用有上限退避，成功后恢复正常周期并重置退避',async()=>{
-  let fail=true
-  const ctx=harness({api:{getK3sInstallation:async id=>{if(fail)throw Error('读取失败');return {id,status:'running',logs:'最新反馈'}}}})
+test('安装进度仅在当前任务变化后补读，后台和读请求期间合并通知',async()=>{
+  const first=deferred();let reads=0
+  const ctx=harness({api:{getK3sInstallation:async id=>++reads===1?first.promise:{id,status:'running',logs:'最新反馈'}}})
   try{
-    await ctx.open();ctx.ready();await ctx.state.preview();await ctx.state.execute();await ctx.timers.shift()();await settle()
-    for(const delay of [5000,10000,20000,30000,30000]){const timer=ctx.timers.shift();assert.equal(timer.delay,delay);await timer();await settle()}
-    fail=false;await ctx.timers.shift()();await settle();assert.equal(ctx.timers[0].delay,1500)
-    fail=true;await ctx.timers.shift()();await settle();assert.equal(ctx.timers[0].delay,5000)
-    assert.equal(ctx.state.installation.value.logs,'最新反馈');assert.equal(ctx.state.installation.value.status,'running')
+    await ctx.open();ctx.ready();await ctx.state.preview();await ctx.state.execute();await settle()
+    assert.equal(reads,1)
+    const id=ctx.state.installation.value.id
+    ctx.realtime.change('k3s_installations',id);ctx.realtime.change('k3s_installations',id)
+    assert.equal(reads,1)
+    first.resolve({id,status:'running',logs:'首次读取'});await settle();assert.equal(reads,2)
+    assert.equal(ctx.state.installation.value.logs,'最新反馈')
+    ctx.realtime.change('cluster_rbac',id);ctx.realtime.change('k3s_installations','other')
+    await settle();assert.equal(reads,2)
+    ctx.realtime.visible(false)
+    ctx.realtime.change('k3s_installations',id);ctx.realtime.change('k3s_installations',id)
+    await settle();assert.equal(reads,2)
+    ctx.realtime.visible(true);await settle();assert.equal(reads,3);assert.equal(ctx.timers.length,0)
   }finally{ctx.stop()}
 })
 
@@ -1317,4 +1327,22 @@ test('本地 Docker 未就绪明确禁用，运行时读取失败阻止检测，
  }finally{h.stop()}
  const bad=harness({api:{getLocalK3dRuntime:async()=>{throw new Error('Docker 未运行')}}})
  try{bad.props.hosts.push(localK3dHost());await bad.open();bad.ready();bad.state.form.mode='k3d';bad.state.form.server_host_id=local.id;await settle();assert.equal(bad.state.canCheck.value,false);assert.match(bad.state.localRuntimeError.value,/Docker 未运行/)}finally{bad.stop()}
+})
+
+test('安装日志页接受资源级通知，切换项目即清空并断开',async()=>{
+  const realtime=infrastructureEvents(),props=vue.reactive({installationID:'task-a'})
+  const auth=vue.reactive({user:{id:'admin',project_id:'first'},canAny:()=>true,authorizationState:'ready'})
+  let reads=0
+  const h=componentHarness('../src/views/InstallationLogView.vue',{props,modules:{
+    ...realtime.modules,'@/stores/auth':{useAuthStore:()=>auth},'@/utils/k3sProvision':helpers,
+    '@/api/k3s':{getK3sInstallation:async id=>({id,status:'running',logs:'进度 '+(++reads)})}
+  },globals:{localStorage:{getItem:()=>auth.user.project_id}}})
+  try{
+    await settle();assert.equal(reads,1)
+    realtime.change('k3s_installations','other');await settle();assert.equal(reads,1)
+    realtime.broad('k3s_installations');await settle();assert.equal(h.state.installation.value.logs,'进度 2')
+    auth.user.project_id='second';h.state.syncProject();await settle()
+    assert.equal(h.state.installation.value,undefined);assert.equal(realtime.subscribers.size,0)
+    realtime.reconnect();await settle();assert.equal(reads,2)
+  }finally{h.stop()}
 })

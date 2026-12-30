@@ -58,26 +58,27 @@ async function harness({holdOverview=false,holdClusters=false,readPods,readNames
 const changes=h=>h.calls.filter(call=>call.url.endsWith('/resources/pods')).length
 const podEvent={type:'MODIFIED',resource:'pods',namespace:'team',name:'web'}
 
-test('Watch合并资源事件，只刷新相关范围；正常连接30秒校准，断开恢复5秒轮询',async t=>{
+test('Watch合并资源事件，只刷新相关范围；空闲不校准，断开后只重新订阅并在就绪时校准',async t=>{
  const h=await harness();t.after(h.stop);const session=h.sessions.at(-1),before=changes(h)
  session.onEvent({type:'synced'});await h.run(500);const synced=changes(h);h.clock.now+=5000;h.state.syncVisible();await settle();assert.equal(changes(h),synced)
  session.onEvent(podEvent);session.onEvent(podEvent);await h.run(500);assert.equal(changes(h),synced+1)
  session.onEvent({...podEvent,namespace:'other'});await h.run(500);assert.equal(changes(h),synced+1)
- h.clock.now+=25_000;h.state.syncVisible();await settle();assert.equal(changes(h),synced+2)
+ h.clock.now+=25_000;h.state.syncVisible();await settle();assert.equal(changes(h),synced+1)
  session.reject(new h.api.KubeWatchError());await settle();assert.equal(h.state.watchHealthy.value,false)
- h.clock.now+=5000;h.state.syncVisible();await settle();assert.equal(changes(h),synced+3)
+ h.clock.now+=5000;h.state.syncVisible();await settle();assert.equal(changes(h),synced+1)
  await h.run(1000);assert.equal(h.sessions.length,2)
+ h.sessions.at(-1).onEvent({type:'ready'});await h.run(500);assert.equal(changes(h),synced+2)
 })
 
-test('EDO心跳存活不掩盖上游Watch降级，其他kind事件不能清除降级，synced后才恢复30秒校准',async t=>{
+test('EDO心跳存活不掩盖上游Watch降级，其他kind事件不能清除降级，synced后恢复且心跳不重读',async t=>{
  const h=await harness();t.after(h.stop);const session=h.sessions.at(-1)
  session.onEvent({type:'ready'});assert.equal(h.state.watchHealthy.value,false)
  session.onEvent({type:'synced'});await h.run(500);assert.equal(h.state.watchHealthy.value,true)
  session.onEvent({type:'degraded'});await h.run(500);assert.equal(h.state.watchHealthy.value,false)
  for(const event of [{type:'ping'},{type:'ready'},{type:'reset'},{...podEvent,resource:'configmaps'}])session.onEvent(event)
  await h.run(500);assert.equal(h.state.watchHealthy.value,false)
- const before=changes(h);h.clock.now+=5000;h.state.syncVisible();await settle();assert.equal(changes(h),before+1)
- h.clock.now+=5000;session.onEvent({type:'ping'});h.state.syncVisible();await settle();assert.equal(changes(h),before+2)
+ const before=changes(h);h.clock.now+=5000;h.state.syncVisible();await settle();assert.equal(changes(h),before)
+ h.clock.now+=5000;session.onEvent({type:'ping'});h.state.syncVisible();await settle();assert.equal(changes(h),before)
  session.onEvent({type:'synced'});await h.run(500);const recovered=changes(h)
  h.clock.now+=5000;session.onEvent({type:'ping'});h.state.syncVisible();await settle();assert.equal(changes(h),recovered)
 })
@@ -153,18 +154,19 @@ test('项目切换取消旧集群目录读取，迟到旧响应不能替换新�
  assert.equal(h.sessions.at(-1).cluster,'new');assert.equal(h.sessions.at(-1).project,'project-2')
 })
 
-test('只有workload.read且无Namespace事件时，健康与降级状态均每30秒校准选择器，降级5秒轮询不增加Namespace查询',async t=>{
+test('只有workload.read时，命名空间选择器按目录变化更新，降级和心跳不触发轮询',async t=>{
  const h=await harness();t.after(h.stop);h.auth.user.permissions=['kubernetes.workload.read'];await settle()
  assert.equal(h.auth.canAny(['kubernetes.config.read']),false)
  const session=h.sessions.at(-1),namespaceReads=()=>h.calls.filter(call=>call.url.endsWith('/namespaces')).length
  session.onEvent({type:'synced'});await h.run(500);const healthy=namespaceReads()
  for(let i=0;i<5;i++){h.clock.now+=5000;h.state.syncVisible();await settle()}
  assert.equal(namespaceReads(),healthy)
- h.clock.now+=5000;h.state.syncVisible();await settle();assert.equal(namespaceReads(),healthy+1)
+ h.clock.now+=5000;h.state.syncVisible();await settle();assert.equal(namespaceReads(),healthy)
+ session.onEvent({type:'reset',resource:'namespaces'});await h.run(500);assert.equal(namespaceReads(),healthy+1)
  session.onEvent({type:'degraded'});await h.run(500);const degraded=namespaceReads()
  for(let i=0;i<5;i++){h.clock.now+=5000;h.state.syncVisible();await settle()}
  assert.equal(namespaceReads(),degraded)
- h.clock.now+=5000;h.state.syncVisible();await settle();assert.equal(namespaceReads(),degraded+1)
+ h.clock.now+=5000;h.state.syncVisible();await settle();assert.equal(namespaceReads(),degraded)
  assert.equal(h.state.watchHealthy.value,false)
 })
 
@@ -175,7 +177,7 @@ test('命名空间后台校准保留列表和错误，手动刷新反馈忙碌�
  t.after(h.stop)
  hold=true
  h.clock.now+=30_000
- h.state.syncVisible()
+ h.sessions.at(-1).onEvent({type:'reset',resource:'namespaces'});await h.run(500)
  assert.equal(h.state.namespaceLoading.value,false)
  assert.deepEqual(h.state.namespaces.value,['team','prod'])
  requests[0].reject(new h.api.KubeResourceChanged('读取失败'))
@@ -183,7 +185,7 @@ test('命名空间后台校准保留列表和错误，手动刷新反馈忙碌�
  assert.equal(h.state.namespaceError.value,'读取失败')
 
  h.clock.now+=30_000
- h.state.syncVisible()
+ h.sessions.at(-1).onEvent({type:'reset',resource:'namespaces'});await h.run(500)
  assert.equal(h.state.namespaceLoading.value,false)
  assert.equal(h.state.namespaceError.value,'读取失败')
  const refresh=h.state.loadNamespaces(true)
@@ -200,4 +202,16 @@ test('命名空间后台校准保留列表和错误，手动刷新反馈忙碌�
  assert.equal(h.state.namespaceError.value,'')
  assert.deepEqual(h.state.namespaces.value,['team','next'])
  assert.deepEqual(h.state.selectedNamespaces.value,['team'])
+})
+
+test('发布资源 SSE 使用专属项目路径，普通资源精准接收变更类型',async()=>{
+ const urls=[]
+ const api=load('../src/api/kubernetes.ts',{}, {fetch:async(target,options)=>{
+  urls.push([target,options.headers['X-EDO-Project-ID']])
+  return new Response('event: change\ndata: {"type":"reset","resource":"pods"}\n\n',{headers:{'Content-Type':'text/event-stream'}})
+ }})
+ const controller=new AbortController(),events=[]
+ await api.streamKubeEvents('a/b',['team'],'p',controller.signal,event=>{events.push(event);controller.abort()},'rollouts')
+ assert.deepEqual(urls,[['/api/v1/deployments/clusters/a%2Fb/rollouts/watch?namespace=team','p']])
+ assert.deepEqual(events,[{type:'reset',resource:'pods'}])
 })

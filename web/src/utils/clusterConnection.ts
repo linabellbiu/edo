@@ -2,6 +2,7 @@ import { computed, onScopeDispose, ref, watch } from 'vue'
 import client from '@/api/client'
 import { apiErrorMessage } from '@/api/resources'
 import { useAuthStore } from '@/stores/auth'
+import { subscribeDeliveryEvents } from '@/utils/deliveryEvents'
 
 export interface ConnectionCluster {
   id: string
@@ -24,8 +25,6 @@ export interface ClusterConnection {
 const readPermissions = ['cluster.read', 'kubernetes.node.read', 'kubernetes.workload.read', 'kubernetes.config.read', 'kubernetes.namespace_policy.read', 'kubernetes.service_account.read', 'kubernetes.storage.read', 'kubernetes.network.read', 'kubernetes.rbac.read', 'kubernetes.rbac.update']
 const snapshotsByProfile = new WeakMap<object, Map<string, ClusterConnection>>()
 const snapshotLimit = 1024
-const passivePollInterval = 5_000
-const refreshPollInterval = 1_000
 
 export function clusterConnectionExpired(connection?: ClusterConnection) {
   return Boolean(connection?.expires_at && Date.parse(connection.expires_at) <= Date.now())
@@ -59,7 +58,7 @@ export function useClusterConnections(clusters: () => ConnectionCluster[], enabl
   let disposed = false
   let revision = 0
   let controller: AbortController | undefined
-  let timer: ReturnType<typeof setTimeout> | undefined
+  let dirty = false
   const project = () => typeof localStorage === 'undefined' ? '' : localStorage.getItem('edo.project') || ''
   const identity = () => JSON.stringify([projectRevision.value, auth.user?.id, auth.user?.project_id, auth.user?.department_id, auth.user?.is_superuser, auth.user?.permissions, auth.authorizationReady, project()])
   const snapshotKey = (cluster: ConnectionCluster) => JSON.stringify([identity(), cluster.id, cluster.is_active, cluster.updated_at])
@@ -71,13 +70,12 @@ export function useClusterConnections(clusters: () => ConnectionCluster[], enabl
   function cancel() {
     revision++
     controller?.abort()
-    clearTimeout(timer)
     reading.value = false
   }
 
-  function schedule(delay: number) {
-    clearTimeout(timer)
-    if (!disposed && allowed() && visible()) timer = setTimeout(() => { void refresh(false) }, delay)
+  // 检测可能在手动请求返回前完成，保留一次补读，不能丢失结束通知。
+  function flush() {
+    if (dirty && !reading.value && visible()) void refresh(false)
   }
 
   function showSnapshots(snapshots: Map<string, ClusterConnection>) {
@@ -94,6 +92,7 @@ export function useClusterConnections(clusters: () => ConnectionCluster[], enabl
     if (disposed || !auth.user || !allowed() || !visible() || !clusters().length || (!force && reading.value)) return
     if (force && pending.value) return
     cancel()
+    dirty = false
     const requested = clusters()
     const snapshots = connectionSnapshots(auth.user)
     if (force) {
@@ -145,26 +144,41 @@ export function useClusterConnections(clusters: () => ConnectionCluster[], enabl
     } finally {
       if (current()) {
         reading.value = false
-        schedule(pending.value ? refreshPollInterval : passivePollInterval)
+        flush()
       }
     }
   }
 
-  watch(scope, () => {
+  watch(scope, (current, _, cleanup) => {
     cancel()
+    dirty = false
     statuses.value = {}
     error.value = ''
     manualIDs.clear()
-    void refresh(false)
+    if (!allowed() || !clusters().length) return
+    const ids = new Set(clusters().map(cluster => cluster.id))
+    const invalidate = () => {
+      if (disposed || current !== scope()) return
+      dirty = true
+      flush()
+    }
+    cleanup(subscribeDeliveryEvents({
+      initial: invalidate,
+      state() {},
+      event(event) {
+        if (event.type === 'resync') return invalidate()
+        const changes = event.changes?.filter(change => change.resource === 'clusters')
+        if (changes?.length ? changes.some(change => !change.id || ids.has(change.id)) : event.resources?.includes('clusters')) invalidate()
+      },
+    }))
   }, { immediate: true, flush: 'sync' })
   const projectChanged = () => { projectRevision.value++ }
   const resume = () => {
-    if (visible()) void refresh(false)
-    else cancel()
+    if (visible()) flush()
+    else if (reading.value) { dirty = true; cancel() }
   }
   if (typeof window !== 'undefined') {
     window.addEventListener('edo:projects-changed', projectChanged)
-    window.addEventListener('focus', resume)
   }
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', resume)
   onScopeDispose(() => {
@@ -172,7 +186,6 @@ export function useClusterConnections(clusters: () => ConnectionCluster[], enabl
     cancel()
     if (typeof window !== 'undefined') {
       window.removeEventListener('edo:projects-changed', projectChanged)
-      window.removeEventListener('focus', resume)
     }
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', resume)
   })

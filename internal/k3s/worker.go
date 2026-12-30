@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"edo/internal/database"
@@ -20,58 +21,66 @@ import (
 	"edo/internal/model"
 )
 
-// Run is an application-lifecycle worker, not a request-scoped goroutine. A
-// process restart fails expired leases instead of replaying privileged installs.
-func (s *Service) Run(ctx context.Context) error {
+// 领取串行、执行并行。过期补偿独立运行，慢主机不阻塞其他主机领取安装任务。
+func (s *Service) Run(ctx context.Context, queues *database.QueueEvents) error {
 	var workers sync.WaitGroup
-	workers.Add(1)
-	go func() {
-		defer workers.Done()
-		ticker := time.NewTicker(2 * time.Second)
-		defer ticker.Stop()
-		for ctx.Err() == nil {
+	workers.Go(func() {
+		queues.Leases.Run(ctx, func() (time.Time, error) {
+			started := time.Now().UTC()
 			if err := s.recoverExpired(ctx); err != nil {
 				slog.ErrorContext(ctx, "清理过期 K3s 安装任务失败", "operation", "k3s_lease_recovery", "err", err)
+				return time.Time{}, err
 			}
+			next, err := s.nextRecovery(ctx, started)
+			if err != nil {
+				slog.ErrorContext(ctx, "读取 K3s 安装租约失败", "operation", "k3s_next_recovery", "err", err)
+			}
+			return next, err
+		})
+	})
+	slots := make(chan struct{}, max(1, s.concurrency))
+	queues.Installations.Run(ctx, func() (time.Time, error) {
+		for {
 			select {
+			case slots <- struct{}{}:
 			case <-ctx.Done():
-				return
-			case <-ticker.C:
+				return time.Time{}, ctx.Err()
 			}
+			record, err := s.claim(ctx)
+			if err != nil || record == nil {
+				<-slots
+				if err != nil {
+					slog.ErrorContext(ctx, "读取 K3s 安装任务失败", "operation", "k3s_claim", "err", err)
+				}
+				return time.Time{}, err
+			}
+			workers.Go(func() {
+				defer func() { <-slots }()
+				s.runInstallation(ctx, *record)
+			})
 		}
-	}()
-	for range max(1, s.concurrency) {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			s.runPendingInstallations(ctx)
-		}()
-	}
-	<-ctx.Done()
+	})
 	workers.Wait()
 	return ctx.Err()
 }
 
-func (s *Service) runPendingInstallations(ctx context.Context) {
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
-	for {
-		if err := ctx.Err(); err != nil {
-			return
-		}
-		record, err := s.claim(ctx)
-		if err != nil {
-			slog.ErrorContext(ctx, "读取 K3s 安装任务失败", "operation", "k3s_claim", "err", err)
-		} else if record != nil {
-			s.runInstallation(ctx, *record)
-			continue
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
+// 以本次恢复开始时间为界，耗时清理期间到期的租约会立即进入下一轮。
+func (s *Service) nextRecovery(ctx context.Context, started time.Time) (time.Time, error) {
+	var next struct{ Lease, Pending *time.Time }
+	err := s.db.WithContext(ctx).Model(&model.K3sInstallation{}).
+		Select("min(lease_expires_at) FILTER (WHERE status <> 'pending') AS lease, min(updated_at) FILTER (WHERE status = 'pending') AS pending").
+		Where("(status IN ? AND lease_expires_at >= ?) OR (status = ? AND updated_at >= ?)", []string{"running", "failed"}, started, "pending", started.Add(-executionTimeout)).
+		Scan(&next).Error
+	if next.Pending != nil {
+		expiry := next.Pending.Add(executionTimeout)
+		if next.Lease == nil || expiry.Before(*next.Lease) {
+			return expiry, err
 		}
 	}
+	if next.Lease != nil {
+		return *next.Lease, err
+	}
+	return time.Time{}, err
 }
 
 func (s *Service) recoverExpired(ctx context.Context) error {
@@ -130,7 +139,8 @@ func (s *Service) recoverExpiredRecord(ctx context.Context, record model.K3sInst
 	if record.Action == "uninstall" {
 		interrupted = "卸载进程已中断，实际状态未知，请保留现场并检查，不会自动重试。"
 	}
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	changed := false
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		query := tx.Model(&model.K3sInstallation{}).Where("uuid = ? AND status = ?", record.ID, record.Status)
 		if record.Status == "running" {
 			query = query.Where("lease_expires_at < ?", now)
@@ -144,34 +154,35 @@ func (s *Service) recoverExpiredRecord(ctx context.Context, record model.K3sInst
 		if updated.RowsAffected == 0 {
 			return nil
 		}
+		changed = true
 		if record.Action == "uninstall" && uninstallDestructiveStage(record.Hosts) {
 			return nil
 		}
 		return tx.Where("installation_id = ?", record.ID).Delete(&model.K3sInstallationHostLock{}).Error
 	})
+	if err == nil && changed {
+		s.notifyInstallation(ctx, record.ID)
+	}
+	return err
 }
 
 func (s *Service) claim(ctx context.Context) (*model.K3sInstallation, error) {
 	var record model.K3sInstallation
-	if err := s.db.WithContext(ctx).Where("status = ?", "pending").Order("created_at ASC").First(&record).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil
-		}
-		return nil, err
-	}
 	now := time.Now().UTC()
 	lease := now.Add(leaseTTL)
-	updated := s.db.WithContext(ctx).Model(&model.K3sInstallation{}).Where("uuid = ? AND status = ?", record.ID, "pending").Updates(map[string]any{"status": "running", "started_at": now, "updated_at": now, "lease_owner": s.owner, "lease_expires_at": lease})
+	pending := s.db.WithContext(ctx).Model(&model.K3sInstallation{}).Select("id").
+		Where("status = ? AND updated_at >= ?", "pending", now.Add(-executionTimeout)).
+		Order("created_at, id").Limit(1).Clauses(clause.Locking{Strength: "UPDATE"})
+	updated := s.db.WithContext(ctx).Model(&record).Clauses(clause.Returning{}).
+		Where("id = (?) AND status = ?", pending, "pending").
+		Updates(map[string]any{"status": "running", "started_at": now, "updated_at": now, "lease_owner": s.owner, "lease_expires_at": lease})
 	if updated.Error != nil {
 		return nil, updated.Error
 	}
 	if updated.RowsAffected == 0 {
 		return nil, nil
 	}
-	record.Status = "running"
-	record.StartedAt = &now
-	record.LeaseOwner = s.owner
-	record.LeaseExpiresAt = &lease
+	s.notifyInstallation(ctx, record.ID)
 	return &record, nil
 }
 
@@ -317,6 +328,7 @@ func (s *Service) finish(ctx context.Context, record model.K3sInstallation, err 
 		}
 	}
 	updates := map[string]any{"status": status, "error_message": message, "finished_at": now, "updated_at": now, "lease_owner": "", "lease_expires_at": nil, "cluster_id": record.ClusterID, "logs": record.Logs, "hosts": record.Hosts}
+	changed := false
 	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		updated := tx.Model(&model.K3sInstallation{}).Where("uuid = ? AND lease_owner = ? AND status = ?", record.ID, s.owner, "running").Updates(updates)
 		if updated.Error != nil {
@@ -325,6 +337,7 @@ func (s *Service) finish(ctx context.Context, record model.K3sInstallation, err 
 		if updated.RowsAffected == 0 {
 			return nil
 		}
+		changed = true
 		// SSH 断开不能证明官方 sudo 子进程已退出；未知破坏阶段保留永久互斥。
 		if status == "failed" && record.Action == "uninstall" && uninstallDestructiveStage(record.Hosts) {
 			return nil
@@ -332,6 +345,8 @@ func (s *Service) finish(ctx context.Context, record model.K3sInstallation, err 
 		return tx.Where("installation_id = ?", record.ID).Delete(&model.K3sInstallationHostLock{}).Error
 	}); err != nil {
 		slog.ErrorContext(ctx, "保存 K3s 安装结果失败", "operation", "k3s_finish", "installation_id", record.ID, "err", err)
+	} else if changed {
+		s.notifyInstallation(ctx, record.ID)
 	}
 }
 
@@ -373,6 +388,7 @@ func (s *Service) persistProgressContext(ctx context.Context, record *model.K3sI
 		slog.Error("保存 K3s 安装进度失败", "operation", "k3s_progress", "installation_id", record.ID, "err", err)
 		return installationError("record", ErrRemote)
 	}
+	s.notifyInstallation(ctx, record.ID)
 	return nil
 }
 

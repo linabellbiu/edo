@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RefreshCw } from 'lucide-vue-next'
 import { getK3sInstallation, type K3sInstallation } from '@/api/k3s'
 import { apiErrorMessage } from '@/api/resources'
+import { useInfrastructureEvents } from '@/composables/useInfrastructureEvents'
 import { useAuthStore } from '@/stores/auth'
 import { k3sInstallationLabel, k3sInstallationLogView, k3sInstallationRunning } from '@/utils/k3sProvision'
 
@@ -19,17 +20,14 @@ const running = computed(() => k3sInstallationRunning(installation.value))
 const actionLabel = computed(() => installation.value?.action === 'uninstall' ? '卸载' : '安装')
 const statusColor = computed(() => installation.value?.status === 'succeeded' ? 'success' : ['failed', 'interrupted'].includes(installation.value?.status ?? '') ? 'error' : running.value ? 'processing' : 'default')
 const unavailable = computed(() => project.value !== originalProject ? '项目已切换，请从原项目重新打开日志。' : auth.authorizationState === 'checking' ? '正在核验日志查看权限…' : auth.authorizationState === 'unavailable' ? '暂时无法核验权限，请稍后重试。' : '没有查看安装或卸载日志的权限。')
-let disposed = false, revision = 0, controller: AbortController | undefined, timer: ReturnType<typeof setTimeout> | undefined
+let disposed = false, revision = 0, controller: AbortController | undefined
 
 function stop() {
   revision++; controller?.abort(); controller = undefined
-  if (timer) clearTimeout(timer)
-  timer = undefined; loading.value = false
+  loading.value = false
 }
 async function load() {
   if (disposed || !readable.value || !props.installationID || loading.value) return
-  if (timer) clearTimeout(timer)
-  timer = undefined
   const request = new AbortController(), current = ++revision, identity = context.value, id = props.installationID
   controller = request; loading.value = true; error.value = ''
   try {
@@ -37,7 +35,6 @@ async function load() {
     if (disposed || request.signal.aborted || current !== revision || identity !== context.value) return
     if (value.id !== id) { error.value = '日志目标已变化，请从原任务重新打开。'; return }
     installation.value = value
-    if (k3sInstallationRunning(value)) timer = setTimeout(() => { timer = undefined; void load() }, 3000)
   } catch (cause) {
     if (!disposed && !request.signal.aborted && current === revision && identity === context.value) error.value = apiErrorMessage(cause)
   } finally {
@@ -55,8 +52,8 @@ function showLatest() {
 function syncProject() { project.value = selectedProject() }
 watch(context, () => {
   stop(); installation.value = undefined; error.value = ''; following.value = true
-  if (readable.value) void load()
-}, { immediate: true })
+})
+useInfrastructureEvents('k3s_installations', () => readable.value ? props.installationID : undefined, context, load, () => loading.value)
 watch(() => logs.value.text, async () => {
   const scroll = following.value
   await nextTick()

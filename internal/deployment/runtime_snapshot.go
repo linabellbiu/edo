@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -116,7 +117,7 @@ func (s *Service) RunRuntimeSnapshotSync(ctx context.Context) error {
 		if err != nil || !s.runtimeSnapshots.Due(key, time.Now(), 30*time.Second, 15*time.Second) {
 			return
 		}
-		before, _ := s.runtimeSnapshots.Get(key, time.Now())
+		before, stamp := s.runtimeSnapshots.Get(key, time.Now())
 		state, err := s.readRuntimeState(request, &record)
 		if ctx.Err() != nil {
 			return
@@ -139,7 +140,12 @@ func (s *Service) RunRuntimeSnapshotSync(ctx context.Context) error {
 		}
 		if now, published := s.publishRuntimeSample(key, before, state); published {
 			s.saveObservation(request, &record, key, state, now)
-			s.collectDockerUsage(request, &record, key, state)
+			sampled := s.collectDockerUsage(request, &record, key, state)
+			if sampled || stamp.State != cache.SnapshotOK || !reflect.DeepEqual(before, state) {
+				s.realtime.Changed(request, "deployment_runtime", record.ID)
+			}
+		} else if _, after := s.runtimeSnapshots.Get(key, time.Now()); stamp.State != after.State {
+			s.realtime.Changed(request, "deployment_runtime", record.ID)
 		}
 	})
 }
@@ -200,6 +206,7 @@ func (s *Service) saveControlSnapshot(ctx context.Context, record *model.Deploym
 	s.runtimeSnapshots.Put(key, &view, now)
 	s.runtimePublishMu.Unlock()
 	s.saveObservation(ctx, record, key, &view, now)
+	s.realtime.Changed(ctx, "deployment_runtime", record.ID)
 }
 
 // 并发操作使用同一份不可变快照作版本标识。网络采集和数据库写入均在锁外执行。
@@ -252,9 +259,14 @@ func (s *Service) saveKubernetesObservation(ctx context.Context, record *model.D
 		return
 	}
 	if state != nil && status.CollectedAt != nil {
-		s.saveObservation(ctx, record, state.ObservationScope, kubernetesRuntimeState(record.ID, *state), *status.CollectedAt)
+		view := kubernetesRuntimeState(record.ID, *state)
+		s.saveObservation(ctx, record, state.ObservationScope, view, *status.CollectedAt)
+		changed := record.ObservedAt == nil || view.State != record.ObservedState || view.Running != record.ObservedRunning
 		if state.Replicas > 0 && !state.UsagePending {
-			s.recordUsage(ctx, kubernetesUsageKey(record, state), state.UsageSample, "", nil)
+			changed = s.recordUsage(ctx, kubernetesUsageKey(record, state), state.UsageSample, "", nil) || changed
+		}
+		if changed {
+			s.realtime.Changed(ctx, "deployment_runtime", record.ID)
 		}
 	}
 }

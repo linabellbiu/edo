@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Box, Bug, CheckCircle2, ChevronRight, Download, FileCode2, FileText, Folder, TerminalSquare, Trash2 } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
@@ -53,7 +53,7 @@ const downloading = ref(false)
 let downloadRequest: AbortController | undefined
 let eventsDisclosureTouched = false
 const missingContainer = computed(() => Boolean(props.container) && !containers.value.some(item => item.name === props.container))
-let revision = 0, disposed = false, controller: AbortController | undefined, timer: ReturnType<typeof setInterval> | undefined
+let revision = 0, disposed = false, controller: AbortController | undefined
 
 const conditionLabel = (type: string) => ({ Initialized: '已初始化', PodScheduled: '已调度', PodReadyToStartContainers: '可启动容器', Ready: '容器组已就绪', ContainersReady: '容器已就绪', DisruptionTarget: '正在中断' } as Record<string, string>)[type] ?? type
 function containerState(item: KubeObject) {
@@ -159,10 +159,8 @@ watch([context, readable, () => props.hideEvents], () => {
   if (readable.value) void loadEvents()
 }, { immediate: true })
 watch([warningCount, eventsError], ([warnings, error]) => { if ((warnings > 0 || error) && !eventsDisclosureTouched) eventsExpanded.value = true })
-watch(() => props.refreshToken, () => { void loadEvents() })
-function syncVisible() { if (!document.hidden && props.autoRefresh && !props.disabled && !eventsLoading.value) void loadEvents() }
-onMounted(() => { timer = setInterval(syncVisible, 30_000); document.addEventListener('visibilitychange', syncVisible) })
-onBeforeUnmount(() => { disposed = true; revision++; controller?.abort(); downloadRequest?.abort(); if (timer) clearInterval(timer); document.removeEventListener('visibilitychange', syncVisible) })
+watch(() => props.refreshToken, () => { if (!document.hidden && !props.disabled) void loadEvents() })
+onBeforeUnmount(() => { disposed = true; revision++; controller?.abort(); downloadRequest?.abort() })
 </script>
 
 <template>

@@ -19,7 +19,7 @@ function harness(readable = true, initialHistory = false) {
     '@/stores/auth': { useAuthStore: () => auth },
     '@/api/client': { __esModule: true, default: { get: (path, options) => new Promise((resolve, reject) => requests.push({ path, options, resolve, reject })) } },
     '@/api/resources': { apiErrorMessage: error => error.message },
-    '@/utils/deliveryEvents': { subscribeDeliveryEvents: value => { subscriber = value; return () => { unsubscribed++ } } },
+    '@/utils/deliveryEvents': { subscribeDeliveryEvents: value => { subscriber = value; value.initial?.(); return () => { unsubscribed++ } } },
   }, { document: doc, setTimeout: fn => { timers.set(++id, fn); return id }, clearTimeout: id => timers.delete(id), setInterval: () => ++id, clearInterval() {} }).default
   const scope = vue.effectScope()
   const state = scope.run(() => component.setup(props, { expose() {}, emit() {} }))
@@ -307,6 +307,28 @@ test('运行事件合并刷新，页面隐藏和关闭时取消请求，无权�
   h.stop()
   assert.equal(h.requests[2].options.signal.aborted, true)
   assert.equal(h.listeners.size, 0)
+})
+
+test('流水线运行事件只更新对应应用与流水线，慢请求完成后合并补读', async () => {
+  const h = harness()
+  const notify = (application_id, workflow_id) => h.subscriber.event({
+    type: 'changed', resources: ['pipeline_runs'],
+    changes: [{ resource: 'pipeline_runs', id: 'run', application_id, workflow_id }],
+  })
+  notify('other', 'flow')
+  notify('app', 'other')
+  assert.equal(h.timers.size, 0)
+  notify('app', 'flow')
+  notify('app', 'flow')
+  assert.equal(h.timers.size, 1)
+  h.timers.values().next().value()
+  assert.equal(h.requests.length, 1)
+  assert.equal(h.requests[0].options.signal.aborted, false)
+  h.resolve(0); await flush()
+  assert.equal(h.requests.length, 2)
+  h.props.pauseEvents = true; await vue.nextTick()
+  assert.equal(h.unsubscribed, 1)
+  h.stop()
 })
 
 test('应用关联流水线自动展示当前执行，操作列箭头在当前行展开历史，详情单独打开', () => {

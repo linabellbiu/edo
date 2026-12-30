@@ -6,6 +6,7 @@ import { getK3sInstallation, listK3sInstallations, listK3sUninstallTargets, prev
 import { apiErrorMessage } from '@/api/resources'
 import K3sInstallationProgress from '@/components/K3sInstallationProgress.vue'
 import SessionAction from '@/components/SessionAction.vue'
+import { useInfrastructureEvents } from '@/composables/useInfrastructureEvents'
 import { useAuthStore } from '@/stores/auth'
 import { k3sElapsed, k3sHostRoleLabel, k3sInstallationLabel, k3sInstallationRunning } from '@/utils/k3sProvision'
 import { k3sUninstallResultUncertain, sameK3sUninstallTarget, validK3sUninstallPlan, validK3sUninstallTarget, validK3sUninstallation } from '@/utils/k3sUninstall'
@@ -19,9 +20,9 @@ const recent=ref<K3sInstallation[]>([]),recentLoading=ref(false),recentError=ref
 const plan=ref<K3sPlan>(),installation=ref<K3sInstallation>(),confirmation=ref(''),error=ref(''),pollError=ref('')
 const previewing=ref(false),submitting=ref(false),now=ref(Date.now()),selectedProject=ref(readProject())
 const reviewRegion=ref<HTMLElement>(),errorRegion=ref<HTMLElement>()
-let mounted=true,revision=0,planRevision=0,operationContext='',pollFailures=0
-let targetRequest:AbortController|undefined,recentRequest:AbortController|undefined,previewRequest:AbortController|undefined,submitRequest:AbortController|undefined,pollRequest:AbortController|undefined
-let pollTimer:ReturnType<typeof setTimeout>|undefined,clock:ReturnType<typeof setInterval>|undefined
+let mounted=true,revision=0,planRevision=0,operationContext=''
+let targetRequest:AbortController|undefined,recentRequest:AbortController|undefined,previewRequest:AbortController|undefined,submitRequest:AbortController|undefined,progressRequest:AbortController|undefined
+let clock:ReturnType<typeof setInterval>|undefined
 const completedIDs=new Set<string>()
 const context=computed(()=>JSON.stringify([auth.user?.id??'',auth.user?.department_id??'',auth.user?.project_id??'',auth.user?.is_superuser??false,[...(auth.user?.permissions??[])].sort(),selectedProject.value,props.host?.id??'',props.host?.address??'',props.host?.ssh_port,props.host?.ssh_username,props.host?.mode,props.host?.is_active,props.host?.is_builtin,props.host?.credential_configured,props.host?.use_sudo]))
 const canOperate=computed(()=>Boolean(auth.user?.id&&selectedProject.value&&auth.user.project_id===selectedProject.value&&auth.canAny(['cluster.read'])&&auth.canAny(['kubernetes.k3s.uninstall'])&&props.host?.mode==='ssh'&&!props.host.is_builtin&&props.host.is_active&&props.host.credential_configured!==false))
@@ -57,10 +58,10 @@ function readProject(){return typeof localStorage==='undefined'?'':localStorage.
 function syncProject(){const current=readProject();if(current===selectedProject.value)return true;selectedProject.value=current;return false}
 function currentScope(expected:string,current:number){return mounted&&props.open&&syncProject()&&canOperate.value&&revision===current&&context.value===expected}
 function projectChanged(event:Event){if(event.type==='storage'&&(event as StorageEvent).key!==null&&(event as StorageEvent).key!=='edo.project')return;syncProject()}
-function stopPoll(){if(pollTimer)clearTimeout(pollTimer);pollTimer=undefined;pollRequest?.abort();pollRequest=undefined}
+function cancelProgressRead(){progressRequest?.abort();progressRequest=undefined}
 function invalidatePlan(){planRevision++;previewRequest?.abort();submitRequest?.abort();previewRequest=undefined;submitRequest=undefined;previewing.value=false;submitting.value=false;plan.value=undefined;confirmation.value='';error.value=''}
-function cancelRequests(){revision++;invalidatePlan();targetRequest?.abort();recentRequest?.abort();stopPoll();loading.value=false;recentLoading.value=false}
-function reset(){cancelRequests();targets.value=[];recent.value=[];installation.value=undefined;operationContext='';loadError.value='';recentError.value='';pollError.value='';pollFailures=0}
+function cancelRequests(){revision++;invalidatePlan();targetRequest?.abort();recentRequest?.abort();cancelProgressRead();loading.value=false;recentLoading.value=false}
+function reset(){cancelRequests();targets.value=[];recent.value=[];installation.value=undefined;operationContext='';loadError.value='';recentError.value='';pollError.value=''}
 async function focusError(){await nextTick();if(mounted&&props.open)errorRegion.value?.focus()}
 
 async function loadTargets(){
@@ -116,34 +117,34 @@ async function execute(){
     if(!currentScope(expected,current)||operation!==planRevision||controller.signal.aborted)return
     confirmation.value='';plan.value=undefined
     if(!validK3sUninstallation(result,props.host.id)||!sameK3sUninstallTarget(result.uninstall,snapshot.uninstall)){error.value='未能确认卸载任务目标，请重新读取卸载记录。';void loadRecent();await focusError();return}
-    installation.value=result;operationContext=context.value;pollError.value='';pollFailures=0;handleProgress(result);void loadRecent()
+    installation.value=result;operationContext=context.value;pollError.value='';handleProgress(result);void loadRecent()
   }catch(err){if(currentScope(expected,current)&&operation===planRevision&&!controller.signal.aborted){plan.value=undefined;confirmation.value='';error.value=apiErrorMessage(err);void loadRecent();await focusError()}}
   finally{if(currentScope(expected,current)&&operation===planRevision){submitting.value=false;submitRequest=undefined}}
 }
 function handleProgress(result:K3sInstallation){
   if(['succeeded','failed','interrupted'].includes(result.status)&&!completedIDs.has(result.id)){completedIDs.add(result.id);emit('completed',result);void loadTargets();void loadRecent()}
-  if(k3sInstallationRunning(result)&&props.open&&mounted)pollTimer=setTimeout(()=>void refreshInstallation(),1500)
 }
 async function refreshInstallation(){
   if(!syncProject()||!props.open||!canOperate.value||!installation.value||!props.host)return
-  stopPoll();const snapshot=installation.value,expected=context.value,current=revision,controller=new AbortController();pollRequest=controller
+  cancelProgressRead();const snapshot=installation.value,expected=context.value,current=revision,controller=new AbortController();progressRequest=controller
   try{
     const result=await getK3sInstallation(snapshot.id,controller.signal)
     if(!currentScope(expected,current)||installation.value?.id!==snapshot.id||controller.signal.aborted)return
-    if(!validK3sUninstallation(result,props.host.id)||!sameK3sUninstallTarget(result.uninstall,snapshot.uninstall)){pollError.value='卸载任务目标信息发生变化，请重新读取卸载记录。';return}
-    installation.value=result;pollError.value='';pollFailures=0;handleProgress(result)
-  }catch(err){if(currentScope(expected,current)&&!controller.signal.aborted){pollError.value=apiErrorMessage(err);if(running.value)pollTimer=setTimeout(()=>void refreshInstallation(),Math.min(30_000,5000*2**Math.min(pollFailures++,3)))}}
+    if(result.id!==snapshot.id||!validK3sUninstallation(result,props.host.id)||!sameK3sUninstallTarget(result.uninstall,snapshot.uninstall)){pollError.value='卸载任务目标信息发生变化，请重新读取卸载记录。';return}
+    installation.value=result;pollError.value='';handleProgress(result)
+  }catch(err){if(currentScope(expected,current)&&!controller.signal.aborted){pollError.value=apiErrorMessage(err)}}
 }
 function viewInstallation(item:K3sInstallation){
   if(!syncProject()||!props.open||!canOperate.value||busy.value||!props.host)return
   const record=recent.value.find(value=>value.id===item.id)
   if(!record||!validK3sUninstallation(record,props.host.id)||!sameK3sUninstallTarget(item.uninstall,record.uninstall)||hostLocked.value&&!k3sUninstallResultUncertain(record))return
-  stopPoll();invalidatePlan();installation.value=record;operationContext=context.value;pollError.value='';pollFailures=0
+  const alreadyWatching=running.value&&installation.value?.id===record.id
+  cancelProgressRead();invalidatePlan();installation.value=record;operationContext=context.value;pollError.value=''
   if(!k3sInstallationRunning(record))completedIDs.add(record.id)
-  void refreshInstallation()
+  if(alreadyWatching||!running.value)void refreshInstallation()
 }
 function viewUncertainInstallation(){const item=recent.value.find(k3sUninstallResultUncertain);if(item)viewInstallation(item)}
-function configureAgain(){if(busy.value||running.value||hostLocked.value)return;stopPoll();invalidatePlan();installation.value=undefined;pollError.value='';void loadTargets();void loadRecent()}
+function configureAgain(){if(busy.value||running.value||hostLocked.value)return;cancelProgressRead();invalidatePlan();installation.value=undefined;pollError.value='';void loadTargets();void loadRecent()}
 function close(){emit('update:open',false)}
 watch(expired,value=>{if(value)confirmation.value=''},{flush:'sync'})
 watch(context,()=>{reset();if(props.open&&canOperate.value){void loadTargets();void loadRecent()}},{flush:'sync'})
@@ -151,8 +152,9 @@ watch(canOperate,allowed=>{if(!allowed)reset();else if(props.open){void loadTarg
 watch(()=>props.open,open=>{
   if(!open){cancelRequests();return}
   if(!installation.value||operationContext!==context.value)reset()
-  void loadTargets();void loadRecent();if(installation.value)void refreshInstallation()
+  void loadTargets();void loadRecent();if(installation.value&&!running.value)void refreshInstallation()
 })
+useInfrastructureEvents('k3s_installations',()=>props.open&&canOperate.value&&running.value?installation.value?.id:undefined,context,refreshInstallation)
 onMounted(()=>{window.addEventListener('storage',projectChanged);window.addEventListener('edo:projects-changed',projectChanged);clock=setInterval(()=>{if(props.open){now.value=Date.now();syncProject()}},1000);if(props.open){reset();void loadTargets();void loadRecent()}})
 onBeforeUnmount(()=>{mounted=false;cancelRequests();window.removeEventListener('storage',projectChanged);window.removeEventListener('edo:projects-changed',projectChanged);if(clock)clearInterval(clock)})
 </script>

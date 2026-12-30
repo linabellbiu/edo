@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { Plus, RefreshCw } from 'lucide-vue-next'
 import client from '@/api/client'
+import { observeChanges } from '@/utils/deliveryEvents'
 import { vCopyFullText } from '@/directives/copyFullText'
 import ApplicationDomainSummary from '@/components/ApplicationDomainSummary.vue'
 import KubeEditorSelect from '@/components/KubeEditorSelect.vue'
@@ -133,16 +134,25 @@ function createChannel() {
     message.success(t('applicationDomain.created'))
   })
 }
-let timer: number | undefined
+let stopChanges: (() => void) | undefined
+const pendingUpdate = ref(false)
+const canRefresh = computed(() => tab.value === 'domain' && !releaseID.value && !busy.value && !stale.value)
+async function refreshChanged() {
+  if (!canRefresh.value || !pendingUpdate.value || !current()) return
+  pendingUpdate.value = false
+  await load(false)
+}
+watch(canRefresh, () => { void refreshChanged() })
 onMounted(() => {
   if (!current()) { emit('close'); return }
-  void load()
-  timer = window.setInterval(() => {
-    if (tab.value === 'domain' && !releaseID.value && !document.hidden && !busy.value && !stale.value &&
-      bindings.value.some(item => item.status === 'pending' || item.status === 'releasing')) void load(false)
-  }, 5000)
+  let initial = true
+  stopChanges = observeChanges(['application_domains'], async () => {
+    if (initial) { initial = false; await load(); return }
+    pendingUpdate.value = true
+    await refreshChanged()
+  }, props.application.id)
 })
-onBeforeUnmount(() => { window.clearInterval(timer); channel.value = undefined })
+onBeforeUnmount(() => { stopChanges?.(); channel.value = undefined })
 </script>
 
 <template>

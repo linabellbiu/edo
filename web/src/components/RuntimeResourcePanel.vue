@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
+import { useInfrastructureEvents } from '@/composables/useInfrastructureEvents'
+import { useKubeResourceEvents } from '@/composables/useKubeResourceEvents'
 import { message } from 'ant-design-vue'
 import { ChevronRight, FileText, RefreshCw, Search, TerminalSquare } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
@@ -53,7 +55,7 @@ const logPaused = ref(false)
 let authorizationRevision = 0, pausedLogContext = '', logContainerID = ''
 let metadataRequest = 0, resourceRequest = 0, pingRequest = 0, namespaceRuntimeID = '', loadedContext = '', mounted = false, disposed = false, activeMetadataContext = ''
 let metadataController: AbortController | undefined, resourceController: AbortController | undefined, pingController: AbortController | undefined
-let runtimePoll: number | undefined, runtimeReading = false, requestedContext = ''
+const runtimeReading = ref(false), requestedContext = ref(''), suspended = ref(false)
 const selectedHost = computed(() => props.hosts.find(host => host.id === props.hostId))
 const hostEnabled = computed(() => !props.hostId || Boolean(selectedHost.value && selectedHost.value.is_active !== false))
 const hostRuntimeKeys = computed(() => selectedHost.value?.capabilities.filter(item => ['docker', 'kubernetes'].includes(item.kind) && item.runtime_id).map(item => `${item.kind}:${item.runtime_id}`).sort() ?? [])
@@ -98,7 +100,7 @@ function logContext() {
   const runtime = selectedRuntime.value, endpoint = dockerEndpoints.value.find(item => item.id === runtime?.id)
   return JSON.stringify([metadataContext(), props.node, runtime?.key, runtime?.enabled, endpoint && [endpoint.id, endpoint.name, endpoint.host, endpoint.local, endpoint.is_active, endpoint.updated_at]])
 }
-function clearResources() { resourceRequest++; resourceController?.abort(); runtimeReading = false; requestedContext = ''; resourceLoading.value = false; resourceLoaded.value = false; loadedContext = ''; containers.value = []; pods.value = []; snapshot.value = undefined; resourceError.value = ''; closeStreams() }
+function clearResources() { resourceRequest++; resourceController?.abort(); runtimeReading.value = false; requestedContext.value = ''; resourceLoading.value = false; resourceLoaded.value = false; loadedContext = ''; containers.value = []; pods.value = []; snapshot.value = undefined; resourceError.value = ''; closeStreams() }
 function ensureNamespaceForSelection() { const cluster = selectedCluster.value; if (cluster && namespaceRuntimeID !== cluster.id) { namespaceRuntimeID = cluster.id; namespace.value = cluster.default_namespace || 'default' } }
 
 async function refreshMetadata() {
@@ -121,7 +123,7 @@ async function refreshMetadata() {
   } finally { if (request === metadataRequest) metadataLoading.value = false }
 }
 async function loadRuntime(silent = false) {
-  if (silent && runtimeReading) return
+  if (silent && runtimeReading.value) return
   const runtime = selectedRuntime.value
   resourceController?.abort(); const request = ++resourceRequest
   if (!canRead.value || !hostEnabled.value || disposed || !runtime || !runtime.enabled || metadataErrors.value[runtime.kind]) {
@@ -131,7 +133,7 @@ async function loadRuntime(silent = false) {
   }
   const context = resourceContext(), controller = new AbortController(); resourceController = controller
   if (loadedContext !== context) { containers.value = []; pods.value = []; resourceLoaded.value = false }
-  requestedContext = context; runtimeReading = true
+  requestedContext.value = context; runtimeReading.value = true
   if (!silent) resourceLoading.value = true
   try {
     const path = runtime.kind === 'docker' ? `/docker/endpoints/${encodeURIComponent(runtime.id)}/containers?all=true` : `/kubernetes/clusters/${encodeURIComponent(runtime.id)}/pods?namespace=${encodeURIComponent(namespace.value.trim())}`
@@ -149,15 +151,40 @@ async function loadRuntime(silent = false) {
         if (!resourceLoaded.value) snapshot.value = { state: 'pending', collected_at: null }
       } else resourceError.value = apiErrorMessage(error)
     }
-  } finally { if (request === resourceRequest) { runtimeReading = false; resourceLoading.value = false } }
+  } finally { if (request === resourceRequest) { runtimeReading.value = false; resourceLoading.value = false } }
 }
 async function refresh() {
   if (!await refreshMetadata()) return
   ensureNamespaceForSelection()
   await loadRuntime()
 }
-function readVisibleSnapshot() {
-  if (!document.hidden && !logPaused.value && requestedContext === resourceContext()) void loadRuntime(true)
+const watchContext = computed(() => !logPaused.value && canRead.value && hostEnabled.value && selectedRuntime.value?.enabled &&
+  requestedContext.value === resourceContext() ? requestedContext.value : '')
+function watchRuntimeSnapshots() {
+  useInfrastructureEvents('docker_containers', () => selectedDocker.value ? watchContext.value : '', watchContext,
+    () => loadRuntime(true), () => suspended.value || runtimeReading.value || metadataLoading.value, false)
+
+  // 资源列表和资源事件分别授权；只监听用户最后一次点「加载」的命名空间。
+  const podScope = computed(() => !suspended.value && selectedCluster.value && auth.canAny(['kubernetes.workload.read']) ? watchContext.value : '')
+  const dirty = ref('')
+  useKubeResourceEvents({
+    scope: () => podScope.value,
+    cluster: () => selectedCluster.value?.id || '',
+    namespaces: () => [namespace.value.trim() || '*'],
+    project: () => auth.user?.project_id || '',
+    resource: 'pods',
+    initial: false,
+    refresh: () => { dirty.value = podScope.value },
+  })
+  watch([dirty, podScope, runtimeReading], ([scope, current, reading], _, onCleanup) => {
+    if (!scope || reading) return
+    if (scope !== current) { dirty.value = ''; return }
+    const timer = setTimeout(() => {
+      dirty.value = ''
+      if (!document.hidden && scope === podScope.value) void loadRuntime(true)
+    }, 300)
+    onCleanup(() => clearTimeout(timer))
+  })
 }
 async function ping() {
   const runtime = selectedRuntime.value
@@ -244,8 +271,10 @@ watch(() => props.node, () => { clearResources(); search.value = ''; containerFi
 watch(() => selectedRuntime.value ? `${selectedRuntime.value.key}/${selectedRuntime.value.enabled}` : '', () => { closeStreams(); if (!selectedRuntime.value || !selectedRuntime.value.enabled) clearResources() }, { flush: 'sync' })
 watch(namespace, () => { if (selectedCluster.value) clearResources() }, { flush: 'sync' })
 watch(metadataContext, resetContext, { flush: 'sync' })
-onMounted(() => { mounted = true; activeMetadataContext = metadataContext(); window.addEventListener('storage', externalContextChanged); window.addEventListener('edo:projects-changed', externalContextChanged); runtimePoll = window.setInterval(readVisibleSnapshot, 15_000); void refresh() })
-onBeforeUnmount(() => { disposed = true; mounted = false; metadataRequest++; metadataController?.abort(); pingRequest++; pingController?.abort(); clearResources(); if (runtimePoll !== undefined) window.clearInterval(runtimePoll); window.removeEventListener('storage', externalContextChanged); window.removeEventListener('edo:projects-changed', externalContextChanged) })
+onMounted(() => { mounted = true; activeMetadataContext = metadataContext(); window.addEventListener('storage', externalContextChanged); window.addEventListener('edo:projects-changed', externalContextChanged); watchRuntimeSnapshots(); void refresh() })
+onDeactivated(() => { suspended.value = true })
+onActivated(() => { if (suspended.value) { suspended.value = false; if (selectedCluster.value && watchContext.value) void loadRuntime(true) } })
+onBeforeUnmount(() => { disposed = true; mounted = false; metadataRequest++; metadataController?.abort(); pingRequest++; pingController?.abort(); clearResources(); window.removeEventListener('storage', externalContextChanged); window.removeEventListener('edo:projects-changed', externalContextChanged) })
 </script>
 
 <template>

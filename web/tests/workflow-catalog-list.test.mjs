@@ -69,6 +69,7 @@ function harness({
   const storage = { project: 'a' },
     window = new EventTarget(),
     document = new EventTarget()
+  let subscriber
   document.hidden = false
   const client = {
     get: async (path, options) => {
@@ -118,7 +119,11 @@ function harness({
     '@/api/resources': { apiErrorMessage: () => '读取失败' },
     '@/api/delivery': { oneDeliveryTask: () => true },
     '@/utils/resourceList': resourceList,
-    '@/utils/deliveryEvents': { subscribeDeliveryEvents: () => () => {} },
+    '@/utils/deliveryEvents': { subscribeDeliveryEvents: listener => {
+      subscriber = listener
+      listener.initial()
+      return () => { subscriber = undefined }
+    } },
     'ant-design-vue': {
       message: Object.fromEntries(
         ['success', 'error'].map((key) => [
@@ -157,12 +162,31 @@ function harness({
     notices,
     dialogs,
     mounted,
+    document,
+    get subscriber() { return subscriber },
     stop() {
       unmounts.forEach((fn) => fn())
       scope.stop()
     },
   }
 }
+test('流水线目录首屏只读一次，后台运行变化只补读提交信息', async t => {
+  const h = harness({codes: ['workflow.read', 'pipeline_run.read']})
+  t.after(h.stop)
+  await h.mounted[0](); await settle()
+  h.subscriber.state('connected')
+  h.document.dispatchEvent(new Event('visibilitychange'))
+  await settle()
+  assert.deepEqual(h.requests.map(r => r.path).sort(), ['/pipeline-runs/latest-by-workflow', '/workflows'])
+  h.document.hidden = true
+  for (let i = 0; i < 3; i++) h.subscriber.event({type:'changed',resources:['pipeline_runs']})
+  await settle()
+  assert.equal(h.requests.length, 2)
+  h.document.hidden = false
+  h.document.dispatchEvent(new Event('visibilitychange'))
+  await settle()
+  assert.deepEqual(h.requests.slice(2).map(r => r.path), ['/pipeline-runs/latest-by-workflow'])
+})
 test('默认列出所有可见模板及应用流水线，仅调用流水线查看接口，筛选可恢复全部', async (t) => {
   const h = harness({ codes: ['workflow.read'] })
   t.after(h.stop)

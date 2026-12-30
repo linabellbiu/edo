@@ -76,6 +76,9 @@ type clusterService interface {
 }
 
 type Service struct {
+	realtime interface {
+		Changed(context.Context, string, string)
+	}
 	localK3d *localK3dRuntime
 	// 事务内复制服务时共享镜像目录缓存及其同步状态。
 	k3dImages       *k3dImageCatalogCache
@@ -100,6 +103,19 @@ func NewService(db *gorm.DB, secrets *secret.Manager, kubernetes *kube.Service, 
 		transport:   &sshTransport{timeout: cfg.ConnectTimeout},
 		owner:       uuid.NewString(),
 		concurrency: 1,
+	}
+}
+
+func (s *Service) ConfigureRealtime(bus interface {
+	Changed(context.Context, string, string)
+}) {
+	s.realtime = bus
+}
+
+// 仅在进度提交成功后通知创建人。安装日志、主机和凭据不进消息通道。
+func (s *Service) notifyInstallation(ctx context.Context, id string) {
+	if s.realtime != nil {
+		s.realtime.Changed(ctx, "k3s_installations", id)
 	}
 }
 
@@ -823,6 +839,7 @@ func (s *Service) Execute(ctx context.Context, actorID, planID string) (*Install
 	if err != nil {
 		return nil, err
 	}
+	s.notifyInstallation(ctx, record.ID)
 	return s.present(record), nil
 }
 

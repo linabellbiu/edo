@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { CheckCircle2, Download, GitBranch, Package, Rocket, TerminalSquare } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
@@ -7,6 +7,7 @@ import { useI18n } from 'vue-i18n'
 import client from '@/api/client'
 import { apiErrorMessage } from '@/api/resources'
 import { useAuthStore } from '@/stores/auth'
+import { subscribeDeliveryEvents } from '@/utils/deliveryEvents'
 import type { WorkflowTemplateResponse } from '@/types/pipeline'
 
 interface WorkflowPresetStep {
@@ -91,8 +92,9 @@ let disposed = false
 let scopeEpoch = 0
 let runtimeLoadToken = 0
 let runtimePreparationToken = 0
-let runtimePollTimer: number | undefined
-let resolveRuntimeDelay: (() => void) | undefined
+let stopRuntimeEvents: (() => void) | undefined
+const dirtyVersions = new Set<string>()
+const suspended = ref(false)
 const requestControllers = new Set<AbortController>()
 const runtimeControllers = new Set<AbortController>()
 const preparationControllers = new Set<AbortController>()
@@ -130,14 +132,13 @@ function stopRuntimePreparation() {
   runtimePreparationToken += 1
   preparationControllers.forEach(controller => controller.abort())
   preparationControllers.clear()
-  if (runtimePollTimer !== undefined) window.clearTimeout(runtimePollTimer)
-  runtimePollTimer = undefined
-  resolveRuntimeDelay?.()
-  resolveRuntimeDelay = undefined
   preparingRuntime.value = false
 }
 
 function stopRuntimeRequests() {
+  stopRuntimeEvents?.()
+  stopRuntimeEvents = undefined
+  dirtyVersions.clear()
   runtimeLoadToken += 1
   stopRuntimePreparation()
   runtimeControllers.forEach(controller => controller.abort())
@@ -206,7 +207,7 @@ function selectCategory(key: CategoryKey) {
   if (current?.category !== key) selectedKey.value = ''
   runtimeVersions.value = []
   selectedRuntimeVersion.value = ''
-  if (['go', 'nodejs', 'python'].includes(key)) void loadRuntimeVersions(key as Exclude<CategoryKey, 'quickstart' | 'docker'>)
+  if (key === 'go' || key === 'nodejs' || key === 'python') connectRuntimeEvents(key)
 }
 
 function close() {
@@ -225,6 +226,7 @@ async function loadRuntimeVersions(language: Exclude<CategoryKey, 'quickstart' |
     })
     if (!currentScope(scope) || token !== runtimeLoadToken || controller.signal.aborted || activeCategory.value !== language) return
     runtimeVersions.value = (result.data.runtime_versions || []).filter(item => item.language === language)
+    if (dirtyVersions.delete('*')) for (const item of runtimeVersions.value) dirtyVersions.add(item.version)
     selectedRuntimeVersion.value = runtimeVersions.value.find(item => item.recommended)?.version || runtimeVersions.value[0]?.version || ''
   } catch (error) {
     if (currentScope(scope) && token === runtimeLoadToken && !controller.signal.aborted && activeCategory.value === language) message.error(apiErrorMessage(error))
@@ -234,53 +236,50 @@ async function loadRuntimeVersions(language: Exclude<CategoryKey, 'quickstart' |
   }
 }
 
-function waitForRuntimePollDelay() {
-  return new Promise<void>(resolve => {
-    resolveRuntimeDelay = resolve
-    runtimePollTimer = window.setTimeout(() => {
-      runtimePollTimer = undefined
-      resolveRuntimeDelay = undefined
-      resolve()
-    }, 1800)
+function connectRuntimeEvents(language: WorkflowRuntimeVersion['language']) {
+  // 先订阅再取目录，下载在提交回执之前完成时也不会漏掉通知。
+  stopRuntimeEvents = subscribeDeliveryEvents({
+    state() {},
+    initial: () => { void loadRuntimeVersions(language) },
+    event(event) {
+      if (event.type === 'resync') {
+        if (loadingRuntimes.value) dirtyVersions.add('*')
+        for (const item of runtimeVersions.value) dirtyVersions.add(item.version)
+      } else {
+        for (const change of event.changes ?? []) {
+          if (change.resource === 'workflow_runtime' && change.id?.startsWith(language + ':')) {
+            dirtyVersions.add(change.id.slice(language.length + 1))
+          }
+        }
+      }
+      void refreshPendingRuntime()
+    },
   })
 }
 
-async function waitForRuntimePreparation(language: Exclude<CategoryKey, 'quickstart' | 'docker'>, version: string) {
+async function refreshPendingRuntime() {
+  const selected = selectedRuntime.value
+  if (suspended.value || document.hidden || loadingRuntimes.value || preparingRuntime.value ||
+      !selected || selected.preparation_status !== 'preparing' || !dirtyVersions.has(selected.version)) return
   const scope = requestScope('workflow.read')
   if (!scope) return
+  const { language, version } = selected
+  dirtyVersions.delete(version)
   const token = ++runtimePreparationToken
+  const { controller, options } = beginRequest(scope, true, true)
   preparingRuntime.value = true
   try {
-    while (currentScope(scope) && activeCategory.value === language && selectedRuntimeVersion.value === version && token === runtimePreparationToken) {
-      await waitForRuntimePollDelay()
-      if (!currentScope(scope) || activeCategory.value !== language || selectedRuntimeVersion.value !== version || token !== runtimePreparationToken) return
-      const { controller, options } = beginRequest(scope, true, true)
-      let result
-      try {
-        result = await client.get<{ runtime_versions: WorkflowRuntimeVersion[] }>('/workflow-runtime-versions', { ...options, params: { language } })
-      } finally {
-        finishRequest(controller)
-      }
-      if (!currentScope(scope) || controller.signal.aborted || activeCategory.value !== language || selectedRuntimeVersion.value !== version || token !== runtimePreparationToken) return
-      const versions = (result.data.runtime_versions || []).filter(item => item.language === language)
-      if (activeCategory.value === language) runtimeVersions.value = versions
-      const runtime = versions.find(item => item.version === version)
-      if (!runtime) {
-        message.error(t('pipelinePreset.runtime.unavailable'))
-        return
-      }
-      if (runtime.installed) {
-        message.success(t('pipelinePreset.runtime.downloaded', { version }))
-        return
-      }
-      if (runtime.preparation_status === 'failed') {
-        message.error(runtime.preparation_message || t('pipelinePreset.runtime.failed'))
-        return
-      }
-    }
+    const result = await client.get<{ runtime_versions: WorkflowRuntimeVersion[] }>('/workflow-runtime-versions', { ...options, params: { language } })
+    if (!currentScope(scope) || controller.signal.aborted || activeCategory.value !== language || selectedRuntimeVersion.value !== version || token !== runtimePreparationToken) return
+    runtimeVersions.value = (result.data.runtime_versions || []).filter(item => item.language === language)
+    const runtime = selectedRuntime.value
+    if (!runtime) message.error(t('pipelinePreset.runtime.unavailable'))
+    else if (runtime.installed) message.success(t('pipelinePreset.runtime.downloaded', { version }))
+    else if (runtime.preparation_status === 'failed') message.error(runtime.preparation_message || t('pipelinePreset.runtime.failed'))
   } catch (error) {
     if (currentScope(scope) && token === runtimePreparationToken) message.error(apiErrorMessage(error))
   } finally {
+    finishRequest(controller)
     if (currentScope(scope) && token === runtimePreparationToken) preparingRuntime.value = false
   }
 }
@@ -306,7 +305,6 @@ async function prepareSelectedRuntime() {
       message.success(t('pipelinePreset.runtime.downloaded', { version }))
       return
     }
-    void waitForRuntimePreparation(language, version)
   } catch (error) {
     if (currentScope(scope, 'workflow.execute') && !controller.signal.aborted && token === runtimePreparationToken) message.error(apiErrorMessage(error))
   } finally {
@@ -351,20 +349,23 @@ watch(() => [props.open, scopeIdentity.value] as const, ([open, identity], previ
   openedScope.value = identity
   if (canUse('workflow.read')) void loadPresets()
 }, { immediate: true, flush: 'sync' })
-watch(selectedRuntimeVersion, (version) => {
+watch(selectedRuntimeVersion, (_, previous) => {
+  if (previous && preparationControllers.size) dirtyVersions.add(previous)
   stopRuntimePreparation()
-  const runtime = runtimeVersions.value.find(item => item.version === version)
-  if (!runtime || runtime.preparation_status !== 'preparing') return
-  void waitForRuntimePreparation(runtime.language, runtime.version)
 })
+watch([selectedRuntimeVersion, loadingRuntimes, preparingRuntime, suspended], refreshPendingRuntime)
 
 onMounted(() => {
+  document.addEventListener('visibilitychange', refreshPendingRuntime)
   window.addEventListener('edo:projects-changed', syncSelectedProject)
   window.addEventListener('storage', syncSelectedProject)
 })
+onDeactivated(() => { suspended.value = true })
+onActivated(() => { suspended.value = false })
 onBeforeUnmount(() => {
   disposed = true
   resetContext()
+  document.removeEventListener('visibilitychange', refreshPendingRuntime)
   window.removeEventListener('edo:projects-changed', syncSelectedProject)
   window.removeEventListener('storage', syncSelectedProject)
 })

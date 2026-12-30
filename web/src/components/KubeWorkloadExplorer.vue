@@ -67,7 +67,7 @@ const revisionManifestLoading = ref(false)
 const root = ref<HTMLElement>()
 let restoreRevision = false, restorePod = false
 let revisionChosen = false, podChosen = false, disposed = false, revision = 0
-let request: AbortController | undefined, timer: ReturnType<typeof setInterval> | undefined
+let request: AbortController | undefined
 let eventRequest: AbortController | undefined
 let manifestRequest: AbortController | undefined
 const context = computed(() => JSON.stringify([props.scopeKey, props.cluster, props.type.resource, namespace.value, props.object.metadata?.uid]))
@@ -287,13 +287,8 @@ watch(readable, value => {
   if (value) { if (deployment.value) void loadHistory() }
   else { revision++; request?.abort(); historyLoading.value = false; historyError.value = ''; historyState.value = ''; historySnapshot.value = {}; revisions.value = []; revisionUID.value = ''; podUID.value = ''; containerName.value = ''; revisionChosen = false; podChosen = false }
 })
-function syncVisible() {
-  if (document.hidden || !props.autoRefresh || props.disabled || !deployment.value) return
-  if (!historyLoading.value) void loadHistory()
-  if (!revisionEventsLoading.value) void loadRevisionEvents()
-}
-onMounted(() => { void restoreVisibleSelection(); timer = setInterval(syncVisible, 30_000); document.addEventListener('visibilitychange', syncVisible) })
-onBeforeUnmount(() => { disposed = true; revision++; request?.abort(); eventRequest?.abort(); manifestRequest?.abort(); if (timer) clearInterval(timer); document.removeEventListener('visibilitychange', syncVisible) })
+onMounted(() => { void restoreVisibleSelection() })
+onBeforeUnmount(() => { disposed = true; revision++; request?.abort(); eventRequest?.abort(); manifestRequest?.abort() })
 </script>
 
 <template>

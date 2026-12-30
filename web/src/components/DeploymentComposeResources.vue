@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
+import { useInfrastructureEvents } from '@/composables/useInfrastructureEvents'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import client from '@/api/client'
@@ -12,7 +13,7 @@ import ComposeRuntimeServices from './ComposeRuntimeServices.vue'
 import ContainerLogDrawer from './ContainerLogDrawer.vue'
 import TerminalDrawer from './TerminalDrawer.vue'
 
-const props = defineProps<{ record: { id: string; runtime_id?: string; deployment_plan_kind?: string }; scopeKey: string; projectId: string }>()
+const props = defineProps<{ record: { id: string; runtime_id?: string; deployment_plan_kind?: string; updated_at?: string }; scopeKey: string; projectId: string }>()
 const auth = useAuthStore(), { t } = useI18n()
 const runtime = ref<DeploymentRuntimeState>(), loading = ref(false), error = ref(''), opening = ref(false)
 const snapshot = ref<ResourceSnapshot>()
@@ -24,7 +25,7 @@ const canLogs = computed(() => canRead.value && auth.canAny(['cluster.read']))
 const canTerminal = computed(() => canLogs.value && auth.canAny(['terminal.open']))
 const context = computed(() => JSON.stringify([props.scopeKey, props.projectId, props.record.id, auth.authorizationState, auth.user?.id, auth.user?.project_id, auth.user?.is_superuser, [...(auth.user?.permissions || [])].sort()]))
 let readController: AbortController | undefined, streamController: AbortController | undefined, disposed = false
-let poll: ReturnType<typeof setInterval> | undefined
+const suspended = ref(false)
 
 function reset() {
   readController?.abort(); streamController?.abort()
@@ -93,9 +94,14 @@ async function openStream(containerID: string, action: 'logs' | 'terminal') {
   }
 }
 watch(context, () => { reset(); void load() }, { immediate: true, flush: 'sync' })
-watch(() => props.record, () => { void load() })
-onMounted(() => { poll = setInterval(() => { if (!document.hidden) void load(true) }, 15_000) })
-onBeforeUnmount(() => { disposed = true; if (poll) clearInterval(poll); reset() })
+watch(() => props.record.updated_at, () => { if (!suspended.value && !loading.value) void load() })
+onMounted(() => useInfrastructureEvents(
+  'deployment_runtime', () => canRead.value ? props.record.id : undefined, context, () => load(true),
+  () => suspended.value || loading.value || opening.value, false,
+))
+onDeactivated(() => { suspended.value = true })
+onActivated(() => { suspended.value = false })
+onBeforeUnmount(() => { disposed = true; reset() })
 </script>
 
 <template>

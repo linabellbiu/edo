@@ -63,7 +63,11 @@ func (s *Service) CleanupCompletedUninstall(ctx context.Context, actorID, taskID
 		return err
 	}
 	logs := appendInstallationLog(record.Logs, time.Now().Format("15:04:05")+" "+message+"\n")
-	return s.db.WithContext(ctx).Model(&model.K3sInstallation{}).Where("uuid = ? AND status = ?", record.ID, "succeeded").Update("logs", logs).Error
+	updated := s.db.WithContext(ctx).Model(&model.K3sInstallation{}).Where("uuid = ? AND status = ?", record.ID, "succeeded").Update("logs", logs)
+	if updated.Error == nil && updated.RowsAffected == 1 {
+		s.notifyInstallation(ctx, record.ID)
+	}
+	return updated.Error
 }
 
 func (s *Service) cleanupUninstallRecords(ctx context.Context, record model.K3sInstallation, snapshot savedInput) (message string, err error) {

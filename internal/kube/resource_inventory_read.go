@@ -253,6 +253,21 @@ type inventoryListener struct {
 }
 
 func (listener inventoryListener) wants(def ResourceDefinition, source string, changed map[string]bool, statusChanged bool) bool {
+	if def.Resource == "namespaces" {
+		// 命名空间选择器允许持有任一普通资源读取权限的用户查看，发布专属订阅除外。
+		if listener.permissions["kubernetes.helm.read"] || listener.permissions["kubernetes.rollout.read"] {
+			return false
+		}
+		if statusChanged && listener.authorization.permitsResourceOperation(def, source, "read", false) {
+			return true
+		}
+		for name, updated := range changed {
+			if updated && listener.authorization.permitsResourceOperation(def, name, "read", false) {
+				return true
+			}
+		}
+		return false
+	}
 	if !listener.permissions[def.Permission+".read"] {
 		return false
 	}
@@ -276,7 +291,7 @@ func (listener inventoryListener) wants(def ResourceDefinition, source string, c
 
 func (s *Service) subscribeInventory(ctx context.Context, q *clusterQueries, namespaces, permissions map[string]bool) (<-chan ResourceChange, error) {
 	allowed := false
-	for _, def := range resourceDefinitions {
+	for _, def := range slices.Concat(resourceDefinitions, progressiveDeliveryDefinitions) {
 		if !permissions[def.Permission+".read"] {
 			continue
 		}

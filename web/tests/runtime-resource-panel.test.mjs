@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import * as vue from 'vue'
 import { parse, compileScript, compileStyle, compileTemplate } from '@vue/compiler-sfc'
 import { loadFrontend } from './acceptanceHarness.mjs'
+import { infrastructureEvents } from './infraRealtimeHarness.mjs'
 
 const helper = loadFrontend('../src/utils/runtimeResources.ts')
 const settle = async () => { await new Promise(resolve => setImmediate(resolve)); await vue.nextTick() }
@@ -18,7 +19,8 @@ const host = (id = 'host-a', capabilities = [{ kind: 'docker', runtime_id: 'd1',
 
 function harness(options = {}) {
   const requests = [], notifications = [], events = [], mounts = [], unmounts = [], listeners = new Map(), polls = new Map()
-  let project = 'project-a', stopped = false
+  let project = 'project-a', stopped = false, pods
+  const realtime = infrastructureEvents()
   const auth = vue.reactive({ authorizationState: 'ready', user: { id: 'operator', department_id: 'department-a', project_id: 'project-a', is_superuser: false, permissions: options.codes ?? ['cluster.read', 'terminal.open', 'cluster.execute'] } })
   auth.canAny = codes => auth.authorizationState === 'ready' && Boolean(auth.user?.is_superuser || codes.some(code => auth.user?.permissions.includes(code)))
   const props = vue.reactive({ hosts: options.hosts ?? [host()], hostId: options.hostId ?? 'host-a', node: options.node ?? 'docker:d1' })
@@ -36,19 +38,21 @@ function harness(options = {}) {
     async post(path, body, config) { requests.push({ method: 'post', path, config }); return options.post ? options.post(path, body, config) : { data: {} } },
   }
   const component = loadFrontend('../src/components/RuntimeResourcePanel.vue', {
-    vue: { ...vue, onMounted: callback => mounts.push(callback), onBeforeUnmount: callback => unmounts.push(callback) },
+    ...realtime.modules,
+    '@/composables/useKubeResourceEvents': {useKubeResourceEvents: options => {pods = options}},
+    vue: { ...vue, onMounted: callback => mounts.push(callback), onBeforeUnmount: callback => unmounts.push(callback), onDeactivated() {}, onActivated() {} },
     'vue-i18n': { useI18n: () => ({ t: (key, values) => key + (values ? JSON.stringify(values) : ''), te: key => /^runtimeResources\.state_(running|exited|created|dead|paused|restarting|removing|pending|succeeded|failed|unknown)$/.test(key) }) },
     'ant-design-vue': { message: Object.fromEntries(['error', 'success', 'warning'].map(kind => [kind, value => notifications.push({ kind, value })])) },
     '@/api/client': { __esModule: true, default: client }, '@/api/resources': { apiErrorMessage: error => error.message },
     '@/stores/auth': { useAuthStore: () => auth }, '@/utils/runtimeResources': helper,
   }, {
     localStorage: { getItem: () => project },
-    document: { hidden: false },
+    document: realtime.document,
     window: { addEventListener: (event, callback) => listeners.set(event, callback), removeEventListener: event => listeners.delete(event), setInterval: callback => { polls.set(1, callback); return 1 }, clearInterval: id => polls.delete(id) },
   }).default
   const scope = vue.effectScope(); let state
   scope.run(() => { state = component.setup(props, { expose() {}, emit: (name, value) => { events.push([name, value]); if (options.syncNode !== false && name === 'update:node') props.node = value } }) })
-  return { state, props, auth, requests, notifications, events, listeners, polls, async mount() { mounts.forEach(callback => callback()); await settle() }, project(value, notify = true) { project = value; if (notify) listeners.get('edo:projects-changed')?.() }, stop() { if (stopped) return; stopped = true; unmounts.forEach(callback => callback()); scope.stop() } }
+  return { state, props, auth, requests, notifications, events, listeners, polls, realtime, get pods() {return pods}, async mount() { scope.run(() => mounts.forEach(callback => callback())); await settle() }, project(value, notify = true) { project = value; if (notify) listeners.get('edo:projects-changed')?.() }, stop() { if (stopped) return; stopped = true; unmounts.forEach(callback => callback()); scope.stop() } }
 }
 
 test('运行资源首次缺少快照显示等待，后台只读更新后保留真实容器和采样时间', async t => {
@@ -59,12 +63,41 @@ test('运行资源首次缺少快照显示等待，后台只读更新后保留�
   assert.equal(h.state.resourceLoaded.value, false)
   assert.equal(h.state.resourceLoading.value, false)
   response = { containers: fixtureRows(), snapshot: { state: 'stale', collected_at: '2026-11-19T01:00:00Z' } }
-  h.polls.get(1)(); await settle()
+  assert.equal(h.polls.size, 0)
+  h.realtime.change('hosts')
+  h.realtime.visible(false)
+  h.realtime.change('docker_containers'); h.realtime.change('docker_containers'); await settle()
+  assert.equal(h.requests.length, 2)
+  h.realtime.visible(true); await settle()
+  assert.equal(h.requests.length, 3)
   assert.equal(h.state.resourceLoaded.value, true)
   assert.equal(h.state.containers.value[0].id, 'container-running')
   assert.equal(h.state.snapshot.value.collected_at, response.snapshot.collected_at)
   assert.equal(h.state.rowActionsDisabled.value, true)
   assert.ok(h.requests.every(request => request.method === 'get'))
+})
+
+test('Pod 只订阅已提交的命名空间，有集群读取权限但没有工作负载权限时仍可手动刷新', async t => {
+  const h = harness({hostId: '', node: 'kubernetes:k1', codes: ['cluster.read']})
+  t.after(h.stop); await h.mount()
+  assert.equal(h.pods.scope(), '')
+  assert.equal(h.realtime.subscribers.size, 0)
+  assert.equal(h.state.pods.value.length, 1)
+  h.auth.user.permissions.push('kubernetes.workload.read'); await settle()
+  assert.ok(h.pods.scope())
+  assert.deepEqual(h.pods.namespaces(), ['team'])
+  assert.equal(h.pods.resource, 'pods')
+  assert.equal(h.pods.initial, false)
+  h.state.namespace.value = 'new-team'
+  assert.equal(h.pods.scope(), '')
+  await h.state.loadRuntime()
+  assert.ok(h.pods.scope())
+  assert.deepEqual(h.pods.namespaces(), ['new-team'])
+  const before = h.requests.length
+  h.pods.refresh(); h.pods.refresh(); await settle()
+  await new Promise(resolve => setTimeout(resolve, 320))
+  assert.equal(h.requests.length, before + 1)
+  assert.match(h.requests.at(-1).path, /pods\?namespace=new-team$/)
 })
 
 test('容器筛选只按真实状态分类，暂停/重启和未知不冒充运行或已停止，搜索不改变原记录', () => {

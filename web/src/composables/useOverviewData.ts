@@ -1,7 +1,17 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import client from '@/api/client'
 import { apiErrorMessage } from '@/api/resources'
+import { observeChanges } from '@/utils/deliveryEvents'
 import { useAuthStore } from '@/stores/auth'
+
+const overviewEvents: Record<string, string[]> = {
+  '/deployments/overview': ['deployments', 'release_plans'],
+  '/pipeline-runs/overview': ['pipeline_runs', 'release_plans'],
+  '/deployments/overview/applications': ['applications', 'deployments'],
+  '/hosts/statuses': ['hosts'],
+  '/kubernetes/clusters/connection-statuses': ['clusters'],
+  '/docker/containers/overview': ['docker_containers'],
+}
 
 // 每个区域独立刷新，授权变化时清空旧数据，等价资料重读不重置页面。
 export function useOverviewData<T>(path: string, enabled: () => boolean, days?: () => number) {
@@ -14,7 +24,13 @@ export function useOverviewData<T>(path: string, enabled: () => boolean, days?: 
     return user && enabled() ? JSON.stringify([user.id, user.project_id, user.department_id, user.is_superuser, [...new Set(user.permissions)].sort(), days?.()]) : ''
   })
   let controller: AbortController | undefined
-  let active = false, timer = 0
+  let active = false
+  let unsubscribe: (() => void) | undefined
+  function subscribe() {
+    unsubscribe?.()
+    unsubscribe = active && scope.value && auth.authorizationReady
+      ? observeChanges(overviewEvents[path] ?? [], load) : undefined
+  }
 
   function cancel() {
     controller?.abort()
@@ -48,17 +64,16 @@ export function useOverviewData<T>(path: string, enabled: () => boolean, days?: 
       data.value = undefined
       error.value = ''
     }
-    if (state === 'ready') void load()
+    subscribe()
   }, { flush: 'sync' })
   onMounted(() => {
     active = true
-    void load()
-    timer = window.setInterval(() => { if (!document.hidden) void load() }, 60_000)
+    subscribe()
   })
   onBeforeUnmount(() => {
     active = false
     cancel()
-    window.clearInterval(timer)
+    unsubscribe?.()
   })
   return { data, error, loading, load }
 }

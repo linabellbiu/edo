@@ -18,6 +18,12 @@ func registerProgressiveDelivery(group *gin.RouterGroup, deps Dependencies, h cl
 		path := "/deployments/clusters/:id/" + item.resource
 		read := requirePermission(deps.Access, deps.Logger, item.permission+".read")
 		update := requirePermission(deps.Access, deps.Logger, item.permission+".update")
+		watch := kubernetesResourceStream(deps)
+		watch.deliveryPermission = item.permission + ".read"
+		watch.deliveryScope = func(ctx context.Context, cluster, namespace string, change bool) error {
+			return h.kube.AuthorizeDeliveryWatch(ctx, cluster, item.resource, namespace, change)
+		}
+		group.GET(path+"/watch", read, watch.stream)
 		group.GET(path, read, func(c *gin.Context) {
 			list, err := h.kube.ListProgressiveDelivery(kubernetesReadContext(c), c.Param("id"), item.resource, c.Query("namespace"), c.Query("continue"))
 			if err != nil {

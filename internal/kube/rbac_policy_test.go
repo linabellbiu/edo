@@ -644,15 +644,32 @@ func TestRBACDelegationAndProjectBoundaries(t *testing.T) {
 	}
 }
 
+type rbacEvents func(context.Context, string, string)
+
+func (publish rbacEvents) Changed(ctx context.Context, resource, id string) {
+	publish(ctx, resource, id)
+}
+
 func TestRBACUnchangedSyncDoesNotRewriteNativeRules(t *testing.T) {
 	f := newRBACFixture(t)
+	updates := 0
+	f.service.ConfigureRealtime(rbacEvents(func(ctx context.Context, resource, id string) {
+		if resource != "cluster_rbac" || id != f.cluster.ID {
+			t.Fatal("授权变更通知目标错误", resource, id)
+		}
+		updates++
+	}))
 	state := f.enable(t)
 	state, err := f.service.SyncClusterRBAC(f.adminCtx, f.adminID, f.cluster.ID, state.Revision)
 	if err != nil || state.Status != "synced" {
 		t.Fatalf("initial sync %+v %v", state, err)
 	}
 	before := f.peer.writeCount()
+	first := updates
 	state, err = f.service.SyncClusterRBAC(f.adminCtx, f.adminID, f.cluster.ID, state.Revision)
+	if first < 3 || updates != first {
+		t.Fatal("集群授权应仅在角色变更、启用、同步状态变化后通知", first, updates)
+	}
 	if err != nil || state.Status != "synced" || f.peer.writeCount() != before {
 		t.Fatalf("unchanged sync rewrote native policies: before=%d after=%d state=%+v err=%v", before, f.peer.writeCount(), state, err)
 	}

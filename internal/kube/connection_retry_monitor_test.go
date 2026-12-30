@@ -142,6 +142,12 @@ func TestConnectionRetryMonitorManualRecovery(t *testing.T) {
 	ctx := t.Context()
 	cache := s.connections
 	key := connectionStatusKey(cluster, nil)
+	var events atomic.Int32
+	s.ConfigureRealtime(rbacEvents(func(_ context.Context, resource, id string) {
+		if resource == "clusters" && id == cluster.ID {
+			events.Add(1)
+		}
+	}))
 	probe := func(refresh bool, want string) ConnectionStatus {
 		t.Helper()
 		s.cachedConnectionStatus(ctx, cluster, nil, refresh)
@@ -175,6 +181,9 @@ func TestConnectionRetryMonitorManualRecovery(t *testing.T) {
 		if got := failed.ExpiresAt.Sub(*failed.CheckedAt); got != time.Duration(seconds)*time.Second || calls.Load() != int32(i+1) {
 			t.Fatalf("第 %d 轮探测应等待 %d 秒，实际 %v，共请求 %d 次", i+1, seconds, got, calls.Load())
 		}
+	}
+	if events.Load() != 1 {
+		t.Fatalf("状态不变的巡检不应重复推送，实际收到 %d 次", events.Load())
 	}
 	healthy.Store(true)
 	for range 5 {

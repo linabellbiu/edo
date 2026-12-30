@@ -142,7 +142,7 @@ func (h *usageHistoryStore) read(ctx context.Context, key string, from, to time.
 }
 
 // 仅后台首次采集或本地缓存失效时恢复细粒度历史。所有持久化 I/O 均在回执锁外完成。
-func (s *Service) recordUsage(ctx context.Context, key string, point model.RuntimeUsageSample, snapshotKey string, state *RuntimeState) {
+func (s *Service) recordUsage(ctx context.Context, key string, point model.RuntimeUsageSample, snapshotKey string, state *RuntimeState) bool {
 	now := time.Now().UTC()
 	durable := s.usageHistory != nil && (state == nil || state.usageGeneration != "")
 	var restored []model.RuntimeUsageSample
@@ -154,7 +154,7 @@ func (s *Service) recordUsage(ctx context.Context, key string, point model.Runti
 		}
 	}
 	if ctx.Err() != nil {
-		return
+		return false
 	}
 	s.runtimePublishMu.Lock()
 	// 容器可能在采集或恢复期间被替换，迟到回执不能写入内存或持久历史。
@@ -162,7 +162,7 @@ func (s *Service) recordUsage(ctx context.Context, key string, point model.Runti
 		current, _ := s.runtimeSnapshots.Get(snapshotKey, now)
 		if current != state {
 			s.runtimePublishMu.Unlock()
-			return
+			return false
 		}
 	}
 	points, _ := s.runtimeUsage.Get(key, now)
@@ -177,6 +177,7 @@ func (s *Service) recordUsage(ctx context.Context, key string, point model.Runti
 			s.logger.WarnContext(ctx, "保存实例用量历史失败", "operation", "deployment_usage_persist", "err", err)
 		}
 	}
+	return saved
 }
 
 // 读取跨度超过一小时才访问历史桶。尾部保留细粒度样本，保证缩回小图时不用重新采样。

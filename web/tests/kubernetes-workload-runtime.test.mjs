@@ -94,11 +94,11 @@ test('刷新令牌替换旧请求，读取失败明确报错并清除过期事�
  assert.deepEqual(h.state.events.value,[]);assert.equal(h.state.eventsError.value,'事件暂不可用');assert.equal(h.state.eventsLoading.value,false);h.stop()
 })
 
-test('卸载取消事件请求、定时器和可见性监听，迟到成功或失败不更新已卸载状态',async()=>{
+test('事件由工作区通知，卸载取消请求且迟到成功或失败不更新已卸载状态',async()=>{
  for(const rejected of [false,true]){
   const h=runtimeHarness();h.mount()
-  assert.equal(h.intervals.length,1);assert.equal(h.listeners.has('visibilitychange'),true)
-  h.stop();assert.equal(h.requests[0].options.signal.aborted,true);assert.deepEqual(h.cleared,[1]);assert.equal(h.listeners.has('visibilitychange'),false);assert.equal(h.removed.length,1)
+  assert.equal(h.intervals.length,0);assert.equal(h.listeners.has('visibilitychange'),false)
+  h.stop();assert.equal(h.requests[0].options.signal.aborted,true);assert.deepEqual(h.cleared,[]);assert.equal(h.listeners.has('visibilitychange'),false)
   if(rejected)await h.reject(0,new Error('卸载后失败'));else await h.respond(0,[event('pod-a','AfterUnmount')])
   assert.deepEqual(h.state.events.value,[]);assert.equal(h.state.eventsError.value,'')
  }
@@ -106,12 +106,11 @@ test('卸载取消事件请求、定时器和可见性监听，迟到成功或�
 
 test('后台事件更新遵守自动刷新、页面可见性、禁用及读取权限',async()=>{
  const h=runtimeHarness();h.mount();await h.respond(0,[])
- h.intervals[0]();assert.equal(h.requests.length,1)
- h.props.autoRefresh=true;h.document.hidden=true;h.intervals[0]();assert.equal(h.requests.length,1)
- h.document.hidden=false;h.props.disabled=true;h.intervals[0]();assert.equal(h.requests.length,1)
- h.props.disabled=false;h.listeners.get('visibilitychange')();assert.equal(h.requests.length,2)
- h.intervals[0]();assert.equal(h.requests.length,2)
- await h.respond(1,[]);h.permissions.delete('kubernetes.workload.read');await flush();h.intervals[0]();assert.equal(h.requests.length,2);h.stop()
+ assert.equal(h.intervals.length,0);assert.equal(h.requests.length,1)
+ h.props.autoRefresh=true;h.document.hidden=true;h.props.refreshToken++;await flush();assert.equal(h.requests.length,1)
+ h.document.hidden=false;h.props.disabled=true;h.props.refreshToken++;await flush();assert.equal(h.requests.length,1)
+ h.props.disabled=false;h.props.refreshToken++;await flush();assert.equal(h.requests.length,2)
+ await h.respond(1,[]);h.permissions.delete('kubernetes.workload.read');await flush();h.props.refreshToken++;await flush();assert.equal(h.requests.length,2);h.stop()
 })
 
 test('日志和终端每次操作重核权限、禁用状态、容器存在及运行状态，Init退出仍能看日志',()=>{

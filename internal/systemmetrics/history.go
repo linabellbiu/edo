@@ -69,6 +69,10 @@ func (s *Service) Run(ctx context.Context) error {
 		snapshot := s.Snapshot(collectCtx)
 		s.latestMu.Lock()
 		s.latest = &snapshot
+		if s.newSample != nil {
+			close(s.newSample)
+			s.newSample = nil
+		}
 		s.latestMu.Unlock()
 		if s.history != nil {
 			if err := s.history.append(collectCtx, snapshot); err != nil && ctx.Err() == nil {
@@ -82,6 +86,16 @@ func (s *Service) Run(ctx context.Context) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+// WatchSample 直接沿用后台完成的样本。每轮采样只唤醒当前订阅者，不触发额外采集。
+func (s *Service) WatchSample() (*Snapshot, <-chan struct{}) {
+	s.latestMu.Lock()
+	defer s.latestMu.Unlock()
+	if s.newSample == nil {
+		s.newSample = make(chan struct{})
+	}
+	return s.latest, s.newSample
 }
 
 // Current 只返回已经完成的后台采样；启动后的第一份样本可能尚未就绪。

@@ -22,6 +22,7 @@ func registerBuildAgentRoutes(api, protected *gin.RouterGroup, deps Dependencies
 		hub.ServeAgent(c.Writer, c.Request, c.ClientIP())
 	})
 	agents := protected.Group("/settings/build-agents")
+	agents.GET("/ws", requirePermission(deps.Access, deps.Logger, access.PermissionConfigRead), streamBuildAgents(deps))
 	agents.GET("", requirePermission(deps.Access, deps.Logger, access.PermissionConfigRead), func(c *gin.Context) {
 		scope, _ := database.DepartmentScopeFromContext(c.Request.Context())
 		c.Header("Cache-Control", "no-store")

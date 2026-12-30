@@ -242,16 +242,18 @@ export async function listKubeResourceScopes(cluster: string, type: KubeType, se
     ...(collectedAt ? { collectedAt } : {}), ...(pages.some(page => page.stale) ? { stale: true } : {})}
 }
 
-export type KubeWatchEvent = { type: 'ready' | 'ping' | 'reset' | 'degraded' | 'synced' } | { type: 'ADDED' | 'MODIFIED' | 'DELETED'; resource: string; namespace: string; name: string }
+export type KubeWatchEvent = { type: 'ready' | 'ping' | 'degraded' | 'synced' } | { type: 'reset'; resource?: string } | { type: 'ADDED' | 'MODIFIED' | 'DELETED'; resource: string; namespace: string; name: string }
 export class KubeWatchError extends Error {
   constructor(public status = 0) { super('Kubernetes watch unavailable') }
 }
-export async function streamKubeEvents(cluster: string, namespaces: string[], project: string, signal: AbortSignal, onEvent: (event: KubeWatchEvent) => void): Promise<void> {
+export async function streamKubeEvents(cluster: string, namespaces: string[], project: string, signal: AbortSignal, onEvent: (event: KubeWatchEvent) => void, delivery?: 'helmreleases' | 'rollouts'): Promise<void> {
   const query = new URLSearchParams()
   for (const namespace of namespaces) query.append('namespace', namespace)
   const headers: Record<string, string> = { Accept: 'text/event-stream' }
   if (project) headers['X-EDO-Project-ID'] = project
-  const response = await fetch(`/api/v1/kubernetes/clusters/${encodeURIComponent(cluster)}/watch?${query}`, {
+  const id = encodeURIComponent(cluster)
+  const path = delivery ? `deployments/clusters/${id}/${delivery}` : `kubernetes/clusters/${id}`
+  const response = await fetch(`/api/v1/${path}/watch?${query}`, {
     credentials: 'include', signal, headers,
   })
   if (!response.ok) throw new KubeWatchError(response.status)
@@ -263,7 +265,12 @@ export async function streamKubeEvents(cluster: string, namespaces: string[], pr
     if (event !== 'change' && event !== 'message') return
     let change: KubeWatchEvent
     try { change = JSON.parse(value) } catch { throw new KubeWatchError() }
-    if (change?.type === 'reset' || change?.type === 'degraded' || change?.type === 'synced') { onEvent({type: change.type}); return }
+    if (change?.type === 'reset') {
+      const resource = kubeTypes.find(type => type.resource === change.resource)?.resource
+      onEvent(resource ? {type: 'reset', resource} : {type: 'reset'})
+      return
+    }
+    if (change?.type === 'degraded' || change?.type === 'synced') { onEvent({type: change.type}); return }
     if (!change || !['ADDED', 'MODIFIED', 'DELETED'].includes(change.type) || !('resource' in change) || !kubeTypes.some(type => type.resource === change.resource) || typeof change.namespace !== 'string' || typeof change.name !== 'string') throw new KubeWatchError()
     onEvent(change)
   })

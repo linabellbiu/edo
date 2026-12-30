@@ -72,6 +72,53 @@ func watchTestHandler(f *streamBoundaryFixture, service kubernetesWatchService) 
 	}
 }
 
+func TestKubernetesWatchDeliveryScope(t *testing.T) {
+	f := newStreamBoundaryFixture(t)
+	if err := f.deps.Access.SetUserPermissions(context.Background(), f.user.ID, access.UserPermissionOverrides{Allow: []string{"kubernetes.helm.read"}}); err != nil {
+		t.Fatal(err)
+	}
+	changes := make(chan kube.ResourceChange, 3)
+	changes <- kube.ResourceChange{Type: "reset", Name: "private"}
+	changes <- kube.ResourceChange{Type: "reset"}
+	close(changes)
+	h := watchTestHandler(f, kubernetesWatchStub{changes: changes, subscribe: func(ctx context.Context, id string, namespaces []string, allowed map[string]bool) error {
+		if id != "cluster" || !reflect.DeepEqual(namespaces, []string{"team"}) || !reflect.DeepEqual(allowed, map[string]bool{"kubernetes.helm.read": true}) {
+			t.Fatal("发布订阅包含范围外资源", id, namespaces, allowed)
+		}
+		return nil
+	}})
+	h.deliveryPermission = "kubernetes.helm.read"
+	emitted := 0
+	h.deliveryScope = func(ctx context.Context, cluster, namespace string, change bool) error {
+		if cluster != "cluster" || namespace != "team" {
+			t.Fatal("发布订阅范围错误", cluster, namespace)
+		}
+		if change {
+			emitted++
+			if emitted > 1 {
+				return kube.ErrRBACForbidden
+			}
+		}
+		return nil
+	}
+	const path = "/api/v1/deployments/clusters/cluster/helmreleases/watch"
+	for _, query := range []string{"", "?namespace=*", "?namespace=team&namespace=other"} {
+		c, response, cancel := watchTestContext(f, path+query)
+		h.stream(c)
+		cancel()
+		if response.Code != http.StatusBadRequest {
+			t.Fatal("订阅必须指定唯一命名空间", query, response.Code)
+		}
+	}
+	c, response, cancel := watchTestContext(f, path+"?namespace=team")
+	defer cancel()
+	h.stream(c)
+	body := response.Body.String()
+	if response.Code != 200 || !strings.Contains(body, "event: ready") || strings.Count(body, "event: change") != 1 || strings.Contains(body, "private") || emitted != 2 {
+		t.Fatal("发布订阅应在撤权时终止且不携带资源内容", response.Code, body)
+	}
+}
+
 func TestKubernetesWatchFiltersResourcePermissionsAndNamespaceMetadata(t *testing.T) {
 	f := newStreamBoundaryFixture(t)
 	if err := f.deps.Access.SetUserPermissions(context.Background(), f.user.ID, access.UserPermissionOverrides{Deny: []string{

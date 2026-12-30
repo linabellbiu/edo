@@ -125,6 +125,7 @@ type Service struct {
 	lastErrorLog   map[string]time.Time
 	history        *historyStore
 	latestMu       sync.RWMutex
+	newSample      chan struct{}
 	latest         *Snapshot
 }
 

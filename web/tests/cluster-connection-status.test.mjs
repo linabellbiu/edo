@@ -12,9 +12,16 @@ function connectionAPI(read) {
   const calls = [], timers = new Map(), callbacks = new Map()
   let timerID = 0
   const modules = { vue, '@/stores/auth': { useAuthStore: () => auth }, '@/api/resources': { apiErrorMessage: error => error.message }, '@/api/client': { __esModule: true, default: { get: (path, options) => { calls.push({ path, options }); return read(calls.length, options) } } } }
+  const subscriptions = new Set()
+  modules['@/utils/deliveryEvents'] = { subscribeDeliveryEvents(subscriber) {
+    subscriptions.add(subscriber)
+    subscriber.initial()
+    return () => subscriptions.delete(subscriber)
+  } }
   const globals = { localStorage: { getItem: () => storage.project }, window: { addEventListener: (event, callback) => callbacks.set(event, callback), removeEventListener: event => callbacks.delete(event) }, setTimeout: (callback, delay) => { timers.set(++timerID, { callback, delay }); return timerID }, clearTimeout: id => timers.delete(id) }
+  globals.document = { hidden: false, addEventListener: globals.window.addEventListener, removeEventListener: globals.window.removeEventListener }
   const api = loadFrontend('../src/utils/clusterConnection.ts', modules, globals)
-  return { api, auth, storage, calls, timers, callbacks }
+  return { api, auth, storage, calls, timers, callbacks, subscriptions, document: globals.document, emit: event => subscriptions.forEach(item => item.event(event)) }
 }
 function harness(t, read) {
   const h = connectionAPI(read)
@@ -45,6 +52,7 @@ test('快速发布省略连接开关时读取现有快照，显式禁用后清�
   props.readConnectionStatus = false
   await settle()
   assert.equal(state.selectedConnection.value, undefined)
+  assert.equal(h.subscriptions.size, 0)
   assert.equal(h.timers.size, 0)
   assert.equal(h.calls.length, 1)
 })
@@ -59,7 +67,7 @@ test('慢集群检测不会阻塞快集群回填；使用批量接口并独立�
   assert.equal(h.state.statuses.value.slow.status, 'checking')
   assert.equal(h.state.pending.value, false)
   assert.equal(h.state.statuses.value.slow.refreshing, false)
-  assert.equal([...h.timers.values()][0].delay, 5000)
+  assert.equal(h.timers.size, 0)
   await h.state.refresh()
   assert.equal(h.calls[1].options.params.refresh, true)
   assert.equal(h.state.statuses.value.fast.status, 'connected')
@@ -150,11 +158,47 @@ test('首屏读取和后台更新只显示静态状态，手动刷新动画在�
   manual.resolve({ data: { statuses: [{ ...last, checking: true }] } })
   await refreshing
   assert.equal(h.state.pending.value, true)
-  const scheduled = [...h.timers.values()][0]
-  assert.equal(scheduled.delay, 1000)
-  scheduled.callback()
+  assert.equal(h.timers.size, 0)
+  h.emit({ type: 'changed', resources: ['clusters'] })
   await settle()
   assert.equal(h.calls[2].options.params.refresh, undefined)
   assert.equal(h.state.statuses.value.fast.status, 'unreachable')
   assert.equal(h.state.pending.value, false)
+})
+
+test('手动检测先收到完成通知也能结束等待，同状态事件只补读一次', async t => {
+  const queued = deferred()
+  const h = harness(t, call => call === 2 ? queued.promise : Promise.resolve({ data: { statuses: [status('fast', 'connected')] } }))
+  await settle()
+  h.emit({ type: 'changed', resources: ['hosts'] })
+  h.emit({ type: 'changed', resources: ['clusters'], changes: [{ resource: 'clusters', id: 'other' }] })
+  assert.equal(h.calls.length, 1)
+  const pending = h.state.refresh()
+  for (let i = 0; i < 3; i++) h.emit({ type: 'changed', changes: [{ resource: 'clusters', id: 'fast' }] })
+  assert.equal(h.calls.length, 2)
+  queued.resolve({ data: { statuses: [{ ...status('fast', 'connected'), checking: true }] } })
+  await pending
+  await settle()
+  assert.equal(h.state.pending.value, false)
+  assert.equal(h.calls.length, 3)
+  assert.equal(h.calls[2].options.params.refresh, undefined)
+  assert.equal(h.timers.size, 0)
+})
+
+test('隐藏期间合并连接状态通知，恢复和断线重连仅按需读取', async t => {
+  const h = harness(t, () => Promise.resolve({ data: { statuses: [status('fast', 'connected')] } }))
+  await settle()
+  h.document.hidden = true
+  h.callbacks.get('visibilitychange')()
+  h.emit({ type: 'changed', resources: ['clusters'] })
+  h.emit({ type: 'resync' })
+  assert.equal(h.calls.length, 1)
+  h.document.hidden = false
+  h.callbacks.get('visibilitychange')()
+  await settle()
+  h.callbacks.get('visibilitychange')()
+  assert.equal(h.calls.length, 2)
+  h.emit({ type: 'resync' })
+  await settle()
+  assert.equal(h.calls.length, 3)
 })

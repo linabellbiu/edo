@@ -193,7 +193,7 @@ test('快速切换运行丢弃旧响应，重连使用最新游标且去重', as
   assert.equal(h.state.connection.value, 'complete')
 })
 
-test('流水线列表连接正常时不再每 5 秒请求；变更、重新可见和断线有补同步', async () => {
+test('运行列表仅在变更、重新可见和重连后同步，断线等待期间不轮询', async () => {
   let now = 100_000, subscriber
   const timers = new Map(), requests = []
   let id = 0
@@ -228,5 +228,45 @@ test('流水线列表连接正常时不再每 5 秒请求；变更、重新可�
   document.hidden = false; now += 2000; state.onDeliveryPageVisible(); await flush()
   assert.equal(requests.length, 3)
   subscriber.state('disconnected'); now += 30_000; state.refreshVisibleState(); await flush()
+  assert.equal(requests.length, 3)
+  subscriber.state('connected'); subscriber.event({type:'resync'}); await flush()
   assert.equal(requests.length, 4)
+})
+
+test('变更订阅在握手时首次读取，按对象过滤，隐藏及在途的变更各合并一次', async () => {
+  const doc = Object.assign(new EventTarget(), { hidden: false })
+  let socket, reads = 0, finish, closed = 0
+  const shared = loadSource('../src/utils/deliveryEvents.ts', { './liveSocket': {
+    openLiveSocket(options) { socket = options; return () => { closed++ } },
+  } }, { document: doc })
+  const stop = shared.observeChanges(['domain_certificates'], async () => {
+    reads++
+    await new Promise(resolve => { finish = resolve })
+  }, 'zone-a')
+  const changed = id => socket.onEvent({type:'changed', resources:['domain_certificates'], changes:[{resource:'domain_certificates',id}]})
+  const complete = async () => { finish(); await new Promise(resolve => setImmediate(resolve)) }
+  assert.equal(reads, 0)
+  socket.onEvent({ type:'resync' })
+  assert.equal(reads, 1)
+  changed('zone-b')
+  socket.onEvent({ type:'heartbeat' })
+  await complete()
+  assert.equal(reads, 1)
+  doc.hidden = true
+  changed('zone-a'); changed('zone-a')
+  assert.equal(reads, 1)
+  doc.hidden = false
+  doc.dispatchEvent(new Event('visibilitychange'))
+  assert.equal(reads, 2)
+  changed('zone-a'); changed('zone-a')
+  await complete()
+  assert.equal(reads, 3)
+  await complete()
+  socket.onEvent({ type:'resync' })
+  assert.equal(reads, 4)
+  changed('zone-a')
+  stop()
+  await complete()
+  assert.equal(reads, 4)
+  assert.equal(closed, 1)
 })

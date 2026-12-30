@@ -108,10 +108,11 @@ test('资源更新后重新打开，旧快照期间只读显示回执，等待�
     kind:'Deployment',metadata:{name:'api',namespace:'team',uid:'uid',generation,resourceVersion},
     spec:{replicas:1,template:{spec:{containers:[{name:'app',image:'demo',resources:{requests:{cpu}}}]}}},
   })
-  let current=object(1,'z','100m'),items=[],readPods=0,scheduled,unmount
+  let current=object(1,'z','100m'),items=[],readPods=0,scheduled,unmount,events
   const component=loadFrontend('../src/components/ApplicationWorkloadResources.vue',{
     vue:{...vue,onBeforeUnmount:fn=>{unmount=fn}},'vue-router':{onBeforeRouteLeave(){},onBeforeRouteUpdate(){}},
     'vue-i18n':{useI18n:()=>({t:key=>key})},'@/api/kubernetes':api,
+    '@/composables/useKubeResourceEvents':{useKubeResourceEvents:options=>{events=options}},
     '@/utils/applicationWorkload':{
       deploymentType:api.kubeTypes.find(item=>item.resource==='deployments'),workloadIdentity:()=>record.id,
       readApplicationWorkload:async()=>({object:current}),readApplicationPods:async()=>{readPods++;return {items,state:'ok'}},
@@ -119,7 +120,19 @@ test('资源更新后重新打开，旧快照期间只读显示回执，等待�
   },{document:{hidden:false},setTimeout:fn=>{scheduled=fn;return fn},clearTimeout:fn=>{if(scheduled===fn)scheduled=undefined}}).default
   const state=component.setup({record,project:'p',writable:true},{emit(){},expose(){}})
   t.after(()=>unmount())
-  const tick=async()=>{assert.equal(typeof scheduled,'function');scheduled();await new Promise(resolve=>setImmediate(resolve))}
+  const tick=async(resource='deployments')=>{
+    assert.equal(scheduled,undefined,'空闲期间没有定时重读')
+    assert.ok(events.scope())
+    assert.equal(events.matches({resource:'deployments',namespace:'team',name:'other'}),false)
+    assert.equal(events.matches({resource,namespace:'team',name:'api'}),true)
+    events.refresh()
+    const dispatch=scheduled
+    events.refresh()
+    assert.equal(scheduled,dispatch)
+    scheduled=undefined
+    dispatch()
+    await new Promise(resolve=>setImmediate(resolve))
+  }
   state.saved(object(2,'a','60m'))
   await state.open()
   assert.equal(state.detail.value.object.spec.template.spec.containers[0].resources.requests.cpu,'60m')
@@ -135,7 +148,8 @@ test('资源更新后重新打开，旧快照期间只读显示回执，等待�
   assert.equal(state.waitingPods.value,true)
   assert.equal(readPods,1)
   items=[{name:'api-123',uid:'pod',current:true}]
-  await tick()
+  await tick('pods')
+  assert.equal(events.scope(),'')
   assert.equal(state.waitingPods.value,false)
   assert.deepEqual(state.pods.value.items,items)
   assert.equal(scheduled,undefined)
@@ -143,7 +157,10 @@ test('资源更新后重新打开，旧快照期间只读显示回执，等待�
   state.saved(object(3,'c','80m'))
   await state.open()
   assert.equal(state.writable.value,false)
+  events.refresh()
+  assert.equal(typeof scheduled,'function')
   state.close()
+  assert.equal(events.scope(),'')
   assert.equal(scheduled,undefined)
   assert.equal(readPods,2)
 })

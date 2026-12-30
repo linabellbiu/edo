@@ -82,7 +82,7 @@ function provisionContext(){return JSON.stringify([auth.user?.id??'',auth.user?.
 async function provisionCompleted(installation:K3sInstallation){const context=provisionContext();const loaded=await loadClusters(true);if(!loaded||!mounted||context!==provisionContext())return;if(installation.action==='create'&&installation.cluster_id){scopeSelections.value={...scopeSelections.value,[installation.cluster_id]:['*']};selectedClusters.value=[installation.cluster_id];storeScope()}refreshAll()}
 const nodeRemoval=ref<{cluster:string;object:KubeObject}>(),nodeName=ref(''),agentStopped=ref(false)
 const nodeRemovalResult=ref<{status:'submitting'|'succeeded'|'failed';message:string}>()
-let overviewRevision=0,overviewController:AbortController|undefined,lastOverview=0,lastOverviewAttempt=0,overviewPending=false
+let overviewRevision=0,overviewController:AbortController|undefined,lastOverviewAttempt=0,overviewPending=false
 function selectResource(value:string){
   const type=kubeTypes.find(item=>item.resource===value)
   if(!type||contextDisabled.value||!can(`${type.permission}.read`))return
@@ -209,14 +209,14 @@ const scaleUnavailable = computed(() => scaleStatus.value?.unavailableReplicas ?
   scaleTarget.value?.object.kind === 'Deployment' && scaleStatus.value?.observedGeneration ? 0 : undefined
 ))
 watch([cluster, workloadActor], () => { scaleOpen.value = false; scaleTarget.value = undefined }, { flush:'sync' })
-let clusterRevision=0,clusterController:AbortController|undefined,lastNamespaceRefresh=0
+let clusterRevision=0,clusterController:AbortController|undefined
 const namespaceRequests=new Map<string,AbortController>()
-let revision=0, detailRevision=0, controller:AbortController|undefined,detailController:AbortController|undefined, timer:ReturnType<typeof setInterval>|undefined, mounted=true
+let revision=0, detailRevision=0, controller:AbortController|undefined,detailController:AbortController|undefined, mounted=true
 let editRevision=0,editController:AbortController|undefined,editBusyKey=''
 let secretController:AbortController|undefined
-let detailSyncing=false,listRefreshing=false,lastRelatedSync=0,lastVisibleSync=0
+let detailSyncing=false,listRefreshing=false,lastRelatedSync=0
 const watchHealthy=ref(false),watchDegraded=ref(false)
-let watchMounted=false,watchRevision=0,watchController:AbortController|undefined,watchReconnect:ReturnType<typeof setTimeout>|undefined,watchFlush:ReturnType<typeof setTimeout>|undefined,watchRetry=0,lastWatchEvent=0,lastCalibration=0
+let watchMounted=false,watchRevision=0,watchController:AbortController|undefined,watchReconnect:ReturnType<typeof setTimeout>|undefined,watchFlush:ReturnType<typeof setTimeout>|undefined,watchRetry=0,watchThrottle:ReturnType<typeof setTimeout>|undefined
 const watchDirty=new Set<'list'|'overview'|'namespaces'|'detail'|'related'|'services'|'namespaceResources'>()
 const queryScopes=computed(()=>activeClusters.value.map(item=>({cluster:item.id,namespaces:namespaceScoped.value?scopeSelections.value[item.id]??[]:['*']})).filter(item=>item.namespaces.length))
 const scopeQuery=computed(()=>kubeScopeQuery({clusters:selectedClusters.value,scopes:scopeSelections.value}))
@@ -244,7 +244,7 @@ const panelSyncMessage=computed(()=>{
   return !showNodeTopology.value&&listSnapshotState.value==='stale'?staleSnapshotMessage(lastRefreshed.value):''
 })
 const detailSyncMessage=computed(()=>detailSyncError.value||(detailSnapshot.value.stale?staleSnapshotMessage(detailSnapshot.value.collectedAt):''))
-let topologyRevision = 0, topologyController: AbortController | undefined, topologyTimer: ReturnType<typeof setInterval> | undefined
+let topologyRevision = 0, topologyController: AbortController | undefined
 function setNodeView(value: string) {
   if (contextDisabled.value || !['list','topology'].includes(value)) return
   void router.push({ query: { ...route.query, node_view: value === 'topology' ? 'topology' : undefined } })
@@ -269,8 +269,7 @@ watch(() => JSON.stringify([activeClusters.value.map(item=>item.id),showNodeTopo
   if(showNodeTopology.value)void loadTopology(true)
 })
 watch(showNodeTopology, (show, previous) => { if (!show && previous) { void refresh(); void refreshOverview() } })
-onMounted(() => { topologyTimer = setInterval(() => { if (!document.hidden && autoRefresh.value && !contextDisabled.value && !detailOpen.value) void loadTopology(true) }, 30_000) })
-onBeforeUnmount(() => { topologyRevision++; topologyController?.abort(); if (topologyTimer) clearInterval(topologyTimer) })
+onBeforeUnmount(() => { topologyRevision++; topologyController?.abort() })
 function namespaceBrowseIdentity(){return JSON.stringify([workloadActor(),auth.user?.is_superuser,auth.user?.permissions])}
 let browsedCluster=''
 function cancelNamespaceBrowse(){if(browsedCluster&&!selectedClusters.value.includes(browsedCluster)){namespaceRequests.get(browsedCluster)?.abort();namespaceRequests.delete(browsedCluster)}browsedCluster=''}
@@ -346,10 +345,9 @@ async function loadNamespaceCatalog(id:string,manual=false){
     const {data}=await client.get<{namespaces:string[]}>(`/kubernetes/clusters/${encodeURIComponent(id)}/namespaces`,{signal:request.signal})
     if(isCurrent())namespaceCatalogs.value[id]={names:data.namespaces,ready:true,loading:false}
   }catch(err){if(isCurrent()&&!kubeSnapshotPending(err))namespaceCatalogs.value[id]={...namespaceCatalogs.value[id]!,loading:false,error:kubeErrorMessage(err)}}
-  finally{if(namespaceRequests.get(id)===request){namespaceRequests.delete(id);if(namespaceCatalogs.value[id])namespaceCatalogs.value[id]!.loading=false}}
+  finally{if(namespaceRequests.get(id)===request){namespaceRequests.delete(id);if(namespaceCatalogs.value[id])namespaceCatalogs.value[id]!.loading=false;scheduleWatchFlush()}}
 }
 async function loadNamespaces(manual=false,id?:string){
-  lastNamespaceRefresh=Date.now()
   const ids=id?[id]:[...new Set([...selectedClusters.value,...browsedCluster?[browsedCluster]:[]])]
   await mapNamespaceRequests(ids,clusterID=>loadNamespaceCatalog(clusterID,manual))
 }
@@ -392,7 +390,7 @@ async function refresh(silent=false,more=false){
         listBuckets.value[id]={items:forbidden?[]:previous?.items??[],cursor:previous?.cursor??{},pages:previous?.pages??1,collectedAt:previous?.collectedAt,stale:Boolean(previous?.items.length),pending:kubeSnapshotPending(err),error:kubeSnapshotPending(err)?'':kubeErrorMessage(err)}
       }finally{if(isCurrent()){listLoadingClusters.value=listLoadingClusters.value.filter(value=>value!==id);publishList();loading.value=false}}
     },request.signal)
-  }catch(reason){if(isCurrent())throw reason}finally{if(isCurrent()){listLoadingClusters.value=[];loading.value=false;listRefreshing=false}}
+  }catch(reason){if(isCurrent())throw reason}finally{if(isCurrent()){listLoadingClusters.value=[];loading.value=false;listRefreshing=false;scheduleWatchFlush()}}
 }
 async function refreshOverview(silent=false,replacePending=false){
   if(showNodeTopology.value||overviewPending&&!replacePending)return
@@ -419,7 +417,7 @@ async function refreshOverview(silent=false,replacePending=false){
         },request.signal)
         if(!isCurrent())return
         overviewBuckets.value[id]={data:mergeNamespaceOverviews(results.map(item=>item.data))!,meta:{collectedAt:results.flatMap(item=>item.meta.collectedAt?[item.meta.collectedAt]:[]).sort()[0],stale:results.some(item=>item.meta.stale)}}
-        delete overviewFailures.value[id];lastOverview=Date.now()
+        delete overviewFailures.value[id]
       }catch(err){
         if(!isCurrent())return
         if(axios.isAxiosError(err)&&[401,403].includes(err.response?.status??0))delete overviewBuckets.value[id]
@@ -427,10 +425,10 @@ async function refreshOverview(silent=false,replacePending=false){
         overviewFailures.value[id]=kubeSnapshotPending(err)?'':kubeErrorMessage(err)
       }finally{if(isCurrent()){publish();overviewLoading.value=false}}
     },request.signal)
-  }catch(reason){if(isCurrent())throw reason}finally{if(isCurrent()){overviewLoading.value=false;overviewPending=false}}
+  }catch(reason){if(isCurrent())throw reason}finally{if(isCurrent()){overviewLoading.value=false;overviewPending=false;scheduleWatchFlush()}}
 }
 function refreshAll(){void refresh();void refreshOverview(false,true);void loadNamespaces(true)}
-watch(()=>JSON.stringify([queryScopes.value,namespaceBrowseIdentity()]),()=>{overviewRevision++;overviewController?.abort();overviewLoading.value=false;overviewPending=false;overview.value=null;overviewBuckets.value={};overviewFailures.value={};overviewError.value='';overviewSnapshotPending.value=false;overviewSnapshot.value={};lastOverview=0;void refreshOverview();void loadNamespaces()})
+watch(()=>JSON.stringify([queryScopes.value,namespaceBrowseIdentity()]),()=>{overviewRevision++;overviewController?.abort();overviewLoading.value=false;overviewPending=false;overview.value=null;overviewBuckets.value={};overviewFailures.value={};overviewError.value='';overviewSnapshotPending.value=false;overviewSnapshot.value={};void refreshOverview();void loadNamespaces()})
 watch(autoRefresh,value=>rememberWorkspace({autoRefresh:value}),{flush:'sync'})
 watch(pageSize,value=>rememberWorkspace({pageSize:value}),{flush:'sync'})
 watch(namespaceScoped,enabled=>{resetNamespaceRead();if(enabled)void loadNamespaces()})
@@ -614,7 +612,7 @@ async function loadWorkloadServices(){
     if(axios.isAxiosError(error)&&(error.response?.status===401||error.response?.status===403))serviceCatalog.value=undefined
     servicesError.value=true
   }
-  finally{if(serviceRequest===request)serviceRequest=undefined}
+  finally{if(serviceRequest===request){serviceRequest=undefined;scheduleWatchFlush()}}
 }
 async function loadRelatedPods(id:string,object:KubeObject,current:number,signal:AbortSignal) {
   if(relatedLoading.value)return
@@ -885,20 +883,35 @@ async function syncDetails(){
     detail.value=withKubeCluster(data.object,detailCluster.value);detailSyncError.value='';detailSnapshot.value=readKubeSnapshotMeta(headers)
     if(detailTab.value==='events'||workloadDetail.value&&detailTab.value==='basic')void loadEvents(detailCluster.value,type,data.object,current,signal)
     if(needsRelatedPods.value&&Date.now()-lastRelatedSync>10_000)void loadRelatedPods(detailCluster.value,data.object,current,signal)
-  }catch(err){if(mounted&&current===detailRevision&&!signal.aborted){if(kubeSnapshotPending(err))detailSnapshot.value={...detailSnapshot.value,stale:true};else detailSyncError.value=kubeErrorMessage(err)}}finally{detailSyncing=false}
+  }catch(err){if(mounted&&current===detailRevision&&!signal.aborted){if(kubeSnapshotPending(err))detailSnapshot.value={...detailSnapshot.value,stale:true};else detailSyncError.value=kubeErrorMessage(err)}}finally{detailSyncing=false;scheduleWatchFlush()}
 }
 function stopKubeWatch(){
   watchRevision++;watchController?.abort();watchController=undefined;watchHealthy.value=false
   if(watchReconnect)clearTimeout(watchReconnect);watchReconnect=undefined
   if(watchFlush)clearTimeout(watchFlush);watchFlush=undefined
+  if(watchThrottle)clearTimeout(watchThrottle);watchThrottle=undefined
 }
 function markWatchDirty(event:KubeWatchEvent,id=cluster.value){
-  lastWatchEvent=Date.now();watchRetry=0
+  watchRetry=0
   // ready/ping 只表示 EDO 的快照通知连接可用。
   if(event.type==='ready'||event.type==='ping')return
   if(event.type==='degraded'){watchDegraded.value=true;watchHealthy.value=false}
-  if(event.type==='synced'){watchDegraded.value=false;watchHealthy.value=true;lastCalibration=Date.now()}
-  if(event.type==='reset'||event.type==='degraded'||event.type==='synced'){for(const key of ['list','overview','namespaces','detail','related','services','namespaceResources'] as const)watchDirty.add(key)}
+  if(event.type==='synced'){watchDegraded.value=false;watchHealthy.value=true}
+  if(event.type==='reset'&&event.resource){
+    const resource=event.resource
+    if(resource==='namespaces')watchDirty.add('namespaces')
+    const type=kubeTypes.find(item=>item.resource===resource)
+    if(type&&can(`${type.permission}.read`)){
+      watchDirty.add('overview')
+      if(activeType.value?.resource===resource||showNodeTopology.value&&resource==='pods')watchDirty.add('list')
+      if(id===detailCluster.value&&detailOpen.value){
+        if(detailType.value?.resource===resource)watchDirty.add('detail')
+        if(['pods','jobs'].includes(resource))watchDirty.add('related')
+        if(resource==='services'&&workloadServiceScope.value)watchDirty.add('services')
+        if(type.group==='namespaces'&&type.namespaced&&detail.value?.kind==='Namespace')watchDirty.add('namespaceResources')
+      }
+    }
+  }else if(event.type==='reset'||event.type==='degraded'||event.type==='synced'){for(const key of ['list','overview','namespaces','detail','related','services','namespaceResources'] as const)watchDirty.add(key)}
   else{
     if(!('resource' in event))return
     // One working kind cannot prove that another failed kind has recovered.
@@ -915,28 +928,46 @@ function markWatchDirty(event:KubeWatchEvent,id=cluster.value){
     if(id===detailCluster.value&&workloadServiceScope.value&&event.resource==='services'&&event.namespace===detail.value?.metadata.namespace)watchDirty.add('services')
     if(id===detailCluster.value&&type.group==='namespaces'&&type.namespaced&&detail.value?.kind==='Namespace'&&event.namespace===detail.value.metadata.name)watchDirty.add('namespaceResources')
   }
-  if(!watchFlush)watchFlush=setTimeout(()=>{watchFlush=undefined;flushWatchChanges()},500)
+  scheduleWatchFlush()
+}
+function scheduleWatchFlush(){
+  if(mounted&&watchDirty.size&&!watchFlush)watchFlush=setTimeout(()=>{watchFlush=undefined;flushWatchChanges()},500)
 }
 function flushWatchChanges(){
   if(!mounted||document.hidden||!autoRefresh.value||contextDisabled.value||stream.value.open)return
-  if(watchDirty.has('list')&&!detailOpen.value&&!listRefreshing&&!loading.value){watchDirty.delete('list');void refresh(true)}
-  // Lists/details stay responsive; repeated status events must not run all
-  // overview resource reads at the event-stream rate. Keep the dirty flag.
-  if(watchDirty.has('overview')&&!overviewPending&&Date.now()-lastOverviewAttempt>=5000){watchDirty.delete('overview');void refreshOverview(true)}
+  if(watchDirty.has('list')&&!detailOpen.value&&!listRefreshing&&!loading.value&&!topologyLoading.value){
+    watchDirty.delete('list')
+    if(showNodeTopology.value)void loadTopology(true)
+    else void refresh(true)
+  }
+  // 仅为尚未处理的变化安排一次延后读取。频繁事件不延后已经安排的刷新。
+  let delay=Infinity
+  if(watchDirty.has('overview')&&!overviewPending){
+    const remaining=lastOverviewAttempt+5000-Date.now()
+    if(remaining>0)delay=remaining
+    else{watchDirty.delete('overview');void refreshOverview(true)}
+  }
   if(watchDirty.has('namespaces')&&!namespaceRequests.size){watchDirty.delete('namespaces');void loadNamespaces()}
-  if(watchDirty.has('services')&&Date.now()-lastServiceAttempt>=5000)void loadWorkloadServices()
+  if(watchDirty.has('services')&&workloadServiceScope.value&&detailTab.value==='basic'){
+    const remaining=lastServiceAttempt+5000-Date.now()
+    if(remaining>0)delay=Math.min(delay,remaining)
+    else void loadWorkloadServices()
+  }
+  if(Number.isFinite(delay)&&!watchThrottle)watchThrottle=setTimeout(()=>{watchThrottle=undefined;flushWatchChanges()},delay)
   if(watchDirty.delete('namespaceResources'))syncNamespaceResources()
-  if((watchDirty.has('detail')||watchDirty.has('related'))&&!detailSyncing&&!detailLoading.value){
+  if((watchDirty.has('detail')||watchDirty.has('related'))&&!detailSyncing&&!detailLoading.value&&!relatedLoading.value){
     if(watchDirty.has('related'))lastRelatedSync=0
-    watchDirty.delete('detail');watchDirty.delete('related');void syncDetails()
+    watchDirty.delete('detail');watchDirty.delete('related')
+    if(detailOpen.value&&detail.value&&detail.value.kind!=='Namespace')detailRefresh.value++
+    void syncDetails()
   }
 }
-function startKubeWatch(resetRetry=true){
+function startKubeWatch(resetRetry=true,resync=!resetRetry){
   stopKubeWatch();if(resetRetry){watchRetry=0;watchDegraded.value=false}
   if(!watchMounted||!mounted||document.hidden||!autoRefresh.value||!queryScopes.value.length||auth.user===null||!kubeTypes.some(type=>can(`${type.permission}.read`)))return
   const project=typeof localStorage==='undefined'?'':localStorage.getItem('edo.project')??'',current=watchRevision,request=new AbortController()
-  watchController=request;lastWatchEvent=Date.now()
-  // 每个集群独立接收快照通知；失败时仍由既有轮询校准当前范围。
+  watchController=request
+  // 每个集群按选中范围订阅，断开后只重连事件流。
   const healthy=new Set<string>(),scopes=[...queryScopes.value]
   const reconnect=()=>{
     if(watchReconnect||current!==watchRevision||request.signal.aborted)return
@@ -945,8 +976,11 @@ function startKubeWatch(resetRetry=true){
   }
   for(const scope of scopes){
     const selection=scope.namespaces.length>32?['*']:scope.namespaces
+    let resumed=false
     void streamKubeEvents(scope.cluster,selection,project,request.signal,event=>{
       if(!mounted||current!==watchRevision||request.signal.aborted)return
+      if(event.type==='ready'&&!resumed&&resync)markWatchDirty({type:'reset'},scope.cluster)
+      if(event.type==='ready')resumed=true
       markWatchDirty(event,scope.cluster)
       if(event.type==='synced')healthy.add(scope.cluster)
       if(event.type==='degraded')healthy.delete(scope.cluster)
@@ -958,26 +992,13 @@ function startKubeWatch(resetRetry=true){
     })
   }
 }
-watch(()=>JSON.stringify([queryScopes.value,autoRefresh.value,namespaceBrowseIdentity(),kubeTypes.filter(type=>can(`${type.permission}.read`)).map(type=>type.resource)]),()=>{watchDirty.clear();startKubeWatch()})
-watch([contextDisabled,detailOpen,()=>stream.value.open],()=>{if(watchDirty.size&&!watchFlush)watchFlush=setTimeout(()=>{watchFlush=undefined;flushWatchChanges()},500)})
+watch([()=>JSON.stringify([queryScopes.value,namespaceBrowseIdentity(),kubeTypes.filter(type=>can(`${type.permission}.read`)).map(type=>type.resource)]),autoRefresh],([,enabled],[,wasEnabled])=>{watchDirty.clear();startKubeWatch(true,enabled&&!wasEnabled)})
+watch([contextDisabled,detailOpen,detailLoading,relatedLoading,loading,topologyLoading,()=>stream.value.open],scheduleWatchFlush)
 function syncVisible(){
-  if(watchController&&!watchController.signal.aborted&&Date.now()-lastWatchEvent>45_000)startKubeWatch(false)
-  if(yamlOpen.value||document.hidden||!autoRefresh.value||Date.now()-lastVisibleSync<=750)return
-  lastVisibleSync=Date.now();flushWatchChanges()
-  // Namespace selectors are readable without config.read, so their changes may
-  // not arrive on this user's Watch. Calibrate separately from 5s fallback.
-  if(!contextDisabled.value&&namespaceScoped.value&&!namespaceRequests.size&&Date.now()-lastNamespaceRefresh>=30_000)void loadNamespaces()
-  const calibrate=!watchHealthy.value||Date.now()-lastCalibration>=30_000
-  if(!calibrate)return
-  lastCalibration=Date.now();void refresh(true)
-  if(!contextDisabled.value){
-    void syncDetails()
-    syncNamespaceResources()
-    if(Date.now()-lastServiceAttempt>=30_000)void loadWorkloadServices()
-    if(Date.now()-lastOverview>30_000)void refreshOverview(true)
-  }
+  if(document.hidden||!autoRefresh.value)return
+  flushWatchChanges()
 }
-function workspaceVisibility(){if(document.hidden)stopKubeWatch();else{startKubeWatch();syncVisible()}}
+function workspaceVisibility(){if(document.hidden)stopKubeWatch();else startKubeWatch(true,true)}
 async function resetWorkspacePreferences(){
   preferenceOwner=''
   stopKubeWatch();watchDirty.clear();cancelListPersist()
@@ -999,8 +1020,8 @@ async function resetWorkspacePreferences(){
 // 后台权限校准会替换用户资料对象，只有用户或项目切换才重置工作区。
 watch([()=>auth.user?.id,()=>auth.user?.project_id],()=>{void resetWorkspacePreferences()},{flush:'sync'})
 function watchProjectChanged(event:StorageEvent){if(event.key==='edo.project')void resetWorkspacePreferences()}
-onMounted(()=>{watchMounted=true;void loadClusters();startKubeWatch();timer=setInterval(syncVisible,5000);document.addEventListener('visibilitychange',workspaceVisibility);window.addEventListener('focus',syncVisible);window.addEventListener('storage',watchProjectChanged)})
-onBeforeUnmount(()=>{mounted=false;watchMounted=false;stopKubeWatch();watchDirty.clear();cancelPendingEdit();cancelListPersist();clusterRevision++;clusterController?.abort();resetNamespaceRead();revision++;detailRevision++;overviewRevision++;controller?.abort();detailController?.abort();overviewController?.abort();document.removeEventListener('visibilitychange',workspaceVisibility);window.removeEventListener('focus',syncVisible);window.removeEventListener('storage',watchProjectChanged);if(timer)clearInterval(timer);hideSecret();stream.value.open=false})
+onMounted(()=>{watchMounted=true;void loadClusters();startKubeWatch();document.addEventListener('visibilitychange',workspaceVisibility);window.addEventListener('focus',syncVisible);window.addEventListener('storage',watchProjectChanged)})
+onBeforeUnmount(()=>{mounted=false;watchMounted=false;stopKubeWatch();watchDirty.clear();cancelPendingEdit();cancelListPersist();clusterRevision++;clusterController?.abort();resetNamespaceRead();revision++;detailRevision++;overviewRevision++;controller?.abort();detailController?.abort();overviewController?.abort();document.removeEventListener('visibilitychange',workspaceVisibility);window.removeEventListener('focus',syncVisible);window.removeEventListener('storage',watchProjectChanged);hideSecret();stream.value.open=false})
 </script>
 
 <template>

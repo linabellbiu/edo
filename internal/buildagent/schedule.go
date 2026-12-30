@@ -72,7 +72,18 @@ func (m *machine) limit(n Node) int {
 func (m *machine) online(now time.Time, t Timing) bool {
 	return !m.last.IsZero() && now.Sub(m.last) < time.Duration(t.Offline)*time.Second
 }
-func (h *Hub) signal() { close(h.changed); h.changed = make(chan struct{}) }
+func (h *Hub) signal() {
+	close(h.changed)
+	h.changed = make(chan struct{})
+	h.signalView()
+}
+
+func (h *Hub) signalView() {
+	if h.viewChanged != nil {
+		close(h.viewChanged)
+		h.viewChanged = nil
+	}
+}
 
 func (h *Hub) beat(id string, b heartbeat) (heartbeatReply, error) {
 	h.mu.Lock()
@@ -113,6 +124,8 @@ func (h *Hub) beat(id string, b heartbeat) (heartbeatReply, error) {
 	}
 	if len(h.queue) > 0 {
 		h.signal()
+	} else {
+		h.signalView()
 	}
 	return reply, nil
 }
@@ -221,6 +234,7 @@ func (h *Hub) poll(ctx context.Context, id string) (offer, error) {
 		for _, j := range h.jobs {
 			if j.owner != "" && !j.started && now.Sub(j.assigned) >= time.Duration(h.cfg.Offline)*time.Second {
 				h.runtime[j.owner].active--
+				h.signalView()
 				j.owner = ""
 				h.queue = append(h.queue, j)
 			}

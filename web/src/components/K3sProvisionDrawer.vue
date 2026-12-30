@@ -17,6 +17,7 @@ import SessionPopoutLink from '@/components/SessionPopoutLink.vue'
 import HostDrawer from '@/components/HostDrawer.vue'
 import YamlCodeEditor from '@/components/YamlCodeEditor.vue'
 import { hasCustomK3sDatastore } from '@/utils/k3sDatastore'
+import { useInfrastructureEvents } from '@/composables/useInfrastructureEvents'
 import { useAuthStore } from '@/stores/auth'
 import { availableK3sHosts, k3sAutomaticEndpoint, k3sHostDisabledReason, k3sInstallationLabel, k3sInstallationLogView, k3sInstallationRunning, k3sMasterRawArgumentOptions, k3sMasterRawArgumentReason, k3sPlanHostRoleLabels, k3sServerAgentEnabled, validateK3sOverrides } from '@/utils/k3sProvision'
 import { defaultK3dConfig, defaultK3dBindAddress, k3dResourceError, sameK3dResources, validK3dBindAddress, validK3dAPIHost, validK3dImageSelection, k3dImageSourceLabel } from '@/utils/k3dProvision'
@@ -54,9 +55,8 @@ const emptyForm = () => ({
 })
 const form = reactive(emptyForm())
 let modeDrafts: Partial<Record<K3sInstallMode,ReturnType<typeof emptyForm>>> = {},restoringMode=false
-let mounted = true,revision = 0,request:AbortController|undefined,pollRequest:AbortController|undefined,failureRequest:AbortController|undefined
-let pollTimer:ReturnType<typeof setTimeout>|undefined,clock:ReturnType<typeof setInterval>|undefined,completedID = '',operationContext = ''
-let pollFailures=0
+let mounted = true,revision = 0,request:AbortController|undefined,progressRequest:AbortController|undefined,failureRequest:AbortController|undefined
+let clock:ReturnType<typeof setInterval>|undefined,completedID = '',operationContext = ''
 const selectedProject = ref(readSelectedProject())
 const context = computed(() => JSON.stringify([auth.user?.id??'',auth.user?.project_id??'',selectedProject.value,props.action,props.cluster]))
 const hostChoices = computed(() => availableK3sHosts(hosts.value,isK3d.value))
@@ -225,18 +225,14 @@ function projectChanged(event:Event) {
   if(event.type==='storage'&&(event as StorageEvent).key!==null&&(event as StorageEvent).key!=='edo.project')return
   syncProject()
 }
-function stopPoll() {
-  if(pollTimer)clearTimeout(pollTimer)
-  pollTimer=undefined;pollRequest?.abort();pollRequest=undefined
-}
-function cancelRequests() {localRuntimeRequest?.abort();localRuntimeRequest=undefined;revision++;request?.abort();request=undefined;failureRequest?.abort();failureRequest=undefined;stopPoll()}
+function cancelProgressRead(){progressRequest?.abort();progressRequest=undefined}
+function cancelRequests() {localRuntimeRequest?.abort();localRuntimeRequest=undefined;revision++;request?.abort();request=undefined;failureRequest?.abort();failureRequest=undefined;cancelProgressRead()}
 function resetForm() {
   previousFailure.value=undefined;failureError.value='';failureLoading.value=false
   restoringMode=true;modeDrafts={};Object.assign(form,{...emptyForm(),endpoint:props.action==='join'?props.endpoint:''});restoringMode=false
   optionTab.value=props.action==='join'?'agent':'server';plan.value=undefined;preflight.value=undefined;installation.value=undefined;completedID='';operationContext=context.value
   error.value='';pollError.value=''
   checking.value=false;checkedInput.value='';checkedContext.value=''
-  pollFailures=0
 }
 async function initialize() {
   if(!syncProject()||!canExecute.value)return
@@ -247,7 +243,6 @@ async function initialize() {
     const [options,available]=await Promise.all([getK3sCatalog(props.action==='join'?props.cluster:'',controller.signal),listHosts()])
     if(!mounted||!props.open||current!==revision||!matchesContext(currentContext))return
     catalog.value=options;hosts.value=available
-    if(installation.value&&operationContext===context.value)void refreshInstallation()
   } catch(err) {
     if(mounted&&props.open&&current===revision&&!controller.signal.aborted&&matchesContext(currentContext))loadError.value=apiErrorMessage(err)
   } finally {if(mounted&&current===revision)loading.value=false}
@@ -309,20 +304,18 @@ function handleProgress(result:K3sInstallation) {
     if(result.status==='succeeded'&&props.action==='create'&&result.cluster)emit('created',result.cluster)
     emit('completed',result)
   }
-  if(k3sInstallationRunning(result)&&props.open&&mounted)pollTimer=setTimeout(()=>void refreshInstallation(),1500)
 }
 async function refreshInstallation() {
   const id=installation.value?.id
   if(!syncProject()||!props.open||!canExecute.value||!id||!mounted)return
-  stopPoll();const current=revision,currentContext=context.value,controller=new AbortController();pollRequest=controller
+  cancelProgressRead();const current=revision,currentContext=context.value,controller=new AbortController();progressRequest=controller
   try {
     const result=await getK3sInstallation(id,controller.signal)
-    if(!mounted||!props.open||current!==revision||installation.value?.id!==id||!matchesContext(currentContext))return
-    installation.value=result;pollError.value='';pollFailures=0;handleProgress(result)
+    if(!mounted||!props.open||controller.signal.aborted||current!==revision||installation.value?.id!==id||result.id!==id||!matchesContext(currentContext))return
+    installation.value=result;pollError.value='';handleProgress(result)
   } catch(err) {
     if(mounted&&props.open&&current===revision&&!controller.signal.aborted&&matchesContext(currentContext)){
       pollError.value=apiErrorMessage(err)
-      if(running.value)pollTimer=setTimeout(()=>void refreshInstallation(),Math.min(30_000,5000*2**Math.min(pollFailures++,3)))
     }
   }
 }
@@ -402,6 +395,7 @@ watch(()=>props.open,open=>{
 })
 watch(context,()=>{cancelRequests();busy.value=false;loading.value=false;previousFailure.value=undefined;failureError.value='';failureLoading.value=false;catalog.value=undefined;hosts.value=[];loadError.value='';resetForm();if(props.open)void initialize()})
 watch(canExecute,allowed=>{if(!allowed){form.server_token='';cancelRequests();busy.value=false;checking.value=false;checkedInput.value='';checkedContext.value='';loading.value=false;loadError.value='';failureError.value='';failureLoading.value=false;plan.value=undefined;preflight.value=undefined;installation.value=undefined;previousFailure.value=undefined;catalog.value=undefined;hosts.value=[]}else if(props.open)void initialize()})
+useInfrastructureEvents('k3s_installations',()=>props.open&&canExecute.value&&running.value?installation.value?.id:undefined,context,refreshInstallation)
 onMounted(()=>{window.addEventListener('storage',projectChanged);window.addEventListener('edo:projects-changed',projectChanged);clock=setInterval(()=>{if(props.open)now.value=Date.now()},1000);if(props.open){resetForm();void initialize()}})
 onBeforeUnmount(()=>{mounted=false;form.server_token='';cancelRequests();window.removeEventListener('storage',projectChanged);window.removeEventListener('edo:projects-changed',projectChanged);if(clock)clearInterval(clock)})
 </script>

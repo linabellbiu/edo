@@ -14,6 +14,49 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
+func TestInventoryDeliverySubscriptionIsolatesKindsAndNamespaces(t *testing.T) {
+	server := resourceTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("订阅不应触发主动查询 %s", r.URL.Path)
+	})
+	service := newKubeTestService(t, time.Second)
+	id := createKubeTestCluster(t, service, server)
+	cluster, err := service.Find(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.ConfigureInventoryMonitoring()
+	ctx, cancel := context.WithCancel(WithInventoryRead(context.Background()))
+	defer cancel()
+	helm, _ := progressiveDeliveryDefinition("helmreleases")
+	rollout, _ := progressiveDeliveryDefinition("rollouts")
+	store := func(def ResourceDefinition, team, other byte) {
+		service.inventory.store(inventoryKey(id, clusterQueryVersion(cluster), def, ""), def, &inventoryCollection{
+			at: time.Now(), signatures: map[string][32]byte{"team": {team}, "other": {other}},
+		}, nil)
+	}
+	store(helm, 1, 1)
+	sub, err := service.SubscribeResourceChanges(ctx, id, []string{"team"}, map[string]bool{"kubernetes.helm.read": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store(helm, 1, 2)
+	store(rollout, 2, 1)
+	select {
+	case change := <-sub:
+		t.Fatal("未变化或不可见资源触发刷新", change)
+	default:
+	}
+	store(helm, 2, 2)
+	select {
+	case change := <-sub:
+		if change.Type != "reset" || change.Resource != "helmreleases" || change.Name != "" || change.Namespace != "" {
+			t.Fatal("订阅推送携带多余信息", change)
+		}
+	default:
+		t.Fatal("未收到当前命名空间 HelmRelease 变更")
+	}
+}
+
 func TestBackgroundInventoryKeepsOrdinaryReadsOffUpstream(t *testing.T) {
 	var resources atomic.Int32
 	server := resourceTestServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -384,5 +427,17 @@ func TestInventoryTooLargeKeepsLastGoodAndUsesNamespace(t *testing.T) {
 	}
 	if got, _ := cache.collection(t.Context(), query, def, "prod"); got != old {
 		t.Fatal("跨命名空间使用快照")
+	}
+}
+
+func TestIdleClusterDirectorySuspendsBothCollectors(t *testing.T) {
+	service := newKubeTestService(t, time.Second)
+	service.ConfigureInventoryMonitoring()
+	finished := make(chan inventoryCollectionKey, inventoryConcurrent)
+	if _, next := service.scheduleInventory(t.Context(), finished, make(map[inventoryCollectionKey]bool)); next != 0 {
+		t.Fatal("没有集群时不应继续扫描清单")
+	}
+	if service.refreshConnectionMonitoring(t.Context()) != 0 {
+		t.Fatal("没有集群时不应继续扫描连接")
 	}
 }

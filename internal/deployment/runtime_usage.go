@@ -102,9 +102,9 @@ func kubernetesUsageKey(record *model.DeploymentRecord, state *kube.RuntimeState
 		record.Namespace, record.WorkloadName, record.KubernetesUID}, "\x00")
 }
 
-func (s *Service) collectDockerUsage(ctx context.Context, record *model.DeploymentRecord, key string, state *RuntimeState) {
+func (s *Service) collectDockerUsage(ctx context.Context, record *model.DeploymentRecord, key string, state *RuntimeState) bool {
 	if len(state.usageContainers) == 0 {
-		return
+		return false
 	}
 	request, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -112,7 +112,7 @@ func (s *Service) collectDockerUsage(ctx context.Context, record *model.Deployme
 	if err != nil && ctx.Err() == nil {
 		s.logger.DebugContext(ctx, "后台采集实例用量失败", "operation", "deployment_usage_collect", "deployment_id", record.ID, "err", err)
 	}
-	s.recordUsage(ctx, dockerUsageKey(key, state), point, key, state)
+	return s.recordUsage(ctx, dockerUsageKey(key, state), point, key, state)
 }
 
 // 同一部署仅有一个采集任务。按原始采样时间去重，重复读取清单不能延长旧样本的时效。

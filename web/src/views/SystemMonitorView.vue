@@ -4,6 +4,7 @@ import { message, Modal } from 'ant-design-vue'
 import { Cpu, Database, Gauge, MemoryStick, RadioTower, RefreshCw, TimerReset, Trash2 } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import client from '@/api/client'
+import { openLiveSocket } from '@/utils/liveSocket'
 import { apiErrorMessage } from '@/api/resources'
 import DeliveryFailureTrend from '@/components/DeliveryFailureTrend.vue'
 import MetricTrend from '@/components/MetricTrend.vue'
@@ -19,7 +20,8 @@ const clearingDeadMessages = ref(false)
 const auth = useAuthStore()
 const minutes = useMonitorMinutes(auth, 'system')
 const { t, locale } = useI18n()
-let timer = 0, revision = 0, loadedWindow = 0, disposed = false, controller: AbortController | undefined
+let unsubscribe: (() => void) | undefined, pendingSample: SystemMetrics | undefined
+let revision = 0, loadedWindow = 0, disposed = false, controller: AbortController | undefined
 const canExecuteQueueAction = computed(() => auth.canAny(['monitor.execute']))
 const metricNameKeys: Record<string, string> = {
   cpu: 'systemMonitor.memory.hostCPU',
@@ -90,10 +92,52 @@ async function refresh(manual = false, reset = false) {
       if (!disposed && request === revision) metrics.value = result.data
     } catch { /* 历史请求失败时继续显示上次读到的实时指标。 */ }
   } finally {
-    if (request === revision) { loading.value = false; manualLoading.value = false }
+    if (request === revision) {
+      loading.value = false
+      manualLoading.value = false
+      if (pendingSample) acceptSample(pendingSample)
+    }
   }
 }
-function syncVisible() { if (!document.hidden) void refresh() }
+function acceptSample(sample: SystemMetrics) {
+  if (disposed || document.hidden) return
+  if (loading.value) { pendingSample = sample; return }
+  pendingSample = undefined
+  const end = Date.parse(sample.collected_at)
+  if (!Number.isFinite(end) || (metrics.value && end <= Date.parse(metrics.value.collected_at))) return
+  metrics.value = sample
+  const previous = history.value
+  if (previous) {
+    history.value = mergeMetricsHistory(previous, {
+      ...previous, from: new Date(end - minutes.value * 60000).toISOString(),
+      to: sample.collected_at, points: [sample], latest: sample,
+    })
+  }
+}
+function syncVisible() {
+  if (document.hidden) {
+    unsubscribe?.()
+    unsubscribe = undefined
+    pendingSample = undefined
+    return
+  }
+  if (unsubscribe) return
+  void refresh()
+  let connected = false
+  unsubscribe = openLiveSocket({
+    path: '/api/v1/system/metrics/ws', protocol: 'edo-state-v1',
+    onState(state) {
+      if (state !== 'connected') return
+      // 重连只补一次断档的历史区间，持续采样直接合并推送的数据。
+      if (connected) void refresh()
+      connected = true
+    },
+    onEvent(value) {
+      const event = value as { type: string; data?: SystemMetrics }
+      if (event.type === 'snapshot' && event.data) acceptSample(event.data)
+    },
+  })
+}
 function clearDeadMessages() {
   const count = metrics.value?.queue.dead_messages ?? 0
   if (!metrics.value?.queue.connected || !count || clearingDeadMessages.value) return
@@ -117,15 +161,12 @@ watch(minutes, () => {
   void refresh(true, true)
 })
 onMounted(() => {
-  void refresh()
-  timer = window.setInterval(syncVisible, 5000)
+  syncVisible()
   document.addEventListener('visibilitychange', syncVisible)
-  window.addEventListener('focus', syncVisible)
 })
 onBeforeUnmount(() => {
-  disposed = true; revision++; controller?.abort(); clearInterval(timer)
+  disposed = true; revision++; controller?.abort(); unsubscribe?.()
   document.removeEventListener('visibilitychange', syncVisible)
-  window.removeEventListener('focus', syncVisible)
 })
 </script>
 

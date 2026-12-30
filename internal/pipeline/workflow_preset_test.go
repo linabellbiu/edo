@@ -3,14 +3,20 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
+
+	"edo/internal/database"
 	"edo/internal/dockerengine"
 	"edo/internal/model"
+	"edo/internal/realtime"
 )
 
 type workflowRuntimeManagerStub struct {
@@ -293,6 +299,7 @@ type blockingWorkflowRuntimeManager struct {
 	installed bool
 	started   chan struct{}
 	release   chan struct{}
+	failure   error
 }
 
 func (m *blockingWorkflowRuntimeManager) InspectScriptRuntimeImage(_ context.Context, image string) (dockerengine.ScriptRuntimeImageStatus, error) {
@@ -307,10 +314,69 @@ func (m *blockingWorkflowRuntimeManager) PrepareScriptRuntimeImage(_ context.Con
 	default:
 	}
 	<-m.release
+	if m.failure != nil {
+		return dockerengine.ScriptRuntimeImageStatus{}, m.failure
+	}
 	m.mu.Lock()
 	m.installed = true
 	m.mu.Unlock()
 	return dockerengine.ScriptRuntimeImageStatus{Image: image, ImageID: "sha256:runtime", Installed: true}, nil
+}
+
+func TestWorkflowRuntimePreparationNotifiesWaitingProjects(t *testing.T) {
+	for _, failure := range []error{nil, ErrWorkflowRuntimeUnavailable} {
+		t.Run(map[bool]string{true: "failure", false: "success"}[failure != nil], func(t *testing.T) {
+			server := miniredis.RunT(t)
+			client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+			defer client.Close()
+			bus := realtime.New(nil, client, "runtime-test", slog.Default())
+			defer bus.Close()
+			manager := &blockingWorkflowRuntimeManager{started: make(chan struct{}, 1), release: make(chan struct{}), failure: failure}
+			service := &Service{workflowRuntimes: manager, realtime: bus}
+			project := func(id string) context.Context {
+				return database.WithDepartmentScope(t.Context(), database.DepartmentScope{ProjectID: id, DepartmentID: "department"})
+			}
+			subscribe := func(id string) <-chan *redis.Message {
+				sub, err := bus.SubscribeProject(project(id))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = sub.Close() })
+				return sub.Channel()
+			}
+			first, observer, unrelated := subscribe("first"), subscribe("observer"), subscribe("other")
+			ctx, cancel := context.WithCancel(project("first"))
+			_, err := service.StartPrepareWorkflowRuntimeVersion(ctx, "go", "1.25")
+			cancel()
+			if err != nil {
+				t.Fatal(err)
+			}
+			versions, err := service.ListWorkflowRuntimeVersions(project("observer"), "go")
+			close(manager.release)
+			if err != nil || versions[1].PreparationStatus != workflowRuntimePreparing {
+				t.Fatalf("准备状态未返回: %v, %v", versions, err)
+			}
+			for _, events := range []<-chan *redis.Message{first, observer} {
+				select {
+				case msg := <-events:
+					if change := realtime.ParseChange(msg.Payload); change.Resource != "workflow_runtime" || change.ID != "go:1.25" {
+						t.Fatalf("错误的运行时变更: %+v", change)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("等待项目没有收到运行时变更")
+				}
+			}
+			versions, err = service.ListWorkflowRuntimeVersions(project("first"), "go")
+			if err != nil || versions[1].Installed != (failure == nil) || (versions[1].PreparationStatus == workflowRuntimeFailed) != (failure != nil) {
+				t.Fatalf("变更发出时尚未写入最终状态: %v, %v", versions, err)
+			}
+			select {
+			case msg := <-unrelated:
+				t.Fatalf("未参与项目收到运行时变更: %+v", msg)
+			default:
+			}
+		})
+	}
 }
 
 func TestStartPrepareWorkflowRuntimeReturnsBeforeImagePullCompletes(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"edo/internal/credential"
+	"edo/internal/database"
 	"edo/internal/model"
 )
 
@@ -780,16 +781,24 @@ func (s *Service) ReconcileReleasePlanExecution(ctx context.Context, executionID
 		s.logReleasePlanExecutionError("release_plan_execution_reconcile_claim", executionID, err)
 		return nil, ErrReleasePlanExecutionTemporarilyFailed
 	}
+	var retry bool
 	for i := range claimed {
 		if _, err := s.startReleasePlanPipelineRun(ctx, claimed[i].PipelineRunID, execution.CreatedBy); err != nil {
 			s.logReleasePlanExecutionError("release_plan_execution_start_run", claimed[i].PipelineRunID, err)
 			if releasePlanExecutionPermanentAdvanceError(err) {
-				_ = s.failCurrentExecution(ctx, claimed[i].PipelineRunID, "发布计划启动流水线失败", err)
+				if errors.Is(s.failCurrentExecution(ctx, claimed[i].PipelineRunID, "发布计划启动流水线失败", err), ErrPipelineExecutionState) {
+					retry = true
+				}
+			} else {
+				retry = true
 			}
 		}
 	}
 	if len(claimed) > 0 {
 		s.realtime.Changed(ctx, "release_plans", execution.ReleasePlanID)
+	}
+	if retry {
+		return nil, ErrReleasePlanExecutionTemporarilyFailed
 	}
 	return s.FindReleasePlanExecution(ctx, executionID)
 }
@@ -867,14 +876,19 @@ func (s *Service) syncReleasePlanExecutionItems(ctx context.Context, execution *
 			return err
 		}
 	}
+	var retry error
 	for i := range automaticRuns {
 		if _, _, err := s.advanceRunIfCurrent(ctx, automaticRuns[i], execution.CreatedBy, ""); err != nil {
 			if releasePlanExecutionPermanentAdvanceError(err) {
-				_ = s.failExecution(ctx, failureStateForRun(automaticRuns[i]), "流水线继续执行失败", err)
+				if errors.Is(s.failExecution(ctx, failureStateForRun(automaticRuns[i]), "流水线继续执行失败", err), ErrPipelineExecutionState) {
+					retry = ErrPipelineExecutionState
+				}
+			} else {
+				retry = err
 			}
 		}
 	}
-	return nil
+	return retry
 }
 
 func releasePlanExecutionSkips(
@@ -1079,26 +1093,14 @@ func (s *Service) ReconcileReleasePlanExecutions(ctx context.Context) error {
 	return result
 }
 
-func (s *Service) RunReleasePlanExecutionReconciler(ctx context.Context, interval time.Duration) {
-	if interval <= 0 {
-		interval = 3 * time.Second
-	}
-	reconcile := func() {
-		if err := s.ReconcileReleasePlanExecutions(ctx); err != nil && !errors.Is(err, context.Canceled) {
+func (s *Service) RunReleasePlanExecutionReconciler(ctx context.Context, wake database.QueueSignal) {
+	wake.Run(ctx, func() (time.Time, error) {
+		err := s.ReconcileReleasePlanExecutions(ctx)
+		if err != nil && !errors.Is(err, context.Canceled) {
 			s.logReleasePlanExecutionError("release_plan_execution_reconcile", "", err)
 		}
-	}
-	reconcile()
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			reconcile()
-		}
-	}
+		return time.Time{}, err
+	})
 }
 
 func (s *Service) findReleasePlanExecutionByRequest(ctx context.Context, planID, requestID string) (*model.ReleasePlanExecution, error) {

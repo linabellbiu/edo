@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { Plus, RefreshCw, Trash2 } from 'lucide-vue-next'
 import client from '@/api/client'
+import { observeChanges } from '@/utils/deliveryEvents'
 import { vCopyFullText } from '@/directives/copyFullText'
 import KubeEditorSelect from '@/components/KubeEditorSelect.vue'
 import { canWriteGatewayHost, useDomainDrawer } from '@/composables/useDomainDrawer'
@@ -135,16 +136,25 @@ function targetName(target: CertificateTarget) {
   return target.kind==='apisix' ? target.admin_url : target.kind === 'kubernetes'
     ? clusterOptions.value.find(option=>option.value===target.cluster_id)?.label : hostOptions.value.find(option=>option.value===target.host_id)?.label
 }
-let timer: number | undefined
+let stopChanges: (() => void) | undefined
+const pendingUpdate = ref(false)
+const canRefresh = computed(() => !form.value && !removing.value && !busy.value && !stale.value)
+async function refreshChanged() {
+  if (!canRefresh.value || !pendingUpdate.value || !current()) return
+  pendingUpdate.value = false
+  await load(false)
+}
+watch(canRefresh, () => { void refreshChanged() })
 onMounted(() => {
   if (!current() || !allowed('read')) { emit('close'); return }
-  void load()
-  timer = window.setInterval(() => {
-    if (!document.hidden && !form.value && !removing.value && !busy.value && !stale.value &&
-      certificates.value.some(item => item.status === 'pending' || item.status === 'issuing' || item.targets?.some(target=>target.status==='pending'))) void load(false)
-  },5000)
+  let initial = true
+  stopChanges = observeChanges(['domain_certificates'], async () => {
+    if (initial) { initial = false; await load(); return }
+    pendingUpdate.value = true
+    await refreshChanged()
+  }, props.domain.id)
 })
-onBeforeUnmount(() => { window.clearInterval(timer); form.value = undefined })
+onBeforeUnmount(() => { stopChanges?.(); form.value = undefined })
 </script>
 
 <template>

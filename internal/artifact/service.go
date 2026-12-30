@@ -28,6 +28,7 @@ import (
 
 	"edo/internal/manageddirectory"
 	"edo/internal/model"
+	"edo/internal/realtime"
 )
 
 var (
@@ -41,7 +42,10 @@ var (
 	ErrArtifactDirectoryBusy = errors.New("当前有制品传输正在使用本地产物目录，请稍后重试")
 )
 
+func (s *Service) ConfigureRealtime(bus *realtime.Bus) { s.realtime = bus }
+
 type Service struct {
+	realtime         *realtime.Bus
 	db               *gorm.DB
 	storeMu          sync.RWMutex
 	store            *LocalStore
@@ -665,6 +669,7 @@ func (s *Service) register(
 		s.logger.Error("登记制品失败", "operation", "artifact_register", "application_id", metadata.ApplicationID, "err", err)
 		return nil, fmt.Errorf("登记制品失败: %w", err)
 	}
+	s.realtime.Changed(ctx, "artifacts", metadata.BuildPlanID)
 	return &artifact, nil
 }
 

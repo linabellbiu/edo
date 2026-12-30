@@ -32,6 +32,7 @@ test('首页各区块独立加载并按项目和权限隔离，延迟返回不�
     vue: { ...vue, onMounted: fn => mounted.push(fn), onBeforeUnmount: fn => unmount.push(fn) },
     '@/api/client': { get: (path, request) => new Promise(resolve => pending.push({ path, ...request, resolve })) },
     '@/stores/auth': { useAuthStore: () => auth },
+    '@/utils/deliveryEvents': { observeChanges: (resources, read) => { assert.ok(resources.includes('deployments')); void read(); return () => {} } },
     '@/api/resources': { apiErrorMessage: () => '读取失败' },
   }
   const { useOverviewData } = loadFrontend('../src/composables/useOverviewData.ts', modules, { window: { setInterval() {}, clearInterval() {} } })

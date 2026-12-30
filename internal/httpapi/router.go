@@ -114,7 +114,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	}
 	router.Use(requestID(), securityHeaders(), recovery(deps.Logger), accessLog(deps.Logger, deps.RuntimeLogs), requireWebSocketOrigin(deps.Logger))
 
-	health := healthHandler{database: deps.Database, redis: deps.Redis, nats: deps.NATS, builder: deps.Docker, logger: deps.Logger}
+	health := healthHandler{changes: &healthChanges{bus: deps.Realtime}, database: deps.Database, redis: deps.Redis, nats: deps.NATS, builder: deps.Docker, logger: deps.Logger}
 	if deps.BuildAgents.Required() {
 		health.builder = nil
 	}
@@ -170,7 +170,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	registerK3sRoutes(protected, deps)
 	registerKubernetesRBACRoutes(protected, deps)
 	registerAssistantRoutes(protected, deps)
-	protected.GET("/events/ws", requireAnyPermission(deps.Access, deps.Logger, "application.read", "pipeline_run.read", "release_plan.read", "deployment_plan.read", access.PermissionDeploymentRead), streamState(deps))
+	protected.GET("/events/ws", requireAnyPermission(deps.Access, deps.Logger, stateStreamPermissions...), streamState(deps))
 	protected.GET("/auth/me", authHandler.handleMe)
 	protected.PUT("/auth/password", auditAction(deps.Audits, deps.Logger, "auth.password.change", "user"), authHandler.handleChangePassword)
 	protected.GET("/system/info", requirePermission(deps.Access, deps.Logger, access.PermissionSystemRead), func(c *gin.Context) {
@@ -179,6 +179,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	registerDeliveryOverview(protected, deps)
 	systemMetricsAPI := systemMetricsHandler{service: deps.SystemMetrics, logger: deps.Logger}
 	protected.GET("/system/metrics", requirePermission(deps.Access, deps.Logger, access.PermissionMonitorRead), systemMetricsAPI.snapshot)
+	protected.GET("/system/metrics/ws", requirePermission(deps.Access, deps.Logger, access.PermissionMonitorRead), streamMetrics(deps))
 	protected.GET("/system/metrics/history", requirePermission(deps.Access, deps.Logger, access.PermissionMonitorRead), systemMetricsAPI.history)
 	protected.DELETE("/system/metrics/queue/dead-messages", auditAction(deps.Audits, deps.Logger, "monitor.dead_letter.clear", "message_queue"), requirePermission(deps.Access, deps.Logger, access.PermissionMonitorExecute), systemMetricsAPI.purgeDeadLetters)
 	systemLogsAPI := systemLogHandler{service: deps.RuntimeLogs, logger: deps.Logger}
@@ -400,7 +401,6 @@ func NewRouter(deps Dependencies) *gin.Engine {
 
 	resourceReads := kube.ResourceReadPermissions()
 	kubernetesReads := append([]string{access.PermissionClusterRead}, resourceReads...)
-	clusterListPermissions := append(append([]string(nil), kubernetesReads...), kubernetesRBACRead, kubernetesRBACManage)
 	protected.GET("/kubernetes/clusters", requireAnyPermission(deps.Access, deps.Logger, clusterListPermissions...), clusterAPI.listKubernetesClusters)
 	protected.GET("/kubernetes/clusters/connection-statuses", requireAnyPermission(deps.Access, deps.Logger, clusterListPermissions...), clusterAPI.kubernetesConnectionStatuses)
 	protected.POST("/kubernetes/clusters/test", auditAction(deps.Audits, deps.Logger, "kubernetes.cluster.test_input", "kubernetes_cluster"), requirePermission(deps.Access, deps.Logger, access.PermissionClusterExecute), clusterAPI.testKubernetesCluster)

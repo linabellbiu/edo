@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RefreshCw } from 'lucide-vue-next'
 import client from '@/api/client'
@@ -13,7 +13,7 @@ import type { ApplicationWorkflowRunRecord as Run, PipelineRunGraphNode } from '
 import ApplicationWorkflowRunRow from './ApplicationWorkflowRunRow.vue'
 import PipelineTaskHistory from './PipelineTaskHistory.vue'
 
-const props = defineProps<{ applicationId: string; workflowId: string; scopeKey: string; workflowName?: string; initialHistory?: boolean }>()
+const props = defineProps<{ applicationId: string; workflowId: string; scopeKey: string; workflowName?: string; initialHistory?: boolean; pauseEvents?: boolean; eventInterval?: number | null }>()
 const emit = defineEmits<{ logs: [run: Run]; 'task-logs': [run: Run, node: Pick<PipelineRunGraphNode, 'id' | 'name'>] }>()
 const auth = useAuthStore()
 const { t } = useI18n()
@@ -35,7 +35,7 @@ function toggleHistory(event: MouseEvent) {
   historyOpenedScope = identity()
   historyExpanded.value = true
 }
-defineExpose({ toggleHistory, historyExpanded })
+defineExpose({ toggleHistory, historyExpanded, refresh })
 
 async function collapseHistory() {
   const trigger = historyTrigger, scope = historyOpenedScope
@@ -80,14 +80,18 @@ const hasMore = computed(() => history.value.length < historyTotal.value && hist
 let failedPage = 0, loadingPage = 0, refreshAfterPage = false, moreAfterRefresh = false
 const pending = new Map<RunGroup, AbortController>()
 let completedIDs = new Set<string>()
-let disposed = false, mounted = false, connected = false
-let refreshTimer: ReturnType<typeof setTimeout> | undefined, fallbackTimer: ReturnType<typeof setInterval> | undefined
+let disposed = false, mounted = false, suspended = false
+let refreshTimer: ReturnType<typeof setTimeout> | undefined
+let refreshActiveAfterRead = false, refreshOnVisible = false
 let unsubscribe: (() => void) | undefined
 
 function cancel(group: RunGroup) {
   pending.get(group)?.abort()
   pending.delete(group)
-  if (group === 'active') loading.value = false
+  if (group === 'active') {
+    loading.value = false
+    refreshActiveAfterRead = false
+  }
   else {
     historyLoading.value = false
     loadingPage = 0
@@ -128,7 +132,7 @@ function onHistoryScroll(event: Event) {
 }
 
 async function load(group: RunGroup, page = 1) {
-  if (!allowed.value || disposed || document.hidden || (group === 'finished' && !historyExpanded.value)) return
+  if (!allowed.value || disposed || suspended || document.hidden || (group === 'finished' && !historyExpanded.value)) return
   if (group === 'finished' && loadingPage > 1) {
     // 翻页期间合并运行事件，避免刷新反复中断同一页。
     if (page === 1) refreshAfterPage = true
@@ -171,6 +175,7 @@ async function load(group: RunGroup, page = 1) {
     if (pending.get(group) === controller) {
       pending.delete(group)
       requestLoading.value = false
+      if (group === 'active' && refreshActiveAfterRead) void load('active')
       if (group === 'finished') {
         loadingPage = 0
         const refresh = refreshAfterPage, more = moreAfterRefresh
@@ -183,12 +188,27 @@ async function load(group: RunGroup, page = 1) {
 }
 
 function refresh() {
+  clearTimeout(refreshTimer)
+  refreshTimer = undefined
+  refreshOnVisible = document.hidden
   void load('active')
   void load('finished')
 }
-function schedule() {
-  if (disposed || !allowed.value || document.hidden || refreshTimer) return
-  refreshTimer = setTimeout(() => { refreshTimer = undefined; refresh() }, 300)
+function schedule(resync = false) {
+  if (disposed || suspended || !allowed.value || props.pauseEvents) return
+  if (document.hidden) { refreshOnVisible = true; return }
+  if (refreshTimer && !resync) return
+  clearTimeout(refreshTimer)
+  refreshTimer = setTimeout(() => {
+    refreshTimer = undefined
+    if (document.hidden) { refreshOnVisible = true; return }
+    if (pending.has('active')) refreshActiveAfterRead = true
+    else void load('active')
+    if (historyExpanded.value) {
+      if (loadingPage === 1) refreshAfterPage = true
+      else void load('finished')
+    }
+  }, resync ? 300 : props.eventInterval ?? 300)
 }
 function cancelReads() {
   cancel('active')
@@ -197,31 +217,61 @@ function cancelReads() {
   refreshTimer = undefined
 }
 function visibility() {
-  if (document.hidden) cancelReads()
-  else refresh()
+  if (document.hidden) {
+    refreshOnVisible ||= !!refreshTimer || pending.size > 0
+    cancelReads()
+  } else if (refreshOnVisible) refresh()
 }
-function connect() {
-  if (!mounted) return
+function connect(first = false) {
+  if (!mounted || suspended) return
   unsubscribe?.()
   unsubscribe = undefined
-  connected = false
   if (!allowed.value) return
+  const initial = () => {
+    refresh()
+    if (first && props.initialHistory) historyExpanded.value = true
+  }
+  if (props.pauseEvents) { initial(); return }
   unsubscribe = subscribeDeliveryEvents({
-    event: event => { if (event.type === 'resync' || !event.resources?.length || event.resources.includes('pipeline_runs')) schedule() },
-    state: value => { connected = value === 'connected' },
+    initial,
+    event: event => {
+      if (event.type === 'resync') return schedule(true)
+      if (!event.resources?.includes('pipeline_runs')) return
+      const changes = event.changes?.filter(change => change.resource === 'pipeline_runs')
+      if (!changes?.length || changes.some(change =>
+        (!change.application_id || change.application_id === props.applicationId) &&
+        (!change.workflow_id || change.workflow_id === props.workflowId))) schedule()
+    },
+    state() {},
   })
 }
 
 watch([identity, allowed], () => {
   cancelReads()
+  refreshOnVisible = false
   historyExpanded.value = false
   completedIDs.clear()
   active.value = []
   activeExpanded.value = false
   error.value = ''
   connect()
-  void load('active')
-}, { immediate: true })
+})
+watch(() => props.eventInterval, () => {
+  if (!refreshTimer) return
+  clearTimeout(refreshTimer)
+  refreshTimer = undefined
+  schedule()
+})
+watch(() => props.pauseEvents, paused => {
+  if (paused) {
+    unsubscribe?.()
+    unsubscribe = undefined
+    clearTimeout(refreshTimer)
+    refreshTimer = undefined
+    refreshActiveAfterRead = false
+    refreshAfterPage = false
+  } else connect()
+})
 watch(historyExpanded, open => {
   if (open) void load('finished')
   else {
@@ -239,15 +289,14 @@ watch(historyExpanded, open => {
 })
 onMounted(() => {
   mounted = true
-  if (props.initialHistory && allowed.value) historyExpanded.value = true
   document.addEventListener('visibilitychange', visibility)
-  connect()
-  fallbackTimer = setInterval(() => { if (!connected) schedule() }, 60_000)
+  connect(true)
 })
+onDeactivated(() => { suspended = true; cancelReads(); unsubscribe?.(); unsubscribe = undefined })
+onActivated(() => { if (suspended) { suspended = false; connect() } })
 onBeforeUnmount(() => {
   disposed = true
   cancelReads()
-  clearInterval(fallbackTimer)
   unsubscribe?.()
   document.removeEventListener('visibilitychange', visibility)
 })

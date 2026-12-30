@@ -120,13 +120,12 @@ async function render(){
   chart.setOption({animation:false,grid:{left:single?88:82,right:70,top:8,bottom:27},tooltip:{trigger:'axis',axisPointer:{type:'shadow'},renderMode:'richText',backgroundColor:surface,borderColor:border,textStyle:{color:foreground,fontSize:12},valueFormatter:(value:unknown)=>format(typeof value==='number'?value*scale:undefined)},xAxis:{type:'value',min:0,splitNumber:3,axisLabel:{color:text,fontSize:12,hideOverlap:true,formatter:(value:number)=>value===0?'0':kind==='memory'?`${Number(value.toFixed(2))} ${scale===1024**3?'GiB':'MiB'}`:format(value)},axisLine:{show:false},axisTick:{show:false},splitLine:{lineStyle:{color:border,type:'dashed',opacity:.65}}},yAxis:{type:'category',inverse:true,data:single?series.map(item=>`${item.label}${values[0]![kind][item.key]===null?'  —':''}`):values.map(row=>row.name),axisLabel:{color:text,fontSize:12,width:76,overflow:'truncate'},axisLine:{show:false},axisTick:{show:false}},series:bars},{notMerge:true});chart.resize()
  }
 }
-function sync(){now.value=Date.now();if(!document.hidden&&props.autoRefresh&&!loading.value)void load()}
+function sync(){now.value=Date.now()}
 watch(()=>context.value,()=>{data.value=null;history.value=null;error.value='';snapshot.value={};snapshotPending.value=false;void load()})
 watch(metricsExpanded,()=>void render())
 watch([rows,history,()=>props.trend,()=>preferences.theme,locale],()=>void render())
 watch(()=>props.trend,enabled=>{history.value=null;if(enabled&&props.object.kind==='Pod')history.value=appendPodMetricSample(null,props.object,metricData.value,now.value)})
-watch(()=>props.refreshToken,()=>void load())
-watch(()=>props.autoRefresh,(enabled,previous)=>{if(enabled&&!previous)void load()})
+watch(()=>props.refreshToken,()=>{now.value=Date.now();void load()})
 onMounted(()=>{void load();observer=new ResizeObserver(entries=>{const width=entries[0]?.contentRect.width??0;if(width>0&&Math.abs(width-observedWidth)>.5){observedWidth=width;void render()}});if(root.value)observer.observe(root.value);timer=setInterval(sync,30000);document.addEventListener('visibilitychange',sync)})
 onBeforeUnmount(()=>{disposed=true;revision++;request?.abort();history.value=null;if(timer)clearInterval(timer);document.removeEventListener('visibilitychange',sync);observer?.disconnect();charts.forEach(c=>c.dispose());charts.clear()})
 </script>

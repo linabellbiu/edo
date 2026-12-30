@@ -96,19 +96,20 @@ var (
 )
 
 type Hub struct {
-	required bool
-	service  *configuration.Service
-	logger   *slog.Logger
-	saveMu   sync.Mutex
-	mu       sync.Mutex
-	cfg      settings
-	version  int
-	runtime  map[string]*machine
-	jobs     map[string]*task
-	queue    []*task
-	changed  chan struct{}
-	sequence uint64
-	now      func() time.Time
+	required    bool
+	service     *configuration.Service
+	logger      *slog.Logger
+	saveMu      sync.Mutex
+	mu          sync.Mutex
+	cfg         settings
+	version     int
+	runtime     map[string]*machine
+	jobs        map[string]*task
+	queue       []*task
+	changed     chan struct{}
+	viewChanged chan struct{}
+	sequence    uint64
+	now         func() time.Time
 }
 
 func New(ctx context.Context, service *configuration.Service, logger *slog.Logger, required bool) (*Hub, error) {
@@ -150,6 +151,31 @@ func (h *Hub) Enabled(project string) bool {
 func (h *Hub) View(project string) View {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.viewLocked(project)
+}
+
+// WatchView 在同一把锁内读取并订阅，避免在快照与订阅之间漏掉机器心跳或队列变化。
+func (h *Hub) WatchView(project string) (View, <-chan struct{}, time.Duration) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.viewChanged == nil {
+		h.viewChanged = make(chan struct{})
+	}
+	view := h.viewLocked(project)
+	var until time.Duration
+	now := h.now()
+	for _, n := range view.Nodes {
+		if n.Online {
+			left := max(time.Nanosecond, n.LastSeen.Add(time.Duration(view.Offline)*time.Second).Sub(now))
+			if until == 0 || left < until {
+				until = left
+			}
+		}
+	}
+	return view, h.viewChanged, until
+}
+
+func (h *Hub) viewLocked(project string) View {
 	v := View{Timing: h.cfg.Timing, Version: h.version, Required: h.required, Enabled: h.required || h.cfg.Projects[project], Nodes: []Status{}}
 	for _, n := range h.cfg.Nodes {
 		if n.Project != project {

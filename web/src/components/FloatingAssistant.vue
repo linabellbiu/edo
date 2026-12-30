@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getAssistantStatus, type AssistantStatus } from '@/api/assistant'
+import { observeChanges } from '@/utils/deliveryEvents'
 import { useAuthStore } from '@/stores/auth'
 import { observeKitSignals } from './companion/kitSignals'
 import type { KitSignal } from './companion/kitContext'
@@ -25,7 +26,8 @@ function preferences() { if (canRead.value) settings.value = true }
 defineExpose({ enabled, toggle, preferences })
 const canRead = computed(() => Boolean(auth.user) && auth.canAny(['assistant.read']))
 const visible = computed(() => canRead.value && status.value?.enabled === true)
-let controller: AbortController | undefined, revision = 0, disposed = false, timer = 0
+let controller: AbortController | undefined, revision = 0, disposed = false
+let unsubscribe: (() => void) | undefined
 
 function context() { return `${auth.user?.id || ''}:${localStorage.getItem('edo.project') || ''}` }
 function reset() { open.value = false; initialized.value = false; status.value = null }
@@ -41,7 +43,7 @@ async function refresh() {
     if (!result.enabled && initialized.value) close()
     if (result.enabled && open.value) initialized.value = true
   } catch {
-    // 状态未能确认时收起入口，下次聚焦或定时校准时重新检查。
+    // 状态未能确认时收起入口，收到变更或连接恢复后重新检查。
     if (!disposed && request === revision) reset()
   } finally { if (!disposed && request === revision) checked.value = true }
 }
@@ -52,9 +54,17 @@ function show() {
 }
 function minimize() { open.value = false; settings.value = false }
 function close() { minimize(); initialized.value = false }
-function changeContext() { reset(); settings.value = false; readPreference(); checked.value = false; void refresh() }
+function changeContext() {
+  unsubscribe?.()
+  controller?.abort()
+  revision++
+  reset()
+  settings.value = false
+  readPreference()
+  checked.value = !canRead.value
+  unsubscribe = canRead.value ? observeChanges(['assistant_settings'], refresh) : undefined
+}
 function settingsChanged() { reset(); void refresh() }
-function focus() { if (document.visibilityState !== 'hidden') void refresh() }
 function storage(event: StorageEvent) {
   if (event.key === 'edo.project' || event.key === null) changeContext()
   else if (event.key === preferenceKey()) { readPreference(); if (!enabled.value) { minimize(); initialized.value = false } }
@@ -75,17 +85,12 @@ onMounted(() => {
   window.addEventListener('edo:assistant-settings-changed', settingsChanged)
   window.addEventListener('edo:projects-changed', changeContext)
   window.addEventListener('storage', storage)
-  window.addEventListener('focus', focus)
-  document.addEventListener('visibilitychange', focus)
-  timer = window.setInterval(focus, 60_000)
 })
 onBeforeUnmount(() => {
-  disposed = true; revision++; controller?.abort(); window.clearInterval(timer)
+  disposed = true; revision++; controller?.abort(); unsubscribe?.()
   window.removeEventListener('edo:assistant-settings-changed', settingsChanged)
   window.removeEventListener('edo:projects-changed', changeContext)
   window.removeEventListener('storage', storage)
-  window.removeEventListener('focus', focus)
-  document.removeEventListener('visibilitychange', focus)
 })
 </script>
 

@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import client from '@/api/client'
 import { readKubeSnapshotMeta } from '@/api/kubernetes'
+import { useKubeResourceEvents } from '@/composables/useKubeResourceEvents'
 import { apiErrorMessage } from '@/api/resources'
 import { useAuthStore } from '@/stores/auth'
 import KubeEditorSelect from '@/components/KubeEditorSelect.vue'
@@ -51,9 +52,10 @@ const phases:Record<string,string>={Ready:'就绪',Healthy:'健康',Progressing:
 const describe=(item:Release)=>phases[item.phase]||item.phase||'尚无状态'
 const options=(signal:AbortSignal)=>({headers:{'X-EDO-Project-ID':project},signal,params:{namespace:namespace.value}})
 let read:AbortController|undefined,write:AbortController|undefined,closed=false
-let timer:ReturnType<typeof setInterval>|undefined
+let dirty=false
 async function load(manual=false){
  if(!valid()||locked.value||(!manual&&pending.value))return
+ dirty=false
  read?.abort()
  const req=new AbortController(),scope=target()
  read=req;pending.value=true;refreshing.value=manual
@@ -82,21 +84,28 @@ async function load(manual=false){
 }
 function reset(){
  read?.abort();write?.abort()
+ dirty=false
  results.value=[];error.value='';stale.value=false;pending.value=false;refreshing.value=false
  selectedUID.value='';preview.value=undefined;saving.value=false
 }
 watch(actor,()=>{if(initial!==actor()){reset();emit('close')}},{flush:'sync'})
 watch(cluster,()=>{namespace.value=namespaceOptions.value.length===1?namespaceOptions.value[0]!:''},{flush:'sync'})
 watch(namespaceOptions,names=>{if(!names.includes(namespace.value))namespace.value=''})
-watch(target,()=>{reset();void load()},{immediate:true})
+const streamScope=()=>valid()?target():''
+watch(streamScope,reset)
+useKubeResourceEvents({
+ scope:streamScope,cluster:()=>cluster.value,namespaces:()=>[namespace.value],
+ project:()=>project!,delivery:()=>resource.value,
+ refresh(){dirty=true;void load()},
+})
+watch([pending,locked],()=>{if(dirty)void load()})
 watch(selectedUID,()=>{
  preview.value=undefined;version.value=''
  const containers=selected.value?.containers
  container.value=containers?.length===1?containers[0]!.name:''
 },{flush:'sync'})
 watch(container,()=>{version.value=''})
-timer=setInterval(()=>{if(!document.hidden)void load()},5000)
-onBeforeUnmount(()=>{closed=true;clearInterval(timer);reset()})
+onBeforeUnmount(()=>{closed=true;reset()})
 async function change(action:Action,confirm=false){
  const item=selected.value
  if(!valid()||!item||!canUpdate.value||saving.value||stale.value||error.value)return

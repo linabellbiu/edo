@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -133,6 +134,7 @@ func (s *Service) syncResource(ctx context.Context, host model.Host, collect fun
 		slog.DebugContext(ctx, "主机资源采集目标已变化", "operation", "host_resources_changed", "host_id", host.ID, "err", err)
 		return
 	}
+	before, stamp := s.resources.Get(key, time.Now())
 	probeCtx, cancel := context.WithTimeout(scoped, resourceTimeout)
 	defer cancel()
 	info, err := collect(probeCtx, current)
@@ -145,10 +147,17 @@ func (s *Service) syncResource(ctx context.Context, host model.Host, collect fun
 	if err != nil {
 		slog.WarnContext(ctx, "后台读取主机系统资源失败", "operation", "host_resources_collect", "host_id", host.ID, "err", err)
 		s.resources.Fail(key, time.Now())
+		if _, after := s.resources.Get(key, time.Now()); after.State != stamp.State {
+			s.realtime.Changed(scoped, "host_resources", host.ID)
+		}
 		return
 	}
 	// 读路径只接受当前连接身份，所以迟到的旧身份结果不可见。
 	s.resources.Put(key, info, time.Now())
+	before.CollectedAt, info.CollectedAt = nil, nil
+	if stamp.State != cache.SnapshotOK || !reflect.DeepEqual(before, info) {
+		s.realtime.Changed(scoped, "host_resources", host.ID)
+	}
 }
 
 func (s *Service) collectResources(ctx context.Context, host model.Host) (ResourceInfo, error) {

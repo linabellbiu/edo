@@ -31,6 +31,7 @@ import (
 	"edo/internal/infrastructure"
 	"edo/internal/kube"
 	"edo/internal/model"
+	"edo/internal/realtime"
 	"edo/internal/sshdeploy"
 	"edo/internal/task"
 )
@@ -132,7 +133,10 @@ type hostScriptRunner interface {
 	RunHostDeploymentScript(context.Context, sshdeploy.Input) (sshdeploy.Result, error)
 }
 
+func (s *Service) ConfigureRealtime(bus *realtime.Bus) { s.realtime = bus }
+
 type Service struct {
+	realtime         *realtime.Bus
 	variables        *releaseVariablesResolver
 	db               *gorm.DB
 	docker           *dockerengine.Service
@@ -1047,6 +1051,7 @@ func (s *Service) run(ctx context.Context, deploymentID, expectedImageID string,
 	if record.Status != model.DeploymentQueued {
 		return ErrInvalidDeploymentState
 	}
+	defer s.realtime.Changed(ctx, "deployments", record.ID)
 	actorID, err := s.executionAuthority(ctx, &record)
 	if err != nil {
 		return s.failExecutionAuthorization(ctx, &record, err)

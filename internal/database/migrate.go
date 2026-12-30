@@ -478,6 +478,7 @@ var migrations = []migration{
 	{version: "202612270100", up: func(tx *gorm.DB) error {
 		return addColumns(tx, &model.Application{}, []string{"InstanceEnvironments"})
 	}},
+	{version: "202612300101", up: migrateQueueNotifications},
 }
 
 func migrateDomainCertificates(tx *gorm.DB) error {

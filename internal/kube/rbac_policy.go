@@ -280,7 +280,7 @@ func rbacRecordContext(ctx context.Context, cluster *model.KubernetesCluster) co
 }
 
 func (s *Service) mutateRBAC(ctx context.Context, cluster *model.KubernetesCluster, expected uint64, mutate func(*gorm.DB, *model.KubernetesRBACPolicy) error) error {
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var policy model.KubernetesRBACPolicy
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("cluster_id = ?", cluster.ID).First(&policy).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -316,6 +316,10 @@ func (s *Service) mutateRBAC(ctx context.Context, cluster *model.KubernetesClust
 		}
 		return nil
 	})
+	if err == nil {
+		s.notifyRBAC(ctx, cluster.ID)
+	}
+	return err
 }
 
 func (s *Service) SaveRoleGrant(ctx context.Context, actorID, clusterID, grantID string, input RBACGrantInput) (*RBACState, error) {
@@ -464,8 +468,8 @@ func (s *Service) RequireRBACManagementForConnectionChange(ctx context.Context, 
 	return err
 }
 
-func (s *Service) MarkRBACConnectionChanged(ctx context.Context, clusterID string) error {
+func (s *Service) markRBACConnectionChanged(ctx context.Context, clusterID string) (bool, error) {
 	updated := s.db.WithContext(ctx).Model(&model.KubernetesRBACPolicy{}).Where("cluster_id = ? AND enabled = ?", clusterID, true).Updates(map[string]any{"revision": gorm.Expr("revision + 1"), "status": "pending", "last_error": "", "updated_at": time.Now().UTC()})
 	s.invalidateClusterQueries(clusterID)
-	return updated.Error
+	return updated.RowsAffected > 0, updated.Error
 }

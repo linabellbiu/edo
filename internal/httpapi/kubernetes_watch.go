@@ -23,20 +23,26 @@ type kubernetesWatchService interface {
 }
 
 type kubernetesWatchHandler struct {
-	service       kubernetesWatchService
-	access        *access.Service
-	logger        *slog.Logger
-	authorization func(*gin.Context, ...string) func() bool
-	heartbeat     time.Duration
+	service            kubernetesWatchService
+	access             *access.Service
+	logger             *slog.Logger
+	authorization      func(*gin.Context, ...string) func() bool
+	deliveryPermission string
+	deliveryScope      func(context.Context, string, string, bool) error
+	heartbeat          time.Duration
 }
 
 func streamKubernetesResources(deps Dependencies) gin.HandlerFunc {
-	return (kubernetesWatchHandler{
+	return kubernetesResourceStream(deps).stream
+}
+
+func kubernetesResourceStream(deps Dependencies) kubernetesWatchHandler {
+	return kubernetesWatchHandler{
 		service: deps.Kubernetes, access: deps.Access, logger: deps.Logger,
 		authorization: func(c *gin.Context, permissions ...string) func() bool {
 			return streamAuthorization(deps, c, permissions...)
 		},
-	}).stream
+	}
 }
 
 func kubernetesReadContext(c *gin.Context) context.Context {
@@ -80,7 +86,7 @@ func (h kubernetesWatchHandler) stream(c *gin.Context) {
 		return
 	}
 	namespaces := c.QueryArray("namespace")
-	if len(namespaces) > 32 {
+	if len(namespaces) > 32 || (h.deliveryScope != nil && (len(namespaces) != 1 || namespaces[0] == "*")) {
 		clusterHandler{logger: h.logger}.resourceError(c, "kubernetes_watch_namespace", kube.ErrInvalidResource)
 		return
 	}
@@ -90,10 +96,16 @@ func (h kubernetesWatchHandler) stream(c *gin.Context) {
 			return
 		}
 	}
-	allowed, err := kubernetesReadAccess(c.Request.Context(), h.access, user)
-	if err != nil {
-		clusterHandler{logger: h.logger}.resourceError(c, "kubernetes_watch_permissions", err)
-		return
+	var allowed map[string]bool
+	if h.deliveryScope != nil {
+		allowed = map[string]bool{h.deliveryPermission: true}
+	} else {
+		var err error
+		allowed, err = kubernetesReadAccess(c.Request.Context(), h.access, user)
+		if err != nil {
+			clusterHandler{logger: h.logger}.resourceError(c, "kubernetes_watch_permissions", err)
+			return
+		}
 	}
 	permissions := []string{}
 	for permission, value := range allowed {
@@ -110,9 +122,14 @@ func (h kubernetesWatchHandler) stream(c *gin.Context) {
 	// project membership. Check every original read permission as well: losing
 	// only one category must not leave the original subscription authorized.
 	sessionAuthorized := h.authorization(c, permissions...)
-	authorized := func() bool {
+	ctx, cancel := context.WithCancel(kube.WithInventoryRead(c.Request.Context()))
+	defer cancel()
+	authorized := func(change bool) bool {
 		if !sessionAuthorized() {
 			return false
+		}
+		if h.deliveryScope != nil {
+			return h.deliveryScope(ctx, c.Param("id"), namespaces[0], change) == nil
 		}
 		for _, permission := range permissions {
 			value, err := h.access.HasPermission(c.Request.Context(), user, permission)
@@ -122,12 +139,10 @@ func (h kubernetesWatchHandler) stream(c *gin.Context) {
 		}
 		return true
 	}
-	if !authorized() {
+	if !authorized(false) {
 		writeError(c, http.StatusForbidden, "forbidden", "集群资源查看授权已失效")
 		return
 	}
-	ctx, cancel := context.WithCancel(kube.WithInventoryRead(c.Request.Context()))
-	defer cancel()
 	changes, err := h.service.SubscribeResourceChanges(ctx, c.Param("id"), namespaces, allowed)
 	if err != nil {
 		clusterHandler{logger: h.logger}.resourceError(c, "kubernetes_watch_subscribe", err)
@@ -154,7 +169,7 @@ func (h kubernetesWatchHandler) stream(c *gin.Context) {
 	}
 	defer clearWriteDeadline()
 	write := func(event string, payload any) bool {
-		if !authorized() {
+		if !authorized(event == "change") {
 			return false
 		}
 		data, err := json.Marshal(payload)
@@ -197,7 +212,12 @@ func (h kubernetesWatchHandler) stream(c *gin.Context) {
 				return
 			}
 			if slices.Contains([]string{"reset", "degraded", "synced"}, change.Type) {
-				change = kube.ResourceChange{Type: change.Type}
+				resource, known := kube.ResourceType(change.Resource)
+				if h.deliveryScope == nil && change.Type == "reset" && known && (resource.Resource == "namespaces" || allowed[resource.Permission+".read"]) {
+					change = kube.ResourceChange{Type: change.Type, Resource: resource.Resource}
+				} else {
+					change = kube.ResourceChange{Type: change.Type}
+				}
 			} else {
 				if !slices.Contains([]string{"ADDED", "MODIFIED", "DELETED"}, change.Type) {
 					continue

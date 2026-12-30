@@ -28,6 +28,7 @@ import (
 	"edo/internal/hostcredential"
 	"edo/internal/kube"
 	"edo/internal/model"
+	"edo/internal/realtime"
 	"edo/internal/secret"
 	"edo/internal/sshclient"
 )
@@ -161,7 +162,10 @@ type testedInput struct {
 	hostID    string
 }
 
+func (s *Service) ConfigureRealtime(bus *realtime.Bus) { s.realtime = bus }
+
 type Service struct {
+	realtime   *realtime.Bus
 	db         *gorm.DB
 	secrets    *secret.Manager
 	docker     dockerProbe
@@ -445,6 +449,9 @@ func (s *Service) persistRuntimeProbeResult(ctx context.Context, result runtimeP
 	if update.Error != nil {
 		return nil, fmt.Errorf("更新主机运行时状态失败: %w", update.Error)
 	}
+	if update.RowsAffected > 0 {
+		s.realtime.Changed(ctx, "hosts", result.hostID)
+	}
 	if update.RowsAffected == 0 || result.previous == result.status {
 		return nil, nil
 	}
@@ -509,12 +516,15 @@ func (s *Service) refreshLocalCapabilities(ctx context.Context, force bool) erro
 		return fmt.Errorf("查询本地主机能力失败: %w", err)
 	}
 	now := time.Now().UTC()
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	changed := false
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if localArchitecture != "" {
-			if err := tx.Model(&model.Host{}).Where("uuid = ? AND architecture <> ?", model.BuiltinLocalHostID, localArchitecture).
-				Updates(map[string]any{"architecture": localArchitecture, "updated_at": now}).Error; err != nil {
-				return err
+			updated := tx.Model(&model.Host{}).Where("uuid = ? AND architecture <> ?", model.BuiltinLocalHostID, localArchitecture).
+				Updates(map[string]any{"architecture": localArchitecture, "updated_at": now})
+			if updated.Error != nil {
+				return updated.Error
 			}
+			changed = updated.RowsAffected > 0
 		}
 		for i := range capabilities {
 			option, exists := available[capabilities[i].Kind]
@@ -528,6 +538,7 @@ func (s *Service) refreshLocalCapabilities(ctx context.Context, force bool) erro
 			if capabilities[i].Status == status && capabilities[i].Version == option.Version {
 				continue
 			}
+			changed = true
 			if err := tx.Model(&model.HostCapability{}).
 				Where("host_id = ? AND kind = ?", model.BuiltinLocalHostID, capabilities[i].Kind).
 				Updates(map[string]any{"status": status, "version": option.Version, "updated_at": now}).Error; err != nil {
@@ -536,6 +547,10 @@ func (s *Service) refreshLocalCapabilities(ctx context.Context, force bool) erro
 		}
 		return nil
 	})
+	if err == nil && changed {
+		s.realtime.Changed(ctx, "hosts", model.BuiltinLocalHostID)
+	}
+	return err
 }
 
 func (s *Service) decorateLocalDetail(detail *Detail) {
@@ -863,6 +878,7 @@ func (s *Service) Create(ctx context.Context, actorID string, input Input) (*Det
 		}
 		return nil, fmt.Errorf("创建主机失败: %w", err)
 	}
+	s.realtime.HostListChanged(ctx, current.DepartmentID)
 	return &Detail{Host: current, EnvironmentIDs: []string{}, Capabilities: capabilities, UseSudo: normalized.SSH.UseSudo}, nil
 }
 
@@ -1223,6 +1239,7 @@ func (s *Service) Remove(ctx context.Context, id string) error {
 		}
 		return fmt.Errorf("删除主机失败: %w", err)
 	}
+	s.realtime.HostListChanged(ctx, current.DepartmentID)
 	return nil
 }
 

@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	containertypes "github.com/moby/moby/api/types/container"
@@ -190,7 +192,7 @@ func (s *Service) syncContainerSnapshot(ctx context.Context, work containerSnaps
 	}
 	request, cancel := context.WithTimeout(scoped, containerSnapshotTimeout)
 	defer cancel()
-	previous, _ := s.containerSnapshots.Get(key, time.Now())
+	previous, stamp := s.containerSnapshots.Get(key, time.Now())
 	items, err := s.collectContainers(request, current, previous)
 	if ctx.Err() != nil {
 		return
@@ -210,9 +212,38 @@ func (s *Service) syncContainerSnapshot(ctx context.Context, work containerSnaps
 	if err != nil {
 		slog.WarnContext(ctx, "后台读取 Docker 容器失败", "operation", "docker_snapshot_collect", "endpoint_id", endpoint.ID, "err", logredact.Text(err.Error()))
 		s.containerSnapshots.Fail(key, time.Now())
+		if _, after := s.containerSnapshots.Get(key, time.Now()); stamp.State != after.State {
+			s.realtime.Changed(scoped, "docker_containers", endpoint.ID)
+		}
 		return
 	}
 	s.containerSnapshots.Put(key, items, time.Now())
+	if stamp.State != cache.SnapshotOK || containerListChanged(previous, items) {
+		s.realtime.Changed(scoped, "docker_containers", endpoint.ID)
+	}
+}
+
+// 排序与 Docker 返回的相对运行时长不构成变化，保留健康检查结论。
+func containerListChanged(before, after []Container) bool {
+	if len(before) != len(after) {
+		return true
+	}
+	normalize := func(item Container) Container {
+		// Docker 在每次读取时重算运行时长，只保留健康状态和退出码。
+		_, detail, _ := strings.Cut(item.Status, " (")
+		item.Status, _, _ = strings.Cut(detail, ")")
+		return item
+	}
+	old := make(map[string]Container, len(before))
+	for _, item := range before {
+		old[item.ID] = normalize(item)
+	}
+	for _, item := range after {
+		if prev, ok := old[item.ID]; !ok || !reflect.DeepEqual(prev, normalize(item)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) collectContainers(ctx context.Context, endpoint *model.DockerEndpoint, previous []Container) ([]Container, error) {

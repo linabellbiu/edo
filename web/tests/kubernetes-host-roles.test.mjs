@@ -22,10 +22,10 @@ function badgeHarness({ cluster = 'cluster-a', host = 'host-a', permissions = de
     canAny(required) { return this.user.is_superuser || required.some(code => this.user.permissions.includes(code)) },
   })
   const component = loadFrontend('../src/components/KubeHostRoleBadge.vue', {
-    vue: { ...vue, onMounted() {}, onBeforeUnmount: callback => cleanups.push(callback) },
+    vue: { ...vue, onMounted() {}, onActivated() {}, onDeactivated() {}, onBeforeUnmount: callback => cleanups.push(callback) },
     'vue-i18n': { useI18n: () => ({ t: key => key }) },
     '@/stores/auth': { useAuthStore: () => auth },
-    '@/api/kubernetesTopology': { getHostNodeTopology: (cluster, permissionScope) => { const pending = deferred(); reads.push({ cluster, scope: permissionScope, ...pending }); return pending.promise } },
+    '@/api/kubernetesTopology': { subscribeHostTopology:()=>()=>{}, getHostNodeTopology: (cluster, permissionScope) => { const pending = deferred(); reads.push({ cluster, scope: permissionScope, ...pending }); return pending.promise } },
     '@/api/resources': { apiErrorMessage: error => error.message },
     '@/utils/kubernetesRoles': roleHelpers,
   }, { localStorage: { getItem: () => 'project-a' } }).default
@@ -129,10 +129,12 @@ test('权限集和管理员状态改变会使用不同缓存scope，即使节点
 
 function cacheHarness() {
   const reads = [], clock = { now: 1_000_000 }
+  const subscriptions=[]
   const api = loadFrontend('../src/api/kubernetesTopology.ts', {
+    vue,'@/composables/useKubeResourceEvents':{useKubeResourceEvents:stream=>{subscriptions.push(stream);vue.onScopeDispose(()=>{stream.closed=true})}},
     '@/api/client': { __esModule: true, default: { get: (path, options) => { const pending = deferred(); reads.push({ path, options, ...pending }); return pending.promise } } },
   }, { Date: { now: () => clock.now } })
-  return { api, reads, clock }
+  return { api, reads, clock, subscriptions }
 }
 
 test('同集群同scope的并发主机徽标共用一个请求，成功结果只在TTL内复用', async () => {
@@ -176,4 +178,35 @@ test('请求失败不会留下失败缓存，后续重试会重新请求；独�
   assert.equal(reads[2].options.signal, abort.signal)
   assert.equal(reads[2].options.timeout, 35_000)
   reads[2].resolve({ data: topologyFor('team/cluster') }); await direct
+})
+
+test('同集群角色徽标复用节点通知，变更使短期缓存失效，最后一个徽标卸载后断开',async()=>{
+  const {api,reads,subscriptions}=cacheHarness()
+  const load=()=>api.getHostNodeTopology('cluster-a','user-scope')
+  const first=load()
+  reads[0].resolve({data:topologyFor('cluster-a')});await first
+  const stopA=api.subscribeHostTopology('cluster-a','user-scope','project-a',()=>load())
+  const stopB=api.subscribeHostTopology('cluster-a','user-scope','project-a',()=>load())
+  assert.equal(subscriptions.length,1);assert.equal(subscriptions[0].resource,'nodes')
+  subscriptions[0].refresh();assert.equal(reads.length,2)
+  reads[1].resolve({data:topologyFor('cluster-a')});await settle()
+  stopA();assert.ok(!subscriptions[0].closed);stopB();assert.ok(subscriptions[0].closed)
+})
+
+test('主机徽标为操作请求保留连接，排队集群支持手动刷新并在有空位时校准', async () => {
+  const { api, subscriptions } = cacheHarness()
+  const loaded = []
+  const stops = ['a', 'b', 'c', 'd'].map(cluster =>
+    api.subscribeHostTopology(cluster, 'scope', 'project', () => loaded.push(cluster)))
+  assert.deepEqual(subscriptions.map(item => item.cluster()), ['a', 'b'])
+  api.refreshHostTopologies()
+  assert.deepEqual(loaded, ['a', 'b', 'c', 'd'])
+  stops[0]()
+  await settle()
+  assert.deepEqual(subscriptions.filter(item => !item.closed).map(item => item.cluster()), ['b', 'c'])
+  assert.equal(subscriptions[2].initial, true)
+  stops.forEach(stop => stop())
+  await settle()
+  assert.ok(subscriptions.every(item => item.closed))
+  assert.equal(subscriptions.length, 3)
 })

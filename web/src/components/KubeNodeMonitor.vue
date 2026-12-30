@@ -72,11 +72,10 @@ async function render(){
   }},xAxis:{type:'time',min:history.value?Date.parse(history.value.from):undefined,max:history.value?Date.parse(history.value.to):undefined,axisLabel:{color:text,fontSize:12,hideOverlap:true},axisLine:{lineStyle:{color:border}}},yAxis:{type:'value',min:0,minInterval:card.key==='pods'?1:undefined,boundaryGap:[0,.1],axisLabel:{formatter:axisValue,color:text,fontSize:12},splitLine:{lineStyle:{color:border}}},series:series.map(line=>({...line,data:line.data.map(([at,value])=>[at,value===null?null:value/scale])}))},{notMerge:true});chart.resize()
  }
 }
-function refreshVisible(){now.value=Date.now();if(!document.hidden&&props.autoRefresh&&!loading.value)void load()}
+function refreshVisible(){now.value=Date.now()}
 watch([minutes,()=>props.cluster,()=>props.node.metadata.uid],()=>{history.value=null;snapshot.value={};snapshotPending.value=false;error.value='';void load()})
 watch([history,cards,()=>preferences.theme,locale],()=>void render())
-watch(()=>props.refreshToken,()=>void load())
-watch(()=>props.autoRefresh,(enabled,previous)=>{if(enabled&&!previous)void load()})
+watch(()=>props.refreshToken,()=>{now.value=Date.now();void load()})
 onMounted(()=>{
  void load();let lastWidth:number|undefined
  observer=new ResizeObserver(entries=>{

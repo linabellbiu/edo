@@ -32,6 +32,7 @@ import (
 	"edo/internal/database"
 	"edo/internal/hostcredential"
 	"edo/internal/model"
+	"edo/internal/realtime"
 	"edo/internal/secret"
 )
 
@@ -93,10 +94,13 @@ type Container struct {
 	Status       string   `json:"status"`
 }
 
+func (s *Service) ConfigureRealtime(bus *realtime.Bus) { s.realtime = bus }
+
 type Service struct {
-	db      *gorm.DB
-	secrets *secret.Manager
-	config  config.Runtime
+	realtime *realtime.Bus
+	db       *gorm.DB
+	secrets  *secret.Manager
+	config   config.Runtime
 
 	// 事务克隆与主服务共享监控客户端缓存，因此锁也必须共享，不能复制已使用的 Mutex。
 	monitorMu          *sync.Mutex

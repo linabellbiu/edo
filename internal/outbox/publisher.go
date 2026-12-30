@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 
 	"edo/internal/config"
+	"edo/internal/database"
 	"edo/internal/model"
 	"edo/internal/task"
 )
@@ -38,7 +39,6 @@ type Publisher struct {
 	messages      MessagePublisher
 	logger        *slog.Logger
 	maxAttempts   int
-	interval      time.Duration
 	subjectPrefix string
 	deadSubject   string
 	failures      TerminalFailureResolver
@@ -47,7 +47,7 @@ type Publisher struct {
 func New(db *gorm.DB, messages MessagePublisher, logger *slog.Logger, natsConfig config.NATS) *Publisher {
 	return &Publisher{
 		db: db, messages: messages, logger: logger,
-		maxAttempts: natsConfig.MaxAttempts, interval: 500 * time.Millisecond,
+		maxAttempts:   natsConfig.MaxAttempts,
 		subjectPrefix: natsConfig.SubjectPrefix, deadSubject: natsConfig.DeadSubject,
 	}
 }
@@ -58,19 +58,26 @@ func (p *Publisher) ConfigureTerminalFailures(resolver TerminalFailureResolver) 
 	p.failures = resolver
 }
 
-func (p *Publisher) Run(ctx context.Context) error {
-	ticker := time.NewTicker(p.interval)
-	defer ticker.Stop()
-	for {
+func (p *Publisher) Run(ctx context.Context, wake database.QueueSignal) error {
+	wake.Run(ctx, func() (time.Time, error) {
 		if err := p.PublishBatch(ctx, maximumPublishBatchSize); err != nil {
 			p.logger.Error("投递 Outbox 消息失败", "operation", "outbox_publish_batch", "err", err)
+			return time.Time{}, err
 		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ticker.C:
+		// 本轮失败的消息已保存重试时间。批次之外还有到期消息时立即继续。
+		var next []time.Time
+		if err := p.db.WithContext(ctx).Model(&model.OutboxEvent{}).
+			Where("published_at IS NULL AND failed_at IS NULL").
+			Order("next_attempt_at").Limit(1).Pluck("next_attempt_at", &next).Error; err != nil {
+			p.logger.ErrorContext(ctx, "读取消息重试时间失败", "operation", "outbox_schedule", "err", err)
+			return time.Time{}, err
 		}
-	}
+		if len(next) == 0 {
+			return time.Time{}, nil
+		}
+		return next[0], nil
+	})
+	return nil
 }
 
 func (p *Publisher) PublishBatch(ctx context.Context, limit int) error {
@@ -87,13 +94,14 @@ func (p *Publisher) PublishBatch(ctx context.Context, limit int) error {
 	}
 	// 先固定本轮 ID，再小批读取大字段；失败、退避及新插入事件都不会改写本轮集合。
 	var events []model.OutboxEvent
+	var persistErr error
 	for offset := 0; offset < len(ids); offset += payloadBatchSize {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		batch := ids[offset:min(offset+payloadBatchSize, len(ids))]
 		if err := p.db.WithContext(ctx).Omit("last_error").
-			Where("id IN ?", batch).Order("id ASC").Find(&events).Error; err != nil {
+			Where("id IN ? AND published_at IS NULL AND failed_at IS NULL AND next_attempt_at <= ?", batch, now).Order("id ASC").Find(&events).Error; err != nil {
 			return fmt.Errorf("读取待投递消息失败: %w", err)
 		}
 		for i := range events {
@@ -101,6 +109,7 @@ func (p *Publisher) PublishBatch(ctx context.Context, limit int) error {
 				return err
 			}
 			if err := p.publishOne(ctx, &events[i]); err != nil {
+				persistErr = err
 				p.logger.Error("投递 Outbox 消息失败",
 					"operation", "outbox_publish",
 					"event_id", events[i].EventID,
@@ -113,7 +122,7 @@ func (p *Publisher) PublishBatch(ctx context.Context, limit int) error {
 			events[i] = model.OutboxEvent{}
 		}
 	}
-	return nil
+	return persistErr
 }
 
 func (p *Publisher) publishOne(ctx context.Context, event *model.OutboxEvent) error {
@@ -149,7 +158,9 @@ func (p *Publisher) publishOne(ctx context.Context, event *model.OutboxEvent) er
 	}); updateErr != nil {
 		return fmt.Errorf("记录消息投递失败状态时发生错误: %v；原始错误: %w", updateErr, err)
 	}
-	return err
+	p.logger.ErrorContext(ctx, "投递 Outbox 消息失败", "operation", "outbox_publish",
+		"event_id", event.EventID, "aggregate_id", event.AggregateID, "attempt", attempts, "err", err)
+	return nil
 }
 
 // terminateJob 把仍处于待投递状态的任务收敛为失败，并调用业务收敛器更新关联的流水线运行或发布记录。
@@ -186,7 +197,6 @@ func (p *Publisher) terminateJob(ctx context.Context, tx *gorm.DB, jobID string,
 	}
 	return nil
 }
-
 
 func (p *Publisher) transportSubject(event *model.OutboxEvent) (string, error) {
 	if event.Subject == p.deadSubject || !strings.HasPrefix(event.Subject, task.LogicalSubjectPrefix+".") {

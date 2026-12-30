@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/netip"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,18 +12,23 @@ import (
 
 	"edo/internal/access"
 	"edo/internal/applifetime"
+	"edo/internal/database"
 	"edo/internal/domainproxy"
 	"edo/internal/model"
+	"edo/internal/realtime"
 	"edo/internal/secret"
 )
 
 type Controller struct {
 	*Service
+	events   *realtime.Bus
 	apply    func(context.Context, domainproxy.Config, domainproxy.Site, *domainproxy.Certificate, *model.Host, *secret.Manager) error
 	remove   func(context.Context, domainproxy.Config, domainproxy.Site, *model.Host, *secret.Manager) error
 	syncCert func(context.Context, domainproxy.SyncTarget, *domainproxy.Certificate, *model.Host, *secret.Manager, domainproxy.SyncCluster) error
 	issue    func(context.Context, domainproxy.Config, string, string, domainproxy.RecordProvider, string) (*domainproxy.Certificate, error)
 }
+
+func (c *Controller) ConfigureRealtime(bus *realtime.Bus) { c.events = bus }
 
 func NewController(s *Service, resolvers ...netip.AddrPort) *Controller {
 	issuer := domainproxy.NewIssuer(resolvers...)
@@ -33,36 +36,8 @@ func NewController(s *Service, resolvers ...netip.AddrPort) *Controller {
 }
 
 // 每条绑定独立领取，不在数据库事务中等待网络操作。进程中断后由超时租约恢复。
-func (c *Controller) Run(ctx context.Context) error {
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-	slots := make(chan struct{}, 4)
-	var workers sync.WaitGroup
-	defer workers.Wait()
-	for {
-		if free := cap(slots) - len(slots); free > 0 {
-			var ids []string
-			now := time.Now().UTC()
-			err := c.db.WithContext(ctx).Model(&model.ApplicationDomain{}).Where("next_attempt <= ? AND (claim_until IS NULL OR claim_until <= ?)", now, now).Order("next_attempt, id").Limit(free).Pluck("uuid", &ids).Error
-			if err != nil && ctx.Err() == nil {
-				slog.ErrorContext(ctx, "读取待处理应用域名失败", "err", err)
-			}
-			for _, id := range ids {
-				slots <- struct{}{}
-				workers.Go(func() {
-					defer func() { <-slots }()
-					if err := c.process(ctx, id); err != nil && ctx.Err() == nil {
-						slog.ErrorContext(ctx, "处理应用域名失败", "binding_id", id, "err", err)
-					}
-				})
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ticker.C:
-		}
-	}
+func (c *Controller) Run(ctx context.Context, wake database.QueueSignal) error {
+	return c.runScheduled(ctx, wake, &model.ApplicationDomain{}, "domain_binding", 4, c.process)
 }
 
 func (s *Service) checkpoint(ctx context.Context, b *model.ApplicationDomain, values map[string]any) error {
@@ -90,13 +65,22 @@ func (c *Controller) process(parent context.Context, id string) error {
 	if err := db.Take(&b, "uuid = ? AND claim = ?", id, token).Error; err != nil {
 		return err
 	}
+	notify := func() {
+		scope := database.DepartmentScope{ProjectID: b.ProjectID, DepartmentID: b.DepartmentID}
+		c.events.Changed(database.WithDepartmentScope(parent, scope), "application_domains", b.ApplicationID)
+	}
+	status, message := b.Status, b.Message
 	releasing := b.Status == "releasing"
 	delay, err := c.reconcile(ctx, &b)
 	finish, stop := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 	defer stop()
 	q := c.db.WithContext(finish).Where("uuid = ? AND claim = ?", id, token)
 	if releasing && err == nil {
-		return q.Delete(&model.ApplicationDomain{}).Error
+		result := q.Delete(&model.ApplicationDomain{})
+		if result.Error == nil && result.RowsAffected > 0 {
+			notify()
+		}
+		return result.Error
 	}
 	if err != nil {
 		b.Message = RegistrationError(err)
@@ -122,6 +106,9 @@ func (c *Controller) process(parent context.Context, id string) error {
 	}
 	if done.RowsAffected == 0 {
 		return errors.Join(err, c.checkpoint(finish, &b, map[string]any{"claim": "", "claim_until": nil}))
+	}
+	if b.Status != status || b.Message != message {
+		notify()
 	}
 	return err
 }

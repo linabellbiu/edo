@@ -1,3 +1,4 @@
+import {infrastructureEvents} from './infraRealtimeHarness.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
@@ -26,12 +27,13 @@ function harness({permissions=codes,api={},value=host()}={}){
   const props=vue.reactive({open:false,host:value})
   const defaults={listK3sUninstallTargets:async()=>[target()],listK3sInstallations:async()=>[],previewK3sUninstallPlan:async()=>plan({expires_at:new Date(time.now+300_000).toISOString()}),startK3sUninstallation:async()=>task(),getK3sInstallation:async id=>task({id,status:'running'})}
   const methods=Object.fromEntries(Object.entries(defaults).map(([name,fn])=>[name,async(...args)=>{requests.push({name,args});return (api[name]??fn)(...args)}]))
+  const realtime=infrastructureEvents()
   const h=componentHarness('../src/components/K3sUninstallDrawer.vue',{
-    props,modules:{vue:{...vue,onMounted:fn=>mounts.push(fn),onBeforeUnmount:fn=>unmounts.push(fn)},'@/stores/auth':{useAuthStore:()=>auth},'@/api/k3s':methods,'@/utils/k3sProvision':helpers,'@/utils/k3sUninstall':uninstall,'@/utils/time':{formatDateTime:String}},
+    props,modules:{...realtime.modules,vue:{...vue,onMounted:fn=>mounts.push(fn),onBeforeUnmount:fn=>unmounts.push(fn)},'@/stores/auth':{useAuthStore:()=>auth},'@/api/k3s':methods,'@/utils/k3sProvision':helpers,'@/utils/k3sUninstall':uninstall,'@/utils/time':{formatDateTime:String}},
     globals:{Date:{now:()=>time.now,parse:Date.parse},localStorage:{getItem:()=>storage.project},window:{addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:(name,fn)=>{if(listeners.get(name)===fn)listeners.delete(name)}},setInterval:fn=>{clocks.push(fn);return clocks.length},clearInterval(){},setTimeout:(fn,delay)=>{const item={fn,delay,cancelled:false};timers.push(item);return timers.length},clearTimeout:id=>{if(timers[id-1])timers[id-1].cancelled=true}},
   })
   mounts.forEach(fn=>fn())
-  return {...h,props,auth,requests,timers,clocks,listeners,storage,time,granted,async open(){props.open=true;await settle()},async ready(){await settle()},async preview(){await this.ready();await h.state.preview();await settle()},async close(){h.state.close();props.open=false;await settle()},async advance(ms){time.now+=ms;clocks.forEach(fn=>fn());await settle()},stop(){unmounts.forEach(fn=>fn());h.stop()}}
+  return {...h,realtime,props,auth,requests,timers,clocks,listeners,storage,time,granted,async open(){props.open=true;await settle()},async ready(){await settle()},async preview(){await this.ready();await h.state.preview();await settle()},async close(){h.state.close();props.open=false;await settle()},async advance(ms){time.now+=ms;clocks.forEach(fn=>fn());await settle()},stop(){unmounts.forEach(fn=>fn());h.stop()}}
 }
 
 test('独立卸载权限加cluster.read即可使用，不要求创建/加入/cluster.execute，缺一项不能读取或提交',async()=>{
@@ -162,9 +164,18 @@ test('重新打开即从准确主机历史识别保留锁，未派发guard失败
   try{await h2.open();await h2.preview();h2.state.confirmation.value='我已确认卸载';await h2.state.execute();await h2.state.refreshInstallation();assert.equal(h2.state.hostLocked.value,false);h2.state.configureAgain();assert.equal(h2.state.installation.value,undefined)}finally{h2.stop()}
 })
 
-test('进度失败有界退避并可恢复，错任务目标不替换，关闭与卸载释放轮询/请求',async()=>{
+test('卸载进度仅在收到目标事件后恢复，错任务目标不替换，关闭释放订阅和请求',async()=>{
   let fail=true;const h=harness({api:{getK3sInstallation:async()=>{if(fail)throw new Error('进度暂不可用');return task({status:'running'})}}})
-  try{await h.open();await h.preview();h.state.confirmation.value='我已确认卸载';await h.state.execute();for(const delay of [5000,10000,20000,30000,30000]){await h.state.refreshInstallation();assert.equal(h.timers.at(-1).delay,delay);assert.equal(h.state.installation.value.status,'pending')}fail=false;await h.state.refreshInstallation();assert.equal(h.state.pollError.value,'');assert.equal(h.timers.at(-1).delay,1500);await h.close();assert.equal(h.requests.filter(r=>r.name==='getK3sInstallation').at(-1).args[1].aborted,true);assert.equal(h.timers.at(-1).cancelled,true)}finally{h.stop()}
+  try{
+    await h.open();await h.preview();h.state.confirmation.value='我已确认卸载';await h.state.execute();await settle()
+    const reads=()=>h.requests.filter(r=>r.name==='getK3sInstallation')
+    assert.equal(h.state.pollError.value,'进度暂不可用');assert.equal(h.state.installation.value.status,'pending')
+    await h.advance(60_000);h.realtime.change('k3s_installations','other');await settle();assert.equal(reads().length,1)
+    fail=false;h.realtime.change('k3s_installations',task().id);await settle()
+    assert.equal(h.state.pollError.value,'');assert.equal(h.state.installation.value.status,'running')
+    assert.equal(reads().length,2);assert.equal(h.timers.length,0)
+    await h.close();assert.equal(reads().at(-1).args[1].aborted,true);assert.equal(h.realtime.subscribers.size,0)
+  }finally{h.stop()}
   const wrong=harness({api:{getK3sInstallation:async()=>task({uninstall:summary({source_installation_id:'other'})})}});try{await wrong.open();await wrong.preview();wrong.state.confirmation.value='我已确认卸载';await wrong.state.execute();await wrong.state.refreshInstallation();assert.match(wrong.state.pollError.value,/目标信息发生变化/);assert.equal(wrong.state.installation.value.uninstall.source_installation_id,'source-a')}finally{wrong.stop()}
 })
 

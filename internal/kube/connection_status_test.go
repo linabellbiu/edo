@@ -416,8 +416,17 @@ func TestConnectionStatusesDiscardOldConfigurationResult(t *testing.T) {
 
 func TestConnectionStatusesManualRefreshRechecksWithoutDuplicateRequests(t *testing.T) {
 	f := newRBACFixture(t)
+	var events atomic.Int32
+	f.service.ConfigureRealtime(rbacEvents(func(_ context.Context, resource, id string) {
+		if resource == "clusters" && id == f.cluster.ID {
+			events.Add(1)
+		}
+	}))
 	f.service.refreshConnectionMonitoring(context.Background())
 	waitForCachedConnection(t, f, f.adminCtx, "connected")
+	if events.Load() != 1 {
+		t.Fatal("首次确认连接后没有推送状态")
+	}
 	before := f.peer.requests.Load()
 	values, err := f.service.connectionStatuses(f.adminCtx, nil, true, true)
 	if err != nil || values[0].Status != "connected" || f.peer.requests.Load() != before {
@@ -445,6 +454,9 @@ func TestConnectionStatusesManualRefreshRechecksWithoutDuplicateRequests(t *test
 	waitForCachedConnection(t, f, f.adminCtx, "connected")
 	if f.peer.requests.Load() != before+1 {
 		t.Fatal("刷新应产生一次真实请求")
+	}
+	if events.Load() != 2 {
+		t.Fatal("排队的手动检测完成后即使结果未变也应推送一次")
 	}
 }
 

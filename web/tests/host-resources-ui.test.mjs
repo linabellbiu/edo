@@ -28,12 +28,12 @@ function summary({ host = createHostsPreviewData().hosts[1], codes = ['cluster.r
   return { state, props, auth, requests, async resolve(index, value = record()) { requests[index].resolve(value); await flush() }, async reject(index) { requests[index].reject(new Error('内部连接详情不得进入UI')); await flush() }, stop() { if (stopped) return; stopped = true; cleanups.forEach(callback => callback()); scope.stop() } }
 }
 
-function hostView(codes, query = {}) {
+function hostView(codes, query = {}, refreshHostTopologies = () => {}) {
   const data = createHostsPreviewData(), adapter = createHostsPreviewAdapter(data)
   const get = (url, config = {}) => adapter({ method: 'get', url, ...config })
   const infrastructure = loadFrontend('../src/api/infrastructure.ts', { '@/api/client': { __esModule: true, default: { get } } })
   const list = loadFrontend('../src/utils/resourceList.ts', { vue, 'vue-i18n': { useI18n: () => ({ t: key => key }) } })
-  return componentHarness('../src/views/HostView.vue', { codes, query, api: { get }, modules: { '@/api/infrastructure': infrastructure, '@/utils/resourceList': list, '@/utils/infrastructureRelations': loadFrontend('../src/utils/infrastructureRelations.ts'), '@/utils/time': loadFrontend('../src/utils/time.ts') } })
+  return componentHarness('../src/views/HostView.vue', { codes, query, api: { get }, modules: { '@/api/kubernetesTopology': { refreshHostTopologies }, '@/api/infrastructure': infrastructure, '@/utils/resourceList': list, '@/utils/infrastructureRelations': loadFrontend('../src/utils/infrastructureRelations.ts'), '@/utils/time': loadFrontend('../src/utils/time.ts') } })
 }
 
 async function renderSummary(resource, { allowed = true, active = true } = {}) {
@@ -244,6 +244,16 @@ test('读取成功但state不可用也渲染重试入口；无权限或停用不
   assert.equal((html.match(/<strong>—<\/strong>/g) || []).length, 3)
   assert.doesNotMatch(await renderSummary(unavailable, { allowed: false }), />重试<\/button>/)
   assert.doesNotMatch(await renderSummary(unavailable, { active: false }), />重试<\/button>/)
+})
+
+test('主机工具栏手动刷新会读取节点角色，后台清单同步不会额外读取', async t => {
+  let reads = 0
+  const h = hostView(['cluster.read', 'kubernetes.node.read'], {}, () => reads++)
+  t.after(h.stop)
+  await h.state.refresh()
+  assert.equal(reads, 0)
+  await h.state.refreshFromToolbar()
+  assert.equal(reads, 1)
 })
 
 test('HostView Docker图标精确打开所属运行时，不跳到集群且保留现有查询', async t => {

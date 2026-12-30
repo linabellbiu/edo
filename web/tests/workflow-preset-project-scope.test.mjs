@@ -15,7 +15,8 @@ async function harness({ codes = permissions, project = 'project-a', selected = 
   const props = vue.reactive({ open: true, canCreate, canExecute })
   const storage = { selected }, localStorage = { getItem: key => key === 'edo.project' ? storage.selected : null }
   const timers = new Map(); let timerID = 0
-  const window = new EventTarget()
+  const window = new EventTarget(), document = new EventTarget()
+  let subscriber
   window.setTimeout = callback => { const id = ++timerID; timers.set(id, callback); return id }
   window.clearTimeout = id => timers.delete(id)
   const client = Object.fromEntries(['get', 'post'].map(method => [method, async (path, bodyOrOptions, options) => {
@@ -26,17 +27,22 @@ async function harness({ codes = permissions, project = 'project-a', selected = 
     return { data: path === '/workflow-presets' ? { workflow_presets: structuredClone(presets) } : path === '/workflow-runtime-versions' ? { runtime_versions: [runtime(request.options.params.language)] } : path === '/workflow-runtime-versions/prepare' ? runtime(request.body.language, { preparation_status: 'preparing' }) : { workflow_template: { id: 'template-new', project_id: request.options.headers['X-EDO-Project-ID'] }, valid: true, issues: [] } }
   }]))
   const component = loadFrontend('../src/components/WorkflowPresetModal.vue', {
-    vue: { ...vue, onMounted: fn => mounted.push(fn), onBeforeUnmount: fn => unmounts.push(fn) },
+    vue: { ...vue, onMounted: fn => mounted.push(fn), onBeforeUnmount: fn => unmounts.push(fn), onActivated() {}, onDeactivated() {} },
+    '@/utils/deliveryEvents': {subscribeDeliveryEvents: listener => {
+      subscriber = listener
+      listener.initial()
+      return () => {subscriber = undefined}
+    }},
     'vue-i18n': { useI18n: () => ({ t: (key, args) => args ? `${key}:${JSON.stringify(args)}` : key }) },
     'ant-design-vue': { message: Object.fromEntries(['success', 'error'].map(kind => [kind, text => notifications.push({ kind, text })])) },
     '@/stores/auth': { useAuthStore: () => auth }, '@/api/client': { __esModule: true, default: client }, '@/api/resources': { apiErrorMessage: () => '当前项目操作失败' },
-  }, { localStorage, window }).default
+  }, { localStorage, window, document }).default
   const scope = vue.effectScope(); let state, stopped = false
   scope.run(() => { state = component.setup(props, { expose() {}, emit: (name, ...args) => { events.push({ name, args }); if (name === 'update:open') props.open = args[0] } }) })
   mounted.forEach(fn => fn()); await settle()
   const stop = () => { if (stopped) return; stopped = true; unmounts.forEach(fn => fn()); scope.stop() }
-  const tickTimer = async () => { const next = timers.entries().next().value; assert.ok(next, '应有待执行的运行时轮询'); timers.delete(next[0]); next[1](); await settle() }
-  return { state, props, auth, storage, window, timers, requests, notifications, events, stop, tickTimer }
+  const changed = id => subscriber.event({type:'changed',resources:['workflow_runtime'],changes:[{resource:'workflow_runtime',id}]})
+  return { state, props, auth, storage, window, document, timers, requests, notifications, events, stop, changed, get subscriber(){ return subscriber } }
 }
 
 const writes = h => h.requests.filter(request => request.method === 'post')
@@ -117,27 +123,57 @@ test('运行时下载禁止重复提交且固定项目，切换后不更新结�
   assert.deepEqual(h.state.runtimeVersions.value, []); assert.equal(h.timers.size, 0); assert.deepEqual(h.notifications, [])
 })
 
-test('轮询响应返回后再次核对项目，旧项目采样不进入新范围或显示下载成功', async t => {
+test('变更响应返回后再次核对项目，旧项目采样不进入新范围或显示下载成功', async t => {
   const poll = deferred(); let runtimeReads = 0
   const h = await harness({ get: request => request.path === '/workflow-runtime-versions' && ++runtimeReads > 1 ? poll.promise : undefined }); t.after(h.stop)
-  h.state.selectCategory('go'); await settle(); await h.state.prepareSelectedRuntime(); await h.tickTimer()
+  h.state.selectCategory('go'); await settle(); await h.state.prepareSelectedRuntime(); h.changed('go:1.26'); await settle()
   const request = h.requests.at(-1); assert.equal(request.path, '/workflow-runtime-versions'); assert.equal(request.options.headers['X-EDO-Project-ID'], 'project-a')
   await changeProject(h, 'project-b'); assert.equal(request.options.signal.aborted, true)
   poll.resolve({ data: { runtime_versions: [runtime('go', { installed: true })] } }); await settle()
   assert.deepEqual(h.state.runtimeVersions.value, []); assert.deepEqual(h.notifications, []); assert.equal(h.timers.size, 0)
 })
 
-test('切换版本立即取消上一轮等待与请求，只为所选版本保留轮询', async t => {
+test('切换版本只响应所选语言版本，空闲无请求，隐藏时合并更新且切回非语言预设取消订阅', async t => {
   const h = await harness({ get: request => request.path === '/workflow-runtime-versions' ? { data: { runtime_versions: [runtime('go', { preparation_status: 'preparing' }), runtime('go', { version: '1.25', recommended: false, preparation_status: 'preparing' })] } } : undefined }); t.after(h.stop)
-  h.state.selectCategory('go'); await settle(); assert.equal(h.timers.size, 1)
-  const firstTimer = [...h.timers.keys()][0]; h.state.selectedRuntimeVersion.value = '1.25'; await settle()
-  assert.equal(h.timers.has(firstTimer), false); assert.equal(h.timers.size, 1)
-  h.state.selectCategory('quickstart'); await settle(); assert.equal(h.timers.size, 0)
+  h.state.selectCategory('go'); await settle(); assert.equal(h.timers.size, 0)
+  h.state.selectedRuntimeVersion.value = '1.25'; await settle()
+  h.changed('go:1.26'); h.changed('nodejs:1.25'); await settle()
+  assert.equal(h.requests.length, 2)
+  h.document.hidden = true
+  h.changed('go:1.25'); h.changed('go:1.25'); await settle()
+  assert.equal(h.requests.length, 2)
+  h.document.hidden = false; h.document.dispatchEvent(new Event('visibilitychange')); await settle()
+  assert.equal(h.requests.length, 3)
+  assert.equal(h.state.selectedRuntimeVersion.value, '1.25')
+  h.subscriber.event({type:'resync'}); await settle()
+  assert.equal(h.requests.length, 4)
+  h.state.selectCategory('quickstart'); await settle()
+  assert.equal(h.timers.size, 0); assert.equal(h.subscriber,undefined)
 })
 
-test('卸载清理轮询和未完成请求，迟到成功不能创建导航或提示', async t => {
+test('先收到下载完成通知再收到提交回执时只校准一次，并展示准确结果', async t => {
+  const pending = deferred()
+  let downloaded = false
+  const h = await harness({
+    post: () => pending.promise,
+    get: request => request.path === '/workflow-runtime-versions' ? {data:{runtime_versions:[runtime('go',{installed:downloaded})]}} : undefined,
+  }); t.after(h.stop)
+  h.state.selectCategory('go'); await settle()
+  const request = h.state.prepareSelectedRuntime()
+  downloaded = true
+  h.changed('go:1.26'); h.changed('go:1.26')
+  assert.equal(h.requests.length, 3)
+  pending.resolve({data:runtime('go',{preparation_status:'preparing'})}); await request; await settle()
+  assert.equal(h.requests.length, 4); assert.equal(h.timers.size, 0)
+  assert.equal(h.state.selectedRuntime.value.installed, true)
+  assert.equal(h.notifications[0].kind, 'success')
+  h.changed('go:1.26'); await settle()
+  assert.equal(h.requests.length,4)
+})
+
+test('卸载清理订阅和未完成请求，迟到成功不能创建导航或提示', async t => {
   const pending = deferred(), h = await harness({ post: request => request.path === '/workflow-templates/from-preset' ? pending.promise : undefined }); t.after(h.stop)
-  h.state.selectCategory('go'); await settle(); await h.state.prepareSelectedRuntime(); assert.equal(h.timers.size, 1)
+  h.state.selectCategory('go'); await settle(); await h.state.prepareSelectedRuntime(); assert.ok(h.subscriber); assert.equal(h.timers.size, 0)
   h.state.selectCategory('quickstart'); h.state.selectedKey.value = 'empty'; const creation = h.state.confirm(); h.stop()
   assert.equal(h.timers.size, 0); assert.equal(writes(h).find(request => request.path === '/workflow-templates/from-preset').options.signal.aborted, true)
   pending.resolve({ data: { workflow_template: { id: 'old', project_id: 'project-a' } } }); await creation

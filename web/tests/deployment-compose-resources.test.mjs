@@ -5,6 +5,7 @@ import { compileScript, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as vue from 'vue'
 import * as compose from '../src/utils/composeRuntime.ts'
+import {infrastructureEvents} from './infraRealtimeHarness.mjs'
 
 const source = readFileSync(new URL('../src/components/DeploymentComposeResources.vue', import.meta.url), 'utf8')
 const { outputText } = ts.transpileModule(compileScript(parse(source).descriptor, { id: 'deployment-compose-resources' }).content, {
@@ -17,10 +18,12 @@ const runtime = (id = 'compose', containers = [{ id: 'container-a', name: 'api-1
 })
 function harness(t, permissions = ['deployment.read', 'cluster.read', 'terminal.open']) {
   const pending = [], warnings = [], destructors = []
+  const realtime = infrastructureEvents()
   const props = vue.reactive({ record: { id: 'compose' }, scopeKey: 'scope-a', projectId: 'project-a' })
   const auth = vue.reactive({ authorizationState: 'ready', user: { id: 'user-a', project_id: 'project-a', permissions }, canAny: values => values.some(value => auth.user.permissions.includes(value)) })
   const modules = {
-    vue: { ...vue, onBeforeUnmount: callback => destructors.push(callback) },
+    ...realtime.modules,
+    vue: { ...vue, onMounted: callback => callback(), onActivated() {}, onDeactivated() {}, onBeforeUnmount: callback => destructors.push(callback) },
     'vue-i18n': { useI18n: () => ({ t: key => key }) },
     'ant-design-vue': { message: { warning: value => warnings.push(value), error: value => warnings.push(value) } },
     '@/api/client': { __esModule: true, default: { get: (path, options) => new Promise((resolve, reject) => pending.push({ path, options, resolve: value => resolve({ data: { runtime: value } }), reject })) } },
@@ -33,8 +36,26 @@ function harness(t, permissions = ['deployment.read', 'cluster.read', 'terminal.
   const scope = vue.effectScope()
   const state = scope.run(() => module.exports.default.setup(props, { expose() {} }))
   t.after(() => { destructors.forEach(callback => callback()); scope.stop() })
-  return { state, props, auth, pending, warnings, destructors }
+  return { state, props, auth, pending, warnings, destructors, realtime }
 }
+
+test('Compose 运行状态只按当前实例变更或重连校准，等价记录不重读', async t => {
+  const h = harness(t)
+  h.pending[0].resolve(runtime()); await flush()
+  h.props.record = { ...h.props.record }
+  h.realtime.change('deployment_runtime', 'unrelated')
+  await flush()
+  assert.equal(h.pending.length, 1)
+  h.realtime.change('deployment_runtime', 'compose')
+  assert.equal(h.pending.length, 2)
+  h.realtime.reconnect()
+  h.realtime.change('deployment_runtime', 'compose')
+  assert.equal(h.pending.length, 2)
+  h.pending[1].resolve(runtime()); await flush()
+  assert.equal(h.pending.length, 3)
+  h.pending[2].resolve(runtime()); await flush()
+  assert.equal(h.pending.length, 3)
+})
 
 test('按准确部署与项目读取 Compose 服务镜像，替换记录后刷新实际状态', async t => {
   const h = harness(t)

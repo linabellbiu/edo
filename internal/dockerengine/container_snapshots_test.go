@@ -59,3 +59,15 @@ func TestContainerSnapshotUsesCurrentProjectConnectionAndPreservesFiltering(t *t
 		t.Fatalf("容器快照不遵守部门边界: %v", err)
 	}
 }
+
+func TestContainerListChangedIgnoresElapsedTime(t *testing.T) {
+	before := []Container{{ID: "running", State: "running", Status: "Up 5 seconds (healthy)"}, {ID: "failed", State: "exited", Status: "Exited (1) 5 seconds ago"}}
+	after := []Container{{ID: "failed", State: "exited", Status: "Exited (1) 2 hours ago"}, {ID: "running", State: "running", Status: "Up 2 hours (healthy)"}}
+	if containerListChanged(before, after) {
+		t.Fatal("相对时长和列表排序不应触发更新")
+	}
+	after[1].Status = "Up 2 hours (unhealthy)"
+	if !containerListChanged(before, after) {
+		t.Fatal("健康状态变化必须通知")
+	}
+}

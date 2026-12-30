@@ -9,6 +9,7 @@ import {
   applicationPodLogPath, deploymentType, readApplicationPods, readApplicationWorkload, workloadIdentity,
   type ApplicationPod, type ApplicationWorkload,
 } from '@/utils/applicationWorkload'
+import { useKubeResourceEvents } from '@/composables/useKubeResourceEvents'
 import SessionAction from './SessionAction.vue'
 import ContainerLogDrawer from './ContainerLogDrawer.vue'
 
@@ -29,7 +30,7 @@ const loading = ref(false), loadingPods = ref(false), podError = ref('')
 const stream = ref({open: false, path:'', title:''})
 const pendingWrite = shallowRef<KubeObject>()
 const waitingPods = ref(false)
-let retries = 0, timer: ReturnType<typeof setTimeout> | undefined
+let dirty = false, timer: ReturnType<typeof setTimeout> | undefined
 let request: AbortController | undefined, podsRequest: AbortController | undefined
 const stale = computed(() => detail.value?.stale || pods.value?.stale)
 const writable = computed(() => props.writable && !!detail.value && !pendingWrite.value && !detail.value.stale && !props.disabled)
@@ -50,23 +51,40 @@ function saved(updated?: KubeObject) {
   emit('saved')
 }
 
-function retrySync() {
-  clearTimeout(timer)
-  if (!detail.value || retries >= 12 || !pendingWrite.value && !waitingPods.value) return
-  retries++
+// 只在写回后等待快照追上时订阅。合并部署及副本切换事件，在途读取结束后补读一次。
+const waiting = () => !!detail.value && (!!pendingWrite.value || waitingPods.value)
+function flush() {
+  if (!dirty || !waiting() || loading.value || loadingPods.value || timer !== undefined || document.hidden) return
   timer = setTimeout(() => {
-    if (document.hidden) retrySync()
-    else refresh()
-  }, 5000)
+    timer = undefined
+    if (waiting() && !document.hidden && !loading.value && !loadingPods.value) refresh()
+  }, 180)
 }
+useKubeResourceEvents({
+  scope: () => waiting() ? JSON.stringify([props.project, workloadIdentity(props.record)]) : '',
+  cluster: () => props.record.runtime_id,
+  namespaces: () => [props.record.namespace],
+  project: () => props.project,
+  matches: event => {
+    if (!('resource' in event) || !event.resource) return true
+    if ('namespace' in event && event.namespace !== props.record.namespace) return false
+    if (event.resource === 'deployments') return !('name' in event) || event.name === props.record.workload_name
+    return waitingPods.value && (event.resource === 'replicasets' || event.resource === 'pods')
+  },
+  refresh: () => { dirty = true; flush() },
+})
 function refresh() {
+  dirty = false
   clearTimeout(timer)
+  timer = undefined
   if (pendingWrite.value) void loadWorkload()
   else void loadPods()
 }
 
 function close() {
+  dirty = false
   clearTimeout(timer)
+  timer = undefined
   request?.abort()
   podsRequest?.abort()
   detail.value = pods.value = undefined
@@ -84,7 +102,6 @@ onBeforeUnmount(close)
 async function open() {
   if (loading.value || detail.value || props.disabled) return
   if (!workloadIdentity(props.record) || !props.project) { message.warning(t('k8s.appPodUnavailable')); return }
-  retries = 0
   if (!pendingWrite.value && !waitingPods.value) void loadPods()
   await loadWorkload()
 }
@@ -102,7 +119,6 @@ async function loadWorkload() {
     if (saved && (result.stale || (current.resourceVersion !== saved.metadata.resourceVersion &&
         !(Number.isSafeInteger(current.generation) && current.generation >= saved.metadata.generation)))) {
       detail.value = {object:saved}
-      retrySync()
       return
     }
     pendingWrite.value = undefined
@@ -112,10 +128,9 @@ async function loadWorkload() {
     if (controller.signal.aborted) return
     if (pendingWrite.value && kubeSnapshotPending(err)) {
       detail.value = {object:pendingWrite.value}
-      retrySync()
     } else { close(); message.warning(errorText(err)) }
   } finally {
-    if (request === controller) loading.value = false
+    if (request === controller) { loading.value = false; flush() }
   }
 }
 
@@ -131,7 +146,6 @@ async function loadPods() {
     pods.value = result
     if (waitingPods.value) {
       waitingPods.value = !result.items.some(item => item.current) && detail.value?.object.spec?.replicas !== 0
-      if (result.state === 'ok' || result.state === 'pending') retrySync()
     }
     if (result.state === 'pods_unavailable') podError.value = t('k8s.unavailable')
     else if (result.state === 'partial') podError.value = t('k8s.relatedPartial')
@@ -139,10 +153,9 @@ async function loadPods() {
   } catch (err) {
     if (!controller.signal.aborted) {
       podError.value = errorText(err)
-      if (kubeSnapshotPending(err)) retrySync()
     }
   } finally {
-    if (podsRequest === controller) loadingPods.value = false
+    if (podsRequest === controller) { loadingPods.value = false; flush() }
   }
 }
 

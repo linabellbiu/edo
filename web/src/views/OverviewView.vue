@@ -5,6 +5,7 @@ import { RefreshCw } from 'lucide-vue-next'
 
 import PageToolbar from '@/components/PageToolbar.vue'
 import ProjectDeliveryOverview from '@/components/ProjectDeliveryOverview.vue'
+import { observeChanges } from '@/utils/deliveryEvents'
 import { useSystemStore } from '@/stores/system'
 
 const system = useSystemStore()
@@ -12,7 +13,7 @@ const overview = ref<InstanceType<typeof ProjectDeliveryOverview>>()
 const { t } = useI18n()
 const manualRefreshing = ref(false)
 const history = ref<Array<number | null>>([])
-let timer = 0
+let unsubscribe: (() => void) | undefined
 let disposed = false
 
 const checkKeys = ['database', 'redis', 'nats', 'builder'] as const
@@ -64,10 +65,9 @@ async function refresh(manual = false) {
 }
 
 onMounted(() => {
-  void refresh()
-  timer = window.setInterval(() => void refresh(), 15_000)
+  unsubscribe = observeChanges(['health'], refresh)
 })
-onBeforeUnmount(() => { disposed = true; window.clearInterval(timer) })
+onBeforeUnmount(() => { disposed = true; unsubscribe?.() })
 </script>
 
 <template>
@@ -87,7 +87,7 @@ onBeforeUnmount(() => { disposed = true; window.clearInterval(timer) })
         <a-tag :color="healthStatus.color">{{ t(healthStatus.label) }}</a-tag>
         <span v-for="card in cards" :key="card.key">{{ card.label }} <b>{{ card.value }}</b></span>
         <span>构建器 <b>{{ system.ready?.checks?.builder === 'ok' ? '正常' : system.ready?.checks?.builder === 'unavailable' ? '不可用' : '—' }}</b></span>
-        <span>每 15 秒检查一次，保留最近 24 次</span>
+        <span>状态变化时更新，保留最近 24 次记录</span>
       </div>
       <div class="trend-chart">
         <div v-for="line in 5" :key="line" class="grid-line" :style="{ top: `${chartY(100 - line * 20)}%` }"><span>{{ 100 - line * 20 }}%</span></div>

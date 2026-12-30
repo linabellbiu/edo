@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"edo/internal/database"
 	"edo/internal/hostcredential"
 	"edo/internal/kube"
 	"edo/internal/model"
@@ -203,7 +204,9 @@ func TestInstallationWorkerRunsIndependentHostsWithinConfiguredConcurrency(t *te
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- f.service.Run(ctx) }()
+	queues := database.NewQueueEvents()
+	queues.WakeAll()
+	go func() { done <- f.service.Run(ctx, queues) }()
 	defer func() { cancel(); <-done }()
 	seen := map[string]bool{}
 	for len(seen) != 2 {
@@ -300,7 +303,9 @@ func TestK3dRecoveryDoesNotBlockIndependentPendingInstallation(t *testing.T) {
 	f.service.WithTransport(transport).WithConcurrency(1)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- f.service.Run(ctx) }()
+	queues := database.NewQueueEvents()
+	queues.WakeAll()
+	go func() { done <- f.service.Run(ctx, queues) }()
 	defer func() { close(transport.release); cancel(); <-done }()
 	for _, signal := range []chan struct{}{transport.cleanupStarted, transport.installStarted} {
 		select {

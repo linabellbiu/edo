@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
+import { subscribeHostEvents } from '@/composables/useHostEvents'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { ChevronDown, ChevronRight, FileText, LayoutGrid, RefreshCw, Server, TerminalSquare } from 'lucide-vue-next'
@@ -33,13 +34,9 @@ const terminal = ref({ open: false, title: '', path: '' })
 const containerLogs = ref({ open: false, title: '', path: '' })
 const expandedHosts = ref<Record<string, boolean>>({})
 const legacyExpanded = ref(true)
-let statusTimer: number | undefined
+let stopEvents: (() => void) | undefined
 let statusRefreshing = false
 let statusErrorShown = false
-let lastStatusRefreshAt = 0
-
-const statusPollInterval = 5000
-const statusRefreshDeduplicationWindow = 1000
 
 type RuntimeCapabilityKind = 'docker' | 'kubernetes'
 type RuntimeCapability = HostCapability & { kind: RuntimeCapabilityKind }
@@ -95,13 +92,11 @@ async function refresh() {
   }
 }
 
-async function refreshStatuses() {
-  const now = Date.now()
-  if (document.hidden || loading.value || statusRefreshing || now - lastStatusRefreshAt < statusRefreshDeduplicationWindow) return
+async function refreshStatuses(includeResources = false) {
+  if (document.hidden || loading.value || statusRefreshing) return
   statusRefreshing = true
-  lastStatusRefreshAt = now
   try {
-    const merged = mergeHostStatuses(hosts.value, await listHostStatuses())
+    const merged = includeResources ? await listHosts() : mergeHostStatuses(hosts.value, await listHostStatuses())
     if (!merged) {
       await refresh()
       return
@@ -116,8 +111,9 @@ async function refreshStatuses() {
   }
 }
 
-function refreshVisibleStatuses() {
-  if (!document.hidden) void refreshStatuses()
+async function refreshClusterStatuses() {
+  try { clusters.value = await getResources('/kubernetes/clusters', 'clusters') }
+  catch (error) { message.error(apiErrorMessage(error)) }
 }
 
 function choose(node: string) {
@@ -192,22 +188,21 @@ watch(selectedNode, () => {
   if (hostForSelectedRuntime.value) expandedHosts.value[hostForSelectedRuntime.value.id] = true
 })
 
-onMounted(() => {
-  lastStatusRefreshAt = Date.now()
-  statusTimer = window.setInterval(refreshVisibleStatuses, statusPollInterval)
-  document.addEventListener('visibilitychange', refreshVisibleStatuses)
-  window.addEventListener('focus', refreshVisibleStatuses)
-  void (async () => {
-    await refresh()
-    if (selectedDockerID.value || selectedClusterID.value) await loadRuntime()
-  })()
-})
-
-onBeforeUnmount(() => {
-  if (statusTimer !== undefined) window.clearInterval(statusTimer)
-  document.removeEventListener('visibilitychange', refreshVisibleStatuses)
-  window.removeEventListener('focus', refreshVisibleStatuses)
-})
+function connectHostEvents() {
+  stopEvents ??= subscribeHostEvents({
+    initial: async () => {
+      await refresh()
+      if (selectedDockerID.value || selectedClusterID.value) await loadRuntime()
+    },
+    blocked: () => loading.value || !auth.canAny(['cluster.read']),
+    hosts: refreshStatuses,
+    clusters: refreshClusterStatuses,
+  })
+}
+onMounted(connectHostEvents)
+onActivated(connectHostEvents)
+onDeactivated(() => { stopEvents?.(); stopEvents = undefined })
+onBeforeUnmount(() => stopEvents?.())
 </script>
 
 <template>

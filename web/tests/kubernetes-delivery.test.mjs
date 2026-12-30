@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import * as vue from 'vue'
-import {componentHarness} from './acceptanceHarness.mjs'
+import {componentHarness,loadFrontend} from './acceptanceHarness.mjs'
 
 const resolve=async()=>{await vue.nextTick();await new Promise(done=>setImmediate(done));await vue.nextTick()}
 function drawer(t,{write=true,stale=false,get,rollouts=false}={}){
@@ -9,9 +9,17 @@ function drawer(t,{write=true,stale=false,get,rollouts=false}={}){
  const auth=vue.reactive({user:{id:'user',project_id:'project',permissions:[code+'.read',...(write?[code+'.update']:[])]},canAny(codes){return codes.some(code=>this.user.permissions.includes(code))}})
  const item={metadata:{name:'release',namespace:'team',uid:'uid',resourceVersion:'12',generation:2},phase:'Ready',current:true,canChange:true}
  const props=vue.reactive({clusters:[{name:'集群',id:'cluster'}],scopes:[{cluster:'cluster',namespaces:['team']}],catalogs:{}})
- const h=componentHarness('../src/components/KubeDeliveryDrawer.vue',{props,api:{get:get||(()=>({data:{items:[item]},headers:{stale}})),post:()=>({data:{preview:true}}),patch:()=>({data:{preview:false}})},modules:{'@/stores/auth':{useAuthStore:()=>auth},'@/api/kubernetes':{readKubeSnapshotMeta:headers=>headers||{}}},globals:{setInterval:()=>1,clearInterval(){},document:{hidden:false},localStorage:{getItem:()=>auth.user.project_id}}})
+ const sessions=[],document=new EventTarget()
+ const events=loadFrontend('../src/composables/useKubeResourceEvents.ts',{vue,'@/api/kubernetes':{
+  KubeWatchError:class extends Error {},
+  streamKubeEvents:(cluster,namespaces,project,signal,notify,resource)=>{
+   sessions.push({cluster,namespaces,project,signal,notify,resource})
+   notify({type:'ready'});return new Promise(()=>{})
+  },
+ }},{document})
+ const h=componentHarness('../src/components/KubeDeliveryDrawer.vue',{props,api:{get:get||(()=>({data:{items:[item]},headers:{stale}})),post:()=>({data:{preview:true}}),patch:()=>({data:{preview:false}})},modules:{'@/composables/useKubeResourceEvents':events,'@/stores/auth':{useAuthStore:()=>auth},'@/api/kubernetes':{readKubeSnapshotMeta:headers=>headers||{}}},globals:{setInterval:()=>1,clearInterval(){},document:{hidden:false},localStorage:{getItem:()=>auth.user.project_id}}})
  t.after(h.stop)
- return {...h,auth,props}
+ return {...h,auth,props,sessions,document}
 }
 test('Chart 变更由预检结果锁定目标和版本，用户确认后只写入一次',async t=>{
  const h=drawer(t);await resolve()
@@ -53,4 +61,27 @@ test('切换命名空间后丢弃旧 Rollout 请求',async t=>{
  finish({data:{items:[{metadata:{uid:'old'}}]}});await resolve()
  assert.deepEqual(h.state.results.value.map(row=>row.metadata.uid),['new'])
  assert.equal(h.requests[0].path,'/deployments/clusters/cluster/rollouts')
+ assert.equal(h.sessions[0].signal.aborted,true)
+ assert.deepEqual(h.sessions[1].namespaces,['other'])
+ assert.equal(h.sessions[1].resource,'rollouts')
+ h.sessions[0].notify({type:'reset'});await resolve()
+ assert.equal(h.requests.length,2)
+})
+
+test('Helm 订阅忽略心跳，预检期间不覆盖确认内容，取消后仅补读一次',async t=>{
+ const h=drawer(t);await resolve()
+ const first=h.sessions[0]
+ assert.deepEqual([first.cluster,first.namespaces,first.project,first.resource],['cluster',['team'],'project','helmreleases'])
+ first.notify({type:'ping'});await resolve();assert.equal(h.requests.length,1)
+ h.state.selectedUID.value='uid';h.state.version.value='2.0.0'
+ await h.state.change('version')
+ first.notify({type:'reset'});first.notify({type:'reset'});await resolve()
+ assert.equal(h.requests.length,2);assert.equal(h.state.preview.value.body.version,'2.0.0')
+ h.state.preview.value=undefined;await resolve()
+ assert.equal(h.requests.length,3)
+ h.document.hidden=true;h.document.dispatchEvent(new Event('visibilitychange'))
+ assert.equal(first.signal.aborted,true)
+ h.document.hidden=false;h.document.dispatchEvent(new Event('visibilitychange'));await resolve()
+ assert.equal(h.sessions.length,2);assert.equal(h.requests.length,4)
+ h.stop();assert.equal(h.sessions[1].signal.aborted,true)
 })

@@ -121,7 +121,7 @@ func TestKubernetesConnectionStatusesHTTPPermissionsScopeAndRefresh(t *testing.T
 	monitorDone := make(chan struct{})
 	go func() {
 		defer close(monitorDone)
-		_ = kubernetesService.RunConnectionMonitoring(monitorCtx)
+		_ = kubernetesService.RunConnectionMonitoring(monitorCtx, nil)
 	}()
 	defer func() {
 		stopMonitor()

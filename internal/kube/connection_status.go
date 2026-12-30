@@ -49,7 +49,7 @@ type connectionStatusEntry struct {
 	failures   int
 	gitVersion string
 	checking   bool
-	requested  bool
+	requested  bool // 手动检测直到结果回填前保持标记，包括排队和复用中的检测。
 	stalled    bool
 	startedAt  time.Time
 	sequence   uint64
@@ -127,6 +127,8 @@ func (g *connectionCheckGate) activeCount() int {
 type connectionStatusCache struct {
 	mu             sync.Mutex
 	monitoring     bool
+	monitorWake    database.QueueSignal
+	inventoryWake  database.QueueSignal
 	entries        map[string]*connectionStatusEntry
 	monitorEntries map[string]*connectionStatusEntry
 	subjectRetries map[string]time.Time
@@ -447,6 +449,9 @@ func (s *Service) cachedConnectionStatus(ctx context.Context, cluster *model.Kub
 			cache.abandonCheck(entry, now)
 		}
 		refreshAllowed := refresh && (entry.value.CheckedAt == nil || now.Sub(*entry.value.CheckedAt) >= 2*time.Second)
+		if entry.checking && refresh {
+			entry.requested = true
+		}
 		if entry.checking || !entry.requested && !refreshAllowed && entry.value.ExpiresAt != nil && now.Before(*entry.value.ExpiresAt) {
 			return entry.status()
 		}
@@ -465,6 +470,9 @@ func (s *Service) cachedConnectionStatus(ctx context.Context, cluster *model.Kub
 	lease := cache.checks.acquire()
 	if lease == nil {
 		entry.requested = entry.requested || refresh
+		if refresh {
+			cache.monitorWake.Wake()
+		}
 		if !entry.stalled && entry.value.CheckedAt == nil {
 			entry.value = ConnectionStatus{ClusterID: cluster.ID, Status: "checking", Reason: "queued", Message: "等待检查连接", CheckedAt: entry.value.CheckedAt}
 		}
@@ -488,7 +496,8 @@ func (s *Service) cachedConnectionStatus(ctx context.Context, cluster *model.Kub
 	if !entry.stalled && entry.value.CheckedAt == nil {
 		entry.value = ConnectionStatus{ClusterID: cluster.ID, Status: "checking", Reason: "checking", Message: "正在检查连接", CheckedAt: entry.value.CheckedAt}
 	}
-	entry.cancel, entry.checking, entry.requested, entry.startedAt, entry.lease = cancel, true, false, now, lease
+	entry.cancel, entry.checking, entry.startedAt, entry.lease = cancel, true, now, lease
+	entry.requested = entry.requested || refresh
 	clusterSnapshot := *cluster
 	authorizationSnapshot := cloneClusterAuthorization(authorization)
 	go func() {
@@ -500,8 +509,18 @@ func (s *Service) cachedConnectionStatus(ctx context.Context, cluster *model.Kub
 		defer cache.mu.Unlock()
 		// 被回收或被替换的旧检查不能覆盖新结果。
 		if entries[key] == entry && entry.sequence == sequence {
+			previous := entry.value
 			entry.record(value, gitVersion, checked)
+			if authorizationSnapshot == nil && previous.Status != entry.value.Status {
+				cache.inventoryWake.Wake()
+			}
+			// 巡检只推状态变化。手动检测即使结果相同，也要让发起端结束等待。
+			notify := entry.requested || previous.Status != entry.value.Status || previous.Reason != entry.value.Reason
+			entry.requested = false
 			entry.checking, entry.stalled, entry.cancel, entry.lease, entry.startedAt = false, false, nil, nil, time.Time{}
+			if s.realtime != nil && notify {
+				s.realtime.Changed(checkContext, "clusters", cluster.ID)
+			}
 		}
 	}()
 	return entry.status()
@@ -567,10 +586,14 @@ func (s *Service) recordConnectionSuccess(connection *clusterQueries, gitVersion
 		}
 		cache.checks.release(entry.lease)
 	}
+	notify := entry.requested || entry.value.Status != "connected" || entry.value.Reason != "connected"
 	entry.sequence++
 	entry.checking, entry.requested, entry.stalled, entry.cancel, entry.lease, entry.startedAt = false, false, false, nil, nil, time.Time{}
 	entry.lastUsed = now
 	entry.record(ConnectionStatus{ClusterID: connection.clusterID, Status: "connected", Reason: "connected", Message: "连接正常"}, gitVersion, now)
+	if s.realtime != nil && notify {
+		s.realtime.Changed(connection.ctx, "clusters", connection.clusterID)
+	}
 }
 
 // 调用者已持锁；只终止本次检查并回收其名额，迟到结果因 sequence 变化被丢弃。

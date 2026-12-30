@@ -67,7 +67,7 @@ func TestMetricsHistoryRequiresMonitorReadAndDoesNotGrantQueueActions(t *testing
 	const currentPath = "/api/v1/system/metrics"
 	const historyPath = currentPath + "/history?window=900"
 	const weekPath = currentPath + "/history?window=604800"
-	for _, path := range []string{currentPath, historyPath, weekPath} {
+	for _, path := range []string{currentPath, currentPath + "/ws", historyPath, weekPath} {
 		if result := performJSONRequest(t, router, http.MethodGet, path, nil, nil); result.Code != http.StatusUnauthorized {
 			t.Fatalf("未登录可以读取监控数据: %s status=%d", path, result.Code)
 		}
@@ -81,7 +81,7 @@ func TestMetricsHistoryRequiresMonitorReadAndDoesNotGrantQueueActions(t *testing
 		t.Fatalf("登录失败: %d", login.Code)
 	}
 	cookie := login.Result().Cookies()[0]
-	for _, path := range []string{currentPath, historyPath, weekPath} {
+	for _, path := range []string{currentPath, currentPath + "/ws", historyPath, weekPath} {
 		if result := performJSONRequest(t, router, http.MethodGet, path, nil, cookie); result.Code != http.StatusForbidden {
 			t.Fatalf("没有查看权限可以读取监控数据: %s status=%d", path, result.Code)
 		}
@@ -114,6 +114,17 @@ func TestMetricsHistoryRequiresMonitorReadAndDoesNotGrantQueueActions(t *testing
 		}
 	}
 
+	webServer := httptest.NewServer(router)
+	defer webServer.Close()
+	stream := dialRealtime(t, webServer.URL, currentPath+"/ws", stateSubprotocol, realtimeLogin(t, router))
+	defer stream.Close()
+	var evt struct {
+		Type string
+		Data *systemmetrics.Snapshot
+	}
+	if err := stream.ReadJSON(&evt); err != nil || evt.Type != "snapshot" || evt.Data != nil {
+		t.Fatalf("订阅不应触发采样: %v", err)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- dependencies.SystemMetrics.Run(ctx) }()
@@ -139,6 +150,9 @@ func TestMetricsHistoryRequiresMonitorReadAndDoesNotGrantQueueActions(t *testing
 		time.Sleep(10 * time.Millisecond)
 	}
 	before := dependencies.SystemMetrics.Current()
+	if err := stream.ReadJSON(&evt); err != nil || evt.Data == nil || !evt.Data.CollectedAt.Equal(before.CollectedAt) {
+		t.Fatalf("推送与后台采样时间不一致: %v", err)
+	}
 	current := performJSONRequest(t, router, http.MethodGet, currentPath, nil, cookie)
 	after := dependencies.SystemMetrics.Current()
 	var sample systemmetrics.Snapshot

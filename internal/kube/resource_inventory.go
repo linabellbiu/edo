@@ -90,15 +90,31 @@ func (s *Service) ConfigureInventoryMonitoring() {
 }
 
 // RunInventoryMonitoring 只根据已保存的启用集群采集，不接受浏览器请求启动采集。
-func (s *Service) RunInventoryMonitoring(ctx context.Context) error {
+func (s *Service) RunInventoryMonitoring(ctx context.Context, changes database.QueueSignal) error {
 	if s.inventory == nil {
 		return nil
 	}
-	ticker := time.NewTicker(inventoryScanInterval)
-	defer ticker.Stop()
+	s.connections.mu.Lock()
+	s.connections.inventoryWake = changes
+	s.connections.mu.Unlock()
+	defer func() {
+		s.connections.mu.Lock()
+		s.connections.inventoryWake = nil
+		s.connections.mu.Unlock()
+	}()
 	finished := make(chan inventoryCollectionKey, inventoryConcurrent)
 	active := make(map[inventoryCollectionKey]bool)
-	pending := s.scheduleInventory(ctx, finished, active)
+	var pending inventoryQueue
+	var due <-chan time.Time
+	schedule := func() {
+		var next time.Duration
+		pending, next = s.scheduleInventory(ctx, finished, active)
+		due = nil
+		if next > 0 {
+			due = time.After(next)
+		}
+	}
+	schedule()
 	for {
 		select {
 		case <-ctx.Done():
@@ -112,9 +128,10 @@ func (s *Service) RunInventoryMonitoring(ctx context.Context) error {
 				delete(active, <-finished)
 			}
 			pending.dispatch(ctx, active, func(target inventoryTarget) { s.startInventory(ctx, target, finished) })
-		case <-ticker.C:
-			// 仅按扫描周期读取目录和授权，每轮替换尚未开始的任务。
-			pending = s.scheduleInventory(ctx, finished, active)
+		case <-changes:
+			schedule()
+		case <-due:
+			schedule()
 		}
 	}
 }
@@ -127,9 +144,9 @@ type inventoryTarget struct {
 	subject  *model.KubernetesRBACSubject
 }
 
-func (s *Service) scheduleInventory(ctx context.Context, finished chan<- inventoryCollectionKey, active map[inventoryCollectionKey]bool) inventoryQueue {
+func (s *Service) scheduleInventory(ctx context.Context, finished chan<- inventoryCollectionKey, active map[inventoryCollectionKey]bool) (inventoryQueue, time.Duration) {
 	if ctx.Err() != nil {
-		return nil
+		return nil, 0
 	}
 	queryCtx, cancel := context.WithTimeout(ctx, inventoryScanInterval)
 	defer cancel()
@@ -140,7 +157,16 @@ func (s *Service) scheduleInventory(ctx context.Context, finished chan<- invento
 		if ctx.Err() == nil {
 			slog.WarnContext(ctx, "读取待同步的集群失败", "operation", "kubernetes_inventory_clusters", "err", err)
 		}
-		return nil
+		return nil, inventoryScanInterval
+	}
+	if len(clusters) == 0 {
+		// 最后一个集群被移除时依然清理快照，后续由数据库目录变更唤醒。
+		s.inventory.mu.Lock()
+		for key, entry := range s.inventory.entries {
+			s.inventory.deleteLocked(key, entry)
+		}
+		s.inventory.mu.Unlock()
+		return nil, 0
 	}
 	var grants []struct {
 		ClusterID string
@@ -162,6 +188,7 @@ func (s *Service) scheduleInventory(ctx context.Context, finished chan<- invento
 	targets := make([]inventoryTarget, 0, len(clusters)*len(definitions))
 	denied := make(map[string][]inventoryTarget)
 	now := time.Now()
+	next := inventoryRefreshInterval
 	consider := func(key inventoryCollectionKey, cluster *model.KubernetesCluster, def ResourceDefinition) inventoryEntry {
 		entry := inventory.entries[key]
 		target := inventoryTarget{key: key, cluster: cluster, def: def, previous: entry.attempt}
@@ -172,6 +199,8 @@ func (s *Service) scheduleInventory(ctx context.Context, finished chan<- invento
 		}
 		if !active[key] && now.Sub(entry.attempt) >= interval {
 			targets = append(targets, target)
+		} else if !active[key] {
+			next = min(next, max(inventoryScanInterval, interval-now.Sub(entry.attempt)))
 		}
 		if errors.Is(entry.err, ErrResourceForbidden) && (!def.Namespaced || key.namespace != "") {
 			denied[cluster.ID] = append(denied[cluster.ID], target)
@@ -228,7 +257,7 @@ func (s *Service) scheduleInventory(ctx context.Context, finished chan<- invento
 		pending[index] = append(pending[index], target)
 	}
 	pending.dispatch(ctx, active, func(target inventoryTarget) { s.startInventory(ctx, target, finished) })
-	return pending
+	return pending, next
 }
 
 // 每个集群保留按上次采集时间排序的队列。任务完成便补位，不为补位重读全部集群。
@@ -441,6 +470,9 @@ func (c *inventoryCollection) add(def ResourceDefinition, item *unstructured.Uns
 	}
 	c.items = append(c.items, view)
 	scope := view.GetNamespace()
+	if def.Resource == "namespaces" {
+		scope = view.GetName()
+	}
 	previous := c.signatures[scope]
 	hash := sha256.New()
 	_, _ = hash.Write(previous[:])
@@ -480,7 +512,7 @@ func (cache *resourceInventory) store(key inventoryCollectionKey, def ResourceDe
 	if entry.last != nil {
 		cache.bytes += entry.last.bytes
 	}
-	// 只有已同步的变动才通知页面读缓存，消息不含资源或授权身份。
+	// 只推送已变化的资源类别，不包含对象、名称、命名空间或授权身份。
 	before, after := inventorySignatures(previous.last), inventorySignatures(entry.last)
 	if (previous.last == nil) == (entry.last == nil) && (previous.err == nil) == (entry.err == nil) && maps.Equal(before, after) {
 		return
@@ -498,9 +530,19 @@ func (cache *resourceInventory) store(key inventoryCollectionKey, def ResourceDe
 			!listener.wants(def, key.namespace, changed, statusChanged) {
 			continue
 		}
+		change := ResourceChange{Type: "reset", Resource: def.Resource}
 		select {
-		case channel <- ResourceChange{Type: "reset"}:
+		case channel <- change:
 		default:
+			// 慢连接缓冲区仅有一格，不能丢失其他种类的失效信号。
+			select {
+			case pending := <-channel:
+				if pending.Resource != change.Resource {
+					change.Resource = ""
+				}
+			default:
+			}
+			channel <- change
 		}
 	}
 }

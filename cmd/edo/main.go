@@ -591,6 +591,12 @@ func runServer(ctx context.Context, cfg config.Config, logger *slog.Logger, runt
 		resources.Redis.Key("lock", "deployment"),
 		logger,
 	)
+	k3sService.ConfigureRealtime(realtimeBus)
+	kubernetesService.ConfigureRealtime(realtimeBus)
+	artifactService.ConfigureRealtime(realtimeBus)
+	deploymentService.ConfigureRealtime(realtimeBus)
+	dockerService.ConfigureRealtime(realtimeBus)
+	hostService.ConfigureRealtime(realtimeBus)
 	dnsService.ConfigureRuntimePorts(deploymentService)
 	dnsService.ConfigureCertificateAccess(accessService, kubernetesService)
 	pipelineService.ConfigureDomainRegistration(dnsService)
@@ -729,24 +735,27 @@ func runServer(ctx context.Context, cfg config.Config, logger *slog.Logger, runt
 	}
 	publisher := outbox.New(resources.Database, resources.NATS, logger, cfg.NATS)
 	publisher.ConfigureTerminalFailures(taskWorker.TerminalFailures())
+	queues := database.NewQueueEvents()
+	startBackground("server_queue_listener", func() error { return queues.Listen(serviceCtx, cfg.Database.DSN, logger) })
 	taskReclaimer := worker.NewReclaimer(resources.Database, taskWorker.TerminalFailures(), logger)
 	startBackground("server_task_reclaimer", func() error { return taskReclaimer.Run(serviceCtx) })
 	startBackground("server_system_metrics", func() error { return systemMetricsService.Run(serviceCtx) })
 	startBackground("server_kubernetes_resource_watch", func() error { return kubernetesService.RunResourceWatching(serviceCtx) })
 	startBackground("server_kubernetes_rbac_sync", func() error { return kubernetesService.RunRBACSynchronization(serviceCtx) })
 	startBackground("server_kubernetes_node_metrics", func() error { return kubernetesService.RunNodeMonitoring(serviceCtx) })
-	startBackground("server_kubernetes_connections", func() error { return kubernetesService.RunConnectionMonitoring(serviceCtx) })
-	startBackground("server_kubernetes_inventory", func() error { return kubernetesService.RunInventoryMonitoring(serviceCtx) })
+	startBackground("server_kubernetes_connections", func() error { return kubernetesService.RunConnectionMonitoring(serviceCtx, queues.KubeDirectory) })
+	startBackground("server_kubernetes_inventory", func() error { return kubernetesService.RunInventoryMonitoring(serviceCtx, queues.KubeInventory) })
 	startBackground("server_kubernetes_topology_hosts", func() error { return kubernetesService.RunTopologyHostSync(serviceCtx) })
 	startBackground("server_host_resources", func() error { return hostService.RunResourceSync(serviceCtx) })
 	startBackground("server_docker_inventory", func() error { return dockerService.RunContainerSync(serviceCtx) })
 	startBackground("server_deployment_runtime", func() error { return deploymentService.RunRuntimeSnapshotSync(serviceCtx) })
-	startBackground("server_k3s_installations", func() error { return k3sService.Run(serviceCtx) })
-	startBackground("server_outbox", func() error { return publisher.Run(serviceCtx) })
+	startBackground("server_k3s_installations", func() error { return k3sService.Run(serviceCtx, queues) })
+	startBackground("server_outbox", func() error { return publisher.Run(serviceCtx, queues.Outbox) })
 	startBackground("server_task_consumer", func() error { return taskWorker.Run(serviceCtx) })
 	domains := dnsmanager.NewController(dnsService, cfg.ACMEDNSResolvers...)
-	startBackground("server_application_domains", func() error { return domains.Run(serviceCtx) })
-	startBackground("server_domain_certificates", func() error { return domains.RunCertificates(serviceCtx) })
+	domains.ConfigureRealtime(realtimeBus)
+	startBackground("server_application_domains", func() error { return domains.Run(serviceCtx, queues.Domains) })
+	startBackground("server_domain_certificates", func() error { return domains.RunCertificates(serviceCtx, queues.Certificates) })
 	startBackground("server_application_lifetimes", func() error {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
@@ -761,17 +770,17 @@ func runServer(ctx context.Context, cfg config.Config, logger *slog.Logger, runt
 			}
 		}
 	})
-	startBackground("server_repository_checks", func() error { pipelineService.RunRepositoryChecks(serviceCtx); return nil })
+	startBackground("server_repository_checks", func() error { pipelineService.RunRepositoryChecks(serviceCtx, queues.RepositoryChecks); return nil })
 	startBackground("server_application_watcher", func() error {
-		pipelineService.RunWatcher(serviceCtx, cfg.Scheduler.PollInterval)
+		pipelineService.RunWatcher(serviceCtx, queues.Repositories)
 		return nil
 	})
 	startBackground("server_workflow_queue", func() error {
-		pipelineService.RunWorkflowQueue(serviceCtx)
+		pipelineService.RunWorkflowQueue(serviceCtx, queues.Workflows)
 		return nil
 	})
 	startBackground("server_release_plan_reconciler", func() error {
-		pipelineService.RunReleasePlanExecutionReconciler(serviceCtx, time.Second)
+		pipelineService.RunReleasePlanExecutionReconciler(serviceCtx, queues.Releases)
 		return nil
 	})
 	startBackground("server_monitor_scanner", func() error {
@@ -790,7 +799,8 @@ func runServer(ctx context.Context, cfg config.Config, logger *slog.Logger, runt
 			changes []hostmanager.RuntimeStatusChange
 			err     error
 		}
-		ticker := time.NewTicker(time.Second)
+		// 主机存活性需要独立探针；页面只接收状态变化，正常巡检不重复读取每秒相同的能力。
+		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
 		results := make(chan refreshResult, 4)
 		refreshSlots := make(chan struct{}, 4)

@@ -55,7 +55,7 @@ async function harness({ get, post, codes = permissions, selected = 'project-a',
     'vue-router': { useRoute: () => route, useRouter: () => ({ push: async value => navigations.push(value), replace: async value => navigations.push(value) }) },
     'ant-design-vue': { Modal: {}, message: Object.fromEntries(['success', 'warning', 'error'].map(kind => [kind, value => notifications.push({ kind, value })])) },
     '@/stores/auth': { useAuthStore: () => auth }, '@/api/client': { __esModule: true, default: client }, '@/api/resources': { apiErrorMessage: () => '请求失败，请重试' },
-    '@/utils/deliveryEvents': { subscribeDeliveryEvents: subscriber => { subscriptions.push(subscriber); return () => {} } },
+    '@/utils/deliveryEvents': { subscribeDeliveryEvents: subscriber => { subscriptions.push(subscriber); subscriber.initial?.(); return () => {} } },
     '@/utils/deploymentInstances': loadFrontend('../src/utils/deploymentInstances.ts'),
   }, { localStorage, window, document, crypto, Date: TestDate, setTimeout: callback => { const id = ++timerID; timers.set(id, callback); return id }, clearTimeout: id => timers.delete(id), clearInterval: id => intervals.delete(id) }).default
   const scope = vue.effectScope(); let state, stopped = false
@@ -96,12 +96,16 @@ test('运行页收到终态通知后返回计划立即刷新，不被刚更新�
   assert.equal(h.requests.filter(request => request.path === '/release-plans').length, 2)
 })
 
-test('未打开详情的忙碌计划每个既有周期补同步，终态后立即恢复空闲刷新频率', async t => {
+test('忙碌计划等待变更通知，无事件时运行和终态均不轮询', async t => {
   let status = 'running'
   const h = await harness({ hidden: false, get: request => request.path === '/release-plans' ? { data: { release_plans: [{ ...plan(), latest_execution: execution({ status }) }] } } : undefined }); t.after(h.stop)
   h.subscriptions.at(-1).state('connected')
   assert.equal(h.state.runDrawerOpen.value, false)
   status = 'failed'; await h.tick()
+  assert.equal(h.requests.filter(request => request.path === '/release-plans').length, 1)
+  const count = h.requests.length
+  h.subscriptions.at(-1).event({type:'changed', resources:['release_plans']}); await h.flushTimers()
+  assert.deepEqual(h.requests.slice(count).map(request => request.path), ['/release-plans'])
   assert.equal(h.state.releasePlans.value[0].latest_execution.status, 'failed')
   assert.equal(h.requests.filter(request => request.path === '/release-plans').length, 2)
   for (let tick = 0; tick < 10; tick++) await h.tick()
@@ -118,6 +122,18 @@ test('切回计划不等待旧运行页的慢请求，计划刷新独立完成�
   assert.equal(h.state.releasePlans.value[0].latest_execution.status, 'failed', '旧运行请求未返回时，计划已读取最新状态')
   pending.resolve({ data: { pipeline_runs: [], total: 0 } }); await oldRefresh; await h.flushTimers()
   assert.equal(h.state.releasePlans.value[0].latest_execution.status, 'failed'); assert.equal(h.timers.size, 0)
+})
+
+test('切换项目后按新项目校准发布计划，首个变更发生前即可查看', async t => {
+  const h = await harness({ hidden: false }); t.after(h.stop)
+  const before = h.requests.length
+  await changeProject(h, 'project-b')
+  assert.deepEqual(h.state.releasePlans.value, [])
+  await h.flushTimers()
+  assert.equal(h.state.releasePlans.value[0].project_id, 'project-b')
+  const plans = h.requests.slice(before).filter(row => row.path === '/release-plans')
+  assert.equal(plans.length, 1)
+  assert.equal(plans[0].options.headers['X-EDO-Project-ID'], 'project-b')
 })
 
 test('忙碌补同步尊重页面隐藏和查看权限，卸载清理已排程刷新', async t => {

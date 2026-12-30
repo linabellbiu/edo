@@ -4,6 +4,7 @@ import { Plus, RefreshCw, ShieldCheck } from 'lucide-vue-next'
 import client from '@/api/client'
 import '@/styles/kubernetes-forms.css'
 import { apiErrorMessage } from '@/api/resources'
+import { useInfrastructureEvents } from '@/composables/useInfrastructureEvents'
 import { useAuthStore } from '@/stores/auth'
 import {
   getKubernetesRbac, previewKubernetesRbacGrant, saveKubernetesRbacGrant,
@@ -26,7 +27,7 @@ const modeTarget=ref(true)
 const form=reactive({role_id:'',namespace:'',cluster_scope:false,permissions:[] as string[]})
 const selectedProject=ref(readProject())
 let alive=true,revision=0,listRevision=0,request:AbortController|undefined,listRequest:AbortController|undefined
-let pollRevision=0,pollRequest:AbortController|undefined,pollTimer:ReturnType<typeof setTimeout>|undefined
+let statusRequest:AbortController|undefined
 let modeTrigger:HTMLElement|undefined
 const clusterID=computed(()=>props.cluster||chosenCluster.value)
 const canManage=computed(()=>auth.canAny(['kubernetes.rbac.update']))
@@ -62,7 +63,7 @@ function statusName(value?:string){return ({disabled:'未启用',pending:'待同
 function readProject(){return typeof localStorage==='undefined'?'':localStorage.getItem('edo.project')??''}
 function syncProject(){const id=readProject();if(id===selectedProject.value)return true;selectedProject.value=id;return false}
 function current(expected:string,id:string,token:number){return alive&&props.open&&syncProject()&&expected===context.value&&clusterID.value===id&&token===revision}
-function cancel(){revision++;request?.abort();request=undefined;stopPoll();busy.value=false;loading.value=false}
+function cancel(){revision++;request?.abort();request=undefined;statusRequest?.abort();statusRequest=undefined;busy.value=false;loading.value=false}
 function clearReview(){preview.value=undefined;reviewSignature.value='';deleteReview.value='';modeReview.value=undefined;modeRevision.value=undefined}
 function resetEditor(){Object.assign(form,{role_id:props.roleId,namespace:'',cluster_scope:false,permissions:[]});editingID.value='';editorOpen.value=false;clearReview()}
 function payload():KubernetesRbacGrantInput{return {role_id:form.role_id,namespace:form.cluster_scope?'':form.namespace.trim(),cluster_scope:form.cluster_scope,permissions:[...new Set(form.permissions)].sort(),expected_revision:state.value?.revision??0}}
@@ -77,20 +78,19 @@ function applyState(value:KubernetesRbacState){
   stale.value=false
   clearReview()
 }
-function stopPoll(){pollRevision++;if(pollTimer)clearTimeout(pollTimer);pollTimer=undefined;pollRequest?.abort();pollRequest=undefined}
-function schedulePoll(){
-  stopPoll()
-  if(alive&&props.open&&canRead.value&&state.value?.enabled&&!busy.value&&['pending','syncing','error','failed'].includes(state.value.status))pollTimer=setTimeout(()=>void poll(),5000)
-}
-async function poll(){
-  if(!state.value||busy.value||!props.open||!canRead.value||!syncProject())return
-  const id=clusterID.value,expected=context.value,token=revision,version=state.value.revision,controller=new AbortController(),pollToken=++pollRevision;pollRequest=controller
-  try{const result=await getKubernetesRbac(id,controller.signal)
-    if(current(expected,id,token)&&pollToken===pollRevision&&!controller.signal.aborted&&!busy.value&&state.value?.revision===version){
-      if(result.revision!==version)applyState(result);else mergeState(result)
-    }
-  }catch{/* Keep the last known sync state; explicit refresh shows connection errors. */}
-  finally{if(alive&&pollToken===pollRevision)schedulePoll()}
+async function refreshState(){
+  if(busy.value||!props.open||!canRead.value||!syncProject())return
+  if(!state.value)return load()
+  const id=clusterID.value,expected=context.value,token=revision,version=state.value.revision,controller=new AbortController()
+  statusRequest=controller
+  try{
+    const result=await getKubernetesRbac(id,controller.signal)
+    if(!current(expected,id,token)||controller.signal.aborted||busy.value||state.value?.revision!==version)return
+    if(result.revision===version)mergeState(result)
+    else if(editorOpen.value){stale.value=true;clearReview()}
+    else applyState(result)
+  }catch{/* 显式刷新时显示错误，后台更新保留上次状态。 */}
+  finally{if(statusRequest===controller)statusRequest=undefined}
 }
 async function loadClusters(){
   listRequest?.abort();const controller=new AbortController();listRequest=controller;const token=++listRevision,expected=context.value
@@ -149,16 +149,17 @@ function reviewDelete(grant:KubernetesRbacGrant){if(!canManage.value||busy.value
 async function remove(){const id=deleteReview.value;if(!id||!state.value)return;const version=state.value.revision;await mutate((cluster,signal)=>deleteKubernetesRbacGrant(cluster,id,version,signal))}
 function close(){if(!busy.value)emit('update:open',false)}
 function projectChanged(event:Event){if(event.type==='storage'&&(event as StorageEvent).key!==null&&(event as StorageEvent).key!=='edo.project')return;syncProject()}
-function initialize(){cancel();listRevision++;listRequest?.abort();clusters.value=[];clusterError.value='';state.value=undefined;chosenCluster.value='';resetEditor();if(props.open&&canRead.value){if(!props.cluster)void loadClusters();void load()}}
+function initialize(){cancel();listRevision++;listRequest?.abort();clusters.value=[];clusterError.value='';state.value=undefined;chosenCluster.value='';resetEditor();if(props.open&&canRead.value&&!props.cluster)void loadClusters()}
 watch(signature,()=>{preview.value=undefined;reviewSignature.value='';error.value=''})
 watch(()=>[form.role_id,form.cluster_scope],()=>{form.permissions=form.permissions.filter(code=>permissionChoices.value.some(item=>item.code===code))})
 watch(()=>props.open,open=>{if(open)initialize();else{cancel();listRevision++;listRequest?.abort();state.value=undefined;resetEditor()}})
 watch(context,()=>{initialize()})
-watch(chosenCluster,()=>{if(props.open&&!props.cluster)void load()})
+watch(chosenCluster,()=>{if(props.open&&!props.cluster){cancel();state.value=undefined;error.value='';resetEditor()}})
 watch(canRead,allowed=>{if(allowed&&props.open)initialize();else{cancel();state.value=undefined;resetEditor()}})
 watch(canManage,allowed=>{if(!allowed){cancel();resetEditor()}})
-watch(()=>[state.value?.status,state.value?.enabled,state.value?.desired_enabled,props.open,busy.value,canRead.value],schedulePoll)
-onMounted(()=>{window.addEventListener('storage',projectChanged);window.addEventListener('edo:projects-changed',projectChanged);if(props.open)initialize()})
+if(props.open)initialize()
+useInfrastructureEvents('cluster_rbac',()=>props.open&&canRead.value?clusterID.value:undefined,context,refreshState,()=>busy.value||loading.value)
+onMounted(()=>{window.addEventListener('storage',projectChanged);window.addEventListener('edo:projects-changed',projectChanged)})
 onBeforeUnmount(()=>{alive=false;cancel();listRevision++;listRequest?.abort();window.removeEventListener('storage',projectChanged);window.removeEventListener('edo:projects-changed',projectChanged)})
 </script>
 

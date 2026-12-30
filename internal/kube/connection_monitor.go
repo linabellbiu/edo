@@ -24,29 +24,34 @@ type connectionMonitorTarget struct {
 
 // RunConnectionMonitoring 检测已保存的连接和已同步的原生授权身份。
 // 扫描与探测都随服务运行，不依赖浏览器读取或登录。
-func (s *Service) RunConnectionMonitoring(ctx context.Context) error {
+func (s *Service) RunConnectionMonitoring(ctx context.Context, changes database.QueueSignal) error {
 	s.connections.mu.Lock()
 	s.connections.monitoring = true
+	s.connections.monitorWake = changes
 	s.connections.mu.Unlock()
 	defer func() {
 		s.connections.mu.Lock()
 		s.connections.monitoring = false
+		s.connections.monitorWake = nil
 		s.connections.mu.Unlock()
 	}()
-	ticker := time.NewTicker(connectionMonitorInterval)
-	defer ticker.Stop()
 	for ctx.Err() == nil {
-		s.refreshConnectionMonitoring(ctx)
+		var due <-chan time.Time
+		if next := s.refreshConnectionMonitoring(ctx); next > 0 {
+			due = time.After(next)
+		}
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-ticker.C:
+		case <-changes:
+		case <-due:
 		}
 	}
 	return nil
 }
 
-func (s *Service) refreshConnectionMonitoring(ctx context.Context) {
+// 空目录等待下一次提交或重连，已有集群仍需检查外部连接是否中断。
+func (s *Service) refreshConnectionMonitoring(ctx context.Context) time.Duration {
 	readCtx, cancel := context.WithTimeout(ctx, connectionCheckTimeout)
 	defer cancel()
 	var clusters []model.KubernetesCluster
@@ -56,7 +61,7 @@ func (s *Service) refreshConnectionMonitoring(ctx context.Context) {
 		if ctx.Err() == nil {
 			slog.WarnContext(ctx, "读取待检测的集群失败", "operation", "kubernetes_connection_monitor_clusters", "err", err)
 		}
-		return
+		return connectionMonitorInterval
 	}
 
 	var subjects []model.KubernetesRBACSubject
@@ -74,9 +79,21 @@ func (s *Service) refreshConnectionMonitoring(ctx context.Context) {
 	activeKeys := make(map[string]bool, len(clusters))
 	due := make([]connectionMonitorTarget, 0, len(clusters))
 	now := time.Now().UTC()
+	// 按最早的探测截止时间安排下一次读取，空目录不设置定时器。
+	var next time.Duration
+	schedule := func(delay time.Duration) {
+		if len(clusters) == 0 {
+			return
+		}
+		delay = max(connectionMonitorInterval, delay)
+		if next == 0 || delay < next {
+			next = delay
+		}
+	}
 	addDue := func(cluster *model.KubernetesCluster, subject *model.KubernetesRBACSubject, key string, entry *connectionStatusEntry) {
 		if entry != nil && entry.checking {
 			if now.Sub(entry.startedAt) <= connectionCheckStaleAfter {
+				schedule(connectionCheckStaleAfter - now.Sub(entry.startedAt))
 				return
 			}
 			cache.abandonCheck(entry, now)
@@ -84,6 +101,7 @@ func (s *Service) refreshConnectionMonitoring(ctx context.Context) {
 		target := connectionMonitorTarget{cluster: cluster, subject: subject, key: key}
 		if entry != nil {
 			if !entry.requested && entry.value.ExpiresAt != nil && now.Before(*entry.value.ExpiresAt) {
+				schedule(entry.value.ExpiresAt.Sub(now))
 				return
 			}
 			target.requested = entry.requested
@@ -91,6 +109,7 @@ func (s *Service) refreshConnectionMonitoring(ctx context.Context) {
 				target.checked = *entry.value.CheckedAt
 			}
 		}
+		schedule(connectionMonitorInterval)
 		due = append(due, target)
 	}
 	cache.mu.Lock()
@@ -130,8 +149,10 @@ func (s *Service) refreshConnectionMonitoring(ctx context.Context) {
 		if cache.backgroundStateLocked(base) != "" && (entry == nil || !entry.requested) {
 			continue
 		}
-		if _, delayed := cache.subjectRetries[key]; !delayed {
+		if until, delayed := cache.subjectRetries[key]; !delayed {
 			addDue(cluster, subject, key, entry)
+		} else {
+			schedule(until.Sub(now))
 		}
 	}
 	cache.mu.Unlock()
@@ -144,7 +165,7 @@ func (s *Service) refreshConnectionMonitoring(ctx context.Context) {
 	})
 	available := maxConnectionChecks - cache.checks.activeCount()
 	if available <= 0 || ctx.Err() != nil {
-		return
+		return next
 	}
 	probeCtx := context.WithValue(ctx, connectionMonitorContextKey{}, ctx)
 	actors := map[database.DepartmentScope][]connectionMonitorTarget{}
@@ -183,4 +204,5 @@ func (s *Service) refreshConnectionMonitoring(ctx context.Context) {
 		}
 		cache.mu.Unlock()
 	}
+	return next
 }

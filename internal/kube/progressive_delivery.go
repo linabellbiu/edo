@@ -9,6 +9,7 @@ import (
 
 	"edo/internal/database"
 	"edo/internal/infrastructure"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -181,6 +182,25 @@ func deliveryFailure(ctx context.Context, operation, clusterID, resource, namesp
 	}
 	slog.WarnContext(ctx, "检查集群发布资源失败", "operation", operation, "cluster_id", clusterID, "resource", resource, "namespace", namespace, "name", name, "err", safe)
 	return err
+}
+
+// 发布资源订阅与列表使用相同的项目和命名空间授权。心跳不携带业务变化，不触发原生鉴权请求。
+func (s *Service) AuthorizeDeliveryWatch(ctx context.Context, clusterID, resource, namespace string, change bool) (err error) {
+	defer func() {
+		err = deliveryFailure(ctx, "progressive_delivery_watch", clusterID, resource, namespace, "", err)
+	}()
+	def, err := s.deliveryScope(ctx, clusterID, resource, namespace)
+	if err != nil || !change {
+		return err
+	}
+	q, err := s.clusterQueries(ctx, clusterID)
+	if err != nil {
+		return err
+	}
+	if _, _, err = authorizeResourceQuery(ctx, q, def, namespace, "read", true); err != nil {
+		return err
+	}
+	return s.reviewCachedAuthorization(ctx, q, []authorizationv1.ResourceAttributes{inventoryAttributes(def, namespace, "", "list")})
 }
 
 func (s *Service) ListProgressiveDelivery(ctx context.Context, clusterID, resource, namespace, continuation string) (out *ResourceList, err error) {

@@ -93,11 +93,13 @@ func (s *Service) completeK3d(ctx context.Context, record *model.K3sInstallation
 		var durable model.K3sInstallation
 		if readErr := s.db.WithContext(checkCtx).First(&durable, "uuid = ?", record.ID).Error; readErr == nil && durable.Status == "succeeded" && durable.ClusterID == cluster.ID {
 			*record = durable
+			s.notifyInstallation(ctx, record.ID)
 			return nil
 		}
 		return installationError("record", err)
 	}
 	record.Status, record.ClusterID, record.Hosts = "succeeded", cluster.ID, json.RawMessage(encoded)
+	s.notifyInstallation(ctx, record.ID)
 	return nil
 }
 
@@ -197,6 +199,7 @@ func (s *Service) finishK3d(parent context.Context, record model.K3sInstallation
 		return
 	}
 	current.InputCiphertext = ciphertext
+	s.notifyInstallation(ctx, current.ID)
 	var cleanupErr error
 	if !canCleanup {
 		cleanupErr = ErrHostChanged
@@ -242,6 +245,8 @@ func (s *Service) finishK3d(parent context.Context, record model.K3sInstallation
 	})
 	if err != nil {
 		slog.ErrorContext(ctx, "提交 k3d 清理结果失败", "operation", "k3d_cleanup_finish", "installation_id", record.ID, "err", err)
+	} else {
+		s.notifyInstallation(ctx, current.ID)
 	}
 }
 
@@ -286,7 +291,11 @@ func (s *Service) deferInvalidK3dSnapshot(ctx context.Context, record model.K3sI
 		query = query.Where("lease_owner = ? AND lease_expires_at > ?", s.owner, now)
 	}
 	message := "安装快照无法读取，无法确认本次资源归属；主机保持占用，等待后台重新核对。"
-	return query.Updates(map[string]any{"status": "failed", "error_message": message, "hosts": k3dFailureHosts(record.Hosts, message, now), "lease_owner": s.owner, "lease_expires_at": now.Add(leaseTTL), "finished_at": now, "updated_at": now}).Error
+	updated := query.Updates(map[string]any{"status": "failed", "error_message": message, "hosts": k3dFailureHosts(record.Hosts, message, now), "lease_owner": s.owner, "lease_expires_at": now.Add(leaseTTL), "finished_at": now, "updated_at": now})
+	if updated.Error == nil && updated.RowsAffected == 1 && (record.Status != "failed" || record.ErrorMessage != message) {
+		s.notifyInstallation(ctx, record.ID)
+	}
+	return updated.Error
 }
 
 func (s *Service) runK3dCompensation(ctx context.Context, record *model.K3sInstallation, snapshot savedInput) error {
@@ -307,6 +316,7 @@ func (s *Service) runK3dCompensation(ctx context.Context, record *model.K3sInsta
 			return ErrHostChanged
 		}
 		lastFlush = time.Now()
+		s.notifyInstallation(ctx, record.ID)
 		return nil
 	}
 	writer := &installationDiagnostics{onLine: func(line string) error {
@@ -348,15 +358,21 @@ func (s *Service) recoverK3d(ctx context.Context, record model.K3sInstallation, 
 			hosts[index].StageStartedAt, hosts[index].ProgressUpdatedAt = &now, &now
 		}
 		encoded, _ := json.Marshal(hosts)
-		return true, s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		changed := false
+		err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			updated := tx.Model(&model.K3sInstallation{}).
 				Where("uuid = ? AND status = ? AND lease_owner = ? AND lease_expires_at < ?", record.ID, record.Status, record.LeaseOwner, now).
 				Updates(map[string]any{"lease_owner": s.owner, "lease_expires_at": waitUntil, "error_message": message, "hosts": json.RawMessage(encoded), "updated_at": now})
 			if updated.Error != nil || updated.RowsAffected != 1 {
 				return updated.Error
 			}
+			changed = true
 			return tx.Model(&model.K3sInstallationHostLock{}).Where("installation_id = ?", record.ID).Update("expires_at", waitUntil).Error
 		})
+		if err == nil && changed {
+			s.notifyInstallation(ctx, record.ID)
+		}
+		return true, err
 	}
 	lease := now.Add(leaseTTL)
 	updated := s.db.WithContext(ctx).Model(&model.K3sInstallation{}).

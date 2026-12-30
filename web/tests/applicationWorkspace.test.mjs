@@ -19,7 +19,7 @@ const { outputText } = ts.transpileModule(compileScript(parse(source).descriptor
 const workflow = (id, name) => ({ id, name, is_active: true, source: { config: { branch: 'main', events: ['push'] } }, stages: [] })
 const application = (id, changes = {}) => ({ id, project_id:'project-a', name: id, description: '', repository_id: 'repo', is_active: true, sync_status: 'synced', workflows: [workflow(`${id}-flow`, `${id} 流水线`)], ...changes })
 
-function harness({ allowed = true, executeAllowed = true, logsAllowed = true, terminalAllowed = true, section = 'applications', permissionWarnings = [] } = {}) {
+function harness({ allowed = true, executeAllowed = true, logsAllowed = true, terminalAllowed = true, section = 'applications', permissionWarnings = [], hidden = true } = {}) {
   const requests = [], submissions = [], pending = [], runtimePending = [], errors = [], navigation = [], scrolls = [], confirmations = []
   const route = vue.reactive({ query: {} })
   let state
@@ -54,7 +54,7 @@ function harness({ allowed = true, executeAllowed = true, logsAllowed = true, te
   }
   const module = { exports: {} }
   new Function('require', 'module', 'exports', 'document', 'localStorage', outputText)(name => modules[name] || {}, module, module.exports, {
-    hidden: true,
+    hidden,
     getElementById: id => ({ scrollIntoView: options => scrolls.push({ id, options }) }),
   }, { getItem: () => 'project-a' })
   state = module.exports.default.setup({ section }, { expose() {} })
@@ -840,8 +840,8 @@ test('失败记录不混入当前部署实例，回退保留来源运行、筛�
   assert.deepEqual(navigation, [])
 })
 
-function singleDockerInstance(){
-  const context=harness()
+function singleDockerInstance(options){
+  const context=harness(options)
   const {state}=context
   const target={id:'target',platform:'docker',runtime_id:'endpoint',container_name:'api'}
   const record={...target,id:'docker',target_id:target.id,application_id:'api',pipeline_run_id:'run',deployment_plan_id:'plan',deployment_plan_kind:'docker',status:'succeeded',created_at:'2026-12-12T06:00:00Z'}
@@ -861,6 +861,21 @@ async function finishRuntimeUsage(request, record, cpu) {
   }}})
   await new Promise(resolve=>setImmediate(resolve))
 }
+
+test('实例采样仅重读变更的部署，读取期间连续更新只补读一次', async () => {
+  const {state,record,runtimePending,requests}=singleDockerInstance({hidden:false})
+  const before=requests.length
+  const changed=id=>state.refreshVisibleDeploymentRuntime(new Map([['deployment_runtime',new Set([id])]]))
+  changed('unrelated')
+  assert.equal(requests.length,before)
+  changed(record.id);changed(record.id);changed(record.id)
+  assert.deepEqual(requests.slice(before),['/deployments/docker/runtime'])
+  await finishRuntimeUsage(runtimePending[0],record,1)
+  assert.equal(runtimePending.length,2)
+  await finishRuntimeUsage(runtimePending[1],record,2)
+  assert.equal(runtimePending.length,2)
+  assert.equal(state.deploymentRuntimeStates.value.docker.usage.samples[0].cpu_millicores,2)
+})
 
 test('3 天与 7 天复用同一段历史，缩回小时范围后只补读最后选定的精度', async () => {
   const {state,record,runtimePending}=singleDockerInstance()

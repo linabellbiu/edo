@@ -206,7 +206,7 @@ func TestK3dRBACLifecycle(t *testing.T) {
 	t.Log("同步成功，两个命名空间分别生成 Role 和 RoleBinding，主体匹配普通成员")
 	bg, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
-	workers.Go(func() { _ = service.RunInventoryMonitoring(bg) })
+	workers.Go(func() { _ = service.RunInventoryMonitoring(bg, nil) })
 	t.Cleanup(func() { cancel(); workers.Wait() })
 	podRead := func(ns string, want int) string {
 		t.Helper()

@@ -3,6 +3,7 @@ package kube
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"sort"
 	"sync"
@@ -415,6 +416,9 @@ func (s *Service) syncRBACCluster(ctx context.Context, cluster *model.Kubernetes
 	if updated.RowsAffected != 1 {
 		return ErrRBACConflict
 	}
+	if policy.Status != status || policy.LastError != "" || policy.Enabled != policy.DesiredEnabled {
+		s.notifyRBAC(ctx, cluster.ID)
+	}
 	if !policy.DesiredEnabled {
 		_ = s.db.WithContext(ctx).Where("cluster_id = ?", cluster.ID).Delete(&model.KubernetesRBACSubject{}).Error
 	} else {
@@ -442,7 +446,16 @@ func (s *Service) recordRBACSyncFailure(ctx context.Context, clusterID string, r
 	}
 	failedCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	_ = s.db.WithContext(failedCtx).Model(&model.KubernetesRBACPolicy{}).Where("cluster_id = ? AND revision = ? AND enabled = ?", clusterID, revision, true).Updates(map[string]any{"status": "error", "last_error": safeRBACSyncError(err), "updated_at": time.Now().UTC()}).Error
+	message := safeRBACSyncError(err)
+	updated := s.db.WithContext(failedCtx).Model(&model.KubernetesRBACPolicy{}).
+		Where("cluster_id = ? AND revision = ? AND enabled = ?", clusterID, revision, true).
+		Where("status <> ? OR last_error <> ?", "error", message).
+		Updates(map[string]any{"status": "error", "last_error": message, "updated_at": time.Now().UTC()})
+	if updated.Error != nil {
+		slog.ErrorContext(failedCtx, "保存集群授权同步结果失败", "operation", "kubernetes_rbac_sync_failure", "cluster_id", clusterID, "err", updated.Error)
+	} else if updated.RowsAffected == 1 {
+		s.notifyRBAC(failedCtx, clusterID)
+	}
 	s.invalidateClusterQueries(clusterID)
 }
 

@@ -15,7 +15,7 @@ import (
 )
 
 // Bus 只传递失效通知；业务数据及日志仍从数据库按原权限读取。
-// Pub/Sub 不保证补发，因此订阅建立、重连和低频校准都必须重新读取快照。
+// Pub/Sub 不保证补发，因此订阅建立、重连和队列溢出时通知页面重新读取快照。
 type Bus struct {
 	db           *gorm.DB
 	client       *redis.Client
@@ -26,6 +26,7 @@ type Bus struct {
 	done         chan struct{}
 	queue        chan change
 	lastOverflow atomic.Int64
+	overflow     atomic.Bool
 }
 
 type change struct {
@@ -42,7 +43,8 @@ func New(db *gorm.DB, client *redis.Client, prefix string, logger *slog.Logger) 
 
 func (b *Bus) Changed(ctx context.Context, resource, id string) {
 	switch resource {
-	case "applications", "application_sync", "pipeline_runs", "release_plans", "deployments", "deployment_plans":
+	case "applications", "application_sync", "pipeline_runs", "release_plans", "deployments", "deployment_plans",
+		"deployment_runtime", "artifacts", "workflow_runtime", "workflows", "workflow_templates", "application_domains", "domain_certificates", "k3s_installations", "cluster_rbac", "hosts", "host_resources", "docker_containers", "clusters", "health", "assistant_settings":
 		b.enqueue(ctx, resource, id)
 	}
 }
@@ -58,10 +60,11 @@ func (b *Bus) enqueue(ctx context.Context, resource, id string) {
 	case <-b.ctx.Done():
 	case b.queue <- change{resource: resource, id: id, scope: scope}:
 	default:
+		b.overflow.Store(true)
 		now := time.Now().Unix()
 		previous := b.lastOverflow.Load()
 		if now-previous >= 60 && b.lastOverflow.CompareAndSwap(previous, now) {
-			b.logger.Warn("实时通知缓冲已满，将由低频同步补齐", "operation", "realtime_overflow")
+			b.logger.Warn("实时通知缓冲已满，将通知订阅者重新同步", "operation", "realtime_overflow")
 		}
 	}
 }
@@ -89,6 +92,9 @@ func (b *Bus) run() {
 				}
 			}
 			timer.Stop()
+			if b.overflow.Swap(false) {
+				b.invalidateAll()
+			}
 			for item := range batch {
 				if b.ctx.Err() != nil {
 					return
@@ -112,6 +118,7 @@ func (b *Bus) publishChanged(ctx context.Context, resource, id string) {
 	if b == nil {
 		return
 	}
+	detail := Change{Resource: resource}
 	var record any
 	switch resource {
 	case "applications", "application_sync":
@@ -120,11 +127,24 @@ func (b *Bus) publishChanged(ctx context.Context, resource, id string) {
 		record = &model.PipelineRun{}
 	case "release_plans":
 		record = &model.ReleasePlan{}
-	case "deployments":
+	case "deployments", "deployment_runtime":
 		record = &model.DeploymentRecord{}
+	case "artifacts":
+		record = &model.BuildPlan{}
+	case "workflows", "workflow_templates":
+		id = ""
+	case "application_domains", "domain_certificates", "workflow_runtime":
+		// 由写入方传入已核验的项目和部门，适用于已释放的绑定和运行时准备结果。
+		scope, ok := database.DepartmentScopeFromContext(ctx)
+		if !ok || scope.ProjectID == "" || scope.DepartmentID == "" {
+			return
+		}
+		detail.ID = id
+		id = ""
 	case "deployment_plans":
 		record = &model.DeploymentPlan{}
 	default:
+		b.publishInfrastructure(ctx, resource, id)
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
@@ -137,8 +157,12 @@ func (b *Bus) publishChanged(ctx context.Context, resource, id string) {
 	}
 	if id != "" {
 		// 软删除后仍从原资源读取冻结的部门，不能按管理员当前部门推断。
-		var row struct{ DepartmentID, ProjectID string }
-		if err := b.db.WithContext(ctx).Unscoped().Model(record).Select("department_id", "project_id").Where("uuid = ?", id).Take(&row).Error; err != nil {
+		var row struct{ DepartmentID, ProjectID, ApplicationID, WorkflowID string }
+		columns := []string{"department_id", "project_id"}
+		if resource == "pipeline_runs" {
+			columns = append(columns, "application_id", "workflow_id")
+		}
+		if err := b.db.WithContext(ctx).Unscoped().Model(record).Select(columns).Where("uuid = ?", id).Take(&row).Error; err != nil {
 			if err != gorm.ErrRecordNotFound {
 				b.logger.Warn("读取实时通知归属失败", "operation", "realtime_scope", "resource", resource, "resource_id", id, "err", err)
 			}
@@ -146,13 +170,19 @@ func (b *Bus) publishChanged(ctx context.Context, resource, id string) {
 		}
 		departmentID = row.DepartmentID
 		projectID = row.ProjectID
+		// 旧运行可能未绑定流水线，使用整类通知。仅来源项目可获得定位字段。
+		if resource == "pipeline_runs" && row.WorkflowID != "" {
+			detail.ID, detail.ApplicationID, detail.WorkflowID = id, row.ApplicationID, row.WorkflowID
+		} else if resource == "deployment_runtime" || resource == "artifacts" {
+			detail.ID = id
+		}
 	}
 	if departmentID == "" {
 		return
 	}
 	pipe := b.client.Pipeline()
 	if projectID != "" {
-		b.publishProjectState(ctx, pipe, projectID, departmentID, resource)
+		b.publishProjectState(ctx, pipe, projectID, departmentID, detail.payload())
 	}
 	// 应用分配只通知应用本身变化。代码同步、流水线运行和部署事件留在原项目。
 	if resource == "applications" {
@@ -224,6 +254,10 @@ func (b *Bus) publishLogs(ctx context.Context, runID string) {
 }
 
 func (b *Bus) SubscribeProject(ctx context.Context) (*redis.PubSub, error) {
+	return b.subscribeProject(ctx, nil)
+}
+
+func (b *Bus) subscribeProject(ctx context.Context, extra []string) (*redis.PubSub, error) {
 	scope, _ := database.DepartmentScopeFromContext(ctx)
 	if scope.ProjectID == "" {
 		return nil, fmt.Errorf("项目范围未指定")
@@ -235,7 +269,7 @@ func (b *Bus) SubscribeProject(ctx context.Context) (*redis.PubSub, error) {
 		}
 		channel += ":department:" + scope.DepartmentID
 	}
-	return b.subscribe(ctx, channel)
+	return b.subscribe(ctx, append([]string{channel}, extra...)...)
 }
 
 func (b *Bus) SubscribeState(ctx context.Context, departmentID string, administrator bool) (*redis.PubSub, error) {
@@ -251,16 +285,21 @@ func (b *Bus) SubscribeLogs(ctx context.Context, runID string) (*redis.PubSub, e
 	return b.subscribe(ctx, "logs:"+runID)
 }
 
-func (b *Bus) subscribe(ctx context.Context, channel string) (*redis.PubSub, error) {
+func (b *Bus) subscribe(ctx context.Context, channels ...string) (*redis.PubSub, error) {
 	if b == nil {
 		return nil, fmt.Errorf("实时通知服务未配置")
 	}
-	subscription := b.client.Subscribe(ctx, b.prefix+channel)
+	for i := range channels {
+		channels[i] = b.prefix + channels[i]
+	}
+	subscription := b.client.Subscribe(ctx, channels...)
 	readyCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	if _, err := subscription.Receive(readyCtx); err != nil {
-		_ = subscription.Close()
-		return nil, err
+	for range channels {
+		if _, err := subscription.Receive(readyCtx); err != nil {
+			_ = subscription.Close()
+			return nil, err
+		}
 	}
 	return subscription, nil
 }

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,41 +14,14 @@ import (
 	"gorm.io/gorm/clause"
 
 	"edo/internal/access"
+	"edo/internal/database"
 	"edo/internal/domainproxy"
 	"edo/internal/model"
 )
 
 // 每个证书独立租约，签发与目标分发均在事务外执行。
-func (c *Controller) RunCertificates(ctx context.Context) error {
-	timer := time.NewTicker(5 * time.Second)
-	defer timer.Stop()
-	slots := make(chan struct{}, 3)
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	for {
-		if n := cap(slots) - len(slots); n > 0 {
-			now := time.Now().UTC()
-			var ids []string
-			err := c.db.WithContext(ctx).Model(&model.DomainCertificate{}).Where("next_attempt <= ? AND (claim_until IS NULL OR claim_until <= ?)", now, now).Order("next_attempt,id").Limit(n).Pluck("uuid", &ids).Error
-			if err != nil && ctx.Err() == nil {
-				slog.ErrorContext(ctx, "读取待签发及同步证书失败", "err", err)
-			}
-			for _, id := range ids {
-				slots <- struct{}{}
-				wg.Go(func() {
-					defer func() { <-slots }()
-					if err := c.processCertificate(ctx, id); err != nil && ctx.Err() == nil {
-						slog.ErrorContext(ctx, "处理域名证书失败", "certificate_id", id, "err", err)
-					}
-				})
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-timer.C:
-		}
-	}
+func (c *Controller) RunCertificates(ctx context.Context, wake database.QueueSignal) error {
+	return c.runScheduled(ctx, wake, &model.DomainCertificate{}, "domain_certificate", 3, c.processCertificate)
 }
 
 func (c *Controller) processCertificate(parent context.Context, id string) error {
@@ -89,6 +61,7 @@ func (c *Controller) processCertificate(parent context.Context, id string) error
 	if err != nil || item.ID == "" {
 		return err
 	}
+	status, message := item.Status, item.Message
 	next, err := c.reconcileCertificate(certificateContext(ctx, &item), &item)
 	if err != nil {
 		item.Status, item.Message = "failed", RegistrationError(err)
@@ -105,6 +78,9 @@ func (c *Controller) processCertificate(parent context.Context, id string) error
 	}
 	if result.RowsAffected != 1 {
 		return errors.Join(err, ErrVersion)
+	}
+	if item.Status != status || item.Message != message {
+		c.events.Changed(certificateContext(parent, &item), "domain_certificates", item.DomainID)
 	}
 	return err
 }
@@ -169,6 +145,9 @@ func (c *Controller) reconcileCertificate(ctx context.Context, item *model.Domai
 			save := c.db.WithContext(ctx).Model(&t).Where("certificate_id = ?", item.ID).Updates(values)
 			if save.Error != nil {
 				slog.ErrorContext(ctx, "记录证书同步结果失败", "target_id", t.ID, "err", save.Error)
+			}
+			if save.Error == nil && save.RowsAffected > 0 {
+				c.events.Changed(ctx, "domain_certificates", item.DomainID)
 			}
 			return errors.Join(err, save.Error)
 		})
@@ -243,6 +222,7 @@ func (c *Controller) issueCertificate(ctx context.Context, item *model.DomainCer
 	if result.RowsAffected != 1 {
 		return nil, ErrVersion
 	}
+	c.events.Changed(ctx, "domain_certificates", item.DomainID)
 	config := domainproxy.Config{TLS: true, Email: item.Email, DirectoryURL: item.DirectoryURL}
 	cert, err := c.issue(ctx, config, item.Name, zone, dns, key)
 	if err != nil {
@@ -279,6 +259,7 @@ func (c *Controller) issueCertificate(ctx context.Context, item *model.DomainCer
 	if err != nil {
 		return nil, err
 	}
+	c.events.Changed(ctx, "domain_certificates", item.DomainID)
 	item.ExpiresAt, item.RenewAt = &cert.ExpiresAt, &renew
 	return cert, nil
 }

@@ -56,14 +56,34 @@ func (s *Service) queueBehindWorkflow(tx *gorm.DB, current, out *model.PipelineR
 
 // 直接从运行记录恢复各流水线队首，等待期间不创建节点、后台任务或构建机预留。
 func (s *Service) reconcileWorkflowQueue(ctx context.Context) error {
-	var heads []model.PipelineRun
-	query := s.db.WithContext(ctx).Where("status = ? AND stage = ?", model.PipelineRunRunning, workflowWaiting)
-	if err := workflowPredecessors(query, false).
-		Select("id", "uuid", "project_id", "department_id", "application_id", "workflow_id", "created_by", "status", "stage", "current_node_id", "updated_at").
-		Order("updated_at, id").Limit(64).Find(&heads).Error; err != nil {
-		s.logger.ErrorContext(ctx, "读取流水线排队记录失败", "operation", "workflow_queue_list", "err", err)
-		return err
+	// 一次通知可能合并多个项目的提交，按游标取完可执行的队首，不能只处理前 64 条。
+	const batchSize = 64
+	var cursor model.PipelineRun
+	var retry error
+	for {
+		var heads []model.PipelineRun
+		query := s.db.WithContext(ctx).Where("status = ? AND stage = ?", model.PipelineRunRunning, workflowWaiting)
+		if cursor.RowID != 0 {
+			query = query.Where("(updated_at, id) > (?, ?)", cursor.UpdatedAt, cursor.RowID)
+		}
+		if err := workflowPredecessors(query, false).
+			Select("id", "uuid", "project_id", "department_id", "application_id", "workflow_id", "created_by", "status", "stage", "current_node_id", "updated_at").
+			Order("updated_at, id").Limit(batchSize).Find(&heads).Error; err != nil {
+			s.logger.ErrorContext(ctx, "读取流水线排队记录失败", "operation", "workflow_queue_list", "err", err)
+			return err
+		}
+		if err := s.resumeWorkflowHeads(ctx, heads); err != nil {
+			retry = err
+		}
+		if len(heads) < batchSize {
+			return retry
+		}
+		cursor = heads[len(heads)-1]
 	}
+}
+
+func (s *Service) resumeWorkflowHeads(ctx context.Context, heads []model.PipelineRun) error {
+	var retry error
 	for _, run := range heads {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -81,23 +101,19 @@ func (s *Service) reconcileWorkflowQueue(ctx context.Context) error {
 				Updates(map[string]any{"status": model.PipelineRunFailed, "stage": "failed", "message": "执行授权或流水线配置已失效，请检查后重新执行"})
 			if result.Error != nil {
 				s.logger.ErrorContext(ctx, "记录流水线排队失败结果出错", "operation", "workflow_queue_fail", "pipeline_run_id", run.ID, "err", result.Error)
+				retry = result.Error
 			} else if result.RowsAffected == 1 {
 				s.realtime.Changed(scope, "pipeline_runs", run.ID)
 			}
+		} else {
+			retry = err
 		}
 	}
-	return nil
+	return retry
 }
 
-func (s *Service) RunWorkflowQueue(ctx context.Context) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	for ctx.Err() == nil {
-		_ = s.reconcileWorkflowQueue(ctx)
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
+func (s *Service) RunWorkflowQueue(ctx context.Context, wake database.QueueSignal) {
+	wake.Run(ctx, func() (time.Time, error) {
+		return time.Time{}, s.reconcileWorkflowQueue(ctx)
+	})
 }

@@ -237,3 +237,15 @@ test('ECharts 首次绘制与重复刷新保留时间轴、断档和单点，卸
   assert.equal(plots[0].options.xAxis.min, baseTime - 300_000)
   t.after(() => { unmount.forEach(fn => fn()); scope.stop(); assert.equal(plots[0].destroyed, true) })
 })
+
+test('监控推送直接合并新样本，重复或乱序的消息不会回退图表或重发请求', t => {
+  const { state, requests } = harness(t)
+  state.metrics.value = sample(0)
+  state.history.value = history([sample(0)])
+  state.acceptSample(sample(5))
+  state.acceptSample(sample(5))
+  state.acceptSample(sample(0))
+  assert.equal(state.metrics.value.collected_at, sample(5).collected_at)
+  assert.equal(state.history.value.points.length, 2)
+  assert.equal(requests.length, 0)
+})

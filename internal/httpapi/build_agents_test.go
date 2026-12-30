@@ -38,6 +38,25 @@ func TestBuildAgentProjectSettingsAndMachineAuth(t *testing.T) {
 	if res := performJSONRequest(t, router, http.MethodPost, endpoint, nil, cookie); res.Code != 403 {
 		t.Fatal("普通成员不可接入构建机", res.Code)
 	}
+	server := httptest.NewServer(router)
+	defer server.Close()
+	socket := dialRealtime(t, server.URL, endpoint+"/ws", stateSubprotocol, admin)
+	defer socket.Close()
+	readView := func() buildagent.View {
+		t.Helper()
+		var evt struct {
+			Type string
+			Data buildagent.View
+		}
+		_, payload, err := socket.ReadMessage()
+		if err != nil || json.Unmarshal(payload, &evt) != nil || evt.Type != "snapshot" || strings.Contains(string(payload), "token") || strings.Contains(string(payload), "hash") {
+			t.Fatalf("构建机快照内容或格式错误: %v", err)
+		}
+		return evt.Data
+	}
+	if len(readView().Nodes) != 0 {
+		t.Fatal("空项目出现构建机")
+	}
 	created := performJSONRequest(t, router, http.MethodPost, endpoint, map[string]any{"expected_version": 0, "enabled": true, "capacity": 2, "load_limit": 62, "name": "internal"}, admin)
 	var result struct {
 		Token    string
@@ -45,6 +64,9 @@ func TestBuildAgentProjectSettingsAndMachineAuth(t *testing.T) {
 	}
 	if created.Code != 200 || json.Unmarshal(created.Body.Bytes(), &result) != nil || result.Token == "" || result.Settings.Version != 1 || created.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("构建机登记失败", created.Code)
+	}
+	if view := readView(); view.Version != 1 || len(view.Nodes) != 1 || view.Nodes[0].Online {
+		t.Fatal("构建机创建后没有推送等待连接状态")
 	}
 	beat := func(token string) int {
 		r := httptest.NewRequest("POST", heartbeat, strings.NewReader(`{"platform":"linux/arm64","ready":true,"cpu":45,"memory":52}`))
@@ -56,6 +78,9 @@ func TestBuildAgentProjectSettingsAndMachineAuth(t *testing.T) {
 	}
 	if beat(result.Token) != 200 {
 		t.Fatal("心跳未被接收")
+	}
+	if view := readView(); len(view.Nodes) != 1 || !view.Nodes[0].Online || view.Nodes[0].LastSeen == nil {
+		t.Fatal("无排队任务时也要推送构建机上线")
 	}
 	read := performJSONRequest(t, router, http.MethodGet, endpoint, nil, admin)
 	var status buildagent.View

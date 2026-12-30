@@ -7,7 +7,7 @@ import { buildRuntimeImageError, DEFAULT_RUNTIME_IMAGE, dockerTargetError, docke
 import BuildPlanFields from '@/components/BuildPlanFields.vue'
 import type {PipelineBuildPlan} from '@/types/pipeline'
 import DeliveryVariablesView from './DeliveryVariablesView.vue'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, toRef, watch, type Ref } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, shallowReactive, toRef, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { Modal, message } from 'ant-design-vue'
@@ -16,7 +16,7 @@ import { v4 as uuidv4 } from 'uuid'
 import { ArrowUpRight, Box, Boxes, ChevronDown, ChevronRight, Clock3, FileText, FolderInput, GitBranch, Globe2, Layers3, MessageSquareText, Minus, Plus, Power, RefreshCw, RotateCw, Search, Server, Settings2, TerminalSquare, Trash2, Workflow } from 'lucide-vue-next'
 
 import client from '@/api/client'
-import { subscribeDeliveryEvents } from '@/utils/deliveryEvents'
+import { subscribeDeliveryEvents, type DeliveryEvent } from '@/utils/deliveryEvents'
 import { apiErrorMessage, isMutationAcknowledged, type ResourceRecord } from '@/api/resources'
 import DeliveryWorkflowDrawer from '@/components/DeliveryWorkflowDrawer.vue'
 import ApplicationTemplateMarket from '@/components/ApplicationTemplateMarket.vue'
@@ -169,6 +169,7 @@ const kubernetesLogOpening=ref('')
 const shellControlDialog=reactive({open:false,record:null as DeploymentRecord|null,restart_script:'',stop_script:'',timeout_seconds:300,loading:false,saving:false})
 const lifecycleOutput=reactive({open:false,title:'',output:''})
 const dockerRuntimeRequests=new Map<string,Promise<void>>()
+const dirtyDeployments=new Set<string>(),dirtyDockerRuntimes=new Set<string>()
 const containerLogs=ref({open:false,title:'',path:''}),terminal=ref({open:false,title:'',path:''})
 const composeContainerOpening=ref('')
 const composeStream=ref<{deploymentID:string;containerID:string;scope:string}|null>(null)
@@ -189,14 +190,13 @@ const manualPermissionWarnings=ref<string[]>([])
 const rollbackDialog=reactive({open:false,sourceID:'',pipelineRunID:''})
 const releasePlanEditorOpen=ref(false),releasePlanEditorPlan=ref<ReleasePlan|null>(null),releasePlanMutationID=ref('')
 const releasePlanAddApplicationOpen=ref(false),releasePlanAddApplicationPlanID=ref(''),releasePlanAddApplicationGroupID=ref(''),releasePlanAddApplicationIDs=ref<string[]>([])
-let releaseTimer=0
+let relativeTimeTimer=0
 let stopDeliveryEvents: (()=>void)|undefined
-let deliveryConnected=false
-let lastDeliverySync=0
+let deliverySuspended=false
 let deliveryRefreshTimer: ReturnType<typeof setTimeout>|undefined
-let applicationSyncOnly=false
-let deliveryRefreshAutomatic=false
-let applicationIntervalTimer:ReturnType<typeof setTimeout>|undefined
+// 未提供资源范围代表完整校准。单类资源无明细时，仅校准该类。
+type DeliveryChanges=Map<string,Set<string>|null>
+let pendingDelivery:{scope:string;automatic:boolean;changes?:DeliveryChanges}|undefined
 const relativeTimeNow=ref(Date.now())
 let planExecutionController:AbortController|null=null
 function selectedResourceProject(){return typeof localStorage==='undefined'?'':localStorage.getItem?.('edo.project')||''}
@@ -1029,7 +1029,7 @@ async function loadDeploymentRuntime(record:DeploymentRecord,force=false){
  if(record.shared_read_only)return
  if(record.runtime_deleted_at||!currentDeploymentIDs.value.has(record.id)||staleDeploymentIDs.has(record.id)||!canReadDeployments.value||deploymentRuntimeLoading.value[record.id]||(!force&&deploymentRuntimeStates.value[record.id]))return
  const scope=resourceScopeKey()
- // 控制回执可能先于轮询返回，旧请求不能再覆盖操作结果。
+ // 控制回执可能先于快照返回，旧请求不能再覆盖操作结果。
  const previous=deploymentRuntimeStates.value[record.id]
  const minutes=deploymentUsageRanges.get(record.id)??15
  const current=()=>!planExecutionDisposed&&scope===resourceScopeKey()&&canReadDeployments.value&&currentDeploymentIDs.value.has(record.id)&&deploymentRuntimeStates.value[record.id]===previous
@@ -1059,7 +1059,8 @@ async function loadDeploymentRuntime(record:DeploymentRecord,force=false){
   if(scope===resourceScopeKey()){
    delete deploymentRuntimeLoading.value[record.id]
    // 在途请求只补读最后一次选择所需的范围和精度。
-   if(!planExecutionDisposed&&needsDeploymentUsage(deploymentUsageRanges.get(record.id)??15,minutes))void loadDeploymentRuntime(record,true)
+   const changed=dirtyDeployments.delete(record.id)&&canRefreshVisibleRuntime()&&applicationDrawerCard.value?.deploymentInstances.some(item=>item.id===record.id)
+   if(!planExecutionDisposed&&(changed||needsDeploymentUsage(deploymentUsageRanges.get(record.id)??15,minutes)))void loadDeploymentRuntime(record,true)
   }
  }
 }
@@ -1231,6 +1232,7 @@ watch([() => scaleDialog.open, resourceScopeKey], ([open, scope], [, previousSco
  if (scope !== previousScope) {
   deploymentRuntimeStates.value={};deploymentRuntimeSnapshots.value={};deploymentRuntimeErrors.value={};deploymentRuntimeLoading.value={}
   dockerRuntimeContainers.value={};dockerRuntimeSnapshots.value={};dockerRuntimeErrors.value={};dockerRuntimeLoaded.value={};dockerRuntimeLoading.value={};dockerRuntimeRequests.clear()
+  dirtyDeployments.clear();dirtyDockerRuntimes.clear()
   staleDeploymentIDs.clear()
   deploymentUsageRanges.clear()
   scaleDialog.open=false;scaleDialog.record=null;scaleDialog.replicas=null
@@ -1319,7 +1321,10 @@ async function loadDockerRuntime(runtimeID:string,force=false,silent=false){
  })()
  dockerRuntimeRequests.set(runtimeID,request)
  try{await request}finally{
-  if(dockerRuntimeRequests.get(runtimeID)===request)dockerRuntimeRequests.delete(runtimeID)
+  if(dockerRuntimeRequests.get(runtimeID)===request){
+   dockerRuntimeRequests.delete(runtimeID)
+   if(dirtyDockerRuntimes.delete(runtimeID)&&current()&&canRefreshVisibleRuntime()&&applicationDrawerCard.value?.deploymentInstances.some(record=>record.runtime_id===runtimeID&&usesProjectDocker(record)))void loadDockerRuntime(runtimeID,true,true)
+  }
   if(!silent&&scope===resourceScopeKey())dockerRuntimeLoading.value[runtimeID]=false
  }
 }
@@ -1723,24 +1728,32 @@ function refreshAuthorizedResourceScope(){
  const scope=resourceScopeKey()
  if(resourceLoadedScope!==scope&&resourceLoadingScope!==scope)void refresh()
 }
-async function refreshApplicationState(){
+async function refreshApplicationState(changes?:DeliveryChanges){
  if(!auth.canAny(['application.read']))return
- void resourceReaders['pipeline-runs']()
- void resourceReaders['deployment-plans']()
- void resourceReaders.deployments().then(clearStaleDeploymentState)
- await resourceReaders.applications()
+ if(!changes||changes.has('pipeline_runs'))void resourceReaders['pipeline-runs']()
+ if(!changes||changes.has('deployment_plans'))void resourceReaders['deployment-plans']()
+ if(!changes||changes.has('deployments'))void resourceReaders.deployments().then(clearStaleDeploymentState)
+ if(!changes||changes.has('applications')||changes.has('application_sync')||changes.has('workflows')||changes.has('workflow_templates'))await resourceReaders.applications()
 }
-function refreshVisibleDeploymentRuntime(){
- const visibleRecords=applicationCards.value.filter(card=>applicationDetailsOpen(card.application.id)&&applicationDetailTab(card.application.id)==='deployments').flatMap(card=>card.deploymentInstances).filter(record=>expandedDeployments.value[record.id])
- // 部署实例行内直接展示副本、运行状态，未展开的实例也需要独立回填运行信息。
- const instanceRecords=new Map(visibleRecords.map(record=>[record.id,record]))
- if(applicationDrawerOpen.value&&applicationDetailTab(applicationDrawerID.value)==='deployments'){
-  for(const record of applicationDrawerCard.value?.deploymentInstances??[])instanceRecords.set(record.id,record)
+function canRefreshVisibleRuntime(){
+ return !deliverySuspended&&!document.hidden&&applicationAutomaticRefreshAllowed()&&applicationDrawerOpen.value&&applicationDrawerTab.value==='deployments'
+}
+function refreshVisibleDeploymentRuntime(changes?:DeliveryChanges){
+ if(changes&&!changes.has('docker_containers')&&!changes.has('deployment_runtime'))return
+ if(!applicationDrawerOpen.value||applicationDrawerTab.value!=='deployments')return
+ const visibleRecords=applicationDrawerCard.value?.deploymentInstances??[]
+ if(!changes||changes.has('docker_containers')){
+  const runtimeIDs=new Set(visibleRecords.filter(usesProjectDocker).map(record=>record.runtime_id).filter(Boolean))
+  for(const runtimeID of runtimeIDs){
+   if(dockerRuntimeRequests.has(runtimeID))dirtyDockerRuntimes.add(runtimeID)
+   else void loadDockerRuntime(runtimeID,true,true)
+  }
  }
- visibleRecords.splice(0,visibleRecords.length,...instanceRecords.values())
- const visibleRuntimeIDs=new Set(visibleRecords.filter(usesProjectDocker).map(record=>record.runtime_id).filter(Boolean))
- for(const runtimeID of visibleRuntimeIDs)void loadDockerRuntime(runtimeID,true,true)
- for(const record of visibleRecords)void loadDeploymentRuntime(record,true)
+ const ids=changes?.get('deployment_runtime')
+ if(!changes||changes.has('deployment_runtime'))for(const record of visibleRecords)if(!ids||ids.has(record.id)){
+  if(deploymentRuntimeLoading.value[record.id])dirtyDeployments.add(record.id)
+  else void loadDeploymentRuntime(record,true)
+ }
 }
 watch(()=>[applicationDrawerOpen.value,applicationDetailTab(applicationDrawerID.value),applicationDrawerCard.value?.deploymentInstances.map(record=>record.id).join(',')].join('|'),()=>{
  if(!applicationDrawerOpen.value||applicationDetailTab(applicationDrawerID.value)!=='deployments')return
@@ -1755,12 +1768,17 @@ async function refreshReleasePlanState(scope?:PlanExecutionScope,_options?:{head
  if(releaseView.value==='runs'){void resourceReaders['release-plans']();await loadRunPage(scope)}
  else{void resourceReaders['pipeline-runs']();await resourceReaders['release-plans']()}
 }
-async function refreshRunState(){
+async function refreshRunState(changes?:DeliveryChanges){
  if(!auth.canAny(['pipeline_run.read']))return
- // 展开的某个运行资源读取缓慢时，其他运行的状态仍可继续更新。
- void refreshVisibleRunDeployments();void refreshRunApprovals()
- if(rollbackDialog.open||releasePlanResources.open)void refreshRollbackRecords()
- if(!runListLoading.value)await loadRunPage()
+ if(!changes||changes.has('deployments')){
+  void refreshVisibleRunDeployments()
+  if(rollbackDialog.open||releasePlanResources.open)void refreshRollbackRecords()
+ }
+ if(!changes||changes.has('pipeline_runs')){
+  const ids=changes?.get('pipeline_runs')
+  for(const run of visibleApprovalRuns())if(!ids||ids.has(run.id))void loadRunApproval(run.id)
+  if(!runListLoading.value)await loadRunPage()
+ }
 }
 
 function formatVariableText(values?:Record<string,string>){return Object.entries(values||{}).map(([name,value])=>`${name}=${value}`).join('\n')}
@@ -2901,16 +2919,7 @@ function formatRunRelativeTime(value:string){return formatRelativeTime(value,rel
 function runStatusLabel(status:string,stage?:string){if(stage==='rejected')return t('pipelineReview.rejected');if(stage==='stopping')return t('pipelineStop.stopping');if(stage==='workflow_waiting')return t('pipelineRunGraph.state.workflowWaiting');return ({detected:'已发现',ready:'准备就绪',blocked:'已阻塞',awaiting_approval:'等待审核',running:'执行中',succeeded:'已成功',failed:'已失败',skipped:'已跳过',canceled:t('pipelineStop.stopped')} as Record<string,string>)[status]||status}
 function runStatusColor(status:string){return status==='succeeded'?'success':status==='failed'||status==='blocked'?'error':status==='running'?'processing':status==='awaiting_approval'?'warning':'default'}
 function refreshVisibleState(){
- relativeTimeNow.value=Date.now()
- if(document.hidden)return
- if(props.section==='applications'){
-  if(applicationRefreshMode.value!=='auto')return
-  refreshVisibleDeploymentRuntime()
- }
- if(props.section==='build-plans'&&buildPlanView.value==='artifacts')void loadArtifacts()
- // 执行项与整体计划异步收敛，忙碌计划短期补同步；终态恢复原有低频校准。
- const activePlan=props.section==='release-plans'&&releaseView.value==='plans'&&auth.canAny(['release_plan.read'])&&(executingReleasePlanIDs.value.length>0||releasePlans.value.some(plan=>['pending','running'].includes(plan.latest_execution?.status||'')))
- if(activePlan||Date.now()-lastDeliverySync>=(deliveryConnected?60_000:30_000))queueDeliveryRefresh(false,true)
+ if(!document.hidden&&!deliverySuspended)relativeTimeNow.value=Date.now()
 }
 function applicationAutomaticRefreshAllowed(){return props.section!=='applications'||applicationRefreshMode.value!=='off'}
 function persistApplicationBrowsingPreferences(){
@@ -2922,84 +2931,113 @@ function restoreApplicationBrowsingPreferences(){
  const preferences=readApplicationBrowsingPreferences(auth.user?.id||'',planExecutionSelectedProject.value)
  applicationFilter.value=preferences.filter;applicationRefreshMode.value=preferences.refreshMode
 }
-function scheduleApplicationRefresh(){
- clearTimeout(applicationIntervalTimer);applicationIntervalTimer=undefined
- if(props.section!=='applications'||document.hidden||!auth.canAny(['application.read']))return
- const interval=applicationRefreshInterval(applicationRefreshMode.value)
- if(interval===null)return
- const scope=resourceScopeKey(),mode=applicationRefreshMode.value
- applicationIntervalTimer=setTimeout(()=>{
-  applicationIntervalTimer=undefined
-  if(scope!==resourceScopeKey()||mode!==applicationRefreshMode.value||document.hidden)return
-  queueDeliveryRefresh(false,true)
-  scheduleApplicationRefresh()
- },interval)
-}
 function setApplicationRefreshMode(mode:ApplicationRefreshMode){
  if(applicationRefreshMode.value===mode)return
+ const previous=applicationRefreshMode.value
  applicationRefreshMode.value=mode
  persistApplicationBrowsingPreferences()
- connectDeliveryEvents(true);scheduleApplicationRefresh()
+ if(mode==='off'||previous==='off')connectDeliveryEvents(true,()=>queueDeliveryRefresh({type:'resync'},true))
+ else if(pendingDelivery?.automatic)scheduleDeliveryRefresh()
 }
 async function manuallyRefreshApplications(){
  if(loading.value||applicationManualRefreshing.value||!auth.canAny(['application.read']))return
  const revision=++applicationManualRefreshRevision,scope=resourceScopeKey()
  applicationManualRefreshing.value=true
+ clearDeliveryRefresh()
  try{
   await refresh()
   if(revision!==applicationManualRefreshRevision||scope!==resourceScopeKey())return
   refreshVisibleDeploymentRuntime()
-  lastDeliverySync=Date.now()
+  for(const panel of workflowRunPanels.values())panel.refresh()
  }
  finally{if(revision===applicationManualRefreshRevision)applicationManualRefreshing.value=false}
 }
-function queueDeliveryRefresh(syncOnly=false,automatic=false){
+function clearDeliveryRefresh(){
+ clearTimeout(deliveryRefreshTimer);deliveryRefreshTimer=undefined
+ pendingDelivery=undefined
+}
+function queueDeliveryRefresh(event?:DeliveryEvent,automatic=false){
+ if(deliverySuspended||planExecutionDisposed||!['applications','release-plans','build-plans'].includes(props.section))return
  if(automatic&&!applicationAutomaticRefreshAllowed())return
- if(!deliveryRefreshTimer){applicationSyncOnly=syncOnly;deliveryRefreshAutomatic=automatic}
- else{applicationSyncOnly=applicationSyncOnly&&syncOnly;deliveryRefreshAutomatic=deliveryRefreshAutomatic&&automatic}
- if(document.hidden||deliveryRefreshTimer||!['applications','release-plans'].includes(props.section))return
  const scope=resourceScopeKey()
- deliveryRefreshTimer=setTimeout(async()=>{
+ if(pendingDelivery&&pendingDelivery.scope!==scope)clearDeliveryRefresh()
+ pendingDelivery??={scope,automatic,changes:new Map()}
+ pendingDelivery.automatic&&=automatic
+ const changes=pendingDelivery.changes
+ if(event?.type!=='changed')pendingDelivery.changes=undefined
+ else if(changes)for(const name of event.resources??[]){
+  if(changes.get(name)===null)continue
+  const targeted=name==='deployment_runtime'||name==='artifacts'||name==='pipeline_runs'&&props.section==='release-plans'
+  const ids=targeted?event.changes?.filter(change=>change.resource===name).map(change=>change.id):undefined
+  if(!ids?.length||ids.some(id=>!id)){changes.set(name,null);continue}
+  const changed=changes.get(name)??new Set<string>()
+  for(const id of ids)if(id)changed.add(id)
+  changes.set(name,changed)
+ }
+ if(!deliveryRefreshTimer||event?.type!=='changed')scheduleDeliveryRefresh()
+}
+function scheduleDeliveryRefresh(){
+ clearTimeout(deliveryRefreshTimer);deliveryRefreshTimer=undefined
+ if(!pendingDelivery||document.hidden)return
+ // 固定间隔限制有变化时的读取频率。空闲时不创建定时器，手动操作和重连校准不等待长间隔。
+ const interval=pendingDelivery.automatic&&pendingDelivery.changes&&props.section==='applications'?applicationRefreshInterval(applicationRefreshMode.value):null
+ async function flush(){
   deliveryRefreshTimer=undefined
-  if(document.hidden||scope!==resourceScopeKey()||deliveryRefreshAutomatic&&!applicationAutomaticRefreshAllowed())return
-  // 状态事件可能在上一轮 HTTP 同步期间到达，必须留到下一轮处理。
-  if(loading.value){queueDeliveryRefresh(applicationSyncOnly,deliveryRefreshAutomatic);return}
-  if(!applicationSyncOnly)lastDeliverySync=Date.now()
-  if(props.section==='applications'&&applicationSyncOnly)await resourceReaders.applications()
-  else if(props.section==='applications'){
-   if(applicationRefreshMode.value!=='auto')refreshVisibleDeploymentRuntime()
-   await refreshApplicationState()
+  if(!pendingDelivery||document.hidden)return
+  if(deliverySuspended||pendingDelivery.scope!==resourceScopeKey()||pendingDelivery.automatic&&!applicationAutomaticRefreshAllowed()){clearDeliveryRefresh();return}
+  // 在途期间继续合并同一范围内的变化，不中断正在返回的列表。
+  if(loading.value||props.section==='build-plans'&&artifactLoading.value||props.section==='release-plans'&&releaseView.value==='runs'&&runListLoading.value){
+   deliveryRefreshTimer=setTimeout(flush,300);return
   }
-  else if(props.section==='release-plans'&&releaseView.value==='runs')await refreshRunState()
-  else if(props.section==='release-plans')await refreshReleasePlanState()
- },300)
+  const changes=pendingDelivery.changes
+  clearDeliveryRefresh()
+  if(props.section==='applications'){
+   refreshVisibleDeploymentRuntime(changes)
+   await refreshApplicationState(changes)
+  }else if(props.section==='build-plans'){
+   const ids=changes?.get('artifacts')
+   if(canUseArtifacts()&&(!ids||ids.has(selectedBuildPlanID.value)))await loadArtifacts()
+  }else if(releaseView.value==='runs')await refreshRunState(changes)
+  else if(!changes)await refreshReleasePlanState()
+  else if(auth.canAny(['release_plan.read'])){
+   if(changes.has('applications')||changes.has('workflows'))void resourceReaders.applications()
+   if(changes.has('pipeline_runs'))void resourceReaders['pipeline-runs']()
+   if(changes.has('release_plans'))await resourceReaders['release-plans']()
+  }
+ }
+ deliveryRefreshTimer=setTimeout(flush,interval??300)
 }
 function onDeliveryPageVisible(){
+ if(deliverySuspended)return
  relativeTimeNow.value=Date.now()
- if(document.hidden){clearTimeout(applicationIntervalTimer);applicationIntervalTimer=undefined;return}
- queueDeliveryRefresh(false,true)
- if(!applicationIntervalTimer)scheduleApplicationRefresh()
+ scheduleDeliveryRefresh()
 }
-function connectDeliveryEvents(modeChanged=false){
- stopDeliveryEvents?.();stopDeliveryEvents=undefined;deliveryConnected=false
+function connectDeliveryEvents(modeChanged=false,initial?:()=>void){
+ stopDeliveryEvents?.();stopDeliveryEvents=undefined
  // 切换刷新频率只取消自动更新，仍需回填刚完成的用户操作。
- if(!modeChanged||deliveryRefreshAutomatic){
-  clearTimeout(deliveryRefreshTimer);deliveryRefreshTimer=undefined
+ if(!modeChanged||pendingDelivery?.automatic)clearDeliveryRefresh()
+ if(deliverySuspended)return
+ if(!['applications','release-plans','build-plans'].includes(props.section)||!auth.canAny([`${sectionPermission.value}.read`])||!applicationAutomaticRefreshAllowed()){
+  initial?.();return
  }
- if(!['applications','release-plans'].includes(props.section)||!auth.canAny([`${sectionPermission.value}.read`])||props.section==='applications'&&applicationRefreshMode.value!=='auto')return
  stopDeliveryEvents=subscribeDeliveryEvents({
+  initial,
   event:event=>{
-   if(event.type==='resync'){queueDeliveryRefresh(false,true);return}
-   const resources=event.resources||[]
-   if(props.section!=='applications'&&!rollbackDialog.open&&!releasePlanResources.open&&resources.every(resource=>resource==='application_sync'||resource==='deployments'||resource==='deployment_plans')&&(!visibleDeploymentRunIDs().length||!resources.includes('deployments')))return
-   queueDeliveryRefresh(resources.length>0&&resources.every(resource=>resource==='application_sync'),true)
+   if(props.section==='applications'&&event.type==='changed'&&!event.resources?.some(name=>
+     ['applications','application_sync','workflows','workflow_templates','pipeline_runs','deployment_plans','deployments'].includes(name)
+     ||['docker_containers','deployment_runtime'].includes(name)&&applicationDrawerOpen.value&&applicationDrawerTab.value==='deployments'))return
+   if(props.section==='build-plans'&&(!canUseArtifacts()||event.type==='changed'&&!event.resources?.includes('artifacts')))return
+   if(props.section==='release-plans'&&event.type==='changed'&&!event.resources?.some(name=>releaseView.value==='runs'
+     ?name==='pipeline_runs'||name==='deployments'&&(rollbackDialog.open||releasePlanResources.open||visibleDeploymentRunIDs().length>0)
+     :['applications','workflows','pipeline_runs','release_plans'].includes(name)))return
+   queueDeliveryRefresh(event,true)
   },
-  state:value=>{deliveryConnected=value==='connected'},
+  state(){},
  })
 }
-function resetApplicationRefreshScope(){
+function resetApplicationRefreshScope(initial?:()=>void){
  applicationManualRefreshRevision++;applicationManualRefreshing.value=false
- restoreApplicationBrowsingPreferences();connectDeliveryEvents();scheduleApplicationRefresh()
+ restoreApplicationBrowsingPreferences();connectDeliveryEvents(false,initial)
 }
 function syncBuildPlanSelection(){
  if(props.section!=='build-plans'){
@@ -3092,13 +3130,25 @@ onMounted(()=>{
   }
   return
  }
- watch(planExecutionScopeIdentity,resetApplicationRefreshScope,{immediate:true})
- void refresh().then(()=>{lastDeliverySync=Date.now();syncBuildPlanSelection();consumeBuildEditRequest();consumeBuildCreateRequest();consumeDeliveryRequest();void revealActiveApplication()})
- releaseTimer=window.setInterval(refreshVisibleState,5000)
+ watch(planExecutionScopeIdentity,()=>resetApplicationRefreshScope(props.section==='release-plans'?()=>{
+  if(auth.canAny([`${sectionPermission.value}.read`])&&auth.user?.project_id===planExecutionSelectedProject.value)queueDeliveryRefresh({type:'resync'},true)
+ }:undefined))
+ resetApplicationRefreshScope(()=>void refresh().then(()=>{syncBuildPlanSelection();consumeBuildEditRequest();consumeBuildCreateRequest();consumeDeliveryRequest();void revealActiveApplication()}))
+ relativeTimeTimer=window.setInterval(refreshVisibleState,30_000)
  document.addEventListener('visibilitychange',onDeliveryPageVisible)
- window.addEventListener('focus',onDeliveryPageVisible)
 })
-onBeforeUnmount(()=>{for(const controller of runApprovalRequests.values())controller.abort();runListController?.abort();executionController?.abort();runQueryRevision++;executionRevision++;stopDeliveryEvents?.();clearTimeout(deliveryRefreshTimer);clearTimeout(applicationIntervalTimer);resetPlanExecution();clearInterval(releaseTimer);document.removeEventListener('visibilitychange',onDeliveryPageVisible);window.removeEventListener('focus',onDeliveryPageVisible)})
+function stopDeliveryUpdates(){
+ deliverySuspended=true
+ stopDeliveryEvents?.();stopDeliveryEvents=undefined
+ clearDeliveryRefresh()
+}
+onDeactivated(stopDeliveryUpdates)
+onActivated(()=>{
+ if(!deliverySuspended||props.createOnly)return
+ deliverySuspended=false
+ connectDeliveryEvents(false,()=>queueDeliveryRefresh({type:'resync'},true))
+})
+onBeforeUnmount(()=>{for(const controller of runApprovalRequests.values())controller.abort();runListController?.abort();executionController?.abort();runQueryRevision++;executionRevision++;stopDeliveryUpdates();resetPlanExecution();clearInterval(relativeTimeTimer);document.removeEventListener('visibilitychange',onDeliveryPageVisible)})
 onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();composeContainerController?.abort();resetArtifactRequests();formOpen.value=false;resetResourceForm();resetPlanExecutionScope();resetResourceStatus();window.removeEventListener('edo:projects-changed',syncPlanExecutionProject)})
 </script>
 
@@ -3238,7 +3288,7 @@ onBeforeUnmount(()=>{planExecutionDisposed=true;scaleAutoscalerRequest?.abort();
           <a-table v-if="card.workflowSummaries.length" class="apps-workflow-table" size="small" table-layout="fixed"
             :columns="applicationWorkflowColumns" :data-source="drawerWorkflows" :row-key="(item:ApplicationCard['workflowSummaries'][number])=>item.workflow.id" :pagination="false" :scroll="{x:compactWorkflows?'100%':920}" :expanded-row-keys="card.workflowSummaries.map(item=>item.workflow.id)" :show-expand-column="false">
             <template #expandedRowRender="{record:item}">
-              <ApplicationWorkflowRuns :initial-history="applicationHistoryID===item.workflow.id" :ref="panel=>setWorkflowRunPanel(item.workflow.id,panel)" :application-id="card.application.id" :workflow-id="item.workflow.id"
+              <ApplicationWorkflowRuns :pause-events="applicationRefreshMode==='off'" :event-interval="applicationRefreshInterval(applicationRefreshMode)" :initial-history="applicationHistoryID===item.workflow.id" :ref="panel=>setWorkflowRunPanel(item.workflow.id,panel)" :application-id="card.application.id" :workflow-id="item.workflow.id"
                 :workflow-name="workflowDisplayName(item.workflow)" :scope-key="resourceScopeKey()" @logs="openLogs" @task-logs="openTaskLogs"/>
             </template>
             <template #bodyCell="{column:workflowColumn,record:item}">

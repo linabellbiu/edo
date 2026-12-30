@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1577,7 +1578,6 @@ func (s *Service) createPendingRun(ctx context.Context, application *model.Appli
 }
 
 func (s *Service) SyncApplication(ctx context.Context, applicationID, trigger string) (*model.Application, *model.PipelineRun, error) {
-	defer s.realtime.Changed(ctx, "application_sync", applicationID)
 	application, err := s.FindApplication(ctx, applicationID)
 	if err != nil {
 		return nil, nil, err
@@ -1585,14 +1585,22 @@ func (s *Service) SyncApplication(ctx context.Context, applicationID, trigger st
 	if !application.IsActive {
 		return application, nil, ErrApplicationNotFound
 	}
+	return s.syncApplication(ctx, application, applicationPollSources(application))
+}
+
+func (s *Service) syncApplication(ctx context.Context, application *model.Application, pollSources []workflowSourceBinding) (*model.Application, *model.PipelineRun, error) {
 	actorID := "system"
 	if err := s.rejectDelegatedExecution(ctx, application.ID, actorID, "application.execute", access.ApplicationExecutionAccessFromContext(ctx)); err != nil {
 		return nil, nil, err
 	}
+	// 后台探测保持上次确定的状态，不把 checking 和每次检查时间当成业务变化。
+	previousStatus, previousMessage := application.SyncStatus, application.SyncMessage
+	defer func() {
+		if previousStatus != application.SyncStatus || previousMessage != application.SyncMessage || application.SyncStatus == model.ApplicationSyncChanged {
+			s.realtime.Changed(ctx, "application_sync", application.ID)
+		}
+	}()
 	now := time.Now().UTC()
-	_ = s.db.WithContext(ctx).Model(&model.Application{}).Where("uuid = ?", application.ID).
-		UpdateColumns(map[string]any{"sync_status": model.ApplicationSyncChecking, "sync_message": ""}).Error
-	pollSources := applicationPollSources(application)
 	link, err := applicationRepositoryLink(application)
 	if err != nil {
 		s.logger.Error("应用代码仓库关联违反数据不变量", "operation", "pipeline_sync_application", "application_id", application.ID, "repository_id", application.RepositoryID, "err", err)
@@ -1618,7 +1626,7 @@ func (s *Service) SyncApplication(ctx context.Context, applicationID, trigger st
 			s.logger.Error("检查应用代码仓库失败", "operation", "pipeline_sync_repository",
 				"application_id", application.ID, "repository_id", link.RepositoryID,
 				"transient", repository.IsTransientGitError(err), "err", err)
-			s.markSyncFailure(ctx, application.ID, err)
+			application.SyncStatus, application.SyncMessage = model.ApplicationSyncFailed, s.markSyncFailure(ctx, application.ID, err)
 			return application, nil, fmt.Errorf("读取仓库“%s”失败: %w", link.Repository.Name, err)
 		}
 		if refs.PullRequestError != nil {
@@ -1751,7 +1759,8 @@ func (s *Service) SyncApplication(ctx context.Context, applicationID, trigger st
 		if triggerFailed {
 			// 失败时存在尚未遍历的引用，不清理游标。请求超时后仍限时保存失败状态。
 			failureCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			s.markSyncFailureMessage(failureCtx, application.ID, ErrRepositoryTriggerFailed.Error())
+			application.SyncStatus, application.SyncMessage = model.ApplicationSyncFailed, ErrRepositoryTriggerFailed.Error()
+			s.markSyncFailureMessage(failureCtx, application.ID, application.SyncMessage)
 			cancel()
 			return application, nil, ErrRepositoryTriggerFailed
 		}
@@ -1984,19 +1993,18 @@ func tagEventRecorded(database *gorm.DB, applicationID, workflowID, ref, commit 
 	return count > 0, err
 }
 
-func (s *Service) RunWatcher(ctx context.Context, scanInterval time.Duration) {
-	scanInterval = repositoryWatcherScanInterval(scanInterval)
-	s.scanDueApplications(ctx)
-	ticker := time.NewTicker(scanInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			s.scanDueApplications(ctx)
+func (s *Service) RunWatcher(ctx context.Context, wake database.QueueSignal) {
+	var schedule map[string]time.Time
+	wake.RunScheduled(ctx, func(changed bool) (time.Time, error) {
+		if changed {
+			var err error
+			schedule, err = s.repositorySchedule(ctx)
+			if err != nil {
+				return time.Time{}, err
+			}
 		}
-	}
+		return s.scanDueApplications(ctx, schedule), nil
+	})
 }
 
 func validPollIntervalSeconds(value int) bool {
@@ -2008,35 +2016,91 @@ func validPollIntervalSeconds(value int) bool {
 	}
 }
 
-func repositoryWatcherScanInterval(configured time.Duration) time.Duration {
-	const maximumScanInterval = 3 * time.Second
-	if configured <= 0 || configured > maximumScanInterval {
-		return maximumScanInterval
+func repositoryCheckTime(checked *time.Time, seconds int, failed bool) time.Time {
+	if checked == nil {
+		return time.Time{}
 	}
-	return configured
+	if failed {
+		seconds = max(30, seconds)
+	}
+	return checked.Add(time.Duration(max(3, seconds)) * time.Second)
 }
 
-func (s *Service) scanDueApplications(ctx context.Context) {
-	var applications []model.Application
-	if err := s.db.WithContext(ctx).Where("is_active = ?", true).Limit(200).Find(&applications).Error; err != nil {
-		return
+func (s *Service) repositorySchedule(ctx context.Context) (map[string]time.Time, error) {
+	var applications []struct {
+		UUID                string
+		LastCheckedAt       *time.Time
+		PollIntervalSeconds int
+		SyncStatus          model.ApplicationSyncStatus
 	}
-	now := time.Now().UTC()
-	for i := range applications {
-		application := &applications[i]
-		if application.LastCheckedAt != nil && now.Sub(*application.LastCheckedAt) < time.Duration(application.PollIntervalSeconds)*time.Second {
-			continue
-		}
-		if _, _, err := s.SyncApplication(ctx, application.ID, "poll"); err != nil && s.logger != nil {
-			s.logger.Error("定时检查应用代码失败", "operation", "pipeline_poll", "application_id", application.ID, "err", err)
-		}
+	// 只有声明了远端事件的启用工作流才需主动发现变更。手动检查仍走完整的凭据校验。
+	due := s.db.WithContext(ctx).Model(&model.ReleaseWorkflow{}).Select("1").
+		Where("release_workflows.application_id = applications.uuid AND release_workflows.is_active").
+		Where("release_workflows.project_id = applications.project_id AND release_workflows.department_id = applications.department_id").
+		Where("source::jsonb->>'disabled' IS DISTINCT FROM 'true'").
+		Where("source::jsonb->>'type' = ? AND jsonb_exists_any(source::jsonb->'config'->'events', ARRAY['push','pr','tag'])", model.WorkflowNodeTrigger)
+	if err := s.db.WithContext(ctx).Model(&model.Application{}).
+		Select("uuid", "last_checked_at", "poll_interval_seconds", "sync_status").
+		Where("applications.is_active AND EXISTS (?)", due).Find(&applications).Error; err != nil {
+		s.logger.ErrorContext(ctx, "读取待检查的应用失败", "operation", "pipeline_poll_due", "err", err)
+		return nil, err
+	}
+	schedule := make(map[string]time.Time, len(applications))
+	for _, app := range applications {
+		schedule[app.UUID] = repositoryCheckTime(app.LastCheckedAt, app.PollIntervalSeconds, app.SyncStatus == model.ApplicationSyncFailed)
+	}
+	return schedule, nil
+}
+
+func (s *Service) scanDueApplications(ctx context.Context, schedule map[string]time.Time) time.Time {
+	var next time.Time
+	for id, due := range schedule {
 		if ctx.Err() != nil {
-			return
+			return time.Time{}
+		}
+		if !due.After(time.Now()) {
+			due = s.pollApplication(ctx, id)
+			if due.IsZero() {
+				delete(schedule, id)
+				continue
+			}
+			schedule[id] = due
+		}
+		if next.IsZero() || due.Before(next) {
+			next = due
 		}
 	}
+	return next
 }
 
-func (s *Service) markSyncFailure(ctx context.Context, applicationID string, syncErr error) {
+func (s *Service) pollApplication(ctx context.Context, id string) time.Time {
+	// 等待期间可能停用、撤销规则或已手动检查。沿用本次读取的快照，不重复加载应用。
+	app, err := s.FindApplication(ctx, id)
+	if errors.Is(err, ErrApplicationNotFound) {
+		return time.Time{}
+	}
+	if err != nil {
+		s.logger.ErrorContext(ctx, "读取定时检查应用失败", "operation", "pipeline_poll_load", "application_id", id, "err", err)
+		return time.Now().Add(30 * time.Second)
+	}
+	sources := slices.DeleteFunc(applicationPollSources(app), func(binding workflowSourceBinding) bool {
+		return binding.Source.Disabled || binding.Workflow.ProjectID != app.ProjectID || binding.Workflow.DepartmentID != app.DepartmentID
+	})
+	if !app.IsActive || len(sources) == 0 {
+		return time.Time{}
+	}
+	if due := repositoryCheckTime(app.LastCheckedAt, app.PollIntervalSeconds, app.SyncStatus == model.ApplicationSyncFailed); due.After(time.Now()) {
+		return due
+	}
+	_, _, err = s.syncApplication(ctx, app, sources)
+	if err != nil && ctx.Err() == nil {
+		s.logger.ErrorContext(ctx, "定时检查应用代码失败", "operation", "pipeline_poll", "application_id", id, "err", err)
+	}
+	finished := time.Now()
+	return repositoryCheckTime(&finished, app.PollIntervalSeconds, err != nil || app.SyncStatus == model.ApplicationSyncFailed)
+}
+
+func (s *Service) markSyncFailure(ctx context.Context, applicationID string, syncErr error) string {
 	message := "代码仓库检查失败，请检查仓库地址或凭据"
 	if errors.Is(syncErr, credential.ErrApplicationCredentialScope) {
 		message = credential.ErrApplicationCredentialScope.Error()
@@ -2046,6 +2110,7 @@ func (s *Service) markSyncFailure(ctx context.Context, applicationID string, syn
 		message = remoteMessage
 	}
 	s.markSyncFailureMessage(ctx, applicationID, message)
+	return message
 }
 
 func (s *Service) markSyncFailureMessage(ctx context.Context, applicationID, message string) {

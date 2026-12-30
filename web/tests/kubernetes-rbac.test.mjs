@@ -1,3 +1,4 @@
+import {infrastructureEvents} from './infraRealtimeHarness.mjs'
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {readFileSync} from 'node:fs'
@@ -32,11 +33,12 @@ function harness({codes=['kubernetes.rbac.read','kubernetes.rbac.update'],api={}
   const props=vue.reactive({open:false,cluster,roleId:'role-a'})
   const project={id:'project-a'}
   const auth=vue.reactive({user:{id:'operator',project_id:'project-a'},codes:[...codes],canAny(required){return required.some(code=>this.codes.includes(code))}})
+  const realtime=infrastructureEvents()
   const ctx=componentHarness('../src/components/ClusterRbacDrawer.vue',{
-    codes,props,modules:{'@/api/kubernetesRbac':methods,'@/stores/auth':{useAuthStore:()=>auth}},
+    codes,props,modules:{...realtime.modules,'@/api/kubernetesRbac':methods,'@/stores/auth':{useAuthStore:()=>auth}},
     globals:{localStorage:{getItem:()=>project.id}},
   })
-  return {...ctx,auth,calls,props,project,async open(){props.open=true;await settle()},async ready(){await this.open();ctx.state.configure();ctx.state.form.namespace='test';ctx.state.form.permissions=['kubernetes.workload.read'];await settle()}}
+  return {...ctx,realtime,auth,calls,props,project,async open(){props.open=true;await settle()},async ready(){await this.open();ctx.state.configure();ctx.state.form.namespace='test';ctx.state.form.permissions=['kubernetes.workload.read'];await settle()}}
 }
 
 test('默认读取不启用或同步集群权限，角色权限和范围独立选择',async()=>{
@@ -189,16 +191,30 @@ test('关闭后迟到保存不会发出授权已变更事件或恢复旧状态',
   try{await ctx.ready();await ctx.state.checkGrant();const operation=ctx.state.save();await settle();ctx.props.open=false;await settle();pending.resolve({...initial,revision:4});await operation;assert.equal(ctx.state.state.value,undefined);assert.equal(ctx.events.some(item=>item.name==='changed'),false)}finally{ctx.stop()}
 })
 
-test('撤销进行中保持集群约束，同revision轮询不清除正在编辑的授权',async()=>{
+test('撤销进行中保持集群约束，同版本推送不清除正在编辑的授权',async()=>{
   let reads=0
   const ctx=harness({api:{getKubernetesRbac:async()=>++reads===1?clone(initial):{...clone(initial),enabled:true,desired_enabled:true,status:'synced'}}})
   try{
     await ctx.ready();await ctx.state.checkGrant()
     ctx.state.state.value={...ctx.state.state.value,enabled:true,desired_enabled:true,status:'pending'};await settle()
-    await ctx.state.poll();assert.equal(ctx.state.state.value.status,'synced');assert.equal(ctx.state.form.namespace,'test');assert.ok(ctx.state.preview.value)
+    ctx.realtime.change('cluster_rbac','other');await settle();assert.equal(reads,1)
+    ctx.realtime.change('cluster_rbac','cluster-a');await settle();assert.equal(reads,2)
+    assert.equal(ctx.state.state.value.status,'synced');assert.equal(ctx.state.form.namespace,'test');assert.ok(ctx.state.preview.value)
     ctx.state.state.value={...ctx.state.state.value,enabled:true,desired_enabled:false,status:'pending'};await settle()
     assert.equal(ctx.state.statusLabel.value,'正在关闭映射');ctx.state.reviewMode();assert.equal(ctx.state.modeReview.value,undefined)
-  }finally{ctx.state.stopPoll();ctx.stop()}
+  }finally{ctx.stop()}
+})
+
+test('他人变更授权后使当前预览失效，保留未提交表单等待核对',async()=>{
+  let reads=0
+  const ctx=harness({api:{getKubernetesRbac:async()=>({...clone(initial),revision:++reads===1?3:4})}})
+  try{
+    await ctx.ready();await ctx.state.checkGrant();assert.ok(ctx.state.preview.value)
+    ctx.realtime.change('cluster_rbac','cluster-a');await settle()
+    assert.equal(ctx.state.stale.value,true);assert.equal(ctx.state.form.namespace,'test')
+    assert.equal(ctx.state.preview.value,undefined);assert.equal(ctx.state.canSave.value,false)
+    ctx.props.open=false;await settle();assert.equal(ctx.realtime.subscribers.size,0)
+  }finally{ctx.stop()}
 })
 
 test('撤销查看权限会中止请求并清理已读取的授权状态',async()=>{

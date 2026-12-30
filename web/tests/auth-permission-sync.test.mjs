@@ -97,7 +97,7 @@ test('无业务通知权限的普通用户，403触发去重刷新并移除旧�
   try {
     h.denied(); h.denied(); h.window.dispatchEvent(new Event('focus'))
     assert.equal(h.requests.length, 1)
-    assert.equal(h.intervals.get(1).delay, 60_000)
+    assert.equal(h.intervals.size, 0)
     h.requests[0].resolve(profile(['project.read'])); await tick()
     assert.equal(h.requests.length, 2)
     h.requests[1].resolve(profile(['project.read'])); await tick()
@@ -305,13 +305,14 @@ test('当前项目持续403不会递归触发项目选择器刷新或反复发�
   assert.equal(h.store.user.value.id, 'viewer')
 })
 
-test('可见性与低频校准独立于业务列表，旧项目通知、隐藏页及卸载后不刷新', async () => {
+test('可见性与重新连接触发校准，保持空闲时不轮询，旧项目通知、隐藏页及卸载后不刷新', async () => {
   const h = harness(), stop = h.store.startPermissionSync()
   h.denied('project-b'); assert.equal(h.requests.length, 0)
-  h.document.hidden = true; h.intervals.get(1).callback(); assert.equal(h.requests.length, 0)
+  h.document.hidden = true; h.document.dispatchEvent(new Event('visibilitychange')); assert.equal(h.requests.length, 0)
   h.document.hidden = false; h.document.dispatchEvent(new Event('visibilitychange'))
   h.requests[0].resolve(profile()); await tick()
-  h.advance(60_000); h.intervals.get(1).callback()
+  h.advance(60_000); assert.equal(h.intervals.size, 0); assert.equal(h.requests.length, 1)
+  h.sockets[0].onEvent({ type: 'resync' })
   assert.equal(h.requests.length, 2)
   h.requests[1].resolve(profile()); await tick()
   stop(); h.advance(60_000); h.denied(); h.window.dispatchEvent(new Event('focus'))

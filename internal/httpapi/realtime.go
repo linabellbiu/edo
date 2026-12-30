@@ -17,6 +17,7 @@ import (
 	"edo/internal/access"
 	"edo/internal/auth"
 	"edo/internal/database"
+	"edo/internal/kube"
 	"edo/internal/model"
 	"edo/internal/realtime"
 )
@@ -26,9 +27,34 @@ const stateSubprotocol = "edo-state-v1"
 var errRequestAuthorizationDenied = errors.New("当前登录或权限已失效")
 
 type stateEvent struct {
-	Type      string   `json:"type"`
-	Resources []string `json:"resources,omitempty"`
+	Type      string            `json:"type"`
+	Resources []string          `json:"resources,omitempty"`
+	Changes   []realtime.Change `json:"changes,omitempty"`
 }
+
+// 状态推送与集群目录、连接状态接口共用准入权限，部门范围仍取当前账号。
+var clusterListPermissions = append([]string{access.PermissionClusterRead, kubernetesRBACRead, kubernetesRBACManage}, kube.ResourceReadPermissions()...)
+
+// 项目与基础设施独立订阅。每次推送按资源复核读取权限，多个资源共享本批核验。
+var statePermissions = map[string][]string{
+	"applications": {"application.read"}, "application_sync": {"application.read"},
+	"pipeline_runs": {"pipeline_run.read"}, "release_plans": {"release_plan.read"},
+	"deployments": {access.PermissionDeploymentRead}, "deployment_runtime": {access.PermissionDeploymentRead},
+	"deployment_plans": {"deployment_plan.read"}, "artifacts": {"artifact.read"},
+	"hosts": {access.PermissionClusterRead, access.PermissionDeploymentRead}, "host_resources": {access.PermissionClusterRead, access.PermissionDeploymentRead},
+	"clusters": clusterListPermissions, "docker_containers": {access.PermissionClusterRead},
+	"health": {access.PermissionSystemRead}, "assistant_settings": {access.PermissionAssistantRead},
+	"workflows": {"workflow.read"}, "workflow_templates": {"workflow.read"}, "workflow_runtime": {"workflow.read"},
+	"application_domains": {"application.read"}, "domain_certificates": {access.PermissionDNSRead},
+	"cluster_rbac":      {kubernetesRBACRead, kubernetesRBACManage},
+	"k3s_installations": {access.PermissionClusterCreate, "kubernetes.node.create", access.PermissionK3sUninstall},
+}
+
+var stateStreamPermissions = append([]string{
+	"application.read", "workflow.read", "pipeline_run.read", "release_plan.read", "deployment_plan.read",
+	access.PermissionDeploymentRead, "artifact.read", access.PermissionDNSRead, access.PermissionSystemRead,
+	access.PermissionAssistantRead, access.PermissionClusterCreate, "kubernetes.node.create", access.PermissionK3sUninstall,
+}, clusterListPermissions...)
 
 func realtimeMutation(bus *realtime.Bus) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -42,11 +68,27 @@ func realtimeMutation(bus *realtime.Bus) gin.HandlerFunc {
 		}
 		resource := strings.ReplaceAll(parts[0], "-", "_")
 		id := c.Param("id")
+		if c.FullPath() == "/api/v1/settings/assistant" && c.Request.Method == http.MethodPut {
+			resource = "assistant_settings"
+		}
+		if resource == "hosts" && (id == "" || c.Request.Method == http.MethodDelete || len(parts) > 2 && parts[2] != "status" && parts[2] != "capabilities") {
+			return
+		}
+		if resource == "dns" && len(parts) >= 4 && parts[3] == "certificates" {
+			resource = "domain_certificates"
+		}
+		if resource == "applications" && len(parts) > 2 && parts[2] == "domain" {
+			resource = "application_domains"
+		}
 		if resource == "applications" && len(parts) > 2 && parts[2] != "status" {
 			// 嵌套资源变化只刷新当前项目，不向应用分配目标转发。
 			id = ""
 		}
-		bus.Changed(pipelineRequestContext(c), resource, id)
+		ctx := pipelineRequestContext(c)
+		if resource == "applications" && len(parts) > 2 && parts[2] == "workflows" {
+			bus.Changed(ctx, "workflows", "")
+		}
+		bus.Changed(ctx, resource, id)
 	}
 }
 
@@ -140,10 +182,10 @@ func streamState(deps Dependencies) gin.HandlerFunc {
 			return
 		}
 		user, _ := currentUser(c)
-		subscription, err := deps.Realtime.SubscribeProject(c.Request.Context())
+		subscription, err := deps.Realtime.SubscribeEvents(c.Request.Context(), user)
 		if err != nil {
 			deps.Logger.Warn("订阅状态通知失败", "operation", "realtime_subscribe", "request_id", requestIDFrom(c), "err", err)
-			writeError(c, http.StatusServiceUnavailable, "realtime_unavailable", "实时状态暂不可用，已使用定时同步")
+			writeError(c, http.StatusServiceUnavailable, "realtime_unavailable", "实时状态暂不可用，请稍后重试")
 			return
 		}
 		defer subscription.Close()
@@ -157,7 +199,7 @@ func streamState(deps Dependencies) gin.HandlerFunc {
 		logger := deps.Logger.With("operation", "realtime_state_stream", "request_id", requestIDFrom(c), "user_id", user.ID)
 		done := readSocketControl(connection, logger)
 		defer closeSocketNormally(connection, done)
-		authorized := streamAuthorization(deps, c, "application.read", "pipeline_run.read", "release_plan.read", "deployment_plan.read", access.PermissionDeploymentRead)
+		authorized := streamAuthorization(deps, c, stateStreamPermissions...)
 		write := func(event stateEvent) error {
 			err := connection.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			if err == nil {
@@ -172,11 +214,10 @@ func streamState(deps Dependencies) gin.HandlerFunc {
 			return
 		}
 		messages := subscription.ChannelWithSubscriptions(redis.WithChannelSize(64))
-		flush := time.NewTicker(300 * time.Millisecond)
-		defer flush.Stop()
+		var flush <-chan time.Time
 		heartbeat := time.NewTicker(20 * time.Second)
 		defer heartbeat.Stop()
-		dirty := make(map[string]bool)
+		dirty := make(map[string]map[realtime.Change]struct{})
 		for {
 			select {
 			case <-c.Request.Context().Done():
@@ -189,46 +230,75 @@ func streamState(deps Dependencies) gin.HandlerFunc {
 				}
 				switch event := incoming.(type) {
 				case *redis.Subscription:
-					if !authorized() {
-						closeSocketPolicy(connection)
-						return
-					}
-					if err := write(stateEvent{Type: "resync"}); err != nil {
-						return
-					}
+					// Redis 重连会为每个频道确认一次订阅，只补一次快照。
+					dirty["resync"] = nil
 				case *redis.Message:
-					switch event.Payload {
-					case "applications", "application_sync", "pipeline_runs", "release_plans", "deployment_plans", "deployments":
-						dirty[event.Payload] = true
+					change := realtime.ParseChange(event.Payload)
+					resource := change.Resource
+					if resource == "resync" {
+						dirty["resync"] = nil
+					} else if _, ok := statePermissions[resource]; ok {
+						items := dirty[resource]
+						if items == nil {
+							items = make(map[realtime.Change]struct{})
+							dirty[resource] = items
+						}
+						// 无定位信息或批量过大时，退化为本资源一次校准。
+						all := realtime.Change{Resource: resource}
+						if _, generic := items[all]; !generic {
+							if change.ID == "" || len(items) >= 256 {
+								clear(items)
+								change = all
+							}
+							items[change] = struct{}{}
+						}
 					}
 				}
-			case <-flush.C:
-				if len(dirty) == 0 {
-					continue
+				if len(dirty) > 0 && flush == nil {
+					flush = time.After(300 * time.Millisecond)
 				}
+			case <-flush:
+				flush = nil
 				if !authorized() {
 					closeSocketPolicy(connection)
 					return
 				}
-				resources := make([]string, 0, len(dirty))
-				for resource := range dirty {
-					permission := map[string]string{"applications": "application.read", "application_sync": "application.read", "pipeline_runs": "pipeline_run.read", "release_plans": "release_plan.read", "deployment_plans": "deployment_plan.read"}[resource]
-					if resource == "deployments" {
-						permission = access.PermissionDeploymentRead
-					}
-					allowed, permissionErr := currentStreamPermission(c.Request.Context(), deps.Access, user, permission)
-					if permissionErr != nil {
-						scope, _ := database.DepartmentScopeFromContext(c.Request.Context())
-						deps.Logger.Warn("检查状态通知权限失败", "operation", "realtime_permission", "user_id", user.ID, "project_id", scope.ProjectID, "permission", permission, "err", permissionErr)
+				if _, ok := dirty["resync"]; ok {
+					clear(dirty)
+					if err := write(stateEvent{Type: "resync"}); err != nil {
 						return
 					}
-					if allowed {
-						resources = append(resources, resource)
+					continue
+				}
+				outgoing := stateEvent{Type: "changed"}
+				checked := map[string]bool{}
+				for resource, changes := range dirty {
+					for _, permission := range statePermissions[resource] {
+						allowed, known := checked[permission]
+						if !known {
+							var permissionErr error
+							allowed, permissionErr = currentStreamPermission(c.Request.Context(), deps.Access, user, permission)
+							if permissionErr != nil {
+								logger.Warn("检查状态通知权限失败", "operation", "realtime_permission", "permission", permission, "err", permissionErr)
+								return
+							}
+							checked[permission] = allowed
+						}
+						if !allowed {
+							continue
+						}
+						outgoing.Resources = append(outgoing.Resources, resource)
+						for change := range changes {
+							if change.ID != "" {
+								outgoing.Changes = append(outgoing.Changes, change)
+							}
+						}
+						break
 					}
 				}
 				clear(dirty)
-				if len(resources) > 0 {
-					if err := write(stateEvent{Type: "changed", Resources: resources}); err != nil {
+				if len(outgoing.Resources) > 0 {
+					if err := write(outgoing); err != nil {
 						return
 					}
 				}

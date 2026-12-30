@@ -269,3 +269,75 @@ func TestPipelineLogsWaitingStateRemainsOpenAndReceivesWakeup(t *testing.T) {
 		}
 	}
 }
+
+func TestStateWebSocketCoalescesOnlyRelevantChanges(t *testing.T) {
+	var deps Dependencies
+	var db *gorm.DB
+	router, cleanup := newAuthTestRouter(t, func(value *Dependencies, pool *gorm.DB) { deps = *value; db = pool })
+	defer cleanup()
+	server := httptest.NewServer(router)
+	defer server.Close()
+	run := seedRealtimeRun(t, db, model.PipelineRunRunning)
+	if err := db.Model(&run).Update("workflow_id", "test-workflow").Error; err != nil {
+		t.Fatal(err)
+	}
+	conn := dialRealtime(t, server.URL, "/api/v1/events/ws", stateSubprotocol, realtimeLogin(t, router))
+	defer conn.Close()
+	var event stateEvent
+	if err := conn.ReadJSON(&event); err != nil || event.Type != "resync" {
+		t.Fatal("首次同步失败", err)
+	}
+	other := database.WithDepartmentScope(t.Context(), database.DepartmentScope{DepartmentID: database.DefaultDepartmentID, ProjectID: "different-project"})
+	deps.Realtime.Changed(other, "domain_certificates", "foreign-zone")
+	checks := &healthChanges{bus: deps.Realtime}
+	checks.observe(t.Context(), map[string]string{"postgres": "ok"})
+	checks.observe(t.Context(), map[string]string{"postgres": "ok"})
+	for range 5 {
+		deps.Realtime.Changed(t.Context(), "pipeline_runs", run.ID)
+	}
+	if err := conn.ReadJSON(&event); err != nil || len(event.Changes) != 1 || len(event.Resources) != 1 {
+		t.Fatalf("应只收到当前项目的一条运行变更: %+v %v", event, err)
+	}
+	change := event.Changes[0]
+	if change.Resource != "pipeline_runs" || change.ID != run.ID || change.ApplicationID != run.ApplicationID || change.WorkflowID != "test-workflow" {
+		t.Fatalf("运行变更缺少定位字段: %+v", change)
+	}
+	checks.observe(t.Context(), map[string]string{"postgres": "failed"})
+	event = stateEvent{}
+	if err := conn.ReadJSON(&event); err != nil || len(event.Resources) != 1 || event.Resources[0] != "health" || len(event.Changes) != 0 {
+		t.Fatalf("健康变化通知不应包含服务明细: %+v %v", event, err)
+	}
+}
+
+func TestStateWebSocketClusterResourceReader(t *testing.T) {
+	var deps Dependencies
+	var db *gorm.DB
+	router, cleanup := newAuthTestRouter(t, func(value *Dependencies, pool *gorm.DB) { deps = *value; db = pool })
+	defer cleanup()
+	user, err := deps.Accounts.CreateUser(t.Context(), "cluster-ws-reader", "集群读者", "correct horse battery staple")
+	if err != nil {
+		t.Fatal(err)
+	}
+	grantProjectMembershipForTest(t, deps, user)
+	if err := deps.Access.SetUserPermissions(t.Context(), user.ID, access.UserPermissionOverrides{Allow: []string{"kubernetes.node.read"}}); err != nil {
+		t.Fatal(err)
+	}
+	login := performJSONRequest(t, router, http.MethodPost, "/api/v1/auth/login", map[string]string{"username": "cluster-ws-reader", "password": "correct horse battery staple"}, nil)
+	server := httptest.NewServer(router)
+	defer server.Close()
+	conn := dialRealtime(t, server.URL, "/api/v1/events/ws", stateSubprotocol, login.Result().Cookies()[0])
+	defer conn.Close()
+	var event stateEvent
+	if err := conn.ReadJSON(&event); err != nil || event.Type != "resync" {
+		t.Fatal("首次同步失败", err)
+	}
+	cluster := model.KubernetesCluster{ID: "cluster-events", DepartmentID: user.DepartmentID, Name: "连接推送", Mode: model.KubernetesKubeconfig, IsActive: true, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	if err := db.Create(&cluster).Error; err != nil {
+		t.Fatal(err)
+	}
+	deps.Realtime.Changed(t.Context(), "cluster_rbac", cluster.ID)
+	deps.Realtime.Changed(t.Context(), "clusters", cluster.ID)
+	if err := conn.ReadJSON(&event); err != nil || len(event.Resources) != 1 || event.Resources[0] != "clusters" || len(event.Changes) != 0 {
+		t.Fatalf("仅有节点读取权限时应只收到连接状态变更: %+v %v", event, err)
+	}
+}

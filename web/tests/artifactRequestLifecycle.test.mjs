@@ -46,6 +46,16 @@ async function harness(t) {
 }
 const reads = h => h.calls.filter(x => x.path.endsWith('/artifacts'))
 const uploads = h => h.calls.filter(x => x.method === 'post')
+test('制品事件只更新当前构建方案，合并连续变更',async t => {
+  const h = await harness(t), before = reads(h).length
+  const change = id => h.state.queueDeliveryRefresh({type:'changed',resources:['artifacts'],changes:[{resource:'artifacts',id}]},true)
+  change('plan-b')
+  await new Promise(resolve => setTimeout(resolve, 330))
+  assert.equal(reads(h).length,before)
+  change('plan-a');change('plan-a')
+  await new Promise(resolve => setTimeout(resolve, 330))
+  assert.equal(reads(h).length,before+1)
+})
 const change = async (h, kind) => {
   if (kind === 'unmount') h.stop()
   else if (kind === 'revoked') h.auth.user.permissions = ['build_plan.read', 'application.read']

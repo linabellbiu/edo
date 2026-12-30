@@ -544,8 +544,12 @@ func TestApplicationRepositoryCheckInterval(t *testing.T) {
 	if validPollIntervalSeconds(30) {
 		t.Fatal("未拒绝设置项之外的仓库检查间隔")
 	}
-	if got := repositoryWatcherScanInterval(15 * time.Second); got != 3*time.Second {
-		t.Fatalf("仓库检查扫描精度错误: got=%s want=3s", got)
+	checked := time.Now()
+	if got := repositoryCheckTime(&checked, 3, false).Sub(checked); got != 3*time.Second {
+		t.Fatalf("最短仓库检查间隔错误: got=%s want=3s", got)
+	}
+	if got := repositoryCheckTime(&checked, 3, true).Sub(checked); got != 30*time.Second {
+		t.Fatalf("仓库检查失败后没有退避: got=%s", got)
 	}
 }
 

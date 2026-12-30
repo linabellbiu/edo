@@ -497,6 +497,9 @@ func (s *Service) ExecuteUninstall(ctx context.Context, actorID, planID, confirm
 		result = s.present(record)
 		return nil
 	})
+	if err == nil {
+		s.notifyInstallation(ctx, planID)
+	}
 	return result, err
 }
 

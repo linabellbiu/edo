@@ -89,6 +89,12 @@ function harness(t, component, api = {}, permissions = ['assistant.read', 'assis
     '@/stores/auth': { useAuthStore: () => auth },
     '@/api/resources': { apiErrorMessage: cause => cause.message || '请求失败' },
     '@/api/assistant': apiModule,
+    '@/utils/deliveryEvents': { observeChanges(names, read) {
+      assert.deepEqual(names, ['assistant_settings'])
+      void read()
+      windowEvents.addEventListener('settings-push', read)
+      return () => windowEvents.removeEventListener('settings-push', read)
+    } },
     './companion/kitSignals': { observeKitSignals: () => () => {} },
     'vue-router': { useRoute: () => route, useRouter: () => ({ replace: async value => { route.query = value.query } }) },
   }

@@ -3,7 +3,7 @@ import { vCopyFullText } from '@/directives/copyFullText'
 import ResourceCreateButton from '@/components/ResourceCreateButton.vue'
 import type { CreatedResource } from '@/types/resourceCreation'
 import { ownsProjectApplication } from '@/utils/applicationProject'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { message, Modal } from 'ant-design-vue'
 import { Copy, GitBranch, Link2, RefreshCw, Search } from 'lucide-vue-next'
@@ -50,6 +50,7 @@ let controller: AbortController | undefined,
 let confirmation: ReturnType<typeof Modal.confirm> | undefined
 let unsubscribe: (() => void) | undefined,
   refreshTimer: ReturnType<typeof setTimeout> | undefined
+let suspended = false, catalogDirty = false, commitsDirty = false, commitsLoading = false
 function readProject() {
   return typeof localStorage === 'undefined'
     ? ''
@@ -302,6 +303,7 @@ function clear() {
 async function refreshCommits(context: string, request: number, signal: AbortSignal) {
   if (!allowed('pipeline_run.read')) return
   const active = () => !signal.aborted && request === revision && current(context) && allowed('pipeline_run.read')
+  commitsLoading = true
   try {
     const { data } = await client.get<{ pipeline_runs: LatestCommit[] }>('/pipeline-runs/latest-by-workflow', {
       ...options(context, signal), params: { view: 'commits' },
@@ -318,10 +320,16 @@ async function refreshCommits(context: string, request: number, signal: AbortSig
     if (!active()) return
     latestCommits.value.clear()
     commitError.value = apiErrorMessage(cause)
+  } finally {
+    if (request === revision) {
+      commitsLoading = false
+      flushRefresh()
+    }
   }
 }
 async function refresh() {
-  if (!canRead.value || readProject() !== selectedProject.value) return
+  if (suspended || !canRead.value || readProject() !== selectedProject.value) return
+  cancelRefresh()
   const context = identity(),
     request = ++revision
   controller?.abort()
@@ -343,7 +351,10 @@ async function refresh() {
       error.value = apiErrorMessage(cause)
     }
   } finally {
-    if (request === revision && current(context)) loading.value = false
+    if (request === revision && current(context)) {
+      loading.value = false
+      flushRefresh()
+    }
   }
 }
 function openDefaults(id = '') {
@@ -485,24 +496,59 @@ function remove(row: Row) {
     },
   })
 }
-function scheduleRefresh() {
-  if (!canRead.value || (typeof document !== 'undefined' && document.hidden))
-    return
+function cancelRefresh() {
   clearTimeout(refreshTimer)
-  refreshTimer = setTimeout(() => void refresh(), 200)
+  refreshTimer = undefined
+  catalogDirty = commitsDirty = false
+}
+function flushRefresh() {
+  if (refreshTimer || !canRead.value || suspended || document.hidden) return
+  if (catalogDirty) {
+    if (!loading.value) void refresh()
+  } else if (commitsDirty && !commitsLoading && controller) {
+    commitsDirty = false
+    void refreshCommits(identity(), revision, controller.signal)
+  }
+}
+function scheduleRefresh(catalog: boolean) {
+  if (!canRead.value || suspended) return
+  if (catalog) catalogDirty = true
+  else commitsDirty = true
+  if (!document.hidden && !refreshTimer) refreshTimer = setTimeout(() => {
+    refreshTimer = undefined
+    flushRefresh()
+  }, 200)
+}
+function visibility() {
+  if (!document.hidden) flushRefresh()
+}
+function connect() {
+  unsubscribe?.()
+  unsubscribe = undefined
+  if (!mounted || !canRead.value || suspended) return
+  unsubscribe = subscribeDeliveryEvents({
+    initial: () => { if (document.hidden) catalogDirty = true; else void refresh() },
+    event: (event) => {
+      if (event.type === 'resync' || event.resources?.some(resource =>
+        ['applications', 'workflows', 'workflow_templates'].includes(resource))) scheduleRefresh(true)
+      else if (event.resources?.includes('pipeline_runs') && allowed('pipeline_run.read')) scheduleRefresh(false)
+    },
+    state() {},
+  })
 }
 function reset() {
   revision++
   controller?.abort()
   mutation?.abort()
-  clearTimeout(refreshTimer)
+  cancelRefresh()
+  commitsLoading = false
   clear()
   loading.value = false
   busyID.value = ''
   error.value = ''
   search.value = ''
   selectedProject.value = readProject()
-  if (mounted && canRead.value) void refresh()
+  connect()
 }
 function projectChanged(event: Event) {
   if (
@@ -520,47 +566,37 @@ onMounted(async () => {
   narrowScreen?.addEventListener('change', updateLayout)
   window.addEventListener('storage', projectChanged)
   window.addEventListener('edo:projects-changed', projectChanged)
-  window.addEventListener('focus', scheduleRefresh)
-  document.addEventListener('visibilitychange', scheduleRefresh)
-  unsubscribe = subscribeDeliveryEvents({
-    event: (event) => {
-      if (
-        event.type === 'resync' ||
-        event.resources?.some((resource) =>
-          ['applications', 'workflows', 'workflow_templates', 'pipeline_runs'].includes(
-            resource,
-          ),
-        )
-      )
-        scheduleRefresh()
-    },
-    state: (state) => {
-      if (state === 'connected') scheduleRefresh()
-    },
-  })
+  document.addEventListener('visibilitychange', visibility)
   if (route.query.application || route.query.template) {
     await router.replace({ path: '/pipeline-plans/editor', query: route.query })
     return
   }
-  await refresh()
+  connect()
   if (route.query.create === '1' && canCreate.value) {
     presetOpen.value = true
     await router.replace({ path: '/pipeline-plans' })
   }
 })
+onDeactivated(() => {
+  suspended = true
+  cancelRefresh()
+  unsubscribe?.()
+  unsubscribe = undefined
+  controller?.abort()
+})
+onActivated(() => { if (suspended) { suspended = false; connect() } })
 onBeforeUnmount(() => {
   disposed = true
   narrowScreen?.removeEventListener('change', updateLayout)
   revision++
   controller?.abort()
   mutation?.abort()
-  clearTimeout(refreshTimer)
+  cancelRefresh()
   unsubscribe?.()
   clear()
   window.removeEventListener('storage', projectChanged)
   window.removeEventListener('edo:projects-changed', projectChanged)
-  window.removeEventListener('focus', scheduleRefresh)
-  document.removeEventListener('visibilitychange', scheduleRefresh)
+  document.removeEventListener('visibilitychange', visibility)
 })
 async function openCreatedTemplate(
   result: import('@/types/pipeline').WorkflowTemplateResponse,
