@@ -47,17 +47,36 @@ func exercisePipelineStatusUpgrade(t *testing.T, db *gorm.DB) {
 	defer db.Delete(&repo)
 	defer db.Delete(&app)
 	defer db.Delete(&run)
-	// 复现已部署版本的窄字段，然后通过正式迁移升级，不借用全新建表结果。
-	if err := db.Migrator().AlterColumn(&narrowPipelineStatus{}, "Status"); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Where("version = ?", "202610240072").Delete(&model.SchemaMigration{}).Error; err != nil {
+	// 旧版状态列早于队列通知。只在测试库还原这两步的升级顺序，不能在新触发器上直接缩窄列。
+	const queueVersion = "202612300101"
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		// 仅撤销测试库中该次迁移创建的通知和到期索引，正式迁移会重新安装它们。
+		if err := tx.Exec("DROP FUNCTION edo_wake_queue() CASCADE").Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("DROP INDEX idx_edo_domain_due, idx_edo_certificate_due").Error; err != nil {
+			return err
+		}
+		if err := tx.Migrator().AlterColumn(&narrowPipelineStatus{}, "Status"); err != nil {
+			return err
+		}
+		return tx.Where("version IN ?", []string{"202610240072", queueVersion}).Delete(&model.SchemaMigration{}).Error
+	}); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
 		if err := Migrate(context.Background(), db); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := VerifyMigrations(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	var installed int
+	if err := db.Raw(`SELECT count(*) FROM pg_trigger WHERE tgrelid = 'pipeline_runs'::regclass
+		AND tgfoid = 'edo_wake_queue()'::regprocedure AND tgenabled = 'O'
+		AND tgname IN ('edo_workflow_update','edo_workflow_delete','edo_release_run','edo_check_status')`).Scan(&installed).Error; err != nil || installed != 4 {
+		t.Fatalf("升级后流水线状态通知不完整: %d, %v", installed, err)
 	}
 	statuses := []model.PipelineRunStatus{model.PipelineRunDetected, model.PipelineRunReady,
 		model.PipelineRunBlocked, model.PipelineRunAwaitingApproval, model.PipelineRunRunning,
