@@ -50,7 +50,7 @@ async function harness({holdOverview=false,holdClusters=false,readPods,readNames
  const api=load('../src/api/kubernetes.ts',{'./client':{__esModule:true,default:client}}),workspace=load('../src/utils/kubernetesWorkspace.ts'),auth=vue.reactive({user:{id:'reader',project_id:'project-1',permissions:['kubernetes.workload.read','kubernetes.config.read'],is_superuser:false},canAny(permissions){return !!this.user&&permissions.some(value=>this.user.permissions.includes(value))}})
  const component=load('../src/views/KubernetesView.vue',{
   vue:{...vue,onMounted:fn=>mounts.push(fn),onBeforeUnmount:fn=>unmounts.push(fn)},'vue-i18n':{useI18n:()=>({t:key=>key})},'vue-router':{useRoute:()=>route,useRouter:()=>router,onBeforeRouteLeave(){},onBeforeRouteUpdate(){}},
-  '@/api/client':{__esModule:true,default:client},'@/api/kubernetes':{...api,streamKubeEvents:(cluster,namespaces,project,signal,onEvent)=>new Promise((resolve,reject)=>sessions.push({cluster,namespaces,project,signal,onEvent,resolve,reject}))},'@/utils/kubernetesWorkspace':workspace,'@/stores/auth':{useAuthStore:()=>auth},
+  '@/api/client':{__esModule:true,default:client},'@/utils/kubernetesPresentation':load('../src/utils/kubernetesPresentation.ts',{'@/api/kubernetes':api}),'@/api/kubernetes':{...api,streamKubeEvents:(cluster,namespaces,project,signal,onEvent,_,resources)=>new Promise((resolve,reject)=>sessions.push({cluster,namespaces,project,signal,onEvent,resources,resolve,reject}))},'@/utils/kubernetesWorkspace':workspace,'@/stores/auth':{useAuthStore:()=>auth},
  },{document:doc,window:win,localStorage:{getItem:()=>storage.project},setInterval:()=>++timerID,clearInterval(){},setTimeout:(callback,delay)=>{const id=++timerID;timers.set(id,{callback,delay});return id},clearTimeout:id=>timers.delete(id),Date:class extends Date{static now(){return clock.now}}}).default
  let state;scope.run(()=>{state=component.setup({}, {expose(){}})});mounts.forEach(fn=>fn());await settle()
  return {state,router,calls,sessions,pendingClusters,pendingOverviews,timers,auth,doc,listeners,clock,storage,api,async run(delay){for(const [id,timer]of [...timers])if(timer.delay===delay){timers.delete(id);timer.callback()}await settle()},stop(){unmounts.forEach(fn=>fn());scope.stop()}}
@@ -214,4 +214,24 @@ test('发布资源 SSE 使用专属项目路径，普通资源精准接收变更
  await api.streamKubeEvents('a/b',['team'],'p',controller.signal,event=>{events.push(event);controller.abort()},'rollouts')
  assert.deepEqual(urls,[['/api/v1/deployments/clusters/a%2Fb/rollouts/watch?namespace=team','p']])
  assert.deepEqual(events,[{type:'reset',resource:'pods'}])
+})
+
+test('100 个 Pod 翻页时替换当前 10 个对象，列表外只保留展开详情，隐藏后不再订阅',async t=>{
+ const items=Array.from({length:100},(_,i)=>({...sample,metadata:{...sample.metadata,name:'api-'+String(i).padStart(2,'0'),uid:'p'+i}}))
+ const h=await harness({readPods:async()=>({data:{items,continue:''}})});t.after(h.stop)
+ const scope=()=>h.sessions.filter(item=>!item.signal.aborted)
+ const page=()=>h.state.displayRows.value.slice((h.state.currentPage.value-1)*10,h.state.currentPage.value*10).map(row=>'team/'+row.metadata.name)
+ h.state.pageSize.value=10;await settle()
+ assert.equal(scope().length,1)
+ assert.equal(scope()[0].resources().pods.length,10)
+ assert.deepEqual(scope()[0].resources().pods,page())
+ const first=h.state.displayRows.value[0]
+ h.state.currentPage.value=2;await settle()
+ assert.deepEqual(scope()[0].resources().pods,page())
+ h.state.detailCluster.value='test';h.state.detail.value=first;h.state.detailType.value=h.state.activeType.value;h.state.detailOpen.value=true;await settle()
+ assert.deepEqual(scope()[0].resources().pods,[...page(),'team/'+first.metadata.name])
+ h.state.detailOpen.value=false;await settle()
+ assert.deepEqual(scope()[0].resources().pods,page())
+ h.doc.hidden=true;h.listeners.get('visibilitychange')();await settle()
+ assert.equal(scope().length,0)
 })

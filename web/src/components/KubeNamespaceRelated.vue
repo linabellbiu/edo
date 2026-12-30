@@ -9,7 +9,7 @@ import ResourceTable from './ResourceTable.vue'
 import KubeResourceCell from './KubeResourceCell.vue'
 import KubeSyncStatus from './KubeSyncStatus.vue'
 
-const props = defineProps<{ cluster: string; namespace: string; types: KubeType[]; refreshToken: number; active: boolean }>()
+const props = defineProps<{ cluster: string; namespace: string; types: KubeType[]; onVisibleRows?: (rows: KubeObject[]) => void; refreshToken: number; active: boolean }>()
 const emit = defineEmits<{ follow: [reference: KubeReference] }>()
 const { t } = useI18n()
 const selected = defineModel<string>({ required: true })
@@ -101,7 +101,7 @@ function open(row: KubeObject) {
       </a-radio-group>
       <KubeSyncStatus :message="error || (stale || pending ? t(rows.length ? 'k8s.snapshotStale' : 'k8s.snapshotPending') : '')" :failed="Boolean(error)" />
     </div>
-    <ResourceTable :key="type.resource" class="kube-resource-table namespace-related-table" :columns="columns" :rows="presented" :pagination="rows.length > 10"
+    <ResourceTable :key="type.resource" class="kube-resource-table namespace-related-table" :columns="columns" :rows="presented" :on-visible-rows="onVisibleRows" @update:current-page="refresh()" @update:rows-per-page="refresh()" :pagination="rows.length > 10"
       :details="false" :loading="loading && !rows.length" :empty-text="t(error ? 'k8s.unavailable' : pending ? 'k8s.snapshotPending' : 'k8s.empty')">
       <template #cell-name="{ row }"><button type="button" class="related-namespace-link" @click="open(row)">{{ row.metadata.name }}</button></template>
       <template #cell-summary="{ row }"><KubeResourceCell :cell="resourceCells(row, t)[summary?.key ?? '']" /></template>

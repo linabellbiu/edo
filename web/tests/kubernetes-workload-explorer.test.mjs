@@ -315,7 +315,7 @@ async function viewHarness({readServices=async()=>({items:[],continue:''})}={}){
    if(type.resource==='services')return readServices(call)
    return {items:type.resource==='pods'?[podA,podB]:[],continue:''}
   }},
-  '@/utils/kubernetesWorkspace':workspace,'@/utils/kubernetesPresentation':presentation,
+  '@/utils/kubernetesWorkspace':workspace,'@/utils/kubernetesPresentation':presentation,'@/utils/kubernetesWorkloadExplorer':helpers,
   '@/stores/auth':{useAuthStore:()=>({canAny:permissions=>permissions.some(permission=>!blocked.has(permission))})},
   '@/api/client':{__esModule:true,default:client},
  },{document:{hidden:false,removeEventListener(){}},window:{removeEventListener(){}},localStorage:{getItem:()=> 'fixture-project'},Date:FixtureDate}).default

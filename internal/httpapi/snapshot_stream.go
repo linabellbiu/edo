@@ -29,9 +29,16 @@ func streamMetrics(deps Dependencies) gin.HandlerFunc {
 
 func streamBuildAgents(deps Dependencies) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		page, ok := agentPage(c, deps)
+		if !ok {
+			return
+		}
+		if page.limit == 0 {
+			page.limit = 10
+		}
 		scope, _ := database.DepartmentScopeFromContext(c.Request.Context())
 		streamSnapshot(c, deps, access.PermissionConfigRead, func() (buildagent.View, <-chan struct{}, time.Duration) {
-			return deps.BuildAgents.WatchView(scope.ProjectID)
+			return deps.BuildAgents.WatchPage(scope.ProjectID, page.offset, page.limit)
 		})
 	}
 }

@@ -76,9 +76,13 @@ type ReleaseGroupConfigurationInput struct {
 	DependsOnGroupIDs []string
 }
 
-func (s *Service) ListReleasePlans(ctx context.Context) ([]model.ReleasePlan, error) {
+func (s *Service) ListReleasePlans(ctx context.Context, ids ...string) ([]model.ReleasePlan, error) {
 	var plans []model.ReleasePlan
-	err := releasePlanQuery(s.db.WithContext(ctx)).Order("id DESC").Find(&plans).Error
+	query := releasePlanQuery(s.db.WithContext(ctx))
+	if len(ids) > 0 {
+		query = query.Where("uuid IN ?", ids)
+	}
+	err := query.Order("id DESC").Find(&plans).Error
 	if err != nil {
 		return nil, fmt.Errorf("查询发布计划失败: %w", err)
 	}

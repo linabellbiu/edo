@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import type { InfrastructureHostStatus } from '@/api/infrastructure'
 import { useOverviewData } from '@/composables/useOverviewData'
 import { useAuthStore } from '@/stores/auth'
-import type { ClusterConnection } from '@/utils/clusterConnection'
 import { deliveryTotals, meanDuration, successRate, type DeliveryDay, type DeliveryOverview, type RunOverview } from '@/utils/deliveryOverview'
 
 const router = useRouter()
@@ -17,8 +15,9 @@ const canHosts = () => canClusters() || canDeployments()
 const deployments = useOverviewData<DeliveryOverview>('/deployments/overview', canDeployments, () => 30)
 const runs = useOverviewData<RunOverview>('/pipeline-runs/overview', canRuns)
 const applications = useOverviewData<{ states: { state: string; total: number }[] }>('/deployments/overview/applications', canApplications)
-const hosts = useOverviewData<{ hosts: InfrastructureHostStatus[] }>('/hosts/statuses', canHosts)
-const clusters = useOverviewData<{ statuses: ClusterConnection[] }>('/kubernetes/clusters/connection-statuses', canClusters)
+type InfrastructureSummary = { known: number; affected: number; unknown: number }
+const hosts = useOverviewData<InfrastructureSummary>('/hosts/statuses', canHosts)
+const clusters = useOverviewData<InfrastructureSummary>('/kubernetes/clusters/connection-statuses', canClusters)
 const containers = useOverviewData<{ total: number; abnormal: number; endpoints: number; unavailable: number }>('/docker/containers/overview', canClusters)
 const areas = [deployments, runs, applications, hosts, clusters, containers]
 function refresh() { for (const area of areas) void area.load() }
@@ -73,15 +72,12 @@ function coverage(known: number, affected: number, unknown: number) {
   return { value: known || !unknown ? affected : '—', detail: unknown ? unknown + ' 项待确认' : '' }
 }
 const infrastructure = computed(() => {
-  const active = hosts.data.value?.hosts.filter(host => host.is_active).map(host => host.capabilities?.find(c => c.kind === 'ssh' || c.kind === 'local_exec')?.status)
-  const hostKnown = active?.filter(status => status === 'ready' || status === 'unreachable') ?? []
-  const connections = clusters.data.value?.statuses.filter(status => status.reason !== 'disabled')
-  const valid = connections?.filter(item => ['connected', 'unreachable', 'restricted'].includes(item.status) && (!item.expires_at || Date.parse(item.expires_at) > Date.now())) ?? []
+  const summary = (data?: InfrastructureSummary) => data && coverage(data.known, data.affected, data.unknown)
   const snapshot = containers.data.value
   return [
-    { label: '主机未连接', target: '/hosts', area: hosts, result: active && coverage(hostKnown.length, hostKnown.filter(s => s === 'unreachable').length, active.length - hostKnown.length) },
+    { label: '主机未连接', target: '/hosts', area: hosts, result: summary(hosts.data.value) },
     ...(canClusters() ? [
-      { label: '集群未连接或受限', target: '/hosts?view=clusters', area: clusters, result: connections && coverage(valid.length, valid.filter(item => item.status !== 'connected').length, connections.length - valid.length) },
+      { label: '集群未连接或受限', target: '/hosts?view=clusters', area: clusters, result: summary(clusters.data.value) },
       { label: '异常容器', target: '/hosts?view=resources', area: containers, result: snapshot && coverage(snapshot.endpoints - snapshot.unavailable, snapshot.abnormal, snapshot.unavailable) },
     ] : []),
   ]

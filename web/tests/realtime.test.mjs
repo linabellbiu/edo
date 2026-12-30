@@ -107,8 +107,8 @@ test('多个页面订阅者只建立一个共享状态连接', async () => {
   let options, connects = 0, closes = 0
   const shared = loadSource('../src/utils/deliveryEvents.ts', {'./liveSocket': {openLiveSocket: value => { connects++; options = value; return () => closes++ }}})
   const firstEvents = [], secondEvents = []
-  const first = shared.subscribeDeliveryEvents({scope:()=>({health:true}), state() {}, event: value => firstEvents.push(value)})
-  const second = shared.subscribeDeliveryEvents({scope:()=>({health:true}), state() {}, event: value => secondEvents.push(value)})
+  const first = shared.subscribeDeliveryEvents({scope:()=>({summary:['health']}), state() {}, event: value => firstEvents.push(value)})
+  const second = shared.subscribeDeliveryEvents({scope:()=>({summary:['health']}), state() {}, event: value => secondEvents.push(value)})
   assert.equal(connects, 1)
   options.onOpen(()=>{})
   options.onEvent({type: 'resync'})
@@ -120,7 +120,8 @@ test('多个页面订阅者只建立一个共享状态连接', async () => {
 })
 
 function logDrawerHarness() {
-  const pending = [], connections = []
+  const pending = [], connections = [], document = new EventTarget()
+  const visible = value => { document.hidden = !value; document.dispatchEvent(new Event('visibilitychange')) }
   let unmount
   const modules = {
     'ant-design-vue': {theme: {useToken: () => ({token: vue.ref({zIndexPopupBase: 1000})})}},
@@ -128,9 +129,9 @@ function logDrawerHarness() {
     '@/api/client': {default: {get: (path, options) => new Promise(resolve => pending.push({path, options, resolve}))}},
     '@/utils/liveSocket': {openLiveSocket: options => { const entry = {options, stopped: false}; connections.push(entry); return () => { entry.stopped = true } }},
   }
-  const component = loadSource('../src/components/PipelineLogDrawer.vue', modules).default
+  const component = loadSource('../src/components/PipelineLogDrawer.vue', modules, {document}).default
   const props = {open: true, runID: 'first-run', initialStatus: 'running'}
-  return {state: component.setup(props, {expose() {}}), props, pending, connections, unmount: () => unmount()}
+  return {state: component.setup(props, {expose() {}}), props, pending, connections, visible, unmount: () => unmount()}
 }
 
 test('停止流水线需要确认；请求期间防重复，使用确认时的运行 ID 并回填真实状态', async () => {
@@ -383,4 +384,114 @@ test('100 个对象同屏只订阅 10 个，详情复用、翻页、清空和迟
   socket.onEvent({type:'changed',resources:['applications']})
   assert.equal(changed.length,2,'空列表仍能收到新建通知')
   stop()
+})
+
+test('流水线日志隐藏时断开，返回沿已读游标接续，结束或撤权后不自行重开', async t => {
+  for (const stop of ['complete','denied']) {
+    const h = logDrawerHarness()
+    t.after(h.unmount)
+    const loading = h.state.connect()
+    h.pending[0].resolve({data:{logs:[{id:7}],next_after_id:7}})
+    await loading
+    h.connections[0].options.onEvent({type:'logs',logs:[{id:8}]})
+    h.visible(false)
+    assert.equal(h.connections[0].stopped,true)
+    h.connections[0].options.onEvent({type:'logs',logs:[{id:9}]})
+    h.visible(true)
+    assert.equal(h.pending.length,1)
+    assert.match(h.connections[1].options.path,/after_id=8$/)
+    h.connections[1].options.onEvent({type:'logs',logs:[{id:8},{id:9}]})
+    assert.deepEqual(h.state.logs.value.map(log=>log.id),[7,8,9])
+    if(stop==='denied') h.connections[1].options.onDenied()
+    else h.connections[1].options.onEvent({type:'complete'})
+    h.visible(false);h.visible(true)
+    assert.equal(h.connections.length,2)
+  }
+})
+
+test('统计、构建机分页和资源变更复用连接，快速换页和后台期间丢弃迟到的旧快照',async t=>{
+  const sent=[], pages=[], totals=[], rows=[], document=new EventTarget()
+  const page=vue.ref('1:10')
+  let socket,opens=0
+  const shared=loadSource('../src/utils/deliveryEvents.ts',{
+    './liveSocket':{openLiveSocket(options){opens++;socket=options;return ()=>options.onState('stopped')}},
+  },{document})
+  const sub=(scope,event,snapshot)=>t.after(shared.subscribeDeliveryEvents({scope,initial(){},state(){},event,snapshot}))
+  sub(()=>({summary:['hosts']}),event=>totals.push(event))
+  sub(()=>({hosts:['visible']}),event=>rows.push(event))
+  sub(()=>({build_agents:[page.value]}),()=>{},(_,key,data)=>pages.push([key,data]))
+  socket.onOpen(value=>sent.push(value))
+  const confirm=async()=>{
+    await vue.nextTick();await Promise.resolve()
+    socket.onEvent({type:'subscribed',revision:sent.at(-1).revision})
+  }
+  const push=(id,data)=>socket.onEvent({type:'snapshot',resource:'build_agents',id,data})
+  await confirm()
+  assert.equal(opens,1)
+  assert.deepEqual(sent.at(-1).scope,{build_agents:['1:10'],hosts:['visible'],summary:['hosts']})
+  socket.onEvent({type:'changed',summaries:['hosts']})
+  assert.equal(rows.length,0)
+  assert.equal(totals.length,1)
+  push('1:10','first')
+  page.value='2:10';page.value='3:10'
+  await confirm()
+  assert.deepEqual(sent.at(-1).scope.build_agents,['3:10'])
+  push('1:10','old');push('3:10','current')
+  document.hidden=true;document.dispatchEvent(new Event('visibilitychange'))
+  await confirm()
+  assert.deepEqual(sent.at(-1).scope,{})
+  push('3:10','hidden')
+  document.hidden=false;document.dispatchEvent(new Event('visibilitychange'))
+  await confirm()
+  push('3:10','resume')
+  assert.deepEqual(pages,[['1:10','first'],['3:10','current'],['3:10','resume']])
+  assert.equal(opens,1)
+})
+
+test('已连接时等待订阅确认，首屏渲染超过 250 毫秒也只加载一次，未连上时仍能读取快照', async t => {
+  const timers = new Map()
+  let socket, sequence = 0
+  const api = loadSource('../src/utils/deliveryEvents.ts', {
+    './liveSocket': {openLiveSocket(options) { socket = options; return () => {} }},
+  }, {
+    setTimeout(fn, delay) { timers.set(++sequence, { fn, delay }); return sequence },
+    clearTimeout(key) { timers.delete(key) },
+  })
+  const expire = delay => {
+    for (const [id, timer] of [...timers]) if (timer.delay === delay) {
+      timers.delete(id)
+      timer.fn()
+    }
+  }
+  const reads = []
+  const subscribe = id => api.subscribeDeliveryEvents({
+    scope: () => ({ applications: [id] }), state() {},
+    initial: () => reads.push(id), event: e => reads.push(e.type),
+  })
+  t.after(subscribe('first'))
+  const sent = []
+  socket.onOpen(frame => sent.push(frame))
+  await Promise.resolve()
+  expire(250)
+  assert.deepEqual(reads, [])
+  socket.onEvent({ type: 'subscribed', revision: sent.at(-1).revision })
+  assert.deepEqual(reads, ['first'])
+  assert.equal(timers.size, 0)
+  const stop = subscribe('second')
+  await Promise.resolve()
+  expire(250)
+  stop()
+  expire(1500)
+  assert.deepEqual(reads, ['first'])
+  t.after(subscribe('slow'))
+  await Promise.resolve()
+  expire(250)
+  expire(1500)
+  assert.deepEqual(reads, ['first', 'slow'])
+  socket.onEvent({ type: 'subscribed', revision: sent.at(-1).revision })
+  assert.deepEqual(reads, ['first', 'slow', 'resync'])
+  socket.onState('disconnected')
+  t.after(subscribe('offline'))
+  expire(250)
+  assert.equal(reads.at(-1), 'offline')
 })

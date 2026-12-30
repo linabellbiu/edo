@@ -72,7 +72,7 @@ test('构建机设置仅保存调度和心跳参数，旧接口返回的工具�
   assert.equal(state.dirty.value, true)
   assert.equal(state.invalid.value, false)
   await state.save('put', '', state.form)
-  assert.deepEqual(calls, [{ method: 'put', url: '/settings/build-agents',
+  assert.deepEqual(calls, [{ method: 'put', url: '/settings/build-agents', params: { page: 1, page_size: 10 },
     data: { expected_version: 4, enabled: true, wait_seconds: 12, heartbeat_seconds: 5, offline_seconds: 10 } }])
   assert.equal(state.dirty.value, false)
   const source = readFileSync(new URL('../src/components/BuildAgentSettings.vue', import.meta.url), 'utf8')
@@ -87,7 +87,7 @@ test('等待连接的构建机确认后直接删除，仅提交目标 ID 与确�
   await state.save('delete', 'other', {})
   assert.equal(calls.length, 0)
   await Promise.all([state.save('delete', 'a', {}), state.save('delete', 'a', {})])
-  assert.deepEqual(calls, [{ method: 'delete', url: '/settings/build-agents/a', data: { expected_version: 4 } }])
+  assert.deepEqual(calls, [{ method: 'delete', url: '/settings/build-agents/a', params: { page: 1, page_size: 10 }, data: { expected_version: 4 } }])
   assert.equal(state.removal.value, undefined)
   assert.deepEqual(state.state.value.nodes, [])
 })

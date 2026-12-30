@@ -9,6 +9,7 @@ export function useInfrastructureEvents(
   reload: () => Promise<void>,
   blocked: () => boolean = () => false,
   initial = true,
+  rows?: () => readonly string[],
 ) {
   const active = ref(true)
   if (getCurrentInstance()) {
@@ -26,8 +27,9 @@ export function useInfrastructureEvents(
     }
     function invalidate() { dirty = true; flush() }
     const stop = watch(blocked, flush)
+    const keys = () => rows ? [id, ...rows().map(key => id + '/' + key)] : [id]
     const unsubscribe = subscribeDeliveryEvents({
-      scope: () => ({ [resource]: [id] }),
+      scope: () => ({ [resource]: keys() }),
       initial: initial || previous[2] === false ? invalidate : () => {},
       state() {},
       event(event) {
@@ -36,7 +38,7 @@ export function useInfrastructureEvents(
         if (!changes?.length) {
           // 事件积压时服务端可合并为资源级通知。
           if (event.resources?.includes(resource)) invalidate()
-        } else if (changes.some(change => !change.id || change.id === id)) invalidate()
+        } else if (changes.some(change => !change.id || keys().includes(change.id))) invalidate()
       },
     })
     onCleanup(() => {

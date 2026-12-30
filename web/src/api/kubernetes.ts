@@ -1,4 +1,6 @@
 import client from './client'
+import { computed } from 'vue'
+import { subscribeDeliveryEvents } from '@/utils/deliveryEvents'
 import { createSSEParser } from './sse'
 import axios from 'axios'
 import { apiErrorMessage } from './resources'
@@ -246,7 +248,51 @@ export type KubeWatchEvent = { type: 'ready' | 'ping' | 'degraded' | 'synced' } 
 export class KubeWatchError extends Error {
   constructor(public status = 0) { super('Kubernetes watch unavailable') }
 }
-export async function streamKubeEvents(cluster: string, namespaces: string[], project: string, signal: AbortSignal, onEvent: (event: KubeWatchEvent) => void, delivery?: 'helmreleases' | 'rollouts'): Promise<void> {
+export type KubeWatchView = 'overview' | 'topology' | 'related'
+export type KubeWatchResources = Record<string, readonly string[]>
+
+// 当前页的行变化只替换范围，不创建新的传输连接。[] 只订阅增删，统计页和关联资源另按实际依赖的字段通知。
+function watchInventory(cluster: string, namespaces: string[], project: string, signal: AbortSignal,
+  onEvent: (event: KubeWatchEvent) => void, resources: () => KubeWatchResources, view?: KubeWatchView) {
+  if (signal.aborted) return Promise.resolve()
+  if (!cluster || !namespaces.length || (project && project !== localStorage.getItem('edo.project'))) return Promise.reject(new KubeWatchError(403))
+  const selection = [...new Set(namespaces)].sort()
+  const id = computed(() => JSON.stringify({cluster, view, namespaces: selection, resources: Object.fromEntries(
+    Object.entries(resources()).sort(([a], [b]) => a.localeCompare(b)).map(([kind, rows]) => [kind, [...new Set(rows)].sort()])
+  )}))
+  return new Promise<void>((resolve, reject) => {
+    let ready = false
+    const end = (error?: KubeWatchError) => {
+      signal.removeEventListener('abort', abort)
+      stop()
+      if (error) reject(error)
+      else resolve()
+    }
+    const abort = () => queueMicrotask(() => end())
+    const stop = subscribeDeliveryEvents({
+      scope: () => signal.aborted ? {} : { kube_inventory: [id.value] },
+      state() {},
+      denied: () => end(new KubeWatchError(403)),
+      event(event) {
+        if (signal.aborted || event.type !== 'resync') return
+        onEvent({ type: ready ? 'reset' : 'ready' })
+        ready = true
+      },
+      snapshot(_, key, data) {
+        if (signal.aborted || key !== id.value || !Array.isArray(data)) return
+        const current = resources()
+        for (const resource of data) {
+          if (!signal.aborted && typeof resource === 'string' && Object.hasOwn(current, resource)) onEvent({ type: 'reset', resource })
+        }
+      },
+    })
+    // 先退出本地消费，同一轮换页或切换集群仍可沿用当前连接。
+    signal.addEventListener('abort', abort, { once: true })
+  })
+}
+
+export async function streamKubeEvents(cluster: string, namespaces: string[], project: string, signal: AbortSignal, onEvent: (event: KubeWatchEvent) => void, delivery?: 'helmreleases' | 'rollouts', resources?: () => KubeWatchResources, view?: KubeWatchView): Promise<void> {
+  if (resources) return watchInventory(cluster, namespaces, project, signal, onEvent, resources, view)
   const query = new URLSearchParams()
   for (const namespace of namespaces) query.append('namespace', namespace)
   const headers: Record<string, string> = { Accept: 'text/event-stream' }

@@ -5,8 +5,8 @@ interface HostEvents {
   scope: () => Record<string, string[]>
   initial: () => Promise<void>
   blocked: () => boolean
-  hosts: (includeResources: boolean) => Promise<void>
-  clusters: () => Promise<void>
+  hosts: (includeResources: boolean, ids?: string[]) => Promise<void>
+  clusters: (ids?: string[]) => Promise<void>
 }
 
 export function subscribeHostEvents(options: HostEvents) {
@@ -18,16 +18,36 @@ export function subscribeHostEvents(options: HostEvents) {
 // 主机状态和资源一同变化时，完整资源已经包含状态，只读一次。
 function observeHosts(options: HostEvents) {
   let disposed = false, reading = false, ready = false, initialized = false
-  let hosts = false, resources = false, clusters = false
+  const pending = new Map<string, Set<string> | null>()
+  // null 表示目录结构有变化，普通状态通知只读取具体变化的可见对象。
+  function mark(name: string, ids?: string[]) {
+    if (!ids) { pending.set(name, null); return }
+    if (!ids.length || pending.get(name) === null) return
+    const selected = pending.get(name) ?? new Set<string>()
+    for (const id of ids) selected.add(id)
+    pending.set(name, selected)
+  }
+  function take(name: string, scope: Record<string, string[]>) {
+    const ids = pending.get(name)
+    pending.delete(name)
+    if (ids === null && scope[name]) return undefined
+    return (scope[name] ?? []).filter(id => ids?.has(id))
+  }
   async function flush() {
     if (disposed || !ready || reading || document.hidden || options.blocked()) return
-    if (initialized && !hosts && !resources && !clusters) return
+    if (initialized && !pending.size) return
     reading = true
-    const needHosts = hosts || resources, full = resources, needClusters = clusters
-    hosts = resources = clusters = false
     try {
       if (!initialized) await options.initial()
-      else await Promise.all([needHosts && options.hosts(full), needClusters && options.clusters()])
+      else {
+        const scope = options.scope()
+        const hosts = take('hosts', scope), resources = take('host_resources', scope), clusters = take('clusters', scope)
+        const ids = hosts && resources ? [...new Set([...hosts, ...resources])] : undefined
+        await Promise.all([
+          (!ids || ids.length > 0) && options.hosts(!resources || resources.length > 0, ids),
+          (!clusters || clusters.length > 0) && options.clusters(clusters),
+        ])
+      }
     } finally {
       initialized = true
       reading = false
@@ -35,13 +55,9 @@ function observeHosts(options: HostEvents) {
     }
   }
   const stop = watch(options.blocked, flush)
-  // 首屏清单已经带有快照。翻页、筛选或打开详情后，只校准新增范围。
   const stopPage = watch(options.scope, (current, previous) => {
-    if (!initialized || document.hidden || options.blocked()) return
-    const added = (name: string) => current[name]?.some(id => !previous[name]?.includes(id))
-    hosts ||= !!added('hosts')
-    resources ||= !!added('host_resources')
-    clusters ||= !!added('clusters')
+    if (!initialized || document.hidden) return
+    for (const [name, ids] of Object.entries(current)) mark(name, ids.filter(id => !previous[name]?.includes(id)))
     void flush()
   }, { flush: 'post' })
   const unsubscribe = subscribeDeliveryEvents({
@@ -50,15 +66,17 @@ function observeHosts(options: HostEvents) {
     state() {},
     event(event) {
       const scope = options.scope()
-      const matches = (name: string) => {
-        if (!scope[name]) return false
-        if (event.type === 'resync') return true
+      for (const name of Object.keys(scope)) {
+        if (event.type === 'resync') {
+          // 断连期间也可能有新增或删除。恢复时仅核对一次目录，普通变化仍按 ID 补读。
+          mark(name)
+          continue
+        }
+        if (!event.resources?.includes(name)) continue
         const changes = event.changes?.filter(change => change.resource === name)
-        return changes?.length ? changes.some(change => !change.id || scope[name].includes(change.id)) : !!event.resources?.includes(name)
+        if (!changes?.length || changes.some(change => !change.id)) mark(name)
+        else mark(name, changes.map(change => change.id!).filter(id => scope[name]!.includes(id)))
       }
-      hosts ||= matches('hosts')
-      resources ||= matches('host_resources')
-      clusters ||= matches('clusters')
       void flush()
     },
   })

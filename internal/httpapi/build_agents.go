@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -12,6 +14,33 @@ import (
 	"edo/internal/configuration"
 	"edo/internal/database"
 )
+
+type buildAgentPage struct {
+	offset, limit int
+}
+
+func parseAgentPage(key string) (buildAgentPage, bool) {
+	pageText, sizeText, ok := strings.Cut(key, ":")
+	page, pageErr := strconv.Atoi(pageText)
+	size, sizeErr := strconv.Atoi(sizeText)
+	if !ok || pageErr != nil || sizeErr != nil || page < 1 || page > 1_000_000 || size < 1 || size > 100 {
+		return buildAgentPage{}, false
+	}
+	return buildAgentPage{offset: (page - 1) * size, limit: size}, true
+}
+
+func agentPage(c *gin.Context, deps Dependencies) (buildAgentPage, bool) {
+	if !c.Request.URL.Query().Has("page") && !c.Request.URL.Query().Has("page_size") {
+		// 非分页管理接口调用保持原有返回，长连接只接收有界页。
+		return buildAgentPage{}, true
+	}
+	page, ok := parseAgentPage(c.DefaultQuery("page", "1") + ":" + c.DefaultQuery("page_size", "10"))
+	if !ok {
+		deps.Logger.Warn("构建机分页参数无效", "operation", "build_agent_page", "request_id", requestIDFrom(c))
+		writeError(c, http.StatusBadRequest, "invalid_page", "请选择有效的页码和每页条数")
+	}
+	return page, ok
+}
 
 func registerBuildAgentRoutes(api, protected *gin.RouterGroup, deps Dependencies) {
 	hub := deps.BuildAgents
@@ -24,15 +53,23 @@ func registerBuildAgentRoutes(api, protected *gin.RouterGroup, deps Dependencies
 	agents := protected.Group("/settings/build-agents")
 	agents.GET("/ws", requirePermission(deps.Access, deps.Logger, access.PermissionConfigRead), streamBuildAgents(deps))
 	agents.GET("", requirePermission(deps.Access, deps.Logger, access.PermissionConfigRead), func(c *gin.Context) {
+		page, ok := agentPage(c, deps)
+		if !ok {
+			return
+		}
 		scope, _ := database.DepartmentScopeFromContext(c.Request.Context())
 		c.Header("Cache-Control", "no-store")
-		c.JSON(http.StatusOK, hub.View(scope.ProjectID))
+		c.JSON(http.StatusOK, hub.ViewPage(scope.ProjectID, page.offset, page.limit))
 	})
 	register := func(method, path, action string) {
 		agents.Handle(method, path,
 			auditAction(deps.Audits, deps.Logger, "settings.build_agent."+action, "build_agent"),
 			requirePermission(deps.Access, deps.Logger, access.PermissionConfigUpdate),
 			func(c *gin.Context) {
+				page, ok := agentPage(c, deps)
+				if !ok {
+					return
+				}
 				ctx := c.Request.Context()
 				scope, _ := database.DepartmentScopeFromContext(ctx)
 				actor, _ := currentUser(c)
@@ -65,7 +102,7 @@ func registerBuildAgentRoutes(api, protected *gin.RouterGroup, deps Dependencies
 					return
 				}
 				c.Header("Cache-Control", "no-store")
-				result := gin.H{"settings": hub.View(scope.ProjectID)}
+				result := gin.H{"settings": hub.ViewPage(scope.ProjectID, page.offset, page.limit)}
 				if issued != nil {
 					result["token"] = issued.Token
 					result["network"] = issued.Network

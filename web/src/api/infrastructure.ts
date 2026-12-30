@@ -1,4 +1,5 @@
 import client from '@/api/client'
+import { idBatches } from '@/utils/pagination'
 import type { HostResources } from '@/api/hostResources'
 
 export type HostMode = 'local' | 'ssh'
@@ -95,27 +96,54 @@ export interface InfrastructureEnvironment {
   updated_at?: string
 }
 
-export async function listHosts(signal?: AbortSignal): Promise<InfrastructureHost[]> {
-  const response = await client.get<{ hosts: InfrastructureHost[] }>('/hosts', { signal })
-  return response.data.hosts ?? []
+async function inventoryRows<T>(path: string, field: 'hosts' | 'clusters', signal?: AbortSignal, ids?: string[]): Promise<T[]> {
+  const rows: T[] = []
+  for (const batch of ids ? idBatches(ids) : [undefined]) {
+    const { data } = await client.get<Partial<Record<typeof field, T[]>>>(path, {
+      signal, params: batch ? { ids: batch.join(',') } : undefined,
+    })
+    for (const row of data[field] ?? []) rows.push(row)
+  }
+  return rows
 }
 
-export async function listHostStatuses(signal?: AbortSignal): Promise<InfrastructureHostStatus[]> {
-  const response = await client.get<{ hosts: InfrastructureHostStatus[] }>('/hosts/statuses', { signal })
-  return response.data.hosts ?? []
+export function listHosts(signal?: AbortSignal, ids?: string[]) {
+  return inventoryRows<InfrastructureHost>('/hosts', 'hosts', signal, ids)
+}
+
+export function listHostStatuses(signal?: AbortSignal, ids?: string[]) {
+  return inventoryRows<InfrastructureHostStatus>('/hosts/statuses', 'hosts', signal, ids)
+}
+
+export function listClusterRows<T extends {id: string}>(signal?: AbortSignal, ids?: string[]) {
+  return inventoryRows<T>('/kubernetes/clusters', 'clusters', signal, ids)
+}
+
+// 只替换本批请求的对象。缺失、越界或重复时由调用方重新核对目录。
+export function mergeInventory<T extends { id: string }, U extends { id: string }>(
+  current: T[], updates: U[], ids: string[] | undefined, merge: (old: T, value: U) => T,
+): T[] | undefined {
+  const expected = new Set(ids ?? current.map(row => row.id))
+  const received = new Map(updates.map(row => [row.id, row]))
+  if (expected.size !== received.size || updates.length !== received.size) return
+  const next = current.map(row => {
+    if (!expected.has(row.id)) return row
+    const update = received.get(row.id)
+    if (!update) return row
+    expected.delete(row.id)
+    return merge(row, update)
+  })
+  return expected.size ? undefined : next
 }
 
 export function mergeHostStatuses(
   hosts: InfrastructureHost[],
   statuses: InfrastructureHostStatus[],
+  ids?: string[],
 ): InfrastructureHost[] | undefined {
-  if (hosts.length !== statuses.length) return undefined
-  const statusByID = new Map(statuses.map(status => [status.id, status]))
-  if (hosts.some(host => !statusByID.has(host.id))) return undefined
-  return hosts.map(host => {
-    const status = statusByID.get(host.id)!
-    return { ...host, is_active: status.is_active, capabilities: status.capabilities }
-  })
+  return mergeInventory(hosts, statuses, ids, (host, status) => ({
+    ...host, is_active: status.is_active, capabilities: status.capabilities,
+  }))
 }
 
 export async function listEnvironments(signal?: AbortSignal): Promise<InfrastructureEnvironment[]> {

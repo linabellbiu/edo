@@ -127,8 +127,16 @@ func NewService(db *gorm.DB, secrets *secret.Manager, cfg config.Runtime) *Servi
 }
 
 func (s *Service) List(ctx context.Context) ([]model.KubernetesCluster, error) {
+	return s.ListByIDs(ctx, nil)
+}
+
+func (s *Service) ListByIDs(ctx context.Context, ids []string) ([]model.KubernetesCluster, error) {
 	var clusters []model.KubernetesCluster
-	if err := s.db.WithContext(ctx).Order("name ASC").Find(&clusters).Error; err != nil {
+	query := s.db.WithContext(ctx).Order("name ASC")
+	if ids != nil {
+		query = query.Where("uuid IN ?", ids)
+	}
+	if err := query.Find(&clusters).Error; err != nil {
 		return nil, fmt.Errorf("查询 Kubernetes 集群失败: %w", err)
 	}
 	return clusters, nil

@@ -278,3 +278,15 @@ test('一百个集群仅订阅和查询当页十个，翻页释放旧范围，�
   scope.stop()
   assert.deepEqual(active(), [])
 })
+
+test('只核对有变化的集群，保留同页其他集群，页外信号不发请求', async t=>{
+  const h=harness(t,(call,options)=>Promise.resolve({data:{statuses:options.params.ids.split(',').map(id=>status(id,call===1?'connected':'restricted'))}}))
+  await settle()
+  const changed=id=>h.emit({type:'changed',resources:['clusters'],changes:[{resource:'clusters',id}]})
+  changed('hidden')
+  changed('slow')
+  await settle()
+  assert.deepEqual(h.calls.map(item=>item.options.params.ids),['fast,slow','slow'])
+  assert.equal(h.state.statuses.value.fast.status,'connected')
+  assert.equal(h.state.statuses.value.slow.status,'restricted')
+})

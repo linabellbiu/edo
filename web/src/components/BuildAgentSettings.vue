@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { openLiveSocket } from "@/utils/liveSocket";
-import PaginatedRows from '@/components/PaginatedRows.vue'
+import { subscribeDeliveryEvents } from "@/utils/deliveryEvents";
+import EdoPagination from '@/components/EdoPagination.vue'
+import { usePageSizePreference } from '@/composables/usePageSizePreference'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { message } from "ant-design-vue";
 import { Plus, RefreshCw } from "lucide-vue-next";
@@ -33,6 +34,7 @@ interface Settings {
   wait_seconds: number;
   heartbeat_seconds: number;
   offline_seconds: number;
+  total: number;
   nodes: Machine[];
   queued: number;
 }
@@ -40,6 +42,12 @@ interface Settings {
 const props = defineProps<{ editable: boolean }>();
 const endpoint = "/settings/build-agents";
 const state = ref<Settings>();
+const current = ref(1), pageSize = ref(10);
+usePageSizePreference("build-agents", pageSize);
+const pageKey = computed(() => current.value + ":" + pageSize.value);
+const pageParams = () => ({ page: current.value, page_size: pageSize.value });
+const receivedPage = ref("");
+const rows = computed(() => receivedPage.value === pageKey.value ? state.value?.nodes ?? [] : []);
 const form = reactive({ enabled: false, wait_seconds: 5, heartbeat_seconds: 5, offline_seconds: 10 });
 const node = reactive({ id: "", name: "", capacity: 1, load_limit: 90, enabled: true });
 const network = ref<AccessToken["network"]>("private");
@@ -77,6 +85,7 @@ const request = new AbortController();
 
 function apply(data: Settings) {
   state.value = data;
+  receivedPage.value = pageKey.value;
   const { enabled, wait_seconds, heartbeat_seconds, offline_seconds } = data;
   Object.assign(form, { enabled, wait_seconds, heartbeat_seconds, offline_seconds });
   conflict.value = false;
@@ -90,6 +99,8 @@ function receive(data: Settings) {
   else if (data.version !== state.value.version) conflict.value = true;
   else {
     state.value.nodes = data.nodes;
+    state.value.total = data.total;
+    receivedPage.value = pageKey.value;
     state.value.queued = data.queued;
     error.value = "";
   }
@@ -105,7 +116,7 @@ async function load(manual = true) {
   const revision = ++read;
   loading.value = manual;
   try {
-    const { data } = await client.get<Settings>(endpoint, { signal: request.signal });
+    const { data } = await client.get<Settings>(endpoint, { signal: request.signal, params: pageParams() });
     if (disposed || revision !== read) return;
     if (manual) apply(data);
     else pending ??= data;
@@ -136,7 +147,7 @@ async function save(method: "post" | "put" | "delete", id: string, values: objec
   ++read;
   try {
     const { data } = await client.request<{ settings: Settings; token?: string; network?: AccessToken["network"] }>({
-      url: endpoint + (id ? "/" + id : ""), method,
+      url: endpoint + (id ? "/" + id : ""), method, params: pageParams(),
       data: { ...values, ...(method === "post" ? { network: network.value } : {}), expected_version: state.value.version },
     });
     if (disposed || !props.editable || (method === "post" && !editing.value)) return;
@@ -161,34 +172,39 @@ function status(item: Machine) {
   if (!item.effective_capacity) return "负载达到上限，暂停接收新任务";
   return item.effective_capacity < item.capacity ? "在线，已按负载降低并发" : "在线";
 }
-function subscribe() {
-  if (document.hidden) {
-    unsubscribe?.();
-    unsubscribe = undefined;
-    return;
-  }
-  if (unsubscribe) return;
-  let fallback = false;
-  unsubscribe = openLiveSocket({
-    path: "/api/v1" + endpoint + "/ws", protocol: "edo-state-v1",
-    onState(value) {
-      if (value === "disconnected" && !state.value && !fallback) { fallback = true; void load(false); }
-    },
-    onEvent(value) {
-      const event = value as { type: string; data?: Settings };
-      if (event.type === "snapshot" && event.data) receive(event.data);
+function changePage(page: number, size: number) {
+  if (saving.value || editing.value || removal.value) return;
+  current.value = page;
+  pageSize.value = size;
+}
+watch(() => state.value?.total, total => {
+  if (total != null) current.value = Math.min(current.value, Math.max(1, Math.ceil(total / pageSize.value)));
+});
+onMounted(() => {
+  // 页面变化通过共享连接直接接收这一页的快照。断网或握手过慢时只补读一次。
+  watch(pageKey, (key, _, cleanup) => {
+    ++read;
+    reading = false;
+    loading.value = false;
+    pending = undefined;
+    const fallback = setTimeout(() => {
+      if (!disposed && !document.hidden && receivedPage.value !== key) void load(false);
+    }, 1000);
+    cleanup(() => clearTimeout(fallback));
+  }, { immediate: true });
+  unsubscribe = subscribeDeliveryEvents({
+    scope: () => ({ build_agents: [pageKey.value] }),
+    state() {},
+    event() {},
+    snapshot(_, key, data) {
+      if (key === pageKey.value) receive(data as Settings);
     },
   });
-}
-onMounted(() => {
-  subscribe();
-  document.addEventListener("visibilitychange", subscribe);
 });
 onBeforeUnmount(() => {
   disposed = true;
   request.abort();
   unsubscribe?.();
-  document.removeEventListener("visibilitychange", subscribe);
   issued.value = undefined;
 });
 </script>
@@ -216,7 +232,7 @@ onBeforeUnmount(() => {
       <template #filters>
         <span>项目构建机</span>
         <span v-if="state" class="edo-meta">
-          <span class="edo-tag">{{ state.nodes.length }} 台</span>
+          <span class="edo-tag">{{ state.total }} 台</span>
           <span class="edo-tag" :data-tone="state.queued ? 'warning' : undefined">排队 {{ state.queued }} 个任务</span>
         </span>
         <span v-if="conflict || error" role="alert">{{ conflict ? "设置已变更，请刷新后重试" : error }}</span>
@@ -224,7 +240,7 @@ onBeforeUnmount(() => {
       <a-button :loading="loading" :disabled="saving || editing" @click="load()"><RefreshCw :size="14" />{{ dirty ? "放弃更改并刷新" : "刷新" }}</a-button>
       <a-button data-kit-id="agent-create" v-if="editable" type="primary" :disabled="!state || saving || dirty || conflict" @click="edit()"><Plus :size="14" />添加构建机</a-button>
     </PageToolbar>
-    <PaginatedRows v-if="state" v-slot="{ rows }" :rows="state.nodes" preference-key="build-agents">
+    <template v-if="state">
     <a-table size="small" :data-source="rows" row-key="id" :pagination="false" :scroll="{ x: 730 }">
       <a-table-column title="构建机" key="name">
         <template #default="{ record }">
@@ -263,7 +279,8 @@ onBeforeUnmount(() => {
         </template>
       </a-table-column>
     </a-table>
-    </PaginatedRows>
+    <EdoPagination :current="current" :page-size="pageSize" :total="state.total" :disabled="saving || editing || !!removal" @change="changePage" />
+    </template>
     <a-modal v-if="editable && removal" open centered title="删除构建机" :width="420"
       ok-text="确认删除" cancel-text="取消" :ok-button-props="{ danger: true, disabled: !!removalBlocked }"
       :confirm-loading="saving" :cancel-button-props="{ disabled: saving }" :mask-closable="false"

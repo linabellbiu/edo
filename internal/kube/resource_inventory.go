@@ -44,9 +44,11 @@ var (
 	inventoryEndpointSlices = ResourceDefinition{Resource: "endpointslices", Kind: "EndpointSlice", APIVersion: "discovery.k8s.io/v1", Namespaced: true, Permission: "kubernetes.network"}
 )
 
+const inventoryMetricsVersion = "metrics.k8s.io/v1beta1"
+
 func inventoryMetricDefinition(resource string) ResourceDefinition {
 	def, _ := ResourceType(resource)
-	def.APIVersion = "metrics.k8s.io/v1beta1"
+	def.APIVersion = inventoryMetricsVersion
 	return def
 }
 
@@ -80,6 +82,7 @@ type resourceInventory struct {
 	mu        sync.Mutex
 	entries   map[inventoryCollectionKey]inventoryEntry
 	listeners map[string]map[chan ResourceChange]inventoryListener
+	windows   map[string]map[*InventoryWatch][]*inventoryWindow
 	bytes     int
 }
 
@@ -543,6 +546,7 @@ func (cache *resourceInventory) store(key inventoryCollectionKey, def ResourceDe
 		changed[namespace] = signature != before[namespace]
 	}
 	statusChanged := (previous.last == nil) != (entry.last == nil) || (previous.err == nil) != (entry.err == nil)
+	cache.notifyWindows(key, def, previous.last, entry.last, changed, statusChanged)
 	for channel, listener := range cache.listeners[key.cluster] {
 		if listener.version != key.version || key.principal != "" && (listener.authorization == nil || listener.authorization.Principal != key.principal) ||
 			!listener.wants(def, key.namespace, changed, statusChanged) {

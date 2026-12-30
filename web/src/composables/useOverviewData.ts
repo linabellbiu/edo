@@ -43,7 +43,7 @@ export function useOverviewData<T>(path: string, enabled: () => boolean, days?: 
     controller = current
     loading.value = true
     try {
-      const response = await client.get<T>(path, { signal: current.signal, params: days ? { days: days() } : undefined })
+      const response = await client.get<T>(path, { signal: current.signal, params: days ? { days: days() } : path === '/hosts/statuses' || path === '/kubernetes/clusters/connection-statuses' ? { summary: true } : undefined })
       if (current.signal.aborted) return
       data.value = response.data
       error.value = ''

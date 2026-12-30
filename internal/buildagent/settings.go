@@ -72,6 +72,7 @@ type View struct {
 	Timing
 	Version int      `json:"version"`
 	Enabled bool     `json:"enabled"`
+	Total   int      `json:"total"`
 	Nodes   []Status `json:"nodes"`
 	Queued  int      `json:"queued"`
 }
@@ -149,19 +150,23 @@ func (h *Hub) Enabled(project string) bool {
 }
 
 func (h *Hub) View(project string) View {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.viewLocked(project)
+	return h.ViewPage(project, 0, 0)
 }
 
-// WatchView 在同一把锁内读取并订阅，避免在快照与订阅之间漏掉机器心跳或队列变化。
-func (h *Hub) WatchView(project string) (View, <-chan struct{}, time.Duration) {
+func (h *Hub) ViewPage(project string, offset, limit int) View {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.viewLocked(project, offset, limit)
+}
+
+// 在同一把锁内读取并订阅。只为本页构建运行状态并计算下一次离线时间。
+func (h *Hub) WatchPage(project string, offset, limit int) (View, <-chan struct{}, time.Duration) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.viewChanged == nil {
 		h.viewChanged = make(chan struct{})
 	}
-	view := h.viewLocked(project)
+	view := h.viewLocked(project, offset, limit)
 	var until time.Duration
 	now := h.now()
 	for _, n := range view.Nodes {
@@ -175,10 +180,14 @@ func (h *Hub) WatchView(project string) (View, <-chan struct{}, time.Duration) {
 	return view, h.viewChanged, until
 }
 
-func (h *Hub) viewLocked(project string) View {
+func (h *Hub) viewLocked(project string, offset, limit int) View {
 	v := View{Timing: h.cfg.Timing, Version: h.version, Required: h.required, Enabled: h.required || h.cfg.Projects[project], Nodes: []Status{}}
 	for _, n := range h.cfg.Nodes {
 		if n.Project != project {
+			continue
+		}
+		v.Total++
+		if v.Total <= offset || limit > 0 && len(v.Nodes) >= limit {
 			continue
 		}
 		m := h.runtime[n.ID]

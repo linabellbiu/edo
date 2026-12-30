@@ -151,7 +151,11 @@ type imageRegistryResponse struct {
 }
 
 func (h pipelineHandler) listApplications(c *gin.Context) {
-	applications, err := h.service.ListAccessibleApplications(c.Request.Context())
+	ids, valid := inventoryIDs(c, h.logger, false)
+	if !valid {
+		return
+	}
+	applications, err := h.service.ListAccessibleApplications(c.Request.Context(), ids...)
 	if err != nil {
 		h.writeError(c, "application_list", err)
 		return
@@ -739,7 +743,11 @@ func (h pipelineHandler) testRegistry(c *gin.Context) {
 }
 
 func (h pipelineHandler) listDeploymentPlans(c *gin.Context) {
-	plans, err := h.service.ListDeploymentPlans(pipelineRequestContext(c))
+	ids, valid := inventoryIDs(c, h.logger, false)
+	if !valid {
+		return
+	}
+	plans, err := h.service.ListDeploymentPlans(pipelineRequestContext(c), ids...)
 	if err != nil {
 		h.writeError(c, "deployment_plan_list", err)
 		return
@@ -825,8 +833,12 @@ func (h pipelineHandler) deleteDeploymentPlan(c *gin.Context) {
 }
 
 func (h pipelineHandler) latestWorkflowRuns(c *gin.Context) {
+	ids, valid := inventoryIDs(c, h.logger, false)
+	if !valid {
+		return
+	}
 	if c.Query("view") == "commits" {
-		commits, err := h.service.LatestWorkflowCommits(c.Request.Context())
+		commits, err := h.service.LatestWorkflowCommits(c.Request.Context(), ids...)
 		if err != nil {
 			h.writeError(c, "latest_workflow_commits", err)
 			return
@@ -834,7 +846,7 @@ func (h pipelineHandler) latestWorkflowRuns(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"pipeline_runs": commits})
 		return
 	}
-	runs, err := h.service.LatestAccessibleWorkflowRuns(c.Request.Context())
+	runs, err := h.service.LatestAccessibleWorkflowRuns(c.Request.Context(), ids...)
 	if err != nil {
 		h.writeError(c, "latest_workflow_runs", err)
 		return
@@ -843,7 +855,11 @@ func (h pipelineHandler) latestWorkflowRuns(c *gin.Context) {
 }
 
 func (h pipelineHandler) listRuns(c *gin.Context) {
-	options := pipeline.RunQueryOptions{Status: model.PipelineRunStatus(c.Query("status")), Order: c.Query("order"), Page: 1, PageSize: 50}
+	ids, valid := inventoryIDs(c, h.logger, false)
+	if !valid {
+		return
+	}
+	options := pipeline.RunQueryOptions{ApplicationIDs: ids, Status: model.PipelineRunStatus(c.Query("status")), Order: c.Query("order"), Page: 1, PageSize: 50}
 	options.ReleasePlanExecutionID = c.Query("release_plan_execution_id")
 	options.ApplicationID, options.WorkflowID, options.StatusGroup = c.Query("application_id"), c.Query("workflow_id"), c.Query("status_group")
 	invalid := func(field string, err error) {

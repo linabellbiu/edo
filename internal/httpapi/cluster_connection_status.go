@@ -3,30 +3,17 @@ package httpapi
 import (
 	"errors"
 	"net/http"
-	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 
 	"edo/internal/kube"
 )
 
 func (h clusterHandler) kubernetesConnectionStatuses(c *gin.Context) {
-	ids := []string{}
-	if raw := strings.TrimSpace(c.Query("ids")); raw != "" {
-		ids = strings.Split(raw, ",")
-		valid := len(ids) <= 500
-		for i := range ids {
-			ids[i] = strings.TrimSpace(ids[i])
-			if _, err := uuid.Parse(ids[i]); err != nil {
-				valid = false
-			}
-		}
-		if !valid {
-			h.logger.Warn("集群连接状态查询参数无效", "operation", "kubernetes_connection_status_bind", "request_id", requestIDFrom(c), "err", kube.ErrInvalidCluster)
-			writeError(c, http.StatusBadRequest, "invalid_request", "请选择有效的集群后重试")
-			return
-		}
+	ids, ok := inventoryIDs(c, h.logger, false)
+	if !ok {
+		return
 	}
 	statuses, err := h.kube.ConnectionStatuses(c.Request.Context(), ids, c.Query("refresh") == "true")
 	if err != nil {
@@ -38,6 +25,10 @@ func (h clusterHandler) kubernetesConnectionStatuses(c *gin.Context) {
 		} else {
 			writeInternalError(c)
 		}
+		return
+	}
+	if c.Query("summary") == "true" {
+		c.JSON(http.StatusOK, summarizeClusters(statuses, time.Now()))
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"statuses": statuses})

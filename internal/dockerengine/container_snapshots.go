@@ -218,15 +218,19 @@ func (s *Service) syncContainerSnapshot(ctx context.Context, work containerSnaps
 		return
 	}
 	s.containerSnapshots.Put(key, items, time.Now())
-	if stamp.State != cache.SnapshotOK || containerListChanged(previous, items) {
-		s.realtime.Changed(scoped, "docker_containers", endpoint.ID)
+	if stamp.State == cache.SnapshotOK {
+		if rows, membership := changedContainerRows(previous, items); !membership {
+			s.realtime.DockerContainerRowsChanged(scoped, endpoint.ID, rows)
+			return
+		}
 	}
+	s.realtime.Changed(scoped, "docker_containers", endpoint.ID)
 }
 
 // 排序与 Docker 返回的相对运行时长不构成变化，保留健康检查结论。
-func containerListChanged(before, after []Container) bool {
+func changedContainerRows(before, after []Container) ([]string, bool) {
 	if len(before) != len(after) {
-		return true
+		return nil, true
 	}
 	normalize := func(item Container) Container {
 		// Docker 在每次读取时重算运行时长，只保留健康状态和退出码。
@@ -238,12 +242,31 @@ func containerListChanged(before, after []Container) bool {
 	for _, item := range before {
 		old[item.ID] = normalize(item)
 	}
+	var rows []string
+	var running, stopped bool
+	isStopped := func(state string) bool { return state == "exited" || state == "dead" }
 	for _, item := range after {
-		if prev, ok := old[item.ID]; !ok || !reflect.DeepEqual(prev, normalize(item)) {
-			return true
+		prev, ok := old[item.ID]
+		if !ok || !slices.Equal(prev.Names, item.Names) {
+			return nil, true
+		}
+		if !reflect.DeepEqual(prev, normalize(item)) {
+			// 大批变化合并为一次端点重新校准，不让事件队列随容器数无界增长。
+			if len(rows) >= 256 || item.ID == "" || strings.ContainsAny(item.ID, ",/") {
+				return nil, true
+			}
+			rows = append(rows, item.ID)
+			running = running || (prev.State == "running") != (item.State == "running")
+			stopped = stopped || isStopped(prev.State) != isStopped(item.State)
 		}
 	}
-	return false
+	if running {
+		rows = append(rows, "@running")
+	}
+	if stopped {
+		rows = append(rows, "@stopped")
+	}
+	return rows, false
 }
 
 func (s *Service) collectContainers(ctx context.Context, endpoint *model.DockerEndpoint, previous []Container) ([]Container, error) {

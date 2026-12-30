@@ -19,7 +19,7 @@ const { outputText } = ts.transpileModule(compileScript(parse(source).descriptor
 const workflow = (id, name) => ({ id, name, is_active: true, source: { config: { branch: 'main', events: ['push'] } }, stages: [] })
 const application = (id, changes = {}) => ({ id, project_id:'project-a', name: id, description: '', repository_id: 'repo', is_active: true, sync_status: 'synced', workflows: [workflow(`${id}-flow`, `${id} 流水线`)], ...changes })
 
-function harness({ allowed = true, executeAllowed = true, logsAllowed = true, terminalAllowed = true, section = 'applications', permissionWarnings = [], hidden = true } = {}) {
+function harness({ allowed = true, executeAllowed = true, logsAllowed = true, terminalAllowed = true, section = 'applications', permissionWarnings = [], hidden = true, watchChanges = false } = {}) {
   const requests = [], submissions = [], pending = [], runtimePending = [], errors = [], navigation = [], scrolls = [], confirmations = []
   const route = vue.reactive({ query: {} })
   let state
@@ -40,7 +40,7 @@ function harness({ allowed = true, executeAllowed = true, logsAllowed = true, te
     '@/utils/applicationProject': applicationProject,
     '@/utils/gitReference': gitReference,
     '@/utils/applicationBrowsingPreferences': preferences,
-    vue: { ...vue, onMounted() {}, onBeforeUnmount() {}, watch() {} },
+    vue: { ...vue, onMounted() {}, onBeforeUnmount() {}, watch: watchChanges ? vue.watch : () => {} },
     'vue-router': { useRoute: () => route, useRouter: () => ({ push: value => navigation.push(value), replace: ({ query }) => { route.query = query } }) },
     'vue-i18n': { useI18n: () => ({ t: key => key, locale: vue.ref('zh-CN') }) },
     'ant-design-vue': { Modal: { confirm: value => confirmations.push(value) }, message: { error: value => errors.push(value), warning: value => errors.push(value), success() {} } },
@@ -1119,8 +1119,8 @@ test('同一主机的实例独立展示，主机改名不改变实例归属，�
   assert.deepEqual(state.visibleApplicationCards.value, [])
 })
 
-test('关联资源只统计最近成功实例，最新失败、重复发布不增加数量，撤权后不显示实例', () => {
-  const { state, auth, requests } = harness()
+test('关联资源只统计最近成功实例，最新失败、重复发布不增加数量，撤权后不显示实例', async () => {
+  const { state, auth, requests } = harness({ hidden: false, watchChanges: true })
   const app = state.applications.value[0], flow = app.workflows[0]
   const target = { platform: 'docker', host_id: 'host', runtime_id: 'runtime' }
   flow.stages = [{ tasks: [{ id: 'deploy', type: 'deploy', config: {
@@ -1142,9 +1142,10 @@ test('关联资源只统计最近成功实例，最新失败、重复发布不�
   assert.equal(card().countReady, true)
   assert.deepEqual(state.instanceResources(card().deploymentInstances[0]),['sample'])
   assert.equal(state.infrastructureName(card().deploymentInstances[0]),'主机 A')
+  await vue.nextTick()
   auth.canAny = codes => !codes.includes('deployment.read')
   assert.deepEqual(card().deploymentInstances, [])
-  assert.deepEqual(requests, ['/docker/endpoints/runtime/containers?all=true'], '只有打开部署实例时读取一次容器列表')
+  assert.deepEqual(requests, ['/deployments/success/runtime','/docker/endpoints/runtime/containers?all=true'], '只读取当前可见的成功实例和一次容器列表')
 })
 
 test('部署实例从该次发布读取流水线和分支，回退无可靠版本时不冒用当前分支', () => {

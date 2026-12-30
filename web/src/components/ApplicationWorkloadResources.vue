@@ -65,6 +65,11 @@ useKubeResourceEvents({
   cluster: () => props.record.runtime_id,
   namespaces: () => [props.record.namespace],
   project: () => props.project,
+  view: 'related',
+  resources: () => ({
+    deployments: [`${props.record.namespace}/${props.record.workload_name}`],
+    ...(waitingPods.value ? { pods: (pods.value?.items ?? []).map(pod => `${props.record.namespace}/${pod.name}`), replicasets: [] } : {}),
+  }),
   matches: event => {
     if (!('resource' in event) || !event.resource) return true
     if ('namespace' in event && event.namespace !== props.record.namespace) return false

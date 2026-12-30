@@ -4,7 +4,7 @@ import { message, Modal } from 'ant-design-vue'
 import { Cpu, Database, Gauge, MemoryStick, RadioTower, RefreshCw, TimerReset, Trash2 } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import client from '@/api/client'
-import { openLiveSocket } from '@/utils/liveSocket'
+import { subscribeDeliveryEvents } from '@/utils/deliveryEvents'
 import { apiErrorMessage } from '@/api/resources'
 import DeliveryFailureTrend from '@/components/DeliveryFailureTrend.vue'
 import MetricTrend from '@/components/MetricTrend.vue'
@@ -115,28 +115,11 @@ function acceptSample(sample: SystemMetrics) {
   }
 }
 function syncVisible() {
-  if (document.hidden) {
-    unsubscribe?.()
-    unsubscribe = undefined
-    pendingSample = undefined
-    return
-  }
-  if (unsubscribe) return
-  void refresh()
-  let connected = false
-  unsubscribe = openLiveSocket({
-    path: '/api/v1/system/metrics/ws', protocol: 'edo-state-v1',
-    onState(state) {
-      if (state !== 'connected') return
-      // 重连只补一次断档的历史区间，持续采样直接合并推送的数据。
-      if (connected) void refresh()
-      connected = true
-    },
-    onEvent(value) {
-      const event = value as { type: string; data?: SystemMetrics }
-      if (event.type === 'snapshot' && event.data) acceptSample(event.data)
-    },
-  })
+  if (!document.hidden) return
+  revision++
+  controller?.abort()
+  loading.value = manualLoading.value = false
+  pendingSample = undefined
 }
 function clearDeadMessages() {
   const count = metrics.value?.queue.dead_messages ?? 0
@@ -161,7 +144,13 @@ watch(minutes, () => {
   void refresh(true, true)
 })
 onMounted(() => {
-  syncVisible()
+  unsubscribe = subscribeDeliveryEvents({
+    scope: () => ({ system_metrics: ['current'] }),
+    state() {},
+    initial: () => { void refresh() },
+    event: event => { if (event.type === 'resync') void refresh() },
+    snapshot: (_, __, sample) => acceptSample(sample as SystemMetrics),
+  })
   document.addEventListener('visibilitychange', syncVisible)
 })
 onBeforeUnmount(() => {

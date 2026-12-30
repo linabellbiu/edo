@@ -63,7 +63,7 @@ export function useClusterConnections(clusters: () => ConnectionCluster[], enabl
   let disposed = false
   let revision = 0
   let controller: AbortController | undefined
-  let dirty = false
+  const dirty = new Set<string>()
   const project = () => typeof localStorage === 'undefined' ? '' : localStorage.getItem('edo.project') || ''
   const identity = () => JSON.stringify([projectRevision.value, auth.user?.id, auth.user?.project_id, auth.user?.department_id, auth.user?.is_superuser, auth.user?.permissions, auth.authorizationReady, project()])
   const snapshotKey = (cluster: ConnectionCluster) => JSON.stringify([identity(), cluster.id, cluster.is_active, cluster.updated_at])
@@ -80,7 +80,7 @@ export function useClusterConnections(clusters: () => ConnectionCluster[], enabl
 
   // 检测可能在手动请求返回前完成，保留一次补读，不能丢失结束通知。
   function flush() {
-    if (dirty && !reading.value && visible()) void refresh(false)
+    if (dirty.size && !reading.value && visible()) void refresh(false, dirty)
   }
 
   function showSnapshots(snapshots: Map<string, ClusterConnection>) {
@@ -93,12 +93,13 @@ export function useClusterConnections(clusters: () => ConnectionCluster[], enabl
     }))
   }
 
-  async function refresh(force = true) {
+  async function refresh(force = true, changed?: ReadonlySet<string>) {
     if (disposed || !auth.user || !allowed() || !visible() || !clusters().length || (!force && reading.value)) return
     if (force && pending.value) return
+    const requested = changed ? clusters().filter(cluster => changed.has(cluster.id)) : clusters()
+    dirty.clear()
+    if (!requested.length) return
     cancel()
-    dirty = false
-    const requested = clusters()
     const snapshots = connectionSnapshots(auth.user)
     if (force) {
       error.value = ''
@@ -117,12 +118,13 @@ export function useClusterConnections(clusters: () => ConnectionCluster[], enabl
       })
       if (!current()) return
       const received = new Map(data.statuses.map(status => [status.cluster_id, status]))
-      const next: Record<string, ClusterConnection> = {}
+      const next = { ...statuses.value }
       for (const cluster of requested) {
         const value = received.get(cluster.id)
         if (!value?.checking) manualIDs.delete(cluster.id)
         if (!value) {
           snapshots.delete(snapshotKey(cluster))
+          delete next[cluster.id]
           continue
         }
         next[cluster.id] = { ...value, refreshing: manualIDs.has(cluster.id) }
@@ -141,7 +143,7 @@ export function useClusterConnections(clusters: () => ConnectionCluster[], enabl
       manualIDs.clear()
       const code = (cause as { response?: { status?: number } } | undefined)?.response?.status
       if (code === 401 || code === 403) {
-        for (const cluster of requested) snapshots.delete(snapshotKey(cluster))
+        for (const cluster of clusters()) snapshots.delete(snapshotKey(cluster))
         statuses.value = {}
       } else {
         showSnapshots(snapshots)
@@ -156,16 +158,16 @@ export function useClusterConnections(clusters: () => ConnectionCluster[], enabl
 
   watch(scope, (current, _, cleanup) => {
     cancel()
-    dirty = false
+    dirty.clear()
     statuses.value = {}
     error.value = ''
     manualIDs.clear()
     if (!allowed() || !auth.user || !clusters().length) return
     showSnapshots(connectionSnapshots(auth.user))
     const ids = new Set(clusters().map(cluster => cluster.id))
-    const invalidate = () => {
+    const invalidate = (changed: Iterable<string> = ids) => {
       if (disposed || current !== scope()) return
-      dirty = true
+      for (const id of changed) if (ids.has(id)) dirty.add(id)
       flush()
     }
     cleanup(subscribeDeliveryEvents({
@@ -175,14 +177,15 @@ export function useClusterConnections(clusters: () => ConnectionCluster[], enabl
       event(event) {
         if (event.type === 'resync') return invalidate()
         const changes = event.changes?.filter(change => change.resource === 'clusters')
-        if (changes?.length ? changes.some(change => !change.id || ids.has(change.id)) : event.resources?.includes('clusters')) invalidate()
+        if (changes?.length && changes.every(change => change.id)) invalidate(changes.map(change => change.id!))
+        else if (event.resources?.includes('clusters')) invalidate()
       },
     }))
   }, { immediate: true, flush: 'sync' })
   const projectChanged = () => { projectRevision.value++ }
   const pause = () => {
     // 恢复可见后由共享连接确认订阅，统一补读一次。
-    if (!visible() && reading.value) { dirty = false; cancel() }
+    if (!visible() && reading.value) { dirty.clear(); cancel() }
   }
   if (typeof window !== 'undefined') {
     window.addEventListener('edo:projects-changed', projectChanged)

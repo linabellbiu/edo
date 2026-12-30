@@ -14,11 +14,12 @@ function workspace(t,{section='applications',query={},get}={}){
 
 test('应用主体先显示；慢候选项独立失败及重试，不丢失其他成功结果',async t=>{
  const slow=deferred();let fail=true
- const h=workspace(t,{get:path=>path==='/repositories'?(fail?slow.promise:Promise.resolve({data:{repositories:[{id:'repo-a'}]}})):Promise.resolve({data:{applications:[{id:'app-a',project_id:'project-a',workflows:[]}],image_registries:[{id:'registry-a'}]}})})
+ const h=workspace(t,{get:path=>path==='/repositories'?(fail?slow.promise:Promise.resolve({data:{repositories:[{id:'repo-a'}]}})):Promise.resolve({data:{applications:[{id:'app-a',project_id:'project-a',workflows:[]}],deployment_plans:[{id:'deployment-a'}]}})})
  await h.state.refresh()
  assert.equal(h.state.loading.value,false)
  assert.equal(h.state.applications.value[0].id,'app-a')
- assert.equal(h.state.registries.value[0].id,'registry-a')
+ assert.equal(h.state.deploymentPlans.value[0].id,'deployment-a')
+ assert.deepEqual(h.requests.map(r=>r.path).sort(),['/applications','/deployment-plans','/deployments/locations','/pipeline-runs/latest-by-workflow','/repositories','/workflow-templates'])
  assert.equal(h.state.resourcePending.value.repositories,true)
  slow.reject(new Error('仓库列表读取失败'));await settle()
  assert.equal(h.state.resourceErrors.value.repositories,'仓库列表读取失败')
@@ -36,7 +37,7 @@ test('发布记录立即读取，不等待应用列表或无关候选项',async 
  assert.equal(h.state.runListLoading.value,false)
  assert.equal(h.state.runs.value[0].id,'run-a')
  assert.equal(h.state.resourcePending.value.applications,true)
- assert.ok(h.requests.some(request=>request.path==='/pipeline-runs'))
+ assert.deepEqual(h.requests.map(request=>request.path).sort(),['/applications','/pipeline-runs','/release-plans'])
  slow.resolve({data:{applications:[]}});await settle()
 })
 
@@ -235,4 +236,18 @@ test('切换运行时中止旧任务与报告请求，迟到结果不能混入�
  assert.equal(h.state.tasks.value[0].id,'new-task')
  assert.deepEqual(h.state.reports.value,[])
  assert.deepEqual(h.state.deliveries.value,[])
+})
+
+test('代码仓库、构建方案和发布计划按页面独立加载，互不预取运行和实例列表',async t=>{
+ const cases=[
+  ['repositories',['/git-credentials','/repositories']],
+  ['build-plans',['/applications','/build-plans','/image-registries']],
+  ['image-registries',['/image-registries']],
+  ['release-plans',['/applications','/pipeline-runs?limit=200','/release-plans']],
+ ]
+ for(const [section,paths] of cases){
+  const h=workspace(t,{section,get:async()=>({data:{}})})
+  await h.state.refresh()
+  assert.deepEqual(h.requests.map(request=>request.path).sort(),paths,section)
+ }
 })

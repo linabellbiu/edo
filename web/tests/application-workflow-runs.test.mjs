@@ -340,7 +340,8 @@ test('应用关联流水线自动展示当前执行，操作列箭头在当前�
   const table = elements.find(node => node.tag === 'a-table' && node.props.some(prop => prop.name === 'class' && prop.value?.content === 'apps-workflow-table'))
   const prop = name => table.props.find(prop => prop.type === 7 && prop.arg?.content === name)?.exp?.content
   assert.equal(prop('show-expand-column'), 'false')
-  assert.equal(prop('expanded-row-keys'), 'card.workflowSummaries.map(item=>item.workflow.id)')
+  assert.equal(prop('data-source'), 'drawerWorkflows')
+  assert.equal(prop('expanded-row-keys'), 'drawerWorkflows.map(item=>item.workflow.id)')
   const expanded = table.children.find(node => node.type === 1 && node.props.some(prop => prop.name === 'slot' && prop.arg?.content === 'expandedRowRender'))
   assert.equal(expanded.children[0].tag, 'ApplicationWorkflowRuns')
   assert.equal(expanded.children[0].props.some(prop => prop.name === 'if'), false)

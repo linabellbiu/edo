@@ -211,12 +211,12 @@ func decorateVisibleApplication(ctx context.Context, app *model.Application) {
 	app.IsShared = app.ProjectID != scope.ProjectID
 }
 
-func (s *Service) ListAccessibleApplications(ctx context.Context) ([]model.Application, error) {
+func (s *Service) ListAccessibleApplications(ctx context.Context, ids ...string) ([]model.Application, error) {
 	reader, err := s.applicationReadContext(ctx, "application.read")
 	if err != nil {
 		return nil, err
 	}
-	apps, err := s.ListApplications(reader)
+	apps, err := s.ListApplications(reader, ids...)
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +224,11 @@ func (s *Service) ListAccessibleApplications(ctx context.Context) ([]model.Appli
 	scope, _ := database.DepartmentScopeFromContext(reader)
 	lookup := database.WithDepartmentScope(reader, database.DepartmentScope{UserID: scope.UserID, AllDepartments: true})
 	var assigned []model.Application
-	err = s.db.WithContext(lookup).Model(&model.Application{}).
+	query := s.db.WithContext(lookup).Model(&model.Application{})
+	if len(ids) > 0 {
+		query = query.Where("applications.uuid IN ?", ids)
+	}
+	err = query.
 		Select("applications.uuid", "applications.name", "applications.description", "applications.is_active", "applications.project_id").
 		Joins("JOIN application_project_assignments a ON a.application_id = applications.uuid AND a.target_project_id = ?", scope.ProjectID).
 		Joins("JOIN projects source ON source.uuid = applications.project_id AND source.is_active = TRUE AND (source.department_id = applications.department_id OR source.is_default = TRUE)").
@@ -262,12 +266,12 @@ func (s *Service) QueryAccessibleRuns(ctx context.Context, options RunQueryOptio
 	return result, err
 }
 
-func (s *Service) LatestAccessibleWorkflowRuns(ctx context.Context) ([]model.PipelineRun, error) {
+func (s *Service) LatestAccessibleWorkflowRuns(ctx context.Context, applicationIDs ...string) ([]model.PipelineRun, error) {
 	reader, err := s.applicationReadContext(ctx, "pipeline_run.read")
 	if err != nil {
 		return nil, err
 	}
-	runs, err := s.LatestWorkflowRuns(reader)
+	runs, err := s.LatestWorkflowRuns(reader, applicationIDs...)
 	for i := range runs {
 		decorateVisibleApplication(reader, &runs[i].Application)
 	}

@@ -74,7 +74,11 @@ func (h deploymentHandler) list(c *gin.Context) {
 
 func (h deploymentHandler) locations(c *gin.Context) {
 	actor, _ := currentUser(c)
-	records, err := h.service.ListApplicationLocations(deployment.WithLocationReader(c.Request.Context(), actor))
+	ids, valid := inventoryIDs(c, h.logger, false)
+	if !valid {
+		return
+	}
+	records, err := h.service.ListApplicationLocations(deployment.WithLocationReader(c.Request.Context(), actor), ids...)
 	if err != nil {
 		h.logger.ErrorContext(c.Request.Context(), "读取应用部署位置失败", "operation", "deployment_locations", "request_id", requestIDFrom(c), "err", err)
 		writeInternalError(c)

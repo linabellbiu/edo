@@ -38,10 +38,32 @@ function afterOpenChange(open: boolean) {
       !viewport.value?.closest('.pipeline-log-drawer')?.contains(active)) return
   target.focus({preventScroll: true})
 }
-async function connect() {
+let afterID=0
+let historyLoaded=false
+let paused=false
+function visibilityChanged(){
+  if(!props.open||!props.runID)return
+  if(document.hidden){
+    if(!dispose||connection.value==='complete')return
+    paused=true
+    dispose()
+    dispose=undefined
+  }else if(paused)void connect(true)
+}
+if(typeof document!=='undefined')document.addEventListener?.('visibilitychange',visibilityChanged)
+async function connect(resume=false) {
   dispose?.()
   const runID = props.runID, nodeID = props.nodeID || ''
-  trigger.value = undefined
+  dispose=undefined
+  if(!resume){
+    afterID=0
+    historyLoaded=false
+    trigger.value=undefined
+    logs.value=[]
+    status.value=props.initialStatus
+  }
+  paused=typeof document!=='undefined'&&document.hidden
+  if(paused)return
   const readTrigger = (record?: PipelineLogTrigger) => {
     if (nodeID && record?.run_id === runID && record.node_id === nodeID) trigger.value = record
   }
@@ -49,15 +71,15 @@ async function connect() {
   const controller = new AbortController()
   let closed = false
   let stopSocket: (() => void) | undefined
-  let afterID = 0
   // 在等待历史请求前注册清理，迟到响应不能重建已关闭的连接。
   dispose = () => { closed = true; controller.abort(); stopSocket?.() }
-  logs.value = []; status.value = props.initialStatus; error.value = ''; connection.value = 'connecting'
-  try {
+  error.value = ''; connection.value = 'connecting'
+  if(!historyLoaded)try {
     const history = (await client.get<{logs: PipelineLog[]; status: string; next_after_id: number; trigger?: PipelineLogTrigger}>(
       `/pipeline-runs/${encodeURIComponent(runID)}/logs?limit=500${nodeQuery}`, {signal: controller.signal},
     )).data
     if (closed) return
+    historyLoaded=true
     readTrigger(history.trigger)
     logs.value = (history.logs || []).filter(log => !nodeID || log.node_id === nodeID); status.value = history.status || props.initialStatus; afterID = history.next_after_id || 0
   } catch { /* 历史请求失败时仍尝试由日志连接按游标补齐。 */ }
@@ -70,25 +92,29 @@ async function connect() {
       connection.value = value === 'disconnected' ? 'error' : value
       error.value = value === 'disconnected' ? '日志连接已断开，正在重连…' : ''
     },
-    onDenied: () => { if (closed) return; connection.value = 'error'; error.value = '登录或权限已变化，请重新登录' },
+    onDenied: () => { if (closed) return; dispose=undefined; closed=true; connection.value = 'error'; error.value = '登录或权限已变化，请重新登录' },
     onEvent: data => {
       if (closed) return false
       const payload = data as {type: string; logs?: PipelineLog[]; status?: string; message?: string; trigger?: PipelineLogTrigger}
       readTrigger(payload.trigger)
       if (payload.status) status.value = payload.status
       if (payload.logs?.length) {
+        historyLoaded=true
         const fresh = payload.logs.filter(log => log.id > afterID && (!nodeID || log.node_id === nodeID))
         logs.value.push(...fresh)
         afterID = fresh.at(-1)?.id || afterID
         void nextTick().then(() => { if (!closed && viewport.value) viewport.value.scrollTop = viewport.value.scrollHeight })
       }
       if (payload.type === 'complete') { connection.value = 'complete'; return false }
-      if (payload.type === 'error') { connection.value = 'error'; error.value = payload.message || '读取流水线日志失败'; return false }
+      if (payload.type === 'error') { dispose=undefined; closed=true; connection.value = 'error'; error.value = payload.message || '读取流水线日志失败'; return false }
     },
   })
 }
 watch(()=>[props.open,props.runID,props.nodeID],()=>{if(props.open&&props.runID)void connect();else{dispose?.();dispose=undefined}},{immediate:true})
-onBeforeUnmount(()=>{focusOrigin=null;dispose?.()})
+onBeforeUnmount(()=>{
+  if(typeof document!=='undefined')document.removeEventListener?.('visibilitychange',visibilityChanged)
+  focusOrigin=null;dispose?.()
+})
 </script>
 <template><SessionPanel :open="open" :title="title" :standalone="standalone" width="min(920px,94vw)" root-class-name="pipeline-log-drawer" :root-style="{ zIndex: token.zIndexPopupBase + 10 }" :body-style="{ display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }" @close="emit('update:open',false)" @after-open-change="afterOpenChange"><template #extra><a-tag :color="connection==='connected'?'processing':connection==='complete'?'success':'error'">{{ connection==='connected'?'实时连接':connection==='complete'?'执行结束':connection==='connecting'?'连接中':'连接异常' }}</a-tag><SessionPopoutLink v-if="!standalone" kind="pipeline-log" :run-i-d="runID" :node-i-d="nodeID" :title="title" /></template><div class="log-meta"><span>运行 ID：<code>{{ runID }}</code></span><span>状态：{{ trigger && status==='succeeded' ? $t('pipelineRunGraph.triggered') : status }}</span><span>{{ logs.length }} 条</span><b v-if="error">{{ error }}</b></div><div ref="viewport" class="log-viewport" role="region" :aria-label="title" tabindex="0">
   <PipelineTriggerInfo v-if="trigger" :record="trigger" detailed :no-logs="!logs.length && connection==='complete'">

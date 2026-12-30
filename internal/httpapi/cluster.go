@@ -210,7 +210,11 @@ func (h clusterHandler) listContainers(c *gin.Context) {
 }
 
 func (h clusterHandler) listKubernetesClusters(c *gin.Context) {
-	clusters, err := h.kube.List(c.Request.Context())
+	requested, ok := inventoryIDs(c, h.logger, false)
+	if !ok {
+		return
+	}
+	clusters, err := h.kube.ListByIDs(c.Request.Context(), requested)
 	if err != nil {
 		h.logger.Error("查询 Kubernetes 集群列表失败", "operation", "kubernetes_cluster_list", "request_id", requestIDFrom(c), "err", err)
 		writeInternalError(c)

@@ -32,6 +32,8 @@ import {
   listEnvironments,
   listHosts,
   listHostStatuses,
+  listClusterRows,
+  mergeInventory,
   mergeHostStatuses,
   setClusterHosts,
   type HostCapabilityKind,
@@ -394,7 +396,7 @@ async function refresh() {
   }
 }
 
-async function refreshStatuses(readResources = false) {
+async function refreshStatuses(readResources = false, ids?: string[]) {
   if (!canReadHosts.value || document.hidden || loading.value || statusRefreshing || suspended) return
   statusRefreshing = true
   const read = ++statusRead
@@ -403,15 +405,15 @@ async function refreshStatuses(readResources = false) {
   statusController = new AbortController()
   try {
     const signal = statusController.signal
-    const latest = readResources ? await listHosts(signal) : undefined
-    const statuses = latest ?? await listHostStatuses(signal)
+    const latest = readResources ? await listHosts(signal, ids) : undefined
+    const statuses = latest ?? await listHostStatuses(signal, ids)
     if (!mounted || read !== statusRead || context !== hostReadContext() || !canReadHosts.value) return
-    const merged = mergeHostStatuses(hosts.value, statuses)
+    const merged = latest ? mergeInventory(hosts.value, latest, ids, (_, row) => row) : mergeHostStatuses(hosts.value, statuses, ids)
     if (!merged) {
       await refresh()
       return
     }
-    hosts.value = latest ?? merged
+    hosts.value = merged
     syncRouteState()
     statusErrorShown = false
   } catch (error) {
@@ -423,13 +425,17 @@ async function refreshStatuses(readResources = false) {
   }
 }
 
-async function refreshClusterStatuses() {
+async function refreshClusterStatuses(ids?: string[]): Promise<void> {
   if (!canReadClusters.value || !mounted || suspended) return
   const read = inventoryRead, context = hostReadContext()
   const current = () => mounted && !suspended && read === inventoryRead && context === hostReadContext() && canReadClusters.value
   try {
-    const { data } = await client.get<{ clusters: ClusterOption[] }>('/kubernetes/clusters', { signal: inventoryController?.signal })
-    if (current()) { clusters.value = data.clusters ?? []; clusterLoadError.value = '' }
+    const updates = await listClusterRows<ClusterOption>(inventoryController?.signal, ids)
+    if (!current()) return
+    const merged = ids ? mergeInventory(clusters.value, updates, ids, (_, row) => row) : updates
+    if (!merged) return refreshClusterStatuses()
+    clusters.value = merged
+    clusterLoadError.value = ''
   } catch (error) {
     if (current()) clusterLoadError.value = apiErrorMessage(error)
   }

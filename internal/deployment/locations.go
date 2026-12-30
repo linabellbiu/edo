@@ -30,7 +30,7 @@ type LocationRecord struct {
 }
 
 // ListApplicationLocations 每个实际位置只返回最近成功和最近尝试，删除标记同样参与选择。
-func (s *Service) ListApplicationLocations(ctx context.Context) ([]LocationRecord, error) {
+func (s *Service) ListApplicationLocations(ctx context.Context, applicationIDs ...string) ([]LocationRecord, error) {
 	if err := s.requireReadScope(ctx, "application_deployment_locations"); err != nil {
 		return nil, err
 	}
@@ -41,6 +41,9 @@ func (s *Service) ListApplicationLocations(ctx context.Context) ([]LocationRecor
 		Where("deployment_records.pipeline_run_id <> '' AND deployment_records.deployment_plan_id <> '' AND "+app+" <> ''").
 		Group("deployment_records.project_id, deployment_records.department_id, "+app+", deployment_records.deployment_plan_id, deployment_records.target_id, deployment_records.platform, deployment_records.environment_id, deployment_records.host_id, deployment_records.runtime_id, deployment_records.namespace, deployment_records.workload_name, deployment_records.container_name, deployment_records.compose_service").
 		Select("MAX(deployment_records.id) AS attempt, MAX(CASE WHEN deployment_records.status = ? THEN deployment_records.id END) AS success", model.DeploymentSucceeded)
+	if len(applicationIDs) > 0 {
+		groups = groups.Where(app+" IN ?", applicationIDs)
+	}
 	// 只取展示字段，部署脚本、凭据和完整运行快照均不进入响应。
 	const fields = "id, uuid, project_id, department_id, pipeline_run_id, workflow_node_id, target_id, target_name, platform, environment_id, host_id, runtime_id, namespace, workload_name, container_name, kubernetes_uid, deployment_plan_id, deployment_plan_kind, compose_service, operation, image, image_display, expected_image_id, previous_image, previous_image_id, status, error_message, warning_message, rollback_source_id, runtime_deleted_at, created_at, updated_at, finished_at"
 	var rows []LocationRecord

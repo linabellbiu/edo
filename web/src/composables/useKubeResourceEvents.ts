@@ -1,5 +1,5 @@
 import { watch } from 'vue'
-import { KubeWatchError, streamKubeEvents, type KubeWatchEvent } from '@/api/kubernetes'
+import { KubeWatchError, streamKubeEvents, type KubeWatchEvent, type KubeWatchResources, type KubeWatchView } from '@/api/kubernetes'
 
 interface ResourceEvents {
   scope: () => string
@@ -8,6 +8,8 @@ interface ResourceEvents {
   project: () => string
   refresh: () => void
   delivery?: () => 'helmreleases' | 'rollouts'
+  resources: () => KubeWatchResources
+  view?: KubeWatchView
   resource?: 'pods' | 'nodes'
   matches?: (event: KubeWatchEvent) => boolean
   initial?: boolean
@@ -42,7 +44,7 @@ export function useKubeResourceEvents(options: ResourceEvents) {
         }
         if (options.resource && 'resource' in event && event.resource !== options.resource) return
         if (!options.matches || options.matches(event)) options.refresh()
-      }, options.delivery?.()).catch(error => {
+      }, options.delivery?.(), options.resources, options.view).catch(error => {
         if (!active()) return
         stream = undefined
         skipInitial = false
@@ -64,7 +66,7 @@ export function useKubeResourceEvents(options: ResourceEvents) {
     }
     document.addEventListener('visibilitychange', visibility)
     if (!skipInitial && !document.hidden) first = setTimeout(() => {
-      if (!stopped && scope === options.scope() && !document.hidden) options.refresh()
+      if (!stopped && scope === options.scope() && !document.hidden) { options.refresh(); skipInitial = true }
     }, 250)
     connect()
     onCleanup(() => {

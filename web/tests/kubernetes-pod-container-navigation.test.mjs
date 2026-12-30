@@ -27,7 +27,7 @@ async function harness(getResource) {
     'vue-router': { useRoute: () => route, useRouter: () => router, onBeforeRouteLeave() {}, onBeforeRouteUpdate() {} },
     'ant-design-vue': { Modal: { confirm() {} }, message: { warning: value => messages.push(value) } },
     '@/api/kubernetes': { ...api, listKubeResourceScopes: async () => ({ items: [], cursor: {} }), listKubeResources: async () => ({ items: [], continue: '' }) },
-    '@/utils/kubernetesWorkspace': workspace, '@/utils/kubernetesPresentation': presentation,
+    '@/utils/kubernetesWorkspace': workspace, '@/utils/kubernetesPresentation': presentation, '@/utils/kubernetesWorkloadExplorer': explorerHelpers,
     '@/stores/auth': { useAuthStore: () => ({ canAny: codes => codes.some(code => !blocked.has(code)) }) },
     '@/api/client': { __esModule: true, default: { get: async (url, options) => {
       if (url.includes('/resources/')) requests.push({ url, options })

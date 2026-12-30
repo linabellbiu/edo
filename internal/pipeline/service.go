@@ -190,9 +190,13 @@ func (s *Service) ConfigureNotifications(notifications workflowNotificationEnque
 	s.notifications = notifications
 }
 
-func (s *Service) ListApplications(ctx context.Context) ([]model.Application, error) {
+func (s *Service) ListApplications(ctx context.Context, ids ...string) ([]model.Application, error) {
 	var applications []model.Application
-	err := visibleApplicationRows(ctx, s.db.WithContext(ctx), "applications.uuid").
+	query := visibleApplicationRows(ctx, s.db.WithContext(ctx), "applications.uuid")
+	if len(ids) > 0 {
+		query = query.Where("applications.uuid IN ?", ids)
+	}
+	err := query.
 		Preload("Repository").
 		Preload("Workflows", func(db *gorm.DB) *gorm.DB { return db.Order("id ASC") }).
 		Preload("Workflows.WorkflowTemplate").
@@ -969,9 +973,13 @@ func isDockerHubEndpoint(value string) bool {
 	}
 }
 
-func (s *Service) ListDeploymentPlans(ctx context.Context) ([]model.DeploymentPlan, error) {
+func (s *Service) ListDeploymentPlans(ctx context.Context, ids ...string) ([]model.DeploymentPlan, error) {
 	var plans []model.DeploymentPlan
-	if err := s.db.WithContext(ctx).Preload("DeploymentTarget").Order("name ASC").Find(&plans).Error; err != nil {
+	query := s.db.WithContext(ctx).Preload("DeploymentTarget")
+	if len(ids) > 0 {
+		query = query.Where("uuid IN ?", ids)
+	}
+	if err := query.Order("name ASC").Find(&plans).Error; err != nil {
 		return nil, fmt.Errorf("查询部署方案失败: %w", err)
 	}
 	return plans, nil

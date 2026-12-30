@@ -63,11 +63,19 @@ func TestContainerSnapshotUsesCurrentProjectConnectionAndPreservesFiltering(t *t
 func TestContainerListChangedIgnoresElapsedTime(t *testing.T) {
 	before := []Container{{ID: "running", State: "running", Status: "Up 5 seconds (healthy)"}, {ID: "failed", State: "exited", Status: "Exited (1) 5 seconds ago"}}
 	after := []Container{{ID: "failed", State: "exited", Status: "Exited (1) 2 hours ago"}, {ID: "running", State: "running", Status: "Up 2 hours (healthy)"}}
-	if containerListChanged(before, after) {
+	if rows, membership := changedContainerRows(before, after); membership || len(rows) != 0 {
 		t.Fatal("相对时长和列表排序不应触发更新")
 	}
 	after[1].Status = "Up 2 hours (unhealthy)"
-	if !containerListChanged(before, after) {
-		t.Fatal("健康状态变化必须通知")
+	if rows, membership := changedContainerRows(before, after); membership || len(rows) != 1 || rows[0] != "running" {
+		t.Fatalf("健康状态变化只应通知对应的容器，收到 %v, %v", rows, membership)
+	}
+	after[1].State = "exited"
+	if rows, membership := changedContainerRows(before, after); membership || len(rows) != 3 || rows[1] != "@running" || rows[2] != "@stopped" {
+		t.Fatalf("进入或离开状态筛选结果时也应通知列表，收到 %v, %v", rows, membership)
+	}
+	after[1].ID = "replacement"
+	if _, membership := changedContainerRows(before, after); !membership {
+		t.Fatal("替换容器必须通知列表成员变化")
 	}
 }

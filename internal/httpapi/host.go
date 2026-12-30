@@ -77,7 +77,11 @@ type hostStatusResponse struct {
 }
 
 func (h hostHandler) list(c *gin.Context) {
-	hosts, err := h.service.List(c.Request.Context())
+	ids, ok := inventoryIDs(c, h.logger, true)
+	if !ok {
+		return
+	}
+	hosts, err := h.service.ListByIDs(c.Request.Context(), ids)
 	if err != nil {
 		h.logger.Error("查询主机列表失败", "operation", "host_list", "request_id", requestIDFrom(c), "err", err)
 		writeInternalError(c)
@@ -92,10 +96,18 @@ func (h hostHandler) list(c *gin.Context) {
 }
 
 func (h hostHandler) listStatuses(c *gin.Context) {
-	statuses, err := h.service.ListStatuses(c.Request.Context())
+	ids, ok := inventoryIDs(c, h.logger, true)
+	if !ok {
+		return
+	}
+	statuses, err := h.service.ListStatusesByIDs(c.Request.Context(), ids)
 	if err != nil {
 		h.logger.Error("查询主机状态失败", "operation", "host_status_list", "request_id", requestIDFrom(c), "err", err)
 		writeInternalError(c)
+		return
+	}
+	if c.Query("summary") == "true" {
+		c.JSON(http.StatusOK, summarizeHosts(statuses))
 		return
 	}
 	response := make([]hostStatusResponse, 0, len(statuses))

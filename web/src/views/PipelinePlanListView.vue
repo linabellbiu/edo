@@ -14,7 +14,7 @@ import ResourceDetailDrawer from '@/components/ResourceDetailDrawer.vue'
 import ResourceRowActions from '@/components/ResourceRowActions.vue'
 import { useResourceList } from '@/utils/resourceList'
 import EdoPagination from '@/components/EdoPagination.vue'
-import { pageRows } from '@/utils/pagination'
+import { idBatches, pageRows } from '@/utils/pagination'
 import { useI18n } from 'vue-i18n'
 import DeliveryDefaultsDrawer from '@/components/DeliveryDefaultsDrawer.vue'
 import { oneDeliveryTask } from '@/api/delivery'
@@ -303,17 +303,25 @@ function clear() {
 }
 async function refreshCommits(context: string, request: number, signal: AbortSignal) {
   if (!allowed('pipeline_run.read')) return
+  const visible = catalogScope().workflows ?? []
+  if (!visible.length) {
+    latestCommits.value.clear()
+    commitError.value = ''
+    return
+  }
   const active = () => !signal.aborted && request === revision && current(context) && allowed('pipeline_run.read')
   commitsLoading = true
   try {
-    const { data } = await client.get<{ pipeline_runs: LatestCommit[] }>('/pipeline-runs/latest-by-workflow', {
-      ...options(context, signal), params: { view: 'commits' },
-    })
-    if (!active()) return
     const index = new Map<string, LatestCommit>()
-    for (const run of data.pipeline_runs || []) {
-      if (run.project_id === selectedProject.value && run.workflow_id)
-        index.set(`${run.application_id}:${run.workflow_id}`, run)
+    for (const ids of idBatches(visible)) {
+      const { data } = await client.get<{ pipeline_runs: LatestCommit[] }>('/pipeline-runs/latest-by-workflow', {
+        ...options(context, signal), params: { view: 'commits', ids: ids.join(',') },
+      })
+      if (!active() || document.hidden || commitsDirty || catalogDirty) return
+      for (const run of data.pipeline_runs || []) {
+        if (run.project_id === selectedProject.value && ids.includes(run.workflow_id))
+          index.set(`${run.application_id}:${run.workflow_id}`, run)
+      }
     }
     latestCommits.value = index
     commitError.value = ''
@@ -336,7 +344,7 @@ async function refresh() {
   controller?.abort()
   controller = new AbortController()
   const signal = controller.signal
-  void refreshCommits(context, request, signal)
+  commitsLoading = false
   loading.value = true
   error.value = ''
   try {
@@ -344,8 +352,10 @@ async function refresh() {
       '/workflows',
       options(context, signal),
     )
-    if (!signal.aborted && request === revision && current(context))
+    if (!signal.aborted && request === revision && current(context)) {
       entries.value = (data.workflows || []).filter(item => item.project_id === selectedProject.value)
+      commitsDirty = true
+    }
   } catch (cause) {
     if (!signal.aborted && request === revision && current(context)) {
       clear()
@@ -506,7 +516,7 @@ function flushRefresh() {
   if (refreshTimer || !canRead.value || suspended || document.hidden) return
   if (catalogDirty) {
     if (!loading.value) void refresh()
-  } else if (commitsDirty && !commitsLoading && controller) {
+  } else if (commitsDirty && !loading.value && !commitsLoading && controller) {
     commitsDirty = false
     void refreshCommits(identity(), revision, controller.signal)
   }
@@ -579,7 +589,7 @@ function projectChanged(event: Event) {
 watch(identity, reset, { flush: 'sync' })
 watch(search, () => changePage({ current: 1 }))
 watch([search, pagination], () => {
-  if (unsubscribe && entries.value.length) scheduleRefresh(true)
+  if (unsubscribe && entries.value.length) scheduleRefresh(false)
 })
 onMounted(async () => {
   mounted = true

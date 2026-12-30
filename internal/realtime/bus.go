@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -30,8 +31,8 @@ type Bus struct {
 }
 
 type change struct {
-	resource, id string
-	scope        database.DepartmentScope
+	resource, id, rows string
+	scope              database.DepartmentScope
 }
 
 func New(db *gorm.DB, client *redis.Client, prefix string, logger *slog.Logger) *Bus {
@@ -63,14 +64,21 @@ func (b *Bus) PipelineRunCreated(ctx context.Context, run *model.PipelineRun) {
 
 func (b *Bus) Close() { b.cancel(); <-b.done }
 
-func (b *Bus) enqueue(ctx context.Context, resource, id string) {
+// 同一端点的一批容器变化共用一次归属校验。单个键只包含容器 ID 或筛选结果变化标记。
+func (b *Bus) DockerContainerRowsChanged(ctx context.Context, endpoint string, rows []string) {
+	if len(rows) != 0 {
+		b.enqueue(ctx, "docker_containers", endpoint, rows...)
+	}
+}
+
+func (b *Bus) enqueue(ctx context.Context, resource, id string, rows ...string) {
 	if b == nil {
 		return
 	}
 	scope, _ := database.DepartmentScopeFromContext(ctx)
 	select {
 	case <-b.ctx.Done():
-	case b.queue <- change{resource: resource, id: id, scope: scope}:
+	case b.queue <- change{resource: resource, id: id, scope: scope, rows: strings.Join(rows, ",")}:
 	default:
 		b.overflow.Store(true)
 		now := time.Now().Unix()
@@ -122,6 +130,8 @@ func (b *Bus) run() {
 				}
 				if item.resource == "logs" {
 					b.publishLogs(ctx, item.id)
+				} else if item.rows != "" {
+					b.publishInfrastructure(ctx, item.resource, item.id, strings.Split(item.rows, ",")...)
 				} else {
 					b.publishChanged(ctx, item.resource, item.id)
 				}

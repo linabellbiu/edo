@@ -59,7 +59,7 @@ test('运行资源首次缺少快照显示等待，后台只读更新后保留�
   let response = { containers: [], snapshot: { state: 'pending', collected_at: null } }
   const h = harness({ get: path => path.includes('/containers?') ? { data: response } : undefined }); t.after(h.stop)
   await h.mount()
-  assert.deepEqual([...h.realtime.subscribers].map(item => item.scope()), [{ docker_containers: ['d1'] }])
+  assert.deepEqual([...h.realtime.subscribers].map(item => item.scope()), [{ docker_containers: ['d1','d1/@running'] }])
   h.realtime.change('docker_containers', 'd2')
   await settle()
   assert.equal(h.requests.length, 2)
@@ -362,4 +362,25 @@ test('模板/样式可编译：不再重复标题/概览说明，分页使用具
   assert.match(scopedCSS, /@media\(max-width:760px\)\{\.runtime-resource-table\[data-v-runtime-panel\] \.table-actions,\.runtime-resource-table\[data-v-runtime-panel\] \.table-action-heading\{position:static\}\}/)
   assert.match(descriptor.styles[0].content, /tbody tr:hover>td\)\{background:color-mix\(in srgb,var\(--edo-primary\) 4%,var\(--edo-surface\)\)/)
   assert.match(readFileSync(new URL('../src/components/ResourceTable.vue', import.meta.url), 'utf8'), /pageSize = ref\(10\)/)
+})
+
+test('单个 Docker 端点只接收可见容器、当前筛选结果和成员变化', async t => {
+  const h = harness()
+  t.after(h.stop); await h.mount()
+  const rows = Array.from({length: 100}, (_, i) => ({id: 'c'+i}))
+  const selection = () => [...h.realtime.subscribers][0].scope().docker_containers
+  h.state.observeContainers(rows.slice(0,10))
+  assert.deepEqual(selection(), ['d1',...rows.slice(0,10).map(item=>'d1/'+item.id),'d1/@running'])
+  h.state.observeContainers(rows.slice(10,20))
+  assert.deepEqual(selection(), ['d1',...rows.slice(10,20).map(item=>'d1/'+item.id),'d1/@running'])
+  const before = h.requests.length
+  h.realtime.change('docker_containers','d1/c1'); await settle()
+  assert.equal(h.requests.length,before)
+  h.realtime.change('docker_containers','d1/c11'); await settle()
+  assert.equal(h.requests.length,before+1)
+  h.state.containerFilter.value='all'
+  h.realtime.change('docker_containers','d1/@running'); await settle()
+  assert.equal(h.requests.length,before+1)
+  h.realtime.change('docker_containers','d1'); await settle()
+  assert.equal(h.requests.length,before+2)
 })

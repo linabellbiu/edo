@@ -3,13 +3,15 @@ import { openLiveSocket, type LiveSocketState } from './liveSocket'
 
 export interface DeliveryChange { resource: string; id?: string; application_id?: string; workflow_id?: string }
 export interface DeliveryEvent { type: 'resync' | 'changed'; resources?: string[]; changes?: DeliveryChange[] }
-// 数组列出当前可见对象，空数组只收列表结构变化。true 用于概览等整类统计。
-export type DeliveryScope = Record<string, true | readonly string[] | undefined>
+// 数组列出可见对象，空数组只收目录变化。概览通过 summary 订阅计数失效，不订阅对象。
+export type DeliveryScope = Record<string, readonly string[] | undefined>
 interface Subscriber {
   scope: () => DeliveryScope
   event: (event: DeliveryEvent) => void
   state: (state: LiveSocketState) => void
   initial?: () => void
+  denied?: () => void
+  snapshot?: (resource: string, id: string, data: unknown) => void
 }
 interface Entry extends Subscriber {
   project: string
@@ -32,8 +34,7 @@ function desiredScope() {
     for (const [name, ids] of Object.entries(entry.scope())) {
       if (!ids) continue
       const values = union.get(name) ?? new Set<string>()
-      if (ids === true) values.add('*')
-      else for (const id of ids) if (id) values.add(id)
+      for (const id of ids) if (id && id !== '*') values.add(id)
       union.set(name, values)
     }
   }
@@ -86,7 +87,16 @@ function dispatch(data: unknown) {
     activate()
     return
   }
-  const event = data as DeliveryEvent
+  if (message?.type === 'snapshot') {
+    const frame = data as { resource: string; id: string; data: unknown }
+    for (const entry of subscribers) {
+      if (entry.project === project && entry.snapshot && entry.scope()[frame.resource]?.includes(frame.id)) {
+        entry.snapshot(frame.resource, frame.id, frame.data)
+      }
+    }
+    return
+  }
+  const event = data as DeliveryEvent & { summaries?: string[] }
   if (event?.type !== 'resync' && event?.type !== 'changed') return
   for (const entry of subscribers) {
     if (entry.project !== project || !entry.ready) continue
@@ -95,13 +105,17 @@ function dispatch(data: unknown) {
       continue
     }
     const scope = entry.scope()
+    if (event.summaries?.some(resource => scope.summary?.includes(resource))) {
+      entry.event({ type: 'changed', resources: ['summary'] })
+      continue
+    }
     const changes: DeliveryChange[] = []
     const resources = event.resources?.filter(name => {
       const ids = scope[name]
       if (!ids) return false
       const items = event.changes?.filter(change => change.resource === name)
       if (!items?.length) return true
-      const matched = items.filter(change => ids === true || !change.id || ids.includes(change.id)
+      const matched = items.filter(change => !change.id || ids.includes(change.id)
         || (change.application_id && ids.includes('app:' + change.application_id))
         || (change.workflow_id && ids.includes('workflow:' + change.workflow_id)))
       changes.push(...matched)
@@ -123,9 +137,13 @@ export function subscribeDeliveryEvents(subscriber: Subscriber) {
   if (!subscribers.size && typeof document !== 'undefined') document.addEventListener('visibilitychange', visibilityChanged)
   subscribers.add(entry)
   subscriber.state(state)
-  // 慢连接先显示快照，握手成功后再补齐。
-  if (entry.initial) entry.timer = setTimeout(() => {
+  // 未连上时尽快显示快照。已发送订阅时留出首屏渲染时间，避免确认帧还在事件队列里就重复读取。
+  const fallback = () => {
     if (entry.initial && !hidden() && entry.project === currentProject()) initialize(entry)
+  }
+  if (entry.initial) entry.timer = setTimeout(() => {
+    if (send && !entry.ready) entry.timer = setTimeout(fallback, 1500)
+    else fallback()
   }, 250)
   const stopWatch = watch(subscriber.scope, syncScope, { deep: true, flush: 'post' })
   if (!dispose) {
@@ -144,6 +162,9 @@ export function subscribeDeliveryEvents(subscriber: Subscriber) {
           if (!send) item.ready = false
           item.state(value)
         }
+      },
+      onDenied: () => {
+        for (const item of [...subscribers]) if (item.project === project) item.denied?.()
       },
       onEvent: dispatch,
     })
@@ -172,7 +193,7 @@ export function observeChanges(resources: string[], read: () => Promise<void>, i
   }
   function request() { dirty = true; flush() }
   const stop = subscribeDeliveryEvents({
-    scope: () => Object.fromEntries(resources.map(name => [name, id ? [id] : true])),
+    scope: () => id ? Object.fromEntries(resources.map(name => [name, [id]])) : { summary: resources },
     state() {},
     initial: request,
     event: request,

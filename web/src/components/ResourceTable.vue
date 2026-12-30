@@ -27,6 +27,7 @@ const props = withDefaults(defineProps<{
   keepHeader?: boolean
   currentPage?: number
   rowsPerPage?: number
+  onVisibleRows?: (rows: T[]) => void
   sortKey?: string
   sortOrder?: 'asc' | 'desc'
 }>(), { loading: false, emptyText: '暂无数据', rowKey: 'id', details: true, pagination: true })
@@ -55,6 +56,9 @@ const limit = computed({get:()=>props.rowsPerPage??pageSize.value,set:(value:num
 const keyOf = (row: T, index: number) => String(row[props.rowKey] ?? props.rows.indexOf(row) ?? index)
 const visibleRows = computed(() => props.pagination ? pageRows(props.rows, { current: page.value, pageSize: limit.value }) : props.rows)
 const selected = computed(() => props.rows.find((row, index) => keyOf(row, index) === detailID.value))
+if (props.onVisibleRows) watch([visibleRows, detailOpen, selected], ([rows, open, detail]) => {
+  props.onVisibleRows?.(open && detail && !rows.includes(detail) ? [...rows, detail] : rows)
+}, { immediate: true, flush: 'post' })
 function changePage(next: number, size: number) {
   if (limit.value !== size) limit.value = size
   if (page.value !== next) page.value = next

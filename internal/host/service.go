@@ -140,7 +140,7 @@ type Detail struct {
 	UseSudo           bool
 }
 
-// Status 只包含主机列表实时刷新所需的数据，避免轮询时重复加载环境归属和完整主机配置。
+// Status 只包含主机列表实时刷新所需的数据。
 type Status struct {
 	HostID       string
 	IsActive     bool
@@ -211,8 +211,12 @@ func (s *Service) ConfigureProtectedPaths(paths []string) {
 }
 
 func (s *Service) List(ctx context.Context) ([]Detail, error) {
+	return s.ListByIDs(ctx, nil)
+}
+
+func (s *Service) ListByIDs(ctx context.Context, ids []string) ([]Detail, error) {
 	var hosts []model.Host
-	if err := s.db.WithContext(ctx).Order("is_builtin DESC, name ASC").Find(&hosts).Error; err != nil {
+	if err := s.hostsQuery(ctx, ids).Find(&hosts).Error; err != nil {
 		return nil, fmt.Errorf("查询主机列表失败: %w", err)
 	}
 	capabilities, err := s.listCapabilities(ctx, hostIDs(hosts))
@@ -241,8 +245,20 @@ func (s *Service) List(ctx context.Context) ([]Detail, error) {
 }
 
 func (s *Service) ListStatuses(ctx context.Context) ([]Status, error) {
+	return s.ListStatusesByIDs(ctx, nil)
+}
+
+func (s *Service) hostsQuery(ctx context.Context, ids []string) *gorm.DB {
+	query := s.db.WithContext(ctx).Order("is_builtin DESC, name ASC")
+	if ids != nil {
+		query = query.Where("uuid IN ?", ids)
+	}
+	return query
+}
+
+func (s *Service) ListStatusesByIDs(ctx context.Context, ids []string) ([]Status, error) {
 	var hosts []model.Host
-	if err := s.db.WithContext(ctx).Select("uuid", "is_active").Order("is_builtin DESC, name ASC").Find(&hosts).Error; err != nil {
+	if err := s.hostsQuery(ctx, ids).Select("uuid", "is_active").Find(&hosts).Error; err != nil {
 		return nil, fmt.Errorf("查询主机状态失败: %w", err)
 	}
 	capabilities, err := s.listCapabilities(ctx, hostIDs(hosts))

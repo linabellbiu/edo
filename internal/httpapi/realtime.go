@@ -30,6 +30,10 @@ var errRequestAuthorizationDenied = errors.New("当前登录或权限已失效")
 type stateEvent struct {
 	Type      string            `json:"type"`
 	Resources []string          `json:"resources,omitempty"`
+	Summaries []string          `json:"summaries,omitempty"`
+	Resource  string            `json:"resource,omitempty"`
+	ID        string            `json:"id,omitempty"`
+	Data      any               `json:"data,omitempty"`
 	Changes   []realtime.Change `json:"changes,omitempty"`
 	Revision  uint64            `json:"revision,omitempty"`
 }
@@ -56,7 +60,7 @@ var statePermissions = map[string][]string{
 var stateStreamPermissions = append([]string{
 	"application.read", "workflow.read", "pipeline_run.read", "release_plan.read", "deployment_plan.read",
 	access.PermissionDeploymentRead, "artifact.read", access.PermissionDNSRead, access.PermissionSystemRead,
-	access.PermissionAssistantRead, access.PermissionClusterCreate, "kubernetes.node.create", access.PermissionK3sUninstall,
+	"kubernetes.helm.read", "kubernetes.rollout.read", access.PermissionAssistantRead, access.PermissionConfigRead, access.PermissionMonitorRead, access.PermissionClusterCreate, "kubernetes.node.create", access.PermissionK3sUninstall,
 }, clusterListPermissions...)
 
 func realtimeMutation(bus *realtime.Bus) gin.HandlerFunc {
@@ -245,6 +249,11 @@ func streamState(deps Dependencies) gin.HandlerFunc {
 		if err := write(stateEvent{Type: "resync"}); err != nil {
 			return
 		}
+		snapshots := newStateSnapshots(c, deps, write)
+		defer snapshots.stopAgents()
+		inventory := deps.Kubernetes.NewInventoryWatch()
+		defer inventory.Replace(nil)
+		var inventoryFlush <-chan time.Time
 		messages := subscription.ChannelWithSubscriptions(redis.WithChannelSize(64))
 		var flush <-chan time.Time
 		heartbeat := time.NewTicker(20 * time.Second)
@@ -261,8 +270,41 @@ func streamState(deps Dependencies) gin.HandlerFunc {
 					continue
 				}
 				scope, revision = update.index(), update.Revision
+				inventory.Replace(scope["kube_inventory"])
 				// 只确认版本，不回显对象是否存在或可访问。发送前仍须核验权限。
 				if err := write(stateEvent{Type: "subscribed", Revision: revision}); err != nil {
+					return
+				}
+				if err := snapshots.replace(scope); err != nil {
+					return
+				}
+			case <-inventory.Changed():
+				if inventoryFlush == nil {
+					inventoryFlush = time.After(200 * time.Millisecond)
+				}
+			case <-inventoryFlush:
+				inventoryFlush = nil
+				if len(scope["kube_inventory"]) == 0 {
+					continue
+				}
+				if !authorized() {
+					closeSocketPolicy(connection)
+					return
+				}
+				if err := flushInventoryEvents(c.Request.Context(), deps, user, inventory, write); err != nil {
+					logger.Warn("推送集群资源变更失败", "err", err)
+					return
+				}
+			case <-snapshots.agentChanges:
+				if err := snapshots.readAgents(false); err != nil {
+					return
+				}
+			case <-snapshots.offline:
+				if err := snapshots.readAgents(false); err != nil {
+					return
+				}
+			case <-snapshots.samples:
+				if err := snapshots.readSample(false); err != nil {
 					return
 				}
 			case incoming, open := <-messages:
@@ -290,6 +332,10 @@ func streamState(deps Dependencies) gin.HandlerFunc {
 							items = make(map[realtime.Change]struct{})
 							dirty[resource] = items
 						}
+						// 汇总只占一个失效标记。页外更新再多，也不能把列表挤成整页刷新。
+						if !scope.matchesObject(change) {
+							break
+						}
 						// 无定位信息或批量过大时，退化为本资源一次校准。
 						all := realtime.Change{Resource: resource}
 						if _, generic := items[all]; !generic {
@@ -312,11 +358,11 @@ func streamState(deps Dependencies) gin.HandlerFunc {
 						continue
 					}
 					for change := range changes {
-						if !scope.matches(change) {
+						if !scope.matchesObject(change) {
 							delete(changes, change)
 						}
 					}
-					if len(changes) == 0 {
+					if len(changes) == 0 && !scope["summary"][resource] {
 						delete(dirty, resource)
 					}
 				}
@@ -376,6 +422,12 @@ func streamState(deps Dependencies) gin.HandlerFunc {
 								continue
 							}
 						}
+						if scope["summary"][resource] {
+							outgoing.Summaries = append(outgoing.Summaries, resource)
+						}
+						if !scope.matchesObjectChanges(resource, changes) {
+							break
+						}
 						outgoing.Resources = append(outgoing.Resources, resource)
 						for change := range changes {
 							// 概览需要知道总量变化，未点名的对象不向浏览器发送标识。
@@ -387,7 +439,7 @@ func streamState(deps Dependencies) gin.HandlerFunc {
 					}
 				}
 				clear(dirty)
-				if len(outgoing.Resources) > 0 {
+				if len(outgoing.Resources) > 0 || len(outgoing.Summaries) > 0 {
 					if err := write(outgoing); err != nil {
 						return
 					}
@@ -407,6 +459,33 @@ func streamState(deps Dependencies) gin.HandlerFunc {
 			}
 		}
 	}
+}
+
+func flushInventoryEvents(ctx context.Context, deps Dependencies, user *model.User, inventory *kube.InventoryWatch, write func(stateEvent) error) error {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	// 平台资源在 Take 中按命中集群批量读取最新账号权限，逐项只检查策略缓存。
+	// 发布资源沿用项目授权，未订阅的资源不做额外查询。
+	allowed := map[string]bool{}
+	for permission, delivery := range inventory.PendingPermissions() {
+		var err error
+		if delivery {
+			allowed[permission], err = currentStreamPermission(ctx, deps.Access, user, permission)
+		} else {
+			allowed[permission], err = deps.Access.HasCasbinPermission(ctx, user, permission)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	// 集群工作区沿用操作者部门；发布抽屉保留原项目和目标授权。
+	platform := database.WithDepartmentScope(database.WithoutProjectResourceVisibility(ctx), database.DepartmentScope{UserID: user.ID, DepartmentID: user.DepartmentID, AllDepartments: user.IsSuperuser})
+	for id, resources := range inventory.Take(platform, ctx, allowed) {
+		if err := write(stateEvent{Type: "snapshot", Resource: "kube_inventory", ID: id, Data: resources}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func requestedSocketProtocol(request *http.Request, expected string) bool {
@@ -434,12 +513,17 @@ type stateScope map[string]map[string]bool
 func (s stateSubscription) index() stateScope {
 	scope := make(stateScope)
 	for resource, ids := range s.Scope {
-		if _, ok := statePermissions[resource]; !ok {
+		if _, ok := statePermissions[resource]; !ok && resource != "summary" && resource != "build_agents" && resource != "system_metrics" && resource != "kube_inventory" {
 			continue
 		}
 		selected := make(map[string]bool, len(ids))
 		for _, id := range ids {
-			if id != "" && (resource != "cluster_topology" || id != "*") {
+			if resource == "summary" {
+				switch id {
+				case "applications", "deployments", "pipeline_runs", "release_plans", "hosts", "clusters", "docker_containers", "health", "assistant_settings":
+					selected[id] = true
+				}
+			} else if id != "" && (resource != "cluster_topology" || id != "*") {
 				selected[id] = true
 			}
 		}
@@ -448,8 +532,24 @@ func (s stateSubscription) index() stateScope {
 	return scope
 }
 
-// 空集合只关注列表增删等结构变化。概览统计才需要订阅整类变更。
+// 统计信号与列表结构变化分开，避免同一连接上的列表被页外统计事件唤醒。
 func (scope stateScope) matches(change realtime.Change) bool {
+	return scope["summary"][change.Resource] || scope.matchesObject(change)
+}
+
+func (scope stateScope) matchesObjectChanges(resource string, changes map[realtime.Change]struct{}) bool {
+	if _, exists := scope[resource]; !exists {
+		return false
+	}
+	for change := range changes {
+		if scope.matchesObject(change) {
+			return true
+		}
+	}
+	return false
+}
+
+func (scope stateScope) matchesObject(change realtime.Change) bool {
 	ids, subscribed := scope[change.Resource]
 	if !subscribed {
 		return false

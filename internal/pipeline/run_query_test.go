@@ -98,12 +98,22 @@ func TestQueryRunsMatchesExactReleaseExecution(t *testing.T) {
 	records[0].ReleasePlanExecutionID = "execution-a"
 	records[1].ReleasePlanExecutionID = "execution-a"
 	records[2].ReleasePlanExecutionID = "execution-b"
+	other := queryRunFixture("other-run", base, model.PipelineRunSucceeded)
+	other.ApplicationID = "other-application"
+	if err := db.Create(&model.Application{ID: other.ApplicationID, Name: "other-app", RepositoryID: "query-repository", CreatedAt: base, UpdatedAt: base}).Error; err != nil {
+		t.Fatal(err)
+	}
+	records = append(records, other)
 	if err := db.Create(&records).Error; err != nil {
 		t.Fatal(err)
 	}
 	result, err := service.QueryRuns(context.Background(), RunQueryOptions{ReleasePlanExecutionID: "execution-a"})
 	if err != nil || result.Total != 2 || len(result.Runs) != 2 || result.Runs[0].ID != "run-b" || result.Runs[1].ID != "run-a" {
 		t.Fatalf("同次发布的完整运行列表匹配错误: %+v %v", result, err)
+	}
+	result, err = service.QueryRuns(context.Background(), RunQueryOptions{ApplicationIDs: []string{"query-application"}, PageSize: 1})
+	if err != nil || result.Total != 3 || len(result.Runs) != 1 || result.Runs[0].ID != "run-c" {
+		t.Fatalf("应先按当前页应用筛选再分页，保留同次发布的历史运行: %+v %v", result, err)
 	}
 }
 
@@ -242,7 +252,19 @@ func TestLatestWorkflowRunsIncludesQuietWorkflowOutsideProjectPage(t *testing.T)
 	if err != nil || len(got) != 2 || got[0].ID != "busy-204" || got[1].ID != old.ID {
 		t.Fatalf("每条流水线应保留最新运行: %d %v", len(got), err)
 	}
+	if rows, err := service.LatestWorkflowRuns(ctx, "another-application"); err != nil || len(rows) != 0 {
+		t.Fatalf("页外应用应被过滤: %d %v", len(rows), err)
+	}
+	if rows, err := service.LatestWorkflowRuns(ctx, app.ID); err != nil || len(rows) != 2 {
+		t.Fatalf("当前应用的两条流水线都应返回: %d %v", len(rows), err)
+	}
+	if rows, err := service.latestWorkflowCommits(ctx, old.WorkflowID); err != nil || len(rows) != 1 || rows[0].WorkflowID != old.WorkflowID {
+		t.Fatalf("只应读取当前流水线的提交: %d %v", len(rows), err)
+	}
 	ctx = database.WithDepartmentScope(ctx, database.DepartmentScope{ProjectID: "other-project", DepartmentID: app.DepartmentID})
+	if rows, err := service.latestWorkflowCommits(ctx, old.WorkflowID); err != nil || len(rows) != 0 {
+		t.Fatalf("指定流水线不能越过项目范围: %d %v", len(rows), err)
+	}
 	if rows, err := service.LatestWorkflowRuns(ctx); err != nil || len(rows) != 0 {
 		t.Fatalf("项目范围错误: %d %v", len(rows), err)
 	}

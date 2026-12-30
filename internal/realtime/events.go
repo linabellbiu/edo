@@ -62,7 +62,7 @@ func (b *Bus) HostListChanged(ctx context.Context, departmentID string) {
 	}
 }
 
-func (b *Bus) publishInfrastructure(ctx context.Context, resource, id string) {
+func (b *Bus) publishInfrastructure(ctx context.Context, resource, id string, rows ...string) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	detail := Change{Resource: resource}
@@ -120,9 +120,19 @@ func (b *Bus) publishInfrastructure(ctx context.Context, resource, id string) {
 		}
 	}
 	pipe := b.client.Pipeline()
-	payload := detail.payload()
-	for _, channel := range targets {
-		pipe.Publish(ctx, b.prefix+channel, payload)
+	publish := func(event Change) {
+		payload := event.payload()
+		for _, channel := range targets {
+			pipe.Publish(ctx, b.prefix+channel, payload)
+		}
+	}
+	if len(rows) == 0 {
+		publish(detail)
+	} else {
+		for _, row := range rows {
+			detail.ID = id + "/" + row
+			publish(detail)
+		}
 	}
 	if _, err := pipe.Exec(ctx); err != nil {
 		b.logger.WarnContext(ctx, "发送基础设施变更通知失败", "operation", "realtime_infra_publish", "resource", resource, "err", err)

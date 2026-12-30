@@ -82,7 +82,11 @@ type releasePlanExecutionSelectionRequest struct {
 }
 
 func (h pipelineHandler) listReleasePlans(c *gin.Context) {
-	plans, err := h.service.ListReleasePlans(pipelineRequestContext(c))
+	ids, valid := inventoryIDs(c, h.logger, false)
+	if !valid {
+		return
+	}
+	plans, err := h.service.ListReleasePlans(pipelineRequestContext(c), ids...)
 	if err != nil {
 		h.writeError(c, "release_plan_list", err)
 		return

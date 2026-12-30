@@ -8,7 +8,7 @@ import { ChevronDown, ChevronRight, FileText, LayoutGrid, RefreshCw, Server, Ter
 import { useI18n } from 'vue-i18n'
 
 import client from '@/api/client'
-import { listHosts, listHostStatuses, mergeHostStatuses, type HostCapability, type InfrastructureHost } from '@/api/infrastructure'
+import { listHosts, listHostStatuses, mergeHostStatuses, mergeInventory, listClusterRows, type HostCapability, type InfrastructureHost } from '@/api/infrastructure'
 import { apiErrorMessage, getResources, type ResourceRecord } from '@/api/resources'
 import SessionAction from '@/components/SessionAction.vue'
 import ContainerArchitecture from '@/components/ContainerArchitecture.vue'
@@ -25,8 +25,13 @@ const auth = useAuthStore()
 const { t } = useI18n()
 const hosts = ref<InfrastructureHost[]>([])
 const docker = ref<ResourceRecord[]>([])
-const clusters = ref<ResourceRecord[]>([])
+type ClusterRecord = ResourceRecord & { id: string }
+const clusters = ref<ClusterRecord[]>([])
 const containers = ref<ResourceRecord[]>([])
+const visibleContainers = ref<string[]>([])
+function observeContainers(rows: ResourceRecord[]) {
+  visibleContainers.value = rows.flatMap(row => row.id ? [String(row.id)] : [])
+}
 const pods = ref<ResourceRecord[]>([])
 const loading = ref(false)
 const resourceLoading = ref(false)
@@ -83,7 +88,7 @@ async function refresh() {
     const [hostItems, dockerItems, clusterItems] = await Promise.all([
       listHosts(),
       getResources('/docker/endpoints', 'endpoints'),
-      getResources('/kubernetes/clusters', 'clusters'),
+      getResources<ClusterRecord>('/kubernetes/clusters', 'clusters'),
     ])
     setHosts(hostItems)
     docker.value = dockerItems
@@ -95,11 +100,15 @@ async function refresh() {
   }
 }
 
-async function refreshStatuses(includeResources = false) {
+async function refreshStatuses(includeResources = false, ids?: string[]) {
   if (document.hidden || loading.value || statusRefreshing) return
   statusRefreshing = true
   try {
-    const merged = includeResources ? await listHosts() : mergeHostStatuses(hosts.value, await listHostStatuses())
+    const current = runtimeContext.value
+    const merged = includeResources
+      ? mergeInventory(hosts.value, await listHosts(undefined, ids), ids, (_, row) => row)
+      : mergeHostStatuses(hosts.value, await listHostStatuses(undefined, ids), ids)
+    if (current !== runtimeContext.value || !canRead.value) return
     if (!merged) {
       await refresh()
       return
@@ -114,8 +123,15 @@ async function refreshStatuses(includeResources = false) {
   }
 }
 
-async function refreshClusterStatuses() {
-  try { clusters.value = await getResources('/kubernetes/clusters', 'clusters') }
+async function refreshClusterStatuses(ids?: string[]): Promise<void> {
+  const current = runtimeContext.value
+  try {
+    const updates = await listClusterRows<ClusterRecord>(undefined, ids)
+    if (current !== runtimeContext.value || !canRead.value) return
+    const merged = ids ? mergeInventory(clusters.value, updates, ids, (_, row) => row) : updates
+    if (!merged) return refreshClusterStatuses()
+    clusters.value = merged
+  }
   catch (error) { message.error(apiErrorMessage(error)) }
 }
 
@@ -186,6 +202,7 @@ function openContainerLogs(row: ResourceRecord) {
 
 watch(runtimeContext, () => {
   containers.value = []
+  visibleContainers.value = []
   pods.value = []
   resourceLoading.value = false
   if (selectedCluster.value) namespace.value = String(selectedCluster.value.default_namespace || 'default')
@@ -193,7 +210,7 @@ watch(runtimeContext, () => {
 })
 
 useInfrastructureEvents('docker_containers', () => canRead.value && selectedDocker.value ? selectedDockerID.value : undefined,
-  runtimeContext, loadRuntime, () => resourceLoading.value)
+  runtimeContext, loadRuntime, () => resourceLoading.value, true, () => visibleContainers.value)
 
 watch(selectedNode, () => {
   if (hostForSelectedRuntime.value) expandedHosts.value[hostForSelectedRuntime.value.id] = true
@@ -302,7 +319,7 @@ onBeforeUnmount(() => stopEvents?.())
             <div><span>所属主机：{{ hostForSelectedRuntime?.name || '未关联主机' }}</span><h3>{{ selectedDocker.name }}</h3><p>{{ selectedDocker.local ? '运行时：EDO 本地 Docker' : `连接地址：${selectedDocker.host || '未记录'}` }}</p></div>
             <a-button v-if="auth.canAny(['cluster.execute'])" @click="ping('docker', selectedDockerID)">检查连接</a-button>
           </header>
-          <ResourceTable :rows="containers" :columns="[{ key: 'names', label: '名称' }, { key: 'image_display', label: '镜像版本' }, { key: 'state', label: '状态' }, { key: 'status', label: '详情' }]" :loading="resourceLoading">
+          <ResourceTable :rows="containers" :on-visible-rows="observeContainers" @update:current-page="loadRuntime" @update:rows-per-page="loadRuntime" :columns="[{ key: 'names', label: '名称' }, { key: 'image_display', label: '镜像版本' }, { key: 'state', label: '状态' }, { key: 'status', label: '详情' }]" :loading="resourceLoading">
             <template #cell-image_display="{ row }">
               <span class="edo-meta"><ContainerArchitecture :image="row.image_architecture" :host="row.host_architecture" /><span>{{ row.image_display || row.image || '—' }}</span></span>
             </template>

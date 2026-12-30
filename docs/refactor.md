@@ -17,9 +17,12 @@ EDO 采用前后端分离架构，由独立 Web 静态站点与单一 Go 后端�
 ## 实时同步与 WebSocket
 
 - **状态同步（`/api/v1/events/ws`）** 同一浏览器标签页的当前项目共用一条状态连接。列表只订阅当前页，展开详情时并入目标，关闭时释放。翻页、筛选和切换项目后不沿用旧范围。页面隐藏清空订阅，恢复可见或连接重建时核对快照。空闲时无需轮询。
-- **订阅协议** 客户端发送 `{"type":"subscribe","revision":1,"scope":{"clusters":["c1","c2"],"pipeline_runs":["app:a1"]}}`。每帧完整替换订阅，服务端只确认版本号，推送前复核权限。直接 ID 表示一条记录，`app:` 和 `workflow:` 按应用和流水线匹配，空数组仅接收列表结构变化，`*` 用于概览。新增运行通过 `pipeline_run_list` 通知运行列表，避免无关应用刷新。前端合并变更后通过原有鉴权接口读取快照。
+- **订阅协议** 客户端发送 `{"type":"subscribe","revision":1,"scope":{"clusters":["c1","c2"],"pipeline_runs":["app:a1"]}}`。每帧完整替换订阅，服务端只确认版本号，推送前复核权限。直接 ID 表示一条记录，`app:` 和 `workflow:` 按应用和流水线匹配，空数组仅接收列表结构变化，概览通过 `summary` 指定统计项，只收到失效信号。新增运行通过 `pipeline_run_list` 通知运行列表，避免无关应用刷新。前端合并变更后通过原有鉴权接口读取快照。
+- **分页与详情** 集群、主机、应用、流水线、发布计划和执行记录按当前页与详情的 ID 合并去重。变化后的批量读取再次核对可见范围。增删、重连和恢复可见时允许核对目录，翻页不重读整套目录。Docker 容器订阅端点的列表变化、筛选分组和可见容器。仅加载一次的检索目录与实时订阅分开处理。
+- **Kubernetes 资源** `kube_inventory` 的每个选择条件包含集群、命名空间和按资源类型分组的可见对象。命名空间内使用 `namespace/name`，集群级使用 `/name`。节点拓扑按页，总览订阅所选范围的统计变化。服务端复用后台缓存，变更合并后按当前权限通知相关资源类型。浏览器不会为每个集群单开连接。
+- **直接推送的快照** `build_agents` 按 `页码:每页条数` 返回本页构建机和总数，页外心跳不推送整页。`system_metrics` 订阅 `current` 接收新采样，首次打开和重连时核对历史。构建机接单、服务端采样和会话心跳独立于页面刷新。
 - **选型依据** 沿用 Vue 的响应式监听、现有 WebSocket 和 Redis Pub/Sub，参考 [Grafana Live 的单连接复用](https://grafana.com/docs/grafana/latest/setup-grafana/set-up-grafana-live/) 与 [RTK Query 的分页失效策略](https://redux.js.org/toolkit/rtk-query/usage/pagination)。EDO 已有项目隔离、授权复核和快照接口，引入另一套状态库会重复管理缓存与会话。订阅范围取决于各页面的分页和详情状态，新增列表须覆盖翻页、无数据、断线及撤权测试。
-- **流水线日志（`edo-pipeline-logs-v1`）**：基于日志 ID 增量补读与 Redis Pub/Sub 唤醒。
+- **流水线日志（`edo-pipeline-logs-v1`）**：基于日志 ID 增量补读与 Redis Pub/Sub 唤醒。运行日志与容器日志仅在抽屉打开且页面可见时跟随。恢复可见时，运行日志从上次位置补读，容器日志重读选定范围的尾部。
 - **交互终端与容器日志**：通过 WebSocket 承载双向 PTY 数据、resize 与实时日志，受会话、RBAC、Origin 校验与审计保护，详见 [终端工作区](terminal-workspace.md)。
 
 ## 持续交付与基础设施边界

@@ -37,13 +37,27 @@ const connectionColor = computed(() => {
   return 'default'
 })
 
+let resumeOnShow=false
+function visibilityChanged() {
+  if (!props.open || !props.path || props.paused || cancelledIntent || disposed) return
+  if (document.hidden) {
+    if (connection.value === 'complete' || connection.value === 'error') return
+    resumeOnShow = true
+    generation++
+    dispose?.()
+    dispose = undefined
+  } else if (resumeOnShow) void connect()
+}
+if (typeof document !== 'undefined') document.addEventListener?.('visibilitychange', visibilityChanged)
+
 async function connect() {
   const revision = ++generation
   const target = props.path
   dispose?.()
   dispose = undefined
   connection.value = props.paused ? 'checking' : 'connecting'
-  if (props.paused || cancelledIntent) return
+  resumeOnShow = typeof document !== 'undefined' && document.hidden
+  if (props.paused || cancelledIntent || resumeOnShow) return
   await nextTick()
   if (disposed || props.paused || cancelledIntent || revision !== generation || !props.open || !container.value || !target || target !== props.path) return
 
@@ -151,6 +165,7 @@ watch([() => props.open, () => props.path, () => props.paused], ([open, path, pa
 }, { immediate: true, flush: 'sync' })
 
 onBeforeUnmount(() => {
+  if (typeof document !== 'undefined') document.removeEventListener?.('visibilitychange', visibilityChanged)
   disposed = true
   generation++
   dispose?.()

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 
 	"edo/internal/database"
@@ -16,7 +17,7 @@ func TestApplicationDeploymentLocationsHTTP(t *testing.T) {
 	router, cleanup := newAuthTestRouter(t, func(_ *Dependencies, value *gorm.DB) { db = value })
 	t.Cleanup(cleanup)
 
-	app := model.Application{ID: "locations-app", Name: "locations_app", RepositoryID: "locations-repo", IsActive: true}
+	app := model.Application{ID: uuid.NewString(), Name: "locations_app", RepositoryID: "locations-repo", IsActive: true}
 	run := model.PipelineRun{ID: "locations-run", ApplicationID: app.ID, WorkflowID: "locations-flow",
 		Ref: "refs/heads/release/v1", Trigger: "poll_push", TargetBranch: "release/v1", CommitMessage: "订单校验",
 		WorkflowSnapshot: `{"workflow_name":"生产发布","stages":[{"tasks":[{"id":"deploy","config":{"compose":{"resolved_project_name":"demo","project_name":"obsolete"}}}]}]}`}
@@ -54,9 +55,13 @@ func TestApplicationDeploymentLocationsHTTP(t *testing.T) {
 			t.Fatalf("缺少应用或部署读取权限时应拒绝，实际状态码 %d", res.Code)
 		}
 	}
-	read := func(actor *http.Cookie) []map[string]any {
+	read := func(actor *http.Cookie, ids ...string) []map[string]any {
 		t.Helper()
-		res := performJSONRequest(t, router, http.MethodGet, locations, nil, actor)
+		target := locations
+		if len(ids) > 0 {
+			target += "?ids=" + ids[0]
+		}
+		res := performJSONRequest(t, router, http.MethodGet, target, nil, actor)
 		var result struct {
 			Deployments []map[string]any `json:"deployments"`
 		}
@@ -74,13 +79,19 @@ func TestApplicationDeploymentLocationsHTTP(t *testing.T) {
 			t.Fatalf("实例不应返回 %s", key)
 		}
 	}
+	if scoped := read(admin, app.ID); len(scoped) != 1 || scoped[0]["id"] != record.ID {
+		t.Fatal("当前应用应保留对应实例")
+	}
+	if len(read(admin, uuid.NewString())) != 0 {
+		t.Fatal("其他应用的更新不能重读本应用实例")
+	}
 	rows = read(admin)
 	if len(rows) != 1 || rows[0]["ref"] != run.Ref || rows[0]["trigger"] != run.Trigger || rows[0]["target_branch"] != run.TargetBranch || rows[0]["workflow_name"] != "生产发布" || rows[0]["commit_message"] != run.CommitMessage {
 		t.Fatal("实例应保留部署时的流水线名称、实际触发分支和提交说明")
 	}
 	other := createOrdinaryProjectForHTTPTest(t, router, admin, "另一个项目", database.DefaultDepartmentID)
 	testProjectScopes.Store(admin.Value, other)
-	if len(read(admin)) != 0 {
+	if len(read(admin)) != 0 || len(read(admin, app.ID)) != 0 {
 		t.Fatal("不得读取其他项目的实例")
 	}
 }

@@ -78,6 +78,17 @@ const runtimeGroups = computed(() => (['docker', 'kubernetes'] as const).map(kin
 })).filter(group => group.options.length))
 function resourceContext() { return JSON.stringify([identity(), props.hostId, hostEnabled.value, selectedRuntime.value?.key, selectedCluster.value ? namespace.value.trim() : '']) }
 const filteredContainers = computed(() => filterRuntimeContainers(containers.value, search.value, containerFilter.value))
+const visibleContainers = ref<string[]>([])
+function observeContainers(rows: ResourceRecord[]) {
+  visibleContainers.value = rows.flatMap(row => row.id ? [String(row.id)] : [])
+}
+function runtimePageChanged() {
+  if (!document.hidden && !suspended.value && watchContext.value) void loadRuntime(true)
+}
+const visiblePods = ref<string[]>([])
+function observePods(rows: ResourceRecord[]) {
+  visiblePods.value = rows.map(row => `${row.namespace || ''}/${row.name}`)
+}
 const filteredPods = computed(() => pods.value.filter(row => runtimeMatches(row, search.value)))
 const containerCounts = computed(() => ({ running: containers.value.filter(row => containerState(row) === 'running').length, all: containers.value.length, stopped: containers.value.filter(stoppedContainer).length }))
 const rowActionsDisabled = computed(() => logPaused.value || !canRead.value || !hostEnabled.value || metadataLoading.value || resourceLoading.value || !resourceLoaded.value || snapshot.value?.state === 'stale' || Boolean(resourceError.value) || !selectedRuntime.value?.enabled || Boolean(selectedRuntime.value && metadataErrors.value[selectedRuntime.value.kind]) || loadedContext !== resourceContext())
@@ -100,7 +111,7 @@ function logContext() {
   const runtime = selectedRuntime.value, endpoint = dockerEndpoints.value.find(item => item.id === runtime?.id)
   return JSON.stringify([metadataContext(), props.node, runtime?.key, runtime?.enabled, endpoint && [endpoint.id, endpoint.name, endpoint.host, endpoint.local, endpoint.is_active, endpoint.updated_at]])
 }
-function clearResources() { resourceRequest++; resourceController?.abort(); runtimeReading.value = false; requestedContext.value = ''; resourceLoading.value = false; resourceLoaded.value = false; loadedContext = ''; containers.value = []; pods.value = []; snapshot.value = undefined; resourceError.value = ''; closeStreams() }
+function clearResources() { resourceRequest++; resourceController?.abort(); runtimeReading.value = false; requestedContext.value = ''; resourceLoading.value = false; resourceLoaded.value = false; loadedContext = ''; containers.value = []; pods.value = []; visiblePods.value = []; visibleContainers.value = []; snapshot.value = undefined; resourceError.value = ''; closeStreams() }
 function ensureNamespaceForSelection() { const cluster = selectedCluster.value; if (cluster && namespaceRuntimeID !== cluster.id) { namespaceRuntimeID = cluster.id; namespace.value = cluster.default_namespace || 'default' } }
 
 async function refreshMetadata() {
@@ -162,7 +173,8 @@ const watchContext = computed(() => !logPaused.value && canRead.value && hostEna
   requestedContext.value === resourceContext() ? requestedContext.value : '')
 function watchRuntimeSnapshots() {
   useInfrastructureEvents('docker_containers', () => selectedDocker.value && watchContext.value ? selectedRuntime.value?.id : undefined, watchContext,
-    () => loadRuntime(true), () => suspended.value || runtimeReading.value || metadataLoading.value, false)
+    () => loadRuntime(true), () => suspended.value || runtimeReading.value || metadataLoading.value, false,
+    () => containerFilter.value === 'all' ? visibleContainers.value : [...visibleContainers.value, '@' + containerFilter.value])
 
   // 资源列表和资源事件分别授权；只监听用户最后一次点「加载」的命名空间。
   const podScope = computed(() => !suspended.value && selectedCluster.value && auth.canAny(['kubernetes.workload.read']) ? watchContext.value : '')
@@ -173,6 +185,7 @@ function watchRuntimeSnapshots() {
     namespaces: () => [namespace.value.trim() || '*'],
     project: () => auth.user?.project_id || '',
     resource: 'pods',
+    resources: () => ({ pods: visiblePods.value }),
     initial: false,
     refresh: () => { dirty.value = podScope.value },
   })
@@ -316,7 +329,7 @@ onBeforeUnmount(() => { disposed = true; mounted = false; metadataRequest++; met
           {{ t('runtimeResources.count', { visible: resourceLoaded ? selectedDocker ? filteredContainers.length : filteredPods.length : '—', total: resourceLoaded ? selectedDocker ? containers.length : pods.length : '—', kind: t(selectedDocker ? 'runtimeResources.containers' : 'runtimeResources.pods') }) }}
         </div>
         <div v-if="selectedDocker" class="runtime-resource-table">
-        <ResourceTable :key="selectedNode" :rows="filteredContainers" :columns="dockerColumns" :loading="resourceLoading" :details="false" keep-header :empty-text="snapshot?.state==='pending' ? t('runtimeResources.pending') : resourceError || snapshot?.state==='unavailable' ? t('runtimeResources.unavailable') : emptyText">
+        <ResourceTable :key="selectedNode" :rows="filteredContainers" :on-visible-rows="observeContainers" @update:current-page="runtimePageChanged" @update:rows-per-page="runtimePageChanged" :columns="dockerColumns" :loading="resourceLoading" :details="false" keep-header :empty-text="snapshot?.state==='pending' ? t('runtimeResources.pending') : resourceError || snapshot?.state==='unavailable' ? t('runtimeResources.unavailable') : emptyText">
           <template #cell-names="{ row }"><div class="container-identity"><strong>{{ runtimeContainerName(row) }}</strong><code>{{ String(row.id ?? '').slice(0, 12) }}</code></div></template>
           <template #cell-image_display="{ row }">
             <span class="runtime-image-meta">
@@ -330,7 +343,7 @@ onBeforeUnmount(() => { disposed = true; mounted = false; metadataRequest++; met
         </ResourceTable>
         </div>
         <div v-else-if="selectedCluster" class="runtime-resource-table pod-resource-table">
-        <ResourceTable :key="selectedNode + namespace" :rows="filteredPods" :columns="podColumns" :loading="resourceLoading" :details="false" keep-header :empty-text="snapshot?.state==='pending' ? t('runtimeResources.pending') : resourceError || snapshot?.state==='unavailable' ? t('runtimeResources.unavailable') : emptyText">
+        <ResourceTable :key="selectedNode + namespace" :rows="filteredPods" :columns="podColumns" :on-visible-rows="observePods" @update:current-page="runtimePageChanged" @update:rows-per-page="runtimePageChanged" :loading="resourceLoading" :details="false" keep-header :empty-text="snapshot?.state==='pending' ? t('runtimeResources.pending') : resourceError || snapshot?.state==='unavailable' ? t('runtimeResources.unavailable') : emptyText">
           <template #cell-name="{ row }"><strong class="runtime-cell">{{ row.name }}</strong></template><template #cell-phase="{ row }"><a-tag :color="runtimeStateTone(row.phase)">{{ stateLabel(row.phase) }}</a-tag></template>
           <template #cell-containers="{ row }"><span class="runtime-cell">{{ Array.isArray(row.containers) ? row.containers.join('、') || '—' : '—' }}</span></template>
           <template v-if="auth.canAny(['terminal.open'])" #actions="{ row }"><template v-for="podContainer in (Array.isArray(row.containers) ? row.containers : [])" :key="String(podContainer)"><SessionAction kind="terminal" :path="podTerminalPath(row,String(podContainer))" :title="t('runtimeResources.podTerminal', { name: row.name, container: podContainer })" :disabled="rowActionsDisabled || row.phase !== 'Running' || !row.uid"><a-button size="small" :disabled="rowActionsDisabled || row.phase !== 'Running'" @click="openPodTerminal(row, String(podContainer))"><TerminalSquare :size="14" aria-hidden="true" />{{ podContainer }}</a-button></SessionAction></template></template>

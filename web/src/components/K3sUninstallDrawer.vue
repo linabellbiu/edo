@@ -155,7 +155,7 @@ watch(()=>props.open,open=>{
   void loadTargets();void loadRecent();if(installation.value&&!running.value)void refreshInstallation()
 })
 useInfrastructureEvents('k3s_installations',()=>props.open&&canOperate.value&&running.value?installation.value?.id:undefined,context,refreshInstallation)
-onMounted(()=>{window.addEventListener('storage',projectChanged);window.addEventListener('edo:projects-changed',projectChanged);clock=setInterval(()=>{if(props.open){now.value=Date.now();syncProject()}},1000);if(props.open){reset();void loadTargets();void loadRecent()}})
+onMounted(()=>{window.addEventListener('storage',projectChanged);window.addEventListener('edo:projects-changed',projectChanged);clock=setInterval(()=>{if(props.open)now.value=Date.now()},1000);if(props.open){reset();void loadTargets();void loadRecent()}})
 onBeforeUnmount(()=>{mounted=false;cancelRequests();window.removeEventListener('storage',projectChanged);window.removeEventListener('edo:projects-changed',projectChanged);if(clock)clearInterval(clock)})
 </script>
 

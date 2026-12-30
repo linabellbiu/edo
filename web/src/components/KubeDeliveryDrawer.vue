@@ -18,8 +18,8 @@ interface Release {
  activeService?:string;previewService?:string;stableService?:string;canaryService?:string;step?:number;steps?:number;weight?:number
 }
 interface Change {uid:string;resource_version:string;action:Action;version:string;container:string}
-const props=defineProps<{clusters:Array<{id:string;name:string}>;scopes:Array<{cluster:string;namespaces:string[]}>;catalogs:Record<string,{names:string[]}>}>()
-const emit=defineEmits<{close:[]}>()
+const props=defineProps<{clusters:Array<{id:string;name:string}>;scopes:Array<{cluster:string;namespaces:string[]}>;catalogs:Record<string,{names:string[];ready?:boolean}>}>()
+const emit=defineEmits<{close:[];catalog:[id:string]}>()
 const auth=useAuthStore()
 const modes=computed(()=>[
  {resource:'helmreleases' as const,title:'Helm Chart',code:'kubernetes.helm'},
@@ -89,13 +89,15 @@ function reset(){
  selectedUID.value='';preview.value=undefined;saving.value=false
 }
 watch(actor,()=>{if(initial!==actor()){reset();emit('close')}},{flush:'sync'})
+watch(cluster,id=>{if(id&&props.scopes.find(row=>row.cluster===id)?.namespaces.includes('*')&&!props.catalogs[id]?.ready)emit('catalog',id)},{immediate:true})
 watch(cluster,()=>{namespace.value=namespaceOptions.value.length===1?namespaceOptions.value[0]!:''},{flush:'sync'})
-watch(namespaceOptions,names=>{if(!names.includes(namespace.value))namespace.value=''})
+watch(namespaceOptions,names=>{if(!names.includes(namespace.value))namespace.value=names.length===1?names[0]!:''})
 const streamScope=()=>valid()?target():''
 watch(streamScope,reset)
 useKubeResourceEvents({
  scope:streamScope,cluster:()=>cluster.value,namespaces:()=>[namespace.value],
  project:()=>project!,delivery:()=>resource.value,
+ resources:()=>({[resource.value]:selected.value?[`${namespace.value}/${selected.value.metadata.name}`]:[]}),
  refresh(){dirty=true;void load()},
 })
 watch([pending,locked],()=>{if(dirty)void load()})
