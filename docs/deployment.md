@@ -71,13 +71,25 @@ curl --fail http://localhost:8080/api/v1/health/ready
 | API、迁移 | `api-latest` | `api-v0.1.0-beta.7` |
 | Web | `web-latest` | `web-v0.1.0-beta.7` |
 
-基础依赖镜像：`alpine:3.22`、`postgres:18.6-trixie`、`redis:7.4.9`、`nats:2.12.12-alpine`、`docker:29.8.2-cli` / `dind`、`golang:1.26.10-alpine`、`node:24.16.0-trixie-slim`、`nginx:1.30.6-alpine-slim`。可在 `.env` 通过 [`EDO_*_IMAGE`](runtime-configuration.md#compose-配置) 覆盖。
+启动依赖默认从 [DaoCloud 国内镜像源](https://github.com/DaoCloud/public-image-mirror) 拉取。Compose 固定 Docker 官方多架构索引的 SHA256，Docker 自动选择 AMD64 或 ARM64。升级依赖时须同时核对版本、索引摘要和两种架构。
+
+| 启动依赖 | 镜像版本 | 覆盖变量 |
+| --- | --- | --- |
+| 初始化 | `alpine:3.22` | `EDO_BOOTSTRAP_IMAGE` |
+| 数据库 | `postgres:18.6-trixie` | `EDO_POSTGRES_IMAGE` |
+| 缓存 | `redis:7.4.9` | `EDO_REDIS_IMAGE` |
+| 消息队列 | `nats:2.12.12-alpine` | `EDO_NATS_IMAGE` |
+| 构建器 | `docker:29.8.2-dind` | `EDO_DOCKER_BUILDER_IMAGE` |
+
+如启动时仍访问 `registry-1.docker.io`，检查安装目录中的旧版 Compose 文件、Shell 环境和 `.env` 中的镜像覆盖。独立构建机有 `.env.agent` 时使用该文件。保留其他配置，只修改需要换源的变量，再执行原来的启动命令。无需修改 Docker 全局配置。
+
+[Aityp](https://docker.aityp.com/) 提供的部分镜像只有一种架构。已核对 Redis 和 DinD 的 AMD64 副本与官方镜像的配置及各层内容一致，完整地址见 [环境变量示例](../.env.example)。这两个地址仅适用于 AMD64。控制面不启动 DinD，独立构建机仅需 DinD 和 EDO 的 Agent 镜像。
 
 ### 本地源码构建
 
 在完整的 Git 仓库中执行 `./edo.sh build start`，脚本先检查网络，再构建 `edo:local` 和 `edo-web:local` 并启动服务。迁移复用 API 镜像。独立构建机只构建 Agent 使用的后端镜像。发布包不含源码，无法执行 `build start`。
 
-可通过 `EDO_GO_PROXY`、`EDO_NPM_REGISTRY`、`EDO_ALPINE_MIRROR` 覆盖构建依赖源。
+源码构建的 Docker CLI、Go、Alpine、Node.js 和 NGINX 基础镜像通过[构建镜像变量](runtime-configuration.md#compose-配置)单独覆盖。可通过 `EDO_GO_PROXY`、`EDO_NPM_REGISTRY`、`EDO_ALPINE_MIRROR` 覆盖构建依赖源。
 
 ### 发布镜像到腾讯云
 

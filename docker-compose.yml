@@ -1,6 +1,7 @@
 # docker compose up -d 直接拉取已发布的 EDO。源码构建使用 docker-compose-build.yaml。
 # Web 与 Go API 独立运行。数据库仅支持 PostgreSQL，内置实例使用 Docker 卷，业务文件与密钥保存在 data。
 # EDO、依赖和构建器由 Docker 选择本机架构。流水线构建的应用镜像可单独选择目标平台。
+# 国内镜像固定到 Docker 官方多架构索引，升级依赖时一起更新版本和索引摘要。
 name: edo
 
 # migrate 和 api 共用容器专用的连接和目录。应用默认值由 Go 提供。
@@ -61,7 +62,7 @@ services:
   # 一次性准备可写目录、随机密钥和数据库密码；仅此任务以 root 操作 data 顶层。
   # 不递归改已有子目录，不自动换密钥；失败会阻断数据库迁移与服务启动。
   bootstrap:
-    image: ${EDO_BOOTSTRAP_IMAGE:-docker.io/library/alpine:3.22}
+    image: ${EDO_BOOTSTRAP_IMAGE:-docker.m.daocloud.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f}
     user: "0:0"
     command: ["sh", "/usr/local/bin/edo-compose-init.sh"]
     environment:
@@ -85,7 +86,7 @@ services:
   # PG 18 起数据目录为 /var/lib/postgresql/<major>/docker，因此挂载点必须是 /var/lib/postgresql。
   # 官方入口负责首次建库与数据目录权限；版本升级前须备份，不自动跨大版本升级。
   postgres:
-    image: ${EDO_POSTGRES_IMAGE:-docker.io/library/postgres:18.6-trixie}
+    image: ${EDO_POSTGRES_IMAGE:-docker.m.daocloud.io/library/postgres:18.6-trixie@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42}
     environment:
       POSTGRES_USER: edo
       POSTGRES_DB: edo
@@ -223,7 +224,7 @@ services:
   # privileged 仅授予这个隔离容器，不挂载宿主机 Docker Socket。
   docker-builder:
     # DinD 必须使用宿主机原生架构，镜像产出平台由流水线另行选择。
-    image: ${EDO_DOCKER_BUILDER_IMAGE:-docker.io/library/docker:29.8.2-dind}
+    image: ${EDO_DOCKER_BUILDER_IMAGE:-docker.m.daocloud.io/library/docker:29.8.2-dind@sha256:1e08cdb63405ca788aea94ef35b792d1e299607c667d33d7bcbcae1fd2611ced}
     privileged: true
     environment:
       # 官方入口自动生成 CA、服务端和客户端证书，并让 2376 强制校验客户端证书。
@@ -253,7 +254,7 @@ services:
 
   # Redis 保存登录会话、限流状态和短期缓存。
   redis:
-    image: ${EDO_REDIS_IMAGE:-docker.io/library/redis:7.4.9}
+    image: ${EDO_REDIS_IMAGE:-docker.m.daocloud.io/library/redis:7.4.9@sha256:a8f08480e1f88f2647fed492d1178c06abb0d0c1fbf02c682a61e2f483fb3954}
     command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--save", "60", "1000"]
     init: true
     security_opt:
@@ -276,7 +277,7 @@ services:
 
   # NATS JetStream 保存任务消息和死信。数据目录必须持久化。
   nats:
-    image: ${EDO_NATS_IMAGE:-docker.io/library/nats:2.12.12-alpine}
+    image: ${EDO_NATS_IMAGE:-docker.m.daocloud.io/library/nats:2.12.12-alpine@sha256:2ca98656a279b2d88cfdf2b8c3f0d5d7f3941ae9dc2ab12ebaa92d83e0f4ccdb}
     command: ["--jetstream", "--store_dir", "/data", "--http_port", "8222"]
     init: true
     security_opt:

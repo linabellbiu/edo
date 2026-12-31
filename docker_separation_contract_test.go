@@ -307,8 +307,8 @@ func TestProductionComposeUsesNativePlatform(t *testing.T) {
 			t.Errorf("默认环境模板不应通过 %s 指定平台、部署文件或 EDO 镜像版本", key)
 		}
 	}
-	// 运行依赖与构建阶段都必须保留镜像覆盖入口，默认使用带版本的官方多架构镜像。
-	checkImage := func(key, value, repository string) {
+	// 运行依赖经国内镜像源拉取，源码构建的基础镜像独立配置。
+	checkImage := func(key, value, repository string) reference.Tagged {
 		t.Helper()
 		if _, exists := base[key]; exists {
 			t.Errorf("默认环境模板应继承 Compose 中的 %s", key)
@@ -322,28 +322,38 @@ func TestProductionComposeUsesNativePlatform(t *testing.T) {
 			t.Fatalf("解析 %s 默认镜像失败：%v", key, err)
 		}
 		tagged, ok := named.(reference.Tagged)
-		if named.Name() != "docker.io/library/"+repository || !ok || tagged.Tag() == "latest" {
-			t.Errorf("%s 应使用 Docker 官方仓库和明确版本，实际为 %s", key, named)
+		if named.Name() != repository || !ok || tagged.Tag() == "latest" {
+			t.Fatalf("%s 应使用 %s 和明确版本，实际为 %s", key, repository, named)
+		}
+		return tagged
+	}
+	checkRuntime := func(key, service, repository, version string) {
+		t.Helper()
+		image := checkImage(key, services[service].Image, "docker.m.daocloud.io/library/"+repository)
+		pinned, ok := image.(reference.Canonical)
+		if image.Tag() != version || !ok || pinned.Digest().Algorithm() != "sha256" {
+			t.Errorf("%s 应保留版本 %s 并固定镜像索引摘要，实际为 %s", service, version, image)
 		}
 	}
-	checkImage("EDO_BOOTSTRAP_IMAGE", services["bootstrap"].Image, "alpine")
-	checkImage("EDO_POSTGRES_IMAGE", services["postgres"].Image, "postgres")
-	checkImage("EDO_REDIS_IMAGE", services["redis"].Image, "redis")
-	checkImage("EDO_NATS_IMAGE", services["nats"].Image, "nats")
-	checkImage("EDO_DOCKER_BUILDER_IMAGE", services["docker-builder"].Image, "docker")
+	checkRuntime("EDO_BOOTSTRAP_IMAGE", "bootstrap", "alpine", "3.22")
+	checkRuntime("EDO_POSTGRES_IMAGE", "postgres", "postgres", "18.6-trixie")
+	checkRuntime("EDO_REDIS_IMAGE", "redis", "redis", "7.4.9")
+	checkRuntime("EDO_NATS_IMAGE", "nats", "nats", "2.12.12-alpine")
+	checkRuntime("EDO_DOCKER_BUILDER_IMAGE", "docker-builder", "docker", "29.8.2-dind")
+	const official = "docker.io/library/"
 	for _, service := range []string{"api", "migrate", "web"} {
 		if builds[service].Build == nil {
 			t.Fatalf("源码构建缺少 %s 的构建配置", service)
 		}
 		args := builds[service].Build.Args
 		if service == "web" {
-			checkImage("EDO_NODE_BUILD_IMAGE", args["EDO_NODE_BUILD_IMAGE"], "node")
-			checkImage("EDO_WEB_BASE_IMAGE", args["EDO_WEB_BASE_IMAGE"], "nginx")
+			checkImage("EDO_NODE_BUILD_IMAGE", args["EDO_NODE_BUILD_IMAGE"], official+"node")
+			checkImage("EDO_WEB_BASE_IMAGE", args["EDO_WEB_BASE_IMAGE"], official+"nginx")
 			continue
 		}
-		checkImage("EDO_DOCKER_CLI_IMAGE", args["EDO_DOCKER_CLI_IMAGE"], "docker")
-		checkImage("EDO_GO_BUILD_IMAGE", args["EDO_GO_BUILD_IMAGE"], "golang")
-		checkImage("EDO_API_BASE_IMAGE", args["EDO_API_BASE_IMAGE"], "alpine")
+		checkImage("EDO_DOCKER_CLI_IMAGE", args["EDO_DOCKER_CLI_IMAGE"], official+"docker")
+		checkImage("EDO_GO_BUILD_IMAGE", args["EDO_GO_BUILD_IMAGE"], official+"golang")
+		checkImage("EDO_API_BASE_IMAGE", args["EDO_API_BASE_IMAGE"], official+"alpine")
 	}
 }
 

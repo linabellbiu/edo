@@ -14,6 +14,7 @@ func TestManualKnowledgeRecognizesQuestionsAndProvidesMenuPaths(t *testing.T) {
 		name, query, id, path string
 	}{
 		{name: "onboarding", query: "第一次用，怎么部署应用？", id: "delivery", path: "/applications"},
+		{name: "install mirror", query: "单机启动时拉取超时，怎么换国内镜像源？", id: "install", path: "/"},
 		{name: "queue", query: "构建机明明在线，为什么还在排队？", id: "agents", path: "/settings"},
 		{name: "registration", query: "怎么接入独立构建机？", id: "agent_setup", path: "/settings"},
 		{name: "cluster", query: "如何添加集群", id: "clusters", path: "/hosts?view=clusters"},
