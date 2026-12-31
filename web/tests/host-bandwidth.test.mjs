@@ -76,6 +76,21 @@ test('主机限速仅对具备管理权限且已启用的远程 SSH 主机开放
   await assert.rejects(adapter({ url: '/hosts/preview-edge/bandwidth', method: 'put' }), /不提交/)
 })
 
+test('部门内只有受保护主机时，不允许添加自身或通过其他主机标识启用策略', async t => {
+  const { state, calls } = setup(t, {
+    get: () => ({ ...basic, primary_id: 'a', state: 'disabled', candidates: [candidates[0]] }),
+  })
+  await settle()
+  assert.deepEqual(state.options.value, [])
+  state.addMember('a')
+  state.addMember('b')
+  assert.equal(state.draft.value.members.length, 0)
+  assert.equal(state.canSubmit.value, false)
+  await state.submit(true)
+  assert.equal(state.confirmation.value, undefined)
+  assert.equal(calls.length, 1)
+})
+
 test('初始关闭，成员不能选自己或重复。确认启用只提交限速参数，保留双栈放行范围', async t => {
   const { state, calls } = setup(t)
   await settle()
