@@ -2,7 +2,7 @@
 import { computed, onScopeDispose, ref, shallowReactive, watch } from 'vue'
 import { isAxiosError } from 'axios'
 import { message } from 'ant-design-vue'
-import { ChevronDown, Network, Plus, RefreshCw, Search, Trash2 } from 'lucide-vue-next'
+import { ArrowRight, ChevronDown, Globe, Network, Pencil, Plus, RefreshCw, Search, Server, Trash2 } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import {
   changeBandwidthMembers, createBandwidthPool, deleteBandwidthPool, getBandwidthNetwork, listBandwidthPools,
@@ -25,7 +25,10 @@ const selectedID = ref(props.poolId ?? '')
 const snapshot = computed(() => pools.value?.find(pool => pool.id === selectedID.value))
 const draft = ref<BandwidthPool>()
 const networks = ref('')
-const creating = ref(false)
+const creating = ref(false), editing = ref(false)
+const previousID = ref('')
+const compact = computed(() => !pools.value?.some(p => p.members.length))
+const poolOptions = computed(() => pools.value?.map(p => ({ value: p.id, label: p.name, total: p.total_mbps })))
 const newName = ref(''), newTotal = ref(20)
 const reading = ref(false), saving = ref(false)
 const readError = ref(''), saveError = ref(''), mustReload = ref(false)
@@ -55,7 +58,7 @@ const edited = computed(() => {
 })
 const modified = computed(() => !!snapshot.value && !!edited.value &&
   JSON.stringify(poolSettings(edited.value)) !== JSON.stringify(poolSettings(snapshot.value)))
-const canAssign = computed(() => !topologyLocked.value && !!draft.value && !modified.value)
+const canAssign = computed(() => !editing.value && !topologyLocked.value && !!draft.value && !modified.value)
 const validName = (s: string) => !!s.trim() && [...s.trim()].length <= 64 && !/\p{Cc}/u.test(s)
 const validTotal = (n: number) => Number.isInteger(n) && n >= 1 && n <= 100000
 const validCap = (n: number) => Number.isInteger(n) && n >= 0 && n <= (draft.value?.total_mbps ?? 0)
@@ -131,7 +134,9 @@ function changeMode(mode: BandwidthMode) {
   draft.value.mode = mode
   if (mode === 'none' && snapshot.value) {
     const { name, total_mbps } = draft.value
+    const keepEditing = editing.value
     resetDraft()
+    editing.value = keepEditing
     Object.assign(draft.value, { name, total_mbps })
   } else if (mode === 'manual') {
     for (const m of draft.value.members) m.priority = false
@@ -187,6 +192,7 @@ function editable(pool: BandwidthPool): BandwidthPool {
   return { ...pool, exclude_cidrs: [...(pool.exclude_cidrs ?? [])], members: pool.members.map(m => ({ ...m })) }
 }
 function resetDraft() {
+  editing.value = false
   draft.value = snapshot.value ? editable(snapshot.value) : undefined
   networks.value = draft.value?.exclude_cidrs.join('\n') ?? ''
   confirmation.value = undefined
@@ -208,8 +214,31 @@ function selectPool(id: string) {
   resetList()
   resetDraft()
 }
+function startEdit() {
+  if (locked.value || !draft.value || creating.value) return
+  editing.value = true
+}
+function cancelEdit() {
+  if (busy.value || confirmation.value || !editing.value || !draft.value || !snapshot.value) return
+  // 收起基本信息只还原名称与总带宽，保留尚未提交的主机配额。
+  draft.value.name = snapshot.value.name
+  draft.value.total_mbps = snapshot.value.total_mbps
+  editing.value = false
+  if (!mustReload.value) saveError.value = ''
+}
+function cancelCreate() {
+  if (busy.value || !creating.value) return
+  if (!pools.value?.length) {
+    emit('close')
+    return
+  }
+  newName.value = ''
+  newTotal.value = 20
+  selectPool(pools.value.find(p => p.id === previousID.value)?.id ?? pools.value[0].id)
+}
 function startCreate() {
-  if (blocked.value || modified.value || confirmation.value) return
+  if (blocked.value || modified.value || editing.value || confirmation.value) return
+  previousID.value = selectedID.value
   selectedID.value = ''
   creating.value = true
   resetList()
@@ -221,7 +250,7 @@ function assign() {
 
 let reader: AbortController | undefined, writer: AbortController | undefined, refreshPending = false
 function accept(rows: BandwidthPool[], reset: boolean) {
-  const dirty = modified.value || !!confirmation.value || mustReload.value
+  const dirty = editing.value || modified.value || !!confirmation.value || mustReload.value
   const old = snapshot.value
   pools.value = rows
   if (creating.value && !reset) return
@@ -326,7 +355,7 @@ async function submit(action: Action) {
     resetList()
     accept(rows, true)
     emit('changed')
-    message.success(text(({ create: 'created', delete: 'deleted', remove: 'removed', disable: 'stopping', save: 'saved', enable: 'saved' })[action]))
+    message.success(text(action === 'save' && !limited.value ? 'updated' : ({ create: 'created', delete: 'deleted', remove: 'removed', disable: 'stopping', save: 'saved', enable: 'saved' })[action]))
   } catch (error) {
     if (signal.aborted) return
     if (isMutationAcknowledged(error)) {
@@ -387,64 +416,87 @@ function rate(row?: BandwidthMember) {
 </script>
 
 <template>
-  <a-drawer :open="true" width="min(840px, 100vw)" :closable="!saving" :keyboard="!saving" :mask-closable="false" @close="!saving && emit('close')">
+  <a-drawer :open="true" :width="creating || compact ? 'min(580px, 100vw)' : 'min(840px, 100vw)'" :closable="!saving" :keyboard="!saving" :mask-closable="false" @close="!saving && emit('close')">
     <template #title>
-      <span class="edo-meta">{{ text('title') }}
-        <span v-if="snapshot" class="edo-tag" :data-tone="snapshot.state === 'active' ? 'success' : snapshot.state === 'degraded' ? 'danger' : snapshot.state === 'disabled' ? undefined : 'warning'">
-          {{ text('state.' + snapshot.state) }}
-        </span>
-      </span>
+      {{ text(creating ? 'create' : 'title') }}
     </template>
     <template #extra>
-      <a-button type="text" size="small" :class="{ 'is-busy': reading }" :aria-busy="reading" :disabled="disabled || reading || saving || !!confirmation"
-        :title="text('refresh')" :aria-label="text('refresh')" @click="load(true)">
-        <RefreshCw :size="15" aria-hidden="true" />
-      </a-button>
-    </template>
-    <div class="bandwidth">
-      <div v-if="pools?.length" class="bar">
-        <a-select data-kit-id="host-bandwidth-target" class="grow" :value="selectedID || undefined"
-          show-search option-filter-prop="label" :aria-label="text('assignTo')" :placeholder="text('assignTo')"
-          :options="pools.map(p => ({ value: p.id, label: p.name + ' (' + p.total_mbps + ' Mbps)' }))"
-          :disabled="busy || !!confirmation || modified || mustReload" @select="selectPool" />
-        <a-button v-if="!creating" :disabled="blocked || modified || !!confirmation" @click="startCreate">
-          <Plus :size="14" /> {{ text('add') }}
+      <div v-if="!creating" class="bar">
+        <a-button type="text" class="refresh" :class="{ 'is-busy': reading }" :aria-busy="reading" :disabled="disabled || reading || saving || !!confirmation"
+          :title="text('refresh')" :aria-label="text('refresh')" @click="load(true)">
+          <RefreshCw :size="15" aria-hidden="true" />
+        </a-button>
+        <a-button v-if="pools?.length && !editing" :disabled="blocked || modified || !!confirmation" @click="startCreate">
+          <Plus :size="15" aria-hidden="true" />{{ text('add') }}
         </a-button>
       </div>
+    </template>
+    <div class="bandwidth">
       <a-alert v-if="readError" type="error" :message="readError" show-icon>
         <template #action><a-button size="small" :disabled="busy" @click="load(true)">{{ text('retry') }}</a-button></template>
       </a-alert>
       <small v-else-if="!pools">{{ text('loading') }}</small>
       <template v-if="creating">
-        <strong>{{ text('create') }}</strong>
-        <small>{{ text('first') }}</small>
-        <div class="fields">
-          <label>{{ text('name') }}<a-input v-model:value="newName" :maxlength="64" :placeholder="text('example')" :disabled="blocked" /></label>
-          <label>{{ text('total') }}<a-input-number v-model:value="newTotal" :min="1" :max="100000" addon-after="Mbps" :disabled="blocked" /></label>
+        <div class="pool-form">
+          <div class="form-caption"><Network :size="17" aria-hidden="true" />{{ text('basics') }}</div>
+          <div class="fields">
+            <label>{{ text('name') }}<a-input v-model:value="newName" :aria-label="text('name')" :maxlength="64" :placeholder="text('example')" :disabled="blocked" /></label>
+            <label>{{ text('total') }}<a-input-number v-model:value="newTotal" :aria-label="text('total')" :min="1" :max="100000" addon-after="Mbps" :disabled="blocked" /></label>
+          </div>
+          <small>{{ text('first') }}</small>
         </div>
         <small v-if="newName && !validName(newName)" class="issue">{{ text('invalidName') }}</small>
         <small v-if="!validTotal(newTotal)" class="issue">{{ text('invalidRate') }}</small>
       </template>
       <template v-else-if="draft && snapshot">
-        <a-alert v-if="legacy" type="warning" :message="text('legacy')" :description="text('legacyHelp')" show-icon />
-        <div v-else class="fields">
-          <label>{{ text('name') }}<a-input v-model:value="draft.name" :maxlength="64" :disabled="locked" /></label>
-          <label>{{ text('total') }}<a-input-number v-model:value="draft.total_mbps" :min="1" :max="100000" addon-after="Mbps" :disabled="locked" /></label>
+        <div v-if="editing" class="pool-form">
+          <div class="form-caption"><Pencil :size="16" aria-hidden="true" />{{ text('editPool') }}</div>
+          <div class="fields">
+            <label>{{ text('name') }}<a-input v-model:value="draft.name" :aria-label="text('name')" :maxlength="64" :disabled="locked" /></label>
+            <label>{{ text('total') }}<a-input-number v-model:value="draft.total_mbps" :aria-label="text('total')" :min="1" :max="100000" addon-after="Mbps" :disabled="locked" /></label>
+          </div>
         </div>
+        <div v-else class="pool-summary">
+          <div data-kit-id="host-bandwidth-target" class="pool-title">
+            <span class="pool-icon"><Network :size="19" aria-hidden="true" /></span>
+            <div v-if="pools && pools.length > 1" class="pool-picker" @keydown.esc.stop>
+              <span aria-hidden="true">{{ snapshot.name }}</span>
+              <a-select :value="selectedID" :bordered="false" show-search option-filter-prop="label"
+                :aria-label="text('assignTo')" :title="snapshot.name" :options="poolOptions"
+                :dropdown-match-select-width="false" :dropdown-style="{ minWidth: 'min(270px, 82vw)', maxWidth: '85vw' }"
+                :disabled="busy || !!confirmation || modified || mustReload" @select="selectPool">
+                <template #suffixIcon><ChevronDown :size="16" aria-hidden="true" /></template>
+                <template #option="{ label, total }">
+                  <div class="pool-option"><span>{{ label }}</span><small>{{ total }} Mbps</small></div>
+                </template>
+              </a-select>
+            </div>
+            <strong v-else class="single-name" :title="snapshot.name">{{ snapshot.name }}</strong>
+            <span class="edo-tag" :data-tone="snapshot.state === 'active' ? 'success' : snapshot.state === 'degraded' ? 'danger' : snapshot.state === 'disabled' ? undefined : 'warning'">
+              {{ text('state.' + snapshot.state) }}
+            </span>
+          </div>
+          <a-button v-if="!legacy" type="text" class="edit-pool" :aria-label="text('editPool')" :title="text('editPool')" :disabled="locked" @click="startEdit">
+            <Pencil :size="15" aria-hidden="true" /><span>{{ text('editPool') }}</span>
+          </a-button>
+        </div>
+        <a-alert v-if="legacy" type="warning" :message="text('legacy')" :description="text('legacyHelp')" show-icon />
         <a-alert v-if="snapshot.message" :type="snapshot.state === 'degraded' ? 'warning' : 'info'" :message="snapshot.message" show-icon />
         <template v-if="draft.members.length">
           <template v-if="!legacy">
-            <div class="bar">
-              <strong>{{ text('mode') }}</strong>
-              <a-segmented data-kit-id="host-bandwidth-mode" :value="draft.mode" :options="modes" :disabled="topologyLocked" @change="changeMode" />
+            <div class="mode-section">
+              <div class="bar">
+                <strong>{{ text('mode') }}</strong>
+                <a-segmented data-kit-id="host-bandwidth-mode" :value="draft.mode" :options="modes" :disabled="topologyLocked" @change="changeMode" />
+              </div>
+              <small>{{ text('hint.' + draft.mode) }}</small>
             </div>
-            <small>{{ text('hint.' + draft.mode) }}</small>
             <small v-if="reducedDefaults">{{ text('reducedDefaults') }}</small>
           </template>
           <HostBandwidthTopology :pool="draft" :snapshot="snapshot" />
           <small v-if="snapshot.sampled_at">{{ text('sampledAt') }} {{ formatDateTime(snapshot.sampled_at, locale) }}</small>
           <small v-if="active && !legacy">{{ text('locked') }}</small>
-          <div v-if="!legacy" class="bar">
+          <div v-if="!legacy" class="bar members-bar">
             <strong data-kit-id="host-bandwidth-members">{{ text('members') }} <span class="edo-tag">{{ t('hostBandwidth.hostsCount', { count: draft.members.length }) }}</span></strong>
             <a-input v-model:value="query" class="grow" allow-clear :placeholder="text('search')" :aria-label="text('search')" :disabled="!!confirmation">
               <template #prefix><Search :size="14" /></template>
@@ -521,12 +573,25 @@ function rate(row?: BandwidthMember) {
             <label>{{ text('cidrs') }}<a-textarea v-model:value="networks" :rows="2" :disabled="topologyLocked || !limited" :placeholder="text('cidrPlaceholder')" /></label>
           </details>
         </template>
-        <a-empty v-else-if="!legacy" :description="text('empty')">
-          <a-button type="primary" :disabled="!canAssign" @click="assign">{{ text('goAssign') }}</a-button>
-        </a-empty>
+        <div v-else-if="!legacy && !editing" class="empty-members">
+          <div class="empty-map">
+            <div class="empty-gateway">
+              <Globe :size="22" aria-hidden="true" />
+              <span>{{ text('total') }}</span><b>{{ snapshot.total_mbps }}</b><span>Mbps</span>
+            </div>
+            <div class="empty-branches" aria-hidden="true">
+              <span v-for="i in 3" :key="i"><Server :size="20" /></span>
+            </div>
+          </div>
+          <h3>{{ text('emptyTitle') }}</h3>
+          <p>{{ text('empty') }}</p>
+          <a-button type="primary" :disabled="!canAssign" @click="assign">
+            {{ text('goAssign') }}<ArrowRight :size="15" aria-hidden="true" />
+          </a-button>
+        </div>
       </template>
     </div>
-    <template #footer>
+    <template v-if="creating || editing || modified || active || removing || legacy || confirmation || saveError || mustReload" #footer>
       <div class="footer">
         <small v-if="saveError || (validation && !confirmation)" class="issue" role="alert">{{ saveError || validation }}</small>
         <div v-if="confirmation && snapshot" role="alert">{{ t('hostBandwidth.warning.' + confirmation, { name: snapshot.name, mode: text(draft?.mode || 'none'), count: checked.size }) }}</div>
@@ -536,11 +601,15 @@ function rate(row?: BandwidthMember) {
             <a-button :disabled="saving" @click="confirmation = undefined">{{ text('cancel') }}</a-button>
             <a-button type="primary" :danger="confirmation !== 'enable'" :loading="saving" :disabled="!allowed(confirmation)" @click="submit(confirmation)">{{ text('confirm') }}</a-button>
           </template>
-          <a-button v-else-if="creating" data-kit-id="host-bandwidth-create" type="primary" :disabled="!canCreate" :loading="saving" @click="submit('create')">{{ text('create') }}</a-button>
+          <template v-else-if="creating">
+            <a-button :disabled="busy" @click="cancelCreate">{{ text('cancel') }}</a-button>
+            <a-button data-kit-id="host-bandwidth-create" type="primary" :disabled="!canCreate" :loading="saving" @click="submit('create')">{{ text('create') }}</a-button>
+          </template>
           <template v-else-if="draft">
             <a-button v-if="active || removing || legacy" danger :disabled="!allowed('disable')" @click="submit('disable')">{{ text(removing ? 'retryRemoval' : 'disable') }}</a-button>
-            <a-button v-else-if="!draft.members.length" danger :disabled="!allowed('delete')" @click="submit('delete')"><Trash2 :size="14" /> {{ text('delete') }}</a-button>
-            <a-button v-if="modified" :disabled="busy" @click="resetDraft">{{ text('reset') }}</a-button>
+            <a-button v-else-if="editing && !draft.members.length" type="text" class="delete-pool" danger :disabled="!allowed('delete')" @click="submit('delete')"><Trash2 :size="14" /> {{ text('delete') }}</a-button>
+            <a-button v-if="editing" :disabled="busy" @click="cancelEdit">{{ text('cancel') }}</a-button>
+            <a-button v-else-if="modified" :disabled="busy" @click="resetDraft">{{ text('reset') }}</a-button>
             <a-button v-if="!legacy && !removing" type="primary" data-kit-id="host-bandwidth-save" :loading="saving" :disabled="!canSave"
               @click="submit(limited && !active ? 'enable' : 'save')">
               {{ text(!limited ? 'saveName' : !active ? 'enable' : !modified && snapshot?.state === 'degraded' ? 'retryApply' : 'save') }}
@@ -554,12 +623,118 @@ function rate(row?: BandwidthMember) {
 
 <style scoped>
 .bandwidth, .footer, .network, .fields > label, details > label { display: grid; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
-.bandwidth { gap: 14px; container-type: inline-size; }
+.bandwidth { gap: 16px; container-type: inline-size; color: var(--edo-text); }
 .bandwidth > *, .fields > *, .line > * { min-width: 0; }
 .bar { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
 .end { justify-content: flex-end; }
 .grow { flex: 1 1 165px; min-width: 0; }
-.fields { display: grid; grid-template-columns: minmax(0, 1fr) 210px; gap: 14px; }
+.refresh { width: 32px; padding: 0; }
+.pool-summary, .pool-title, .pool-option, .form-caption { display: flex; align-items: center; min-width: 0; gap: 10px; }
+.pool-summary {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--edo-border);
+  padding-bottom: 16px;
+}
+.pool-title, .form-caption { font-weight: 600; }
+.pool-title { font-size: 17px; }
+.pool-title .edo-tag, .pool-icon, .edit-pool { flex: none; }
+.pool-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  color: var(--edo-nav-selected-color);
+  background: var(--edo-primary-soft);
+  border-radius: 9px;
+}
+.single-name, .pool-option > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pool-picker { position: relative; min-width: 0; max-width: 100%; }
+.pool-picker > span { font-size: 16px; display: block; visibility: hidden; height: 32px; overflow: hidden; white-space: nowrap; padding-right: 34px; }
+.pool-picker :deep(.ant-select) { position: absolute; inset: 0; min-width: 0; font-size: inherit; font-weight: inherit; }
+.pool-picker :deep(.ant-select .ant-select-selector) { padding-inline: 3px 0; border-radius: 6px; }
+.pool-picker :deep(.ant-select .ant-select-selection-search) { inset-inline: 3px 28px; }
+.pool-picker :deep(.ant-select .ant-select-arrow) { inset-inline-end: 7px; width: 16px; height: 16px; margin-top: -8px; color: var(--edo-muted); }
+.pool-picker :deep(.ant-select .ant-select-selection-item) { font-size: 16px; font-weight: 600; padding-inline-end: 26px; color: var(--edo-text); }
+.pool-picker :deep(.ant-select:hover .ant-select-selector) { background: var(--edo-surface-soft); }
+.pool-picker :deep(.ant-select-focused .ant-select-selector) { outline: 2px solid var(--edo-primary); }
+.pool-option { justify-content: space-between; max-width: min(355px, 74vw); }
+.pool-option small { flex: none; font-variant-numeric: tabular-nums; }
+.pool-form { display: grid; gap: 12px; }
+.form-caption {
+  padding: 10px 16px;
+  margin: -16px -16px 2px;
+  background: var(--edo-surface-soft);
+  border-block: 1px solid var(--edo-border);
+}
+.form-caption svg { color: var(--edo-nav-selected-color); }
+.fields { display: grid; grid-template-columns: minmax(0, 1fr) 170px; gap: 16px; }
+.fields > label { gap: 6px; font-size: 13px; }
+.delete-pool { margin-inline-end: auto; }
+.mode-section { display: grid; min-width: 0; gap: 8px; }
+.mode-section .bar { gap: 12px; }
+.members-bar { margin-top: 4px; gap: 12px; }
+.members-bar strong { display: flex; align-items: center; gap: 6px; }
+.members-bar .grow { margin-inline-start: auto; max-width: 280px; }
+.headings { background: var(--edo-surface-soft); border-radius: 6px 6px 0 0; }
+.rows .line { padding-inline: 10px; }
+.empty-members {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-block: clamp(8px, 9vh, 104px) 32px;
+  text-align: center;
+}
+.empty-map {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 44px;
+  isolation: isolate;
+  padding-block: 24px;
+  width: min(100%, 388px);
+}
+.empty-map::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: -12px 0;
+  background: radial-gradient(color-mix(in srgb, var(--edo-primary) 23%, transparent) 1px, transparent 1px) center / 14px 14px;
+  mask-image: radial-gradient(ellipse, black 25%, transparent 72%);
+}
+.empty-gateway, .empty-branches span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--edo-surface);
+  border: 1px solid var(--edo-border);
+  border-radius: 10px;
+  color: var(--edo-muted);
+}
+.empty-gateway {
+  position: relative;
+  gap: 5px;
+  height: 54px;
+  padding-inline: 18px;
+  font-size: 13px;
+  border-color: color-mix(in srgb, var(--edo-primary) 29%, var(--edo-border));
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--edo-primary) 9%, transparent);
+}
+.empty-gateway b { font-size: 22px; color: var(--edo-text); margin-inline-start: 6px; font-variant-numeric: tabular-nums; }
+.empty-gateway svg { color: var(--edo-nav-selected-color); margin-inline-end: 4px; }
+.empty-branches {
+  --wire: color-mix(in srgb, var(--edo-primary) 37%, var(--edo-border));
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  width: min(232px, 90%);
+}
+.empty-branches::before, .empty-branches::after { content: ''; position: absolute; z-index: -1; }
+.empty-branches::before { inset: -22px 21px 50%; border: 1.5px solid var(--wire); border-bottom: 0; border-radius: 10px 10px 0 0; }
+.empty-branches::after { left: 50%; top: -44px; height: 44px; border-left: 1.5px solid var(--wire); }
+.empty-branches span { width: 42px; height: 42px; color: color-mix(in srgb, var(--edo-muted) 75%, var(--edo-primary)); }
+.empty-members h3 { margin: 6px 0 0; font-size: 17px; font-weight: 600; color: var(--edo-text); }
+.empty-members p { color: var(--edo-muted); max-width: 32em; line-height: 1.7; margin: 8px 0 20px; font-size: 13px; text-wrap: balance; }
+.empty-members .ant-btn { height: 36px; padding-inline: 18px; }
 .fields :deep(.ant-input-number-group-wrapper), .fields :deep(.ant-input-number) { width: 100%; max-width: none; }
 .line :deep(.ant-checkbox-wrapper) { display: inline-flex; align-items: center; justify-self: start; margin: 0; }
 .line :deep(.ant-checkbox) { top: auto; }
@@ -579,11 +754,35 @@ summary { cursor: pointer; }
 details > * + *, .rows > nav { margin-top: 8px; }
 .compact { display: none; }
 @container (max-width: 630px) {
-  .fields { grid-template-columns: minmax(0,1fr); }
+  .members-bar .grow { order: 1; flex-basis: 100%; max-width: none; }
+  .members-bar { justify-content: space-between; }
   .line, .limited .line, .dynamic .line { display: flex; flex-wrap: wrap; gap: 8px 12px; }
   .identity { flex: 1 1 calc(100% - 40px); }
   .compact { display: inline; }
   label.cap { display: flex; align-items: center; flex-wrap: wrap; }
   .headings > span:not(:nth-child(2)):not(:first-child) { display: none; }
+}
+@container (max-width: 460px) {
+  .fields { grid-template-columns: minmax(0,1fr); gap: 12px; }
+  .fields > label:last-child { max-width: 185px; }
+  .pool-summary, .pool-title { gap: 6px; }
+  .pool-title { font-size: 16px; }
+  .edit-pool { padding-inline: 8px; }
+  .edit-pool span { display: none; }
+  .empty-members { padding-block-start: 5vh; }
+  .empty-members p { max-width: 23em; }
+}
+@media (max-height: 530px) {
+  .empty-members { padding-block: 0 8px; }
+  .empty-map { gap: 28px; padding-block: 4px; }
+  .empty-gateway { height: 42px; }
+  .empty-branches span { height: 32px; }
+  .empty-members h3 { font-size: 15px; }
+  .empty-branches::before { top: -14px; }
+  .empty-branches::after { top: -28px; height: 28px; }
+  .empty-members p { margin: 4px 0 10px; }
+}
+@media (pointer: coarse) {
+  .refresh, .edit-pool, .empty-members .ant-btn, .footer .ant-btn { min-height: 44px; min-width: 44px; }
 }
 </style>

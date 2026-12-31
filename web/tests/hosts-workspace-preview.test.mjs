@@ -271,6 +271,25 @@ test('没有带宽时不能提交关联，全部已关联时不能重复选择�
   assert.equal(readonly.calls.some(call => call.path.includes('bandwidth')), false)
 })
 
+test('带宽选择场景含两条空带宽，修改其中一条的名称和总带宽只影响当前记录，关联主机使用新版本', async () => {
+  const adapter = createHostsPreviewAdapter(createHostsPreviewData('bandwidth-100'))
+  const path = '/hosts/bandwidth/pools'
+  const list = async () => (await request(adapter, path)).data.pools
+  const [first, second] = await list()
+  assert.deepEqual([first, second].map(p => [p.total_mbps, p.members.length]), [[20, 0], [100, 0]])
+  const url = path + '/' + second.id
+  const edit = { version: second.version, name: '备用共享带宽', total_mbps: 30, mode: 'none', exclude_cidrs: [], members: [] }
+  const { data: { pool } } = await request(adapter, url, { method: 'put', data: edit })
+  assert.deepEqual(await list(), [first, { ...second, name: '备用共享带宽', total_mbps: 30, version: pool.version }])
+  assert.notEqual(pool.version, second.version)
+  await assert.rejects(request(adapter, url, { method: 'put', data: edit }), /变更/)
+  const add = { version: pool.version, action: 'add', host_ids: ['preview-local'] }
+  const assigned = (await request(adapter, url + '/members', { method: 'post', data: add })).data.pool
+  assert.equal(assigned.total_mbps, 30)
+  assert.equal(assigned.members.length, 1)
+  assert.equal(assigned.mode, 'none')
+})
+
 test('仅交互带宽夹具允许内存写入，校验版本和占用，刷新重置', async () => {
   const data = createHostsPreviewData('bandwidth-empty'), adapter = createHostsPreviewAdapter(data)
   const path = '/hosts/bandwidth/pools'

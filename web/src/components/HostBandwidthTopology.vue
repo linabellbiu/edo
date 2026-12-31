@@ -11,13 +11,17 @@ const text = (key: string) => t('hostBandwidth.' + key)
 // 按配额角色聚合。主机逐台明细在下方分页展示，拓扑不随主机总数增高。
 const groups = computed(() => {
   const { mode, members } = props.pool
+  // 少量未限速主机直接显示分支，避免在相邻位置重复展示相同的主机总数。
+  if (mode === 'none' && members.length <= 3) {
+    return members.map(m => ({ key: 'host', id: m.host_id, label: m.name, names: m.address ?? '', count: 0 }))
+  }
   const rows: Record<string, BandwidthPool['members']> = mode === 'dynamic'
     ? { priorityHosts: members.filter(m => m.priority), others: members.filter(m => !m.priority) }
     : mode === 'manual'
       ? { uncapped: members.filter(m => !m.max_mbps), capped: members.filter(m => m.max_mbps) }
       : { members }
   return Object.entries(rows).filter(([, hosts]) => hosts.length).map(([key, hosts]) => ({
-    key, count: hosts.length, names: hosts.slice(0, 3).map(m => m.name).join(locale.value.startsWith('zh') ? '、' : ', ') + (hosts.length > 3 ? ' …' : ''),
+    key, id: key, label: text(key), count: hosts.length, names: hosts.slice(0, 3).map(m => m.name).join(locale.value.startsWith('zh') ? '、' : ', ') + (hosts.length > 3 ? ' …' : ''),
   }))
 })
 const priorityUsage = computed(() => {
@@ -43,23 +47,23 @@ const applied = computed(() => {
     <div class="tree">
       <div class="gateway">
         <div class="gateway-name">
-          <Globe :size="15" />{{ text('egress') }}<b>{{ pool.total_mbps || '—' }} Mbps</b>
+          <Globe :size="15" aria-hidden="true" />{{ text('egress') }}<b>{{ pool.total_mbps || '—' }} Mbps</b>
         </div>
-        <div class="legend">
+        <div v-if="pool.mode !== 'none'" class="legend">
           <div>{{ text('members') }}<b>{{ t('hostBandwidth.hostsCount', { count: pool.members.length }) }}</b></div>
           <div v-if="priorityUsage != null">{{ text('priorityUsage') }}<b>{{ priorityUsage }} Mbps</b></div>
           <div v-if="applied" class="applied">{{ text('appliedTotal') }}<b>{{ applied }} Mbps</b></div>
         </div>
       </div>
       <ul class="branches">
-        <li v-for="group in groups" :key="group.key" class="branch" :class="{ protected: group.key === 'priorityHosts' }">
+        <li v-for="group in groups" :key="group.id" class="branch" :class="{ protected: group.key === 'priorityHosts' }">
           <div class="endpoint">
             <div class="identity">
               <ShieldCheck v-if="group.key === 'priorityHosts'" :size="15" /><Server v-else :size="15" />
-              <strong>{{ text(group.key) }}</strong>
-              <span class="edo-tag">{{ t('hostBandwidth.hostsCount', { count: group.count }) }}</span>
+              <strong :title="group.label">{{ group.label }}</strong>
+              <span v-if="group.count" class="edo-tag">{{ t('hostBandwidth.hostsCount', { count: group.count }) }}</span>
             </div>
-            <span class="names" :title="group.names">{{ group.names }}</span>
+            <span v-if="group.names" class="names" :title="group.names">{{ group.names }}</span>
           </div>
         </li>
       </ul>
@@ -105,7 +109,8 @@ const applied = computed(() => {
   min-width: 0;
   gap: 2px 6px;
 }
-.gateway-name, .legend > div, .endpoint { justify-content: space-between; }
+.legend > div, .endpoint { justify-content: space-between; }
+.gateway-name b { margin-inline-start: auto; }
 .gateway-name, .identity { font-size: 13px; font-weight: 500; }
 .gateway-name svg { color: var(--edo-nav-selected-color); }
 strong, b { font-weight: 600; }

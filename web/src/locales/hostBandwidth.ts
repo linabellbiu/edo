@@ -8,8 +8,9 @@ export const hostBandwidthZh = {
   linkedHost: '已关联「{name}」，请先在带宽管理中移出', selectionChanged: '主机或带宽已变化，请重新选择',
   assignmentNote: '仅建立关联，限速方式及上限在带宽管理中设置。', goAssign: '去关联主机',
   create: '创建带宽', add: '新建带宽', name: '带宽名称', example: '例如，生产共享带宽', total: '总带宽', delete: '删除带宽',
-  first: '先填写带宽名称和总带宽，再从主机列表关联服务器。', created: '已创建带宽。请从主机列表关联主机。', deleted: '已删除带宽。',
-  empty: '还没有关联主机。请到主机列表选择一台或多台主机，关联后再调整配额。', members: '关联主机',
+  basics: '基本信息', editPool: '编辑带宽', updated: '带宽已保存。', emptyTitle: '尚未关联主机',
+  first: '创建后可从主机列表批量关联，默认不限速。', created: '已创建带宽。请从主机列表关联主机。', deleted: '已删除带宽。',
+  empty: '选择共用这条带宽的主机，关联后可设置限速。', members: '关联主机',
   mode: '限速方式', none: '不限速', manual: '手动限速', dynamic: '动态限速',
   hint: {
     none: '仅记录带宽和主机关联，不下发限速规则。',
@@ -55,8 +56,9 @@ export const hostBandwidthEn: typeof hostBandwidthZh = {
   linkedHost: 'Already assigned to “{name}”. Remove it in Bandwidth management first.', selectionChanged: 'The host or bandwidth changed. Select again.',
   assignmentNote: 'This only assigns hosts. Set limits and quotas in Bandwidth management.', goAssign: 'Assign hosts',
   create: 'Create bandwidth', add: 'New bandwidth', name: 'Bandwidth name', example: 'Production shared link', total: 'Total bandwidth', delete: 'Delete bandwidth',
-  first: 'Enter a name and total bandwidth, then assign servers from the host list.', created: 'Bandwidth created. Assign hosts from the host list.', deleted: 'Bandwidth deleted.',
-  empty: 'No hosts assigned. Select one or more hosts from the host list, then adjust their quotas.', members: 'Assigned hosts',
+  basics: 'Basic information', editPool: 'Edit bandwidth', updated: 'Bandwidth saved.', emptyTitle: 'No hosts assigned',
+  first: 'Assign hosts from the host list after creation. Rate limits are off by default.', created: 'Bandwidth created. Assign hosts from the host list.', deleted: 'Bandwidth deleted.',
+  empty: 'Choose the servers that share this bandwidth, then set their quotas.', members: 'Assigned hosts',
   mode: 'Rate limits', none: 'No limits', manual: 'Manual', dynamic: 'Dynamic',
   hint: {
     none: 'Track membership and bandwidth without applying rate limits.',

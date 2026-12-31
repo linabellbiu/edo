@@ -2,9 +2,10 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
 import * as vue from 'vue'
+import { compileTemplate, parse } from '@vue/compiler-sfc'
+import { renderToString } from '@vue/server-renderer'
 import axios from 'axios'
 import { componentHarness, loadFrontend } from './acceptanceHarness.mjs'
-
 
 const settle = async () => { await new Promise(resolve => setImmediate(resolve)); await vue.nextTick() }
 const path = '/hosts/bandwidth/pools'
@@ -37,7 +38,12 @@ function setup(t, { pools = [seed()], put, network, id, list } = {}) {
     },
     async put(url, body, options) {
       writes.push({ url, body, signal: options.signal })
-      return { data: { pool: put ? await put(body) : { ...pools[0], ...body, version: 'v2', state: 'pending', members: pools[0].members.map((m, i) => ({ ...m, ...body.members[i] })) } } }
+      const before = pools.find(pool => url === path + '/' + encodeURIComponent(pool.id))
+      const pool = put ? await put(body) : {
+        ...before, ...body, version: 'v2', state: body.mode === 'none' ? 'disabled' : 'pending',
+        members: before.members.map((m, i) => ({ ...m, ...body.members[i] })),
+      }
+      return { data: { pool } }
     },
     async delete(url, options) { writes.push({ url, params: options.params }) },
   }
@@ -50,6 +56,28 @@ function setup(t, { pools = [seed()], put, network, id, list } = {}) {
   } })
   t.after(h.stop)
   return { ...h, writes, reads, probes, props, pools, scope: () => handler?.scope(), update: () => handler?.event() }
+}
+
+// 用实际抽屉模板和已加载的表单状态渲染，记录控件的属性和事件，不依赖浏览器或远程接口。
+const drawerTemplate = parse(readFileSync(new URL('../src/components/HostBandwidthDrawer.vue', import.meta.url), 'utf8')).descriptor.template.content
+const compiled = compileTemplate({ source: drawerTemplate, filename: 'HostBandwidthDrawer.vue', id: 'bandwidth-summary', compilerOptions: { mode: 'function' } })
+assert.deepEqual(compiled.errors, [])
+const render = new Function('Vue', compiled.code)(vue)
+async function renderDrawer({ state, props }) {
+  const controls = []
+  const context = vue.proxyRefs({ ...state, ...props })
+  const app = vue.createSSRApp({ render: () => render(context, []) })
+  for (const tag of new Set(Array.from(drawerTemplate.matchAll(/<(a-[\w-]+|[A-Z]\w+)\b/g), match => match[1]))) {
+    app.component(tag, { inheritAttrs: false, setup(_, { attrs, slots }) {
+      return () => {
+        controls.push({ tag, ...attrs })
+        return vue.h('div', [slots.title?.(), slots.extra?.(), slots.default?.(), slots.footer?.()])
+      }
+    } })
+  }
+  const html = await renderToString(app)
+  const inputs = controls.filter(c => c.tag === 'a-input' || c.tag === 'a-input-number')
+  return { controls, inputs, text: html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ') }
 }
 
 test('主机工具栏仅在具备带宽管理权限时展示独立入口，主机行不再有动态限速菜单', async t => {
@@ -69,9 +97,12 @@ test('主机工具栏仅在具备带宽管理权限时展示独立入口，主�
 })
 
 test('空目录只创建空带宽，不提交规则。创建后进入主机列表关联，删除空带宽需要版本和确认', async t => {
-  const { state: s, events, writes } = setup(t, { pools: [] })
+  const h = setup(t, { pools: [] })
+  const { state: s, events, writes } = h
   await settle()
   assert.ok(s.creating.value)
+  const page = await renderDrawer(h)
+  assert.deepEqual(page.inputs.map(field => field.value), ['', 20])
   assert.equal(s.newTotal.value, 20)
   assert.equal(s.canCreate.value, false)
   s.newName.value = '  北区  '
@@ -86,11 +117,166 @@ test('空目录只创建空带宽，不提交规则。创建后进入主机列�
   assert.equal(s.draft.value.mode, 'none')
   s.assign()
   assert.deepEqual(events, [{ name: 'changed', args: [] }, { name: 'assign', args: ['pool/a'] }])
+  s.startEdit()
   await s.submit('delete')
   assert.equal(writes.length, 1)
   await s.submit('delete')
   assert.deepEqual(writes[1], { url: path + '/pool%2Fa', params: { version: 'v1' } })
   assert.ok(s.creating.value)
+  s.cancelCreate()
+  assert.deepEqual(events.at(-1), { name: 'close', args: [] })
+})
+
+test('单条空带宽先显示名称、总带宽和状态，编辑后取消恢复摘要，不产生写入', async t => {
+  const h = setup(t, { pools: [seed(0)] })
+  const { state: s } = h
+  await settle()
+  const summary = await renderDrawer(h)
+  assert.equal(s.editing.value, false)
+  assert.equal(summary.controls.some(c => c.tag === 'a-select'), false)
+  assert.equal(summary.inputs.length, 0)
+  assert.match(summary.text, /生产公网/)
+  assert.match(summary.text, /20\s*Mbps/)
+  assert.match(summary.text, /hostBandwidth\.state\.disabled/)
+  assert.match(summary.text, /hostBandwidth\.goAssign/)
+  assert.doesNotMatch(summary.text, /hostBandwidth\.(delete|saveName)/)
+  const edit = summary.controls.find(c => c['aria-label'] === 'hostBandwidth.editPool')
+  assert.equal(edit.disabled, false)
+  edit.onClick()
+  assert.equal(s.editing.value, true)
+  const editing = await renderDrawer(h)
+  assert.deepEqual(editing.inputs.map(c => c.value), ['生产公网', 20])
+  assert.match(editing.text, /hostBandwidth\.delete/)
+  editing.inputs[0]['onUpdate:value']('临时修改')
+  editing.inputs[1]['onUpdate:value'](40)
+  assert.equal(s.modified.value, true)
+  s.assign()
+  assert.deepEqual(h.events, [])
+  s.cancelEdit()
+  assert.equal(s.editing.value, false)
+  assert.equal(s.modified.value, false)
+  assert.equal(s.draft.value.name, '生产公网')
+  assert.equal(s.draft.value.total_mbps, 20)
+  assert.equal((await renderDrawer(h)).inputs.length, 0)
+  assert.deepEqual(h.writes, [])
+})
+
+test('多条带宽可搜索切换，编辑只保存选中记录，成功后恢复摘要并可关联主机', async t => {
+  const second = seed(0, { id: 'b', name: '测试带宽', total_mbps: 100 })
+  const h = setup(t, { pools: [seed(0), second] })
+  const { state: s } = h
+  await settle()
+  const summary = await renderDrawer(h)
+  const selector = summary.controls.find(c => c.tag === 'a-select')
+  assert.ok(selector)
+  assert.notEqual(selector['show-search'], undefined)
+  assert.equal(summary.inputs.length, 0)
+  selector.onSelect(second.id)
+  s.startEdit()
+  const { inputs } = await renderDrawer(h)
+  assert.deepEqual(inputs.map(c => c.value), ['测试带宽', 100])
+  inputs[0]['onUpdate:value']('  备用出口  ')
+  inputs[1]['onUpdate:value'](30)
+  s.selectPool('pool/a')
+  h.update()
+  await settle()
+  assert.equal(s.editing.value, true)
+  assert.equal(s.selectedID.value, 'b')
+  const save = (await renderDrawer(h)).controls.find(c => c['data-kit-id'] === 'host-bandwidth-save')
+  assert.equal(save.disabled, false)
+  await save.onClick()
+  assert.equal(h.writes.length, 1)
+  assert.equal(h.writes[0].url, path + '/b')
+  assert.deepEqual(h.writes[0].body, {
+    version: second.version, name: '备用出口', total_mbps: 30, mode: 'none', exclude_cidrs: [], members: [],
+  })
+  assert.equal(s.editing.value, false)
+  assert.equal(s.snapshot.value.name, '备用出口')
+  assert.equal(s.pools.value[0].name, '生产公网')
+  const after = await renderDrawer(h)
+  assert.equal(after.inputs.length, 0)
+  assert.match(after.text, /30\s*Mbps/)
+  s.assign()
+  assert.deepEqual(h.events, [{ name: 'changed', args: [] }, { name: 'assign', args: ['b'] }])
+})
+
+test('有带宽时新建可取消，取消不会创建记录或修改原始配额', async t => {
+  const h = setup(t, { pools: [seed(0, { id: 'another' }), seed(0)] })
+  const { state: s } = h
+  await settle()
+  s.selectPool('pool/a')
+  s.startCreate()
+  assert.ok(s.creating.value)
+  s.newName.value = '未提交的带宽'
+  s.newTotal.value = 45
+  s.cancelCreate()
+  assert.equal(s.creating.value, false)
+  assert.equal(s.editing.value, false)
+  assert.equal(s.selectedID.value, 'pool/a')
+  assert.equal(s.draft.value.name, '生产公网')
+  assert.equal(s.draft.value.total_mbps, 20)
+  assert.deepEqual(h.writes, [])
+})
+
+test('未修改时刷新不收起编辑，取消基本信息仍保留配额草稿', async t => {
+  const { state: s, update, writes } = setup(t)
+  await settle()
+  s.startEdit()
+  update()
+  await settle()
+  assert.equal(s.editing.value, true)
+  s.cancelEdit()
+  s.changeMode('manual')
+  s.draft.value.members[0].max_mbps = 3
+  s.startEdit()
+  s.draft.value.name = '未保存名称'
+  s.draft.value.total_mbps = 60
+  s.cancelEdit()
+  assert.equal(s.draft.value.name, '生产公网')
+  assert.equal(s.draft.value.total_mbps, 20)
+  assert.equal(s.draft.value.mode, 'manual')
+  assert.equal(s.draft.value.members[0].max_mbps, 3)
+  assert.equal(s.canSave.value, true)
+  assert.deepEqual(writes, [])
+})
+
+test('编辑基本信息时切回不限速，未保存的名称和总带宽仍在表单内可见', async t => {
+  const h = setup(t)
+  const { state: s } = h
+  await settle()
+  s.changeMode('manual')
+  s.startEdit()
+  s.draft.value.name = '出口 A'
+  s.draft.value.total_mbps = 36
+  s.changeMode('none')
+  const { inputs } = await renderDrawer(h)
+  assert.equal(s.editing.value, true)
+  assert.equal(inputs.find(c => c['aria-label'] === 'hostBandwidth.name')?.value, '出口 A')
+  assert.equal(inputs.find(c => c['aria-label'] === 'hostBandwidth.total')?.value, 36)
+  assert.deepEqual(h.writes, [])
+})
+
+test('运行中的带宽可编辑总带宽，原限速方式和单机上限保留，旧版和撤销中的策略不可编辑', async t => {
+  const row = seed(2, { mode: 'manual', state: 'active', exclude_cidrs: ['192.0.2.0/24'] })
+  row.members[0].max_mbps = 6
+  const { state: s, writes } = setup(t, { pools: [row] })
+  await settle()
+  s.startEdit()
+  assert.equal(s.editing.value, true)
+  s.draft.value.total_mbps = 25
+  await s.submit('save')
+  assert.equal(writes[0].body.total_mbps, 25)
+  assert.equal(writes[0].body.mode, 'manual')
+  assert.equal(writes[0].body.members[0].max_mbps, 6)
+  assert.deepEqual(writes[0].body.exclude_cidrs, row.exclude_cidrs)
+  assert.equal(s.editing.value, false)
+  for (const change of [{ legacy: true }, { state: 'removing' }]) {
+    const other = setup(t, { pools: [{ ...row, ...change }] })
+    await settle()
+    other.state.startEdit()
+    assert.equal(other.state.editing.value, false)
+    assert.deepEqual(other.writes, [])
+  }
 })
 
 test('100 台可跨页选择、搜索和批量调整，手动配额互相独立，0 不限速', async t => {
@@ -126,7 +312,7 @@ test('100 台可跨页选择、搜索和批量调整，手动配额互相独立�
 })
 
 test('动态可同时选择多台优先主机，优先节点不设置上限，非优先每台至少 100 Kbps', async t => {
-  const { state: s, writes } = setup(t, { pools: [seed(13)] })
+  const { state: s, writes } = setup(t, { pools: [seed(13, { total_mbps: 1 })] })
   await settle()
   s.changeMode('dynamic')
   const draft = s.draft.value
@@ -135,12 +321,11 @@ test('动态可同时选择多台优先主机，优先节点不设置上限，�
   s.setPriority(s.selected.value, true)
   assert.equal(s.validation.value, 'hostBandwidth.missingDynamic')
   s.setPriority(draft.members.slice(2), false)
-  draft.total_mbps = 1
   assert.equal(s.validation.value, 'hostBandwidth.insufficient')
-  draft.total_mbps = 2
+  s.setPriority([draft.members[2]], true)
   s.bulk.value = 1
   s.setBulkCap()
-  assert.deepEqual(draft.members.map(m => m.max_mbps), [0, 0, ...Array(11).fill(1)])
+  assert.deepEqual(draft.members.map(m => m.max_mbps), [0, 0, 0, ...Array(10).fill(1)])
   s.networks.value = '0.0.0.0/0'
   assert.equal(s.validation.value, 'hostBandwidth.invalidCIDR')
   s.networks.value = '2001:db8::/32, 192.0.2.0/24'
@@ -159,10 +344,11 @@ test('仅停用且没有未保存修改时可解除关联，提交选中主机 I
   const { state: s, writes } = setup(t)
   await settle()
   s.selectRows([s.page.value[2]], true)
+  s.startEdit()
   s.draft.value.name = '新名称'
   await s.submit('remove')
   assert.equal(s.confirmation.value, undefined)
-  s.resetDraft()
+  s.cancelEdit()
   await s.submit('remove')
   s.togglePage()
   await s.submit('remove')
@@ -257,6 +443,7 @@ test('刷新保留未提交的草稿。版本冲突阻止覆盖，重新读取�
 test('网络错误不能宣告保存成功，授权中断取消确认和订阅，关闭后不接受迟到响应', async t => {
   const { state: s, props, scope, notifications } = setup(t, { put: () => { throw new axios.AxiosError('timeout') } })
   await settle()
+  s.startEdit()
   s.draft.value.name = '新名称'
   await s.submit('save')
   assert.equal(s.saveError.value, 'hostBandwidth.unknown')
@@ -284,6 +471,7 @@ test('停用后缩小总带宽时，保留的单机上限同步调整，保存�
   row.members[1].max_mbps = 9
   const { state: s, writes } = setup(t, { pools: [row] })
   await settle()
+  s.startEdit()
   s.draft.value.total_mbps = 5
   assert.equal(s.reducedDefaults.value, true)
   await s.submit('save')
