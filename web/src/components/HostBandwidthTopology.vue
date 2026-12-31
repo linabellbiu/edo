@@ -41,9 +41,9 @@ const applied = computed(() => {
 </script>
 
 <template>
-  <figure class="topology" :aria-label="text('topology')">
+  <figure :class="pool.members.length ? 'topology' : 'empty-topology'" :aria-label="text('topology')">
     <slot name="toolbar" />
-    <div class="tree">
+    <div v-if="pool.members.length" class="tree">
       <div class="gateway">
         <div class="gateway-name">
           <Globe :size="15" aria-hidden="true" />{{ text('egress') }}<b>{{ pool.total_mbps || '—' }} Mbps</b>
@@ -77,6 +77,7 @@ const applied = computed(() => {
 </template>
 
 <style scoped>
+.empty-topology { margin: 0; min-width: 0; }
 .topology {
   container-type: inline-size;
   --wire: color-mix(in srgb, var(--edo-muted) 42%, var(--edo-border));

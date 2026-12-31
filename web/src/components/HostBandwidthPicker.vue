@@ -128,7 +128,8 @@ function cancel() {
           <a-select v-if="groups?.length" v-model:value="group" class="groups" :options="groupOptions" :disabled="busy"
             show-search option-filter-prop="label" :aria-label="text('allGroups')" />
         </template>
-        <a-button :aria-label="text('refreshHosts')" :title="text('refreshHosts')" :disabled="pending" :loading="reading" @click="refresh">
+        <a-button :aria-label="text('refreshHosts')" :title="text('refreshHosts')" :disabled="pending"
+          :class="{ 'is-busy': reading }" :aria-busy="reading" @click="refresh">
           <template #icon><RefreshCw :size="15" aria-hidden="true" /></template>
         </a-button>
       </PageToolbar>

@@ -576,8 +576,8 @@ function rate(row?: BandwidthMember) {
         </div>
         <a-alert v-if="legacy" type="warning" :message="text('legacy')" :description="text('legacyHelp')" show-icon />
         <a-alert v-if="snapshot.message" :type="snapshot.state === 'degraded' ? 'warning' : 'info'" :message="snapshot.message" show-icon />
-        <template v-if="draft.members.length">
-          <template v-if="!legacy">
+        <template v-if="draft.members.length || !legacy">
+          <template v-if="draft.members.length && !legacy">
             <div class="mode-section">
               <div class="bar">
                 <strong>{{ text('mode') }}</strong>
@@ -589,8 +589,21 @@ function rate(row?: BandwidthMember) {
           </template>
           <HostBandwidthTopology :pool="draft" :snapshot="snapshot" :page="page" data-kit-id="host-bandwidth-members">
             <template v-if="!legacy" #toolbar>
-              <div class="bar graph-actions">
-                <a-input v-if="draft.members.length > 5 || query" v-model:value="query" class="grow" allow-clear
+              <div :class="draft.members.length ? 'bar graph-actions' : 'empty-members'">
+                <template v-if="!draft.members.length">
+                  <div class="empty-map">
+                    <div class="empty-gateway">
+                      <Globe :size="22" aria-hidden="true" />
+                      <span>{{ text('total') }}</span><b>{{ snapshot.total_mbps }}</b><span>Mbps</span>
+                    </div>
+                    <div class="empty-branches" aria-hidden="true">
+                      <span v-for="i in 3" :key="i"><Server :size="20" /></span>
+                    </div>
+                  </div>
+                  <h3>{{ text('emptyTitle') }}</h3>
+                  <p>{{ text('empty') }}</p>
+                </template>
+                <a-input v-else-if="draft.members.length > 5 || query" v-model:value="query" class="grow" allow-clear
                   :placeholder="text('search')" :aria-label="text('search')" :disabled="!!confirmation">
                   <template #prefix><Search :size="14" /></template>
                 </a-input>
@@ -683,30 +696,14 @@ function rate(row?: BandwidthMember) {
               <EdoPagination :current="pagination.current" :page-size="pagination.pageSize" :total="filtered.length" :disabled="!!confirmation" @change="(current,pageSize) => changePage({ current, pageSize })" />
             </template>
           </HostBandwidthTopology>
-          <small v-if="snapshot.sampled_at">{{ text('sampledAt') }} {{ formatDateTime(snapshot.sampled_at, locale) }}</small>
-          <details v-if="!legacy">
+          <small v-if="draft.members.length && snapshot.sampled_at">{{ text('sampledAt') }} {{ formatDateTime(snapshot.sampled_at, locale) }}</small>
+          <details v-if="draft.members.length && !legacy">
             <summary>{{ text('bypass') }}</summary>
             <small>{{ text('cidrHelp') }}</small>
             <small>{{ text('defaults') }} {{ bypass.join(locale.startsWith('zh') ? '、' : ', ') || text('detectFirst') }}</small>
             <label>{{ text('cidrs') }}<a-textarea v-model:value="networks" :rows="2" :disabled="topologyLocked || !limited" :placeholder="text('cidrPlaceholder')" /></label>
           </details>
         </template>
-        <div v-else-if="!legacy" class="empty-members">
-          <div class="empty-map">
-            <div class="empty-gateway">
-              <Globe :size="22" aria-hidden="true" />
-              <span>{{ text('total') }}</span><b>{{ snapshot.total_mbps }}</b><span>Mbps</span>
-            </div>
-            <div class="empty-branches" aria-hidden="true">
-              <span v-for="i in 3" :key="i"><Server :size="20" /></span>
-            </div>
-          </div>
-          <h3>{{ text('emptyTitle') }}</h3>
-          <p>{{ text('empty') }}</p>
-          <a-button data-kit-id="host-bandwidth-add" type="primary" :disabled="!canAssign" @click="assign">
-            <Plus :size="15" aria-hidden="true" />{{ text('goAssign') }}
-          </a-button>
-        </div>
       </template>
     </div>
     <template v-if="creating || editing || modified || active || removing || legacy || confirmation || saveError || mustReload" #footer>
