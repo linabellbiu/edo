@@ -29,7 +29,9 @@ var (
 	ErrBandwidthTopology    = errors.New("更换模式、主机、网卡或放行网段前，请先停用策略并等待清理完成")
 	ErrBandwidthProbe       = errors.New("无法核验主机，请检查连接、网卡选择和系统支持后重试")
 	ErrBandwidthExisting    = errors.New("检测到其他流控规则，已保留原配置，请先核对限速主机")
-	ErrBandwidthExecutor    = errors.New("带宽执行器未就绪，请检查主机上的服务后重试")
+	ErrBandwidthSSH         = errors.New("请先为所选主机配置并验证 SSH 连接")
+	ErrBandwidthIdentity    = errors.New("SSH 目标与部署主机不一致，请核对连接地址")
+	errBandwidthLegacy      = errors.New("请先在旧版本中停用这条带宽策略，确认撤销后再升级")
 	ErrBandwidthTools       = errors.New("限速主机缺少必要工具或管理权限，请检查后重试")
 	ErrBandwidthPermission  = errors.New("带宽管理授权已失效，请重新核对权限")
 	ErrBandwidthUnavailable = errors.New("暂时无法处理带宽策略，请稍后重试")
@@ -155,26 +157,18 @@ func bandwidthHosts(db *gorm.DB) *gorm.DB {
 	)`, model.BuiltinLocalHostID, model.HostModeLocal, model.HostModeSSH, model.HostCapabilitySSH)
 }
 
-func usesBandwidthExecutor(h model.Host) bool {
-	return h.Mode == model.HostModeLocal && h.ID == model.BuiltinLocalHostID && h.IsBuiltin
-}
-
-func bandwidthPin(h model.Host) string {
-	if usesBandwidthExecutor(h) {
-		return "executor:" + h.ID
-	}
-	return h.SSHHostKeyFingerprint
-}
+// 列表仅查询是否已有经验证的连接，不加载凭据内容。
+const bandwidthListColumns = "uuid, name, mode, is_builtin, department_id, CASE WHEN ssh_credential_ciphertext <> '' THEN ssh_host_key_fingerprint ELSE '' END AS ssh_host_key_fingerprint"
 
 func bandwidthChoice(h model.Host, primary string) BandwidthCandidate {
-	return BandwidthCandidate{ID: h.ID, Name: h.Name, PrimaryID: primary, SetupRequired: usesBandwidthExecutor(h) && !bandwidthExecutorAvailable()}
+	return BandwidthCandidate{ID: h.ID, Name: h.Name, PrimaryID: primary, SetupRequired: h.SSHHostKeyFingerprint == ""}
 }
 
 // BandwidthHosts 与策略详情共用管理范围。未完整授权的组不能泄露受保护主机标识。
 func (s *Service) BandwidthHosts(ctx context.Context) ([]BandwidthCandidate, error) {
 	db := s.db.WithContext(ctx)
 	var hosts []model.Host
-	if err := bandwidthHosts(db).Select("uuid, name, mode, is_builtin, department_id").Order("name, uuid").Find(&hosts).Error; err != nil {
+	if err := bandwidthHosts(db).Select(bandwidthListColumns).Order("name, uuid").Find(&hosts).Error; err != nil {
 		return nil, bandwidthError(ctx, "", "host_bandwidth_list", err)
 	}
 	out := make([]BandwidthCandidate, 0, len(hosts))
@@ -222,11 +216,11 @@ func bandwidthTargets(db *gorm.DB, ids []string, lock bool) (map[string]model.Ho
 	result := make(map[string]model.Host, len(hosts))
 	pins := map[string]bool{}
 	for _, h := range hosts {
-		if h.DepartmentID != hosts[0].DepartmentID || pins[bandwidthPin(h)] {
+		if h.DepartmentID != hosts[0].DepartmentID || pins[h.SSHHostKeyFingerprint] {
 			return nil, ErrBandwidthTarget
 		}
 		result[h.ID] = h
-		pins[bandwidthPin(h)] = true
+		pins[h.SSHHostKeyFingerprint] = true
 	}
 	return result, nil
 }
@@ -288,7 +282,7 @@ func (s *Service) readBandwidthView(ctx context.Context, id string) (*BandwidthV
 	var candidates []model.Host
 	if err = bandwidthHosts(db).Where("department_id = ?", hosts[id].DepartmentID).
 		Where("NOT EXISTS (SELECT 1 FROM host_bandwidth_bindings b WHERE b.primary_id <> ? AND (b.host_id = hosts.uuid OR b.fingerprint = hosts.ssh_host_key_fingerprint))", primary).
-		Select("uuid, name, mode, is_builtin").Order("name,uuid").Find(&candidates).Error; err != nil {
+		Select(bandwidthListColumns).Order("name,uuid").Find(&candidates).Error; err != nil {
 		return nil, err
 	}
 	visible := map[string]bool{}
@@ -323,8 +317,12 @@ func bandwidthError(ctx context.Context, id, operation string, err error) error 
 		return ErrBandwidthOccupied
 	case errors.Is(err, errBandwidthConflict):
 		return ErrBandwidthExisting
-	case errors.Is(err, ErrBandwidthExecutor):
-		return ErrBandwidthExecutor
+	case errors.Is(err, ErrBandwidthSSH):
+		return ErrBandwidthSSH
+	case errors.Is(err, ErrBandwidthIdentity):
+		return ErrBandwidthIdentity
+	case errors.Is(err, errBandwidthLegacy):
+		return errBandwidthLegacy
 	case errors.Is(err, errBandwidthPrerequisite):
 		return ErrBandwidthTools
 	}
@@ -401,7 +399,11 @@ func (s *Service) SaveBandwidth(ctx context.Context, actor, primary string, in B
 		} else {
 			bindings := make([]model.HostBandwidthBinding, 0, len(hosts))
 			for _, id := range ids {
-				bindings = append(bindings, model.HostBandwidthBinding{HostID: id, PrimaryID: primary, Fingerprint: bandwidthPin(hosts[id])})
+				h := hosts[id]
+				if h.SSHHostKeyFingerprint == "" || h.SSHCredentialCiphertext == "" {
+					return ErrBandwidthSSH
+				}
+				bindings = append(bindings, model.HostBandwidthBinding{HostID: id, PrimaryID: primary, Fingerprint: h.SSHHostKeyFingerprint})
 			}
 			var occupied int64
 			if err = tx.Model(&model.HostBandwidthBinding{}).Where("host_id IN ?", ids).Count(&occupied).Error; err != nil {
@@ -464,16 +466,10 @@ func (s *Service) bandwidthRemote(ctx context.Context, h model.Host, op bandwidt
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	run := s.bandwidthRun
-	var result bandwidthResult
-	var err error
-	switch {
-	case run != nil:
-		result, err = run(ctx, h, op)
-	case usesBandwidthExecutor(h):
-		result, err = runBandwidthExecutor(ctx, op)
-	default:
-		result, err = s.runBandwidthSSH(ctx, h, op)
+	if run == nil {
+		run = s.runBandwidthSSH
 	}
+	result, err := run(ctx, h, op)
 	if err != nil {
 		slog.WarnContext(ctx, "执行主机带宽操作失败", "operation", "host_bandwidth_"+op.Action, "host_id", h.ID, "err", err)
 	}

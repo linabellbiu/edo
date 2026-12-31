@@ -5,6 +5,7 @@ import { Modal, message } from 'ant-design-vue'
 import {
   Boxes,
   CheckCircle2,
+  ChevronDown,
   CircleOff,
   ArrowUpRight,
   Link2,
@@ -22,6 +23,7 @@ import {
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 
+import '@/styles/kubernetes-workspace.css'
 import client from '@/api/client'
 import { refreshHostTopologies } from '@/api/kubernetesTopology'
 import HostRuntimeDot from '@/components/HostRuntimeDot.vue'
@@ -102,11 +104,13 @@ const projectHostID = ref('')
 const projectHost = computed(() => hosts.value.find(host => host.id === projectHostID.value))
 const canAssignProjects = computed(() => ['cluster.update', 'project.resource.read', 'project.resource.assign'].every(code => auth.canAny([code])))
 const bandwidthOpen = ref(false)
+const bandwidthDrawer = ref<InstanceType<typeof HostBandwidthDrawer>>()
 const canManageBandwidth = computed(() => ['cluster.read', 'cluster.update', 'cluster.execute'].every(code => auth.canAny([code])))
 watch(relationClusterID, () => { relationError.value = '' })
 const selectedID = ref('')
 const selectedGroupKey = ref<HostGroupKey>('all')
 const groupQuery = ref('')
+const groupsOpen = ref(false)
 const expandedGroupKeys = ref<string[]>([])
 const searchQuery = ref('')
 const statusFilter = ref<HostStatusFilter>('all')
@@ -277,7 +281,7 @@ const groupTitle = computed(() => {
 const groupHostOptions = computed(() => hosts.value.map(host => ({
   value: host.id,
   label: host.name,
-  location: host.is_builtin ? '本地' : `${host.address}:${host.ssh_port}`,
+  location: hostAddress(host),
   capabilities: host.capabilities.map(item => capabilityName(item.kind)).join(' + ') || '未配置能力',
   isActive: host.is_active,
 })))
@@ -476,6 +480,24 @@ function create() {
 
 async function hostSaved() {
   await refresh()
+  await bandwidthDrawer.value?.refresh()
+}
+
+function configureBandwidthSSH(id: string) {
+  if (!bandwidthOpen.value || !canManageBandwidth.value || auth.authorizationState !== 'ready') return
+  const host = hosts.value.find(row => row.id === id && row.is_active)
+  if (!host || hostLoadError.value) {
+    message.error('请刷新主机列表后重试')
+    return
+  }
+  edit(host)
+}
+
+function hostAddress(host: InfrastructureHost) {
+  if (host.is_builtin && !host.credential_configured) return host.address || '本地'
+  if (!host.address) return '—'
+  const address = host.address.includes(':') ? `[${host.address}]` : host.address
+  return `${address}:${host.ssh_port}`
 }
 
 function provisionContext() {
@@ -853,24 +875,43 @@ onBeforeUnmount(() => {
   <section class="host-page">
     <ClusterInventory v-if="activeWorkspace === 'clusters'" ref="clusterInventory" :clusters="clusters" :hosts="hosts" :loading="loading" :refreshing="refreshingInventory" :error="clusterLoadError" :host-error="hostLoadError" @refresh="manual => manual ? refreshFromToolbar() : refresh()" @provision="clusterProvisionOpen = true" />
 
-    <div v-else class="host-workspace vben-card">
-      <aside v-if="canReadGroups" class="host-group-tree" aria-label="主机组">
-        <header><strong>主机组</strong><a-button data-kit-id="host-group-create" v-if="auth.canAny(['deployment.create'])" type="text" aria-label="新建主机组" @click="createGroup()"><Plus :size="15" /></a-button></header>
-        <a-input v-model:value="groupQuery" allow-clear placeholder="搜索主机组" aria-label="搜索主机组" />
-        <button type="button" class="all-hosts" :class="{ active: selectedGroupKey === 'all' }" @click="selectGroup('all')"><Server :size="15" />全部主机<span>{{ hosts.length }}</span></button>
-        <a-alert v-if="environmentLoadError" type="error" message="主机组加载失败" />
-        <a-tree v-else block-node :show-line="false" :tree-data="groupTree" :selected-keys="[selectedGroupKey]" :expanded-keys="expandedGroups" :auto-expand-parent="false" @select="selectGroupNode" @expand="expandedGroupKeys = $event.map(String)">
-          <template #title="{ key, title }">
-            <span class="host-group-node"><Folder :size="15" aria-hidden="true"/><span :title="title">{{ title }}</span>
-              <small v-if="key === ungroupedGroupKey" class="host-group-count">{{ hostLoadError ? '—' : ungroupedHostCount }}</small>
-              <a-button v-if="key !== ungroupedGroupKey && auth.canAny(['deployment.create'])" type="text" size="small" :aria-label="`为${title}添加下级主机组`" @click.stop="createGroup(String(key))"><Plus :size="13"/></a-button>
-              <a-dropdown v-if="key !== ungroupedGroupKey && auth.canAny(['deployment.update', 'deployment.delete'])" :trigger="['click']"><a-button type="text" size="small" :aria-label="`${title}主机组操作`" @click.stop><MoreHorizontal :size="14"/></a-button><template #overlay><a-menu @click="groupByID(String(key)) && handleGroupAction(groupByID(String(key))!, String($event.key))"><a-menu-item v-if="auth.canAny(['deployment.update'])" key="details">编辑信息</a-menu-item><a-menu-item v-if="auth.canAny(['deployment.update'])" key="hosts">调整主机</a-menu-item><a-menu-item v-if="auth.canAny(['deployment.delete'])" key="delete" danger>删除主机组</a-menu-item></a-menu></template></a-dropdown>
-            </span>
-          </template>
-        </a-tree>
-        <p v-if="!loading && !environmentLoadError && !groupTree.length" class="muted-text">{{ groupQuery ? '没有匹配的主机组' : '暂无主机组' }}</p>
+    <div v-else class="host-workspace" :class="{ 'scope-workspace': canReadGroups }">
+      <aside v-if="canReadGroups" class="host-group-tree scope-sidebar" aria-label="主机组">
+        <header class="scope-heading">
+          <h3>主机组</h3>
+          <button type="button" class="scope-toggle" :aria-expanded="groupsOpen" aria-controls="host-group-options" @click="groupsOpen = !groupsOpen">
+            <span class="edo-meta"><span :title="selectedGroupTitle">{{ selectedGroupTitle }}</span></span>
+            <ChevronDown aria-hidden="true" :size="14" :class="{ expanded: groupsOpen }" />
+          </button>
+          <a-button data-kit-id="host-group-create" v-if="auth.canAny(['deployment.create'])" class="group-create" type="text" size="small" aria-label="新建主机组" @click="createGroup()"><Plus :size="15" /></a-button>
+        </header>
+        <div id="host-group-options" class="scope-options" :class="{ 'is-open': groupsOpen }">
+          <a-input v-model:value="groupQuery" allow-clear placeholder="搜索主机组" aria-label="搜索主机组">
+            <template #prefix><Search aria-hidden="true" :size="14" /></template>
+          </a-input>
+          <div class="scope-scroll">
+            <button type="button" class="all-hosts" :class="{ active: selectedGroupKey === 'all' }" :aria-pressed="selectedGroupKey === 'all'" @click="selectGroup('all')">
+              <span class="host-group-icon"><Server :size="15" aria-hidden="true" /></span>
+              <span class="host-group-name">全部主机</span>
+              <span class="host-group-count">{{ hostLoadError ? '—' : hosts.length }}</span>
+            </button>
+            <a-alert v-if="environmentLoadError" type="error" message="主机组加载失败" />
+            <a-tree v-else block-node :show-line="false" :tree-data="groupTree" :selected-keys="[selectedGroupKey]" :expanded-keys="expandedGroups" :auto-expand-parent="false" @select="selectGroupNode" @expand="expandedGroupKeys = $event.map(String)">
+              <template #title="{ key, title, children }">
+                <span class="host-group-node">
+                  <span v-if="!children?.length" class="host-group-icon"><Folder :size="15" aria-hidden="true" /></span>
+                  <span class="host-group-name" :title="title">{{ title }}</span>
+                  <small v-if="key === ungroupedGroupKey" class="host-group-count">{{ hostLoadError ? '—' : ungroupedHostCount }}</small>
+                  <a-button v-if="key !== ungroupedGroupKey && auth.canAny(['deployment.create'])" type="text" size="small" :aria-label="`为${title}添加下级主机组`" @click.stop="createGroup(String(key))"><Plus :size="13" /></a-button>
+                  <a-dropdown v-if="key !== ungroupedGroupKey && auth.canAny(['deployment.update', 'deployment.delete'])" :trigger="['click']"><a-button type="text" size="small" :aria-label="`${title}主机组操作`" @click.stop><MoreHorizontal :size="14"/></a-button><template #overlay><a-menu @click="groupByID(String(key)) && handleGroupAction(groupByID(String(key))!, String($event.key))"><a-menu-item v-if="auth.canAny(['deployment.update'])" key="details">编辑信息</a-menu-item><a-menu-item v-if="auth.canAny(['deployment.update'])" key="hosts">调整主机</a-menu-item><a-menu-item v-if="auth.canAny(['deployment.delete'])" key="delete" danger>删除主机组</a-menu-item></a-menu></template></a-dropdown>
+                </span>
+              </template>
+            </a-tree>
+            <p v-if="!loading && !environmentLoadError && !groupTree.length">{{ groupQuery ? '没有匹配的主机组' : '暂无主机组' }}</p>
+          </div>
+        </div>
       </aside>
-      <main class="host-table-panel">
+      <main class="host-table-panel vben-card">
         <a-alert v-if="hostLoadError || environmentLoadError || clusterLoadError" class="inventory-error" type="error" show-icon :message="hostLoadError ? '主机列表加载失败' : clusterLoadError ? '集群关联加载失败' : '主机分组加载失败'" :description="hostLoadError || clusterLoadError || environmentLoadError"><template #action><a-button size="small" @click="refresh">重试</a-button></template></a-alert>
         <header class="table-toolbar">
           <div class="table-toolbar-copy">
@@ -930,8 +971,8 @@ onBeforeUnmount(() => {
             </template>
             <template v-else-if="column.key === 'connection'">
               <div class="two-line-cell">
-                <strong>{{ record.is_builtin ? '本地' : `${record.address}:${record.ssh_port}` }}</strong>
-                <small>{{ record.is_builtin ? '当前 EDO 运行环境' : `SSH 用户：${record.ssh_username}` }}</small>
+                <strong>{{ hostAddress(record) }}</strong>
+                <small>{{ record.is_builtin && !record.credential_configured ? '当前 EDO 运行环境' : `SSH 用户：${record.ssh_username}` }}</small>
               </div>
             </template>
             <template v-else-if="column.key === 'resources'">
@@ -1022,13 +1063,13 @@ onBeforeUnmount(() => {
           <h4>{{ t('resourceList.basic') }}</h4>
           <dl class="resource-facts">
             <div class="resource-facts-wide"><dt>系统资源</dt><dd><HostResourceSummary :host="selected" :revision="resourceRevision" /></dd></div>
-            <div><dt>连接地址</dt><dd>{{ selected.is_builtin ? '本地' : selected.address + ':' + selected.ssh_port }}</dd></div>
-            <div><dt>SSH 用户</dt><dd>{{ selected.is_builtin ? '—' : selected.ssh_username }}</dd></div>
-            <div><dt>认证方式</dt><dd>{{ selected.is_builtin ? '本地连接' : selected.ssh_auth_type === 'password' ? 'SSH 密码' : 'SSH 私钥' }}</dd></div>
+            <div><dt>连接地址</dt><dd>{{ hostAddress(selected) }}</dd></div>
+            <div><dt>SSH 用户</dt><dd>{{ selected.ssh_username || '—' }}</dd></div>
+            <div><dt>认证方式</dt><dd>{{ selected.is_builtin && !selected.credential_configured ? '本地连接' : selected.ssh_auth_type === 'password' ? 'SSH 密码' : 'SSH 私钥' }}</dd></div>
             <div><dt>主机架构</dt><dd>{{ selected.architecture ? selected.architecture.toUpperCase() : '尚未检测' }}</dd></div>
             <div><dt>{{ t('resourceList.updated') }}</dt><dd>{{ formatTime(selected.updated_at) }}</dd></div>
             <div><dt>所属主机组</dt><dd>{{ selectedEnvironmentSummary }}</dd></div>
-            <div class="resource-facts-wide"><dt>主机指纹</dt><dd>{{ selected.ssh_host_key_fingerprint || '本地无需 SSH 指纹' }}</dd></div>
+            <div class="resource-facts-wide"><dt>主机指纹</dt><dd>{{ selected.ssh_host_key_fingerprint || '—' }}</dd></div>
           </dl>
         </section>
 
@@ -1065,11 +1106,11 @@ onBeforeUnmount(() => {
     <a-drawer v-model:open="groupDrawerOpen" :title="groupTitle" width="min(620px, 100vw)">
       <a-form layout="vertical">
         <a-form-item v-if="groupMode !== 'hosts'" label="主机组名称" required :extra="'名称全局唯一'">
-          <a-input v-model:value="groupForm.name" maxlength="128" placeholder="例如：上海测试、海外生产" />
+          <a-input v-model:value="groupForm.name" :maxlength="128" placeholder="例如：上海测试、海外生产" />
         </a-form-item>
         <a-form-item v-if="groupMode !== 'hosts'" label="上级主机组"><a-select v-model:value="groupForm.parent_id" show-search option-filter-prop="label" :options="parentGroupOptions" :disabled="groupSaving" /></a-form-item>
         <a-form-item v-if="groupMode !== 'hosts'" label="分组说明">
-          <a-textarea v-model:value="groupForm.description" :rows="3" maxlength="500" placeholder="说明该分组的用途、区域或约束" />
+          <a-textarea v-model:value="groupForm.description" :rows="3" :maxlength="500" placeholder="说明该分组的用途、区域或约束" />
         </a-form-item>
         <a-form-item v-if="groupMode !== 'details'" label="组内主机（可多选）">
           <a-select v-model:value="groupForm.host_ids" mode="multiple" allow-clear placeholder="选择一个或多个主机" :options="groupHostOptions">
@@ -1085,10 +1126,12 @@ onBeforeUnmount(() => {
       </template>
     </a-drawer>
 
-    <HostBandwidthDrawer v-if="bandwidthOpen && canManageBandwidth" :disabled="auth.authorizationState !== 'ready'" @close="bandwidthOpen = false" />
+    <HostBandwidthDrawer v-if="bandwidthOpen && canManageBandwidth" ref="bandwidthDrawer" :disabled="auth.authorizationState !== 'ready'"
+      @configure="configureBandwidthSSH" @close="bandwidthOpen = false" />
     <HostProjectsModal v-if="projectHost?.is_active && canAssignProjects" :key="projectHost.id" :host="projectHost"
       :disabled="auth.authorizationState !== 'ready' || Boolean(hostLoadError)" @close="projectHostID = ''" />
-    <HostDrawer v-model:open="drawerOpen" :host="editingHost" :clusters="clusters" :can-test="auth.canAny(['cluster.execute'])" @saved="hostSaved" />
+    <HostDrawer v-model:open="drawerOpen" :host="editingHost" :clusters="clusters" :can-manage-bandwidth="canManageBandwidth" :configure-bandwidth="bandwidthOpen && canManageBandwidth"
+      :can-test="auth.authorizationState === 'ready' && auth.canAny(['cluster.execute'])" @saved="hostSaved" />
     <KubernetesClusterDrawer v-model:open="clusterCreateOpen" :hosts="hosts" :clusters="clusters" :can-associate="auth.canAny(['cluster.update']) && canReadHosts && !hostLoadError && !clusterLoadError" :can-test="auth.canAny(['cluster.execute'])" @created="clusterCreated" />
     <K3sProvisionDrawer v-model:open="clusterProvisionOpen" :hosts="hosts" @completed="clusterProvisionCompleted" />
     <K3sUninstallDrawer v-model:open="k3sUninstallOpen" :host="k3sUninstallHost" @completed="refresh" />
@@ -1108,11 +1151,12 @@ onBeforeUnmount(() => {
 .host-workflows{display:grid;gap:4px;min-width:0}.host-workflows>a{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.host-workflows>.ant-btn{padding:0;width:fit-content;height:auto}.host-workflow-popover{display:grid;gap:8px;max-width:min(420px,80vw);max-height:280px;overflow:auto;overflow-wrap:anywhere}
 .inventory-error{margin:14px}
 .host-cluster-link{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:0;border:0;background:transparent;color:var(--edo-primary);font-size:12px;cursor:pointer;text-align:left}.host-cluster-link :deep(svg){width:15px;height:15px;flex:none}.host-cluster-link:hover{text-decoration:underline}.associated-cluster{display:flex;align-items:center;gap:12px;width:100%;padding:12px 0;border:0;background:transparent;color:var(--edo-text);cursor:pointer;text-align:left}.associated-cluster>span:nth-child(2){flex:1;min-width:0}.associated-cluster strong,.associated-cluster small{display:block}.associated-cluster small{margin-top:4px;color:var(--edo-muted);font-size:12px;overflow-wrap:anywhere}.associated-cluster:hover strong{color:var(--edo-primary)}.association-empty{margin:0;padding:10px 0}.host-association-summary{display:flex;align-items:center;gap:12px;margin-bottom:24px;padding-bottom:18px;border-bottom:1px solid var(--edo-border)}.host-association-summary strong,.host-association-summary small{display:block}.host-association-summary small{margin-top:4px;color:var(--edo-muted);font-size:12px}.drawer-actions{display:flex;justify-content:flex-end;gap:8px}
-.host-workspace{display:grid;min-height:610px;grid-template-columns:260px minmax(0,1fr);overflow:hidden}.group-panel{display:flex;min-width:0;flex-direction:column;border-right:1px solid var(--edo-border);background:var(--edo-surface-soft)}.group-panel-header{display:flex;height:64px;align-items:center;justify-content:space-between;padding:0 14px;border-bottom:1px solid var(--edo-border)}.group-panel-header strong,.group-panel-header small{display:block}.group-panel-header small{margin-top:2px;color:var(--edo-muted);font-size:12px}.group-list{min-height:0;flex:1;overflow-y:auto;padding:9px}.group-row{position:relative;display:flex;min-height:55px;align-items:center;margin:2px 0;border-radius:9px}.group-row:hover{background:var(--edo-surface)}.group-row.active{background:var(--edo-primary-soft)}.group-row.inactive .group-icon,.group-row.inactive .group-copy{opacity:.62}.group-select{display:grid;min-width:0;flex:1;align-items:center;grid-template-columns:32px minmax(0,1fr) auto;gap:8px;padding:8px 8px;border:0;background:transparent;cursor:pointer;text-align:left}.group-icon{display:grid;width:32px;height:32px;place-items:center;border-radius:9px;color:var(--edo-primary);background:var(--edo-surface)}.group-icon.muted{color:var(--edo-muted)}.group-copy{min-width:0}.group-copy strong,.group-copy small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.group-copy small{margin-top:2px;color:var(--edo-muted);font-size:11px}.group-count{min-width:24px;padding:2px 7px;border-radius:999px;color:var(--edo-muted);background:var(--edo-surface);font-size:11px;text-align:center}.group-more{width:28px;flex:0 0 28px;margin-right:4px;padding:0}.host-table-panel{min-width:0;background:var(--edo-surface)}.table-toolbar{display:grid;min-height:64px;align-items:center;grid-template-columns:auto minmax(360px,1fr) auto;gap:14px;padding:10px 14px;border-bottom:1px solid var(--edo-border)}.table-toolbar-copy strong,.table-toolbar-copy small{display:block;white-space:nowrap}.table-toolbar-copy small{margin-top:2px;color:var(--edo-muted);font-size:11px}.table-filters{display:flex;min-width:0;align-items:center;justify-content:center;gap:10px}.host-search{max-width:320px}.table-actions{display:flex;align-items:center;gap:8px}.host-table :deep(.ant-table-thead>tr>th){font-size:12px}.host-table :deep(.ant-table-cell){vertical-align:middle}.host-name{display:flex;min-width:0;align-items:center;gap:10px;padding:0;border:0;color:var(--edo-text);background:transparent;cursor:pointer;text-align:left}.host-name:hover strong{color:var(--edo-primary)}.host-name strong,.two-line-cell strong,.two-line-cell small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.two-line-cell small{margin-top:2px;color:var(--edo-muted);font-size:11px}.host-icon{display:grid;width:36px;height:36px;flex:0 0 36px;place-items:center;border-radius:10px;color:var(--edo-primary);background:var(--edo-primary-soft)}.host-icon.inactive{color:var(--edo-muted);background:var(--edo-surface-soft)}.group-tags{display:flex;overflow:hidden;flex-wrap:wrap;gap:4px}.group-tags :deep(.ant-tag){max-width:120px;overflow:hidden;margin:0;text-overflow:ellipsis}.muted-text{color:var(--edo-muted)}.capability-icons{display:flex;align-items:center;gap:6px}.capability-icons>span{position:relative;display:grid;width:27px;height:27px;place-items:center;border-radius:8px;color:var(--edo-muted);background:var(--edo-surface-soft)}.capability-icons>span.ready{color:var(--edo-primary)}.capability-icons>span.unreachable{color:#ef5656}.capability-icons>span::after{position:absolute;right:1px;bottom:1px;width:6px;height:6px;border:1px solid var(--edo-surface);border-radius:50%;background:#d99b25;content:''}.capability-icons>span.ready::after{background:#28b66e}.capability-icons>span.unreachable::after{background:#ef5656}.capability-icons :deep(svg){width:16px;height:16px}.drawer-title{display:flex;align-items:center;gap:9px}.detail-summary{padding:0 2px 16px}.detail-summary span,.detail-summary p{color:var(--edo-muted)}.detail-summary p{margin:4px 0 0}.host-facts{display:grid;grid-template-columns:1fr 1fr;gap:12px}.host-facts>div{min-width:0;padding:14px 16px;border:1px solid var(--edo-border);border-radius:10px;background:var(--edo-surface-soft)}.host-facts small,.host-facts strong{display:block}.host-facts small{margin-bottom:5px;color:var(--edo-muted)}.host-facts .fingerprint{grid-column:1/-1}.host-facts code{overflow-wrap:anywhere;color:var(--edo-muted)}.capability-section{margin-top:28px}.capability-section>header h4,.capability-section>header p{margin:0}.capability-section>header p{margin-top:3px;color:var(--edo-muted)}.capability-cards{display:grid;grid-template-columns:1fr;gap:10px;margin-top:14px}.capability-cards article{display:grid;min-height:80px;align-items:center;grid-template-columns:42px minmax(0,1fr) 20px auto;gap:12px;padding:13px;border:1px solid var(--edo-border);border-radius:11px;background:var(--edo-surface-soft)}.runtime-logo{display:grid;width:42px;height:42px;place-items:center;border-radius:11px;background:var(--edo-surface)}.runtime-logo :deep(svg){width:25px;height:25px}.runtime-logo.ssh,.runtime-logo.local_exec{color:var(--edo-muted)}.runtime-logo.docker{color:#2496ed}.runtime-logo.kubernetes{color:#326ce5}.capability-cards article strong,.capability-cards article small{display:block}.capability-cards article small{margin-top:3px;color:var(--edo-muted)}.capability-state{width:18px}.capability-state.ready{color:#28b66e}.capability-state.unchecked{color:#d99b25}.capability-state.unavailable{color:#ef5656}.host-option strong,.host-option small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.host-option small{color:var(--edo-muted);font-size:11px}.field-hint{margin-top:7px;color:var(--edo-muted);font-size:12px}@media(max-width:1100px){.table-toolbar{grid-template-columns:1fr auto}.table-filters{grid-column:1/-1;grid-row:2;justify-content:flex-start}.host-search{max-width:none;flex:1}}@media(max-width:820px){.host-workspace{grid-template-columns:1fr}.group-panel{max-height:250px;border-right:0;border-bottom:1px solid var(--edo-border)}.group-list{max-height:170px}.table-toolbar{grid-template-columns:1fr}.table-filters{grid-column:auto;grid-row:auto;flex-direction:column;align-items:stretch}.table-actions{justify-content:flex-end}.host-facts{grid-template-columns:1fr}.host-facts .fingerprint{grid-column:auto}}@media(max-width:560px){.table-toolbar{padding:10px}.table-actions{justify-content:stretch}.table-actions .ant-btn{flex:1}.capability-cards article{grid-template-columns:38px minmax(0,1fr) 18px}.capability-cards article>.ant-btn{grid-column:2/-1}.host-detail-drawer :deep(.ant-drawer-content-wrapper){width:100%!important}}
+.host-table-panel{min-width:0;overflow:hidden}
+.table-toolbar{display:grid;min-height:64px;align-items:center;grid-template-columns:auto minmax(360px,1fr) auto;gap:14px;padding:10px 14px;border-bottom:1px solid var(--edo-border)}.table-toolbar-copy strong,.table-toolbar-copy small{display:block;white-space:nowrap}.table-toolbar-copy small{margin-top:2px;color:var(--edo-muted);font-size:11px}.table-filters{display:flex;min-width:0;align-items:center;justify-content:center;gap:10px}.host-search{max-width:320px}.table-actions{display:flex;align-items:center;gap:8px}.host-table :deep(.ant-table-thead>tr>th){font-size:12px}.host-table :deep(.ant-table-cell){vertical-align:middle}.host-name{display:flex;min-width:0;align-items:center;gap:10px;padding:0;border:0;color:var(--edo-text);background:transparent;cursor:pointer;text-align:left}.host-name:hover strong{color:var(--edo-primary)}.host-name strong,.two-line-cell strong,.two-line-cell small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.two-line-cell small{margin-top:2px;color:var(--edo-muted);font-size:11px}.host-icon{display:grid;width:36px;height:36px;flex:0 0 36px;place-items:center;border-radius:10px;color:var(--edo-primary);background:var(--edo-primary-soft)}.host-icon.inactive{color:var(--edo-muted);background:var(--edo-surface-soft)}.group-tags{display:flex;overflow:hidden;flex-wrap:wrap;gap:4px}.group-tags :deep(.ant-tag){max-width:120px;overflow:hidden;margin:0;text-overflow:ellipsis}.muted-text{color:var(--edo-muted)}.capability-icons{display:flex;align-items:center;gap:6px}.capability-icons>span{position:relative;display:grid;width:27px;height:27px;place-items:center;border-radius:8px;color:var(--edo-muted);background:var(--edo-surface-soft)}.capability-icons>span.ready{color:var(--edo-primary)}.capability-icons>span.unreachable{color:#ef5656}.capability-icons>span::after{position:absolute;right:1px;bottom:1px;width:6px;height:6px;border:1px solid var(--edo-surface);border-radius:50%;background:#d99b25;content:''}.capability-icons>span.ready::after{background:#28b66e}.capability-icons>span.unreachable::after{background:#ef5656}.capability-icons :deep(svg){width:16px;height:16px}.drawer-title{display:flex;align-items:center;gap:9px}.detail-summary{padding:0 2px 16px}.detail-summary span,.detail-summary p{color:var(--edo-muted)}.detail-summary p{margin:4px 0 0}.host-facts{display:grid;grid-template-columns:1fr 1fr;gap:12px}.host-facts>div{min-width:0;padding:14px 16px;border:1px solid var(--edo-border);border-radius:10px;background:var(--edo-surface-soft)}.host-facts small,.host-facts strong{display:block}.host-facts small{margin-bottom:5px;color:var(--edo-muted)}.host-facts .fingerprint{grid-column:1/-1}.host-facts code{overflow-wrap:anywhere;color:var(--edo-muted)}.capability-section{margin-top:28px}.capability-section>header h4,.capability-section>header p{margin:0}.capability-section>header p{margin-top:3px;color:var(--edo-muted)}.capability-cards{display:grid;grid-template-columns:1fr;gap:10px;margin-top:14px}.capability-cards article{display:grid;min-height:80px;align-items:center;grid-template-columns:42px minmax(0,1fr) 20px auto;gap:12px;padding:13px;border:1px solid var(--edo-border);border-radius:11px;background:var(--edo-surface-soft)}.runtime-logo{display:grid;width:42px;height:42px;place-items:center;border-radius:11px;background:var(--edo-surface)}.runtime-logo :deep(svg){width:25px;height:25px}.runtime-logo.ssh,.runtime-logo.local_exec{color:var(--edo-muted)}.runtime-logo.docker{color:#2496ed}.runtime-logo.kubernetes{color:#326ce5}.capability-cards article strong,.capability-cards article small{display:block}.capability-cards article small{margin-top:3px;color:var(--edo-muted)}.capability-state{width:18px}.capability-state.ready{color:#28b66e}.capability-state.unchecked{color:#d99b25}.capability-state.unavailable{color:#ef5656}.host-option strong,.host-option small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.host-option small{color:var(--edo-muted);font-size:11px}.field-hint{margin-top:7px;color:var(--edo-muted);font-size:12px}@media(max-width:1100px){.table-toolbar{grid-template-columns:1fr auto}.table-filters{grid-column:1/-1;grid-row:2;justify-content:flex-start}.host-search{max-width:none;flex:1}}@media(max-width:820px){.table-toolbar{grid-template-columns:1fr}.table-filters{grid-column:auto;grid-row:auto;flex-direction:column;align-items:stretch}.table-actions{justify-content:flex-end}.host-facts{grid-template-columns:1fr}.host-facts .fingerprint{grid-column:auto}}@media(max-width:560px){.table-toolbar{padding:10px}.table-actions{justify-content:stretch}.table-actions .ant-btn{flex:1}.capability-cards article{grid-template-columns:38px minmax(0,1fr) 18px}.capability-cards article>.ant-btn{grid-column:2/-1}.host-detail-drawer :deep(.ant-drawer-content-wrapper){width:100%!important}}
 .host-option strong em{margin-left:7px;color:var(--edo-muted);font-size:11px;font-style:normal;font-weight:400}
 @media (min-width:821px) and (max-width:1550px){.table-toolbar{grid-template-columns:1fr auto}.table-filters{grid-column:1/-1;grid-row:2;justify-content:flex-start}.host-search{max-width:none;flex:1}}
 
-.host-workspace{display:block;min-height:0}.table-toolbar{grid-template-columns:auto minmax(0,1fr) auto}.table-filters{flex-wrap:wrap;justify-content:flex-start}.host-table :deep(.resource-row-actions .ant-btn-link){border:1px solid var(--edo-border);color:var(--edo-text);padding:0 10px}.capability-section{margin-top:0}.capability-cards{gap:0;margin-top:12px}.capability-cards article{min-height:58px;grid-template-columns:28px minmax(0,1fr) 18px auto;gap:10px;padding:10px 0;border:0;border-bottom:1px solid var(--edo-border);border-radius:0;background:transparent}.runtime-logo{width:28px;height:28px;border-radius:5px}.runtime-logo :deep(svg){width:19px;height:19px}.capability-cards article small{font-size:12px}.two-line-cell small{font-size:12px}.host-icon{width:28px;height:28px;flex-basis:28px;border-radius:5px}
+.table-toolbar{grid-template-columns:auto minmax(0,1fr) auto}.table-filters{flex-wrap:wrap;justify-content:flex-start}.host-table :deep(.resource-row-actions .ant-btn-link){border:1px solid var(--edo-border);color:var(--edo-text);padding:0 10px}.capability-section{margin-top:0}.capability-cards{gap:0;margin-top:12px}.capability-cards article{min-height:58px;grid-template-columns:28px minmax(0,1fr) 18px auto;gap:10px;padding:10px 0;border:0;border-bottom:1px solid var(--edo-border);border-radius:0;background:transparent}.runtime-logo{width:28px;height:28px;border-radius:5px}.runtime-logo :deep(svg){width:19px;height:19px}.capability-cards article small{font-size:12px}.two-line-cell small{font-size:12px}.host-icon{width:28px;height:28px;flex-basis:28px;border-radius:5px}
 @media(max-width:1100px){.table-toolbar{grid-template-columns:1fr auto}.table-filters{grid-column:1/-1;grid-row:2}}@media(max-width:640px){.table-toolbar{grid-template-columns:1fr}.table-actions{flex-wrap:wrap}.table-filters{grid-column:auto;grid-row:auto}}
 </style>
 
@@ -1123,10 +1167,6 @@ onBeforeUnmount(() => {
 :global([data-theme="dark"] .host-page){--host-link:#a5b7ff}
 .host-page .host-cluster-link{color:var(--host-link)}
 .host-page :deep(.host-node-roles .ant-tag-processing){color:var(--host-link)}
-.host-group-filter{display:flex;min-width:150px;max-width:100%;align-items:center}
-.host-group-filter select{min-height:32px;max-width:100%;padding:4px 28px 4px 10px;border:1px solid var(--edo-border);border-radius:6px;background:var(--edo-surface);color:var(--edo-text);font:inherit;font-size:13px}
-.host-group-filter select{width:100%}
-.host-group-filter select:focus-visible{outline:2px solid var(--edo-primary);outline-offset:2px}
 .host-table :deep(.ant-table-thead>tr>th){background:var(--edo-surface-soft);color:var(--edo-text);border-right:1px solid var(--edo-border)}
 .host-table :deep(.ant-table-tbody>tr>td){border-right:1px solid var(--edo-border)}
 .host-table :deep(.ant-table-tbody>tr:last-child>td){border-bottom:1px solid var(--edo-border)}
@@ -1149,18 +1189,48 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .host-workflows{display:grid;gap:4px;min-width:0}.host-workflows>a{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.host-workflows>.ant-btn{padding:0;width:fit-content;height:auto}.host-workflow-popover{display:grid;gap:8px;max-width:min(420px,80vw);max-height:280px;overflow:auto;overflow-wrap:anywhere}
-.host-workspace:has(.host-group-tree){display:grid;grid-template-columns:250px minmax(0,1fr)}
-.host-group-tree{min-width:0;padding:12px;border-right:1px solid var(--edo-border);background:var(--edo-surface)}
-.host-group-tree>header{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
-.host-group-tree>p{padding:12px 4px}.host-group-tree :deep(.ant-tree){margin-top:8px;background:transparent;color:var(--edo-text)}
-.host-group-tree :deep(.ant-tree-node-content-wrapper){min-width:0;padding:2px 4px}
-.host-group-tree :deep(.ant-tree-treenode:not([aria-hidden="true"])){width:100%;align-items:center}
-.host-group-tree :deep(.ant-tree-title){display:block}.host-group-tree :deep(.ant-tree-node-selected){background:var(--edo-primary-soft)!important;color:var(--edo-primary)}
-.host-group-node{display:flex;min-width:0;align-items:center;gap:6px}.host-group-node>svg{flex-shrink:0}.host-group-node>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.host-group-count{flex-shrink:0;margin-left:auto;color:var(--edo-muted);font-size:12px;font-variant-numeric:tabular-nums}
-.host-group-node :deep(.ant-btn){padding:0 3px;flex-shrink:0}.all-hosts{display:flex;align-items:center;gap:8px;width:100%;margin-top:12px;padding:8px;border:0;border-radius:4px;background:transparent;color:var(--edo-text);text-align:left;cursor:pointer}.all-hosts span{margin-left:auto;color:var(--edo-muted)}.all-hosts.active,.all-hosts:hover{background:var(--edo-primary-soft);color:var(--edo-primary)}.all-hosts:focus-visible{outline:2px solid var(--edo-primary);outline-offset:2px}
-@media(max-width:1000px){.host-workspace:has(.host-group-tree){grid-template-columns:210px minmax(0,1fr)}}
-@media(max-width:720px){.host-workspace:has(.host-group-tree){grid-template-columns:1fr}.host-group-tree{border-right:0;border-bottom:1px solid var(--edo-border);max-height:280px;overflow:auto}}
+.host-group-tree .group-create { margin-left: auto; }
+.host-group-tree :deep(.ant-btn) {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  overflow: hidden;
+  padding: 0;
+  border-radius: var(--scope-row-radius);
+  color: var(--kube-muted);
+}
+.host-group-tree :deep(.ant-btn:hover) { background: var(--kube-hover); color: var(--kube-link); }
+.host-group-tree .scope-scroll > p { margin: 0; padding: 8px 0; color: var(--kube-muted); font-size: 12px; }
+.host-group-tree :deep(.ant-tree) { background: transparent; color: inherit; }
+.host-group-tree :deep(.ant-tree-treenode:not([aria-hidden="true"])), .all-hosts {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: var(--scope-row-height);
+  padding: var(--scope-row-padding);
+  border: 0;
+  border-radius: var(--scope-row-radius);
+  background: transparent;
+  color: var(--kube-text);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+}
+.host-group-tree :deep(.ant-tree-treenode:hover), .all-hosts:hover { background: var(--kube-hover); }
+.host-group-tree :deep(.ant-tree-treenode.ant-tree-treenode-selected), .all-hosts.active { background: var(--kube-selected); color: var(--kube-link); }
+.host-group-tree :deep(.ant-tree-switcher) { width: 24px; line-height: 28px; margin-right: 6px; color: inherit; }
+.host-group-tree :deep(.ant-tree-switcher-noop) { display: none; }
+.host-group-tree :deep(.ant-tree-indent) { max-width: 35%; overflow: hidden; }
+.host-group-tree :deep(.ant-tree-indent-unit) { width: 16px; }
+.host-group-tree :deep(.ant-tree-node-content-wrapper) { flex: 1; min-width: 0; padding: 0; background: transparent !important; color: inherit; }
+.host-group-tree :deep(.ant-tree-title) { display: block; }
+.host-group-node, .all-hosts { display: flex; min-width: 0; align-items: center; cursor: pointer; }
+.host-group-icon { display: grid; place-items: center; flex: 0 0 24px; min-height: 28px; margin-right: 6px; }
+.host-group-name { flex: 1; min-width: 0; padding: 0 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.host-group-count { margin-left: auto; color: var(--kube-muted); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
+.all-hosts:focus-visible, .host-group-tree :deep(.ant-tree-treenode:focus-within) { outline: 2px solid var(--kube-focus); outline-offset: -2px; }
 </style>
 
 <style scoped>

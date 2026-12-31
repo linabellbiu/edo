@@ -108,6 +108,11 @@ func newBandwidthFixture(t *testing.T) *bandwidthFixture {
 	}
 	f.ctx = database.WithDepartmentScope(t.Context(), database.DepartmentScope{DepartmentID: f.actor.DepartmentID, UserID: f.actor.ID, AllDepartments: true})
 	f.s = NewService(f.db, nil, nil, nil)
+	if err := f.db.Model(&model.Host{}).Where("uuid = ?", model.BuiltinLocalHostID).Updates(map[string]any{
+		"ssh_host_key_fingerprint": "pin-deployment", "ssh_credential_ciphertext": "fixture",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
 	for _, id := range []string{"primary", "other-a", "other-b", "spare"} {
 		h := model.Host{ID: id, Name: id, DepartmentID: f.actor.DepartmentID, Mode: model.HostModeSSH, SSHHostKeyFingerprint: "pin-" + id, SSHCredentialCiphertext: "fixture", IsActive: true}
 		if err := f.db.Create(&h).Error; err != nil {

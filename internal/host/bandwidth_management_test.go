@@ -16,6 +16,30 @@ func fixedLimit(mbps int) BandwidthInput {
 	return BandwidthInput{Mode: bandwidthFixed, Enabled: true, TotalMbps: mbps}
 }
 
+func TestBandwidthSSHSetupAndLegacyGuard(t *testing.T) {
+	f := newBandwidthFixture(t)
+	id := model.BuiltinLocalHostID
+	if err := f.db.Model(&model.Host{}).Where("uuid = ?", id).Updates(map[string]any{
+		"ssh_host_key_fingerprint": "", "ssh_credential_ciphertext": "",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	hosts, err := f.s.BandwidthHosts(f.ctx)
+	if err != nil || !slices.ContainsFunc(hosts, func(h BandwidthCandidate) bool { return h.ID == id && h.SetupRequired }) {
+		t.Fatal("未配置的主机仍须可见并提示配置 SSH", err)
+	}
+	if _, err := f.s.SaveBandwidth(f.ctx, f.actor.ID, id, fixedLimit(3)); !errors.Is(err, ErrBandwidthSSH) || len(f.calls) > 0 {
+		t.Fatal("缺少 SSH 不得下发规则", err)
+	}
+	if err := f.db.Create(&model.HostBandwidthBinding{HostID: id, PrimaryID: id, Fingerprint: "executor:" + id}).Error; err != nil {
+		t.Fatal(err)
+	}
+	row := model.HostBandwidthPolicy{PrimaryID: id, ActorID: f.actor.ID, DepartmentID: f.actor.DepartmentID}
+	if _, err = f.s.authorizeBandwidth(f.db.WithContext(f.ctx), row, []string{id}); !errors.Is(err, errBandwidthLegacy) {
+		t.Fatal("不能接管旧策略", err)
+	}
+}
+
 func TestBandwidthManualValidation(t *testing.T) {
 	for _, rate := range []int{1, 20, 100000} {
 		in := fixedLimit(rate)
@@ -52,7 +76,7 @@ func TestBandwidthManualLimitRoundTrip(t *testing.T) {
 				}
 				ops = append(ops, fmt.Sprintf("%s/%d", op.Action, op.Kbps))
 				if offline {
-					return bandwidthResult{}, ErrBandwidthExecutor
+					return bandwidthResult{}, ErrBandwidthSSH
 				}
 				return bandwidthResult{Interface: "ens5", Identity: "net-" + id}, nil
 			}

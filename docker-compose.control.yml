@@ -13,5 +13,4 @@ services:
         required: false
     volumes: !override
       - ./data:/app/data
-      - edo-bandwidth:/run/edo-bandwidth:ro
       - ${EDO_DEPLOY_HOST_DIRECTORY:-${HOME}/edo/deply}:/app/data/edo/deply

@@ -103,9 +103,13 @@ func run(args []string, read reader, invoke func([]string) error) error {
 	if err != nil {
 		return err
 	}
-	routes, err := hostRoutes(read)
+	rows, err := hostRoutes(read)
 	if err != nil {
 		return err
+	}
+	routes := filterRoutes(rows)
+	if len(routes) == 0 {
+		return errors.New("未找到本机非默认 IPv4 路由，无法安全选择子网")
 	}
 	networks, err := dockerNetworks(read, endpoint)
 	if err != nil {
@@ -128,10 +132,11 @@ func run(args []string, read reader, invoke func([]string) error) error {
 	for _, line := range report {
 		fmt.Fprintln(os.Stderr, line)
 	}
-	if len(overrides) > 0 {
-		data, err := json.Marshal(map[string]any{"networks": overrides})
+	changes := composeOverrides(cfg, overrides, func() string { return detectHostAddress(rows, networks) })
+	if len(changes) > 0 {
+		data, err := json.Marshal(changes)
 		if err != nil {
-			return fmt.Errorf("生成 Compose 网络配置失败：%w", err)
+			return fmt.Errorf("生成 Compose 临时配置失败：%w", err)
 		}
 		dir, err := os.MkdirTemp("", "edo-net-")
 		if err != nil {
@@ -140,7 +145,7 @@ func run(args []string, read reader, invoke func([]string) error) error {
 		defer os.RemoveAll(dir)
 		file := filepath.Join(dir, "networks.json")
 		if err := os.WriteFile(file, data, 0600); err != nil {
-			return fmt.Errorf("写入网络配置失败：%w", err)
+			return fmt.Errorf("写入 Compose 临时配置失败：%w", err)
 		}
 		base = append(base, "-f", file)
 	}

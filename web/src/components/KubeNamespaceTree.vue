@@ -54,10 +54,10 @@ function refreshNamespaces(id:string) {
 </script>
 
 <template>
-  <aside class="kube-namespace-tree" :class="{'is-disabled':disabled}" :aria-label="t(namespaceEnabled?'k8s.clusterNamespace':'k8s.cluster')">
+  <aside class="kube-namespace-tree scope-sidebar" :class="{'is-disabled':disabled}" :aria-label="t(namespaceEnabled?'k8s.clusterNamespace':'k8s.cluster')">
     <div class="scope-heading"><h3>{{ t(namespaceEnabled?'k8s.clusterNamespace':'k8s.cluster') }}</h3><button type="button" class="scope-toggle" :aria-expanded="mobileOpen" aria-controls="kube-scope-options" :disabled="disabled" @click="mobileOpen=!mobileOpen"><span class="edo-meta"><span>{{ selectionSummary }}</span><small v-if="namespaceEnabled&&chosen.length<=1" class="edo-tag">{{ t(all?'k8s.allNamespaces':'k8s.namespaceSelected',{count:selectionOf(cluster).length}) }}</small></span><ChevronDown aria-hidden="true" :size="14" :class="{expanded:mobileOpen}" /></button></div><div id="kube-scope-options" class="scope-options" :class="{'is-open':mobileOpen}">
     <a-input v-model:value="search" :disabled="disabled" allow-clear :placeholder="t(namespaceEnabled?'k8s.namespaceSearch':'k8s.clusterSearch')" :aria-label="t(namespaceEnabled?'k8s.namespaceSearch':'k8s.clusterSearch')"><template #prefix><Search aria-hidden="true" :size="14" /></template></a-input>
-    <div class="namespace-tree-scroll">
+    <div class="namespace-tree-scroll scope-scroll">
       <section v-for="item in visibleClusters" :key="item.id" class="namespace-tree-branch" :class="{active:chosen.includes(item.id)}">
         <div class="namespace-cluster-row" :class="{'cluster-only':!namespaceEnabled,selected:!namespaceEnabled&&chosen.includes(item.id),'is-disabled':disabled||!item.is_active}">
           <button v-if="namespaceEnabled" type="button" class="namespace-expander" :aria-expanded="expanded===item.id" :aria-label="t(expanded===item.id?'k8s.collapseCluster':'k8s.expandCluster',{name:item.name})" :disabled="disabled||!item.is_active" @click="toggleExpanded(item.id)"><ChevronDown aria-hidden="true" v-if="expanded===item.id" :size="14"/><ChevronRight aria-hidden="true" v-else :size="14"/></button>
@@ -82,13 +82,8 @@ function refreshNamespaces(id:string) {
 </template>
 
 <style scoped>
-.kube-namespace-tree{display:flex;flex-direction:column;gap:10px;min-width:0;align-self:start;padding:12px;border:1px solid var(--kube-border);border-radius:12px;background:var(--kube-surface);color:var(--kube-text);position:sticky;top:104px;max-height:calc(100dvh - 132px)}
-h3{margin:0;font-size:13px;font-weight:600;color:var(--kube-text)}
-.scope-heading{display:flex;align-items:center;gap:8px;min-height:28px;padding-bottom:8px;border-bottom:1px solid var(--kube-border)}
-.scope-options{display:flex;flex-direction:column;gap:10px;min-height:0;flex:1}.scope-toggle{display:none}
-.namespace-tree-scroll{overflow:auto;min-height:100px;scrollbar-width:thin;flex:1;scroll-padding:6px}
-.namespace-cluster-row{display:flex;align-items:center;gap:6px;min-height:36px;border-radius:4px;padding:2px 3px}
-.namespace-cluster-row.cluster-only{padding:4px 7px}
+.namespace-cluster-row{display:flex;align-items:center;gap:6px;min-height:var(--scope-row-height);border-radius:var(--scope-row-radius);padding:2px 3px}
+.namespace-cluster-row.cluster-only{padding:var(--scope-row-padding)}
 .namespace-tree-branch.active>.namespace-cluster-row:not(.is-disabled){background:var(--kube-selected)}
 .namespace-cluster-row.cluster-only.selected:not(.is-disabled){background:var(--kube-selected)}
 .namespace-cluster-checkbox{display:grid;place-items:center;width:24px;min-height:28px;flex-shrink:0;border-radius:3px;cursor:pointer}
@@ -119,6 +114,5 @@ h3{margin:0;font-size:13px;font-weight:600;color:var(--kube-text)}
 .namespace-selection-hint{margin:0;border-top:1px solid var(--kube-border);padding-top:8px;font-size:12px;color:var(--kube-muted)}
 .namespace-empty,.namespace-error{font-size:12px;color:var(--kube-muted);overflow-wrap:anywhere;padding:8px 0;margin:0;line-height:1.6}
 .namespace-error{color:var(--kube-danger)}
-@media(max-width:1000px){.kube-namespace-tree{position:static;max-height:280px}.namespace-tree-scroll{max-height:180px;min-height:0}.scope-heading{flex-wrap:wrap}.scope-toggle{display:flex;align-items:center;justify-content:space-between;flex:1;gap:8px;min-height:28px;min-width:160px;padding:3px 5px;border:1px solid var(--kube-border);border-radius:4px;background:var(--kube-surface-soft);color:var(--kube-text);font:inherit;font-size:12px;text-align:right;cursor:pointer}.scope-toggle>span>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.scope-toggle small{font:inherit;color:var(--kube-muted)}.scope-toggle svg{flex-shrink:0;transition:transform .12s}.scope-toggle svg.expanded{transform:rotate(180deg)}.scope-options:not(.is-open){display:none}}
-@media(prefers-reduced-motion:reduce){.scope-toggle svg{transition:none}.namespace-refresh .is-spinning{animation:none}}
+@media(prefers-reduced-motion:reduce){.namespace-refresh .is-spinning{animation:none}}
 </style>

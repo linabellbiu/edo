@@ -21,9 +21,10 @@ type route struct {
 	dev    string
 	prefix netip.Prefix
 	kind   string
+	source string
 }
 
-func hostRoutes(read reader) ([]netip.Prefix, error) {
+func hostRoutes(read reader) ([]route, error) {
 	var rows []route
 	var err error
 	switch runtime.GOOS {
@@ -53,11 +54,7 @@ func hostRoutes(read reader) ([]netip.Prefix, error) {
 	if err != nil {
 		return nil, fmt.Errorf("无法完整读取本机 IPv4 路由：%w", err)
 	}
-	routes := filterRoutes(rows)
-	if len(routes) == 0 {
-		return nil, errors.New("未找到本机非默认 IPv4 路由，无法安全选择子网")
-	}
-	return routes, nil
+	return rows, nil
 }
 
 // BSD netstat 将网络缩写为 10、172.16/12 或 192.168.1。Linux 单个主机地址省略 /32。
@@ -97,14 +94,14 @@ func macRoutes(text string) ([]route, error) {
 		if err != nil {
 			return nil, err
 		}
-		rows = append(rows, route{fields[3], p, "other"})
+		rows = append(rows, route{dev: fields[3], prefix: p, kind: "other"})
 	}
 	return rows, nil
 }
 
 func ipRoutes(data []byte) ([]route, error) {
 	var table []struct {
-		Dst, Dev, Type                   string
+		Dst, Dev, Type, PrefSrc          string
 		Protocol, Gateway, Via, Nexthops json.RawMessage
 	}
 	if err := json.Unmarshal(data, &table); err != nil {
@@ -113,7 +110,8 @@ func ipRoutes(data []byte) ([]route, error) {
 	var rows []route
 	for _, r := range table {
 		if r.Dst == "default" {
-			continue
+			// 保留出口接口供地址识别使用，子网规划仍跳过所有 /0。
+			r.Dst = "0.0.0.0/0"
 		}
 		p, err := routePrefix(r.Dst, false)
 		if err != nil {
@@ -123,7 +121,10 @@ func ipRoutes(data []byte) ([]route, error) {
 		if (r.Protocol != nil && string(r.Protocol) != `"kernel"`) || r.Gateway != nil || r.Via != nil || r.Nexthops != nil {
 			kind = "other"
 		}
-		rows = append(rows, route{r.Dev, p, kind})
+		if p.Bits() == 0 && (r.Nexthops != nil || (r.Type != "" && r.Type != "unicast")) {
+			r.Dev = ""
+		}
+		rows = append(rows, route{dev: r.Dev, prefix: p, kind: kind, source: r.PrefSrc})
 	}
 	return rows, nil
 }
@@ -160,7 +161,11 @@ func procRoutes(data string, order binary.ByteOrder) ([]route, error) {
 		if values[1] != 0 || values[2]&2 != 0 {
 			kind = "other"
 		}
-		rows = append(rows, route{fields[0], netip.PrefixFrom(addr, size).Masked(), kind})
+		dev := fields[0]
+		if size == 0 && (values[2]&1 == 0 || values[2]&0x200 != 0) { // 未启用或拒绝路由
+			dev = ""
+		}
+		rows = append(rows, route{dev: dev, prefix: netip.PrefixFrom(addr, size).Masked(), kind: kind})
 	}
 	return rows, nil
 }

@@ -1,6 +1,6 @@
 const MiB = 1024 ** 2
 const GiB = 1024 ** 3
-export const hostPreviewScenarios = ['ready', 'bandwidth', 'bandwidth-single', 'ungrouped', 'empty', 'error', 'readonly', 'no-resources', 'docker-empty', 'docker-error', 'metadata-error']
+export const hostPreviewScenarios = ['ready', 'groups', 'bandwidth', 'bandwidth-single', 'ungrouped', 'empty', 'error', 'readonly', 'no-resources', 'docker-empty', 'docker-error', 'metadata-error']
 export const normalizeHostPreviewScenario = value => hostPreviewScenarios.includes(value) ? value : 'ready'
 
 // 仅用于本地 UI 验收；地址使用文档保留网段，不包含真实主机、凭据或业务记录。
@@ -13,7 +13,10 @@ export function createHostsPreviewData(scenario = 'ready', now = Date.now()) {
     { ...base, id: 'preview-edge', name: '边缘节点-用于验证很长的主机名称与运行资源关联', mode: 'ssh', address: '192.0.2.41', is_builtin: false, environment_ids: ['preview-production', 'preview-testing'], capabilities: [{ kind: 'ssh', runtime_id: '', status: 'ready' }, { kind: 'docker', runtime_id: 'preview-docker-edge', status: 'ready', version: '27.5.1' }, { kind: 'kubernetes', runtime_id: 'preview-k3s', status: 'ready', version: 'v1.34.1+k3s1' }] },
     { ...base, id: 'preview-offline', name: '备用归档主机', mode: 'ssh', address: '192.0.2.42', is_builtin: false, is_active: false, architecture: 'arm64', environment_ids: ['preview-testing'], capabilities: [{ kind: 'ssh', runtime_id: '', status: 'unchecked' }, { kind: 'docker', runtime_id: 'preview-docker-offline', status: 'unreachable' }] },
   ]
-  if (scenario === 'bandwidth-single') hosts[1].is_active = false
+  if (scenario === 'bandwidth-single') {
+    hosts[1].is_active = false
+    Object.assign(hosts[0], { address: '192.0.2.40', ssh_username: '', ssh_auth_type: '', credential_configured: false, ssh_host_key_fingerprint: '' })
+  }
   if (scenario === 'bandwidth') {
     hosts[1].name = '生产应用节点'
     hosts.push(...['备份节点', '构建节点', '未配置限速的节点', '备用节点'].map((name, i) => ({
@@ -28,7 +31,19 @@ export function createHostsPreviewData(scenario = 'ready', now = Date.now()) {
   if (scenario === 'ungrouped') {
     hosts[0].environment_ids = []
     hosts[2].environment_ids = []
-    for (const group of environments) group.hosts = group.hosts.filter(host => host.environment_ids.includes(group.id))
+  }
+  if (scenario === 'groups') {
+    hosts[0].environment_ids = ['preview-production', 'preview-testing']
+    hosts[1].environment_ids = ['preview-judge']
+    hosts[2].environment_ids = []
+    environments[1].name = '测试'
+    environments.push(
+      { id: 'preview-east', parent_id: 'preview-production', name: '华东', is_active: true },
+      { id: 'preview-judge', parent_id: 'preview-east', name: '裁判服务与构建任务专用节点', is_active: true },
+    )
+  }
+  if (scenario === 'ungrouped' || scenario === 'groups') {
+    for (const group of environments) group.hosts = hosts.filter(host => host.environment_ids.includes(group.id))
   }
   const clusters = [{ id: 'preview-k3s', name: '预览 K3s 集群', api_server: 'https://192.0.2.41:6443', default_namespace: 'preview', is_active: true, hosts: [hosts[1]], created_at: at(1440), updated_at: at(2) }]
   const endpoints = [

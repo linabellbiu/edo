@@ -1,3 +1,5 @@
+@import './scope-sidebar.css';
+
 /* Kubernetes 局部令牌，不覆盖应用外壳和其他业务的 Ant 主题。 */
 :root {
   --kube-radius-card: 12px;

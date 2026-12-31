@@ -1,0 +1,75 @@
+/* 主机组和集群使用同一套选择侧栏，树节点的选择行为由各自页面控制。 */
+.scope-workspace {
+  display: grid;
+  grid-template-columns: 210px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.scope-sidebar {
+  --scope-row-height: 36px;
+  --scope-row-padding: 4px 7px;
+  --scope-row-radius: 4px;
+  position: sticky;
+  top: 104px;
+  display: flex;
+  flex-direction: column;
+  align-self: start;
+  gap: 10px;
+  min-width: 0;
+  max-height: calc(100dvh - 132px);
+  padding: 12px;
+  border: 1px solid var(--kube-border);
+  border-radius: var(--kube-radius-card);
+  background: var(--kube-surface);
+  color: var(--kube-text);
+}
+
+.scope-sidebar .scope-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--kube-border);
+}
+.scope-sidebar h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--kube-text); }
+.scope-sidebar .scope-options { display: flex; flex-direction: column; gap: 10px; min-height: 0; flex: 1; }
+.scope-sidebar .scope-options > .ant-input-affix-wrapper { flex-shrink: 0; border-radius: var(--kube-radius-control); }
+.scope-sidebar .scope-scroll { overflow: auto; min-height: 100px; scrollbar-width: thin; flex: 1; scroll-padding: 6px; }
+.scope-sidebar .scope-toggle { display: none; }
+
+@media (max-width: 1000px) {
+  .scope-workspace { grid-template-columns: minmax(0, 1fr); }
+  .scope-sidebar { position: static; max-height: 280px; }
+  .scope-sidebar .scope-scroll { max-height: 180px; min-height: 0; }
+  .scope-sidebar .scope-heading { flex-wrap: wrap; }
+  .scope-sidebar .scope-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex: 1;
+    gap: 8px;
+    min-height: 28px;
+    min-width: min(160px, 100%);
+    padding: 3px 5px;
+    border: 1px solid var(--kube-border);
+    border-radius: var(--scope-row-radius);
+    background: var(--kube-surface-soft);
+    color: var(--kube-text);
+    font: inherit;
+    font-size: 12px;
+    text-align: right;
+    cursor: pointer;
+  }
+  .scope-sidebar .scope-toggle > span > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .scope-sidebar .scope-toggle small { font: inherit; color: var(--kube-muted); }
+  .scope-sidebar .scope-toggle svg { flex-shrink: 0; transition: transform .12s; }
+  .scope-sidebar .scope-toggle svg.expanded { transform: rotate(180deg); }
+  .scope-sidebar .scope-toggle:focus-visible { outline: 2px solid var(--kube-focus); outline-offset: 1px; }
+  .scope-sidebar .scope-options:not(.is-open) { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scope-sidebar .scope-toggle svg { transition: none; }
+}

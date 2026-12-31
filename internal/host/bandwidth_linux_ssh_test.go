@@ -32,6 +32,7 @@ func TestBandwidthSSHCommandValidation(t *testing.T) {
 		{Action: "sample", Interface: "../"},
 		{Action: "sample", Interface: "eth0\n"},
 		{Action: "shell"},
+		{Action: "sample", expectedBootID: "not-a-uuid"},
 	} {
 		if cmd, input, err := op.command("root", sshclient.Bundle{}); err == nil || cmd != "" || input != nil {
 			t.Fatalf("错误放行了操作 %+v", op)
@@ -160,6 +161,12 @@ tc() {
 	}
 	if run("sample", "", "0", 0) != "eth0\t123456\n" || run("probe", bandwidthTestOwner, "0", 0) != "eth0\t0\n" {
 		t.Fatal("未正确识别默认路由与网卡计数器")
+	}
+	// 指向其他服务器时，即使 SSH 登录成功也不能接管目标网卡。
+	mismatch := exec.CommandContext(t.Context(), "/bin/sh", "-c", script, "edo", "apply", "eth0", bandwidthTestOwner, "500")
+	mismatch.Dir, mismatch.Env = dir, []string{"PATH=/usr/bin:/bin", "EDO_EXPECTED_BOOT_ID=" + bandwidthTestOwner}
+	if err := mismatch.Run(); err == nil || mismatch.ProcessState.ExitCode() != 45 || !errors.Is(bandwidthExitError(45), ErrBandwidthIdentity) {
+		t.Fatal("校验部署主机身份失败时仍然执行了规则")
 	}
 	write("force_failure", "1")
 	run("apply", bandwidthTestOwner, "500", 43)

@@ -263,20 +263,64 @@ test('跨主机与跨模式切换保留草稿，单机提交剔除共享参数',
   })
 })
 
-test('仅提醒所选主机执行器未就绪，仍允许编辑，并可在撤销中重试停用', async t => {
+test('缺少 SSH 时只提示已选择的主机并阻止启用，编辑后重读目录并保留限速草稿', async t => {
   const hosts = candidates.map(h => ({ ...h, setup_required: h.id === 'b' }))
-  const { state, calls } = setup(t, { hosts })
+  const { state, calls, directory, events, props } = setup(t, { hosts })
   await settle()
-  assert.equal(state.setupNames.value, '')
+  assert.deepEqual(state.setupHosts.value, [])
+  state.configure('b')
+  assert.equal(events.length, 0)
   state.addMember('b')
-  assert.equal(state.setupNames.value, '备份')
-  assert.equal(state.canSubmit.value, true)
+  state.draft.value.members[0].max_mbps = 8
+  assert.deepEqual(state.setupHosts.value.map(h => h.id), ['b'])
+  await state.submit(true)
+  assert.equal(state.confirmation.value, undefined)
+  assert.equal(state.canSubmit.value, false)
+  assert.equal(calls.filter(c => c.body).length, 0)
   state.changeMode('fixed')
-  assert.equal(state.setupNames.value, '')
+  assert.deepEqual(state.setupHosts.value, [])
+  assert.equal(state.canSubmit.value, true)
   state.changeMode('shared')
+  state.configure('a')
+  state.configure('b')
+  assert.deepEqual(events, [{ name: 'configure', args: ['b'] }])
+  props.disabled = true
+  state.configure('b')
+  assert.equal(events.length, 1)
+  props.disabled = false
+  await settle()
+  hosts[1].setup_required = false
+  await state.refresh()
+  assert.equal(directory.length, 3)
+  assert.equal(state.canSubmit.value, true)
+  assert.equal(state.draft.value.members[0].max_mbps, 8)
   await state.submit(true)
   await state.submit(true)
   assert.equal(state.hosts.value[1].primary_id, 'a')
+  assert.equal(calls.at(-1).body.members[0].max_mbps, 8)
+})
+
+test('最新快照要求补齐 SSH 连接时撤回单机启用确认', async t => {
+  const { state, row, calls, update } = setup(t)
+  await settle()
+  state.changeMode('fixed')
+  await state.submit(true)
+  assert.equal(state.confirmation.value, 'enable')
+  row.candidates = candidates.map(h => ({ ...h, setup_required: h.id === 'a' }))
+  await update()
+  assert.equal(state.confirmation.value, undefined)
+  assert.equal(state.canSubmit.value, false)
+  assert.deepEqual(state.setupHosts.value.map(h => h.id), ['a'])
+  await state.submit(true)
+  assert.equal(calls.filter(c => c.body).length, 0)
+})
+
+test('缺少 SSH 时允许停用以及重试撤销，不允许写入限速变更', async t => {
+  const hosts = candidates.map(h => ({ ...h, setup_required: h.id === 'b' }))
+  const { state, calls } = setup(t, { hosts, enabled: true })
+  await settle()
+  state.draft.value.reserve_mbps = 12
+  assert.equal(state.canSubmit.value, false)
   for (let retry = 0; retry < 2; retry++) {
     await state.submit(false)
     await state.submit(false)
@@ -284,7 +328,7 @@ test('仅提醒所选主机执行器未就绪，仍允许编辑，并可在撤�
     assert.equal(state.canSubmit.value, false)
     assert.equal(state.topologyLocked.value, true)
   }
-  assert.deepEqual(calls.filter(c => c.body).map(c => c.body.enabled), [true, false, false])
+  assert.deepEqual(calls.filter(c => c.body).map(c => c.body.enabled), [false, false])
 })
 
 test('单机已启用时可以更新上限，异常状态允许重试，但不能切换到共享', async t => {

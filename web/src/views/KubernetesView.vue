@@ -1154,7 +1154,7 @@ onBeforeUnmount(()=>{mounted=false;watchMounted=false;stopKubeWatch();clearWatch
 
 <template>
   <div class="kube-workspace">
-    <div class="kube-workspace-grid">
+    <div class="kube-workspace-grid scope-workspace">
     <KubeNamespaceTree data-kit-id="kube-scope" :clusters="clusters" :cluster="cluster" :namespaces="knownNamespaces" :selected="selectedNamespaces" :selected-clusters="selectedClusters" :selections="scopeSelections" :namespace-catalogs="namespaceCatalogs" :namespaced="namespaceScoped" :ready="namespaceDirectoryReady" :loading="namespaceLoading" :error="namespaceError" :disabled="contextDisabled" @cluster="selectCluster" @selection="selectNamespaces" @expand="browseNamespaces" @retry="id=>loadNamespaces(true,id)"/>
     <section ref="resourcePanel" class="resource-panel" :aria-label="t(group==='overview'?'k8s.overview':activeType?`k8s.type_${activeType.resource}`:'k8s.resources')">
       <div v-if="fromOverview" class="overview-return"><a-button type="link" :disabled="contextDisabled" @click="backToOverview"><ArrowLeft :size="14" />{{ t('k8s.backOverview') }}</a-button></div>
@@ -1349,8 +1349,6 @@ onBeforeUnmount(()=>{mounted=false;watchMounted=false;stopKubeWatch();clearWatch
 .multi-cluster-topologies{display:grid;gap:12px}.cluster-value{display:block;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--kube-resource-primary-size,12px);font-weight:600}
 .kube-workspace{min-width:0}
 
-.kube-workspace-grid{display:grid;grid-template-columns:210px minmax(0,1fr);gap:14px;align-items:start}
-@media(max-width:1000px){.kube-workspace-grid{grid-template-columns:1fr}}
 .kube-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .resource-panel{border:1px solid var(--edo-border);border-radius:var(--kube-radius-card,12px);background:var(--edo-surface);overflow:hidden}
 .kube-filters{display:flex;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--edo-border)}

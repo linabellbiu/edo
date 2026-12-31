@@ -6,6 +6,10 @@ umask 077
 action=$1 dev=$2 owner=$3 rate=$4
 shift 4
 [ "$(uname -s)" = Linux ] || exit 43
+# 在采样或修改规则之前确认 SSH 登入的是部署主机。
+if [ -n "${EDO_EXPECTED_BOOT_ID:-}" ]; then
+    [ "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" = "$EDO_EXPECTED_BOOT_ID" ] || exit 45
+fi
 if [ -z "$dev" ]; then
     dev=$(ip -4 route show default | awk '$1=="default"{for(i=2;i<NF;i++)if($i=="dev"){print $(i+1);exit}}')
 fi
@@ -27,9 +31,7 @@ if [ "$action" = sample ]; then
     exit 0
 fi
 
-# SSH 连接沿用原来的临时路径。宿主执行器只写私有状态目录，容器重建后仍可撤销。
 base=/run
-if [ "${EDO_BANDWIDTH_LOCAL:-}" = 1 ]; then base=/run/edo-bandwidth/state; fi
 [ "$(id -u)" = 0 ] && [ -w "$base" ] && command -v flock >/dev/null && command -v tc >/dev/null || exit 43
 index=$(cat "/sys/class/net/$dev/ifindex") || exit 43
 marker="$base/edo-bandwidth-$dev.owner"

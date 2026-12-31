@@ -14,7 +14,7 @@ import { observeChanges } from '@/utils/deliveryEvents'
 import { formatDateTime } from '@/utils/time'
 
 const props = defineProps<{ disabled: boolean }>()
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; configure: [id: string] }>()
 const { t, locale } = useI18n()
 const text = (key: string) => t(`hostBandwidth.${key}`)
 const hosts = ref<BandwidthHost[]>()
@@ -39,11 +39,17 @@ const names = computed(() => new Map(snapshot.value?.candidates?.map(host => [ho
 const nameOf = (id: string) => names.value.get(id) || text('unavailable')
 const rates = computed(() => new Map(snapshot.value?.members?.map(member => [member.host_id, member])))
 const selectedIDs = computed(() => new Set(draft.value?.members.map(member => member.host_id)))
-const setupNames = computed(() => {
+const setupHosts = computed(() => {
   const selected = new Set([targetID.value, ...selectedIDs.value])
   return snapshot.value?.candidates.filter(h => selected.has(h.id) &&
-    (h.setup_required ?? hosts.value?.find(item => item.id === h.id)?.setup_required)).map(h => h.name).join('、')
+    (h.setup_required ?? hosts.value?.find(item => item.id === h.id)?.setup_required)) ?? []
 })
+watch(setupHosts, missing => {
+  if (missing.length && confirmation.value === 'enable') confirmation.value = undefined
+})
+function configure(id: string) {
+  if (!cannotWrite.value && !confirmation.value && setupHosts.value.some(host => host.id === id)) emit('configure', id)
+}
 const targets = computed(() => {
   const rows = hosts.value ?? []
   const directory = new Map(rows.map(h => [h.id, h.name]))
@@ -76,7 +82,7 @@ const validation = computed(() => {
   if (row.members.some(m => !names.value.has(m.host_id) || m.host_id === targetID.value) || selectedIDs.value.size !== row.members.length) return text('unavailable')
   return ''
 })
-const canSubmit = computed(() => !cannotWrite.value && !removing.value && !validation.value &&
+const canSubmit = computed(() => !cannotWrite.value && !removing.value && !setupHosts.value.length && !validation.value &&
   (fixed.value || !!draft.value?.members.length && draft.value.members.length <= 16) &&
   (!current.value || modified.value || snapshot.value?.state === 'degraded'))
 
@@ -188,6 +194,10 @@ async function load(manual = false, reset = false) {
   }
 }
 
+// 编辑主机保存后重新核对连接状态，保留当前速率及成员草稿。
+function refresh() { return load(true) }
+defineExpose({ refresh })
+
 // 停用始终提交已生效的原配置，避免把尚未确认的编辑带入撤销操作。
 async function submit(enable: boolean) {
   const row = snapshot.value
@@ -282,7 +292,11 @@ onScopeDispose(() => { reader?.abort(); writer?.abort() })
       <p v-else-if="!snapshot || !draft" role="status">{{ text('loading') }}</p>
       <template v-if="snapshot && draft && edited">
         <p v-if="snapshot.message" role="status" :class="{ error: snapshot.state === 'degraded' }">{{ snapshot.message }}</p>
-        <a-alert v-if="setupNames" type="warning" show-icon class="setup" :message="t('hostBandwidth.setup', { name: setupNames })" />
+        <a-alert v-for="host in setupHosts" :key="host.id" type="warning" show-icon class="setup" :message="t('hostBandwidth.setup', { name: host.name })">
+          <template #action>
+            <a-button size="small" :disabled="cannotWrite || !!confirmation" @click="configure(host.id)">{{ text('configureSSH') }}</a-button>
+          </template>
+        </a-alert>
         <div class="parameters">
           <label v-if="fixed">
             {{ text('fixedRate') }}
@@ -373,6 +387,7 @@ p { margin: 9px 0 0; line-height: 1.65; }
 .selection { grid-template-columns: minmax(0, 1fr) minmax(235px, 38%); align-items: end; }
 .parameters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .parameters, .graph, .setup, .selection + .issue { margin-top: 14px; }
+.setup :deep(.ant-alert-message) { overflow-wrap: anywhere; }
 .graph small { display: block; margin-top: 5px; text-align: right; }
 .networks { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: start; }
 label, .mode { display: grid; min-width: 0; gap: 6px; }
@@ -393,6 +408,9 @@ label :deep(.ant-input-number-group-addon) { padding-inline: 7px; color: var(--e
 .confirmation { color: var(--edo-text); }
 .stop { margin-inline-end: auto; }
 @media (max-width: 590px) {
+  .setup { flex-wrap: wrap; row-gap: 8px; }
+  .setup :deep(.ant-alert-content) { flex-basis: calc(100% - 32px); }
+  .setup :deep(.ant-alert-action) { margin-inline-start: auto; }
   .members .line { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px 12px; }
   .members .headings { display: none; }
   .line .name { grid-column: 1; }

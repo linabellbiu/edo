@@ -25,6 +25,11 @@ type networkSpec struct {
 type project struct {
 	Name     string
 	Networks map[string]networkSpec
+	Services map[string]struct {
+		Environment struct {
+			HostAddress string `json:"EDO_HOST_ADDRESS"`
+		}
+	}
 }
 
 type dockerNetwork struct {

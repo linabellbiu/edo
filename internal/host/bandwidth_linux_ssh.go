@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"os"
 	"strconv"
 	"strings"
 
@@ -27,6 +28,7 @@ var bandwidthScript string
 
 type bandwidthOperation struct {
 	Action, Interface, Owner string
+	expectedBootID           string
 	ExcludeCIDRs             []string
 	Kbps                     int
 }
@@ -41,7 +43,7 @@ func validBandwidthDevice(name string) bool {
 	return name != "lo" && bandwidthDevice.MatchString(name)
 }
 
-// SSH、宿主执行器和调用端共用参数校验，执行器绝不接收脚本、路径或命令行。
+// 所有主机复用相同的 SSH 操作与参数校验。
 func (op bandwidthOperation) arguments() ([]string, error) {
 	switch op.Action {
 	case "probe", "sample":
@@ -86,7 +88,15 @@ func (op bandwidthOperation) command(username string, bundle sshclient.Bundle) (
 	for i := range args {
 		args[i] = quote(args[i])
 	}
-	command := "env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C /bin/sh -c " + quote(bandwidthScript) + " edo " + strings.Join(args, " ")
+	env := "env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C"
+	if op.expectedBootID != "" {
+		id, parseErr := uuid.Parse(op.expectedBootID)
+		if parseErr != nil || id == uuid.Nil || id.String() != op.expectedBootID {
+			return "", nil, ErrBandwidthIdentity
+		}
+		env += " EDO_EXPECTED_BOOT_ID=" + quote(op.expectedBootID)
+	}
+	command := env + " /bin/sh -c " + quote(bandwidthScript) + " edo " + strings.Join(args, " ")
 	if op.Action == "sample" || username == "root" || !bundle.UseSudo {
 		return command, nil, nil
 	}
@@ -129,6 +139,8 @@ func (result bandwidthResult) validFor(op bandwidthOperation) bool {
 
 func bandwidthExitError(code int) error {
 	switch code {
+	case 45:
+		return ErrBandwidthIdentity
 	case 42:
 		return fmt.Errorf("%w（退出码 %d）", errBandwidthConflict, code)
 	case 1, 43, 126, 127:
@@ -141,8 +153,21 @@ func bandwidthExitError(code int) error {
 // runBandwidthSSH 只接受业务层已复核过范围、启用状态和 SSH 能力的目标。
 // 调用方按操作和主机记录错误。远端输出可能含敏感信息，不回传到日志或客户端。
 func (s *Service) runBandwidthSSH(ctx context.Context, h model.Host, op bandwidthOperation) (bandwidthResult, error) {
-	if h.Mode != model.HostModeSSH || !h.IsActive || h.IsBuiltin || !sshclient.ValidFingerprint(h.SSHHostKeyFingerprint) {
-		return bandwidthResult{}, errBandwidthPrerequisite
+	if !h.IsActive || !sshclient.ValidFingerprint(h.SSHHostKeyFingerprint) || h.SSHCredentialCiphertext == "" {
+		return bandwidthResult{}, ErrBandwidthSSH
+	}
+	if isBuiltinLocalHost(h) {
+		// Linux 容器与宿主共享本次内核启动标识，地址变化或手动填错时不能修改另一台主机。
+		boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+		if err != nil {
+			return bandwidthResult{}, errors.Join(ErrBandwidthIdentity, err)
+		}
+		op.expectedBootID = strings.TrimSpace(string(boot))
+		if op.expectedBootID == "" {
+			return bandwidthResult{}, ErrBandwidthIdentity
+		}
+	} else if h.Mode != model.HostModeSSH || h.IsBuiltin {
+		return bandwidthResult{}, ErrBandwidthTarget
 	}
 	credential, err := s.decryptCredential(&h)
 	if err != nil {

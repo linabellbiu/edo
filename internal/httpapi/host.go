@@ -36,6 +36,7 @@ type hostRequest struct {
 	KubernetesClusterID string                     `json:"kubernetes_cluster_id" binding:"max=36"`
 	TestToken           string                     `json:"test_token" binding:"max=64"`
 	ReuseCredential     bool                       `json:"reuse_credential"`
+	BandwidthSSH        *bool                      `json:"bandwidth_ssh"`
 }
 
 type hostCapabilityResponse struct {
@@ -278,6 +279,8 @@ func (h hostHandler) writeError(c *gin.Context, operation string, err error) {
 		writeError(c, http.StatusNotFound, "host_not_found", hostmanager.ErrHostNotFound.Error())
 	case errors.Is(err, hostmanager.ErrGatewayReferenced):
 		writeError(c, http.StatusConflict, "host_referenced", hostmanager.ErrGatewayReferenced.Error())
+	case errors.Is(err, hostmanager.ErrBandwidthPermission):
+		writeError(c, http.StatusForbidden, "permission_denied", hostmanager.ErrBandwidthPermission.Error())
 	case errors.Is(err, hostmanager.ErrBandwidthOccupied):
 		writeError(c, http.StatusConflict, "host_bandwidth_occupied", hostmanager.ErrBandwidthOccupied.Error())
 	case errors.Is(err, hostmanager.ErrHostReferenced):
@@ -327,6 +330,7 @@ func toHostInput(request hostRequest) hostmanager.Input {
 		SSHUsername: request.SSHUsername, SSHAuthType: request.SSHAuthType, SSH: &ssh,
 		CapabilityKinds: request.CapabilityKinds, KubernetesClusterID: request.KubernetesClusterID,
 		TestToken: request.TestToken, ReuseCredential: request.ReuseCredential, UseSudo: request.UseSudo,
+		BandwidthSSH: request.BandwidthSSH,
 	}
 }
 

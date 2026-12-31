@@ -120,6 +120,9 @@ func (s *Service) reconcileBandwidth(ctx context.Context, primary string) error 
 		if err != nil {
 			slog.WarnContext(ctx, "主机限速执行范围校验失败", "operation", "host_bandwidth_authorize", "host_id", primary, "err", err)
 			data.Message = "授权或主机身份已变化，暂停调度，请管理员核对后重新保存"
+			if errors.Is(err, errBandwidthLegacy) {
+				data.Message = errBandwidthLegacy.Error()
+			}
 			if data.Enabled {
 				data.State = "degraded"
 			}
@@ -184,7 +187,10 @@ func (s *Service) authorizeBandwidth(tx *gorm.DB, row model.HostBandwidthPolicy,
 	}
 	for _, b := range bindings {
 		h, ok := targets[b.HostID]
-		if !ok || h.DepartmentID != row.DepartmentID || bandwidthPin(h) != b.Fingerprint {
+		if b.Fingerprint == "executor:"+model.BuiltinLocalHostID {
+			return nil, errBandwidthLegacy
+		}
+		if !ok || h.DepartmentID != row.DepartmentID || h.SSHHostKeyFingerprint == "" || h.SSHHostKeyFingerprint != b.Fingerprint {
 			return nil, ErrBandwidthTarget
 		}
 	}
@@ -197,8 +203,10 @@ func bandwidthProblem(err error) string {
 		return ErrBandwidthExisting.Error()
 	case errors.Is(err, errBandwidthPrerequisite):
 		return ErrBandwidthTools.Error()
-	case errors.Is(err, ErrBandwidthExecutor):
-		return ErrBandwidthExecutor.Error()
+	case errors.Is(err, ErrBandwidthSSH):
+		return ErrBandwidthSSH.Error()
+	case errors.Is(err, ErrBandwidthIdentity):
+		return ErrBandwidthIdentity.Error()
 	default:
 		return "操作失败，将自动重试"
 	}

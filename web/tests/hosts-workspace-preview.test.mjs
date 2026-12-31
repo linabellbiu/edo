@@ -19,6 +19,30 @@ function hostView(scenario = 'ready', query = {}, references) {
   return { ...h, data, calls }
 }
 
+test('带宽设置只为有权限的当前主机打开 SSH 编辑，保存后刷新策略且保留抽屉', async t => {
+  const h = hostView('bandwidth-single')
+  t.after(h.stop)
+  const s = h.state
+  await s.refresh()
+  const host = s.hosts.value.find(row => row.id === 'preview-local')
+  assert.equal(s.hostAddress(host), '192.0.2.40')
+  assert.equal(s.hostAddress({ ...host, address: '' }), '本地')
+  assert.equal(s.hostAddress({ ...host, credential_configured: true, ssh_port: 2202 }), '192.0.2.40:2202')
+  s.bandwidthOpen.value = true
+  h.auth.authorizationState = 'loading'
+  s.configureBandwidthSSH(host.id)
+  assert.equal(s.drawerOpen.value, false)
+  h.auth.authorizationState = 'ready'
+  s.configureBandwidthSSH(host.id)
+  assert.equal(s.drawerOpen.value, true)
+  assert.equal(s.editingHost.value.id, host.id)
+  let refreshed = 0
+  s.bandwidthDrawer.value = { refresh() { refreshed++ } }
+  await s.hostSaved()
+  assert.equal(refreshed, 1)
+  assert.equal(s.bandwidthOpen.value, true)
+})
+
 test('主机夹具独立使用测试地址和关联ID，容量保留二进制字节及未知值', async () => {
   const data = createHostsPreviewData('ready', Date.parse('2026-10-28T03:00:00Z'))
   assert.equal(data.hosts.length, 3)
@@ -34,6 +58,53 @@ test('主机夹具独立使用测试地址和关联ID，容量保留二进制字
   assert.equal(data.clusters[0].hosts[0].id, data.hosts[1].id)
   assert.deepEqual(data.topology.hosts[0].node_uids, [data.topology.nodes[0].node.metadata.uid])
   assert.equal('password' in data.hosts[1], false)
+})
+
+test('搜索多级主机组临时展开祖先，清空搜索恢复展开范围且不改变列表选择', async t => {
+  const h = hostView('groups'); t.after(h.stop)
+  const { state } = h
+  await state.refresh()
+  await vue.nextTick()
+  assert.deepEqual(state.groupTree.value.map(node => node.title), ['生产环境', '测试', '未分组'])
+  assert.ok(state.expandedGroups.value.includes('preview-east'))
+  state.expandedGroupKeys.value = ['preview-production']
+  state.selectGroup('preview-testing')
+  state.groupQuery.value = '  裁判  '
+  assert.deepEqual(state.groupTree.value, [{
+    key: 'preview-production', title: '生产环境', children: [{
+      key: 'preview-east', title: '华东', children: [
+        { key: 'preview-judge', title: '裁判服务与构建任务专用节点', children: [] },
+      ],
+    }],
+  }])
+  assert.ok(state.expandedGroups.value.includes('preview-production'))
+  assert.ok(state.expandedGroups.value.includes('preview-east'))
+  assert.equal(state.selectedGroupKey.value, 'preview-testing')
+  assert.deepEqual(state.filteredHosts.value.map(host => host.id), ['preview-local'])
+  state.groupQuery.value = '没有对应的分组'
+  assert.deepEqual(state.groupTree.value, [])
+  state.groupQuery.value = ''
+  assert.deepEqual(state.expandedGroups.value, ['preview-production'])
+  assert.equal(state.selectedGroupKey.value, 'preview-testing')
+})
+
+test('主机组单选切换限制列表范围，父组汇总孙组，未分组及全部主机可独立选择', async t => {
+  const h = hostView('groups'); t.after(h.stop)
+  const { state } = h
+  await state.refresh()
+  const visible = () => state.filteredHosts.value.map(host => host.id)
+  assert.equal(state.ungroupedHostCount.value, 1)
+  state.selectGroup('preview-production')
+  assert.deepEqual(visible(), ['preview-local', 'preview-edge'])
+  state.selectGroup('preview-judge')
+  assert.deepEqual(visible(), ['preview-edge'])
+  state.selectGroup('preview-testing')
+  assert.deepEqual(visible(), ['preview-local'])
+  state.selectGroup('ungrouped')
+  assert.deepEqual(visible(), ['preview-offline'])
+  state.selectGroup('all')
+  assert.deepEqual(visible(), ['preview-local', 'preview-edge', 'preview-offline'])
+  assert.ok(h.calls.every(call => call.method === 'get'))
 })
 
 test('未分组目录包含本地和远程主机，搜索状态筛选联动，刷新及移组不隐藏主机', async t => {
