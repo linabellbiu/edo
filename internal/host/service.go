@@ -94,8 +94,6 @@ type Input struct {
 	TestToken           string
 	ReuseCredential     bool
 	UseSudo             *bool
-	BandwidthSSH        *bool
-	localSSH            *localSSHBinding
 	pinnedFingerprint   string
 }
 
@@ -309,7 +307,7 @@ func (s *Service) Get(ctx context.Context, id string) (*Detail, error) {
 }
 
 func (s *Service) readCredentialSummary(ctx context.Context, detail *Detail) error {
-	if detail.Host.SSHCredentialCiphertext == "" || (detail.Host.Mode != model.HostModeSSH && !isBuiltinLocalHost(detail.Host)) {
+	if detail.Host.IsBuiltin || detail.Host.Mode != model.HostModeSSH || detail.Host.SSHCredentialCiphertext == "" {
 		return nil
 	}
 	bundle, err := s.decryptCredential(&detail.Host)
@@ -573,9 +571,7 @@ func (s *Service) refreshLocalCapabilities(ctx context.Context, force bool) erro
 }
 
 func (s *Service) decorateLocalDetail(detail *Detail) {
-	if isBuiltinLocalHost(detail.Host) && detail.Host.Address == "" && detail.Host.SSHCredentialCiphertext == "" {
-		detail.Host.Address = detectedHostAddress()
-	}
+	detail.RedactLocalSSH()
 	// 普通列表及详情仅使用后台留下的能力快照，不在打开页面时连接 Docker。
 	s.mu.Lock()
 	detail.CapabilityOptions = append([]CapabilityOption(nil), s.localOptions...)
@@ -653,9 +649,6 @@ func (s *Service) TestExisting(ctx context.Context, id string, input Input) (Tes
 		}
 		return TestResult{}, fmt.Errorf("查询待测试主机失败: %w", err)
 	}
-	if isBuiltinLocalHost(existing) {
-		return s.testLocalSSH(ctx, existing, input)
-	}
 	if existing.IsBuiltin || existing.Mode != model.HostModeSSH {
 		return TestResult{}, ErrInvalidHost
 	}
@@ -690,9 +683,6 @@ func (s *Service) testRemoteInput(ctx context.Context, input Input, hostID strin
 			return TestResult{}, err
 		}
 		result.Fingerprint, result.Architecture = tested.Fingerprint, tested.Architecture
-	}
-	if normalized.localSSH != nil && (!sshclient.ValidFingerprint(result.Fingerprint) || (normalized.pinnedFingerprint != "" && result.Fingerprint != normalized.pinnedFingerprint)) {
-		return TestResult{}, ErrHostFingerprintRequired
 	}
 	if slices.Contains(normalized.CapabilityKinds, model.HostCapabilityKubernetes) {
 		if s.kubernetes == nil {
@@ -1014,14 +1004,10 @@ func (s *Service) updateLocal(ctx context.Context, existing *model.Host, input I
 		}
 	}
 	now := time.Now().UTC()
+	var capabilities []model.HostCapability
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		updates := map[string]any{"name": normalized.Name, "updated_at": now}
-		if input.BandwidthSSH != nil {
-			if err := s.localSSHUpdates(ctx, tx, *existing, input, updates); err != nil {
-				return err
-			}
-		}
-		if err := tx.Model(&model.Host{}).Where("uuid = ?", existing.ID).Updates(updates).Error; err != nil {
+		if err := tx.Model(&model.Host{}).Where("uuid = ?", existing.ID).
+			Updates(map[string]any{"name": normalized.Name, "updated_at": now}).Error; err != nil {
 			return err
 		}
 		var current []model.HostCapability
@@ -1051,6 +1037,7 @@ func (s *Service) updateLocal(ctx context.Context, existing *model.Host, input I
 			}).Create(&capability).Error; err != nil {
 				return err
 			}
+			capabilities = append(capabilities, capability)
 			delete(currentByKind, kind)
 		}
 		for _, capability := range currentByKind {
@@ -1078,17 +1065,27 @@ func (s *Service) updateLocal(ctx context.Context, existing *model.Host, input I
 		}
 		return nil, fmt.Errorf("更新本地主机失败: %w", err)
 	}
-	if existing.Name != normalized.Name || input.BandwidthSSH != nil {
+	if existing.Name != normalized.Name {
 		s.realtime.HostListChanged(ctx, existing.DepartmentID)
 	}
-	return s.Get(ctx, existing.ID)
+	existing.Name, existing.UpdatedAt = normalized.Name, now
+	environmentIDs, err := s.listEnvironmentIDs(ctx, []string{existing.ID})
+	if err != nil {
+		return nil, err
+	}
+	detail := &Detail{
+		Host: *existing, EnvironmentIDs: environmentIDs[existing.ID],
+		Capabilities: capabilities, CapabilityOptions: options,
+	}
+	s.decorateLocalDetail(detail)
+	return detail, nil
 }
 
 func (s *Service) prepareUpdateInput(existing *model.Host, input Input) (Input, error) {
 	if !input.ReuseCredential {
 		return input, nil
 	}
-	if existing == nil || (existing.Mode != model.HostModeSSH && !(input.localSSH != nil && isBuiltinLocalHost(*existing))) {
+	if existing == nil || existing.Mode != model.HostModeSSH {
 		return Input{}, ErrInvalidHost
 	}
 	input.pinnedFingerprint = strings.TrimSpace(existing.SSHHostKeyFingerprint)
@@ -1451,6 +1448,10 @@ func (s *Service) encryptCredential(hostID string, bundle *dockerengine.SSHBundl
 }
 
 func (s *Service) decryptCredential(current *model.Host) (*dockerengine.SSHBundle, error) {
+	if current != nil && current.IsBuiltin {
+		slog.Warn("内置主机不使用 SSH 登录凭据", "operation", "host_decrypt_credential", "host_id", current.ID, "err", ErrBuiltinHost)
+		return nil, ErrBuiltinHost
+	}
 	if s.secrets == nil || current == nil || current.SSHCredentialCiphertext == "" {
 		return nil, secret.ErrUnavailable
 	}
@@ -1520,9 +1521,6 @@ func (s *Service) runtimeReferenced(ctx context.Context, db *gorm.DB, hostID str
 }
 
 func normalizeInput(input Input) (Input, error) {
-	if input.BandwidthSSH != nil {
-		return Input{}, ErrInvalidHost
-	}
 	input.Name = strings.TrimSpace(input.Name)
 	input.Address = strings.TrimSpace(input.Address)
 	input.SSHUsername = strings.TrimSpace(input.SSHUsername)
@@ -1607,14 +1605,12 @@ func inputDigest(input Input) [32]byte {
 		SSH                                                    *dockerengine.SSHBundle
 		Capabilities                                           []model.HostCapabilityKind
 		ReuseCredential                                        bool
-		LocalSSH                                               *localSSHBinding
 		PinnedFingerprint                                      string
 	}{
 		Name: input.Name, Address: input.Address, Port: input.SSHPort,
 		Username: input.SSHUsername, AuthType: string(input.SSHAuthType), SSH: input.SSH,
 		Capabilities: input.CapabilityKinds, KubernetesClusterID: input.KubernetesClusterID,
 		ReuseCredential:   input.ReuseCredential,
-		LocalSSH:          input.localSSH,
 		PinnedFingerprint: input.pinnedFingerprint,
 	})
 	return sha256.Sum256(payload)

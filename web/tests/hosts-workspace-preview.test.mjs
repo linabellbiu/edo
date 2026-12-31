@@ -14,33 +14,142 @@ function hostView(scenario = 'ready', query = {}, references) {
   if(references!==undefined)data.permissions.push('workflow.read')
   const get = (url, config = {}) => url==='/hosts/workflows'&&references!==undefined ? (references instanceof Error?Promise.reject(references):Promise.resolve({data:{host_workflows:references}})) : request(adapter, url, config)
   const infrastructure = loadFrontend('../src/api/infrastructure.ts', { '@/api/client': { __esModule: true, default: { get } } })
+  const bandwidth = loadFrontend('../src/api/hostBandwidth.ts', {
+    '@/api/client': { __esModule: true, default: { get, post: (url, data, config) => adapter({ method: 'post', url, data, ...config }) } },
+  })
+  const auth = vue.reactive({
+    authorizationState: 'ready', user: { id: 'operator', department_id: 'department-a', permissions: data.permissions },
+    canAny: codes => codes.some(code => auth.user.permissions.includes(code)),
+  })
+  const access = scenario.startsWith('bandwidth') ? { '@/stores/auth': { useAuthStore: () => auth } } : {}
   const list = loadFrontend('../src/utils/resourceList.ts', { vue, 'vue-i18n': { useI18n: () => ({ t: key => key }) } })
-  const h = componentHarness('../src/views/HostView.vue', { codes: data.permissions, query, api: { get }, globals:{localStorage:{getItem:()=> 'host-preview'}}, modules: { '@/api/infrastructure': infrastructure, '@/utils/hostGroups': loadFrontend('../src/utils/hostGroups.ts'), '@/utils/resourceList': list, '@/utils/infrastructureRelations': loadFrontend('../src/utils/infrastructureRelations.ts'), '@/utils/time': loadFrontend('../src/utils/time.ts') } })
-  return { ...h, data, calls }
+  const h = componentHarness('../src/views/HostView.vue', { codes: data.permissions, query, api: { get }, globals:{localStorage:{getItem:()=> 'host-preview'}}, modules: { ...access, '@/api/hostBandwidth': bandwidth, '@/api/infrastructure': infrastructure, '@/utils/hostGroups': loadFrontend('../src/utils/hostGroups.ts'), '@/utils/resourceList': list, '@/utils/infrastructureRelations': loadFrontend('../src/utils/infrastructureRelations.ts'), '@/utils/time': loadFrontend('../src/utils/time.ts') } })
+  return { ...h, auth: scenario.startsWith('bandwidth') ? auth : h.auth, data, calls }
 }
 
-test('带宽设置只为有权限的当前主机打开 SSH 编辑，保存后刷新策略且保留抽屉', async t => {
+test('内置主机始终展示识别地址，旧凭据不再影响地址和编辑入口', async t => {
   const h = hostView('bandwidth-single')
   t.after(h.stop)
   const s = h.state
   await s.refresh()
-  const host = s.hosts.value.find(row => row.id === 'preview-local')
+  const [host, remote] = s.hosts.value
   assert.equal(s.hostAddress(host), '192.0.2.40')
   assert.equal(s.hostAddress({ ...host, address: '' }), '本地')
-  assert.equal(s.hostAddress({ ...host, credential_configured: true, ssh_port: 2202 }), '192.0.2.40:2202')
-  s.bandwidthOpen.value = true
-  h.auth.authorizationState = 'loading'
-  s.configureBandwidthSSH(host.id)
-  assert.equal(s.drawerOpen.value, false)
-  h.auth.authorizationState = 'ready'
-  s.configureBandwidthSSH(host.id)
-  assert.equal(s.drawerOpen.value, true)
-  assert.equal(s.editingHost.value.id, host.id)
-  let refreshed = 0
-  s.bandwidthDrawer.value = { refresh() { refreshed++ } }
-  await s.hostSaved()
-  assert.equal(refreshed, 1)
+  assert.equal(s.hostAddress({ ...host, credential_configured: true, ssh_port: 2202 }), '192.0.2.40')
+  assert.equal(s.hostAddress({ ...remote, ssh_port: 2202 }), '192.0.2.41:2202')
+  assert.equal(s.poolByHost.value.get(host.id).members[0].transport, 'local')
+  s.openBandwidthManager(s.poolByHost.value.get(host.id).id)
   assert.equal(s.bandwidthOpen.value, true)
+  assert.equal(s.drawerOpen.value, false)
+  assert.doesNotMatch(read('../src/views/HostView.vue'), /configureBandwidthSSH|configure-bandwidth/)
+  await s.hostSaved()
+  assert.equal(h.calls.filter(call => call.path === '/hosts/bandwidth/pools').length, 2)
+})
+
+test('从带宽管理回到主机列表，跨页勾选、按组或地址全选、批量关联 100 台并打开配额', async t => {
+  const h = hostView('bandwidth-100')
+  t.after(h.stop)
+  const s = h.state
+  await s.refresh()
+  const [first, second] = s.idlePools.value
+  assert.equal(s.eligibleHostIDs.value.size, 100)
+  assert.equal(s.poolByHost.value.size, 0)
+  s.openBandwidthManager()
+  await s.startAssignment(first.id)
+  assert.equal(s.bandwidthOpen.value, false)
+  assert.equal(s.assignmentTarget.value, first.id)
+  const initial = s.pagedHosts.value[0].id
+  assert.equal(s.hostRowSelection.value.preserveSelectedRowKeys, true)
+  s.hostRowSelection.value.onChange([initial])
+  s.changeHostPage({ current: 2 })
+  const next = s.pagedHosts.value[0].id
+  assert.notEqual(initial, next)
+  s.hostRowSelection.value.onChange([...s.hostRowSelection.value.selectedRowKeys, next])
+  assert.deepEqual(s.checkedHostIDs.value, [initial, next])
+  s.selectGroup('preview-production')
+  s.searchQuery.value = '业务主机'
+  assert.equal(s.filteredEligibleIDs.value.length, 49)
+  s.selectFilteredHosts()
+  assert.equal(s.checkedHostIDs.value.length, 51)
+  s.clearAssignment()
+  s.selectGroup('all')
+  s.searchQuery.value = '192.0.2.140'
+  s.selectFilteredHosts()
+  assert.deepEqual(s.checkedHostIDs.value, ['preview-batch-100'])
+  s.searchQuery.value = ''
+  s.selectFilteredHosts()
+  assert.equal(s.checkedHostIDs.value.length, 100)
+  s.assignmentTarget.value = second.id
+  await s.assignBandwidth()
+  assert.equal(s.bandwidthOpen.value, true)
+  assert.equal(s.bandwidthPoolID.value, second.id)
+  assert.equal(s.checkedHostIDs.value.length, 0)
+  assert.equal(s.poolByHost.value.size, 100)
+  assert.equal(s.poolByHost.value.get(initial).name, second.name)
+  assert.equal(s.hostRowSelection.value.getCheckboxProps(s.hosts.value[0]).disabled, true)
+  s.checkHosts([initial, next])
+  assert.deepEqual(s.checkedHostIDs.value, [])
+  await s.refresh()
+  assert.equal(s.poolByHost.value.size, 100)
+  assert.deepEqual(h.calls.filter(call => call.method !== 'get').map(call => call.path), ['/hosts/bandwidth/pools/' + second.id + '/members'])
+})
+
+test('已启用带宽和已被占用、停用的主机不可选，权限失效时清空勾选、归属与抽屉', async t => {
+  const h = hostView('bandwidth')
+  t.after(h.stop)
+  const s = h.state
+  await s.refresh()
+  assert.equal(s.poolByHost.value.size, 4)
+  assert.equal(s.idlePools.value.length, 2)
+  assert.ok(s.idlePools.value.every(pool => pool.mode === 'none' && pool.state === 'disabled'))
+  s.checkHosts([...s.hosts.value.map(h => h.id), 'nonexistent'])
+  assert.deepEqual(s.checkedHostIDs.value, ['preview-member-2', 'preview-member-3'])
+  s.assignmentTarget.value = s.bandwidthPools.value[0].id
+  await s.assignBandwidth()
+  assert.ok(h.calls.every(call => call.method === 'get'))
+  s.openBandwidthManager()
+  h.auth.authorizationState = 'checking'
+  assert.equal(s.bandwidthOpen.value, false)
+  assert.equal(s.poolByHost.value.size, 0)
+  assert.deepEqual(s.checkedHostIDs.value, [])
+  s.selectFilteredHosts()
+  assert.deepEqual(s.checkedHostIDs.value, [])
+})
+
+test('没有带宽时不能提交关联，全部已关联时不能重复选择，查看者不加载带宽', async t => {
+  const empty = hostView('bandwidth-empty'), full = hostView('bandwidth-full'), readonly = hostView('readonly')
+  for (const h of [empty, full, readonly]) {
+    t.after(h.stop)
+    await h.state.refresh()
+    h.state.selectFilteredHosts()
+    await h.state.assignBandwidth()
+    assert.ok(h.calls.every(call => call.method === 'get'))
+  }
+  assert.equal(empty.state.bandwidthReady.value, true)
+  assert.deepEqual(empty.state.idlePools.value, [])
+  assert.equal(empty.state.checkedHostIDs.value.length, 2)
+  assert.equal(full.state.poolByHost.value.size, 100)
+  assert.equal(full.state.checkedHostIDs.value.length, 0)
+  assert.equal(readonly.state.hostRowSelection.value, undefined)
+  assert.equal(readonly.calls.some(call => call.path.includes('bandwidth')), false)
+})
+
+test('仅交互带宽夹具允许内存写入，校验版本和占用，刷新重置', async () => {
+  const data = createHostsPreviewData('bandwidth-empty'), adapter = createHostsPreviewAdapter(data)
+  const path = '/hosts/bandwidth/pools'
+  const post = (url, data) => request(adapter, url, { method: 'post', data: JSON.stringify(data) })
+  await assert.rejects(post('/hosts', {}), /不提交主机/)
+  await assert.rejects(post('https://example.com' + path, {}), /不连接外部/)
+  await assert.rejects(request(createHostsPreviewAdapter(createHostsPreviewData('bandwidth')), path, { method: 'post' }), /不提交主机/)
+  const first = (await post(path, { name: '共享', total_mbps: 20 })).data.pool
+  const second = (await post(path, { name: '专用', total_mbps: 4 })).data.pool
+  const change = { action: 'add', host_ids: ['preview-local'], version: first.version }
+  const poolPath = path + '/' + first.id
+  const updated = (await post(poolPath + '/members', change)).data.pool
+  assert.equal(updated.members[0].host_id, 'preview-local')
+  await assert.rejects(post(poolPath + '/members', change), /变更/)
+  await assert.rejects(post(path + '/' + second.id + '/members', { ...change, version: second.version }), /已关联/)
+  assert.equal((await request(createHostsPreviewAdapter(data), path)).data.pools.length, 0)
 })
 
 test('主机夹具独立使用测试地址和关联ID，容量保留二进制字节及未知值', async () => {

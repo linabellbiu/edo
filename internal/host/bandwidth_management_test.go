@@ -16,27 +16,62 @@ func fixedLimit(mbps int) BandwidthInput {
 	return BandwidthInput{Mode: bandwidthFixed, Enabled: true, TotalMbps: mbps}
 }
 
-func TestBandwidthSSHSetupAndLegacyGuard(t *testing.T) {
+func TestBandwidthNetworkPreviewAndExecutorIdentity(t *testing.T) {
 	f := newBandwidthFixture(t)
 	id := model.BuiltinLocalHostID
-	if err := f.db.Model(&model.Host{}).Where("uuid = ?", id).Updates(map[string]any{
-		"ssh_host_key_fingerprint": "", "ssh_credential_ciphertext": "",
-	}).Error; err != nil {
+	hosts, err := f.s.BandwidthHosts(f.ctx)
+	if err != nil || !slices.ContainsFunc(hosts, func(h BandwidthCandidate) bool { return h.ID == id && h.Transport == "local" }) {
+		t.Fatal("本机没有使用独立带宽服务", err)
+	}
+	calls := 0
+	f.s.bandwidthRun = func(_ context.Context, h model.Host, op bandwidthOperation) (bandwidthResult, error) {
+		calls++
+		if op.Action != "detect" || op.Owner != "" || op.Kbps != 0 {
+			t.Fatalf("识别操作越界 %+v", op)
+		}
+		if op.Interface == "missing" {
+			return bandwidthResult{}, errors.New("fixture diagnostic")
+		}
+		return bandwidthResult{Interface: "ens5", Address: "192.0.2.41"}, nil
+	}
+	for key, channel := range map[string]string{id: "local", "other-a": "ssh"} {
+		net, err := f.s.BandwidthNetwork(f.ctx, f.actor.ID, key, "")
+		if err != nil || net.Transport != channel || net.Interface != "ens5" || len(net.BypassCIDRs) == 0 || net.ReadOnly {
+			t.Fatal(net, err)
+		}
+	}
+	for _, device := range []string{"lo", "x;pwd"} {
+		if _, err := f.s.BandwidthNetwork(f.ctx, f.actor.ID, id, device); err != ErrBandwidthInput {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.s.BandwidthNetwork(f.ctx, f.actor.ID, "invisible", ""); err != ErrBandwidthTarget || calls != 2 {
+		t.Fatal(err, calls)
+	}
+	if _, err := f.s.BandwidthNetwork(f.ctx, f.actor.ID, id, "missing"); err != ErrBandwidthDetect {
 		t.Fatal(err)
 	}
-	hosts, err := f.s.BandwidthHosts(f.ctx)
-	if err != nil || !slices.ContainsFunc(hosts, func(h BandwidthCandidate) bool { return h.ID == id && h.SetupRequired }) {
-		t.Fatal("未配置的主机仍须可见并提示配置 SSH", err)
+	t.Setenv("EDO_HOST_NETWORK_PREVIEW", "en0=192.0.2.40")
+	net, err := f.s.BandwidthNetwork(f.ctx, f.actor.ID, id, "")
+	if err != nil || !net.ReadOnly || net.Address != "192.0.2.40" || calls != 3 {
+		t.Fatal(net, err)
 	}
-	if _, err := f.s.SaveBandwidth(f.ctx, f.actor.ID, id, fixedLimit(3)); !errors.Is(err, ErrBandwidthSSH) || len(f.calls) > 0 {
-		t.Fatal("缺少 SSH 不得下发规则", err)
+	f.s.bandwidthRun = nil
+	if _, err = f.s.SaveBandwidth(f.ctx, f.actor.ID, id, fixedLimit(3)); err != ErrBandwidthReadOnly {
+		t.Fatal(err)
 	}
-	if err := f.db.Create(&model.HostBandwidthBinding{HostID: id, PrimaryID: id, Fingerprint: "executor:" + id}).Error; err != nil {
+	if err = f.db.Create(&model.HostBandwidthBinding{HostID: id, PrimaryID: id, Fingerprint: "executor:" + id}).Error; err != nil {
 		t.Fatal(err)
 	}
 	row := model.HostBandwidthPolicy{PrimaryID: id, ActorID: f.actor.ID, DepartmentID: f.actor.DepartmentID}
+	if _, err = f.s.authorizeBandwidth(f.db.WithContext(f.ctx), row, []string{id}); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.db.Model(&model.HostBandwidthBinding{}).Where("host_id = ?", id).Update("fingerprint", "old-ssh").Error; err != nil {
+		t.Fatal(err)
+	}
 	if _, err = f.s.authorizeBandwidth(f.db.WithContext(f.ctx), row, []string{id}); !errors.Is(err, errBandwidthLegacy) {
-		t.Fatal("不能接管旧策略", err)
+		t.Fatal("不能接管旧 SSH 规则", err)
 	}
 }
 

@@ -17,18 +17,16 @@ const component = {}
 new Function('require', 'exports', code)(name => modules[name], component)
 
 function fixture() {
-  const policy = {
-    version: 'v2', enabled: true, total_mbps: 20, reserve_mbps: 10, margin_mbps: 1,
-    members: [{ host_id: 'a', max_mbps: 6 }, { host_id: 'b', max_mbps: 4 }],
-  }
-  const snapshot = {
-    ...policy, state: 'active', primary_id: 'main', primary_kbps: 13500,
+  const pool = {
+    id: 'a', mode: 'dynamic', version: 'v1', total_mbps: 20, state: 'active',
     members: [
-      { host_id: 'b', applied_kbps: 2209, state: 'active' },
-      { host_id: 'a', applied_kbps: 3290, state: 'active' },
+      { name: '主站', priority: true, sampled_kbps: 3500 },
+      { name: '接口', priority: true, sampled_kbps: 2200 },
+      { name: '备份', max_mbps: 5, state: 'active', applied_kbps: 3290 },
+      { name: '构建', max_mbps: 0, state: 'active', applied_kbps: 2209 },
     ],
   }
-  return { policy, snapshot, primaryName: '主站', names: new Map([['a', '备份'], ['b', '构建']]) }
+  return { pool, snapshot: structuredClone(pool) }
 }
 
 async function render(props, locale = 'zh') {
@@ -41,56 +39,33 @@ async function render(props, locale = 'zh') {
   return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
 }
 
-test('共享拓扑将设置的上限、实测速率和已确认的下发值分开，按主机标识关联成员', async () => {
+test('动态拓扑展示优先主机和共享剩余带宽的分组，实际下发合计只统计限速主机', async () => {
   const props = fixture()
   const graph = await render(props)
-  assert.match(graph, /公网出口 20 Mbps 预留 10 Mbps 其他主机上限 9 Mbps 余量 1 Mbps 已下发合计 5.499 Mbps/)
-  assert.match(graph, /主站 受保护 预留 10 Mbps 发送 13.5 Mbps/)
-  assert.match(graph, /备份 上限 6 Mbps 已下发 3.29 Mbps 构建 上限 4 Mbps 已下发 2.209 Mbps/)
-  props.policy.total_mbps = 30
-  props.policy.members[0].max_mbps = 8
-  props.snapshot.primary_kbps = 0
-  assert.match(await render(props, 'en'), /Others combined 19 Mbps .*Sending 0 Mbps 备份 Cap 8 Mbps Applied 3.29 Mbps/)
+  assert.match(graph, /公网出口 20 Mbps 关联主机 4 台 优先主机发送 5.7 Mbps 已下发合计 5.499 Mbps/)
+  assert.match(graph, /优先主机 2 台 主站、接口/)
+  assert.match(graph, /共享剩余带宽 2 台 备份、构建/)
+  assert.match(await render(props, 'en'), /Priority hosts 2 hosts/)
 })
 
-test('采样中断、下发失败和失效版本不会显示为已生效', async () => {
+test('未确认下发、清理和版本冲突不误报合计', async () => {
+  for (const changes of [{ state: 'degraded' }, { state: 'removing' }, { version: 'v2' }, { id: 'b' }]) {
+    const props = fixture()
+    Object.assign(props.snapshot, changes)
+    assert.doesNotMatch(await render(props), /已下发合计/)
+  }
   const props = fixture()
-  props.snapshot.primary_kbps = null
-  props.snapshot.state = 'degraded'
-  props.snapshot.members[0].state = 'degraded'
-  props.snapshot.members[1].applied_kbps = 100
+  props.snapshot.members[3].applied_kbps = 0
+  assert.doesNotMatch(await render(props), /已下发合计/)
+})
+
+test('手动按是否限速分组，500 台成员摘要有界，未启用不显示下发数值', async () => {
+  const props = fixture()
+  props.pool.mode = 'manual'
+  assert.match(await render(props), /不限速 3 台 主站、接口、构建 限速主机 1 台 备份/)
+  props.pool.mode = 'none'
+  props.pool.members = Array.from({ length: 500 }, (_, i) => ({ name: '计算节点' + i }))
   const graph = await render(props)
-  assert.match(graph, /发送 — 备份 上限 6 Mbps 已下发 100 Kbps 构建 上限 4 Mbps 已下发 —/)
-  assert.doesNotMatch(graph, /已下发合计|2.209 Mbps/)
-  props.snapshot.version = 'v3'
-  assert.doesNotMatch(await render(props), /发送|已下发/)
-})
-
-test('固定限速只绘制所选主机和公网出口，停用后隐藏旧下发值', async () => {
-  const props = fixture()
-  Object.assign(props.policy, { mode: 'fixed', total_mbps: 8, reserve_mbps: 0, margin_mbps: 0, members: [] })
-  Object.assign(props.snapshot, { mode: 'fixed', applied_kbps: 5000 })
-  const graph = await render(props)
-  assert.match(graph, /公网出口 主站 上限 8 Mbps 已下发 5 Mbps/)
-  assert.doesNotMatch(graph, /发送|受保护|预留|余量|构建|备份/)
-  props.snapshot.enabled = false
-  assert.doesNotMatch(await render(props), /已下发/)
-})
-
-test('未选主机、临时无效数值和最多 16 个成员都可以预览，不回显未知标识', async () => {
-  const props = fixture()
-  props.primaryName = ''
-  props.snapshot = undefined
-  props.policy.members = []
-  props.policy.total_mbps = null
-  const draft = await render(props)
-  assert.match(draft, /公网出口 — 受保护主机/)
-  assert.doesNotMatch(draft, /其他主机上限|已下发/)
-  props.policy.total_mbps = 20
-  props.policy.members = Array.from({ length: 16 }, (_, i) => ({ host_id: 'unknown-' + i, max_mbps: 2 }))
-  props.names.set('unknown-0', '长名称'.repeat(40))
-  const many = await render(props)
-  assert.equal(many.match(/上限 2 Mbps/g)?.length, 16)
-  assert.ok(many.includes('长名称'.repeat(40)))
-  assert.doesNotMatch(many, /unknown-/)
+  assert.match(graph, /关联主机 500 台 计算节点0、计算节点1、计算节点2 …/)
+  assert.doesNotMatch(graph, /已下发合计|计算节点3/)
 })

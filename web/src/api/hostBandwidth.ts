@@ -1,63 +1,84 @@
 import client from '@/api/client'
 
-export interface BandwidthHost {
-  id: string
-  name: string
-  primary_id: string
-  setup_required?: boolean
+export interface BandwidthNetwork {
+  interface: string
+  address: string
+  transport: 'local' | 'ssh'
+  bypass_cidrs: string[]
+  read_only?: boolean
 }
 
-export type BandwidthMode = 'shared' | 'fixed'
+export type BandwidthMode = 'none' | 'manual' | 'dynamic'
 
 export interface BandwidthMember {
   host_id: string
+  name: string
+  address: string
+  transport: BandwidthNetwork['transport']
   interface: string
   max_mbps: number
+  priority: boolean
+  applied_kbps: number
+  state: string
+  message: string
+  sampled_kbps?: number | null
 }
 
-export interface BandwidthPolicy {
-  mode?: BandwidthMode
-  version: string
-  enabled: boolean
+export interface BandwidthPool {
+  id: string
+  name: string
   total_mbps: number
-  reserve_mbps: number
-  margin_mbps: number
-  interface: string
+  version: string
+  mode: BandwidthMode
   exclude_cidrs: string[]
   members: BandwidthMember[]
-}
-
-type BandwidthState = 'disabled' | 'pending' | 'active' | 'degraded' | 'removing'
-export interface BandwidthSnapshot extends BandwidthPolicy {
-  primary_id: string
-  applied_kbps?: number
-  primary_kbps: number | null
-  sampled_at: string | null
-  state: BandwidthState
+  state: string
   message: string
-  candidates: Omit<BandwidthHost, 'primary_id'>[]
-  members: (BandwidthMember & { applied_kbps: number; state: string; message: string })[]
+  legacy?: boolean
+  sampled_at?: string | null
 }
 
-export async function listBandwidthHosts(signal: AbortSignal) {
-  return (await client.get<{ hosts: BandwidthHost[] }>('/hosts/bandwidth', { signal })).data.hosts
+const pools = '/hosts/bandwidth/pools'
+const poolPath = (id: string) => `${pools}/${encodeURIComponent(id)}`
+
+export async function listBandwidthPools(signal: AbortSignal) {
+  return (await client.get<{ pools: BandwidthPool[] }>(pools, { signal })).data.pools
 }
 
-const path = (hostID: string) => `/hosts/${encodeURIComponent(hostID)}/bandwidth`
-export async function getBandwidth(hostID: string, signal: AbortSignal) {
-  return (await client.get<{ bandwidth: BandwidthSnapshot }>(path(hostID), { signal })).data.bandwidth
+export async function createBandwidthPool(name: string, total_mbps: number, signal: AbortSignal) {
+  return (await client.post<{ pool: BandwidthPool }>(pools, { name, total_mbps }, { signal })).data.pool
 }
 
-export async function saveBandwidth(hostID: string, policy: BandwidthPolicy, signal: AbortSignal) {
-  return (await client.put<{ bandwidth: BandwidthSnapshot }>(path(hostID), policy, { signal, timeout: 35_000 })).data.bandwidth
+export async function changeBandwidthMembers(id: string, version: string, hostIDs: string[], action: 'add' | 'remove', signal: AbortSignal) {
+  const response = await client.post<{ pool: BandwidthPool }>(`${poolPath(id)}/members`, {
+    version, host_ids: hostIDs, action,
+  }, { signal, timeout: 35_000 })
+  return response.data.pool
 }
 
-// 写入只携带策略字段，避免将候选清单、主机状态和采样值回传。
-export function policyFrom(row: BandwidthPolicy): BandwidthPolicy {
+export async function deleteBandwidthPool(id: string, version: string, signal: AbortSignal) {
+  await client.delete(poolPath(id), { params: { version }, signal })
+}
+
+// 只提交配额和版本。主机信息、通道、检测结果及状态均由服务端维护。
+export function poolSettings(pool: BandwidthPool) {
   return {
-    mode: row.mode ?? 'shared', version: row.version, enabled: row.enabled,
-    total_mbps: row.total_mbps, reserve_mbps: row.mode === 'fixed' ? 0 : row.reserve_mbps, margin_mbps: row.mode === 'fixed' ? 0 : row.margin_mbps,
-    interface: row.interface, exclude_cidrs: [...(row.exclude_cidrs ?? [])],
-    members: row.mode === 'fixed' ? [] : (row.members ?? []).map(m => ({ host_id: m.host_id, interface: m.interface, max_mbps: m.max_mbps })),
+    version: pool.version, name: pool.name.trim(), total_mbps: pool.total_mbps, mode: pool.mode,
+    exclude_cidrs: [...(pool.exclude_cidrs ?? [])],
+    members: pool.members.map(({ host_id, interface: device, max_mbps, priority }) => ({
+      host_id, interface: device, max_mbps, priority,
+    })),
   }
+}
+
+export async function saveBandwidthPool(pool: BandwidthPool, signal: AbortSignal) {
+  const response = await client.put<{ pool: BandwidthPool }>(poolPath(pool.id), poolSettings(pool), { signal, timeout: 60_000 })
+  return response.data.pool
+}
+
+export async function getBandwidthNetwork(hostID: string, device: string, signal: AbortSignal) {
+  const response = await client.get<{ network: BandwidthNetwork }>(`/hosts/${encodeURIComponent(hostID)}/bandwidth/network`, {
+    params: device ? { interface: device } : undefined, signal,
+  })
+  return response.data.network
 }

@@ -130,6 +130,29 @@ services:
     # 数据库临时不可用时最多重启 5 次。
     restart: "on-failure:5"
 
+  # Linux 默认启动本机带宽服务。只有用户启用限速后才写入规则。
+  # 无宿主目录、应用密钥、Docker 套接字或 TCP 监听，API 通过专用卷中的 Unix 套接字请求。
+  bandwidth-executor:
+    image: uswccr.ccs.tencentyun.com/easydevops/edo:api-latest
+    user: "0:10001"
+    entrypoint: ["/app/edo"]
+    command: ["bandwidth-executor"]
+    network_mode: host
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    volumes:
+      - edo-bandwidth:/run/edo-bandwidth
+    restart: unless-stopped
+    pids_limit: 96
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: "3"
+
   # EDO 主服务。HTTP、WebSocket 和后台任务都在这个进程中运行。
   # 默认每项任务最多执行 4 次；任务 Stream 上限 512 MiB，死信 Stream 上限 256 MiB。
   api:
@@ -138,7 +161,6 @@ services:
       <<: *edo-environment
       # 由 Compose 注入实际项目名，监控节点标识随应用数据持久化，不依赖易变的容器主机名。
       EDO_SYSTEM_METRICS_PROJECT: ${COMPOSE_PROJECT_NAME}
-      # 仅用于预填 SSH 地址，连接授权需在主机管理中单独验证。
       EDO_HOST_ADDRESS: ${EDO_HOST_ADDRESS:-}
       # 只有 API 挂载客户端证书；构建出的镜像和脚本容器都拿不到 Docker API 凭据。
       # Compose 内置构建器固定使用自动签发的 mTLS，禁止被 .env 降级为明文 2375。
@@ -155,6 +177,7 @@ services:
       # 容器内 ~/edo/deply 对应宿主机执行 Compose 用户的 ~/edo/deply。
       - ${EDO_DEPLOY_HOST_DIRECTORY:-${HOME}/edo/deply}:/app/data/edo/deply
       - edo-builder-client-certs:/certs/client:ro
+      - edo-bandwidth:/run/edo-bandwidth:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -310,6 +333,8 @@ networks:
 # down 保留 data 和命名卷；备份既要包含 data/.env，也要包含 PostgreSQL 数据库。
 # 不要直接清空 data 或执行 down -v，升级、迁移或重建环境前先完整备份。
 volumes:
+  # 只存放带宽执行器的套接字、锁和队列归属信息。
+  edo-bandwidth:
   # PostgreSQL 业务数据，必须单独备份；不能当作可重建缓存删除。
   edo-postgres-data:
   # 这是可重建的镜像层缓存，不包含数据库、密钥、Redis 或 NATS 业务数据。

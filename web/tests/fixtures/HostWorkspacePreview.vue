@@ -1,7 +1,7 @@
 <script setup>
 import { theme } from 'ant-design-vue'
 import { usePreferencesStore } from '/src/stores/preferences'
-import { hostPreviewScenarios, normalizeHostPreviewScenario } from './hosts-preview-data.mjs'
+import { editableBandwidthScenarios, hostPreviewScenarios, normalizeHostPreviewScenario } from './hosts-preview-data.mjs'
 
 const parameters = new URLSearchParams(location.search)
 const preferences = usePreferencesStore()
@@ -9,7 +9,7 @@ const dark = parameters.get('theme') === 'dark'
 const scenario = normalizeHostPreviewScenario(parameters.get('scenario'))
 preferences.theme = dark ? 'dark' : 'light'
 document.documentElement.dataset.theme = dark ? 'dark' : 'light'
-const labels = { ready: '完整数据', groups: '多级主机组', bandwidth: '带宽管理', 'bandwidth-single': '单机限速', ungrouped: '未分组主机', empty: '空主机', error: '主机读取失败', readonly: '只读权限', 'no-resources': '无运行资源权限', 'docker-empty': '空容器', 'docker-error': '容器读取失败', 'metadata-error': '运行时读取失败' }
+const labels = { ready: '完整数据', groups: '多级主机组', bandwidth: '带宽管理', 'bandwidth-empty': '新建带宽', 'bandwidth-100': '批量关联 100 台主机', 'bandwidth-full': '管理 100 台主机配额', 'bandwidth-single': '单机限速', 'bandwidth-network-error': '网卡识别重试', 'bandwidth-readonly': '限速只读预览', ungrouped: '未分组主机', empty: '空主机', error: '主机读取失败', readonly: '只读权限', 'no-resources': '无运行资源权限', 'docker-empty': '空容器', 'docker-error': '容器读取失败', 'metadata-error': '运行时读取失败' }
 function selectScenario(event) { const url = new URL(location.href); url.searchParams.set('scenario', event.target.value); location.assign(url) }
 function toggleTheme() { const url = new URL(location.href); url.searchParams.set('theme', dark ? 'light' : 'dark'); location.assign(url) }
 </script>
@@ -17,7 +17,7 @@ function toggleTheme() { const url = new URL(location.href); url.searchParams.se
 <template>
   <a-config-provider :theme="{ algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#5269ff', borderRadius: 6, fontSize: 14 } }">
     <main class="hosts-preview">
-      <header class="preview-bar"><div><strong>EDO 主机</strong><span>本地预览使用测试数据，不连接服务器</span></div><label>验收场景<select :value="scenario" @change="selectScenario"><option v-for="value in hostPreviewScenarios" :key="value" :value="value">{{ labels[value] }}</option></select></label><button type="button" @click="toggleTheme">{{ dark ? '浅色主题' : '深色主题' }}</button></header>
+      <header class="preview-bar"><div><strong>EDO 主机</strong><span>本地预览使用测试数据，不连接服务器<span v-if="editableBandwidthScenarios.includes(scenario)">带宽修改仅保存在本页，刷新后恢复</span></span></div><label>验收场景<select :value="scenario" @change="selectScenario"><option v-for="value in hostPreviewScenarios" :key="value" :value="value">{{ labels[value] }}</option></select></label><button type="button" @click="toggleTheme">{{ dark ? '浅色主题' : '深色主题' }}</button></header>
       <router-view />
     </main>
   </a-config-provider>

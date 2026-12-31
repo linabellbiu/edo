@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"regexp"
 	"runtime"
 	"strings"
 )
@@ -25,6 +26,31 @@ func composeOverrides(cfg project, overrides map[string]overlay, detect func() s
 		}
 	}
 	return changes
+}
+
+// Docker Desktop 在虚拟机中运行。启动时提供 Mac 的只读出口快照，禁止执行器管理虚拟机网卡。
+// 即使未能确定唯一的出口，仍用 "=" 标记只读，避免 API 回退到执行器。
+func macBandwidthOverrides(changes map[string]any, cfg project, rows []route, networks map[string]dockerNetwork, lookup func(string) []net.Addr) {
+	api, hasAPI := cfg.Services["api"]
+	if _, hasExecutor := cfg.Services["bandwidth-executor"]; !hasAPI || !hasExecutor {
+		return
+	}
+	env := map[string]string{"EDO_HOST_NETWORK_PREVIEW": "="}
+	var device string
+	addr := hostAddress(rows, networks, func(dev string) []net.Addr {
+		device = dev
+		return lookup(dev)
+	})
+	if valid, _ := regexp.MatchString(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$`, device); valid && addr.IsValid() {
+		env["EDO_HOST_NETWORK_PREVIEW"] = device + "=" + addr.String()
+		if api.Environment.HostAddress == "" {
+			env["EDO_HOST_ADDRESS"] = addr.String()
+		}
+	}
+	changes["services"] = map[string]any{
+		"api":                map[string]any{"environment": env},
+		"bandwidth-executor": map[string]int{"scale": 0},
+	}
 }
 
 func detectHostAddress(rows []route, networks map[string]dockerNetwork) string {

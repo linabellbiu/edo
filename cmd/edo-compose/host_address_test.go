@@ -75,6 +75,55 @@ eth0 0003A8C0 00000000 0001 0 0 0 00FFFFFF`, binary.LittleEndian)
 	}
 }
 
+func TestMacBandwidthOverrides(t *testing.T) {
+	const services = `{"api":{},"web":{},"bandwidth-executor":{}}`
+	const global = "default 192.0.2.1 UGScg en0\n"
+	const scoped = "default 192.0.2.2 UGScIg en1\n"
+	const preview = `{"services":{"api":{"environment":{"EDO_HOST_ADDRESS":"192.0.2.5","EDO_HOST_NETWORK_PREVIEW":"en0=192.0.2.5"}},"bandwidth-executor":{"scale":0}}}`
+	const readOnly = `{"services":{"api":{"environment":{"EDO_HOST_NETWORK_PREVIEW":"="}},"bandwidth-executor":{"scale":0}}}`
+	networks := map[string]dockerNetwork{"bridge": {Subnets: prefixes("172.17.0.0/16")}}
+	for _, tc := range []struct {
+		name, services, routes, address, want string
+	}{
+		{"global", services, scoped + global, "192.0.2.5", preview},
+		{"explicit-address", `{"api":{"environment":{"EDO_HOST_ADDRESS":"198.51.100.1"}},"bandwidth-executor":{}}`, global, "192.0.2.5",
+			`{"services":{"api":{"environment":{"EDO_HOST_NETWORK_PREVIEW":"en0=192.0.2.5"}},"bandwidth-executor":{"scale":0}}}`},
+		{"scoped-only", services, scoped, "", readOnly},
+		{"ambiguous", services, global + "default 192.0.2.2 UGScg en1\n", "", readOnly},
+		{"no-address", services, global, "", readOnly},
+		{"docker-subnet", services, global, "172.17.0.2", readOnly},
+		{"no-api", `{"bandwidth-executor":{}}`, global, "", "{}"},
+		{"no-executor", `{"api":{}}`, global, "", "{}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cfg project
+			if err := json.Unmarshal([]byte(`{"services":`+tc.services+"}"), &cfg); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := macRoutes(tc.routes + "192.0.2 link#4 UCS en0\n")
+			checkRoutes(t, rows, err, "192.0.2.0/24")
+			changes := composeOverrides(cfg, map[string]overlay{"edo": {}}, func() string { return "" })
+			macBandwidthOverrides(changes, cfg, rows, networks, func(dev string) []net.Addr {
+				if dev != "en0" || tc.want == "{}" {
+					t.Fatalf("不应读取网卡 %s", dev)
+				}
+				if tc.address == "" {
+					return nil
+				}
+				return []net.Addr{&net.IPNet{IP: net.ParseIP(tc.address)}}
+			})
+			if changes["networks"] == nil {
+				t.Fatal("丢失子网规划")
+			}
+			delete(changes, "networks")
+			data, err := json.Marshal(changes)
+			if err != nil || string(data) != tc.want {
+				t.Fatalf("出口预览配置 %s，期望 %s，错误 %v", data, tc.want, err)
+			}
+		})
+	}
+}
+
 func TestHostAddressOverridesOnlyAPI(t *testing.T) {
 	const expected = `{"services":{"api":{"environment":{"EDO_HOST_ADDRESS":"10.8.0.7"}}}}`
 	for _, tc := range []struct {

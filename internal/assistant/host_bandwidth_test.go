@@ -3,7 +3,7 @@ package assistant
 import "testing"
 
 func TestHostBandwidthGuide(t *testing.T) {
-	for _, query := range []string{"如何给主服务器预留共享带宽，设置动态限速", "带宽管理 单机限速 带宽拓扑"} {
+	for _, query := range []string{"如何给主服务器预留共享带宽，设置动态限速", "带宽管理 单机限速 带宽拓扑", "创建带宽后批量关联主机并调整配额", "共享带宽不限速 多台优先主机"} {
 		checkBandwidthGuide(t, query)
 	}
 }

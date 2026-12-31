@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -36,7 +37,8 @@ type hostRequest struct {
 	KubernetesClusterID string                     `json:"kubernetes_cluster_id" binding:"max=36"`
 	TestToken           string                     `json:"test_token" binding:"max=64"`
 	ReuseCredential     bool                       `json:"reuse_credential"`
-	BandwidthSSH        *bool                      `json:"bandwidth_ssh"`
+	// 拒绝旧客户端提交已移除的配置，避免误报带宽 SSH 已保存或已清除。
+	DeprecatedBandwidthSSH json.RawMessage `json:"bandwidth_ssh,omitempty" binding:"len=0"`
 }
 
 type hostCapabilityResponse struct {
@@ -52,9 +54,9 @@ type hostResponse struct {
 	Name                  string                         `json:"name"`
 	Mode                  model.HostMode                 `json:"mode"`
 	Address               string                         `json:"address"`
-	SSHPort               int                            `json:"ssh_port"`
-	SSHUsername           string                         `json:"ssh_username"`
-	SSHAuthType           model.SSHAuthType              `json:"ssh_auth_type"`
+	SSHPort               int                            `json:"ssh_port,omitempty"`
+	SSHUsername           string                         `json:"ssh_username,omitempty"`
+	SSHAuthType           model.SSHAuthType              `json:"ssh_auth_type,omitempty"`
 	SSHHostKeyFingerprint string                         `json:"ssh_host_key_fingerprint,omitempty"`
 	Architecture          model.HostArchitecture         `json:"architecture,omitempty"`
 	EnvironmentID         string                         `json:"environment_id"`
@@ -279,8 +281,6 @@ func (h hostHandler) writeError(c *gin.Context, operation string, err error) {
 		writeError(c, http.StatusNotFound, "host_not_found", hostmanager.ErrHostNotFound.Error())
 	case errors.Is(err, hostmanager.ErrGatewayReferenced):
 		writeError(c, http.StatusConflict, "host_referenced", hostmanager.ErrGatewayReferenced.Error())
-	case errors.Is(err, hostmanager.ErrBandwidthPermission):
-		writeError(c, http.StatusForbidden, "permission_denied", hostmanager.ErrBandwidthPermission.Error())
 	case errors.Is(err, hostmanager.ErrBandwidthOccupied):
 		writeError(c, http.StatusConflict, "host_bandwidth_occupied", hostmanager.ErrBandwidthOccupied.Error())
 	case errors.Is(err, hostmanager.ErrHostReferenced):
@@ -330,11 +330,12 @@ func toHostInput(request hostRequest) hostmanager.Input {
 		SSHUsername: request.SSHUsername, SSHAuthType: request.SSHAuthType, SSH: &ssh,
 		CapabilityKinds: request.CapabilityKinds, KubernetesClusterID: request.KubernetesClusterID,
 		TestToken: request.TestToken, ReuseCredential: request.ReuseCredential, UseSudo: request.UseSudo,
-		BandwidthSSH: request.BandwidthSSH,
 	}
 }
 
 func toHostResponse(detail hostmanager.Detail) hostResponse {
+	// 分组列表缺少详细信息时，会直接传入数据库中的主机记录。
+	detail.RedactLocalSSH()
 	capabilities := toHostCapabilityResponses(detail.Capabilities)
 	environmentIDs := detail.EnvironmentIDs
 	if environmentIDs == nil {

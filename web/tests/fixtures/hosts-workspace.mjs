@@ -11,7 +11,7 @@ import HostView from '/src/views/HostView.vue'
 import HostWorkspacePreview from './HostWorkspacePreview.vue'
 import { createHostsPreviewAdapter, createHostsPreviewData } from './hosts-preview-data.mjs'
 
-// 仅挂载真实主机 UI；内存适配器拒绝未知请求和全部写操作，不连接开发或生产 API。
+// 挂载真实主机界面，不连接开发或生产接口。仅指定带宽场景允许在内存中模拟带宽写入，刷新后重置。
 const parameters = new URLSearchParams(location.search)
 const data = createHostsPreviewData(parameters.get('scenario'))
 client.defaults.adapter = createHostsPreviewAdapter(data)

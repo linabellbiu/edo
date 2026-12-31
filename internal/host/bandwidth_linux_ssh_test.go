@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,7 +33,6 @@ func TestBandwidthSSHCommandValidation(t *testing.T) {
 		{Action: "sample", Interface: "../"},
 		{Action: "sample", Interface: "eth0\n"},
 		{Action: "shell"},
-		{Action: "sample", expectedBootID: "not-a-uuid"},
 	} {
 		if cmd, input, err := op.command("root", sshclient.Bundle{}); err == nil || cmd != "" || input != nil {
 			t.Fatalf("错误放行了操作 %+v", op)
@@ -58,6 +58,97 @@ func TestBandwidthSSHCommandValidation(t *testing.T) {
 		if _, err := parseBandwidthResult(op, invalid); err == nil {
 			t.Fatalf("错误接受了采样响应 %q", invalid)
 		}
+	}
+}
+
+func TestBandwidthDetectSSH(t *testing.T) {
+	op := bandwidthOperation{Action: "detect", Interface: "ens2.100"}
+	login := sshclient.Bundle{UseSudo: true, Password: "test-password", SudoPassword: "test-sudo"}
+	command, input, err := op.command("edo", login)
+	if err != nil || !strings.HasPrefix(command, "env -i ") || input != nil || strings.Contains(command, login.Password) || strings.Contains(command, login.SudoPassword) {
+		t.Fatal("识别网卡不应使用 sudo 或传递凭据")
+	}
+	for _, invalid := range []string{"eth0\t10.1.2.3\n", "ens2.100\n", "ens2.100\t10.1.2.3", "ens2.100\t10.1.2.3\t123\n",
+		"ens2.100\t\nextra\n", "ens2.100\t::1\n", "ens2.100\t::ffff:192.0.2.1\n", "ens2.100\t127.0.0.1\n",
+		"ens2.100\t0.0.0.0\n", "ens2.100\t224.0.0.1\n", "ens2.100\t10.10.256.3\n"} {
+		if _, err := parseBandwidthResult(op, invalid); !errors.Is(err, errBandwidthPrerequisite) {
+			t.Fatalf("错误接受了网卡识别响应 %q", invalid)
+		}
+	}
+	s := &Service{}
+	for _, h := range []model.Host{
+		{ID: model.BuiltinLocalHostID, Mode: model.HostModeLocal, IsBuiltin: true, IsActive: true},
+		{ID: model.BuiltinLocalHostID, Mode: model.HostModeSSH, IsBuiltin: true, IsActive: true},
+		{ID: model.BuiltinLocalHostID, Mode: model.HostModeSSH, IsActive: true},
+	} {
+		if _, err = s.runBandwidthSSH(t.Context(), h, op); !errors.Is(err, ErrBandwidthTarget) {
+			t.Fatal("不应为部署主机调用 SSH")
+		}
+	}
+}
+
+// 不提供真实网卡、tc 或可写状态目录，所有查询均由模拟 ip 命令响应。
+func TestBandwidthDetectReadOnly(t *testing.T) {
+	dir := t.TempDir()
+	for _, dev := range []string{"eth0", "ens2.100"} {
+		if err := os.Mkdir(filepath.Join(dir, dev), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mock := `
+uname() { echo Linux; }
+ip() {
+  case "$*" in
+    "-4 route show default") printf '%s\n' "$ROUTES";;
+    "-4 -o addr show dev ens2.100 scope global") printf '%s\n' "$ADDRESSES";;
+    *) exit 99;;
+  esac
+}
+id() { exit 97; }
+tc() { exit 98; }
+flock() { exit 97; }
+`
+	script := mock + strings.NewReplacer("/sys/class/net/", "./", "/run", "./run").Replace(bandwidthScript)
+	const routes = "default via 10.1.2.1 dev eth0 proto dhcp src 10.1.2.3 metric 100\ndefault via 10.2.3.1 dev ens2.100"
+	const addresses = "3: ens2.100 inet 10.2.3.4/24 scope global ens2.100\n3: ens2.100 inet 10.2.3.5/24 scope global secondary ens2.100"
+	for _, tc := range []struct {
+		name, device, routes, addresses, wantDev, wantIP string
+	}{
+		{"自动选默认出口", "", routes, "", "eth0", "10.1.2.3"},
+		{"手选只取对应路由", "ens2.100", routes + " src 10.2.3.5", addresses, "ens2.100", "10.2.3.5"},
+		{"无源地址取首个全局地址", "ens2.100", routes, addresses, "ens2.100", "10.2.3.4"},
+		{"无默认路由仍能手选", "ens2.100", "", addresses, "ens2.100", "10.2.3.4"},
+		{"无地址", "ens2.100", routes, "", "ens2.100", ""},
+		{"无可用出口", "", "", "", "", ""},
+		{"不存在的网卡", "eth7", routes, "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			op := bandwidthOperation{Action: "detect", Interface: tc.device}
+			args, err := op.arguments()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(t.Context(), "/bin/sh", append([]string{"-c", script, "edo"}, args...)...)
+			cmd.Dir = dir
+			cmd.Env = []string{"PATH=/usr/bin:/bin", "ROUTES=" + tc.routes, "ADDRESSES=" + tc.addresses}
+			out, err := cmd.CombinedOutput()
+			if tc.wantDev == "" {
+				if err == nil || cmd.ProcessState.ExitCode() != 43 {
+					t.Fatalf("无效网卡应拒绝操作，得到 %q %v", out, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := parseBandwidthResult(op, string(out))
+			if err != nil || got.Interface != tc.wantDev || got.Address != tc.wantIP {
+				t.Fatalf("网卡或地址错误 %v %+v", err, got)
+			}
+		})
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 2 {
+		t.Fatal("识别网卡不应写入文件")
 	}
 }
 
@@ -104,10 +195,19 @@ func TestBandwidthNetworkIdentity(t *testing.T) {
 	}
 }
 
-// 使用临时目录模拟 sysfs 和 /run。所有 tc 调用在子进程内替换，不触及测试宿主网络。
 func TestBandwidthSSHShapingLifecycle(t *testing.T) {
+	testBandwidthShapingLifecycle(t, false)
+}
+
+// 使用临时目录模拟 sysfs 和 /run。所有 tc 调用在子进程内替换，不触及测试宿主网络。
+func testBandwidthShapingLifecycle(t *testing.T, local bool) {
+	t.Helper()
 	dir := t.TempDir()
-	for _, d := range []string{"run", "eth0/statistics"} {
+	state := "run"
+	if local {
+		state = "run/edo-bandwidth/state"
+	}
+	for _, d := range []string{state, "eth0/statistics"} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -145,6 +245,9 @@ tc() {
 		cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", script, "edo", action, "", owner, rate, "203.0.113.0/24")
 		cmd.Dir = dir
 		cmd.Env = []string{"PATH=/usr/bin:/bin"}
+		if local {
+			cmd.Env = append(cmd.Env, "EDO_BANDWIDTH_LOCAL=1")
+		}
 		data, err := cmd.CombinedOutput()
 		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != want {
 			t.Fatalf("操作 %s 期望退出码 %d, 实际 %v %s", action, want, err, data)
@@ -162,12 +265,6 @@ tc() {
 	if run("sample", "", "0", 0) != "eth0\t123456\n" || run("probe", bandwidthTestOwner, "0", 0) != "eth0\t0\n" {
 		t.Fatal("未正确识别默认路由与网卡计数器")
 	}
-	// 指向其他服务器时，即使 SSH 登录成功也不能接管目标网卡。
-	mismatch := exec.CommandContext(t.Context(), "/bin/sh", "-c", script, "edo", "apply", "eth0", bandwidthTestOwner, "500")
-	mismatch.Dir, mismatch.Env = dir, []string{"PATH=/usr/bin:/bin", "EDO_EXPECTED_BOOT_ID=" + bandwidthTestOwner}
-	if err := mismatch.Run(); err == nil || mismatch.ProcessState.ExitCode() != 45 || !errors.Is(bandwidthExitError(45), ErrBandwidthIdentity) {
-		t.Fatal("校验部署主机身份失败时仍然执行了规则")
-	}
 	write("force_failure", "1")
 	run("apply", bandwidthTestOwner, "500", 43)
 	if !strings.Contains(read("queue"), "fq_codel") {
@@ -177,11 +274,25 @@ tc() {
 		t.Fatal(err)
 	}
 	run("apply", bandwidthTestOwner, "500", 0)
+	marker := filepath.Join(state, "edo-bandwidth-eth0.owner")
+	if !strings.HasPrefix(read(marker), bandwidthTestOwner+" 4 ready\n") {
+		t.Fatal("规则未保存在对应的状态目录中")
+	}
 	run("apply", bandwidthTestOwner, "1500", 0)
 	filters := read("filters")
 	for _, match := range []string{"ip dst 10.0.0.0/8 flowid ed0:0", "ip6 dst fc00::/7 flowid ed0:0", "ip dst 203.0.113.0/24 flowid ed0:0"} {
 		if !strings.Contains(filters, match) {
 			t.Fatalf("缺少放行规则 %s", match)
+		}
+	}
+	prefixes := bandwidthBypassCIDRs()
+	if len(prefixes) != 14 || strings.Count(filters, "flowid ed0:0") != len(prefixes)+1 {
+		t.Fatal("返回的内置网段与实际放行规则数不符")
+	}
+	for _, value := range prefixes {
+		prefix, err := netip.ParsePrefix(value)
+		if err != nil || prefix != prefix.Masked() || prefix.Bits() == 0 || strings.Count(filters, " dst "+value+" flowid ed0:0") != 1 {
+			t.Fatalf("展示的网段未按原样放行 %s", value)
 		}
 	}
 	if strings.Count(filters, "flowid ed0:1") != 2 || !strings.Contains(read("rates"), "class change dev eth0 parent ed0: classid ed0:1 htb rate 1500kbit") {
@@ -193,6 +304,9 @@ tc() {
 	write("filters", filters)
 	run("remove", bandwidthTestOwner, "0", 0)
 	run("remove", bandwidthTestOwner, "0", 0)
+	if _, err := os.Stat(filepath.Join(dir, marker)); !os.IsNotExist(err) {
+		t.Fatal("撤销后未删除归属记录")
+	}
 	write("queue", "qdisc htb ed0: root\n")
 	run("remove", bandwidthTestOwner, "0", 42)
 	write("queue", "qdisc mq 0: root\nqdisc cake 100: parent :1\n")

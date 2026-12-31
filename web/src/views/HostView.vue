@@ -25,6 +25,7 @@ import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 
 import '@/styles/kubernetes-workspace.css'
 import client from '@/api/client'
+import { changeBandwidthMembers, listBandwidthPools, type BandwidthPool } from '@/api/hostBandwidth'
 import { refreshHostTopologies } from '@/api/kubernetesTopology'
 import HostRuntimeDot from '@/components/HostRuntimeDot.vue'
 import { hostRuntimeState } from '@/utils/hostRuntime'
@@ -44,7 +45,7 @@ import {
   type InfrastructureHost,
   type InfrastructureCluster,
 } from '@/api/infrastructure'
-import { apiErrorMessage } from '@/api/resources'
+import { apiErrorMessage, isMutationAcknowledged } from '@/api/resources'
 import SessionPopoutLink from '@/components/SessionPopoutLink.vue'
 import HostDrawer from '@/components/HostDrawer.vue'
 import HostBandwidthDrawer from '@/components/HostBandwidthDrawer.vue'
@@ -104,7 +105,6 @@ const projectHostID = ref('')
 const projectHost = computed(() => hosts.value.find(host => host.id === projectHostID.value))
 const canAssignProjects = computed(() => ['cluster.update', 'project.resource.read', 'project.resource.assign'].every(code => auth.canAny([code])))
 const bandwidthOpen = ref(false)
-const bandwidthDrawer = ref<InstanceType<typeof HostBandwidthDrawer>>()
 const canManageBandwidth = computed(() => ['cluster.read', 'cluster.update', 'cluster.execute'].every(code => auth.canAny([code])))
 watch(relationClusterID, () => { relationError.value = '' })
 const selectedID = ref('')
@@ -168,7 +168,6 @@ const canUninstallK3s = computed(() => auth.canAny(['cluster.read']) && auth.can
 const canReadClusters = computed(() => auth.canAny(['cluster.read', 'kubernetes.node.read', 'kubernetes.workload.read', 'kubernetes.config.read', 'kubernetes.namespace_policy.read', 'kubernetes.service_account.read', 'kubernetes.storage.read', 'kubernetes.network.read', 'kubernetes.rbac.read', 'kubernetes.rbac.update']))
 const canManageKubernetes = computed(() => auth.canAny(['kubernetes.node.read', 'kubernetes.workload.read', 'kubernetes.config.read', 'kubernetes.namespace_policy.read', 'kubernetes.service_account.read', 'kubernetes.storage.read', 'kubernetes.network.read']))
 const activeWorkspace = computed(() => route.query.view === 'clusters' ? 'clusters' : 'hosts')
-watch(activeWorkspace, () => { bandwidthOpen.value = false })
 const selected = computed(() => hosts.value.find(host => host.id === selectedID.value))
 const selectedCluster = computed(() => selected.value ? clusterForHost(selected.value, clusters.value) : undefined)
 const hostGroups = computed(() => environments.value.filter(environment => environment.id !== legacyLocalEnvironmentID))
@@ -225,6 +224,154 @@ const filteredHosts = computed(() => {
 
 const { pagination: hostPagination, changePage: changeHostPage } = useResourceList(() => filteredHosts.value, undefined, 'hosts')
 const pagedHosts = computed(() => pageRows(filteredHosts.value, hostPagination.value))
+
+const bandwidthPoolID = ref<string>()
+const bandwidthPools = ref<BandwidthPool[]>([])
+const bandwidthPoolError = ref('')
+const bandwidthPoolLoading = ref(false)
+const bandwidthReady = ref(false)
+const bandwidthBusy = ref(false)
+const assignmentTarget = ref<string>()
+const checkedHostIDs = ref<string[]>([])
+let poolReader: AbortController | undefined
+let poolWriter: AbortController | undefined
+
+const hostColumns = computed(() => {
+  if (!canManageBandwidth.value) return tableColumns
+  return [...tableColumns.slice(0, 2),
+    { title: t('hostBandwidth.assignedPool'), key: 'bandwidth', width: 140 },
+    ...tableColumns.slice(2)]
+})
+const poolByHost = computed(() => {
+  const result = new Map<string, BandwidthPool>()
+  for (const pool of bandwidthPools.value) {
+    for (const member of pool.members) result.set(member.host_id, pool)
+  }
+  return result
+})
+const idlePools = computed(() => bandwidthPools.value.filter(pool => !pool.legacy && pool.mode === 'none' && pool.state === 'disabled'))
+const currentTarget = computed(() => idlePools.value.find(pool => pool.id === assignmentTarget.value))
+const eligibleHostIDs = computed(() => new Set(hosts.value.filter(host =>
+  host.is_active && !poolByHost.value.has(host.id) &&
+  (host.is_builtin ? host.mode === 'local' :
+    host.mode === 'ssh' && host.credential_configured && host.ssh_host_key_fingerprint && host.capabilities.some(cap => cap.kind === 'ssh')),
+).map(host => host.id)))
+const filteredEligibleIDs = computed(() => filteredHosts.value.map(host => host.id).filter(id => eligibleHostIDs.value.has(id)))
+const poolAccess = computed(() => canManageBandwidth.value && auth.authorizationState === 'ready' && activeWorkspace.value === 'hosts')
+const selectionLocked = computed(() => !poolAccess.value || !bandwidthReady.value || bandwidthBusy.value || bandwidthPoolLoading.value || loading.value || !!hostLoadError.value)
+const poolFull = computed(() => checkedHostIDs.value.length + (currentTarget.value?.members.length ?? 0) > 500)
+
+// 主机表只渲染当前页，已选 ID 跨页保留。刷新后仅保留仍可操作的主机。
+watch(eligibleHostIDs, eligible => {
+  checkedHostIDs.value = checkedHostIDs.value.filter(id => eligible.has(id))
+})
+function checkHosts(keys: (string | number)[]) {
+  if (selectionLocked.value) return
+  checkedHostIDs.value = [...new Set(keys.map(String).filter(id => eligibleHostIDs.value.has(id)))]
+}
+function selectFilteredHosts() {
+  checkHosts([...checkedHostIDs.value, ...filteredEligibleIDs.value])
+}
+const hostRowSelection = computed(() => canManageBandwidth.value ? {
+  columnWidth: 44, preserveSelectedRowKeys: true, selectedRowKeys: checkedHostIDs.value, onChange: checkHosts,
+  getCheckboxProps: (host: InfrastructureHost) => {
+    const pool = poolByHost.value.get(host.id)
+    return {
+      disabled: selectionLocked.value || !eligibleHostIDs.value.has(host.id),
+      'aria-label': host.name,
+      title: pool ? t('hostBandwidth.linkedHost', { name: pool.name }) : !eligibleHostIDs.value.has(host.id) ? t('hostBandwidth.unavailableHost') : host.name,
+    }
+  },
+} : undefined)
+
+function clearAssignment() {
+  checkedHostIDs.value = []
+  assignmentTarget.value = undefined
+}
+function resetBandwidth() {
+  poolReader?.abort()
+  poolWriter?.abort()
+  poolReader = poolWriter = undefined
+  clearAssignment()
+  bandwidthOpen.value = bandwidthReady.value = bandwidthPoolLoading.value = bandwidthBusy.value = false
+  bandwidthPoolID.value = undefined
+  bandwidthPools.value = []
+  bandwidthPoolError.value = ''
+}
+function openBandwidthManager(id?: string) {
+  if (!poolAccess.value || bandwidthBusy.value) return
+  bandwidthPoolID.value = id
+  bandwidthOpen.value = true
+}
+async function refreshBandwidthPools() {
+  if (!poolAccess.value || suspended || !mounted || bandwidthBusy.value) return
+  const context = hostReadContext()
+  poolReader?.abort()
+  const current = poolReader = new AbortController()
+  bandwidthPoolLoading.value = true
+  const valid = () => !current.signal.aborted && context === hostReadContext() && poolAccess.value
+  try {
+    const list = await listBandwidthPools(current.signal)
+    if (!valid()) return
+    bandwidthPools.value = list
+    bandwidthReady.value = true
+    bandwidthPoolError.value = ''
+    if (assignmentTarget.value && !currentTarget.value) assignmentTarget.value = undefined
+  } catch (error) {
+    if (!valid()) return
+    bandwidthReady.value = false
+    bandwidthPools.value = []
+    clearAssignment()
+    bandwidthPoolError.value = apiErrorMessage(error)
+  } finally {
+    if (poolReader === current) bandwidthPoolLoading.value = false
+  }
+}
+async function startAssignment(poolID: string) {
+  if (!poolAccess.value || !bandwidthOpen.value || !poolID) return
+  bandwidthOpen.value = false
+  assignmentTarget.value = poolID
+  await refreshBandwidthPools()
+}
+async function assignBandwidth() {
+  const pool = currentTarget.value
+  const ids = [...checkedHostIDs.value]
+  if (selectionLocked.value || !pool || !ids.length || poolFull.value) return
+  if (ids.some(id => !eligibleHostIDs.value.has(id))) {
+    message.warning(t('hostBandwidth.selectionChanged'))
+    return
+  }
+  const context = hostReadContext()
+  const current = poolWriter = new AbortController()
+  bandwidthBusy.value = true
+  const valid = () => !current.signal.aborted && context === hostReadContext() && poolAccess.value
+  try {
+    const updated = await changeBandwidthMembers(pool.id, pool.version, ids, 'add', current.signal)
+    if (!valid()) return
+    bandwidthPools.value = bandwidthPools.value.map(value => value.id === updated.id ? updated : value)
+    clearAssignment()
+    message.success(t('hostBandwidth.assignedCount', { count: ids.length }))
+    bandwidthPoolID.value = updated.id
+    bandwidthOpen.value = true
+  } catch (error) {
+    if (!valid()) return
+    if (isMutationAcknowledged(error)) {
+      clearAssignment()
+      message.info(apiErrorMessage(error))
+    } else message.error(apiErrorMessage(error))
+    // 请求结果不确定或版本已变化时先核对归属，不能直接重放写入。
+    bandwidthBusy.value = false
+    await refreshBandwidthPools()
+  } finally {
+    if (poolWriter === current) bandwidthBusy.value = false
+  }
+}
+watch(poolAccess, allowed => {
+  if (!allowed) resetBandwidth()
+  else if (!loading.value && initialized) void refreshBandwidthPools()
+}, { flush: 'sync' })
+
+
 const clusterInventory = ref<{ connectionClusters: ClusterOption[] }>()
 
 const hostEventScope = computed(() => {
@@ -375,6 +522,7 @@ async function refresh() {
       canReadGroups.value ? listEnvironments(signal) : Promise.resolve([]),
       canReadClusters.value ? client.get<{ clusters: ClusterOption[] }>('/kubernetes/clusters', { signal }).then(response => response.data.clusters ?? []) : Promise.resolve([]),
       canReadWorkflows.value && canReadHosts.value ? client.get<{host_workflows:Record<string,HostWorkflow[]>}>('/hosts/workflows',{signal}).then(response=>response.data.host_workflows) : Promise.resolve({}),
+      refreshBandwidthPools(),
     ])
     if (!mounted || read !== inventoryRead || context !== hostReadContext()) return
     hostWorkflows.value=workflowResult.status==='fulfilled'?workflowResult.value:{}
@@ -480,21 +628,10 @@ function create() {
 
 async function hostSaved() {
   await refresh()
-  await bandwidthDrawer.value?.refresh()
-}
-
-function configureBandwidthSSH(id: string) {
-  if (!bandwidthOpen.value || !canManageBandwidth.value || auth.authorizationState !== 'ready') return
-  const host = hosts.value.find(row => row.id === id && row.is_active)
-  if (!host || hostLoadError.value) {
-    message.error('请刷新主机列表后重试')
-    return
-  }
-  edit(host)
 }
 
 function hostAddress(host: InfrastructureHost) {
-  if (host.is_builtin && !host.credential_configured) return host.address || '本地'
+  if (host.is_builtin) return host.address || '本地'
   if (!host.address) return '—'
   const address = host.address.includes(':') ? `[${host.address}]` : host.address
   return `${address}:${host.ssh_port}`
@@ -829,7 +966,7 @@ watch(() => route.query.create, value => {
 }, { immediate: true })
 watch(() => [route.query.host, route.query.view, route.query.node], syncRouteState)
 watch(hostReadContext, () => {
-  bandwidthOpen.value = false
+  resetBandwidth()
   projectHostID.value = ''
   inventoryRead += 1
   statusRead += 1
@@ -858,11 +995,12 @@ watch(hostReadContext, () => {
 })
 
 onMounted(connectHostEvents)
-onDeactivated(() => { suspended = true; bandwidthOpen.value = false; stopEvents?.(); stopEvents = undefined })
+onDeactivated(() => { suspended = true; resetBandwidth(); stopEvents?.(); stopEvents = undefined })
 onActivated(() => { if (suspended) { suspended = false; connectHostEvents() } })
 
 onBeforeUnmount(() => {
   mounted = false
+  resetBandwidth()
   inventoryRead += 1
   statusRead += 1
   inventoryController?.abort()
@@ -936,18 +1074,46 @@ onBeforeUnmount(() => {
           </div>
           <div class="table-actions">
             <a-button :disabled="loading" :class="{ 'is-busy': refreshingInventory }" :aria-busy="refreshingInventory" @click="refreshFromToolbar"><RefreshCw :size="15" aria-hidden="true" />刷新</a-button>
-            <a-button v-if="canManageBandwidth" data-kit-id="host-bandwidth" :disabled="auth.authorizationState !== 'ready'" @click="bandwidthOpen = true">
+            <a-button v-if="canManageBandwidth" data-kit-id="host-bandwidth" :disabled="!poolAccess || bandwidthBusy" @click="openBandwidthManager()">
               <Gauge :size="15" aria-hidden="true" />{{ t('hostBandwidth.title') }}
             </a-button>
             <a-button data-kit-id="host-create" v-if="auth.canAny(['cluster.create'])" type="primary" @click="create"><Plus :size="15" />添加主机</a-button>
           </div>
         </header>
 
+        <a-alert v-if="canManageBandwidth && bandwidthPoolError" class="inventory-error" type="warning" show-icon
+          :message="t('hostBandwidth.loadPoolsFailed')" :description="bandwidthPoolError">
+          <template #action><a-button size="small" :loading="bandwidthPoolLoading" @click="refreshBandwidthPools">{{ t('hostBandwidth.retry') }}</a-button></template>
+        </a-alert>
+        <div v-if="canManageBandwidth && (checkedHostIDs.length || assignmentTarget)" data-kit-id="host-bandwidth-assign" class="bandwidth-assignment">
+          <strong aria-live="polite">{{ t('hostBandwidth.selectedCount', { count: checkedHostIDs.length }) }}</strong>
+          <a-button type="link" size="small" :disabled="selectionLocked || !filteredEligibleIDs.length" @click="selectFilteredHosts">
+            {{ t('hostBandwidth.selectFiltered', { count: filteredEligibleIDs.length }) }}
+          </a-button>
+          <a-button v-if="checkedHostIDs.length" type="text" size="small" :disabled="bandwidthBusy" @click="checkedHostIDs = []">
+            {{ t('hostBandwidth.clearSelection') }}
+          </a-button>
+          <a-button v-else type="text" size="small" :disabled="bandwidthBusy" @click="clearAssignment">
+            {{ t('hostBandwidth.cancelAssignment') }}
+          </a-button>
+          <template v-if="idlePools.length">
+            <a-select v-model:value="assignmentTarget" class="assignment-target" :disabled="selectionLocked" show-search option-filter-prop="label"
+              :placeholder="t('hostBandwidth.assignTo')" :aria-label="t('hostBandwidth.assignTo')"
+              :options="idlePools.map(pool => ({ value: pool.id, label: pool.name + ' (' + pool.total_mbps + ' Mbps)' }))" />
+            <a-button type="primary" :loading="bandwidthBusy" :disabled="selectionLocked || !currentTarget || !checkedHostIDs.length || poolFull" @click="assignBandwidth">
+              {{ t('hostBandwidth.assignSelected', { count: checkedHostIDs.length }) }}
+            </a-button>
+            <small :class="{ 'assignment-warning': poolFull }">{{ t(poolFull ? 'hostBandwidth.poolLimitExceeded' : 'hostBandwidth.assignmentNote') }}</small>
+          </template>
+          <span v-else-if="bandwidthReady && !bandwidthPoolLoading">{{ t(bandwidthPools.length ? 'hostBandwidth.noIdlePool' : 'hostBandwidth.createFirst') }}</span>
+        </div>
         <a-table
-          :columns="tableColumns"
+          data-kit-id="host-bandwidth-hosts"
+          :columns="hostColumns"
+          :row-selection="hostRowSelection"
           :data-source="pagedHosts"
           :pagination="false"
-          :scroll="{ x: 1304 }"
+          :scroll="{ x: canManageBandwidth ? 1488 : 1304 }"
           table-layout="fixed"
           row-key="id"
           size="middle"
@@ -972,8 +1138,14 @@ onBeforeUnmount(() => {
             <template v-else-if="column.key === 'connection'">
               <div class="two-line-cell">
                 <strong>{{ hostAddress(record) }}</strong>
-                <small>{{ record.is_builtin && !record.credential_configured ? '当前 EDO 运行环境' : `SSH 用户：${record.ssh_username}` }}</small>
+                <small>{{ record.is_builtin ? '当前 EDO 运行环境' : `SSH 用户：${record.ssh_username}` }}</small>
               </div>
+            </template>
+            <template v-else-if="column.key === 'bandwidth'">
+              <button v-if="poolByHost.has(record.id)" type="button" class="bandwidth-link"
+                :title="poolByHost.get(record.id)?.name" :disabled="bandwidthBusy"
+                @click="openBandwidthManager(poolByHost.get(record.id)?.id)">{{ poolByHost.get(record.id)?.name }}</button>
+              <span v-else class="muted-text">{{ bandwidthReady ? t('hostBandwidth.unassigned') : '—' }}</span>
             </template>
             <template v-else-if="column.key === 'resources'">
               <HostResourceSummary :host="record" :revision="resourceRevision" compact />
@@ -1064,12 +1236,12 @@ onBeforeUnmount(() => {
           <dl class="resource-facts">
             <div class="resource-facts-wide"><dt>系统资源</dt><dd><HostResourceSummary :host="selected" :revision="resourceRevision" /></dd></div>
             <div><dt>连接地址</dt><dd>{{ hostAddress(selected) }}</dd></div>
-            <div><dt>SSH 用户</dt><dd>{{ selected.ssh_username || '—' }}</dd></div>
-            <div><dt>认证方式</dt><dd>{{ selected.is_builtin && !selected.credential_configured ? '本地连接' : selected.ssh_auth_type === 'password' ? 'SSH 密码' : 'SSH 私钥' }}</dd></div>
+            <div v-if="!selected.is_builtin"><dt>SSH 用户</dt><dd>{{ selected.ssh_username || '—' }}</dd></div>
+            <div><dt>认证方式</dt><dd>{{ selected.is_builtin ? '本地连接' : selected.ssh_auth_type === 'password' ? 'SSH 密码' : 'SSH 私钥' }}</dd></div>
             <div><dt>主机架构</dt><dd>{{ selected.architecture ? selected.architecture.toUpperCase() : '尚未检测' }}</dd></div>
             <div><dt>{{ t('resourceList.updated') }}</dt><dd>{{ formatTime(selected.updated_at) }}</dd></div>
             <div><dt>所属主机组</dt><dd>{{ selectedEnvironmentSummary }}</dd></div>
-            <div class="resource-facts-wide"><dt>主机指纹</dt><dd>{{ selected.ssh_host_key_fingerprint || '—' }}</dd></div>
+            <div v-if="!selected.is_builtin" class="resource-facts-wide"><dt>主机指纹</dt><dd>{{ selected.ssh_host_key_fingerprint || '—' }}</dd></div>
           </dl>
         </section>
 
@@ -1126,11 +1298,11 @@ onBeforeUnmount(() => {
       </template>
     </a-drawer>
 
-    <HostBandwidthDrawer v-if="bandwidthOpen && canManageBandwidth" ref="bandwidthDrawer" :disabled="auth.authorizationState !== 'ready'"
-      @configure="configureBandwidthSSH" @close="bandwidthOpen = false" />
+    <HostBandwidthDrawer v-if="bandwidthOpen && canManageBandwidth" :pool-id="bandwidthPoolID" :disabled="auth.authorizationState !== 'ready'"
+      @assign="startAssignment" @changed="refreshBandwidthPools" @close="bandwidthOpen = false" />
     <HostProjectsModal v-if="projectHost?.is_active && canAssignProjects" :key="projectHost.id" :host="projectHost"
       :disabled="auth.authorizationState !== 'ready' || Boolean(hostLoadError)" @close="projectHostID = ''" />
-    <HostDrawer v-model:open="drawerOpen" :host="editingHost" :clusters="clusters" :can-manage-bandwidth="canManageBandwidth" :configure-bandwidth="bandwidthOpen && canManageBandwidth"
+    <HostDrawer v-model:open="drawerOpen" :host="editingHost" :clusters="clusters"
       :can-test="auth.authorizationState === 'ready' && auth.canAny(['cluster.execute'])" @saved="hostSaved" />
     <KubernetesClusterDrawer v-model:open="clusterCreateOpen" :hosts="hosts" :clusters="clusters" :can-associate="auth.canAny(['cluster.update']) && canReadHosts && !hostLoadError && !clusterLoadError" :can-test="auth.canAny(['cluster.execute'])" @created="clusterCreated" />
     <K3sProvisionDrawer v-model:open="clusterProvisionOpen" :hosts="hosts" @completed="clusterProvisionCompleted" />
@@ -1152,6 +1324,16 @@ onBeforeUnmount(() => {
 .inventory-error{margin:14px}
 .host-cluster-link{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:0;border:0;background:transparent;color:var(--edo-primary);font-size:12px;cursor:pointer;text-align:left}.host-cluster-link :deep(svg){width:15px;height:15px;flex:none}.host-cluster-link:hover{text-decoration:underline}.associated-cluster{display:flex;align-items:center;gap:12px;width:100%;padding:12px 0;border:0;background:transparent;color:var(--edo-text);cursor:pointer;text-align:left}.associated-cluster>span:nth-child(2){flex:1;min-width:0}.associated-cluster strong,.associated-cluster small{display:block}.associated-cluster small{margin-top:4px;color:var(--edo-muted);font-size:12px;overflow-wrap:anywhere}.associated-cluster:hover strong{color:var(--edo-primary)}.association-empty{margin:0;padding:10px 0}.host-association-summary{display:flex;align-items:center;gap:12px;margin-bottom:24px;padding-bottom:18px;border-bottom:1px solid var(--edo-border)}.host-association-summary strong,.host-association-summary small{display:block}.host-association-summary small{margin-top:4px;color:var(--edo-muted);font-size:12px}.drawer-actions{display:flex;justify-content:flex-end;gap:8px}
 .host-table-panel{min-width:0;overflow:hidden}
+.bandwidth-assignment { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; padding: 9px 14px; border-bottom: 1px solid var(--edo-border); background: var(--edo-primary-soft); font-size: 13px; }
+.bandwidth-assignment .assignment-target { width: 230px; min-width: 0; max-width: 100%; margin-left: auto; }
+.bandwidth-assignment small { flex-basis: 100%; color: var(--edo-muted); font-size: 12px; }
+.bandwidth-assignment .assignment-warning { color: var(--edo-danger, #cf3a45); }
+.bandwidth-link { display: block; width: 100%; min-width: 0; padding: 0; border: none; background: transparent; color: var(--host-link); font: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; cursor: pointer; }
+.bandwidth-link:focus-visible { outline: 2px solid var(--edo-primary); outline-offset: 1px; }
+@media (max-width: 640px) {
+  .bandwidth-assignment .assignment-target { width: 100%; }
+  .bandwidth-assignment .ant-btn-primary { width: 100%; }
+}
 .table-toolbar{display:grid;min-height:64px;align-items:center;grid-template-columns:auto minmax(360px,1fr) auto;gap:14px;padding:10px 14px;border-bottom:1px solid var(--edo-border)}.table-toolbar-copy strong,.table-toolbar-copy small{display:block;white-space:nowrap}.table-toolbar-copy small{margin-top:2px;color:var(--edo-muted);font-size:11px}.table-filters{display:flex;min-width:0;align-items:center;justify-content:center;gap:10px}.host-search{max-width:320px}.table-actions{display:flex;align-items:center;gap:8px}.host-table :deep(.ant-table-thead>tr>th){font-size:12px}.host-table :deep(.ant-table-cell){vertical-align:middle}.host-name{display:flex;min-width:0;align-items:center;gap:10px;padding:0;border:0;color:var(--edo-text);background:transparent;cursor:pointer;text-align:left}.host-name:hover strong{color:var(--edo-primary)}.host-name strong,.two-line-cell strong,.two-line-cell small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.two-line-cell small{margin-top:2px;color:var(--edo-muted);font-size:11px}.host-icon{display:grid;width:36px;height:36px;flex:0 0 36px;place-items:center;border-radius:10px;color:var(--edo-primary);background:var(--edo-primary-soft)}.host-icon.inactive{color:var(--edo-muted);background:var(--edo-surface-soft)}.group-tags{display:flex;overflow:hidden;flex-wrap:wrap;gap:4px}.group-tags :deep(.ant-tag){max-width:120px;overflow:hidden;margin:0;text-overflow:ellipsis}.muted-text{color:var(--edo-muted)}.capability-icons{display:flex;align-items:center;gap:6px}.capability-icons>span{position:relative;display:grid;width:27px;height:27px;place-items:center;border-radius:8px;color:var(--edo-muted);background:var(--edo-surface-soft)}.capability-icons>span.ready{color:var(--edo-primary)}.capability-icons>span.unreachable{color:#ef5656}.capability-icons>span::after{position:absolute;right:1px;bottom:1px;width:6px;height:6px;border:1px solid var(--edo-surface);border-radius:50%;background:#d99b25;content:''}.capability-icons>span.ready::after{background:#28b66e}.capability-icons>span.unreachable::after{background:#ef5656}.capability-icons :deep(svg){width:16px;height:16px}.drawer-title{display:flex;align-items:center;gap:9px}.detail-summary{padding:0 2px 16px}.detail-summary span,.detail-summary p{color:var(--edo-muted)}.detail-summary p{margin:4px 0 0}.host-facts{display:grid;grid-template-columns:1fr 1fr;gap:12px}.host-facts>div{min-width:0;padding:14px 16px;border:1px solid var(--edo-border);border-radius:10px;background:var(--edo-surface-soft)}.host-facts small,.host-facts strong{display:block}.host-facts small{margin-bottom:5px;color:var(--edo-muted)}.host-facts .fingerprint{grid-column:1/-1}.host-facts code{overflow-wrap:anywhere;color:var(--edo-muted)}.capability-section{margin-top:28px}.capability-section>header h4,.capability-section>header p{margin:0}.capability-section>header p{margin-top:3px;color:var(--edo-muted)}.capability-cards{display:grid;grid-template-columns:1fr;gap:10px;margin-top:14px}.capability-cards article{display:grid;min-height:80px;align-items:center;grid-template-columns:42px minmax(0,1fr) 20px auto;gap:12px;padding:13px;border:1px solid var(--edo-border);border-radius:11px;background:var(--edo-surface-soft)}.runtime-logo{display:grid;width:42px;height:42px;place-items:center;border-radius:11px;background:var(--edo-surface)}.runtime-logo :deep(svg){width:25px;height:25px}.runtime-logo.ssh,.runtime-logo.local_exec{color:var(--edo-muted)}.runtime-logo.docker{color:#2496ed}.runtime-logo.kubernetes{color:#326ce5}.capability-cards article strong,.capability-cards article small{display:block}.capability-cards article small{margin-top:3px;color:var(--edo-muted)}.capability-state{width:18px}.capability-state.ready{color:#28b66e}.capability-state.unchecked{color:#d99b25}.capability-state.unavailable{color:#ef5656}.host-option strong,.host-option small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.host-option small{color:var(--edo-muted);font-size:11px}.field-hint{margin-top:7px;color:var(--edo-muted);font-size:12px}@media(max-width:1100px){.table-toolbar{grid-template-columns:1fr auto}.table-filters{grid-column:1/-1;grid-row:2;justify-content:flex-start}.host-search{max-width:none;flex:1}}@media(max-width:820px){.table-toolbar{grid-template-columns:1fr}.table-filters{grid-column:auto;grid-row:auto;flex-direction:column;align-items:stretch}.table-actions{justify-content:flex-end}.host-facts{grid-template-columns:1fr}.host-facts .fingerprint{grid-column:auto}}@media(max-width:560px){.table-toolbar{padding:10px}.table-actions{justify-content:stretch}.table-actions .ant-btn{flex:1}.capability-cards article{grid-template-columns:38px minmax(0,1fr) 18px}.capability-cards article>.ant-btn{grid-column:2/-1}.host-detail-drawer :deep(.ant-drawer-content-wrapper){width:100%!important}}
 .host-option strong em{margin-left:7px;color:var(--edo-muted);font-size:11px;font-style:normal;font-weight:400}
 @media (min-width:821px) and (max-width:1550px){.table-toolbar{grid-template-columns:1fr auto}.table-filters{grid-column:1/-1;grid-row:2;justify-content:flex-start}.host-search{max-width:none;flex:1}}

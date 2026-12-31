@@ -80,7 +80,22 @@ func (b *Bus) publishInfrastructure(ctx context.Context, resource, id string, ro
 			detail.Resource = "clusters"
 		}
 		targets = []string{"infra:department:" + id, "infra:administrators"}
-	case "hosts", "host_resources", "host_bandwidth":
+	case "host_bandwidth":
+		// 新带宽使用独立 UUID，原有策略仍按主机 UUID 通知。
+		record = &model.Host{}
+		if b.db != nil && id != "" {
+			var pool model.HostBandwidthPolicy
+			if err := b.db.WithContext(ctx).Select("department_id").Where("uuid = ? AND primary_id = uuid", id).Limit(1).Find(&pool).Error; err != nil {
+				b.logger.WarnContext(ctx, "读取带宽通知范围失败", "operation", "host_bandwidth_scope", "bandwidth_id", id, "err", err)
+				return
+			}
+			if pool.DepartmentID != "" {
+				record = nil
+				detail.ID = id
+				targets = []string{"infra:department:" + pool.DepartmentID, "infra:administrators"}
+			}
+		}
+	case "hosts", "host_resources":
 		record = &model.Host{}
 	case "docker_containers":
 		record = &model.DockerEndpoint{}

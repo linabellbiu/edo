@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -133,6 +134,9 @@ func run(args []string, read reader, invoke func([]string) error) error {
 		fmt.Fprintln(os.Stderr, line)
 	}
 	changes := composeOverrides(cfg, overrides, func() string { return detectHostAddress(rows, networks) })
+	if runtime.GOOS == "darwin" {
+		macBandwidthOverrides(changes, cfg, rows, networks, interfaceAddresses)
+	}
 	if len(changes) > 0 {
 		data, err := json.Marshal(changes)
 		if err != nil {

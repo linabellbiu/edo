@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/netip"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -22,15 +23,17 @@ import (
 )
 
 var (
-	ErrBandwidthInput       = errors.New("请检查带宽、预留、余量、主机和网段设置")
+	ErrBandwidthInput       = errors.New("请检查带宽名称、速率、主机和网卡设置")
 	ErrBandwidthTarget      = errors.New("请选择同部门内可管理且已启用的不同主机")
-	ErrBandwidthOccupied    = errors.New("主机正在参与带宽策略，请先停用原策略并等待清理完成")
+	ErrBandwidthOccupied    = errors.New("主机已有带宽关联，请先在原带宽中停止限速并解除关联")
 	ErrBandwidthVersion     = errors.New("策略已变更，请刷新后再操作")
 	ErrBandwidthTopology    = errors.New("更换模式、主机、网卡或放行网段前，请先停用策略并等待清理完成")
 	ErrBandwidthProbe       = errors.New("无法核验主机，请检查连接、网卡选择和系统支持后重试")
 	ErrBandwidthExisting    = errors.New("检测到其他流控规则，已保留原配置，请先核对限速主机")
 	ErrBandwidthSSH         = errors.New("请先为所选主机配置并验证 SSH 连接")
-	ErrBandwidthIdentity    = errors.New("SSH 目标与部署主机不一致，请核对连接地址")
+	ErrBandwidthExecutor    = errors.New("本机带宽服务不可用，请检查 Linux 部署的服务状态")
+	ErrBandwidthDetect      = errors.New("无法识别出口网卡，请检查主机连接或手动指定网卡后重试")
+	ErrBandwidthReadOnly    = errors.New("此主机仅支持网卡预览，启用限速需要 Linux 主机")
 	errBandwidthLegacy      = errors.New("请先在旧版本中停用这条带宽策略，确认撤销后再升级")
 	ErrBandwidthTools       = errors.New("限速主机缺少必要工具或管理权限，请检查后重试")
 	ErrBandwidthPermission  = errors.New("带宽管理授权已失效，请重新核对权限")
@@ -46,6 +49,8 @@ const (
 
 type BandwidthMember struct {
 	HostID      string `json:"host_id"`
+	Priority    bool   `json:"priority"`
+	SampledKbps *int   `json:"sampled_kbps,omitempty"`
 	Interface   string `json:"interface"`
 	MaxMbps     int    `json:"max_mbps"`
 	AppliedKbps int    `json:"applied_kbps"`
@@ -66,10 +71,10 @@ type BandwidthInput struct {
 }
 
 type BandwidthCandidate struct {
-	PrimaryID     string `json:"primary_id"`
-	SetupRequired bool   `json:"setup_required,omitempty"`
-	ID            string `json:"id"`
-	Name          string `json:"name"`
+	PrimaryID string `json:"primary_id"`
+	Transport string `json:"transport"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
 }
 
 type BandwidthView struct {
@@ -85,6 +90,8 @@ type BandwidthView struct {
 
 type bandwidthRecord struct {
 	BandwidthView
+	PoolName   string            `json:"pool_name,omitempty"`
+	Counters   map[string]uint64 `json:"counters,omitempty"`
 	Bytes      uint64
 	VerifiedAt *time.Time
 }
@@ -111,6 +118,16 @@ func (p *BandwidthInput) normalize(primary string) error {
 	default:
 		return ErrBandwidthInput
 	}
+	if err := p.normalizeBypass(); err != nil {
+		return err
+	}
+	return p.normalizeLegacyMembers(primary)
+}
+
+func (p *BandwidthInput) normalizeBypass() error {
+	if len(p.ExcludeCIDRs) > 16 {
+		return ErrBandwidthInput
+	}
 	if p.ExcludeCIDRs == nil {
 		p.ExcludeCIDRs = []string{}
 	}
@@ -123,9 +140,13 @@ func (p *BandwidthInput) normalize(primary string) error {
 	}
 	slices.Sort(p.ExcludeCIDRs)
 	p.ExcludeCIDRs = slices.Compact(p.ExcludeCIDRs)
+	return nil
+}
+
+func (p *BandwidthInput) normalizeLegacyMembers(primary string) error {
 	ids := map[string]bool{primary: true}
 	for i, m := range p.Members {
-		if ids[m.HostID] || m.HostID == "" || len(m.HostID) > 36 || !validInterface(m.Interface) || m.MaxMbps < 1 || m.MaxMbps > p.TotalMbps {
+		if ids[m.HostID] || m.HostID == "" || len(m.HostID) > 36 || (m.Interface != "" && !validBandwidthDevice(m.Interface)) || m.MaxMbps < 1 || m.MaxMbps > p.TotalMbps {
 			return ErrBandwidthInput
 		}
 		ids[m.HostID] = true
@@ -136,7 +157,10 @@ func (p *BandwidthInput) normalize(primary string) error {
 }
 
 func (p BandwidthInput) ids(primary string) []string {
-	ids := []string{primary}
+	ids := make([]string, 0, len(p.Members)+1)
+	if !p.isPool() {
+		ids = append(ids, primary)
+	}
 	for _, m := range p.Members {
 		ids = append(ids, m.HostID)
 	}
@@ -157,11 +181,25 @@ func bandwidthHosts(db *gorm.DB) *gorm.DB {
 	)`, model.BuiltinLocalHostID, model.HostModeLocal, model.HostModeSSH, model.HostCapabilitySSH)
 }
 
-// 列表仅查询是否已有经验证的连接，不加载凭据内容。
-const bandwidthListColumns = "uuid, name, mode, is_builtin, department_id, CASE WHEN ssh_credential_ciphertext <> '' THEN ssh_host_key_fingerprint ELSE '' END AS ssh_host_key_fingerprint"
+const bandwidthListColumns = "uuid, name, mode, is_builtin, department_id"
+
+func bandwidthTransport(h model.Host) string {
+	if isBuiltinLocalHost(h) {
+		return "local"
+	}
+	return "ssh"
+}
+
+func bandwidthPin(h model.Host) string {
+	if isBuiltinLocalHost(h) {
+		// 沿用本机服务原有的策略标识，不用旧 SSH 指纹接管规则。
+		return "executor:" + h.ID
+	}
+	return h.SSHHostKeyFingerprint
+}
 
 func bandwidthChoice(h model.Host, primary string) BandwidthCandidate {
-	return BandwidthCandidate{ID: h.ID, Name: h.Name, PrimaryID: primary, SetupRequired: h.SSHHostKeyFingerprint == ""}
+	return BandwidthCandidate{ID: h.ID, Name: h.Name, PrimaryID: primary, Transport: bandwidthTransport(h)}
 }
 
 // BandwidthHosts 与策略详情共用管理范围。未完整授权的组不能泄露受保护主机标识。
@@ -216,11 +254,12 @@ func bandwidthTargets(db *gorm.DB, ids []string, lock bool) (map[string]model.Ho
 	result := make(map[string]model.Host, len(hosts))
 	pins := map[string]bool{}
 	for _, h := range hosts {
-		if h.DepartmentID != hosts[0].DepartmentID || pins[h.SSHHostKeyFingerprint] {
+		pin := bandwidthPin(h)
+		if h.DepartmentID != hosts[0].DepartmentID || pins[pin] {
 			return nil, ErrBandwidthTarget
 		}
 		result[h.ID] = h
-		pins[h.SSHHostKeyFingerprint] = true
+		pins[pin] = true
 	}
 	return result, nil
 }
@@ -240,13 +279,18 @@ func readBandwidth(db *gorm.DB, primary string, lock bool) (model.HostBandwidthP
 		data.BandwidthView = BandwidthView{PrimaryID: primary, State: "disabled", BandwidthInput: BandwidthInput{Mode: bandwidthShared, TotalMbps: 20, ReserveMbps: 10, MarginMbps: 1, ExcludeCIDRs: []string{}, Members: []BandwidthMember{}}}
 		return row, data, nil
 	}
+	return decodeBandwidth(row, primary)
+}
+
+func decodeBandwidth(row model.HostBandwidthPolicy, primary string) (model.HostBandwidthPolicy, bandwidthRecord, error) {
+	var data bandwidthRecord
 	if err := json.Unmarshal([]byte(row.Data), &data); err != nil {
 		return row, data, err
 	}
 	if data.Mode == "" {
 		data.Mode = bandwidthShared
 	}
-	if data.PrimaryID != primary || (data.Mode != bandwidthShared && data.Mode != bandwidthFixed) {
+	if data.PrimaryID != primary || (data.isPool() && (row.ID != primary || data.PoolName == "")) || (!data.isPool() && data.Mode != bandwidthShared && data.Mode != bandwidthFixed) {
 		return row, data, ErrBandwidthTarget
 	}
 	return row, data, nil
@@ -278,10 +322,13 @@ func (s *Service) readBandwidthView(ctx context.Context, id string) (*BandwidthV
 	if err != nil {
 		return nil, err
 	}
+	if data.isPool() {
+		return nil, ErrBandwidthOccupied
+	}
 	view := data.BandwidthView
 	var candidates []model.Host
 	if err = bandwidthHosts(db).Where("department_id = ?", hosts[id].DepartmentID).
-		Where("NOT EXISTS (SELECT 1 FROM host_bandwidth_bindings b WHERE b.primary_id <> ? AND (b.host_id = hosts.uuid OR b.fingerprint = hosts.ssh_host_key_fingerprint))", primary).
+		Where("NOT EXISTS (SELECT 1 FROM host_bandwidth_bindings b WHERE b.primary_id <> ? AND (b.host_id = hosts.uuid OR (NOT hosts.is_builtin AND b.fingerprint = hosts.ssh_host_key_fingerprint)))", primary).
 		Select(bandwidthListColumns).Order("name,uuid").Find(&candidates).Error; err != nil {
 		return nil, err
 	}
@@ -319,14 +366,16 @@ func bandwidthError(ctx context.Context, id, operation string, err error) error 
 		return ErrBandwidthExisting
 	case errors.Is(err, ErrBandwidthSSH):
 		return ErrBandwidthSSH
-	case errors.Is(err, ErrBandwidthIdentity):
-		return ErrBandwidthIdentity
+	case errors.Is(err, ErrBandwidthExecutor):
+		return ErrBandwidthExecutor
+	case errors.Is(err, ErrBandwidthReadOnly):
+		return ErrBandwidthReadOnly
 	case errors.Is(err, errBandwidthLegacy):
 		return errBandwidthLegacy
 	case errors.Is(err, errBandwidthPrerequisite):
 		return ErrBandwidthTools
 	}
-	for _, known := range []error{ErrBandwidthTarget, ErrBandwidthOccupied, ErrBandwidthVersion, ErrBandwidthTopology, ErrBandwidthInput, ErrBandwidthProbe, ErrBandwidthPermission} {
+	for _, known := range []error{ErrBandwidthTarget, ErrBandwidthOccupied, ErrBandwidthVersion, ErrBandwidthTopology, ErrBandwidthInput, ErrBandwidthProbe, ErrBandwidthPermission, ErrBandwidthDetect, ErrBandwidthName, ErrBandwidthQuota, ErrBandwidthPriority, ErrBandwidthNotEmpty, ErrBandwidthPoolMissing} {
 		if errors.Is(err, known) {
 			return known
 		}
@@ -364,6 +413,9 @@ func (s *Service) SaveBandwidth(ctx context.Context, actor, primary string, in B
 		if err != nil {
 			return err
 		}
+		if data.isPool() {
+			return ErrBandwidthOccupied
+		}
 		if data.Version != in.Version || (data.State == "removing" && in.Enabled) {
 			return ErrBandwidthVersion
 		}
@@ -400,10 +452,10 @@ func (s *Service) SaveBandwidth(ctx context.Context, actor, primary string, in B
 			bindings := make([]model.HostBandwidthBinding, 0, len(hosts))
 			for _, id := range ids {
 				h := hosts[id]
-				if h.SSHHostKeyFingerprint == "" || h.SSHCredentialCiphertext == "" {
+				if !isBuiltinLocalHost(h) && (h.SSHHostKeyFingerprint == "" || h.SSHCredentialCiphertext == "") {
 					return ErrBandwidthSSH
 				}
-				bindings = append(bindings, model.HostBandwidthBinding{HostID: id, PrimaryID: primary, Fingerprint: h.SSHHostKeyFingerprint})
+				bindings = append(bindings, model.HostBandwidthBinding{HostID: id, PrimaryID: primary, Fingerprint: bandwidthPin(h)})
 			}
 			var occupied int64
 			if err = tx.Model(&model.HostBandwidthBinding{}).Where("host_id IN ?", ids).Count(&occupied).Error; err != nil {
@@ -465,11 +517,20 @@ func storeBandwidth(tx *gorm.DB, row *model.HostBandwidthPolicy, data *bandwidth
 func (s *Service) bandwidthRemote(ctx context.Context, h model.Host, op bandwidthOperation) (bandwidthResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	run := s.bandwidthRun
-	if run == nil {
-		run = s.runBandwidthSSH
+	var result bandwidthResult
+	var err error
+	switch {
+	case s.bandwidthRun != nil:
+		result, err = s.bandwidthRun(ctx, h, op)
+	case isBuiltinLocalHost(h):
+		if _, preview := os.LookupEnv("EDO_HOST_NETWORK_PREVIEW"); preview {
+			err = ErrBandwidthReadOnly
+		} else {
+			result, err = runBandwidthExecutor(ctx, op)
+		}
+	default:
+		result, err = s.runBandwidthSSH(ctx, h, op)
 	}
-	result, err := run(ctx, h, op)
 	if err != nil {
 		slog.WarnContext(ctx, "执行主机带宽操作失败", "operation", "host_bandwidth_"+op.Action, "host_id", h.ID, "err", err)
 	}

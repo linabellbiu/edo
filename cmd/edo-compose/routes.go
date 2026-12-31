@@ -84,15 +84,22 @@ func macRoutes(text string) ([]route, error) {
 			continue
 		}
 		switch fields[0] {
-		case "Routing", "Internet:", "Destination", "default":
+		case "Routing", "Internet:", "Destination":
 			continue
 		}
 		if len(fields) < 4 {
 			return nil, errors.New("路由记录不完整")
 		}
+		if fields[0] == "default" {
+			fields[0] = "0.0.0.0/0"
+		}
 		p, err := routePrefix(fields[0], true)
 		if err != nil {
 			return nil, err
+		}
+		// I 表示只对指定接口生效，不可用作全局默认出口。其他路由仍参与子网避让。
+		if p.Bits() == 0 && strings.Contains(fields[2], "I") {
+			continue
 		}
 		rows = append(rows, route{dev: fields[3], prefix: p, kind: "other"})
 	}

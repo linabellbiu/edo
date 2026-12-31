@@ -32,14 +32,19 @@ func protectBandwidthHost(tx *gorm.DB, id string) error {
 // 首次采样、间隔过长或计数器回绕均不能推断空闲。使用实际采样间隔，向上取整。
 func (p *bandwidthRecord) sample(now time.Time, bytes uint64) {
 	p.PrimaryKbps = nil
-	if p.SampledAt != nil && bytes >= p.Bytes {
-		elapsed := now.Sub(*p.SampledAt)
-		if elapsed >= time.Second && elapsed <= 6*bandwidthInterval {
-			delta := min(bytes-p.Bytes, uint64(1<<45))
-			p.PrimaryKbps = new(int((delta*8 + uint64(elapsed.Milliseconds()) - 1) / uint64(elapsed.Milliseconds())))
-		}
+	if p.SampledAt != nil {
+		p.PrimaryKbps = sampledRate(now.Sub(*p.SampledAt), p.Bytes, bytes)
 	}
 	p.Bytes, p.SampledAt = bytes, &now
+}
+
+func sampledRate(elapsed time.Duration, previous, current uint64) *int {
+	if current < previous || elapsed < time.Second || elapsed > 6*bandwidthInterval {
+		return nil
+	}
+	delta := min(current-previous, uint64(1<<45))
+	millis := uint64(elapsed.Milliseconds())
+	return new(int((delta*8 + millis - 1) / millis))
 }
 
 // 所有副机共享同一个预算。先留下各自的最小可用速率，其余按距上限的空间分配。
@@ -108,12 +113,16 @@ func (s *Service) reconcileBandwidth(ctx context.Context, primary string) error 
 	var changed []string
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		start := time.Now().UTC()
-		row, data, err := readBandwidth(tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}), primary, false)
+		var row model.HostBandwidthPolicy
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Where("primary_id = ? AND next_check IS NOT NULL AND (uuid = primary_id OR department_id = (SELECT department_id FROM hosts WHERE uuid = ?))", primary, primary).Limit(1).Find(&row).Error; err != nil || row.RowID == 0 {
+			return err
+		}
+		_, data, err := decodeBandwidth(row, primary)
 		if err != nil || row.NextCheck == nil || row.NextCheck.After(start) {
 			return err
 		}
 		ids := data.ids(primary)
-		if row.ID == "" || (data.Mode == bandwidthFixed && len(ids) != 1) || (data.Mode == bandwidthShared && (len(ids) < 2 || len(ids) > 17)) {
+		if row.ID == "" || (data.isPool() && (len(ids) < 1 || len(ids) > maxPoolMembers || data.Mode == poolNone)) || (data.Mode == bandwidthFixed && len(ids) != 1) || (data.Mode == bandwidthShared && (len(ids) < 2 || len(ids) > 17)) {
 			return ErrBandwidthInput
 		}
 		targets, err := s.authorizeBandwidth(tx, row, ids)
@@ -135,13 +144,19 @@ func (s *Service) reconcileBandwidth(ctx context.Context, primary string) error 
 				return ctx.Err()
 			}
 			if data.State == "disabled" {
-				if err := tx.Where("primary_id = ?", primary).Delete(&model.HostBandwidthBinding{}).Error; err != nil {
+				if data.isPool() {
+					// 停止限速只撤销内核规则，保留用户分配的主机。
+					data.finishPoolRemoval()
+					if err := tx.Model(&model.HostBandwidthBinding{}).Where("primary_id = ?", primary).Update("network_identity", nil).Error; err != nil {
+						return err
+					}
+				} else if err := tx.Where("primary_id = ?", primary).Delete(&model.HostBandwidthBinding{}).Error; err != nil {
 					return err
 				}
 				row.NextCheck = nil
 			} else {
 				due := start.Add(bandwidthInterval)
-				if data.Mode == bandwidthFixed && data.State == "active" {
+				if (data.Mode == bandwidthFixed || data.Mode == poolManual) && data.State == "active" {
 					// 固定速率不需要根据流量重新分配，只定期复核内核规则。
 					due = start.Add(30 * time.Second)
 				}
@@ -155,6 +170,9 @@ func (s *Service) reconcileBandwidth(ctx context.Context, primary string) error 
 			return err
 		}
 		changed = ids
+		if data.isPool() {
+			changed = []string{primary}
+		}
 		return nil
 	})
 	if err == nil {
@@ -187,10 +205,10 @@ func (s *Service) authorizeBandwidth(tx *gorm.DB, row model.HostBandwidthPolicy,
 	}
 	for _, b := range bindings {
 		h, ok := targets[b.HostID]
-		if b.Fingerprint == "executor:"+model.BuiltinLocalHostID {
+		if isBuiltinLocalHost(h) && b.Fingerprint != bandwidthPin(h) {
 			return nil, errBandwidthLegacy
 		}
-		if !ok || h.DepartmentID != row.DepartmentID || h.SSHHostKeyFingerprint == "" || h.SSHHostKeyFingerprint != b.Fingerprint {
+		if !ok || h.DepartmentID != row.DepartmentID || bandwidthPin(h) == "" || bandwidthPin(h) != b.Fingerprint {
 			return nil, ErrBandwidthTarget
 		}
 	}
@@ -205,14 +223,20 @@ func bandwidthProblem(err error) string {
 		return ErrBandwidthTools.Error()
 	case errors.Is(err, ErrBandwidthSSH):
 		return ErrBandwidthSSH.Error()
-	case errors.Is(err, ErrBandwidthIdentity):
-		return ErrBandwidthIdentity.Error()
+	case errors.Is(err, ErrBandwidthExecutor):
+		return ErrBandwidthExecutor.Error()
+	case errors.Is(err, ErrBandwidthReadOnly):
+		return ErrBandwidthReadOnly.Error()
 	default:
 		return "操作失败，将自动重试"
 	}
 }
 
 func (s *Service) adjustBandwidth(ctx context.Context, hosts map[string]model.Host, owner string, p *bandwidthRecord) {
+	if p.isPool() {
+		s.adjustPool(ctx, hosts, owner, p)
+		return
+	}
 	if p.Mode == bandwidthFixed {
 		op := bandwidthOperation{Action: "apply", Interface: p.Interface, Owner: owner, Kbps: p.TotalMbps * 1000, ExcludeCIDRs: p.ExcludeCIDRs}
 		if !p.Enabled {
@@ -244,15 +268,21 @@ func (s *Service) adjustBandwidth(ctx context.Context, hosts map[string]model.Ho
 			}
 		}
 	}
-	rates := p.limits()
+	s.applyBandwidthMembers(ctx, hosts, owner, p, p.limits())
+}
+
+func (s *Service) applyBandwidthMembers(ctx context.Context, hosts map[string]model.Host, owner string, p *bandwidthRecord, rates []int) {
 	verify := p.VerifiedAt == nil || time.Since(*p.VerifiedAt) >= 30*time.Second
 	// 先完成降速和状态核对，有副机无法确认时不再放宽其他机器。
 	failed := false
 	for _, increase := range []bool{false, true} {
 		var wg sync.WaitGroup
-		slots := make(chan struct{}, 4)
+		slots := make(chan struct{}, 12)
 		for i := range p.Members {
 			m := &p.Members[i]
+			if m.Priority || (p.Mode == poolManual && m.MaxMbps == 0 && m.State == "disabled") {
+				continue
+			}
 			if !p.Enabled {
 				if increase || m.State == "disabled" {
 					continue
@@ -273,14 +303,14 @@ func (s *Service) adjustBandwidth(ctx context.Context, hosts map[string]model.Ho
 			wg.Go(func() {
 				defer func() { <-slots }()
 				op := bandwidthOperation{Action: "apply", Owner: owner, Interface: m.Interface, Kbps: rates[i], ExcludeCIDRs: p.ExcludeCIDRs}
-				if !p.Enabled {
+				if !p.Enabled || rates[i] == 0 {
 					op.Action = "remove"
 				}
 				_, err := s.bandwidthRemote(ctx, hosts[m.HostID], op)
 				switch {
 				case err != nil:
 					m.State, m.Message = "degraded", bandwidthProblem(err)
-				case !p.Enabled:
+				case !p.Enabled || rates[i] == 0:
 					m.State, m.Message, m.AppliedKbps = "disabled", "", 0
 				default:
 					m.State, m.Message, m.AppliedKbps = "active", "", rates[i]
@@ -289,7 +319,7 @@ func (s *Service) adjustBandwidth(ctx context.Context, hosts map[string]model.Ho
 		}
 		wg.Wait()
 		for i, m := range p.Members {
-			if m.State == "degraded" && (increase || !p.Enabled || m.AppliedKbps == 0 || rates[i] <= m.AppliedKbps) {
+			if !m.Priority && m.State == "degraded" && (increase || !p.Enabled || m.AppliedKbps == 0 || rates[i] <= m.AppliedKbps) {
 				failed = true
 			}
 		}
@@ -302,7 +332,7 @@ func (s *Service) adjustBandwidth(ctx context.Context, hosts map[string]model.Ho
 		p.State, p.Message = "disabled", ""
 		p.PrimaryKbps, p.SampledAt, p.VerifiedAt, p.Bytes = nil, nil, nil, 0
 	} else if failed {
-		p.State, p.Message = "degraded", "部分限速未确认，请检查各主机状态，当前预留可能不足"
+		p.State, p.Message = "degraded", "部分限速未确认，请检查对应主机状态"
 	} else if verify {
 		p.VerifiedAt = new(time.Now().UTC())
 	}

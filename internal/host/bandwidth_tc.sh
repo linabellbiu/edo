@@ -6,15 +6,33 @@ umask 077
 action=$1 dev=$2 owner=$3 rate=$4
 shift 4
 [ "$(uname -s)" = Linux ] || exit 43
-# 在采样或修改规则之前确认 SSH 登入的是部署主机。
-if [ -n "${EDO_EXPECTED_BOOT_ID:-}" ]; then
-    [ "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" = "$EDO_EXPECTED_BOOT_ID" ] || exit 45
+if [ -z "$dev" ] || [ "$action" = detect ]; then
+    routes=$(ip -4 route show default) || routes=
 fi
 if [ -z "$dev" ]; then
-    dev=$(ip -4 route show default | awk '$1=="default"{for(i=2;i<NF;i++)if($i=="dev"){print $(i+1);exit}}')
+    dev=$(printf '%s\n' "$routes" | awk '$1=="default"{for(i=2;i<NF;i++)if($i=="dev"){print $(i+1);exit}}')
 fi
 case "$dev" in ''|lo|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_.-]*) exit 43;; esac
 [ "${#dev}" -le 15 ] && [ -d "/sys/class/net/$dev" ] || exit 43
+# 只读取所选网卡的地址。优先用对应默认路由的源地址，未指定时读取首个全局 IPv4。
+if [ "$action" = detect ]; then
+    [ -z "$owner" ] && [ "$rate" = 0 ] && [ "$#" = 0 ] || exit 43
+    address=$(printf '%s\n' "$routes" | awk -v dev="$dev" '
+        $1=="default" {
+            device=""; src=""
+            for(i=2;i<NF;i++) {
+                if($i=="dev") device=$(i+1)
+                if($i=="src") src=$(i+1)
+            }
+            if(device==dev) {print src; exit}
+        }')
+    if [ -z "$address" ]; then
+        addresses=$(ip -4 -o addr show dev "$dev" scope global) || exit 43
+        address=$(printf '%s\n' "$addresses" | awk '$3=="inet" {split($4,ip,"/"); print ip[1]; exit}')
+    fi
+    printf '%s\t%s\n' "$dev" "$address"
+    exit 0
+fi
 # 同一内核上的隔离容器可能共享启动标识，必须和网络命名空间一起判定。
 report() {
     boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null) || boot=
@@ -31,7 +49,9 @@ if [ "$action" = sample ]; then
     exit 0
 fi
 
+# SSH 连接沿用原来的临时路径。宿主执行器只写私有状态目录，容器重建后仍可撤销。
 base=/run
+if [ "${EDO_BANDWIDTH_LOCAL:-}" = 1 ]; then base=/run/edo-bandwidth/state; fi
 [ "$(id -u)" = 0 ] && [ -w "$base" ] && command -v flock >/dev/null && command -v tc >/dev/null || exit 43
 index=$(cat "/sys/class/net/$dev/ifindex") || exit 43
 marker="$base/edo-bandwidth-$dev.owner"
@@ -104,9 +124,11 @@ else
     set_rate add || exit 43
     # HTB 的 MAJOR:0 直通，先放行本地和内网目标，再将剩余双栈 IP 流量汇入同一个类。
     pref=10
-    for cidr in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 \
-        172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 255.255.255.255/32 \
-        ::/128 ::1/128 fc00::/7 fe80::/10 ff00::/8 "$@"; do
+    # bandwidthBypassCIDRs 读取此清单，按同一顺序展示内置放行规则。
+    default_bypass='0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16
+        172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 255.255.255.255/32
+        ::/128 ::1/128 fc00::/7 fe80::/10 ff00::/8'
+    for cidr in $default_bypass "$@"; do
         case "$cidr" in *:*) proto=ipv6 field=ip6;; *) proto=ip field=ip;; esac
         tc filter add dev "$dev" parent ed0: protocol "$proto" pref "$pref" u32 match "$field" dst "$cidr" flowid ed0:0 || exit 43
         pref=$((pref+1))

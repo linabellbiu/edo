@@ -57,7 +57,7 @@ COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
 # 提供内置健康检查的统一命令入口，保留 /app/edo 供启动脚本使用。
 RUN sed -i "s|https://dl-cdn.alpinelinux.org|${EDO_ALPINE_MIRROR}|g" /etc/apk/repositories \
-    && apk add --no-cache ca-certificates tzdata \
+    && apk add --no-cache ca-certificates tzdata iproute2-minimal iproute2-tc \
     && addgroup -g 10001 -S edo \
     && adduser -u 10001 -S -G edo -H -h /app -s /sbin/nologin edo \
     && mkdir -p /app/data /app/agent-auth \

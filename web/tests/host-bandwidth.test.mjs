@@ -4,50 +4,52 @@ import { readFileSync } from 'node:fs'
 import * as vue from 'vue'
 import axios from 'axios'
 import { componentHarness, loadFrontend } from './acceptanceHarness.mjs'
-import { createHostsPreviewAdapter, createHostsPreviewData } from './fixtures/hosts-preview-data.mjs'
+
 
 const settle = async () => { await new Promise(resolve => setImmediate(resolve)); await vue.nextTick() }
-const candidates = [{ id: 'a', name: '主站' }, { id: 'b', name: '备份' }, { id: 'c', name: '构建' }]
-const basic = {
-  mode: 'shared', version: '', enabled: false, total_mbps: 20, reserve_mbps: 10, margin_mbps: 1,
-  interface: '', exclude_cidrs: [], members: [],
-}
-function setup(t, { enabled = false, hosts = candidates, put, get, events } = {}) {
-  const row = {
-    ...structuredClone(basic), primary_id: 'a', enabled, candidates, version: enabled ? 'v1' : '',
-    state: enabled ? 'active' : 'disabled', message: '', primary_kbps: enabled ? 5600 : null, sampled_at: null,
-    members: enabled ? [{ host_id: 'b', interface: 'eth0', max_mbps: 5, applied_kbps: 5000, state: 'active', message: '' }] : [],
-  }
-  const calls = [], directory = [], subscriptions = [], props = vue.reactive({ disabled: false })
-  let listener
+const path = '/hosts/bandwidth/pools'
+const seed = (count = 3, override = {}) => ({
+  id: 'pool/a', name: '生产公网', total_mbps: 20, version: 'v1', mode: 'none', state: 'disabled', message: '', exclude_cidrs: [],
+  members: Array.from({ length: count }, (_, i) => ({
+    host_id: 'h-' + i, name: '主机 ' + i, address: '192.0.2.' + (i + 1), transport: i ? 'ssh' : 'local',
+    interface: '', priority: false, max_mbps: 0, applied_kbps: 0, state: 'disabled', message: '',
+  })),
+  ...override,
+})
+function setup(t, { pools = [seed()], put, network, id, list } = {}) {
+  const props = vue.reactive({ disabled: false, poolId: id })
+  const writes = [], reads = [], probes = []
+  let handler
   const client = {
-    async get(path, config) {
-      if (path === '/hosts/bandwidth') {
-        directory.push(config.signal)
-        return { data: { hosts: structuredClone(typeof hosts === 'function' ? await hosts() : hosts) } }
+    async get(url, options) {
+      if (url === path) {
+        reads.push(options.signal)
+        return { data: { pools: structuredClone(list ? await list() : pools) } }
       }
-      calls.push({ path, signal: config.signal })
-      return { data: { bandwidth: get ? await get(path) : structuredClone(row) } }
+      probes.push({ url, ...options })
+      const info = { interface: 'eth0', address: '', transport: 'local', bypass_cidrs: ['10.0.0.0/8'] }
+      return { data: { network: network ? await network(options.params, info) : info } }
     },
-    async put(path, body, config) {
-      calls.push({ path, body, signal: config.signal })
-      return { data: { bandwidth: put ? await put(body) : { ...row, ...body, version: 'new', state: body.enabled ? 'pending' : 'removing' } } }
+    async post(url, body) {
+      writes.push({ url, body })
+      const pool = url === path ? seed(0, body) : seed(0, { ...pools[0], members: pools[0].members.filter(m => !body.host_ids.includes(m.host_id)) })
+      return { data: { pool } }
     },
+    async put(url, body, options) {
+      writes.push({ url, body, signal: options.signal })
+      return { data: { pool: put ? await put(body) : { ...pools[0], ...body, version: 'v2', state: 'pending', members: pools[0].members.map((m, i) => ({ ...m, ...body.members[i] })) } } }
+    },
+    async delete(url, options) { writes.push({ url, params: options.params }) },
   }
   const api = loadFrontend('../src/api/hostBandwidth.ts', { '@/api/client': { __esModule: true, default: client } })
   const h = componentHarness('../src/components/HostBandwidthDrawer.vue', { props, modules: {
-    axios, '@/api/hostBandwidth': api, '@/utils/deliveryEvents': events ?? {
-      observeChanges(resources, read, id) {
-        assert.deepEqual(resources, ['host_bandwidth'])
-        subscriptions.push(id)
-        listener = read
-        void read()
-        return () => { listener = undefined }
-      },
+    axios, '@/api/hostBandwidth': api, '@/utils/resourceList': loadFrontend('../src/utils/resourceList.ts', { vue }),
+    '@/utils/deliveryEvents': {
+      subscribeDeliveryEvents(sub) { handler = sub; sub.initial(); return () => { handler = undefined } },
     },
   } })
   t.after(h.stop)
-  return { ...h, row, calls, directory, subscriptions, props, update: () => listener?.() }
+  return { ...h, writes, reads, probes, props, pools, scope: () => handler?.scope(), update: () => handler?.event() }
 }
 
 test('主机工具栏仅在具备三项权限时展示独立入口，主机行不再有动态限速菜单', async t => {
@@ -66,373 +68,260 @@ test('主机工具栏仅在具备三项权限时展示独立入口，主机行�
   }
 })
 
-test('预览目录返回所有可管理的主机，任意主机均可作为受保护主机、限速成员或单机', async () => {
-  const adapter = createHostsPreviewAdapter(createHostsPreviewData('bandwidth'))
-  const { data: { hosts } } = await adapter({ url: '/hosts/bandwidth' })
-  assert.equal(hosts.length, 6)
-  assert.equal(hosts.find(h => h.id === 'preview-local').primary_id, 'preview-edge')
-  const { data: { bandwidth } } = await adapter({ url: '/hosts/preview-member-0/bandwidth' })
-  assert.equal(bandwidth.primary_id, 'preview-edge')
-  assert.ok(bandwidth.members.some(h => h.host_id === 'preview-local'))
-  assert.equal(bandwidth.candidates.some(h => h.id === 'preview-member-1'), false)
-  assert.equal((await adapter({ url: '/hosts/preview-member-1/bandwidth' })).data.bandwidth.mode, 'fixed')
-  await assert.rejects(adapter({ url: '/hosts/preview-edge/bandwidth', method: 'put' }), /不提交/)
-  const free = createHostsPreviewAdapter(createHostsPreviewData('ready'))
-  assert.equal((await free({ url: '/hosts/preview-local/bandwidth' })).data.bandwidth.primary_id, 'preview-local')
-})
-
-test('仅一台可用主机时默认单机，限速最低 1 Mbps，支持指定网卡与例外', async t => {
-  const { state, calls } = setup(t, {
-    hosts: [candidates[0]],
-    get: () => ({ ...basic, primary_id: 'a', state: 'disabled', candidates: [candidates[0]] }),
-  })
+test('空目录只创建空带宽，不提交规则。创建后进入主机列表关联，删除空带宽需要版本和确认', async t => {
+  const { state: s, events, writes } = setup(t, { pools: [] })
   await settle()
-  assert.equal(state.fixed.value, true)
-  state.addMember('b')
-  assert.equal(state.draft.value.members.length, 0)
-  for (const invalid of [0, 1.5, null, 100001]) {
-    state.draft.value.total_mbps = invalid
-    await state.submit(true)
-    assert.equal(state.canSubmit.value, false)
-    assert.equal(state.confirmation.value, undefined)
+  assert.ok(s.creating.value)
+  assert.equal(s.newTotal.value, 20)
+  assert.equal(s.canCreate.value, false)
+  s.newName.value = '  北区  '
+  for (const invalid of [0, null, 1.5, 100001]) {
+    s.newTotal.value = invalid
+    await s.submit('create')
   }
-  state.draft.value.total_mbps = 1
-  state.draft.value.interface = 'eth0'
-  state.networks.value = '2001:db8::/32'
-  await state.submit(true)
-  assert.equal(state.confirmation.value, 'enable')
-  assert.equal(calls.length, 1)
-  await state.submit(true)
-  assert.deepEqual(calls[1].body, {
-    ...basic, enabled: true, mode: 'fixed', total_mbps: 1, reserve_mbps: 0, margin_mbps: 0, interface: 'eth0', exclude_cidrs: ['2001:db8::/32'],
-  })
+  assert.equal(writes.length, 0)
+  s.newTotal.value = 1
+  await s.submit('create')
+  assert.deepEqual(writes, [{ url: path, body: { name: '北区', total_mbps: 1 } }])
+  assert.equal(s.draft.value.mode, 'none')
+  s.assign()
+  assert.deepEqual(events, [{ name: 'changed', args: [] }, { name: 'assign', args: ['pool/a'] }])
+  await s.submit('delete')
+  assert.equal(writes.length, 1)
+  await s.submit('delete')
+  assert.deepEqual(writes[1], { url: path + '/pool%2Fa', params: { version: 'v1' } })
+  assert.ok(s.creating.value)
 })
 
-test('目录为空或读取失败时禁止写入，刷新后再加载可用主机', async t => {
-  let stage = 0
-  const { state, calls, directory } = setup(t, { hosts: () => {
-    if (stage === 0) throw new Error('读取失败')
-    return stage === 1 ? [] : candidates
+test('100 台可跨页选择、搜索和批量调整，手动配额互相独立，0 不限速', async t => {
+  const { state: s, writes, probes } = setup(t, { pools: [seed(100)] })
+  await settle()
+  assert.equal(s.page.value.length, 10)
+  assert.equal(s.allowed('delete'), false)
+  s.changeMode('manual')
+  assert.equal(s.validation.value, 'hostBandwidth.missingManual')
+  s.togglePage()
+  s.changePage({ current: 2 })
+  s.togglePage()
+  assert.equal(s.selected.value.length, 20)
+  s.query.value = '192.0.2.100'
+  await settle()
+  assert.deepEqual(s.page.value.map(m => m.name), ['主机 99'])
+  s.selectFiltered()
+  s.bulk.value = 21
+  s.setBulkCap()
+  assert.equal(s.canSave.value, false)
+  s.bulk.value = 20
+  s.setBulkCap()
+  assert.equal(s.selectedLimited.value.length, 21)
+  assert.equal(s.canSave.value, true)
+  await s.submit('enable')
+  assert.equal(writes.length, 0)
+  assert.equal(s.confirmation.value, 'enable')
+  await s.submit('enable')
+  assert.equal(probes.length, 0)
+  assert.equal(writes[0].body.mode, 'manual')
+  assert.equal(writes[0].body.members.filter(m => m.max_mbps === 20).length, 21)
+  assert.deepEqual(writes[0].body.members[55], { host_id: 'h-55', max_mbps: 0, interface: '', priority: false })
+})
+
+test('动态可同时选择多台优先主机，优先节点不设置上限，非优先每台至少 100 Kbps', async t => {
+  const { state: s, writes } = setup(t, { pools: [seed(13)] })
+  await settle()
+  s.changeMode('dynamic')
+  const draft = s.draft.value
+  assert.equal(s.validation.value, 'hostBandwidth.missingDynamic')
+  s.selectFiltered()
+  s.setPriority(s.selected.value, true)
+  assert.equal(s.validation.value, 'hostBandwidth.missingDynamic')
+  s.setPriority(draft.members.slice(2), false)
+  draft.total_mbps = 1
+  assert.equal(s.validation.value, 'hostBandwidth.insufficient')
+  draft.total_mbps = 2
+  s.bulk.value = 1
+  s.setBulkCap()
+  assert.deepEqual(draft.members.map(m => m.max_mbps), [0, 0, ...Array(11).fill(1)])
+  s.networks.value = '0.0.0.0/0'
+  assert.equal(s.validation.value, 'hostBandwidth.invalidCIDR')
+  s.networks.value = '2001:db8::/32, 192.0.2.0/24'
+  await s.submit('enable')
+  await s.submit('enable')
+  assert.deepEqual(writes[0].body.exclude_cidrs, ['2001:db8::/32', '192.0.2.0/24'])
+  assert.deepEqual(writes[0].body.members[1], { host_id: 'h-1', max_mbps: 0, priority: true, interface: '' })
+  assert.equal(s.topologyLocked.value, true)
+  s.changeMode('manual')
+  s.setPriority(s.draft.value.members, false)
+  assert.equal(s.draft.value.mode, 'dynamic')
+  assert.ok(s.draft.value.members[1].priority)
+})
+
+test('仅停用且没有未保存修改时可解除关联，提交选中主机 ID 和版本', async t => {
+  const { state: s, writes } = setup(t)
+  await settle()
+  s.selectRows([s.page.value[2]], true)
+  s.draft.value.name = '新名称'
+  await s.submit('remove')
+  assert.equal(s.confirmation.value, undefined)
+  s.resetDraft()
+  await s.submit('remove')
+  s.togglePage()
+  await s.submit('remove')
+  assert.deepEqual(writes[0], { url: path + '/pool%2Fa/members', body: { version: 'v1', host_ids: ['h-2'], action: 'remove' } })
+  assert.equal(s.draft.value.members.length, 2)
+  assert.equal(s.checked.value.size, 0)
+})
+
+test('仅按需识别网卡，切换时取消旧请求，空 IPv4 有效。识别结果不写入自动网卡字段', async t => {
+  let resolve
+  const { state: s, probes } = setup(t, { network: (_, info) => probes.length === 1 ? new Promise(r => { resolve = r }) : info })
+  await settle()
+  assert.equal(probes.length, 0)
+  s.toggleNetwork('h-1')
+  s.toggleNetwork('h-0')
+  await settle()
+  assert.ok(probes[0].signal.aborted)
+  resolve({ interface: 'ens3', transport: 'ssh' })
+  await settle()
+  assert.equal(s.network.value.interface, 'eth0')
+  assert.equal(s.draft.value.members[0].interface, '')
+  assert.equal(s.modified.value, false)
+  assert.equal(s.network.value.address, '')
+  s.draft.value.members[0].interface = 'lo'
+  assert.equal(s.network.value, undefined)
+  s.draft.value.members[0].interface = ''
+  await settle()
+  assert.equal(probes.at(-1).params, undefined)
+  assert.deepEqual(s.bypass.value, ['10.0.0.0/8'])
+  s.toggleNetwork('h-0')
+  assert.equal(s.detected.get('h-0'), 'eth0')
+})
+
+test('网卡识别失败允许重试；预览主机禁止启用实际限速', async t => {
+  let failed = true
+  const { state: s } = setup(t, { network: (_, info) => {
+    if (failed) throw Error('识别失败')
+    return { ...info, read_only: true }
   } })
   await settle()
-  assert.equal(state.readError.value, '读取失败')
-  stage = 1
-  await state.load(true)
-  assert.equal(state.readError.value, '')
-  assert.deepEqual(state.hosts.value, [])
-  assert.equal(state.canSubmit.value, false)
-  assert.equal(calls.length, 0)
-  stage = 2
-  await state.load(true)
+  s.changeMode('manual')
+  s.draft.value.members[0].max_mbps = 1
+  s.toggleNetwork('h-0')
   await settle()
-  assert.equal(state.targetID.value, 'a')
-  assert.equal(calls.length, 1)
-  assert.equal(directory.length, 3)
+  assert.equal(s.networkError.value, '识别失败')
+  assert.equal(s.canSave.value, true)
+  failed = false
+  s.retry.value++
+  await settle()
+  assert.equal(s.validation.value, 'hostBandwidth.readOnly')
+  assert.equal(s.canSave.value, false)
 })
 
-test('初始关闭，成员不能选自己或重复。确认启用只提交限速参数，保留双栈放行范围', async t => {
-  const { state, calls } = setup(t)
-  await settle()
-  assert.equal(state.canSubmit.value, false)
-  assert.equal(state.available.value, 9)
-  for (const id of ['a', 'b', 'b', 'other']) state.addMember(id)
-  assert.deepEqual(state.options.value.map(o => o.value), ['c'])
-  state.networks.value = '192.0.2.0/24，2001:db8::/32'
-  await state.submit(true)
-  assert.equal(calls.length, 1)
-  assert.equal(state.confirmation.value, 'enable')
-  state.addMember('c')
-  await state.submit(true)
-  assert.equal(calls[1].path, '/hosts/a/bandwidth')
-  assert.deepEqual(calls[1].body, { ...basic, enabled: true, exclude_cidrs: ['192.0.2.0/24', '2001:db8::/32'], members: [{ host_id: 'b', interface: '', max_mbps: 2 }] })
-  assert.equal(state.topologyLocked.value, true)
-  assert.equal(state.snapshot.value.state, 'pending')
-})
-
-test('拦截非法预留、主机上限、放行范围和设备名', async t => {
-  const { state, calls } = setup(t)
-  await settle()
-  state.addMember('b')
-  const row = state.draft.value
-  for (const invalid of [0, 1.2, 19, 20, null]) {
-    row.reserve_mbps = invalid
-    assert.equal(state.canSubmit.value, false)
-  }
-  row.reserve_mbps = 10
-  for (const invalid of [0, 21, 1.25, null]) {
-    row.members[0].max_mbps = invalid
-    assert.equal(state.canSubmit.value, false)
-  }
-  row.members[0].max_mbps = 6
-  for (const invalid of ['0.0.0.0/0', '::/0', '2001:db8::/129', '999.1.1.1/24', 'x', Array(17).fill('192.0.2.0/24').join('\n')]) {
-    state.networks.value = invalid
-    assert.equal(state.canSubmit.value, false)
-  }
-  state.networks.value = ''
-  for (const invalid of ['lo', '-a', 'eth0;cmd', 'x'.repeat(16)]) {
-    row.interface = invalid
-    await state.submit(true)
-    assert.equal(state.confirmation.value, undefined)
-  }
-  assert.equal(calls.length, 1)
-})
-
-test('采样更新保留草稿，检测到策略版本冲突后阻止覆盖，显式重读才能恢复', async t => {
-  const { state, row, calls, update } = setup(t, { enabled: true })
-  await settle()
-  state.draft.value.reserve_mbps = 13
-  row.members[0].applied_kbps = 100
-  await update()
-  assert.equal(state.draft.value.reserve_mbps, 13)
-  assert.equal(state.rates.value.get('b').applied_kbps, 100)
-  row.version = 'v2'
-  await update()
-  await state.submit(true)
-  assert.equal(state.mustReload.value, true)
-  assert.equal(calls.filter(c => c.body).length, 0)
-  await state.load(true, true)
-  assert.equal(state.draft.value.reserve_mbps, 10)
-  state.draft.value.reserve_mbps = 12
-  await state.submit(true)
-  assert.equal(calls.at(-1).body.version, 'v2')
-  assert.deepEqual(calls.at(-1).body.members[0], { host_id: 'b', interface: 'eth0', max_mbps: 5 })
-})
-
-test('停用先确认，并且不写入未提交草稿。撤销完成前不能启用或换主机', async t => {
-  const { state, calls } = setup(t, { enabled: true })
-  await settle()
-  state.draft.value.reserve_mbps = 17
-  await state.submit(false)
-  assert.equal(state.confirmation.value, 'disable')
-  assert.equal(calls.length, 1)
-  await state.submit(false)
-  assert.equal(calls[1].body.enabled, false)
-  assert.equal(calls[1].body.reserve_mbps, 10)
-  state.addMember('c')
-  await state.submit(true)
-  assert.equal(state.draft.value.members.length, 1)
-  assert.equal(calls.length, 2)
-})
-
-test('多条策略优先展示在用主机，选择成员直接加载所属策略，实时订阅随之切换', async t => {
-  const hosts = [candidates[2], { ...candidates[1], primary_id: 'a' }, { ...candidates[0], primary_id: 'a' }]
-  const { state, calls, subscriptions } = setup(t, { hosts, get: path => path === '/hosts/a/bandwidth'
-    ? { ...basic, version: 'v1', enabled: true, state: 'active', primary_id: 'a', candidates, members: [{ host_id: 'b', max_mbps: 2, interface: '' }] }
-    : { ...basic, primary_id: 'c', candidates: [candidates[2]] } })
-  await settle()
-  assert.equal(state.targetID.value, 'a')
-  state.changeMode('fixed')
-  assert.equal(state.fixed.value, false)
-  state.selectTarget('c')
-  await settle()
-  assert.equal(state.fixed.value, true)
-  state.selectTarget('b')
-  await settle()
-  assert.deepEqual(subscriptions, ['a', 'c', 'a'])
-  assert.deepEqual(calls.map(c => c.path), ['/hosts/a/bandwidth', '/hosts/c/bandwidth', '/hosts/a/bandwidth'])
-  assert.equal(state.snapshot.value.primary_id, 'a')
-})
-
-test('跨主机与跨模式切换保留草稿，单机提交剔除共享参数', async t => {
-  const { state, calls, update } = setup(t, { get: path => ({ ...basic, mode: undefined, primary_id: path.split('/')[2], candidates }) })
-  await settle()
-  assert.equal(state.draft.value.mode, 'shared')
-  state.addMember('b')
-  state.draft.value.reserve_mbps = 12
-  state.changeMode('fixed')
-  assert.deepEqual(state.draft.value.members, [])
-  state.draft.value.total_mbps = 7
-  state.networks.value = '192.0.2.0/24'
-  state.selectTarget('c')
-  await settle()
-  assert.equal(state.draft.value.total_mbps, 20)
-  state.selectTarget('a')
-  await settle()
-  await update()
-  assert.equal(state.draft.value.total_mbps, 7)
-  state.changeMode('shared')
-  assert.equal(state.draft.value.reserve_mbps, 12)
-  assert.equal(state.draft.value.members[0].host_id, 'b')
-  state.changeMode('fixed')
-  await state.submit(true)
-  state.selectTarget('b')
-  assert.equal(state.targetID.value, 'a')
-  await state.submit(true)
-  assert.deepEqual(calls.at(-1).body, {
-    ...basic, mode: 'fixed', enabled: true, total_mbps: 7, reserve_mbps: 0, margin_mbps: 0, exclude_cidrs: ['192.0.2.0/24'],
-  })
-})
-
-test('缺少 SSH 时只提示已选择的主机并阻止启用，编辑后重读目录并保留限速草稿', async t => {
-  const hosts = candidates.map(h => ({ ...h, setup_required: h.id === 'b' }))
-  const { state, calls, directory, events, props } = setup(t, { hosts })
-  await settle()
-  assert.deepEqual(state.setupHosts.value, [])
-  state.configure('b')
-  assert.equal(events.length, 0)
-  state.addMember('b')
-  state.draft.value.members[0].max_mbps = 8
-  assert.deepEqual(state.setupHosts.value.map(h => h.id), ['b'])
-  await state.submit(true)
-  assert.equal(state.confirmation.value, undefined)
-  assert.equal(state.canSubmit.value, false)
-  assert.equal(calls.filter(c => c.body).length, 0)
-  state.changeMode('fixed')
-  assert.deepEqual(state.setupHosts.value, [])
-  assert.equal(state.canSubmit.value, true)
-  state.changeMode('shared')
-  state.configure('a')
-  state.configure('b')
-  assert.deepEqual(events, [{ name: 'configure', args: ['b'] }])
-  props.disabled = true
-  state.configure('b')
-  assert.equal(events.length, 1)
-  props.disabled = false
-  await settle()
-  hosts[1].setup_required = false
-  await state.refresh()
-  assert.equal(directory.length, 3)
-  assert.equal(state.canSubmit.value, true)
-  assert.equal(state.draft.value.members[0].max_mbps, 8)
-  await state.submit(true)
-  await state.submit(true)
-  assert.equal(state.hosts.value[1].primary_id, 'a')
-  assert.equal(calls.at(-1).body.members[0].max_mbps, 8)
-})
-
-test('最新快照要求补齐 SSH 连接时撤回单机启用确认', async t => {
-  const { state, row, calls, update } = setup(t)
-  await settle()
-  state.changeMode('fixed')
-  await state.submit(true)
-  assert.equal(state.confirmation.value, 'enable')
-  row.candidates = candidates.map(h => ({ ...h, setup_required: h.id === 'a' }))
-  await update()
-  assert.equal(state.confirmation.value, undefined)
-  assert.equal(state.canSubmit.value, false)
-  assert.deepEqual(state.setupHosts.value.map(h => h.id), ['a'])
-  await state.submit(true)
-  assert.equal(calls.filter(c => c.body).length, 0)
-})
-
-test('缺少 SSH 时允许停用以及重试撤销，不允许写入限速变更', async t => {
-  const hosts = candidates.map(h => ({ ...h, setup_required: h.id === 'b' }))
-  const { state, calls } = setup(t, { hosts, enabled: true })
-  await settle()
-  state.draft.value.reserve_mbps = 12
-  assert.equal(state.canSubmit.value, false)
-  for (let retry = 0; retry < 2; retry++) {
-    await state.submit(false)
-    await state.submit(false)
-    assert.equal(state.removing.value, true)
-    assert.equal(state.canSubmit.value, false)
-    assert.equal(state.topologyLocked.value, true)
-  }
-  assert.deepEqual(calls.filter(c => c.body).map(c => c.body.enabled), [false, false])
-})
-
-test('单机已启用时可以更新上限，异常状态允许重试，但不能切换到共享', async t => {
-  const active = { ...basic, mode: 'fixed', enabled: true, version: 'v3', state: 'active', primary_id: 'a', candidates, total_mbps: 5, applied_kbps: 5000 }
-  const { state, calls, update } = setup(t, { get: () => structuredClone(active) })
-  await settle()
-  assert.equal(state.canSubmit.value, false)
-  state.changeMode('shared')
-  assert.equal(state.fixed.value, true)
-  active.state = 'degraded'
-  await update()
-  assert.equal(state.canSubmit.value, true)
-  state.draft.value.total_mbps = 4
-  await state.submit(true)
-  assert.deepEqual(calls.at(-1).body, {
-    ...basic, mode: 'fixed', enabled: true, version: 'v3', total_mbps: 4, reserve_mbps: 0, margin_mbps: 0,
-  })
-})
-
-test('读取响应中策略归属与所选主机不符时，禁止写入', async t => {
-  const { state, calls } = setup(t, { get: () => ({ ...basic, primary_id: 'b', candidates }) })
-  await settle()
-  assert.equal(state.readError.value, 'hostBandwidth.unavailable')
-  await state.submit(true)
-  assert.equal(calls.length, 1)
-})
-
-test('切换主机时忽略迟到的读取，权限核验期间取消确认与读取', async t => {
-  let resolve
-  const { state, props, calls } = setup(t, { get: path => path === '/hosts/a/bandwidth'
-    ? new Promise(done => { resolve = done })
-    : { ...basic, primary_id: 'c', candidates } })
-  await settle()
-  state.selectTarget('c')
-  await settle()
-  resolve({ ...basic, primary_id: 'a', candidates })
-  await settle()
-  assert.equal(calls[0].signal.aborted, true)
-  assert.equal(state.snapshot.value.primary_id, 'c')
-  state.addMember('b')
-  await state.submit(true)
-  props.disabled = true
-  await state.submit(true)
-  assert.equal(state.confirmation.value, undefined)
-  assert.equal(calls.length, 2)
-})
-
-test('写入无法确认时不自动重放，采样通知也不能解除保护', async t => {
-  const { state, calls, update } = setup(t, { enabled: true, put: () => { throw new axios.AxiosError('timeout', 'ECONNABORTED') } })
-  await settle()
-  state.draft.value.reserve_mbps = 14
-  await state.submit(true)
-  await update()
-  await state.submit(true)
-  assert.equal(state.mustReload.value, true)
-  assert.equal(calls.filter(c => c.body).length, 1)
-})
-
-test('实际事件订阅在断线重连后校准速率且保留草稿，抽屉关闭释放订阅和在途读取', async t => {
-  let socket, stopped = false
-  const events = loadFrontend('../src/utils/deliveryEvents.ts', {
-    vue, './liveSocket': { openLiveSocket(options) { socket = options; return () => { stopped = true } } },
-  }, { document: new EventTarget(), localStorage: { getItem: () => 'project' } })
-  const { row, state, calls, stop } = setup(t, { events, enabled: true })
-  async function connect() {
-    socket.onState('connected')
-    socket.onOpen(request => {
-      assert.deepEqual(request.scope, { host_bandwidth: ['a'] })
-      socket.onEvent({ type: 'subscribed', revision: request.revision })
-    })
+test('撤销不提交未保存的修改，旧版策略只可停用或重试撤销', async t => {
+  for (const legacy of [false, true]) {
+    const row = seed(2, { mode: 'manual', state: 'active', legacy })
+    row.members[0].max_mbps = 1
+    const { state: s, writes } = setup(t, { pools: [row], put: () => ({ ...row, state: 'removing' }) })
     await settle()
+    s.draft.value.members[0].max_mbps = 4
+    assert.equal(s.allowed('save'), !legacy)
+    assert.equal(s.canAssign.value, false)
+    await s.submit('disable')
+    await s.submit('disable')
+    assert.equal(writes[0].body.mode, 'none')
+    assert.equal(writes[0].body.members[0].max_mbps, 1)
+    assert.equal(s.allowed('disable'), true)
+    assert.equal(s.allowed('save'), false)
+    assert.equal(s.canAssign.value, false)
   }
-  await settle()
-  await connect()
-  state.draft.value.total_mbps = 30
-  socket.onState('disconnected')
-  row.primary_kbps = 12300
-  await connect()
-  assert.equal(calls.length, 2)
-  assert.equal(state.snapshot.value.primary_kbps, 12300)
-  assert.equal(state.draft.value.total_mbps, 30)
-  row.primary_kbps = 13400
-  socket.onEvent({ type: 'resync' })
-  assert.equal(calls.length, 3)
-  stop()
-  await settle()
-  assert.equal(stopped, true)
-  assert.equal(calls.at(-1).signal.aborted, true)
-  assert.equal(state.snapshot.value.primary_kbps, 12300)
 })
 
-test('目录读取期间关闭或核验权限取消旧响应，恢复后只读取新目录', async t => {
-  const resolve = []
-  const { directory, props, calls, stop, state } = setup(t, { hosts: () => new Promise(done => resolve.push(done)) })
+test('刷新保留未提交的草稿。版本冲突阻止覆盖，重新读取后可切换带宽及订阅', async t => {
+  const { state: s, update, scope, pools } = setup(t, { pools: [seed(), seed(1, { id: 'p2' })] })
+  await settle()
+  assert.deepEqual(scope(), { host_bandwidth: ['pool/a'] })
+  s.changeMode('dynamic')
+  s.selectPool('p2')
+  update()
+  await settle()
+  assert.equal(s.draft.value.mode, 'dynamic')
+  pools[0].version = 'v2'
+  update()
+  await settle()
+  assert.ok(s.mustReload.value)
+  await s.load(true, true)
+  s.selectPool('p2')
+  assert.deepEqual(scope(), { host_bandwidth: ['p2'] })
+  assert.equal(s.draft.value.members.length, 1)
+})
+
+test('网络错误不能宣告保存成功，授权中断取消确认和订阅，关闭后不接受迟到响应', async t => {
+  const { state: s, props, scope, notifications } = setup(t, { put: () => { throw new axios.AxiosError('timeout') } })
+  await settle()
+  s.draft.value.name = '新名称'
+  await s.submit('save')
+  assert.equal(s.saveError.value, 'hostBandwidth.unknown')
+  assert.ok(s.mustReload.value)
+  assert.deepEqual(notifications, [])
+  await s.load(true, true)
+  s.changeMode('manual')
+  s.draft.value.members[0].max_mbps = 1
+  await s.submit('enable')
   props.disabled = true
-  assert.equal(directory[0].aborted, true)
-  resolve[0](candidates)
+  assert.equal(scope(), undefined)
+  assert.equal(s.confirmation.value, undefined)
+  assert.equal(s.allowed('enable'), false)
+  let resolve
+  const pending = setup(t, { list: () => new Promise(r => { resolve = r }) })
+  pending.stop()
+  assert.ok(pending.reads[0].aborted)
+  resolve([seed()])
   await settle()
-  assert.equal(calls.length, 0)
-  props.disabled = false
-  stop()
-  assert.equal(directory[1].aborted, true)
-  resolve[1](candidates)
+  assert.equal(pending.state.draft.value, undefined)
+})
+
+test('停用后缩小总带宽时，保留的单机上限同步调整，保存不会启用规则', async t => {
+  const row = seed()
+  row.members[1].max_mbps = 9
+  const { state: s, writes } = setup(t, { pools: [row] })
   await settle()
-  assert.equal(calls.length, 0)
-  assert.equal(state.hosts.value, undefined)
+  s.draft.value.total_mbps = 5
+  assert.equal(s.reducedDefaults.value, true)
+  await s.submit('save')
+  assert.equal(writes[0].body.mode, 'none')
+  assert.equal(writes[0].body.members[1].max_mbps, 5)
+})
+
+test('切换定位带宽取消旧请求，旧结果不会替换新带宽', async t => {
+  const first = seed()
+  const other = seed(0, { id: 'p2' })
+  let resolve, initial = true
+  const { state: s, props, reads } = setup(t, {
+    id: other.id, list: () => initial ? new Promise(r => { resolve = r }) : [other, first],
+  })
+  initial = false
+  props.poolId = first.id
+  await settle()
+  assert.ok(reads[0].aborted)
+  assert.equal(s.draft.value.id, first.id)
+  resolve([other])
+  await settle()
+  assert.equal(s.draft.value.id, first.id)
+})
+
+test('服务端拒绝限速时保留草稿和错误，版本过期时要求刷新', async t => {
+  const { state: s, notifications } = setup(t, { put: () => {
+    const error = new axios.AxiosError('配置版本已变化')
+    error.response = { status: 409, data: { code: 'host_bandwidth_version' } }
+    throw error
+  } })
+  await settle()
+  s.changeMode('manual')
+  s.draft.value.members[1].max_mbps = 5
+  await s.submit('enable')
+  await s.submit('enable')
+  assert.equal(s.saveError.value, '配置版本已变化')
+  assert.equal(s.mustReload.value, true)
+  assert.equal(s.draft.value.members[1].max_mbps, 5)
+  assert.equal(s.allowed('enable'), false)
+  assert.deepEqual(notifications, [])
 })

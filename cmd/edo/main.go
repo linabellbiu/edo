@@ -87,6 +87,12 @@ func run() error {
 	if len(os.Args) > 1 {
 		command = os.Args[1]
 	}
+	if command == "bandwidth-executor" {
+		// 网络执行器只使用专用套接字，不加载平台配置、数据库和应用密钥。
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		return hostmanager.RunBandwidthExecutor(ctx)
+	}
 	if command == "healthcheck" {
 		// 探针独立于业务配置、密钥和日志目录，只访问容器内的就绪接口。
 		return checkReadiness("http://127.0.0.1:8080/api/v1/health/ready", 4*time.Second)

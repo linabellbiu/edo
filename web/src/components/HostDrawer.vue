@@ -29,15 +29,11 @@ const props = withDefaults(defineProps<{
   host?: InfrastructureHost
   clusters?: KubernetesClusterOption[]
   canTest?: boolean
-  canManageBandwidth?: boolean
-  configureBandwidth?: boolean
 }>(), {
   open: false,
   host: undefined,
   clusters: () => [],
   canTest: false,
-  canManageBandwidth: false,
-  configureBandwidth: false,
 })
 
 const emit = defineEmits<{
@@ -73,18 +69,9 @@ let requestController: AbortController | undefined
 
 const editing = computed(() => Boolean(props.host))
 const isLocal = computed(() => props.host?.mode === 'local')
-// 普通编辑不触碰已存连接。只有显式修改时才发送带宽 SSH 字段。
-type BandwidthAction = 'keep' | 'edit' | 'clear'
-const bandwidthAction = ref<BandwidthAction>('keep')
-const canConfigureBandwidth = computed(() => isLocal.value && !!props.host?.is_builtin && props.canTest && props.canManageBandwidth)
-const needsTest = computed(() => !isLocal.value || bandwidthAction.value === 'edit')
-const canSave = computed(() => isLocal.value ? bandwidthAction.value === 'keep' || canConfigureBandwidth.value : props.canTest)
-const hasCredential = computed(() => editing.value && (isLocal.value ? !!props.host?.credential_configured : props.host?.credential_configured !== false))
-const needsCredential = computed(() => !hasCredential.value || replaceCredential.value)
-const targetNeedsCredential = computed(() => bandwidthAction.value === 'edit' && !needsCredential.value && (
-  form.address.trim() !== props.host?.address || form.ssh_port !== props.host?.ssh_port || form.ssh_username.trim() !== props.host?.ssh_username
-))
-const hasKubernetes = computed(() => !isLocal.value && form.capability_kinds.includes('kubernetes'))
+const editingRemote = computed(() => editing.value && !isLocal.value)
+const needsCredential = computed(() => !editingRemote.value || replaceCredential.value)
+const hasKubernetes = computed(() => form.capability_kinds.includes('kubernetes'))
 
 function localCapabilityOption(kind: 'docker' | 'local_exec') {
   return props.host?.capability_options?.find(item => item.kind === kind)
@@ -113,10 +100,8 @@ watch(form, () => {
 
 watch(replaceCredential, () => {
   if (hydrating.value) return
-  if (!replaceCredential.value) {
-    clearCredentials()
-    form.ssh_auth_type = props.host?.ssh_auth_type === 'password' ? 'password' : 'private_key'
-  } else invalidateTest()
+  if (!replaceCredential.value) clearCredentials()
+  else invalidateTest()
 }, { flush: 'sync' })
 
 watch(() => form.ssh_auth_type, () => {
@@ -127,15 +112,21 @@ watch(() => form.use_sudo, enabled => {
   if (!hydrating.value && !enabled) form.sudo_password = ''
 }, { flush: 'sync' })
 
-watch(canSave, allowed => {
-  if (!allowed) {
-    clearCredentials()
-    bandwidthAction.value = 'keep'
-  }
+watch(() => props.canTest, allowed => {
+  if (!allowed && !isLocal.value) clearCredentials()
 }, { flush: 'sync' })
 
-function sshFields(host?: InfrastructureHost) {
-  return {
+watch(() => [props.open, props.host] as const, ([open]) => {
+  cancelPrivateKeyRead()
+  invalidateTest()
+  if (!open) {
+    clearCredentials()
+    return
+  }
+  hydrating.value = true
+  const host = props.host
+  Object.assign(form, {
+    name: host?.name ?? '',
     address: host?.address ?? '',
     ssh_port: host?.ssh_port || 22,
     ssh_username: host?.ssh_username ?? '',
@@ -145,38 +136,12 @@ function sshFields(host?: InfrastructureHost) {
     passphrase: '',
     sudo_password: '',
     use_sudo: host?.use_sudo ?? Boolean(host?.capabilities.find(item => item.kind === 'docker')?.use_sudo),
-  }
-}
-
-function changeBandwidthAction(action: BandwidthAction) {
-  if (!canConfigureBandwidth.value || !props.open || testing.value || submitting.value || readingPrivateKey.value) return
-  if (action === 'clear' && !hasCredential.value) return
-  clearCredentials()
-  replaceCredential.value = false
-  Object.assign(form, sshFields(props.host))
-  bandwidthAction.value = action
-}
-
-watch(() => [props.open, props.host, props.configureBandwidth] as const, ([open]) => {
-  cancelPrivateKeyRead()
-  invalidateTest()
-  if (!open) {
-    bandwidthAction.value = 'keep'
-    clearCredentials()
-    return
-  }
-  hydrating.value = true
-  const host = props.host
-  Object.assign(form, {
-    name: host?.name ?? '',
-    ...sshFields(host),
     capability_kinds: host
       ? host.capabilities.map(item => item.kind)
       : ['ssh'],
     kubernetes_cluster_id: host?.capabilities.find(item => item.kind === 'kubernetes')?.runtime_id ?? '',
   })
-  bandwidthAction.value = canConfigureBandwidth.value && props.configureBandwidth ? 'edit' : 'keep'
-  replaceCredential.value = false
+  replaceCredential.value = Boolean(host?.mode === 'ssh' && host.credential_configured === false)
   tested.value = undefined
   queueMicrotask(() => { hydrating.value = false })
 }, { immediate: true, flush: 'sync' })
@@ -205,7 +170,7 @@ function cancelPrivateKeyRead() {
 }
 
 async function readPrivateKeyFile(file: File) {
-  const allowed = () => props.open && canSave.value && needsTest.value && needsCredential.value &&
+  const allowed = () => props.open && props.canTest && !isLocal.value && needsCredential.value &&
     form.ssh_auth_type === 'private_key' && !testing.value && !submitting.value
   if (!allowed()) return
   if (file.size === 0 || file.size > 64 * 1024) {
@@ -242,18 +207,17 @@ async function importPrivateKey(event: Event) {
 }
 
 function currentRequest(controller: AbortController) {
-  return requestController === controller && !controller.signal.aborted && props.open && canSave.value
+  return requestController === controller && !controller.signal.aborted && props.open && (isLocal.value || props.canTest)
 }
 
 function payload() {
-  const base = {
-    name: form.name.trim(),
-    mode: isLocal.value ? 'local' : 'ssh',
-    capability_kinds: isLocal.value
-      ? form.capability_kinds.filter(kind => kind === 'docker' || kind === 'local_exec')
-      : form.capability_kinds,
+  if (isLocal.value) {
+    return {
+      name: form.name.trim(),
+      mode: 'local',
+      capability_kinds: form.capability_kinds.filter(kind => kind === 'docker' || kind === 'local_exec'),
+    }
   }
-  if (!needsTest.value) return bandwidthAction.value === 'clear' ? { ...base, bandwidth_ssh: false } : base
   const useSudo = form.use_sudo
   const ssh = needsCredential.value
     ? form.ssh_auth_type === 'password'
@@ -266,15 +230,16 @@ function payload() {
         }
     : undefined
   return {
-    ...base,
-    ...(isLocal.value ? { bandwidth_ssh: true } : {}),
+    name: form.name.trim(),
+    mode: 'ssh',
     address: form.address.trim(),
     ssh_port: form.ssh_port,
     ssh_username: form.ssh_username.trim(),
     ssh_auth_type: form.ssh_auth_type,
     ssh,
     use_sudo: useSudo,
-    reuse_credential: !needsCredential.value,
+    reuse_credential: editingRemote.value && !replaceCredential.value,
+    capability_kinds: form.capability_kinds,
     kubernetes_cluster_id: hasKubernetes.value ? form.kubernetes_cluster_id || undefined : undefined,
   }
 }
@@ -286,8 +251,8 @@ async function validate() {
 }
 
 async function testConnection() {
-  if (!props.open || !needsTest.value || targetNeedsCredential.value || testing.value || submitting.value || readingPrivateKey.value) return
-  if (!canSave.value) {
+  if (!props.open || isLocal.value || testing.value || submitting.value || readingPrivateKey.value) return
+  if (!props.canTest) {
     message.error('缺少主机连接测试权限')
     return
   }
@@ -303,7 +268,7 @@ async function testConnection() {
       return
     }
     if (!currentRequest(controller)) return
-    const path = props.host ? `/hosts/${props.host.id}/test` : '/hosts/test'
+    const path = editingRemote.value && props.host ? `/hosts/${props.host.id}/test` : '/hosts/test'
     const response = await client.post<HostTestResult>(path, payload(), { timeout: 35_000, signal: controller.signal })
     if (!currentRequest(controller)) return
     tested.value = response.data
@@ -319,8 +284,8 @@ async function testConnection() {
 }
 
 async function submit() {
-  if (!props.open || targetNeedsCredential.value || testing.value || submitting.value || readingPrivateKey.value) return
-  if (!canSave.value) {
+  if (!props.open || testing.value || submitting.value || readingPrivateKey.value) return
+  if (!isLocal.value && !props.canTest) {
     message.error('缺少主机连接测试权限')
     return
   }
@@ -335,11 +300,11 @@ async function submit() {
       return
     }
     if (!currentRequest(controller)) return
-    if (needsTest.value && !tested.value?.test_token) {
+    if (!isLocal.value && !tested.value?.test_token) {
       message.error('请先测试主机连接与所选能力')
       return
     }
-    const request = needsTest.value ? { ...payload(), test_token: tested.value?.test_token } : payload()
+    const request = { ...payload(), test_token: tested.value?.test_token }
     const options = { timeout: 35_000, signal: controller.signal }
     if (editing.value && props.host) await client.put(`/hosts/${props.host.id}`, request, options)
     else await client.post('/hosts', request, options)
@@ -413,29 +378,8 @@ onBeforeUnmount(clearCredentials)
           <div class="field-hint">按当前 EDO 运行环境检测可用能力。</div>
         </a-form-item>
 
-        <template v-if="canConfigureBandwidth">
-          <h3 class="edo-drawer-section-heading ssh-heading">
-            {{ t('hostBandwidth.sshTitle') }}
-            <span class="edo-tag" :data-tone="bandwidthAction === 'clear' ? 'warning' : hasCredential ? 'success' : undefined">
-              {{ t(bandwidthAction === 'clear' ? 'hostBandwidth.sshClearing' : hasCredential ? 'hostBandwidth.sshConfigured' : 'hostBandwidth.sshUnconfigured') }}
-            </span>
-          </h3>
-          <div class="span-2 ssh-settings">
-            <span class="field-hint" :class="{ clearing: bandwidthAction === 'clear' }">
-              {{ t(bandwidthAction === 'clear' ? 'hostBandwidth.sshClearHint' : 'hostBandwidth.sshHint') }}
-            </span>
-            <div class="ssh-actions">
-              <template v-if="bandwidthAction === 'keep'">
-                <a-button v-if="hasCredential" size="small" danger @click="changeBandwidthAction('clear')">{{ t('hostBandwidth.clearSSH') }}</a-button>
-                <a-button size="small" @click="changeBandwidthAction('edit')">{{ t(hasCredential ? 'hostBandwidth.editSSH' : 'hostBandwidth.configureSSH') }}</a-button>
-              </template>
-              <a-button v-else size="small" @click="changeBandwidthAction('keep')">{{ t('hostBandwidth.cancelSSH') }}</a-button>
-            </div>
-          </div>
-        </template>
-
-        <template v-if="needsTest">
-          <h3 v-if="!isLocal" class="edo-drawer-section-heading">连接设置</h3>
+        <template v-else>
+          <h3 class="edo-drawer-section-heading">连接设置</h3>
           <a-form-item label="SSH 用户名" name="ssh_username" :rules="[{ required: true, whitespace: true, message: '请输入 SSH 用户名' }]">
             <a-input v-model:value="form.ssh_username" autocomplete="username" placeholder="例如：ubuntu" />
           </a-form-item>
@@ -446,7 +390,7 @@ onBeforeUnmount(clearCredentials)
             <a-input-number v-model:value="form.ssh_port" :min="1" :max="65535" />
           </a-form-item>
 
-          <a-form-item v-if="!isLocal" class="span-2" label="主机能力" required>
+          <a-form-item class="span-2" label="主机能力" required>
             <a-checkbox-group v-model:value="form.capability_kinds" class="capability-grid">
               <a-checkbox value="ssh" class="capability-option">
                 <span class="capability-brand ssh"><RuntimeBrandIcon kind="ssh" /></span>
@@ -475,12 +419,11 @@ onBeforeUnmount(clearCredentials)
             <div class="field-hint">测试时核对主机与集群节点信息，不匹配无法关联。</div>
           </a-form-item>
 
-          <a-form-item v-if="hasCredential" class="span-2">
+          <a-form-item v-if="editingRemote" class="span-2">
             <div class="credential-toggle">
               <strong>SSH 凭据</strong>
               <a-switch v-model:checked="replaceCredential" checked-children="更换" un-checked-children="保留" />
             </div>
-            <div v-if="targetNeedsCredential" role="alert" class="field-hint credential-error">{{ t('hostBandwidth.replaceHint') }}</div>
           </a-form-item>
 
           <template v-if="needsCredential">
@@ -512,8 +455,8 @@ onBeforeUnmount(clearCredentials)
             </template>
           </template>
           <a-form-item class="span-2 sudo-toggle" name="use_sudo">
-            <a-checkbox v-model:checked="form.use_sudo">{{ isLocal ? t('hostBandwidth.useSudo') : t('hostForm.installUseSudo') }}</a-checkbox>
-            <div class="field-hint">{{ isLocal ? t('hostBandwidth.sudoHint') : t('hostForm.installSudoHint') }}</div>
+            <a-checkbox v-model:checked="form.use_sudo">{{ t('hostForm.installUseSudo') }}</a-checkbox>
+            <div class="field-hint">{{ t('hostForm.installSudoHint') }}</div>
           </a-form-item>
           <a-form-item
             v-if="needsCredential && form.ssh_auth_type === 'private_key' && form.use_sudo"
@@ -528,7 +471,7 @@ onBeforeUnmount(clearCredentials)
     </a-form>
 
     <a-alert
-      v-if="needsTest && tested"
+      v-if="!isLocal && tested"
       class="test-result"
       type="success"
       show-icon
@@ -544,7 +487,7 @@ onBeforeUnmount(clearCredentials)
       </template>
     </a-alert>
     <a-alert
-      v-else-if="needsTest && canTest"
+      v-else-if="!isLocal && canTest"
       class="test-result"
       type="info"
       show-icon
@@ -560,8 +503,8 @@ onBeforeUnmount(clearCredentials)
     <template #footer>
       <div class="drawer-actions">
         <a-button @click="close">取消</a-button>
-        <a-button v-if="needsTest && canTest" :loading="testing" :disabled="submitting || readingPrivateKey || targetNeedsCredential" @click="testConnection">测试连接</a-button>
-        <a-button type="primary" :loading="submitting" :danger="bandwidthAction === 'clear'" :disabled="testing || readingPrivateKey || targetNeedsCredential || !canSave || (needsTest && !tested?.test_token)" @click="submit">保存主机</a-button>
+        <a-button v-if="!isLocal && canTest" :loading="testing" :disabled="submitting || readingPrivateKey" @click="testConnection">测试连接</a-button>
+        <a-button type="primary" :loading="submitting" :disabled="testing || readingPrivateKey || (!isLocal && (!canTest || !tested))" @click="submit">保存主机</a-button>
       </div>
     </template>
   </a-drawer>
@@ -570,10 +513,5 @@ onBeforeUnmount(clearCredentials)
 <style scoped>
 .form-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 16px}.span-2{grid-column:1/-1}.form-grid :deep(.ant-input-number){width:100%}.capability-grid{display:grid;width:100%;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.capability-grid.local-capabilities{grid-template-columns:repeat(2,minmax(0,1fr))}.capability-option{display:flex;min-height:82px;align-items:center;padding:10px;border:1px solid var(--edo-border);border-radius:10px;background:var(--edo-surface-soft)}.capability-option:has(.ant-checkbox-checked){border-color:color-mix(in srgb,var(--edo-primary) 55%,var(--edo-border));background:var(--edo-primary-soft)}.capability-option :deep(.ant-checkbox){align-self:center}.capability-option>span:last-child{display:flex;align-items:center;gap:8px}.capability-option strong,.capability-option small{display:block}.capability-option small{margin-top:2px;color:var(--edo-muted);font-size:11px;line-height:1.4}.capability-brand{display:grid;width:34px;height:34px;flex:0 0 34px;place-items:center;border-radius:9px;background:var(--edo-surface)}.capability-brand :deep(svg){width:21px;height:21px}.capability-brand.ssh,.capability-brand.local_exec{color:var(--edo-muted)}.capability-brand.docker{color:#2496ed}.capability-brand.kubernetes{color:#326ce5}.credential-toggle{display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border:1px solid var(--edo-border);border-radius:10px;background:var(--edo-surface-soft)}.field-hint{margin-top:6px;color:var(--edo-muted);font-size:12px}.test-result{margin-top:8px}.test-details{display:flex;flex-wrap:wrap;gap:8px 14px}.test-details code{width:100%;overflow-wrap:anywhere;color:var(--edo-muted)}.drawer-actions{display:flex;justify-content:flex-end;gap:8px}@media(max-width:640px){.form-grid,.capability-grid,.capability-grid.local-capabilities{grid-template-columns:1fr}.span-2{grid-column:auto}}
 .capability-option.unavailable{opacity:.58}
-.ssh-heading, .ssh-settings, .ssh-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.ssh-settings { margin-bottom: 16px; gap: 12px; }
-.ssh-settings .field-hint { flex: 1 1 240px; margin: 0; overflow-wrap: anywhere; }
-.ssh-settings .clearing, .credential-error { color: var(--edo-button-danger-text); }
-.ssh-actions { margin-inline-start: auto; }
 .private-key-label{display:flex;align-items:center;justify-content:space-between;width:100%;gap:12px}.private-key-item :deep(.ant-form-item-label>label){width:100%}@media(pointer:coarse){.private-key-upload-button{min-height:44px}}
 </style>

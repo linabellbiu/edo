@@ -2,111 +2,64 @@
 import { computed } from 'vue'
 import { Globe, Server, ShieldCheck } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
-import type { BandwidthPolicy, BandwidthSnapshot } from '@/api/hostBandwidth'
+import type { BandwidthPool } from '@/api/hostBandwidth'
 
-const props = defineProps<{
-  policy: BandwidthPolicy
-  snapshot?: BandwidthSnapshot
-  primaryName: string
-  names: Map<string, string>
-}>()
-const { t } = useI18n()
-const text = (key: string) => t(`hostBandwidth.${key}`)
-const fixed = computed(() => props.policy.mode === 'fixed')
-const allocation = computed(() => {
-  const { total_mbps: total, reserve_mbps: reserve, margin_mbps: margin, members } = props.policy
-  const limit = total - reserve - margin
-  if (fixed.value || ![total, reserve, margin].every(Number.isInteger) || total > 100000 ||
-      reserve < 1 || margin < 0 || limit < 1 || limit * 10 < members.length) return []
-  return [
-    { key: 'reserve', value: reserve },
-    { key: 'poolLimit', value: limit },
-    { key: 'margin', value: margin },
-  ]
-})
+const props = defineProps<{ pool: BandwidthPool; snapshot: BandwidthPool }>()
+const { t, locale } = useI18n()
+const text = (key: string) => t('hostBandwidth.' + key)
 
-// 拓扑跟随草稿，采样和下发值仅取同一策略已确认的运行快照。
-const live = computed(() => {
-  const state = props.snapshot
-  if (!state?.enabled || state.version !== props.policy.version || (state.mode === 'fixed') !== fixed.value) return
-  return state
+// 按配额角色聚合。主机逐台明细在下方分页展示，拓扑不随主机总数增高。
+const groups = computed(() => {
+  const { mode, members } = props.pool
+  const rows: Record<string, BandwidthPool['members']> = mode === 'dynamic'
+    ? { priorityHosts: members.filter(m => m.priority), others: members.filter(m => !m.priority) }
+    : mode === 'manual'
+      ? { uncapped: members.filter(m => !m.max_mbps), capped: members.filter(m => m.max_mbps) }
+      : { members }
+  return Object.entries(rows).filter(([, hosts]) => hosts.length).map(([key, hosts]) => ({
+    key, count: hosts.length, names: hosts.slice(0, 3).map(m => m.name).join(locale.value.startsWith('zh') ? '、' : ', ') + (hosts.length > 3 ? ' …' : ''),
+  }))
 })
-const nodes = computed(() => {
-  const current = live.value
-  const primary = {
-    id: current?.primary_id,
-    name: props.primaryName || text(fixed.value ? 'host' : 'primary'),
-    protected: !fixed.value,
-    cap: fixed.value ? props.policy.total_mbps : props.policy.reserve_mbps,
-    rate: fixed.value ? current?.applied_kbps : current?.primary_kbps,
-    confirmed: fixed.value ? current?.state === 'active' : current?.primary_kbps != null,
+const priorityUsage = computed(() => {
+  const { pool, snapshot } = props
+  if (pool.id !== snapshot.id || pool.version !== snapshot.version || pool.mode !== 'dynamic' || snapshot.mode !== 'dynamic' || snapshot.state !== 'active') return
+  const priority = snapshot.members.filter(m => m.priority)
+  if (priority.length && priority.every(m => m.sampled_kbps != null)) {
+    return priority.reduce((sum, m) => sum + (m.sampled_kbps ?? 0), 0) / 1000
   }
-  if (fixed.value) return [primary]
-  const applied = new Map(current?.members.map(member => [member.host_id, member]))
-  return [primary, ...props.policy.members.map(member => {
-    const state = applied.get(member.host_id)
-    return {
-      id: member.host_id, name: props.names.get(member.host_id) || text('host'),
-      protected: false, cap: member.max_mbps, rate: state?.applied_kbps, confirmed: state?.state === 'active',
-    }
-  })]
 })
-const appliedTotal = computed(() => {
-  if (live.value?.state !== 'active' || fixed.value || !live.value.members.length ||
-      live.value.members.length !== props.policy.members.length) return
-  const members = nodes.value.slice(1)
-  if (members.some(node => !node.confirmed || !node.rate || node.rate <= 0)) return
-  return members.reduce((sum, node) => sum + (node.rate ?? 0), 0)
+const applied = computed(() => {
+  const { pool, snapshot } = props
+  if (pool.id !== snapshot.id || pool.version !== snapshot.version || pool.mode !== snapshot.mode || snapshot.mode === 'none' || snapshot.state !== 'active') return
+  const hosts = snapshot.members.filter(m => snapshot.mode === 'dynamic' ? !m.priority : m.max_mbps > 0)
+  if (hosts.length && hosts.every(m => m.state === 'active' && m.applied_kbps > 0)) {
+    return hosts.reduce((sum, m) => sum + m.applied_kbps, 0) / 1000
+  }
 })
-
-function rate(kbps?: number | null) {
-  if (kbps == null || !Number.isFinite(kbps) || kbps < 0) return '—'
-  return kbps > 0 && kbps < 1000 ? `${kbps} Kbps` : `${kbps / 1000} Mbps`
-}
-function limit(mbps: number) {
-  return Number.isInteger(mbps) && mbps > 0 && mbps <= 100000 ? rate(mbps * 1000) : '—'
-}
 </script>
 
 <template>
   <figure class="topology" :aria-label="text('topology')">
-    <div class="tree" :class="{ fixed }">
+    <div class="tree">
       <div class="gateway">
         <div class="gateway-name">
-          <span class="edo-meta"><Globe :size="16" aria-hidden="true" />{{ text('egress') }}</span>
-          <strong v-if="!fixed">{{ limit(policy.total_mbps) }}</strong>
+          <Globe :size="15" />{{ text('egress') }}<b>{{ pool.total_mbps || '—' }} Mbps</b>
         </div>
-        <template v-if="allocation.length">
-          <div class="track" aria-hidden="true">
-            <span v-for="piece in allocation" :key="piece.key" :class="piece.key" :style="{ flex: piece.value }" />
-          </div>
-          <div class="legend">
-            <div v-for="piece in allocation" :key="piece.key">
-              <span><i :class="piece.key" aria-hidden="true" />{{ text(piece.key) }}</span>
-              <b>{{ rate(piece.value * 1000) }}</b>
-            </div>
-            <div v-if="appliedTotal != null" class="applied">
-              <span>{{ text('appliedTotal') }}</span>
-              <b>{{ rate(appliedTotal) }}</b>
-            </div>
-          </div>
-        </template>
+        <div class="legend">
+          <div>{{ text('members') }}<b>{{ t('hostBandwidth.hostsCount', { count: pool.members.length }) }}</b></div>
+          <div v-if="priorityUsage != null">{{ text('priorityUsage') }}<b>{{ priorityUsage }} Mbps</b></div>
+          <div v-if="applied" class="applied">{{ text('appliedTotal') }}<b>{{ applied }} Mbps</b></div>
+        </div>
       </div>
       <ul class="branches">
-        <li v-for="node in nodes" :key="node.id" class="branch" :class="{ protected: node.protected }">
+        <li v-for="group in groups" :key="group.key" class="branch" :class="{ protected: group.key === 'priorityHosts' }">
           <div class="endpoint">
             <div class="identity">
-              <ShieldCheck v-if="node.protected" :size="16" aria-hidden="true" />
-              <Server v-else :size="16" aria-hidden="true" />
-              <strong :title="node.name">{{ node.name }}</strong>
-              <span v-if="node.protected && primaryName" class="edo-tag" data-tone="info">{{ text('protectedNode') }}</span>
+              <ShieldCheck v-if="group.key === 'priorityHosts'" :size="15" /><Server v-else :size="15" />
+              <strong>{{ text(group.key) }}</strong>
+              <span class="edo-tag">{{ t('hostBandwidth.hostsCount', { count: group.count }) }}</span>
             </div>
-            <div class="metrics">
-              <span>{{ text(node.protected ? 'reserve' : 'cap') }} <b>{{ limit(node.cap) }}</b></span>
-              <span v-if="live">{{ text(node.protected ? 'sending' : 'inEffect') }}
-                <b>{{ node.confirmed && (node.protected || node.rate) ? rate(node.rate) : '—' }}</b>
-              </span>
-            </div>
+            <span class="names" :title="group.names">{{ group.names }}</span>
           </div>
         </li>
       </ul>
@@ -145,7 +98,7 @@ function limit(mbps: number) {
   background: var(--edo-surface);
 }
 .gateway { padding: 9px 12px; }
-.gateway-name, .legend > div, .endpoint, .identity, .metrics, .legend span {
+.gateway-name, .legend > div, .endpoint, .identity {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -157,13 +110,8 @@ function limit(mbps: number) {
 .gateway-name svg { color: var(--edo-nav-selected-color); }
 strong, b { font-weight: 600; }
 b { color: var(--edo-text); white-space: nowrap; }
-.track { display: flex; height: 5px; margin: 8px 0; overflow: hidden; border-radius: 3px; }
-.reserve { background: var(--edo-primary); }
-.poolLimit { background: var(--green); }
-.margin { background: var(--wire); }
-.legend, .metrics { color: var(--edo-muted); }
-.legend { display: grid; gap: 3px 12px; }
-.legend i { width: 6px; height: 6px; border-radius: 50%; }
+.legend { display: grid; gap: 3px 12px; margin-top: 5px; color: var(--edo-muted); }
+.names { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--edo-muted); }
 .applied b { color: var(--edo-button-soft-green-text); }
 .branches {
   max-height: 256px;
@@ -202,9 +150,6 @@ b { color: var(--edo-text); white-space: nowrap; }
 .identity svg { flex: none; color: var(--edo-button-soft-green-text); }
 .protected .identity svg { color: var(--edo-nav-selected-color); }
 .identity strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.metrics { gap: 2px 12px; }
-.metrics span { white-space: nowrap; }
-.fixed .gateway-name { justify-content: center; }
 @container (max-width: 525px) {
   .tree { grid-template-columns: minmax(0, 1fr); padding: 9px; }
   .gateway { padding: 7px 10px; }
@@ -213,11 +158,9 @@ b { color: var(--edo-text); white-space: nowrap; }
   .branches { margin-left: var(--branch); }
   .branch:first-child::after { display: block; top: 0; height: 100%; }
   .branch:only-child::after { height: 50%; }
-  .fixed .gateway-name { justify-content: start; }
 }
 @container (max-width: 360px) {
   .tree { --branch: 14px; }
   .legend { display: flex; flex-wrap: wrap; }
-  .metrics span { white-space: normal; }
 }
 </style>

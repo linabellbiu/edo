@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -141,7 +142,11 @@ func TestComposeOptionsAndOverlayLifecycle(t *testing.T) {
 		case slices.Contains(args, "inspect"):
 			return []byte(`{"name":"host"}`), nil
 		case slices.Contains(args, "config"):
-			return json.Marshal(testProject())
+			cfg := testProject()
+			if err := json.Unmarshal([]byte(`{"services":{"api":{},"bandwidth-executor":{}}}`), &cfg); err != nil {
+				t.Fatal(err)
+			}
+			return json.Marshal(cfg)
 		default:
 			t.Fatalf("意外命令 %q", args)
 			return nil, nil
@@ -162,6 +167,11 @@ func TestComposeOptionsAndOverlayLifecycle(t *testing.T) {
 		var cfg project
 		if err := json.Unmarshal(raw, &cfg); err != nil || len(cfg.Networks) != 2 || len(cfg.Networks["edo"].IPAM.Config) != 1 {
 			t.Fatal(err, string(raw))
+		}
+		for _, field := range []string{`"EDO_HOST_NETWORK_PREVIEW":"="`, `"bandwidth-executor":{"scale":0}`} {
+			if strings.Contains(string(raw), field) != (runtime.GOOS == "darwin") {
+				t.Fatalf("启动工具未按平台处理宿主网卡 %s", raw)
+			}
 		}
 		return nil
 	})
