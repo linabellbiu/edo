@@ -61,6 +61,7 @@ func (q QueueSignal) RunScheduled(ctx context.Context, process func(changed bool
 }
 
 type QueueEvents struct {
+	HostBandwidth                  QueueSignal
 	Installations, Leases, Outbox  QueueSignal
 	Workflows, Releases            QueueSignal
 	Repositories, RepositoryChecks QueueSignal
@@ -70,6 +71,7 @@ type QueueEvents struct {
 
 func NewQueueEvents() *QueueEvents {
 	return &QueueEvents{
+		HostBandwidth: make(QueueSignal, 1),
 		Installations: make(QueueSignal, 1), Leases: make(QueueSignal, 1),
 		Outbox: make(QueueSignal, 1), Workflows: make(QueueSignal, 1), Releases: make(QueueSignal, 1),
 		Repositories: make(QueueSignal, 1), RepositoryChecks: make(QueueSignal, 1),
@@ -79,6 +81,7 @@ func NewQueueEvents() *QueueEvents {
 }
 
 func (q *QueueEvents) WakeAll() {
+	q.HostBandwidth.Wake()
 	q.Installations.Wake()
 	q.Leases.Wake()
 	q.Outbox.Wake()
@@ -139,6 +142,8 @@ func (q *QueueEvents) listen(ctx context.Context, cfg *pgx.ConnConfig) error {
 			return err
 		}
 		switch event.Payload {
+		case "host_bandwidth":
+			q.HostBandwidth.Wake()
 		case "install":
 			q.Installations.Wake()
 			q.Leases.Wake()

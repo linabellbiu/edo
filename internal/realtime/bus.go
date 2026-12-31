@@ -45,7 +45,7 @@ func New(db *gorm.DB, client *redis.Client, prefix string, logger *slog.Logger) 
 func (b *Bus) Changed(ctx context.Context, resource, id string) {
 	switch resource {
 	case "applications", "application_sync", "pipeline_runs", "pipeline_run_list", "release_plans", "deployments", "deployment_plans", "cluster_list",
-		"deployment_runtime", "artifacts", "workflow_runtime", "workflows", "workflow_templates", "application_domains", "domain_certificates", "k3s_installations", "cluster_rbac", "cluster_topology", "hosts", "host_resources", "docker_containers", "clusters", "health", "assistant_settings":
+		"deployment_runtime", "artifacts", "workflow_runtime", "workflows", "workflow_templates", "application_domains", "domain_certificates", "k3s_installations", "cluster_rbac", "cluster_topology", "hosts", "host_resources", "host_bandwidth", "docker_containers", "clusters", "health", "assistant_settings":
 		b.enqueue(ctx, resource, id)
 	}
 }

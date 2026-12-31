@@ -65,6 +65,7 @@ func frozenIdentityValue(value any) (any, error) {
 	keys := map[string][]string{
 		"RolePermission": {"RoleID", "Permission"}, "UserRole": {"UserID", "RoleID"}, "UserPermission": {"UserID", "Permission"},
 		"EnvironmentHost": {"EnvironmentID", "HostID"}, "HostCapability": {"HostID", "Kind"}, "ProjectMember": {"ProjectID", "UserID"},
+		"HostBandwidthBinding":   {"HostID"},
 		"ProjectDepartment":      {"ProjectID", "DepartmentID"},
 		"DepartmentRole":         {"DepartmentID", "RoleID"},
 		"DepartmentPermission":   {"DepartmentID", "Permission"},

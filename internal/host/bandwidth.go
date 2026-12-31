@@ -1,0 +1,406 @@
+package host
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/netip"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"edo/internal/access"
+	"edo/internal/database"
+	"edo/internal/model"
+)
+
+var (
+	ErrBandwidthInput       = errors.New("请检查共享带宽、预留、余量、主机和网段设置")
+	ErrBandwidthTarget      = errors.New("请选择同部门内有管理权限且已启用远程连接的不同主机")
+	ErrBandwidthOccupied    = errors.New("主机正在参与动态限速，请先停用原策略并等待清理完成")
+	ErrBandwidthVersion     = errors.New("策略已变更，请刷新后再操作")
+	ErrBandwidthTopology    = errors.New("更换主机、网卡或放行网段前，请先停用策略并等待清理完成")
+	ErrBandwidthProbe       = errors.New("无法核验主机，请检查连接、网卡选择和系统支持后重试")
+	ErrBandwidthExisting    = errors.New("检测到其他流控规则，已保留原配置，请先核对限速主机")
+	ErrBandwidthTools       = errors.New("限速主机缺少必要工具或管理权限，请检查后重试")
+	ErrBandwidthPermission  = errors.New("动态限速授权已失效，请重新核对权限")
+	ErrBandwidthUnavailable = errors.New("暂时无法处理动态限速，请稍后重试")
+	bandwidthDevice         = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$`)
+)
+
+const bandwidthMinKbps = 100
+
+type BandwidthMember struct {
+	HostID      string `json:"host_id"`
+	Interface   string `json:"interface"`
+	MaxMbps     int    `json:"max_mbps"`
+	AppliedKbps int    `json:"applied_kbps"`
+	State       string `json:"state"`
+	Message     string `json:"message"`
+}
+
+type BandwidthInput struct {
+	Version      string            `json:"version"`
+	Enabled      bool              `json:"enabled"`
+	TotalMbps    int               `json:"total_mbps"`
+	ReserveMbps  int               `json:"reserve_mbps"`
+	MarginMbps   int               `json:"margin_mbps"`
+	Interface    string            `json:"interface"`
+	ExcludeCIDRs []string          `json:"exclude_cidrs"`
+	Members      []BandwidthMember `json:"members"`
+}
+
+type bandwidthCandidate struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type BandwidthView struct {
+	BandwidthInput
+	PrimaryID   string               `json:"primary_id"`
+	PrimaryKbps *int                 `json:"primary_kbps"`
+	SampledAt   *time.Time           `json:"sampled_at"`
+	State       string               `json:"state"`
+	Message     string               `json:"message"`
+	Candidates  []bandwidthCandidate `json:"candidates"`
+}
+
+type bandwidthRecord struct {
+	BandwidthView
+	Bytes      uint64
+	VerifiedAt *time.Time
+}
+
+func (p *BandwidthInput) normalize(primary string) error {
+	validInterface := func(name string) bool { return name == "" || validBandwidthDevice(name) }
+	if p.TotalMbps < 2 || p.TotalMbps > 100000 || p.ReserveMbps < 1 || p.ReserveMbps >= p.TotalMbps ||
+		p.MarginMbps < 0 || p.MarginMbps >= p.TotalMbps-p.ReserveMbps || len(p.Members) < 1 || len(p.Members) > 16 ||
+		(p.TotalMbps-p.ReserveMbps-p.MarginMbps)*1000 < len(p.Members)*bandwidthMinKbps ||
+		!validInterface(p.Interface) || len(p.ExcludeCIDRs) > 16 {
+		return ErrBandwidthInput
+	}
+	if p.ExcludeCIDRs == nil {
+		p.ExcludeCIDRs = []string{}
+	}
+	for i, cidr := range p.ExcludeCIDRs {
+		prefix, err := netip.ParsePrefix(strings.TrimSpace(cidr))
+		if err != nil || prefix.Bits() == 0 || prefix.Addr().Is4In6() || prefix != prefix.Masked() {
+			return ErrBandwidthInput
+		}
+		p.ExcludeCIDRs[i] = prefix.String()
+	}
+	slices.Sort(p.ExcludeCIDRs)
+	p.ExcludeCIDRs = slices.Compact(p.ExcludeCIDRs)
+	ids := map[string]bool{primary: true}
+	for i, m := range p.Members {
+		if ids[m.HostID] || m.HostID == "" || len(m.HostID) > 36 || !validInterface(m.Interface) || m.MaxMbps < 1 || m.MaxMbps > p.TotalMbps {
+			return ErrBandwidthInput
+		}
+		ids[m.HostID] = true
+		// 运行值只能来自控制器已确认的执行结果。
+		p.Members[i] = BandwidthMember{HostID: m.HostID, Interface: m.Interface, MaxMbps: m.MaxMbps, State: "pending"}
+	}
+	return nil
+}
+
+func (p BandwidthInput) ids(primary string) []string {
+	ids := []string{primary}
+	for _, m := range p.Members {
+		ids = append(ids, m.HostID)
+	}
+	return ids
+}
+
+func (p BandwidthInput) sameTargets(old BandwidthInput) bool {
+	return p.Interface == old.Interface && slices.Equal(p.ExcludeCIDRs, old.ExcludeCIDRs) &&
+		slices.EqualFunc(p.Members, old.Members, func(a, b BandwidthMember) bool { return a.HostID == b.HostID && a.Interface == b.Interface })
+}
+
+func bandwidthHosts(db *gorm.DB) *gorm.DB {
+	return db.Model(&model.Host{}).Where("mode = ? AND is_active AND NOT is_builtin AND ssh_host_key_fingerprint <> '' AND ssh_credential_ciphertext <> ''", model.HostModeSSH).
+		Where("EXISTS (SELECT 1 FROM host_capabilities hc WHERE hc.host_id = hosts.uuid AND hc.kind = ?)", model.HostCapabilitySSH)
+}
+
+// 管理入口仅使用主机目录的管理范围，项目被授予使用权不能据此跨部门调速。
+func bandwidthTargets(db *gorm.DB, ids []string, lock bool) (map[string]model.Host, error) {
+	var hosts []model.Host
+	q := bandwidthHosts(db).Where("uuid IN ?", ids).Order("uuid")
+	if lock {
+		q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	if err := q.Find(&hosts).Error; err != nil {
+		return nil, err
+	}
+	if len(hosts) != len(ids) || len(hosts) == 0 {
+		return nil, ErrBandwidthTarget
+	}
+	result := make(map[string]model.Host, len(hosts))
+	pins := map[string]bool{}
+	for _, h := range hosts {
+		if h.DepartmentID != hosts[0].DepartmentID || pins[h.SSHHostKeyFingerprint] {
+			return nil, ErrBandwidthTarget
+		}
+		result[h.ID] = h
+		pins[h.SSHHostKeyFingerprint] = true
+	}
+	return result, nil
+}
+
+func readBandwidth(db *gorm.DB, primary string, lock bool) (model.HostBandwidthPolicy, bandwidthRecord, error) {
+	var row model.HostBandwidthPolicy
+	var data bandwidthRecord
+	// 停用后的配置仍属于原部门，主机跨部门移动时不能把其他机器的配置带给新部门。
+	q := db.Where("primary_id = ? AND department_id = (SELECT department_id FROM hosts WHERE uuid = ?)", primary, primary)
+	if lock {
+		q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	if err := q.Limit(1).Find(&row).Error; err != nil {
+		return row, data, err
+	}
+	if row.RowID == 0 {
+		data.BandwidthView = BandwidthView{PrimaryID: primary, State: "disabled", BandwidthInput: BandwidthInput{TotalMbps: 20, ReserveMbps: 10, MarginMbps: 1, ExcludeCIDRs: []string{}, Members: []BandwidthMember{}}}
+		return row, data, nil
+	}
+	if err := json.Unmarshal([]byte(row.Data), &data); err != nil {
+		return row, data, err
+	}
+	if data.PrimaryID != primary {
+		return row, data, ErrBandwidthTarget
+	}
+	return row, data, nil
+}
+
+func (s *Service) Bandwidth(ctx context.Context, id string) (*BandwidthView, error) {
+	view, err := s.readBandwidthView(ctx, id)
+	if err != nil {
+		return nil, bandwidthError(ctx, id, "host_bandwidth_read", err)
+	}
+	return view, nil
+}
+
+func (s *Service) readBandwidthView(ctx context.Context, id string) (*BandwidthView, error) {
+	db := s.db.WithContext(ctx)
+	hosts, err := bandwidthTargets(db, []string{id}, false)
+	if err != nil {
+		return nil, err
+	}
+	var binding model.HostBandwidthBinding
+	if err = db.Where("host_id = ?", id).Limit(1).Find(&binding).Error; err != nil {
+		return nil, err
+	}
+	primary := id
+	if binding.PrimaryID != "" {
+		primary = binding.PrimaryID
+	}
+	row, data, err := readBandwidth(db, primary, false)
+	if err != nil {
+		return nil, err
+	}
+	view := data.BandwidthView
+	var candidates []model.Host
+	if err = bandwidthHosts(db).Where("department_id = ?", hosts[id].DepartmentID).
+		Where("NOT EXISTS (SELECT 1 FROM host_bandwidth_bindings b WHERE b.primary_id <> ? AND (b.host_id = hosts.uuid OR b.fingerprint = hosts.ssh_host_key_fingerprint))", primary).
+		Select("uuid, name").Order("name,uuid").Find(&candidates).Error; err != nil {
+		return nil, err
+	}
+	visible := map[string]bool{}
+	for _, h := range candidates {
+		visible[h.ID] = true
+		view.Candidates = append(view.Candidates, bandwidthCandidate{ID: h.ID, Name: h.Name})
+	}
+	if !visible[primary] || !visible[id] || row.RowID != 0 && row.DepartmentID != hosts[id].DepartmentID {
+		return nil, ErrBandwidthTarget
+	}
+	// 旧草稿不能泄漏已删除、转移或失去访问权限的成员。
+	retained := make([]BandwidthMember, 0, len(view.Members))
+	for _, m := range view.Members {
+		if visible[m.HostID] {
+			retained = append(retained, m)
+		} else if row.NextCheck != nil {
+			return nil, ErrBandwidthTarget
+		}
+	}
+	view.Members = retained
+
+	if row.NextCheck != nil && time.Since(*row.NextCheck) > 30*time.Second && view.Enabled {
+		view.State, view.Message = "degraded", "调度已延迟，当前显示上次确认的限速值"
+	}
+	return &view, nil
+}
+
+func bandwidthError(ctx context.Context, id, operation string, err error) error {
+	slog.WarnContext(ctx, "主机动态限速操作失败", "operation", operation, "host_id", id, "err", err)
+	switch {
+	case errors.Is(err, gorm.ErrDuplicatedKey):
+		return ErrBandwidthOccupied
+	case errors.Is(err, errBandwidthConflict):
+		return ErrBandwidthExisting
+	case errors.Is(err, errBandwidthPrerequisite):
+		return ErrBandwidthTools
+	}
+	for _, known := range []error{ErrBandwidthTarget, ErrBandwidthOccupied, ErrBandwidthVersion, ErrBandwidthTopology, ErrBandwidthInput, ErrBandwidthProbe, ErrBandwidthPermission} {
+		if errors.Is(err, known) {
+			return known
+		}
+	}
+	return ErrBandwidthUnavailable
+}
+
+func bandwidthAuthorized(ctx context.Context, db *gorm.DB, actor, department string) error {
+	fresh, err := access.FreshPlatformPermissions(db, ctx, actor)
+	if err != nil {
+		return errors.Join(ErrBandwidthPermission, err)
+	}
+	if !fresh.User.IsSuperuser && fresh.User.DepartmentID != department {
+		return ErrBandwidthPermission
+	}
+	for _, code := range []string{access.PermissionClusterRead, access.PermissionClusterUpdate, access.PermissionClusterExecute} {
+		if !fresh.Permissions[code] {
+			return ErrBandwidthPermission
+		}
+	}
+	return nil
+}
+
+func (s *Service) SaveBandwidth(ctx context.Context, actor, primary string, in BandwidthInput) (*BandwidthView, error) {
+	if in.Enabled {
+		in.Members = slices.Clone(in.Members)
+		in.ExcludeCIDRs = slices.Clone(in.ExcludeCIDRs)
+		if err := in.normalize(primary); err != nil {
+			return nil, bandwidthError(ctx, primary, "host_bandwidth_validate", err)
+		}
+	}
+	var changed []string
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		row, data, err := readBandwidth(tx, primary, true)
+		if err != nil {
+			return err
+		}
+		if data.Version != in.Version || (data.State == "removing" && in.Enabled) {
+			return ErrBandwidthVersion
+		}
+		if !in.Enabled {
+			if !data.Enabled && data.State != "removing" {
+				return ErrBandwidthVersion
+			}
+			in = data.BandwidthInput
+			in.Enabled = false
+		}
+		ids := in.ids(primary)
+		hosts, err := bandwidthTargets(tx, ids, true)
+		if err != nil {
+			return err
+		}
+		department := hosts[primary].DepartmentID
+		if err = bandwidthAuthorized(ctx, tx, actor, department); err != nil {
+			return err
+		}
+		if row.RowID == 0 {
+			row = model.HostBandwidthPolicy{ID: uuid.NewString(), PrimaryID: primary, DepartmentID: department}
+		}
+		if row.DepartmentID != department {
+			return ErrBandwidthTarget
+		}
+		if data.Enabled || data.State == "removing" {
+			if !in.sameTargets(data.BandwidthInput) {
+				return ErrBandwidthTopology
+			}
+			for i, m := range data.Members {
+				in.Members[i].AppliedKbps = m.AppliedKbps
+			}
+		} else {
+			bindings := make([]model.HostBandwidthBinding, 0, len(hosts))
+			for _, id := range ids {
+				bindings = append(bindings, model.HostBandwidthBinding{HostID: id, PrimaryID: primary, Fingerprint: hosts[id].SSHHostKeyFingerprint})
+			}
+			if err = tx.Create(&bindings).Error; err != nil {
+				return err
+			}
+			if err = s.probeBandwidth(ctx, hosts, primary, row.ID, &in); err != nil {
+				return err
+			}
+		}
+		scope, _ := database.DepartmentScopeFromContext(ctx)
+		row.ActorID, row.ContextProject = actor, ""
+		if !scope.AllDepartments {
+			row.ContextProject = scope.ProjectID
+		}
+		row.NextCheck = new(time.Now().UTC())
+		in.Version = uuid.NewString()
+		data.BandwidthInput = in
+		data.VerifiedAt = nil
+		data.State, data.Message = "pending", "正在应用动态限速"
+		if !in.Enabled {
+			data.State, data.Message = "removing", "正在撤销限速规则"
+		}
+		if err = storeBandwidth(tx, &row, &data); err != nil {
+			return err
+		}
+		changed = ids
+		return tx.Exec("SELECT pg_notify('edo_queue', 'host_bandwidth')").Error
+	})
+	if err != nil {
+		return nil, bandwidthError(ctx, primary, "host_bandwidth_save", err)
+	}
+	for _, id := range changed {
+		s.realtime.Changed(ctx, "host_bandwidth", id)
+	}
+	return s.Bandwidth(ctx, primary)
+}
+
+func storeBandwidth(tx *gorm.DB, row *model.HostBandwidthPolicy, data *bandwidthRecord) error {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	row.Data = string(raw)
+	if row.RowID == 0 {
+		return tx.Create(row).Error
+	}
+	return tx.Model(row).Select("data", "actor_id", "context_project", "next_check", "updated_at").Updates(row).Error
+}
+
+func (s *Service) bandwidthRemote(ctx context.Context, h model.Host, op bandwidthOperation) (bandwidthResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	run := s.bandwidthSSH
+	if run == nil {
+		run = s.runBandwidthSSH
+	}
+	result, err := run(ctx, h, op)
+	if err != nil {
+		slog.WarnContext(ctx, "执行主机带宽操作失败", "operation", "host_bandwidth_"+op.Action, "host_id", h.ID, "err", err)
+	}
+	return result, err
+}
+
+// 启用前只读核对，任何一台失败均不下发规则。自动识别到的网卡随后固定在策略中。
+func (s *Service) probeBandwidth(ctx context.Context, hosts map[string]model.Host, primary, owner string, in *BandwidthInput) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	errs := make([]error, len(hosts))
+	for i, id := range in.ids(primary) {
+		wg.Go(func() {
+			action, device := "sample", &in.Interface
+			if i > 0 {
+				action, device = "probe", &in.Members[i-1].Interface
+			}
+			result, err := s.bandwidthRemote(ctx, hosts[id], bandwidthOperation{Action: action, Interface: *device, Owner: owner})
+			if err != nil || !validBandwidthDevice(result.Interface) {
+				errs[i] = errors.Join(ErrBandwidthProbe, err)
+				return
+			}
+			*device = result.Interface
+		})
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}

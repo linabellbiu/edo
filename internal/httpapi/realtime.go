@@ -47,7 +47,8 @@ var statePermissions = map[string][]string{
 	"pipeline_runs": {"pipeline_run.read"}, "pipeline_run_list": {"pipeline_run.read"}, "release_plans": {"release_plan.read"},
 	"deployments": {access.PermissionDeploymentRead}, "deployment_runtime": {access.PermissionDeploymentRead},
 	"deployment_plans": {"deployment_plan.read"}, "artifacts": {"artifact.read"},
-	"hosts": {access.PermissionClusterRead, access.PermissionDeploymentRead}, "host_resources": {access.PermissionClusterRead, access.PermissionDeploymentRead},
+	"host_bandwidth": {access.PermissionClusterRead},
+	"hosts":          {access.PermissionClusterRead, access.PermissionDeploymentRead}, "host_resources": {access.PermissionClusterRead, access.PermissionDeploymentRead},
 	"clusters": clusterListPermissions, "docker_containers": {access.PermissionClusterRead},
 	"health": {access.PermissionSystemRead}, "assistant_settings": {access.PermissionAssistantRead},
 	"workflows": {"workflow.read"}, "workflow_templates": {"workflow.read"}, "workflow_runtime": {"workflow.read"},
@@ -396,6 +397,23 @@ func streamState(deps Dependencies) gin.HandlerFunc {
 						}
 						if !allowed {
 							continue
+						}
+						if resource == "host_bandwidth" {
+							// 限速通知与抽屉同权，避免仅有目录查看权限时推断主机是否正被调速。
+							for _, code := range []string{access.PermissionClusterUpdate, access.PermissionClusterExecute} {
+								ok, err := currentStreamPermission(c.Request.Context(), deps.Access, user, code)
+								if err != nil {
+									logger.Warn("检查动态限速通知权限失败", "operation", "host_bandwidth_stream", "permission", code, "err", err)
+									return
+								}
+								if !ok {
+									allowed = false
+									break
+								}
+							}
+							if !allowed {
+								continue
+							}
 						}
 						if resource == "cluster_topology" {
 							if deps.Kubernetes == nil {

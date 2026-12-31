@@ -5,6 +5,7 @@ import { roleEditorZh, roleEditorEn } from './roleEditor'
 import { refreshControlZh, refreshControlEn } from './refreshControl'
 import { monitorTimeRangeZh, monitorTimeRangeEn } from './monitorTimeRange'
 import { projectInfrastructureAuthorizationZh, projectInfrastructureAuthorizationEn } from './projectInfrastructureAuthorization'
+import { hostBandwidthZh, hostBandwidthEn } from './hostBandwidth'
 import { createI18n } from 'vue-i18n'
 import { workspaceZh, workspaceEn } from './workspace'
 import { applicationAssignmentZh, applicationAssignmentEn } from './applicationProjectAssignment'
@@ -57,6 +58,7 @@ export const messages = {
     applicationAssignment: applicationAssignmentZh,
     projectResources: projectResourcesZh,
     projectInfrastructureAuthorization: projectInfrastructureAuthorizationZh,
+    hostBandwidth: hostBandwidthZh,
     resourceLoadStatus: resourceLoadStatusZh,
     registryEdit: {
       title: '编辑镜像仓库', keepCredential: '留空保留原凭据', credentialRequired: '更换地址、类型或用户名后，请重新填写密码或 Token',
@@ -382,6 +384,7 @@ export const messages = {
     applicationAssignment: applicationAssignmentEn,
     projectResources: projectResourcesEn,
     projectInfrastructureAuthorization: projectInfrastructureAuthorizationEn,
+    hostBandwidth: hostBandwidthEn,
     resourceLoadStatus: resourceLoadStatusEn,
     registryEdit: {
       title: 'Edit image registry', keepCredential: 'Leave blank to keep the saved credential', credentialRequired: 'Enter a password or token for the new address, type or username',

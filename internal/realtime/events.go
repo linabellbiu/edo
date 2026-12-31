@@ -80,7 +80,7 @@ func (b *Bus) publishInfrastructure(ctx context.Context, resource, id string, ro
 			detail.Resource = "clusters"
 		}
 		targets = []string{"infra:department:" + id, "infra:administrators"}
-	case "hosts", "host_resources":
+	case "hosts", "host_resources", "host_bandwidth":
 		record = &model.Host{}
 	case "docker_containers":
 		record = &model.DockerEndpoint{}

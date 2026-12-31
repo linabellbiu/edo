@@ -165,11 +165,12 @@ type testedInput struct {
 func (s *Service) ConfigureRealtime(bus *realtime.Bus) { s.realtime = bus }
 
 type Service struct {
-	realtime   *realtime.Bus
-	db         *gorm.DB
-	secrets    *secret.Manager
-	docker     dockerProbe
-	kubernetes kubernetesProbe
+	bandwidthSSH func(context.Context, model.Host, bandwidthOperation) (bandwidthResult, error)
+	realtime     *realtime.Bus
+	db           *gorm.DB
+	secrets      *secret.Manager
+	docker       dockerProbe
+	kubernetes   kubernetesProbe
 
 	mu                  sync.Mutex
 	tests               map[string]testedInput
@@ -943,6 +944,11 @@ func (s *Service) Update(ctx context.Context, id string, input Input) (*Detail, 
 		if err := protectGatewayHost(tx, existing.ID, &candidate); err != nil {
 			return err
 		}
+		if !slices.Contains(normalized.CapabilityKinds, model.HostCapabilitySSH) {
+			if err := protectBandwidthHost(tx, existing.ID); err != nil {
+				return err
+			}
+		}
 		if err := tx.Model(&model.Host{}).Where("uuid = ?", existing.ID).Updates(map[string]any{
 			"name": normalized.Name, "address": normalized.Address, "ssh_port": normalized.SSHPort,
 			"ssh_username": normalized.SSHUsername, "ssh_auth_type": normalized.SSHAuthType,
@@ -1150,6 +1156,9 @@ func protectGatewayHost(tx *gorm.DB, id string, candidate *model.Host) error {
 		candidate.SSHUsername == current.SSHUsername && candidate.SSHHostKeyFingerprint == current.SSHHostKeyFingerprint {
 		return nil
 	}
+	if err := protectBandwidthHost(tx, id); err != nil {
+		return err
+	}
 	var policy model.DomainRegistrationPolicy
 	if err := tx.Clauses(lock).Select("uuid").Where("host_id = ? AND gateway = ?", id, "nginx").Limit(1).Find(&policy).Error; err != nil {
 		slog.ErrorContext(tx.Statement.Context, "核对主机网关引用失败", "host_id", id, "err", err)
@@ -1202,7 +1211,7 @@ func (s *Service) SetActive(ctx context.Context, id string, active bool) error {
 		return tx.Model(&model.DockerEndpoint{}).Where("host_id = ?", id).
 			Updates(map[string]any{"is_active": active, "updated_at": now}).Error
 	}); err != nil {
-		if errors.Is(err, ErrHostNotFound) || errors.Is(err, ErrGatewayReferenced) {
+		if errors.Is(err, ErrHostNotFound) || errors.Is(err, ErrGatewayReferenced) || errors.Is(err, ErrBandwidthOccupied) {
 			return err
 		}
 		return fmt.Errorf("修改主机状态失败: %w", err)
@@ -1255,9 +1264,12 @@ func (s *Service) Remove(ctx context.Context, id string) error {
 		if err := tx.Where("host_id = ?", id).Delete(&model.HostCapability{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("primary_id = ?", id).Delete(&model.HostBandwidthPolicy{}).Error; err != nil {
+			return err
+		}
 		return tx.Delete(&model.Host{}, "uuid = ?", id).Error
 	}); err != nil {
-		if errors.Is(err, ErrHostNotFound) || errors.Is(err, ErrGatewayReferenced) {
+		if errors.Is(err, ErrHostNotFound) || errors.Is(err, ErrGatewayReferenced) || errors.Is(err, ErrBandwidthOccupied) {
 			return err
 		}
 		return fmt.Errorf("删除主机失败: %w", err)

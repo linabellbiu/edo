@@ -97,6 +97,15 @@ func buildHistory(tx *gorm.DB, p *Plan, selected map[resourceKey]bool, add func(
 	if err := check("dns_domain", "domain_registration_policies", "domain_id", "", "域名仍有自动注册策略，无法移动"); err != nil {
 		return err
 	}
+	if len(ids["host"]) > 0 {
+		var bound []string
+		if err := tx.Model(&model.HostBandwidthBinding{}).Where("host_id IN ?", ids["host"]).Pluck("host_id", &bound).Error; err != nil {
+			return fmt.Errorf("检查主机动态限速关联失败: %w", err)
+		}
+		for _, id := range bound {
+			add(resourceKey{"host", id}, "主机仍参与动态限速，请先停用策略并等待清理完成")
+		}
+	}
 	if err := check("host", "domain_registration_policies", "host_id", "gateway = ?", "主机仍用于域名网关，请先修改网关设置", "nginx"); err != nil {
 		return err
 	}

@@ -44,6 +44,7 @@ import {
 import { apiErrorMessage } from '@/api/resources'
 import SessionPopoutLink from '@/components/SessionPopoutLink.vue'
 import HostDrawer from '@/components/HostDrawer.vue'
+import HostBandwidthDrawer from '@/components/HostBandwidthDrawer.vue'
 import HostProjectsModal from '@/components/projects/HostProjectsModal.vue'
 import HostResourceSummary from '@/components/HostResourceSummary.vue'
 import ResourceDetailDrawer from '@/components/ResourceDetailDrawer.vue'
@@ -99,6 +100,18 @@ const relationError = ref('')
 const projectHostID = ref('')
 const projectHost = computed(() => hosts.value.find(host => host.id === projectHostID.value))
 const canAssignProjects = computed(() => ['cluster.update', 'project.resource.read', 'project.resource.assign'].every(code => auth.canAny([code])))
+const bandwidthHostID = ref('')
+const canManageBandwidth = computed(() => ['cluster.read', 'cluster.update', 'cluster.execute'].every(code => auth.canAny([code])))
+function supportsBandwidth(host: InfrastructureHost) {
+  return canManageBandwidth.value && host.is_active && !host.is_builtin && host.mode === 'ssh' &&
+    !!host.ssh_host_key_fingerprint && host.credential_configured && host.capabilities.some(item => item.kind === 'ssh')
+}
+const bandwidthHost = computed(() => hosts.value.find(host => host.id === bandwidthHostID.value && supportsBandwidth(host)))
+function openBandwidth(id: string) {
+  const host = hosts.value.find(item => item.id === id)
+  if (hostLoadError.value || !host || !supportsBandwidth(host)) return message.warning(t('hostBandwidth.unavailable'))
+  bandwidthHostID.value = id
+}
 watch(relationClusterID, () => { relationError.value = '' })
 const selectedID = ref('')
 const selectedGroupKey = ref<HostGroupKey>('all')
@@ -802,6 +815,7 @@ watch(() => route.query.create, value => {
 }, { immediate: true })
 watch(() => [route.query.host, route.query.view, route.query.node], syncRouteState)
 watch(hostReadContext, () => {
+  bandwidthHostID.value = ''
   projectHostID.value = ''
   inventoryRead += 1
   statusRead += 1
@@ -830,7 +844,7 @@ watch(hostReadContext, () => {
 })
 
 onMounted(connectHostEvents)
-onDeactivated(() => { suspended = true; stopEvents?.(); stopEvents = undefined })
+onDeactivated(() => { suspended = true; bandwidthHostID.value = ''; stopEvents?.(); stopEvents = undefined })
 onActivated(() => { if (suspended) { suspended = false; connectHostEvents() } })
 
 onBeforeUnmount(() => {
@@ -968,6 +982,7 @@ onBeforeUnmount(() => {
                 <template #more>
                       <a-menu-item v-if="auth.canAny(['cluster.update'])" @click="handleHostAction(record, 'edit')">编辑主机</a-menu-item>
                       <a-menu-item v-if="canAssignProjects" :disabled="!record.is_active || Boolean(hostLoadError)" @click="projectHostID = record.id">{{ t('projectInfrastructureAuthorization.authorizeProjects') }}</a-menu-item>
+                      <a-menu-item v-if="supportsBandwidth(record)" data-kit-id="host-bandwidth" :disabled="Boolean(hostLoadError)" @click="openBandwidth(record.id)">{{ t('hostBandwidth.title') }}</a-menu-item>
                       <a-menu-item v-if="auth.canAny(['cluster.update']) && !record.is_builtin" :disabled="Boolean(clusterLoadError || hostLoadError)" @click="editHostCluster(record)">关联集群</a-menu-item>
                       <a-menu-item v-if="auth.canAny(['cluster.update']) && !record.is_builtin" @click="handleHostAction(record, 'toggle')">{{ record.is_active ? '停用主机' : '启用主机' }}</a-menu-item>
                       <a-menu-item v-if="showK3sUninstall(record)" :disabled="!record.is_active || Boolean(hostLoadError)" @click="openK3sUninstall(record)" danger>卸载 K3s</a-menu-item>
@@ -1076,6 +1091,8 @@ onBeforeUnmount(() => {
       </template>
     </a-drawer>
 
+    <HostBandwidthDrawer v-if="bandwidthHost" :key="bandwidthHost.id" :host="bandwidthHost"
+      :disabled="auth.authorizationState !== 'ready' || Boolean(hostLoadError)" @close="bandwidthHostID = ''" @primary="openBandwidth" />
     <HostProjectsModal v-if="projectHost?.is_active && canAssignProjects" :key="projectHost.id" :host="projectHost"
       :disabled="auth.authorizationState !== 'ready' || Boolean(hostLoadError)" @close="projectHostID = ''" />
     <HostDrawer v-model:open="drawerOpen" :host="editingHost" :clusters="clusters" :can-test="auth.canAny(['cluster.execute'])" @saved="hostSaved" />

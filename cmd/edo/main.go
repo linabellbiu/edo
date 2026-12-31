@@ -746,6 +746,7 @@ func runServer(ctx context.Context, cfg config.Config, logger *slog.Logger, runt
 	startBackground("server_kubernetes_connections", func() error { return kubernetesService.RunConnectionMonitoring(serviceCtx, queues.KubeDirectory) })
 	startBackground("server_kubernetes_inventory", func() error { return kubernetesService.RunInventoryMonitoring(serviceCtx, queues.KubeInventory) })
 	startBackground("server_kubernetes_topology_hosts", func() error { return kubernetesService.RunTopologyHostSync(serviceCtx) })
+	startBackground("server_host_bandwidth", func() error { return hostService.RunBandwidth(serviceCtx, queues.HostBandwidth) })
 	startBackground("server_host_resources", func() error { return hostService.RunResourceSync(serviceCtx) })
 	startBackground("server_docker_inventory", func() error { return dockerService.RunContainerSync(serviceCtx) })
 	startBackground("server_deployment_runtime", func() error { return deploymentService.RunRuntimeSnapshotSync(serviceCtx) })

@@ -64,6 +64,8 @@ var persistedIdentityModels = []any{
 	&model.EnvironmentHost{},
 	&model.Host{},
 	&model.HostCapability{},
+	&model.HostBandwidthPolicy{},
+	&model.HostBandwidthBinding{},
 	&model.ScheduledTask{},
 	&model.MonitorRule{},
 	&model.MonitorCheck{},

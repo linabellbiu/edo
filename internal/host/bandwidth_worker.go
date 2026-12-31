@@ -1,0 +1,272 @@
+package host
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"edo/internal/database"
+	"edo/internal/model"
+)
+
+const bandwidthInterval = 5 * time.Second
+
+func protectBandwidthHost(tx *gorm.DB, id string) error {
+	var count int64
+	if err := tx.Model(&model.HostBandwidthBinding{}).Where("host_id = ?", id).Count(&count).Error; err != nil {
+		slog.ErrorContext(tx.Statement.Context, "查询主机限速关联失败", "operation", "host_bandwidth_guard", "host_id", id, "err", err)
+		return err
+	}
+	if count != 0 {
+		slog.WarnContext(tx.Statement.Context, "主机仍用于动态限速", "operation", "host_bandwidth_guard", "host_id", id, "err", ErrBandwidthOccupied)
+		return errors.Join(ErrBandwidthOccupied, ErrHostReferenced)
+	}
+	return nil
+}
+
+// 首次采样、间隔过长或计数器回绕均不能推断空闲。使用实际采样间隔，向上取整。
+func (p *bandwidthRecord) sample(now time.Time, bytes uint64) {
+	p.PrimaryKbps = nil
+	if p.SampledAt != nil && bytes >= p.Bytes {
+		elapsed := now.Sub(*p.SampledAt)
+		if elapsed >= time.Second && elapsed <= 6*bandwidthInterval {
+			delta := min(bytes-p.Bytes, uint64(1<<45))
+			p.PrimaryKbps = new(int((delta*8 + uint64(elapsed.Milliseconds()) - 1) / uint64(elapsed.Milliseconds())))
+		}
+	}
+	p.Bytes, p.SampledAt = bytes, &now
+}
+
+// 所有副机共享同一个预算。先留下各自的最小可用速率，其余按距上限的空间分配。
+// 增量向下取整，宁可留下几 Kbps，也不因多台机器分别取整超出预算。
+func (p *bandwidthRecord) limits() []int {
+	rates := make([]int, len(p.Members))
+	floor := len(rates) * bandwidthMinKbps
+	available, capacity := 0, 0
+	if p.PrimaryKbps != nil {
+		available = max(0, (p.TotalMbps-p.MarginMbps)*1000-max(p.ReserveMbps*1000, *p.PrimaryKbps)-floor)
+	}
+	for _, m := range p.Members {
+		capacity += m.MaxMbps*1000 - bandwidthMinKbps
+	}
+	for i, m := range p.Members {
+		room := m.MaxMbps*1000 - bandwidthMinKbps
+		rates[i] = bandwidthMinKbps + int(int64(room)*int64(min(available, capacity))/int64(capacity))
+	}
+	return rates
+}
+
+func (s *Service) RunBandwidth(ctx context.Context, queue database.QueueSignal) error {
+	queue.Run(ctx, func() (time.Time, error) {
+		next, err := s.bandwidthStep(ctx)
+		if err != nil && ctx.Err() == nil {
+			slog.ErrorContext(ctx, "主机带宽调度失败", "operation", "host_bandwidth_schedule", "err", err)
+		}
+		return next, err
+	})
+	return nil
+}
+
+// 仅有活动策略时按截止时间唤醒。行锁串行化同一策略的保存、调速与撤销，多个控制面跳过已领取的任务。
+func (s *Service) bandwidthStep(ctx context.Context) (time.Time, error) {
+	var rows []model.HostBandwidthPolicy
+	if err := s.db.WithContext(ctx).Select("primary_id", "next_check").Where("next_check IS NOT NULL").Order("next_check,id").Limit(3).Find(&rows).Error; err != nil {
+		return time.Time{}, err
+	}
+	if len(rows) == 0 {
+		return time.Time{}, nil
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, len(rows))
+	for i, row := range rows {
+		if row.NextCheck.After(time.Now()) {
+			break
+		}
+		wg.Go(func() { errs[i] = s.reconcileBandwidth(ctx, row.PrimaryID) })
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return time.Time{}, err
+	}
+	var next model.HostBandwidthPolicy
+	err := s.db.WithContext(ctx).Select("next_check").Where("next_check IS NOT NULL").Order("next_check,id").Limit(1).Find(&next).Error
+	if err != nil || next.NextCheck == nil {
+		return time.Time{}, err
+	}
+	if time.Until(*next.NextCheck) < 250*time.Millisecond {
+		return time.Now().Add(250 * time.Millisecond), nil
+	}
+	return *next.NextCheck, nil
+}
+
+func (s *Service) reconcileBandwidth(ctx context.Context, primary string) error {
+	var changed []string
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		start := time.Now().UTC()
+		row, data, err := readBandwidth(tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}), primary, false)
+		if err != nil || row.NextCheck == nil || row.NextCheck.After(start) {
+			return err
+		}
+		ids := data.ids(primary)
+		if len(ids) < 2 || len(ids) > 17 || row.ID == "" {
+			return ErrBandwidthInput
+		}
+		targets, err := s.authorizeBandwidth(tx, row, ids)
+		if err != nil {
+			slog.WarnContext(ctx, "主机限速执行范围校验失败", "operation", "host_bandwidth_authorize", "host_id", primary, "err", err)
+			data.Message = "授权或主机身份已变化，暂停调度，请管理员核对后重新保存"
+			if data.Enabled {
+				data.State = "degraded"
+			}
+			row.NextCheck = new(start.Add(30 * time.Second))
+		} else {
+			runCtx, cancel := context.WithTimeout(ctx, 14*time.Second)
+			defer cancel()
+			s.adjustBandwidth(runCtx, targets, row.ID, &data)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if data.State == "disabled" {
+				if err := tx.Where("primary_id = ?", primary).Delete(&model.HostBandwidthBinding{}).Error; err != nil {
+					return err
+				}
+				row.NextCheck = nil
+			} else {
+				due := start.Add(bandwidthInterval)
+				if time.Until(due) < time.Second {
+					due = time.Now().UTC().Add(time.Second)
+				}
+				row.NextCheck = &due
+			}
+		}
+		if err = storeBandwidth(tx, &row, &data); err != nil {
+			return err
+		}
+		changed = ids
+		return nil
+	})
+	if err == nil {
+		for _, id := range changed {
+			s.realtime.Changed(ctx, "host_bandwidth", id)
+		}
+	}
+	return err
+}
+
+func (s *Service) authorizeBandwidth(tx *gorm.DB, row model.HostBandwidthPolicy, ids []string) (map[string]model.Host, error) {
+	ctx := tx.Statement.Context
+	if err := bandwidthAuthorized(ctx, tx, row.ActorID, row.DepartmentID); err != nil {
+		return nil, err
+	}
+	scoped := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: row.ActorID, DepartmentID: row.DepartmentID})
+	if row.ContextProject != "" {
+		scoped = database.WithProjectResourceVisibility(scoped, database.ProjectResourceVisibility{ProjectID: row.ContextProject, Kind: "host", Table: "hosts"})
+	}
+	targets, err := bandwidthTargets(tx.WithContext(scoped), ids, false)
+	if err != nil {
+		return nil, err
+	}
+	var bindings []model.HostBandwidthBinding
+	if err := tx.Where("primary_id = ?", row.PrimaryID).Find(&bindings).Error; err != nil {
+		return nil, err
+	}
+	if len(bindings) != len(ids) {
+		return nil, ErrBandwidthTarget
+	}
+	for _, b := range bindings {
+		h, ok := targets[b.HostID]
+		if !ok || h.DepartmentID != row.DepartmentID || h.SSHHostKeyFingerprint != b.Fingerprint {
+			return nil, ErrBandwidthTarget
+		}
+	}
+	return targets, nil
+}
+
+func (s *Service) adjustBandwidth(ctx context.Context, hosts map[string]model.Host, owner string, p *bandwidthRecord) {
+	p.State, p.Message = "active", ""
+	if p.Enabled {
+		sample, err := s.bandwidthRemote(ctx, hosts[p.PrimaryID], bandwidthOperation{Action: "sample", Interface: p.Interface})
+		if err != nil || sample.Interface != p.Interface {
+			p.SampledAt, p.PrimaryKbps = nil, nil
+			p.State, p.Message = "degraded", "主机采样失败，尝试将每台限速主机收紧至最低速率"
+		} else {
+			p.sample(time.Now().UTC(), sample.Bytes)
+			if p.PrimaryKbps == nil {
+				p.State, p.Message = "pending", "正在采集主机发送速率，暂用最低速率"
+			}
+		}
+	}
+	rates := p.limits()
+	verify := p.VerifiedAt == nil || time.Since(*p.VerifiedAt) >= 30*time.Second
+	// 先完成降速和状态核对，有副机无法确认时不再放宽其他机器。
+	failed := false
+	for _, increase := range []bool{false, true} {
+		var wg sync.WaitGroup
+		slots := make(chan struct{}, 4)
+		for i := range p.Members {
+			m := &p.Members[i]
+			if !p.Enabled {
+				if increase || m.State == "disabled" {
+					continue
+				}
+			} else {
+				if (m.AppliedKbps != 0 && rates[i] > m.AppliedKbps) != increase {
+					continue
+				}
+				if failed {
+					m.Message = "等待其他主机恢复后再提高上限"
+					continue
+				}
+				if !verify && m.State == "active" && m.AppliedKbps == rates[i] {
+					continue
+				}
+			}
+			slots <- struct{}{}
+			wg.Go(func() {
+				defer func() { <-slots }()
+				op := bandwidthOperation{Action: "apply", Owner: owner, Interface: m.Interface, Kbps: rates[i], ExcludeCIDRs: p.ExcludeCIDRs}
+				if !p.Enabled {
+					op.Action = "remove"
+				}
+				_, err := s.bandwidthRemote(ctx, hosts[m.HostID], op)
+				switch {
+				case err != nil:
+					m.State, m.Message = "degraded", "操作失败，将自动重试"
+					if errors.Is(err, errBandwidthConflict) {
+						m.Message = ErrBandwidthExisting.Error()
+					}
+					if errors.Is(err, errBandwidthPrerequisite) {
+						m.Message = ErrBandwidthTools.Error()
+					}
+				case !p.Enabled:
+					m.State, m.Message, m.AppliedKbps = "disabled", "", 0
+				default:
+					m.State, m.Message, m.AppliedKbps = "active", "", rates[i]
+				}
+			})
+		}
+		wg.Wait()
+		for i, m := range p.Members {
+			if m.State == "degraded" && (increase || !p.Enabled || m.AppliedKbps == 0 || rates[i] <= m.AppliedKbps) {
+				failed = true
+			}
+		}
+	}
+	if !p.Enabled {
+		if failed {
+			p.State, p.Message = "removing", "部分规则尚未撤销，将自动重试"
+			return
+		}
+		p.State, p.Message = "disabled", ""
+		p.PrimaryKbps, p.SampledAt, p.VerifiedAt, p.Bytes = nil, nil, nil, 0
+	} else if failed {
+		p.State, p.Message = "degraded", "部分限速未确认，请检查各主机状态，当前预留可能不足"
+	} else if verify {
+		p.VerifiedAt = new(time.Now().UTC())
+	}
+}

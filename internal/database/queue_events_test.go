@@ -43,7 +43,7 @@ func TestQueueNotificationsCommitRollbackAndReconnect(t *testing.T) {
 		for _, signal := range []database.QueueSignal{
 			queues.Outbox, queues.Workflows, queues.Releases, queues.Installations, queues.Leases,
 			queues.Repositories, queues.RepositoryChecks, queues.Domains, queues.Certificates,
-			queues.KubeDirectory, queues.KubeInventory,
+			queues.KubeDirectory, queues.KubeInventory, queues.HostBandwidth,
 		} {
 			expect(signal)
 		}

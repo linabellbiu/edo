@@ -1,6 +1,6 @@
 const MiB = 1024 ** 2
 const GiB = 1024 ** 3
-export const hostPreviewScenarios = ['ready', 'ungrouped', 'empty', 'error', 'readonly', 'no-resources', 'docker-empty', 'docker-error', 'metadata-error']
+export const hostPreviewScenarios = ['ready', 'bandwidth', 'ungrouped', 'empty', 'error', 'readonly', 'no-resources', 'docker-empty', 'docker-error', 'metadata-error']
 export const normalizeHostPreviewScenario = value => hostPreviewScenarios.includes(value) ? value : 'ready'
 
 // 仅用于本地 UI 验收；地址使用文档保留网段，不包含真实主机、凭据或业务记录。
@@ -13,6 +13,12 @@ export function createHostsPreviewData(scenario = 'ready', now = Date.now()) {
     { ...base, id: 'preview-edge', name: '边缘节点-用于验证很长的主机名称与运行资源关联', mode: 'ssh', address: '192.0.2.41', is_builtin: false, environment_ids: ['preview-production', 'preview-testing'], capabilities: [{ kind: 'ssh', runtime_id: '', status: 'ready' }, { kind: 'docker', runtime_id: 'preview-docker-edge', status: 'ready', version: '27.5.1' }, { kind: 'kubernetes', runtime_id: 'preview-k3s', status: 'ready', version: 'v1.34.1+k3s1' }] },
     { ...base, id: 'preview-offline', name: '备用归档主机', mode: 'ssh', address: '192.0.2.42', is_builtin: false, is_active: false, architecture: 'arm64', environment_ids: ['preview-testing'], capabilities: [{ kind: 'ssh', runtime_id: '', status: 'unchecked' }, { kind: 'docker', runtime_id: 'preview-docker-offline', status: 'unreachable' }] },
   ]
+  if (scenario === 'bandwidth') {
+    hosts.push(...['备份节点', '构建节点', '未配置限速的节点', '备用节点'].map((name, i) => ({
+      ...base, id: 'preview-member-' + i, name, mode: 'ssh', address: '192.0.2.' + (50 + i),
+      is_builtin: false, environment_ids: [], capabilities: [{ kind: 'ssh', runtime_id: '', status: 'ready' }],
+    })))
+  }
   const environments = [
     { id: 'preview-production', name: '生产环境', description: '本地预览分组', is_active: true, hosts: hosts.slice(0, 2) },
     { id: 'preview-testing', name: '测试环境与较长的分组名称', description: '本地预览分组', is_active: true, hosts: hosts.slice(1) },
@@ -71,6 +77,20 @@ export function createHostsPreviewAdapter(data = createHostsPreviewData(), reque
       const id = decodeURIComponent(path.split('/')[2])
       if (!data.hosts.some(host => host.id === id)) throw previewError('预览主机不存在', config, 404)
       response = { resources: data.resources[id] }
+    } else if (/^\/hosts\/[^/]+\/bandwidth$/.test(path)) {
+      const id = decodeURIComponent(path.split('/')[2])
+      const candidates = data.hosts.filter(h => h.mode === 'ssh' && h.is_active).map(({ id, name }) => ({ id, name }))
+      if (!candidates.some(row => row.id === id)) throw previewError('预览主机不可用', config, 404)
+      const enabled = data.scenario === 'bandwidth' && ['preview-edge', 'preview-member-0', 'preview-member-1'].includes(id)
+      const visible = data.scenario !== 'bandwidth' || enabled ? candidates : candidates.filter(c => ['preview-member-2', 'preview-member-3'].includes(c.id))
+      response = { bandwidth: {
+        primary_id: enabled ? 'preview-edge' : id, candidates: visible, enabled, version: enabled ? 'v1' : '', state: enabled ? 'active' : 'disabled',
+        total_mbps: 20, reserve_mbps: 10, margin_mbps: 1, interface: '', exclude_cidrs: [],
+        sampled_at: enabled ? data.resources['preview-edge'].collected_at : null, primary_kbps: enabled ? 13500 : null, message: '',
+        members: enabled ? [6, 4].map((max_mbps, i) => ({
+          host_id: 'preview-member-' + i, interface: i ? 'ens3' : 'eth0', max_mbps, applied_kbps: i ? 2209 : 3290, state: 'active', message: '',
+        })) : [],
+      } }
     } else if (/^\/docker\/endpoints\/[^/]+\/containers$/.test(path)) {
       if (!data.endpoints.some(endpoint => endpoint.id === decodeURIComponent(path.split('/')[3]))) throw previewError('预览 Docker 运行时不存在', config, 404)
       if (data.scenario === 'docker-error') throw previewError('预览场景：容器加载失败，请重试', config)
