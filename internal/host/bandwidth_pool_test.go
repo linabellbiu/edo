@@ -529,7 +529,7 @@ func TestBandwidthPoolDynamicMinimumBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.Members = append(p.Members, BandwidthMember{})
-	if err := p.checkPoolQuota(); err != ErrBandwidthPriority {
+	if err := p.checkPoolQuota(); err != ErrBandwidthMinimumTotal {
 		t.Fatal("追加后不能突破普通主机最低配额", err)
 	}
 }

@@ -2,7 +2,7 @@
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { RefreshCw, Search } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
-import { listBandwidthHosts, type BandwidthHost, type BandwidthPool } from '@/api/hostBandwidth'
+import { defaultMinimumKbps, listBandwidthHosts, type BandwidthHost, type BandwidthPool } from '@/api/hostBandwidth'
 import { apiErrorMessage } from '@/api/resources'
 import EdoPagination from '@/components/EdoPagination.vue'
 import PageToolbar from '@/components/PageToolbar.vue'
@@ -80,10 +80,12 @@ const list = ref<HTMLElement>()
 watch([query, group], () => changePage({ current: 1 }))
 watch([pagination, filtered], () => { if (list.value) list.value.scrollTop = 0 })
 
+const minimumUsed = computed(() => props.pool.members.reduce((sum, m) =>
+  m.priority ? sum : sum + (m.min_kbps ?? defaultMinimumKbps), 0))
 function capacityError(count: number) {
   const { members, mode, total_mbps } = props.pool
   if (members.length + count > 500) return text('poolLimitExceeded')
-  if (mode === 'dynamic' && members.filter(m => !m.priority).length + count > total_mbps * 10) return text('insufficient')
+  if (mode === 'dynamic' && minimumUsed.value + count * defaultMinimumKbps > total_mbps * 1000) return text('insufficient')
   return ''
 }
 const limit = computed(() => capacityError(selected.value.size))

@@ -9,6 +9,7 @@ export interface BandwidthNetwork {
 }
 
 export type BandwidthMode = 'none' | 'manual' | 'dynamic'
+export const defaultMinimumKbps = 100
 
 export interface BandwidthHost {
   id: string
@@ -29,6 +30,7 @@ export interface BandwidthMember {
   transport: BandwidthNetwork['transport']
   interface: string
   max_mbps: number
+  min_kbps?: number
   priority: boolean
   applied_kbps: number
   state: string
@@ -78,8 +80,9 @@ export function poolSettings(pool: BandwidthPool) {
   return {
     version: pool.version, name: pool.name.trim(), total_mbps: pool.total_mbps, mode: pool.mode,
     exclude_cidrs: [...(pool.exclude_cidrs ?? [])],
-    members: pool.members.map(({ host_id, interface: device, max_mbps, priority }) => ({
+    members: pool.members.map(({ host_id, interface: device, max_mbps, min_kbps, priority }) => ({
       host_id, interface: device, max_mbps, priority,
+      ...(pool.mode === 'dynamic' && !priority ? { min_kbps: min_kbps ?? defaultMinimumKbps } : {}),
     })),
   }
 }

@@ -174,8 +174,8 @@ function previewBandwidth(data) {
       const state = mode === 'none' ? 'disabled' : 'active'
       Object.assign(pool, { name, total_mbps, mode, exclude_cidrs, state })
       for (const m of pool.members) {
-        const { interface: device, max_mbps, priority } = updates.get(m.host_id)
-        Object.assign(m, { interface: device, max_mbps, priority: mode === 'dynamic' && priority, state,
+        const { interface: device, max_mbps, min_kbps, priority } = updates.get(m.host_id)
+        Object.assign(m, { interface: device, max_mbps, min_kbps, priority: mode === 'dynamic' && priority, state,
           applied_kbps: state === 'disabled' || mode === 'dynamic' && priority ? 0 : max_mbps * 1000 })
       }
     } else throw previewError('本地预览未登记此带宽操作', config, 405)

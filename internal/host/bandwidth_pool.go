@@ -28,7 +28,9 @@ const (
 var (
 	ErrBandwidthName         = errors.New("请填写 1 到 64 个字符的带宽名称，名称不能重复")
 	ErrBandwidthQuota        = errors.New("请为至少一台主机设置上限，单台上限不能超过总带宽")
-	ErrBandwidthPriority     = errors.New("请选择至少一台优先主机和一台参与分配的主机，后者每台至少需要 100 Kbps")
+	ErrBandwidthPriority     = errors.New("请至少选择一台优先主机和一台普通主机，优先主机不设置限速")
+	ErrBandwidthMinimum      = errors.New("最低带宽不能低于 0.1 Mbps，也不能超过单机上限或总带宽")
+	ErrBandwidthMinimumTotal = errors.New("普通主机的最低带宽合计不能超过总带宽")
 	ErrBandwidthNotEmpty     = errors.New("删除带宽前，请先移除全部关联主机")
 	ErrBandwidthRemoving     = errors.New("正在撤销限速，请稍后再调整关联主机")
 	ErrBandwidthLastPriority = errors.New("仍有主机参与分配，请至少保留一台优先主机")
@@ -373,8 +375,8 @@ func (p *bandwidthRecord) retainShare(m BandwidthMember) {
 	if m.State == "pending" && m.AppliedKbps == 0 {
 		return
 	}
-	p.Unassigned.FixedKbps += bandwidthMinKbps
-	p.Unassigned.WeightKbps += int64(p.dynamicCap(m)*1000 - bandwidthMinKbps)
+	p.Unassigned.FixedKbps += m.minimumKbps()
+	p.Unassigned.WeightKbps += int64(p.dynamicCap(m)*1000 - m.minimumKbps())
 }
 
 func (p *bandwidthRecord) removePoolMembers(tx *gorm.DB, row *model.HostBandwidthPolicy, hosts map[string]model.Host, ids []string) ([]BandwidthMember, error) {

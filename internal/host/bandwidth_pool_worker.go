@@ -40,7 +40,9 @@ func (s *Service) editPool(ctx context.Context, tx *gorm.DB, row *model.HostBand
 			return err
 		}
 		if p.Enabled && p.Mode == poolDynamic && p.TotalMbps == next.TotalMbps &&
-			slices.EqualFunc(p.Members, next.Members, func(a, b BandwidthMember) bool { return a.MaxMbps == b.MaxMbps }) {
+			slices.EqualFunc(p.Members, next.Members, func(a, b BandwidthMember) bool {
+				return a.MaxMbps == b.MaxMbps && a.minimumKbps() == b.minimumKbps()
+			}) {
 			// 沿用原有成员顺序，网卡和优先角色已校验。改名或重试不重分移出的份额。
 			if p.State != "degraded" {
 				p.PoolName = name
@@ -85,8 +87,12 @@ func (p *bandwidthRecord) poolSettings(in BandwidthPool) (BandwidthInput, error)
 		if m.MaxMbps < 0 || m.MaxMbps > next.TotalMbps {
 			return next, ErrBandwidthQuota
 		}
-		if m.Priority && (in.Mode != poolDynamic || m.MaxMbps != 0) {
+		if m.Priority && (in.Mode != poolDynamic || m.MaxMbps != 0 || m.MinKbps != 0) {
 			return next, ErrBandwidthPriority
+		}
+		// 停用或旧客户端未提交最低带宽时，保留已保存的设置。
+		if in.Mode != poolDynamic || !m.Priority && m.MinKbps == 0 {
+			m.MinKbps = old.MinKbps
 		}
 		if p.Enabled && (old.Interface != m.Interface || old.Priority != m.Priority) {
 			return next, ErrBandwidthTopology
@@ -113,13 +119,22 @@ func (p *BandwidthInput) checkPoolQuota() error {
 		return ErrBandwidthQuota
 	}
 	if p.Mode == poolDynamic {
-		limited := 0
+		limited, remaining := 0, p.TotalMbps*1000
 		for _, m := range p.Members {
-			if !m.Priority {
-				limited++
+			if m.Priority {
+				continue
 			}
+			limited++
+			minimum := m.minimumKbps()
+			if minimum < bandwidthMinKbps || minimum > p.TotalMbps*1000 || m.MaxMbps > 0 && minimum > m.MaxMbps*1000 {
+				return ErrBandwidthMinimum
+			}
+			if minimum > remaining {
+				return ErrBandwidthMinimumTotal
+			}
+			remaining -= minimum
 		}
-		if limited == len(p.Members) || limited == 0 || limited*bandwidthMinKbps > p.TotalMbps*1000 {
+		if limited == len(p.Members) || limited == 0 {
 			return ErrBandwidthPriority
 		}
 	}

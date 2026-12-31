@@ -358,6 +358,58 @@ test('动态可同时选择多台优先主机，优先节点不设置上限，�
   assert.ok(s.draft.value.members[1].priority)
 })
 
+test('最低带宽按普通主机保存，新增保留草稿，优先主机不提交最低值', async t => {
+  const h = setup(t)
+  const { state: s, writes } = h
+  await settle()
+  s.changeMode('dynamic')
+  const [a, b, c] = s.draft.value.members
+  s.setPriority([a], true)
+  const fields = (await renderDrawer(h)).inputs.filter(input => input['aria-label']?.includes('hostBandwidth.minimum'))
+  assert.deepEqual(fields.map(field => field.value), [0.1, 0.1])
+  fields[0]['onUpdate:value'](1.125)
+  assert.equal(b.min_kbps, 1125)
+  s.setMinimum(c, 0.5)
+  s.assign()
+  await s.addMembers(['h-3'])
+  h.pools[0] = structuredClone(vue.toRaw(s.snapshot.value))
+  await s.submit('enable')
+  await s.submit('enable')
+  assert.deepEqual(writes[1].body.members.map(m => m.min_kbps), [undefined, 1125, 500, 100])
+  assert.equal(s.modified.value, false)
+  assert.equal(s.draft.value.members[1].min_kbps, 1125)
+  s.setMinimum(s.draft.value.members[1], 1)
+  await s.submit('save')
+  assert.deepEqual(writes[2].body.members.map(m => m.min_kbps), [undefined, 1000, 500, 100])
+})
+
+test('批量最低带宽仅应用于普通主机，超过单机上限或总带宽不能保存', async t => {
+  const h = setup(t, { pools: [seed(3, { total_mbps: 2 })] })
+  const { state: s, writes } = h
+  await settle()
+  s.changeMode('dynamic')
+  const [a, b, c] = s.draft.value.members
+  s.setPriority([a], true)
+  s.toggleBatch()
+  s.selectFiltered()
+  s.bulkField.value = 'minimum'
+  s.bulkMinimum.value = 1
+  s.setBulkCap()
+  assert.deepEqual([a.min_kbps, b.min_kbps, c.min_kbps], [undefined, 1000, 1000])
+  assert.ok(s.canSave.value)
+  s.setMinimum(b, 1.001)
+  assert.equal(s.validation.value, 'hostBandwidth.insufficient')
+  b.max_mbps = 1
+  assert.match(s.validation.value, /hostBandwidth.invalidMinimum/)
+  await s.submit('enable')
+  assert.equal(s.confirmation.value, undefined)
+  s.changeMode('manual')
+  assert.ok(s.canSave.value)
+  await s.submit('enable')
+  await s.submit('enable')
+  assert.ok(writes[0].body.members.every(m => !('min_kbps' in m)))
+})
+
 test('刚选手动限速未填上限也能添加，保留网卡和网段，确认启用才写入配额', async t => {
   const h = setup(t, { pools: [seed(1)] })
   const { state: s, writes } = h

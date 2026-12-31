@@ -53,9 +53,18 @@ type BandwidthMember struct {
 	SampledKbps *int   `json:"sampled_kbps,omitempty"`
 	Interface   string `json:"interface"`
 	MaxMbps     int    `json:"max_mbps"`
+	MinKbps     int    `json:"min_kbps,omitempty"`
 	AppliedKbps int    `json:"applied_kbps"`
 	State       string `json:"state"`
 	Message     string `json:"message"`
+}
+
+// 未设置的主机和已有策略沿用原来的 100 Kbps。
+func (m BandwidthMember) minimumKbps() int {
+	if m.MinKbps == 0 {
+		return bandwidthMinKbps
+	}
+	return m.MinKbps
 }
 
 type BandwidthInput struct {
@@ -385,7 +394,7 @@ func bandwidthError(ctx context.Context, id, operation string, err error) error 
 	case errors.Is(err, errBandwidthPrerequisite):
 		return ErrBandwidthTools
 	}
-	for _, known := range []error{ErrBandwidthTarget, ErrBandwidthOccupied, ErrBandwidthVersion, ErrBandwidthTopology, ErrBandwidthInput, ErrBandwidthProbe, ErrBandwidthPermission, ErrBandwidthDetect, ErrBandwidthName, ErrBandwidthQuota, ErrBandwidthPriority, ErrBandwidthNotEmpty, ErrBandwidthRemoving, ErrBandwidthLastPriority, ErrBandwidthPoolMissing} {
+	for _, known := range []error{ErrBandwidthTarget, ErrBandwidthOccupied, ErrBandwidthVersion, ErrBandwidthTopology, ErrBandwidthInput, ErrBandwidthProbe, ErrBandwidthPermission, ErrBandwidthDetect, ErrBandwidthName, ErrBandwidthQuota, ErrBandwidthPriority, ErrBandwidthMinimum, ErrBandwidthMinimumTotal, ErrBandwidthNotEmpty, ErrBandwidthRemoving, ErrBandwidthLastPriority, ErrBandwidthPoolMissing} {
 		if errors.Is(err, known) {
 			return known
 		}

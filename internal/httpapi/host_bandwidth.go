@@ -146,7 +146,8 @@ func (h hostHandler) bandwidthPoolError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, hostmanager.ErrBandwidthInput):
 		status, message = http.StatusBadRequest, hostmanager.ErrBandwidthInput.Error()
-	case errors.Is(err, hostmanager.ErrBandwidthName), errors.Is(err, hostmanager.ErrBandwidthQuota), errors.Is(err, hostmanager.ErrBandwidthPriority):
+	case errors.Is(err, hostmanager.ErrBandwidthName), errors.Is(err, hostmanager.ErrBandwidthQuota), errors.Is(err, hostmanager.ErrBandwidthPriority),
+		errors.Is(err, hostmanager.ErrBandwidthMinimum), errors.Is(err, hostmanager.ErrBandwidthMinimumTotal):
 		status = http.StatusBadRequest
 	case errors.Is(err, hostmanager.ErrBandwidthPoolMissing), errors.Is(err, hostmanager.ErrBandwidthTarget):
 		status = http.StatusNotFound

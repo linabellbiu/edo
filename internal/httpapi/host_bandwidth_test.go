@@ -128,6 +128,16 @@ func TestHostBandwidthPoolAcrossDepartments(t *testing.T) {
 	// 先关联与带宽池不同部门的主机，再加入池所属部门的本机，全程不启用限速。
 	change("add", host.ID)
 	change("add", model.BuiltinLocalHostID)
+	// 上限小于最低值时应在连接主机之前拒绝，原关联与版本保持不变。
+	invalid := pool
+	invalid.Mode = "dynamic"
+	invalid.Members = slices.Clone(pool.Members)
+	invalid.Members[0].Priority = true
+	invalid.Members[1].MaxMbps, invalid.Members[1].MinKbps = 3, 3001
+	if r := performJSONRequest(t, router, http.MethodPut, base+path, invalid, operator); r.Code != http.StatusBadRequest ||
+		!strings.Contains(r.Body.String(), hostmanager.ErrBandwidthMinimum.Error()) {
+		t.Fatalf("接口应拒绝超过单机上限的最低带宽，返回 %d %s", r.Code, r.Body)
+	}
 	for _, visible := range []string{list(admin), list(operator)} {
 		for _, value := range []string{pool.ID, pool.Name, host.ID, host.Address, model.BuiltinLocalHostID} {
 			if !strings.Contains(visible, value) {

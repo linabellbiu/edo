@@ -154,6 +154,20 @@ test('带宽最多 500 台，动态限速按普通主机数量核对可分配下
   assert.equal(s.canAdd.value, true)
 })
 
+test('新增普通主机须在已有最低带宽之外留出默认 0.1 Mbps', async t => {
+  const h = picker(t, 'bandwidth-100')
+  const s = h.state
+  await settle()
+  Object.assign(h.props.pool, { mode: 'dynamic', members: [
+    { host_id: 'a', priority: true }, { host_id: 'b', priority: false, min_kbps: 19900 },
+  ] })
+  s.select([s.page.value[0]], true)
+  assert.ok(s.canAdd.value)
+  s.select([s.page.value[1]], true)
+  assert.equal(s.selectionError.value, 'hostBandwidth.insufficient')
+  assert.equal(s.selected.value.size, 1)
+})
+
 test('目录读取失败后可重试，刷新时剔除已被其他带宽关联的主机', async t => {
   const rows = [{ id: 'first', name: '本地' }, { id: 'next', name: '网关' }]
   let attempt = 0

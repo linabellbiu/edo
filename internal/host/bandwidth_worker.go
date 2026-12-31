@@ -52,17 +52,19 @@ func sampledRate(elapsed time.Duration, previous, current uint64) *int {
 // 增量向下取整，宁可留下几 Kbps，也不因多台机器分别取整超出预算。
 func (p *bandwidthRecord) limits() []int {
 	rates := make([]int, len(p.Members))
-	floor := len(rates)*bandwidthMinKbps + p.Unassigned.FixedKbps
-	available, capacity := 0, p.Unassigned.WeightKbps
-	if p.PrimaryKbps != nil {
-		available = max(0, (p.TotalMbps-p.MarginMbps)*1000-max(p.ReserveMbps*1000, *p.PrimaryKbps)-floor)
-	}
-	for _, m := range p.Members {
-		capacity += int64(m.MaxMbps*1000 - bandwidthMinKbps)
-	}
+	floor, capacity := p.Unassigned.FixedKbps, p.Unassigned.WeightKbps
 	for i, m := range p.Members {
-		room := m.MaxMbps*1000 - bandwidthMinKbps
-		rates[i] = bandwidthMinKbps + int(int64(room)*min(int64(available), capacity)/capacity)
+		rates[i] = m.minimumKbps()
+		floor += rates[i]
+		capacity += int64(m.MaxMbps*1000 - rates[i])
+	}
+	if p.PrimaryKbps == nil || capacity == 0 {
+		return rates
+	}
+	available := max(0, (p.TotalMbps-p.MarginMbps)*1000-max(p.ReserveMbps*1000, *p.PrimaryKbps)-floor)
+	for i, m := range p.Members {
+		room := m.MaxMbps*1000 - rates[i]
+		rates[i] += int(int64(room) * min(int64(available), capacity) / capacity)
 	}
 	return rates
 }

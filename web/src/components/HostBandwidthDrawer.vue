@@ -5,7 +5,7 @@ import { message } from 'ant-design-vue'
 import { ChevronDown, Globe, Network, Pencil, Plus, RefreshCw, Search, Server, Trash2 } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import {
-  changeBandwidthMembers, createBandwidthPool, deleteBandwidthPool, getBandwidthNetwork, listBandwidthPools,
+  changeBandwidthMembers, createBandwidthPool, defaultMinimumKbps, deleteBandwidthPool, getBandwidthNetwork, listBandwidthPools,
   poolSettings, saveBandwidthPool, type BandwidthMember, type BandwidthMode, type BandwidthNetwork, type BandwidthPool,
 } from '@/api/hostBandwidth'
 import { apiErrorMessage, isMutationAcknowledged } from '@/api/resources'
@@ -88,9 +88,17 @@ const validation = computed(() => {
   const preview = row.members.find(m => readOnly.has(m.host_id) && (dynamic.value || m.max_mbps > 0))
   if (preview) return t('hostBandwidth.readOnly', { name: preview.name })
   if (dynamic.value) {
-    const others = row.members.filter(m => !m.priority).length
-    if (!others || others === row.members.length) return text('missingDynamic')
-    if (others > row.total_mbps * 10) return text('insufficient')
+    const others = row.members.filter(m => !m.priority)
+    if (!others.length || others.length === row.members.length) return text('missingDynamic')
+    let minimumTotal = 0
+    for (const m of others) {
+      const minimum = m.min_kbps ?? defaultMinimumKbps
+      if (!Number.isInteger(minimum) || minimum < defaultMinimumKbps || minimum > (m.max_mbps || row.total_mbps) * 1000) {
+        return t('hostBandwidth.invalidMinimum', { name: m.name })
+      }
+      minimumTotal += minimum
+    }
+    if (minimumTotal > row.total_mbps * 1000) return text('insufficient')
   } else if (!row.members.some(m => m.max_mbps > 0)) return text('missingManual')
   return ''
 })
@@ -100,6 +108,12 @@ const canCreate = computed(() => !blocked.value && creating.value && validName(n
 
 // 选择跨页保留。只改变草稿中的配额，解除关联单独确认后才发送。
 const query = ref(''), checked = ref(new Set<string>()), bulk = ref(0)
+const bulkField = ref<'cap' | 'minimum'>('cap')
+const bulkMinimum = ref(defaultMinimumKbps / 1000)
+const settingMinimum = computed(() => dynamic.value && bulkField.value === 'minimum')
+const validBulk = computed(() => settingMinimum.value
+  ? bulkMinimum.value >= defaultMinimumKbps / 1000 && bulkMinimum.value <= (draft.value?.total_mbps ?? 0)
+  : validCap(bulk.value))
 const filtered = computed(() => {
   const q = query.value.trim().toLowerCase()
   return (draft.value?.members ?? []).filter(m => !q || m.name.toLowerCase().includes(q) || m.address?.toLowerCase().includes(q))
@@ -141,9 +155,15 @@ function selectRows(rows: BandwidthMember[], on: boolean) {
 }
 function togglePage() { selectRows(page.value, selectedPage.value !== page.value.length) }
 function selectFiltered() { selectRows(filtered.value.map(item => item.member), true) }
+function setMinimum(m: BandwidthMember, mbps: number | string | null) {
+  m.min_kbps = Math.round(Number(mbps) * 1000)
+}
 function setBulkCap() {
-  if (locked.value || !limited.value || !validCap(bulk.value)) return
-  for (const m of selectedLimited.value) m.max_mbps = bulk.value
+  if (locked.value || !limited.value || !validBulk.value) return
+  for (const m of selectedLimited.value) {
+    if (settingMinimum.value) setMinimum(m, bulkMinimum.value)
+    else m.max_mbps = bulk.value
+  }
 }
 function setPriority(rows: BandwidthMember[], value: boolean) {
   if (topologyLocked.value || !dynamic.value) return
@@ -229,6 +249,8 @@ function resetList() {
   bypass.value = []
   checked.value.clear()
   bulk.value = 0
+  bulkField.value = 'cap'
+  bulkMinimum.value = defaultMinimumKbps / 1000
   changePage({ current: 1 })
 }
 function selectPool(id: string) {
@@ -355,6 +377,7 @@ function acceptAddition(pool: BandwidthPool, firstID: string) {
     const prior = previous.get(m.host_id)
     if (!prior) continue
     m.max_mbps = prior.max_mbps
+    m.min_kbps = prior.min_kbps
     m.priority = prior.priority
     m.interface = prior.interface
   }
@@ -590,8 +613,13 @@ function rate(row?: BandwidthMember) {
                   <a-button size="small" :disabled="locked || !checked.size" @click="setPriority(selected, false)">{{ text('unsetPriority') }}</a-button>
                 </template>
                 <template v-if="limited">
-                  <label class="bar">{{ text('bulk') }}<a-input-number v-model:value="bulk" size="small" :min="0" :max="draft.total_mbps" addon-after="Mbps" :disabled="locked" /></label>
-                  <a-button size="small" :disabled="locked || !selectedLimited.length || !validCap(bulk)" @click="setBulkCap">{{ text('applyBulk') }}</a-button>
+                  <a-select v-if="dynamic" v-model:value="bulkField" size="small" :disabled="locked" :aria-label="text('batch')"
+                    :options="[{ value: 'cap', label: text('bulk') }, { value: 'minimum', label: text('bulkMinimum') }]" />
+                  <span v-else>{{ text('bulk') }}</span>
+                  <a-input-number v-if="settingMinimum" v-model:value="bulkMinimum" size="small" :aria-label="text('bulkMinimum')"
+                    :min="defaultMinimumKbps / 1000" :step="0.1" :max="draft.total_mbps" addon-after="Mbps" :disabled="locked" />
+                  <a-input-number v-else v-model:value="bulk" size="small" :aria-label="text('bulk')" :min="0" :max="draft.total_mbps" addon-after="Mbps" :disabled="locked" />
+                  <a-button size="small" :disabled="locked || !selectedLimited.length || !validBulk" @click="setBulkCap">{{ text('applyBulk') }}</a-button>
                 </template>
               </div>
             </template>
@@ -620,10 +648,17 @@ function rate(row?: BandwidthMember) {
                 <a-checkbox v-if="dynamic && !active" :checked="m.priority" :disabled="locked" :aria-label="m.name + ' ' + text('priority')"
                   @change="setPriority([m], !m.priority)">{{ text('priority') }}</a-checkbox>
                 <span v-if="dynamic && m.priority" class="edo-tag">{{ text('priorityHosts') }}</span>
-                <label v-else class="bar cap">{{ text('cap') }}
-                  <a-input-number v-model:value="m.max_mbps" size="small" :min="0" :max="draft.total_mbps" :disabled="locked"
-                    :aria-label="m.name + ' ' + text('cap')" /> Mbps
-                </label>
+                <template v-else>
+                  <label v-if="dynamic" class="bar cap">{{ text('minimum') }}
+                    <a-input-number :value="(m.min_kbps ?? defaultMinimumKbps) / 1000" size="small" :min="defaultMinimumKbps / 1000"
+                      :step="0.1" :max="draft.total_mbps" :disabled="locked" :aria-label="m.name + ' ' + text('minimum')"
+                      @update:value="setMinimum(m, $event)" /> Mbps
+                  </label>
+                  <label class="bar cap">{{ text('cap') }}
+                    <a-input-number v-model:value="m.max_mbps" size="small" :min="0" :max="draft.total_mbps" :disabled="locked"
+                      :aria-label="m.name + ' ' + text('cap')" /> Mbps
+                  </label>
+                </template>
                 <span v-if="active" class="rate">
                   {{ dynamic && m.priority ? '' : text('applied') }} <b>{{ rate(live.get(m.host_id)) }}</b>
                 </span>
@@ -836,6 +871,7 @@ small { display: block; color: var(--edo-muted); font-size: 12px; line-height: 1
 .rate { color: var(--edo-muted); margin-inline-start: auto; }
 .rate b { color: var(--edo-text); font-weight: 600; }
 .tools { margin-bottom: 10px; padding: 8px; border-radius: 6px; background: var(--edo-surface); }
+.tools :deep(.ant-input-number-group-wrapper) { width: 150px; }
 .network { border-top: 1px solid var(--edo-border); padding-top: 10px; }
 .network :deep(.ant-input-affix-wrapper) { width: 145px; max-width: 100%; }
 .issue { color: var(--edo-button-danger-text); }
