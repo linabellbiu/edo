@@ -184,8 +184,9 @@ onScopeDispose(() => writer?.abort())
       </span>
     </template>
     <template #extra>
-      <a-button type="text" size="small" :loading="reading" :disabled="disabled || saving || !!confirmation" :title="text('refresh')" :aria-label="text('refresh')" @click="load(true)">
-        <RefreshCw v-if="!reading" :size="15" aria-hidden="true" />
+      <a-button type="text" size="small" :class="{ 'is-busy': reading }" :aria-busy="reading" :disabled="disabled || reading || saving || !!confirmation"
+        :title="text('refresh')" :aria-label="text('refresh')" @click="load(true)">
+        <RefreshCw :size="15" aria-hidden="true" />
       </a-button>
     </template>
     <div v-if="readError" role="alert" class="issue">
