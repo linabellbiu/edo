@@ -30,7 +30,10 @@ function fixture() {
 }
 
 async function render(props, locale = 'zh') {
-  const app = vue.createSSRApp(component.default, props)
+  const page = props.pool.members.slice(0, 10).map((m, i) => ({ transport: 'ssh', host_id: String(i), ...m }))
+  const app = vue.createSSRApp({ render: () => vue.h(component.default, { ...props, page }, {
+    controls: ({ member }) => vue.h('span', member.address),
+  }) })
   app.use(i18n.createI18n({ legacy: false, locale, messages: {
     zh: { hostBandwidth: hostBandwidthZh }, en: { hostBandwidth: hostBandwidthEn },
   } }))
@@ -42,9 +45,9 @@ async function render(props, locale = 'zh') {
 test('动态拓扑展示优先主机和共享剩余带宽的分组，实际下发合计只统计限速主机', async () => {
   const props = fixture()
   const graph = await render(props)
-  assert.match(graph, /公网出口 20 Mbps 关联主机 4 台 优先主机发送 5.7 Mbps 已下发合计 5.499 Mbps/)
-  assert.match(graph, /优先主机 2 台 主站、接口/)
-  assert.match(graph, /共享剩余带宽 2 台 备份、构建/)
+  assert.match(graph, /公网出口 20 Mbps 关联主机 4 台 优先主机 2 台 共享剩余带宽 2 台 优先主机发送 5.7 Mbps 已下发合计 5.499 Mbps/)
+  assert.match(graph, /主站 SSH 接口 SSH/)
+  assert.match(graph, /备份 SSH 构建 SSH/)
   assert.match(await render(props, 'en'), /Priority hosts 2 hosts/)
 })
 
@@ -64,17 +67,18 @@ test('不限速时少量主机逐台展示，避免连续重复关联总数', as
   props.pool.mode = 'none'
   props.pool.members = ['主站', '接口', '备份'].map((name, i) => ({ host_id: String(i), name, address: '192.0.2.' + (i + 1) }))
   const graph = await render(props)
-  assert.match(graph, /公网出口 20 Mbps 主站 192\.0\.2\.1 接口 192\.0\.2\.2 备份 192\.0\.2\.3/)
-  assert.doesNotMatch(graph, /关联主机 3 台|已下发合计/)
+  assert.match(graph, /公网出口 20 Mbps 关联主机 3 台 主站 SSH 192\.0\.2\.1 接口 SSH 192\.0\.2\.2 备份 SSH 192\.0\.2\.3/)
+  assert.equal(graph.match(/关联主机 3 台/g)?.length, 1)
+  assert.doesNotMatch(graph, /已下发合计/)
 })
 
 test('手动按是否限速分组，500 台成员摘要有界，未启用不显示下发数值', async () => {
   const props = fixture()
   props.pool.mode = 'manual'
-  assert.match(await render(props), /不限速 3 台 主站、接口、构建 限速主机 1 台 备份/)
+  assert.match(await render(props), /不限速 3 台 限速主机 1 台 主站 SSH 接口 SSH 备份 SSH 构建 SSH/)
   props.pool.mode = 'none'
   props.pool.members = Array.from({ length: 500 }, (_, i) => ({ name: '计算节点' + i }))
   const graph = await render(props)
-  assert.match(graph, /关联主机 500 台 计算节点0、计算节点1、计算节点2 …/)
-  assert.doesNotMatch(graph, /已下发合计|计算节点3/)
+  assert.match(graph, /关联主机 500 台 计算节点0 SSH .*计算节点9 SSH/)
+  assert.doesNotMatch(graph, /已下发合计|计算节点10/)
 })

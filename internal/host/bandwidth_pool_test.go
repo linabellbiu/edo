@@ -127,9 +127,11 @@ func TestBandwidthPoolManualOnlySelectedHosts(t *testing.T) {
 	if p.Members[1].AppliedKbps != 6000 || p.State != "active" || len(f.calls) != 2 {
 		t.Fatal(p, f.calls)
 	}
-	if _, err = f.s.ChangeBandwidthMembers(f.ctx, f.actor.ID, p.ID, BandwidthMembership{Version: p.Version, Action: "remove", HostIDs: []string{"other-a"}}); err != ErrBandwidthTopology {
-		t.Fatal(err)
+	p.Members[1].Interface = "eth1"
+	if _, err = f.s.SaveBandwidthPool(f.ctx, f.actor.ID, p.ID, *p); err != ErrBandwidthTopology {
+		t.Fatal("运行期间仍不可替换既有限速网卡", err)
 	}
+	p.Members[1].Interface = "eth0"
 	p.Members[1].MaxMbps, p.Members[2].MaxMbps = 0, 4
 	p, err = f.s.SaveBandwidthPool(f.ctx, f.actor.ID, p.ID, *p)
 	if err != nil {
@@ -164,6 +166,178 @@ func TestBandwidthPoolManualOnlySelectedHosts(t *testing.T) {
 	}
 }
 
+func TestBandwidthPoolAddToActiveManual(t *testing.T) {
+	f := newBandwidthFixture(t)
+	p := f.pool(t, "other-a")
+	p.Mode, p.Members[0].MaxMbps = poolManual, 5
+	p.ExcludeCIDRs = []string{"10.0.0.0/8"}
+	if _, err := f.s.SaveBandwidthPool(f.ctx, f.actor.ID, p.ID, *p); err != nil {
+		t.Fatal(err)
+	}
+	p = f.poolStep(t, p.ID)
+	f.calls = nil
+	add := BandwidthMembership{Action: "add", Version: p.Version, HostIDs: []string{"other-b"}}
+	next, err := f.s.ChangeBandwidthMembers(f.ctx, f.actor.ID, p.ID, add)
+	if err != nil || next.Version == p.Version || next.State != "active" || len(next.Members) != 2 ||
+		next.Members[0] != p.Members[0] || next.Members[0].AppliedKbps != 5000 || !slices.Equal(next.ExcludeCIDRs, p.ExcludeCIDRs) ||
+		next.Members[1].BandwidthMember != (BandwidthMember{HostID: "other-b", State: "disabled"}) || len(f.calls) != 0 {
+		t.Fatal("手动追加应保留原限速，新主机默认不限速", next, err, f.calls)
+	}
+	if _, err = f.s.ChangeBandwidthMembers(f.ctx, f.actor.ID, p.ID, add); err != ErrBandwidthVersion {
+		t.Fatal("重复提交应按版本拒绝", err)
+	}
+	next.Members[1].MaxMbps = 3
+	if _, err = f.s.SaveBandwidthPool(f.ctx, f.actor.ID, p.ID, *next); err != nil || !slices.Equal(f.calls, []string{"probe/other-b"}) {
+		t.Fatal("首次设置上限应仅核验新主机", err, f.calls)
+	}
+	p = f.poolStep(t, p.ID)
+	if p.Members[0].AppliedKbps != 5000 || p.Members[1].AppliedKbps != 3000 || p.Members[1].Interface != "eth0" ||
+		!slices.Equal(f.calls, []string{"probe/other-b", "apply/other-b"}) {
+		t.Fatal(p, f.calls)
+	}
+	p.Mode = poolNone
+	p, err = f.s.SaveBandwidthPool(f.ctx, f.actor.ID, p.ID, *p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.s.ChangeBandwidthMembers(f.ctx, f.actor.ID, p.ID, BandwidthMembership{Action: "add", Version: p.Version, HostIDs: []string{"spare"}}); err != ErrBandwidthRemoving {
+		t.Fatal("撤销期间不能改变主机范围", err)
+	}
+}
+
+func TestBandwidthPoolAddToActiveDynamic(t *testing.T) {
+	f := newBandwidthFixture(t)
+	p := f.pool(t, "primary", "other-a")
+	p.Mode, p.Members[0].Priority = poolDynamic, true
+	if _, err := f.s.SaveBandwidthPool(f.ctx, f.actor.ID, p.ID, *p); err != nil {
+		t.Fatal(err)
+	}
+	p = f.poolStep(t, p.ID)
+	advanceSample := func() {
+		t.Helper()
+		if err := f.db.Exec("UPDATE host_bandwidth_policies SET data=jsonb_set(data,'{sampled_at}',to_jsonb(now()-interval '5 seconds')) WHERE uuid=?", p.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	advanceSample()
+	p = f.poolStep(t, p.ID)
+	before, _, err := readBandwidth(f.db, p.ID, false)
+	if err != nil || p.State != "active" || p.Members[1].AppliedKbps != 20000 {
+		t.Fatal(p, err)
+	}
+	add := BandwidthMembership{Action: "add", Version: p.Version, HostIDs: []string{"other-b", "spare"}}
+	f.fail = "probe/spare"
+	if _, err = f.s.ChangeBandwidthMembers(f.ctx, f.actor.ID, p.ID, add); err != ErrBandwidthExisting || protectBandwidthHost(f.db, "other-b") != nil {
+		t.Fatal("任一新主机存在冲突时必须回滚整批", err)
+	}
+	f.calls, f.fail, add.HostIDs = nil, "", []string{"other-b"}
+	next, err := f.s.ChangeBandwidthMembers(f.ctx, f.actor.ID, p.ID, add)
+	if err != nil || !slices.Equal(f.calls, []string{"probe/other-b"}) || len(next.Members) != 3 || !next.Members[0].Priority ||
+		next.Members[1] != p.Members[1] || next.Members[2].BandwidthMember != (BandwidthMember{HostID: "other-b", State: "pending", Interface: "eth0"}) {
+		t.Fatal("只探测新加入的普通主机", next, err, f.calls)
+	}
+	after, _, err := readBandwidth(f.db, p.ID, false)
+	if err != nil || !before.NextCheck.Equal(*after.NextCheck) || !p.SampledAt.Equal(*next.SampledAt) {
+		t.Fatal("保留动态调度与采样时间", err)
+	}
+	advanceSample()
+	p = f.poolStep(t, p.ID)
+	if p.State != "active" || p.Members[1].AppliedKbps != 10000 || p.Members[2].AppliedKbps != 10000 {
+		t.Fatal("下一次调度应保留优先主机采样并重新分配余量", p)
+	}
+	f.calls = nil
+	remove := BandwidthMembership{Action: "remove", Version: p.Version, HostIDs: []string{"primary", "other-b"}}
+	if _, err = f.s.ChangeBandwidthMembers(f.ctx, f.actor.ID, p.ID, remove); err != ErrBandwidthLastPriority || len(f.calls) != 0 {
+		t.Fatal("还有普通主机时必须保留优先主机", err, f.calls)
+	}
+	remove.HostIDs = []string{"other-b"}
+	p, err = f.s.ChangeBandwidthMembers(f.ctx, f.actor.ID, p.ID, remove)
+	if err != nil || !slices.Equal(f.calls, []string{"remove/other-b"}) || p.Mode != poolDynamic {
+		t.Fatal("不能影响其他成员的限速", p, err, f.calls)
+	}
+	advanceSample()
+	p = f.poolStep(t, p.ID)
+	if p.State != "active" || p.Members[1].AppliedKbps != 20000 {
+		t.Fatal("移除后重新分配余量", p)
+	}
+	remove.HostIDs, remove.Version = []string{"other-a"}, p.Version
+	p, err = f.s.ChangeBandwidthMembers(f.ctx, f.actor.ID, p.ID, remove)
+	if err != nil || p.Mode != poolNone || p.State != "disabled" || len(p.Members) != 1 || p.Members[0].Priority || p.SampledAt != nil {
+		t.Fatal("移除最后一台参与分配的主机后应恢复不限速", p, err)
+	}
+}
+
+func TestBandwidthPoolRemoveFromActiveManual(t *testing.T) {
+	f := newBandwidthFixture(t)
+	p := f.pool(t, "other-a", "other-b", "spare")
+	p.Mode, p.Members[0].MaxMbps, p.Members[1].MaxMbps = poolManual, 5, 8
+	if _, err := f.s.SaveBandwidthPool(f.ctx, f.actor.ID, p.ID, *p); err != nil {
+		t.Fatal(err)
+	}
+	p = f.poolStep(t, p.ID)
+	f.calls, f.fail = nil, "remove/other-b"
+	remove := BandwidthMembership{Action: "remove", Version: p.Version, HostIDs: []string{"other-a", "other-b"}}
+	if _, err := f.s.ChangeBandwidthMembers(f.ctx, f.actor.ID, p.ID, remove); err != ErrBandwidthExisting ||
+		!slices.Contains(f.calls, "remove/other-a") || !slices.Contains(f.calls, "apply/other-a") || !errors.Is(protectBandwidthHost(f.db, "other-a"), ErrBandwidthOccupied) {
+		t.Fatal("部分撤销失败时要保留原关联并恢复上限", err, f.calls)
+	}
+	f.calls, f.fail, remove.HostIDs = nil, "", []string{"other-a"}
+	next, err := f.s.ChangeBandwidthMembers(f.ctx, f.actor.ID, p.ID, remove)
+	if err != nil || next.State != "active" || len(next.Members) != 2 || next.Members[0] != p.Members[1] ||
+		!slices.Equal(f.calls, []string{"remove/other-a"}) || protectBandwidthHost(f.db, "other-a") != nil {
+		t.Fatal("仅撤销所选主机的规则和关联", next, err, f.calls)
+	}
+	f.calls, remove.HostIDs, remove.Version = nil, []string{"other-b"}, next.Version
+	next, err = f.s.ChangeBandwidthMembers(f.ctx, f.actor.ID, p.ID, remove)
+	if err != nil || next.Mode != poolNone || len(next.Members) != 1 || next.Members[0].HostID != "spare" || !slices.Equal(f.calls, []string{"remove/other-b"}) {
+		t.Fatal("最后一台手动限速主机移除后应保留未限速的主机", next, err, f.calls)
+	}
+}
+
+func TestBandwidthPoolRestoreFailure(t *testing.T) {
+	f := newBandwidthFixture(t)
+	p := f.pool(t, "other-a", "other-b", "spare")
+	p.Mode, p.Members[0].MaxMbps, p.Members[1].MaxMbps, p.Members[2].MaxMbps = poolManual, 5, 8, 3
+	if _, err := f.s.SaveBandwidthPool(f.ctx, f.actor.ID, p.ID, *p); err != nil {
+		t.Fatal(err)
+	}
+	p = f.poolStep(t, p.ID)
+	original := f.s.bandwidthRun
+	f.s.bandwidthRun = func(ctx context.Context, h model.Host, op bandwidthOperation) (bandwidthResult, error) {
+		if (op.Action == "remove" && h.ID == "other-b") || (op.Action == "apply" && h.ID == "other-a") {
+			return bandwidthResult{}, ErrBandwidthExecutor
+		}
+		return original(ctx, h, op)
+	}
+	remove := BandwidthMembership{Action: "remove", Version: p.Version, HostIDs: []string{"other-a", "other-b"}}
+	if _, err := f.s.ChangeBandwidthMembers(f.ctx, f.actor.ID, p.ID, remove); err == nil {
+		t.Fatal("部分主机撤销失败时不能确认移除")
+	}
+	row, after, err := readBandwidth(f.db, p.ID, false)
+	if err != nil || after.Version != p.Version || after.State != "degraded" || len(after.Members) != 3 ||
+		after.Members[0].State != "degraded" || after.Members[1].State != "active" || after.Members[2].State != "active" ||
+		row.NextCheck == nil || row.NextCheck.After(time.Now()) {
+		t.Fatal("应保留全部关联并标出未恢复的主机，立即安排重试", err, after, row.NextCheck)
+	}
+	f.s.bandwidthRun, f.calls = original, nil
+	p = f.poolStep(t, p.ID)
+	if p.State != "active" || p.Members[0].AppliedKbps != 5000 || !slices.Equal(f.calls, []string{"apply/other-a"}) {
+		t.Fatal("应只重试未恢复的主机", p, f.calls)
+	}
+}
+
+func TestBandwidthPoolDynamicMinimumBudget(t *testing.T) {
+	p := BandwidthInput{Mode: poolDynamic, TotalMbps: 1, Members: make([]BandwidthMember, 11)}
+	p.Members[0].Priority = true
+	if err := p.checkPoolQuota(); err != nil {
+		t.Fatal(err)
+	}
+	p.Members = append(p.Members, BandwidthMember{})
+	if err := p.checkPoolQuota(); err != ErrBandwidthPriority {
+		t.Fatal("追加后不能突破普通主机最低配额", err)
+	}
+}
+
 func TestBandwidthPoolRevokedPermission(t *testing.T) {
 	f := newBandwidthFixture(t)
 	p := f.pool(t, "other-a")
@@ -180,6 +354,9 @@ func TestBandwidthPoolRevokedPermission(t *testing.T) {
 	}
 	if _, err := f.s.SaveBandwidthPool(f.ctx, f.actor.ID, p.ID, *p); !errors.Is(err, ErrBandwidthPermission) {
 		t.Fatal("撤权后仍可配置带宽", err)
+	}
+	if _, err := f.s.ChangeBandwidthMembers(f.ctx, f.actor.ID, p.ID, BandwidthMembership{Action: "add", Version: p.Version, HostIDs: []string{"spare"}}); !errors.Is(err, ErrBandwidthPermission) {
+		t.Fatal("撤权后仍可添加主机", err)
 	}
 	if _, err := f.s.BandwidthNetwork(f.ctx, f.actor.ID, "other-a", ""); !errors.Is(err, ErrBandwidthPermission) {
 		t.Fatal("撤权后仍可读取网卡", err)
@@ -242,6 +419,28 @@ func TestBandwidthPoolMultiplePriorities(t *testing.T) {
 	offline = true
 	p = f.poolStep(t, p.ID)
 	if p.State != "degraded" || p.Members[2].AppliedKbps != 100 || p.Members[3].AppliedKbps != 100 {
+		t.Fatal(p)
+	}
+	// 连接恢复后重新采样，再验证移除其中一台不会重置其余主机的计数。
+	offline = false
+	p = f.poolStep(t, p.ID)
+	if p.State != "pending" || p.SampledAt == nil {
+		t.Fatal("恢复后应重新建立采样基线", p)
+	}
+	p, err = f.s.ChangeBandwidthMembers(f.ctx, f.actor.ID, p.ID, BandwidthMembership{Action: "remove", Version: p.Version, HostIDs: []string{"primary"}})
+	if err != nil || len(p.Members) != 3 || !p.Members[0].Priority {
+		t.Fatal("有其他优先主机时可移除优先主机", p, err)
+	}
+	if err = f.db.Exec("UPDATE host_bandwidth_policies SET data=jsonb_set(data,'{sampled_at}',to_jsonb(now()-interval '5 seconds')) WHERE uuid=?", p.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	p = f.poolStep(t, p.ID)
+	if p.State != "active" || p.Members[1].AppliedKbps != 10000 || p.Members[2].AppliedKbps != 10000 {
+		t.Fatal("优先主机移除后不能把原总数当成其余主机的采样基数", p)
+	}
+	offline = true
+	p = f.poolStep(t, p.ID)
+	if p.State != "degraded" || len(p.Members) != 3 || p.Members[1].AppliedKbps != 100 || p.Members[2].AppliedKbps != 100 {
 		t.Fatal(p)
 	}
 	p.Mode = poolNone

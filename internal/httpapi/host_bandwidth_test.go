@@ -2,11 +2,14 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -161,6 +164,40 @@ func TestHostBandwidthPoolAcrossDepartments(t *testing.T) {
 	var count int64
 	if err := db.Model(&model.HostBandwidthBinding{}).Where("primary_id = ?", pool.ID).Count(&count).Error; err != nil || count != 0 || len(pool.Members) != 0 || !strings.Contains(list(operator), pool.ID) {
 		t.Fatalf("解绑后应清除全部成员并保留带宽池，剩余 %d 条绑定 %v", count, err)
+	}
+}
+
+type bandwidthDeadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+}
+
+func (w *bandwidthDeadlineRecorder) SetWriteDeadline(deadline time.Time) error {
+	w.deadline = deadline
+	return errors.New("测试响应期限设置失败")
+}
+
+func TestHostBandwidthMembersWriteDeadline(t *testing.T) {
+	request := func(body string) *bandwidthDeadlineRecorder {
+		w := &bandwidthDeadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/hosts/bandwidth/pools/pool/members", strings.NewReader(body))
+		c.Params = gin.Params{{Key: "id", Value: "pool"}}
+		c.Set(currentUserKey, &model.User{})
+		// 绑定或设置期限失败时必须在调用主机服务之前返回。
+		hostHandler{logger: slog.Default()}.bandwidthPool(c)
+		return w
+	}
+	if w := request(`{"unknown":true}`); w.Code != http.StatusBadRequest || !w.deadline.IsZero() {
+		t.Fatal("参数解析失败不应延长响应期限")
+	}
+	start := time.Now()
+	w := request(`{"action":"remove","version":"v1","host_ids":["a"]}`)
+	if w.deadline.Before(start.Add(time.Minute)) || w.deadline.After(time.Now().Add(time.Minute)) {
+		t.Fatalf("批量调整应单独设置 60 秒响应期限，实际 %v", w.deadline.Sub(start))
+	}
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), hostmanager.ErrBandwidthUnavailable.Error()) || strings.Contains(w.Body.String(), "测试响应期限设置失败") {
+		t.Fatalf("设置期限失败应返回安全提示，实际 %d %s", w.Code, w.Body)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -88,6 +89,13 @@ func (h hostHandler) bandwidthPool(c *gin.Context) {
 		} else {
 			var req hostmanager.BandwidthMembership
 			if err = bindBandwidthPool(c, &req); err == nil {
+				// 批量调整最多耗时 40 秒，失败时还需预留 15 秒恢复已撤销的限速。
+				controller := http.NewResponseController(c.Writer)
+				if deadlineErr := controller.SetWriteDeadline(time.Now().Add(time.Minute)); deadlineErr != nil && !errors.Is(deadlineErr, http.ErrNotSupported) {
+					h.logger.WarnContext(ctx, "设置带宽主机变更响应期限失败", "operation", "host_bandwidth_members_deadline", "pool_id", id, "request_id", requestIDFrom(c), "err", deadlineErr)
+					writeError(c, http.StatusServiceUnavailable, "host_bandwidth_failed", hostmanager.ErrBandwidthUnavailable.Error())
+					return
+				}
 				pool, err = h.service.ChangeBandwidthMembers(ctx, actor.ID, id, req)
 				if err == nil {
 					setAuditMetadata(c, map[string]any{"action": req.Action, "host_count": len(req.HostIDs)})

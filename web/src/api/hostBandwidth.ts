@@ -64,7 +64,7 @@ export async function createBandwidthPool(name: string, total_mbps: number, sign
 export async function changeBandwidthMembers(id: string, version: string, hostIDs: string[], action: 'add' | 'remove', signal: AbortSignal) {
   const response = await client.post<{ pool: BandwidthPool }>(`${poolPath(id)}/members`, {
     version, host_ids: hostIDs, action,
-  }, { signal, timeout: 35_000 })
+  }, { signal, timeout: 60_000 })
   return response.data.pool
 }
 

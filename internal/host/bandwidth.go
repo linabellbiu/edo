@@ -25,9 +25,9 @@ import (
 var (
 	ErrBandwidthInput       = errors.New("请检查带宽名称、速率、主机和网卡设置")
 	ErrBandwidthTarget      = errors.New("请选择已启用、连接可用且不重复的主机")
-	ErrBandwidthOccupied    = errors.New("主机已有带宽关联，请先在原带宽中停止限速并解除关联")
+	ErrBandwidthOccupied    = errors.New("主机已关联带宽，请先在原带宽中解除关联")
 	ErrBandwidthVersion     = errors.New("策略已变更，请刷新后再操作")
-	ErrBandwidthTopology    = errors.New("更换模式、主机、网卡或放行网段前，请先停用策略并等待清理完成")
+	ErrBandwidthTopology    = errors.New("切换限速方式、更换优先主机、网卡或免限速网段前，请先切回不限速并等待撤销完成")
 	ErrBandwidthProbe       = errors.New("无法核验主机，请检查连接、网卡选择和系统支持后重试")
 	ErrBandwidthExisting    = errors.New("检测到其他流控规则，已保留原配置，请先核对限速主机")
 	ErrBandwidthSSH         = errors.New("请先为所选主机配置并验证 SSH 连接")
@@ -378,7 +378,7 @@ func bandwidthError(ctx context.Context, id, operation string, err error) error 
 	case errors.Is(err, errBandwidthPrerequisite):
 		return ErrBandwidthTools
 	}
-	for _, known := range []error{ErrBandwidthTarget, ErrBandwidthOccupied, ErrBandwidthVersion, ErrBandwidthTopology, ErrBandwidthInput, ErrBandwidthProbe, ErrBandwidthPermission, ErrBandwidthDetect, ErrBandwidthName, ErrBandwidthQuota, ErrBandwidthPriority, ErrBandwidthNotEmpty, ErrBandwidthPoolMissing} {
+	for _, known := range []error{ErrBandwidthTarget, ErrBandwidthOccupied, ErrBandwidthVersion, ErrBandwidthTopology, ErrBandwidthInput, ErrBandwidthProbe, ErrBandwidthPermission, ErrBandwidthDetect, ErrBandwidthName, ErrBandwidthQuota, ErrBandwidthPriority, ErrBandwidthNotEmpty, ErrBandwidthRemoving, ErrBandwidthLastPriority, ErrBandwidthPoolMissing} {
 		if errors.Is(err, known) {
 			return known
 		}

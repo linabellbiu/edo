@@ -41,7 +41,9 @@ func (s *Service) editPool(ctx context.Context, tx *gorm.DB, row *model.HostBand
 		}
 		row.NextCheck = new(time.Now().UTC())
 		p.State, p.Message = "pending", "正在应用限速"
-		p.VerifiedAt = nil
+		if !p.Enabled || next.Mode != poolManual {
+			p.VerifiedAt = nil
+		}
 	}
 	p.PoolName, p.BandwidthInput = name, next
 	return nil
@@ -62,7 +64,6 @@ func (p *bandwidthRecord) poolSettings(in BandwidthPool) (BandwidthInput, error)
 	for _, item := range in.Members {
 		requested[item.HostID] = item.BandwidthMember
 	}
-	priorities, limited := 0, 0
 	for _, old := range p.Members {
 		m, ok := requested[old.HostID]
 		if !ok {
@@ -84,24 +85,35 @@ func (p *bandwidthRecord) poolSettings(in BandwidthPool) (BandwidthInput, error)
 		m.SampledKbps = old.SampledKbps
 		m.AppliedKbps, m.State, m.Message = old.AppliedKbps, "disabled", ""
 		switch {
-		case m.Priority:
-			priorities++
-			m.State = "pending"
+		case p.Enabled && in.Mode == poolManual && old.MaxMbps == m.MaxMbps:
+			// 单独调整上限时，其余主机沿用上次确认的状态，交给例行核验。
+			m.State, m.Message = old.State, old.Message
 		case in.Mode == poolDynamic || in.Mode == poolManual && m.MaxMbps > 0:
-			limited++
 			m.State = "pending"
 		case p.Enabled && (old.MaxMbps > 0 || old.State != "disabled"):
 			m.State = "removing"
 		}
 		next.Members = append(next.Members, m)
 	}
-	if in.Mode == poolManual && limited == 0 {
-		return next, ErrBandwidthQuota
+	return next, next.checkPoolQuota()
+}
+
+func (p *BandwidthInput) checkPoolQuota() error {
+	if p.Mode == poolManual && !slices.ContainsFunc(p.Members, func(m BandwidthMember) bool { return m.MaxMbps > 0 }) {
+		return ErrBandwidthQuota
 	}
-	if in.Mode == poolDynamic && (priorities == 0 || limited == 0 || limited*bandwidthMinKbps > next.TotalMbps*1000) {
-		return next, ErrBandwidthPriority
+	if p.Mode == poolDynamic {
+		limited := 0
+		for _, m := range p.Members {
+			if !m.Priority {
+				limited++
+			}
+		}
+		if limited == len(p.Members) || limited == 0 || limited*bandwidthMinKbps > p.TotalMbps*1000 {
+			return ErrBandwidthPriority
+		}
 	}
-	return next, nil
+	return nil
 }
 
 // 限制同时发起的 SSH 连接数。每个任务只写入自己对应的结果槽。
@@ -115,22 +127,30 @@ func forPoolMembers(n int, run func(int)) {
 	wg.Wait()
 }
 
-func (s *Service) probePool(ctx context.Context, tx *gorm.DB, row model.HostBandwidthPolicy, hosts map[string]model.Host, old *bandwidthRecord, next *BandwidthInput) error {
+func poolPins(tx *gorm.DB, id string, hosts map[string]model.Host) (map[string]string, error) {
 	var bindings []model.HostBandwidthBinding
-	if err := tx.Where("primary_id = ?", row.ID).Find(&bindings).Error; err != nil {
-		return err
+	if err := tx.Where("primary_id = ?", id).Find(&bindings).Error; err != nil {
+		return nil, err
 	}
 	if len(bindings) != len(hosts) {
-		return ErrBandwidthTarget
+		return nil, ErrBandwidthTarget
 	}
 	pins := make(map[string]string, len(bindings))
 	for _, b := range bindings {
-		if bandwidthPin(hosts[b.HostID]) != b.Fingerprint {
-			return ErrBandwidthTarget
+		if h, ok := hosts[b.HostID]; !ok || bandwidthPin(h) != b.Fingerprint {
+			return nil, ErrBandwidthTarget
 		}
 		if b.NetworkIdentity != nil {
 			pins[b.HostID] = *b.NetworkIdentity
 		}
+	}
+	return pins, nil
+}
+
+func (s *Service) probePool(ctx context.Context, tx *gorm.DB, row model.HostBandwidthPolicy, hosts map[string]model.Host, old *bandwidthRecord, next *BandwidthInput) error {
+	pins, err := poolPins(tx, row.ID, hosts)
+	if err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 24*time.Second)
 	defer cancel()
@@ -141,7 +161,8 @@ func (s *Service) probePool(ctx context.Context, tx *gorm.DB, row model.HostBand
 		if next.Mode == poolManual && m.MaxMbps == 0 {
 			return
 		}
-		if old.Enabled && (next.Mode == poolDynamic || old.Members[i].MaxMbps != 0) {
+		// 修改配额沿用原成员顺序，新增主机追加到末尾，必须逐一核验其出口网卡。
+		if old.Enabled && i < len(old.Members) && (next.Mode == poolDynamic || old.Members[i].MaxMbps != 0) {
 			return
 		}
 		action := "probe"
@@ -181,7 +202,7 @@ func (s *Service) probePool(ctx context.Context, tx *gorm.DB, row model.HostBand
 	return nil
 }
 
-func (p *bandwidthRecord) finishPoolRemoval() {
+func (p *bandwidthRecord) finishPoolRemoval(tx *gorm.DB) error {
 	p.Mode, p.Enabled, p.State, p.Message = poolNone, false, "disabled", ""
 	p.Counters, p.PrimaryKbps, p.SampledAt, p.VerifiedAt, p.Bytes = nil, nil, nil, nil, 0
 	for i := range p.Members {
@@ -189,6 +210,7 @@ func (p *bandwidthRecord) finishPoolRemoval() {
 		m.SampledKbps = nil
 		m.Priority, m.State, m.Message, m.AppliedKbps = false, "disabled", "", 0
 	}
+	return tx.Model(&model.HostBandwidthBinding{}).Where("primary_id = ?", p.PrimaryID).Update("network_identity", nil).Error
 }
 
 func (s *Service) adjustPool(ctx context.Context, hosts map[string]model.Host, owner string, p *bandwidthRecord) {

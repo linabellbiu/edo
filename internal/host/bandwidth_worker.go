@@ -146,8 +146,7 @@ func (s *Service) reconcileBandwidth(ctx context.Context, primary string) error 
 			if data.State == "disabled" {
 				if data.isPool() {
 					// 停止限速只撤销内核规则，保留用户分配的主机。
-					data.finishPoolRemoval()
-					if err := tx.Model(&model.HostBandwidthBinding{}).Where("primary_id = ?", primary).Update("network_identity", nil).Error; err != nil {
+					if err := data.finishPoolRemoval(tx); err != nil {
 						return err
 					}
 				} else if err := tx.Where("primary_id = ?", primary).Delete(&model.HostBandwidthBinding{}).Error; err != nil {
@@ -159,6 +158,9 @@ func (s *Service) reconcileBandwidth(ctx context.Context, primary string) error 
 				if (data.Mode == bandwidthFixed || data.Mode == poolManual) && data.State == "active" {
 					// 固定速率不需要根据流量重新分配，只定期复核内核规则。
 					due = start.Add(30 * time.Second)
+					if data.Mode == poolManual && data.VerifiedAt != nil {
+						due = data.VerifiedAt.Add(30 * time.Second)
+					}
 				}
 				if time.Until(due) < time.Second {
 					due = time.Now().UTC().Add(time.Second)

@@ -146,7 +146,7 @@ function previewBandwidth(data) {
     const version = method === 'delete' ? config.params?.version || url.searchParams.get('version') : input.version
     if (version !== pool.version) throw previewError('带宽有变更，请刷新后重试', config, 409)
     if (members && method === 'post') {
-      if (pool.mode !== 'none' || pool.state !== 'disabled') throw previewError('请先停用限速', config, 409)
+      if (pool.legacy || pool.state === 'removing') throw previewError('当前无法更改主机关联', config, 409)
       const ids = new Set(input.host_ids)
       if (!ids.size || ids.size !== input.host_ids.length) throw previewError('请选择主机', config, 400)
       if (input.action === 'add') {
@@ -155,7 +155,13 @@ function previewBandwidth(data) {
             pools.some(item => item.members.some(m => ids.has(m.host_id)))) throw previewError('主机不可用或已关联带宽', config, 409)
         pool.members.push(...hosts.map(member))
       } else if (input.action === 'remove' && pool.members.filter(m => ids.has(m.host_id)).length === ids.size) {
-        pool.members = pool.members.filter(m => !ids.has(m.host_id))
+        const remaining = pool.members.filter(m => !ids.has(m.host_id))
+        if (pool.mode === 'dynamic' && remaining.length && !remaining.some(m => m.priority)) throw previewError('请至少保留一台优先主机', config, 409)
+        if (!remaining.some(m => pool.mode === 'dynamic' ? !m.priority : m.max_mbps > 0)) {
+          Object.assign(pool, { mode: 'none', state: 'disabled' })
+          remaining.forEach(m => Object.assign(m, { state: 'disabled', priority: false, applied_kbps: 0 }))
+        }
+        pool.members = remaining
       } else throw previewError('请检查主机关联方式', config, 400)
     } else if (!members && method === 'delete') {
       if (pool.members.length || pool.mode !== 'none') throw previewError('请先移除所有主机', config, 409)

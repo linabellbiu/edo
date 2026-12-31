@@ -2,7 +2,7 @@
 import { computed, onScopeDispose, ref, shallowReactive, watch } from 'vue'
 import { isAxiosError } from 'axios'
 import { message } from 'ant-design-vue'
-import { ArrowRight, ChevronDown, Globe, Network, Pencil, Plus, RefreshCw, Search, Server, Trash2 } from 'lucide-vue-next'
+import { ChevronDown, Globe, Network, Pencil, Plus, RefreshCw, Search, Server, Trash2 } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import {
   changeBandwidthMembers, createBandwidthPool, deleteBandwidthPool, getBandwidthNetwork, listBandwidthPools,
@@ -10,14 +10,15 @@ import {
 } from '@/api/hostBandwidth'
 import { apiErrorMessage, isMutationAcknowledged } from '@/api/resources'
 import EdoPagination from '@/components/EdoPagination.vue'
+import HostBandwidthPicker from './HostBandwidthPicker.vue'
 import HostBandwidthTopology from './HostBandwidthTopology.vue'
 import { subscribeDeliveryEvents } from '@/utils/deliveryEvents'
 import { pageRows } from '@/utils/pagination'
 import { useResourceList } from '@/utils/resourceList'
 import { formatDateTime } from '@/utils/time'
 
-const props = defineProps<{ disabled: boolean; poolId?: string }>()
-const emit = defineEmits<{ close: []; changed: []; assign: [id: string] }>()
+const props = defineProps<{ disabled: boolean; poolId?: string; groups?: { id: string; name: string; hostIds: string[] }[] }>()
+const emit = defineEmits<{ close: []; changed: [] }>()
 const { t, locale } = useI18n()
 const text = (key: string) => t(`hostBandwidth.${key}`)
 const pools = ref<BandwidthPool[]>()
@@ -32,7 +33,9 @@ const poolOptions = computed(() => pools.value?.map(p => ({ value: p.id, label: 
 const newName = ref(''), newTotal = ref(20)
 const reading = ref(false), saving = ref(false)
 const readError = ref(''), saveError = ref(''), mustReload = ref(false)
-type Action = 'create' | 'enable' | 'save' | 'disable' | 'delete' | 'remove'
+const adding = ref(false), batching = ref(false)
+const removeID = ref('')
+type Action = 'add' | 'create' | 'enable' | 'save' | 'disable' | 'delete' | 'remove'
 const confirmation = ref<'enable' | 'disable' | 'delete' | 'remove'>()
 const modes = computed(() => ['none', 'manual', 'dynamic'].map(value => ({ value, label: text(value) })))
 const active = computed(() => !!snapshot.value && snapshot.value.mode !== 'none')
@@ -42,7 +45,7 @@ const limited = computed(() => !!draft.value && draft.value.mode !== 'none')
 const legacy = computed(() => !!snapshot.value?.legacy)
 const busy = computed(() => props.disabled || saving.value || reading.value)
 const blocked = computed(() => busy.value || mustReload.value || !!readError.value || !pools.value)
-const locked = computed(() => blocked.value || !!confirmation.value || removing.value || legacy.value)
+const locked = computed(() => blocked.value || adding.value || !!confirmation.value || removing.value || legacy.value)
 const topologyLocked = computed(() => locked.value || active.value)
 const live = computed(() => new Map(snapshot.value?.members.map(member => [member.host_id, member])))
 const reducedDefaults = computed(() => !limited.value && draft.value && draft.value.members.some(m => m.max_mbps > draft.value!.total_mbps))
@@ -58,7 +61,7 @@ const edited = computed(() => {
 })
 const modified = computed(() => !!snapshot.value && !!edited.value &&
   JSON.stringify(poolSettings(edited.value)) !== JSON.stringify(poolSettings(snapshot.value)))
-const canAssign = computed(() => !editing.value && !topologyLocked.value && !!draft.value && !modified.value)
+const canAssign = computed(() => !editing.value && !locked.value && !!draft.value && !modified.value)
 const validName = (s: string) => !!s.trim() && [...s.trim()].length <= 64 && !/\p{Cc}/u.test(s)
 const validTotal = (n: number) => Number.isInteger(n) && n >= 1 && n <= 100000
 const validCap = (n: number) => Number.isInteger(n) && n >= 0 && n <= (draft.value?.total_mbps ?? 0)
@@ -106,11 +109,30 @@ const page = computed(() => pageRows(filtered.value, pagination.value).map(item 
 const selected = computed(() => draft.value?.members.filter(m => checked.value.has(m.host_id)) ?? [])
 const selectedPage = computed(() => page.value.filter(m => checked.value.has(m.host_id)).length)
 const selectedLimited = computed(() => selected.value.filter(m => !dynamic.value || !m.priority))
+const removal = computed(() => batching.value ? selected.value : draft.value?.members.filter(m => m.host_id === removeID.value) ?? [])
+const removalEffect = computed(() => {
+  if (!active.value || !snapshot.value) return ''
+  const ids = new Set(removal.value.map(m => m.host_id))
+  const rest = snapshot.value.members.filter(m => !ids.has(m.host_id))
+  if (dynamic.value && rest.some(m => !m.priority) && !rest.some(m => m.priority)) return 'lastPriority'
+  if (!rest.some(m => dynamic.value ? !m.priority : m.max_mbps > 0)) return 'lastLimit'
+  return dynamic.value ? 'redistribute' : 'keepLimits'
+})
 const expanded = ref('')
+function toggleBatch() {
+  if (locked.value) return
+  checked.value.clear()
+  batching.value = !batching.value
+}
+function removeHost(id: string) {
+  if (locked.value || batching.value) return
+  removeID.value = id
+  void submit('remove')
+}
 watch(query, () => changePage({ current: 1 }))
 watch(page, rows => { if (!rows.some(m => m.host_id === expanded.value)) expanded.value = '' })
 function selectRows(rows: BandwidthMember[], on: boolean) {
-  if (locked.value) return
+  if (!batching.value || locked.value) return
   for (const row of rows) {
     if (on) checked.value.add(row.host_id)
     else checked.value.delete(row.host_id)
@@ -200,7 +222,8 @@ function resetDraft() {
   mustReload.value = false
 }
 function resetList() {
-  expanded.value = query.value = ''
+  adding.value = batching.value = false
+  removeID.value = expanded.value = query.value = ''
   detected.clear()
   bypass.value = []
   checked.value.clear()
@@ -245,12 +268,14 @@ function startCreate() {
   resetDraft()
 }
 function assign() {
-  if (canAssign.value && selectedID.value) emit('assign', selectedID.value)
+  if (!canAssign.value || !selectedID.value) return
+  saveError.value = ''
+  adding.value = true
 }
 
 let reader: AbortController | undefined, writer: AbortController | undefined, refreshPending = false
 function accept(rows: BandwidthPool[], reset: boolean) {
-  const dirty = editing.value || modified.value || !!confirmation.value || mustReload.value
+  const dirty = adding.value || editing.value || modified.value || !!confirmation.value || mustReload.value
   const old = snapshot.value
   pools.value = rows
   if (creating.value && !reset) return
@@ -264,6 +289,7 @@ function accept(rows: BandwidthPool[], reset: boolean) {
   if (!reset && draft.value && dirty) {
     if (draft.value.version !== snapshot.value.version) {
       mustReload.value = true
+      adding.value = false
       saveError.value = text('stale')
       confirmation.value = undefined
     }
@@ -271,6 +297,7 @@ function accept(rows: BandwidthPool[], reset: boolean) {
   }
   if (old?.version !== snapshot.value.version || reset) {
     expanded.value = ''
+    batching.value = false
     checked.value.clear()
   }
   resetDraft()
@@ -303,18 +330,25 @@ async function load(manual = false, reset = false) {
 
 function allowed(action: Action) {
   if (blocked.value || (confirmation.value && confirmation.value !== action)) return false
+  if (adding.value && action !== 'add') return false
   if (action === 'create') return canCreate.value
   if (!snapshot.value || !draft.value) return false
   if (action === 'disable') return active.value || removing.value || legacy.value
   if (legacy.value || removing.value) return false
   if (action === 'delete') return !active.value && !modified.value && !snapshot.value.members.length
-  if (action === 'remove') return !active.value && !modified.value && selected.value.length > 0
+  if (action === 'add') return adding.value && !modified.value && !editing.value
+  if (action === 'remove') return !modified.value && !editing.value && removal.value.length > 0
   return canSave.value && (action === 'enable' ? !active.value && limited.value : active.value || !limited.value)
 }
 
-async function submit(action: Action) {
+function addMembers(ids: string[]) {
+  if (ids.length && (snapshot.value?.members.length ?? 0) + ids.length <= 500) return submit('add', ids)
+}
+async function submit(action: Action, ids: string[] = []) {
   if (!allowed(action)) return
-  if (action !== 'save' && action !== 'create' && confirmation.value !== action) {
+  if (action === 'add' && !ids.length) return
+  if (action === 'remove' && confirmation.value === 'remove' && removalEffect.value === 'lastPriority') return
+  if (action !== 'save' && action !== 'create' && action !== 'add' && confirmation.value !== action) {
     confirmation.value = action
     return
   }
@@ -330,12 +364,16 @@ async function submit(action: Action) {
     if (action === 'create') result = await createBandwidthPool(newName.value.trim(), newTotal.value, signal)
     else if (before && edited.value) {
       if (action === 'delete') await deleteBandwidthPool(before.id, before.version, signal)
-      else if (action === 'remove') result = await changeBandwidthMembers(before.id, before.version, selected.value.map(m => m.host_id), 'remove', signal)
+      else if (action === 'remove' || action === 'add') {
+        const hostIDs = action === 'remove' ? removal.value.map(m => m.host_id) : ids
+        result = await changeBandwidthMembers(before.id, before.version, hostIDs, action, signal)
+      }
       // 撤销必须保留原始版本和主机顺序，不能把草稿写入运行中的策略。
       else result = await saveBandwidthPool(action === 'disable' ? { ...before, mode: 'none' } : edited.value, signal)
     }
     if (signal.aborted) return
     if (action !== 'delete' && (!result || !result.id || (before && result.id !== before.id))) {
+      adding.value = false
       mustReload.value = true
       saveError.value = text('unknown')
       return
@@ -352,10 +390,18 @@ async function submit(action: Action) {
       if (action === 'delete') rows.splice(index, 1)
       else if (result) rows[index] = result
     }
-    resetList()
+    if (action === 'save' || action === 'remove') {
+      batching.value = false
+      if (!result?.members.length) query.value = ''
+    } else resetList()
     accept(rows, true)
+    if (action === 'add' && result) {
+      const first = result.members.findIndex(member => member.host_id === ids[0])
+      if (first >= 0) changePage({ current: Math.floor(first / pagination.value.pageSize) + 1 })
+    }
     emit('changed')
-    message.success(text(action === 'save' && !limited.value ? 'updated' : ({ create: 'created', delete: 'deleted', remove: 'removed', disable: 'stopping', save: 'saved', enable: 'saved' })[action]))
+    if (action === 'add') message.success(t('hostBandwidth.assignedCount', { count: ids.length }))
+    else message.success(text(action === 'save' && !limited.value ? 'updated' : ({ create: 'created', delete: 'deleted', remove: 'removed', disable: 'stopping', save: 'saved', enable: 'saved' })[action]))
   } catch (error) {
     if (signal.aborted) return
     if (isMutationAcknowledged(error)) {
@@ -366,6 +412,7 @@ async function submit(action: Action) {
     }
     const unknown = isAxiosError(error) && !error.response
     mustReload.value = unknown || (isAxiosError(error) && error.response?.data?.code === 'host_bandwidth_version')
+    if (mustReload.value) adding.value = false
     saveError.value = unknown ? text('unknown') : apiErrorMessage(error)
   } finally {
     if (writer === controller) {
@@ -392,6 +439,7 @@ watch(() => props.poolId, id => {
 }, { flush: 'sync' })
 watch(() => props.disabled, (disabled, _, cleanup) => {
   confirmation.value = undefined
+  adding.value = false
   if (disabled) return
   const sync = () => { void load() }
   const stop = subscribeDeliveryEvents({
@@ -408,6 +456,7 @@ watch(() => props.disabled, (disabled, _, cleanup) => {
 onScopeDispose(() => { reader?.abort(); writer?.abort() })
 
 function rate(row?: BandwidthMember) {
+  if (row?.state === 'disabled' && !row.max_mbps && !dynamic.value) return text('uncapped')
   if (!row || row.state !== 'active') return '—'
   if (row.priority && row.sampled_kbps != null) return text('sending') + ' ' + row.sampled_kbps / 1000 + ' Mbps'
   if (!row.applied_kbps) return '—'
@@ -416,7 +465,7 @@ function rate(row?: BandwidthMember) {
 </script>
 
 <template>
-  <a-drawer :open="true" :width="creating || compact ? 'min(580px, 100vw)' : 'min(840px, 100vw)'" :closable="!saving" :keyboard="!saving" :mask-closable="false" @close="!saving && emit('close')">
+  <a-drawer :open="true" :width="creating || compact ? 'min(580px, 100vw)' : 'min(840px, 100vw)'" :closable="!saving" :keyboard="!saving && !adding" :mask-closable="false" @close="!saving && emit('close')">
     <template #title>
       {{ text(creating ? 'create' : 'title') }}
     </template>
@@ -493,79 +542,91 @@ function rate(row?: BandwidthMember) {
             </div>
             <small v-if="reducedDefaults">{{ text('reducedDefaults') }}</small>
           </template>
-          <HostBandwidthTopology :pool="draft" :snapshot="snapshot" />
-          <small v-if="snapshot.sampled_at">{{ text('sampledAt') }} {{ formatDateTime(snapshot.sampled_at, locale) }}</small>
-          <small v-if="active && !legacy">{{ text('locked') }}</small>
-          <div v-if="!legacy" class="bar members-bar">
-            <strong data-kit-id="host-bandwidth-members">{{ text('members') }} <span class="edo-tag">{{ t('hostBandwidth.hostsCount', { count: draft.members.length }) }}</span></strong>
-            <a-input v-model:value="query" class="grow" allow-clear :placeholder="text('search')" :aria-label="text('search')" :disabled="!!confirmation">
-              <template #prefix><Search :size="14" /></template>
-            </a-input>
-            <a-button v-if="!active" :disabled="!canAssign" @click="assign">{{ text('goAssign') }}</a-button>
-          </div>
-          <small v-if="modified && !active">{{ text('saveBeforeAssign') }}</small>
-          <div v-if="checked.size" class="bar tools">
-            <strong>{{ t('hostBandwidth.selectedCount', { count: checked.size }) }}</strong>
-            <a-button size="small" :disabled="locked" @click="checked.clear()">{{ text('clearSelection') }}</a-button>
-            <a-button v-if="filtered.length > page.length" size="small" :disabled="locked" @click="selectFiltered">{{ t('hostBandwidth.selectFiltered', { count: filtered.length }) }}</a-button>
-            <a-button v-if="!active" size="small" danger :disabled="!allowed('remove') || locked" @click="submit('remove')">{{ text('remove') }}</a-button>
-            <template v-if="dynamic && !active">
-              <a-button size="small" :disabled="locked" @click="setPriority(selected, true)">{{ text('setPriority') }}</a-button>
-              <a-button size="small" :disabled="locked" @click="setPriority(selected, false)">{{ text('unsetPriority') }}</a-button>
+          <HostBandwidthTopology :pool="draft" :snapshot="snapshot" :page="page" data-kit-id="host-bandwidth-members">
+            <template v-if="!legacy" #toolbar>
+              <div class="bar graph-actions">
+                <a-input v-if="draft.members.length > 5 || query" v-model:value="query" class="grow" allow-clear
+                  :placeholder="text('search')" :aria-label="text('search')" :disabled="!!confirmation">
+                  <template #prefix><Search :size="14" /></template>
+                </a-input>
+                <a-button v-if="draft.members.length > 1" :disabled="locked" @click="toggleBatch">
+                  {{ text(batching ? 'endBatch' : 'batch') }}
+                </a-button>
+                <a-button v-if="!batching" data-kit-id="host-bandwidth-add" type="primary" :disabled="!canAssign" @click="assign">
+                  <Plus :size="15" aria-hidden="true" />{{ text('goAssign') }}
+                </a-button>
+              </div>
+              <div v-if="batching" class="bar tools">
+                <a-checkbox :checked="!!page.length && selectedPage === page.length" :indeterminate="!!selectedPage && selectedPage < page.length"
+                  :disabled="locked || !page.length" @change="togglePage">{{ text('selectPage') }}</a-checkbox>
+                <strong>{{ t('hostBandwidth.selectedCount', { count: checked.size }) }}</strong>
+                <a-button v-if="checked.size" size="small" :disabled="locked" @click="checked.clear()">{{ text('clearSelection') }}</a-button>
+                <a-button v-if="filtered.length > page.length" size="small" :disabled="locked" @click="selectFiltered">{{ t('hostBandwidth.selectFiltered', { count: filtered.length }) }}</a-button>
+                <a-button size="small" danger :disabled="!allowed('remove') || locked" @click="submit('remove')">{{ text('remove') }}</a-button>
+                <template v-if="dynamic && !active">
+                  <a-button size="small" :disabled="locked || !checked.size" @click="setPriority(selected, true)">{{ text('setPriority') }}</a-button>
+                  <a-button size="small" :disabled="locked || !checked.size" @click="setPriority(selected, false)">{{ text('unsetPriority') }}</a-button>
+                </template>
+                <template v-if="limited">
+                  <label class="bar">{{ text('bulk') }}<a-input-number v-model:value="bulk" size="small" :min="0" :max="draft.total_mbps" addon-after="Mbps" :disabled="locked" /></label>
+                  <a-button size="small" :disabled="locked || !selectedLimited.length || !validCap(bulk)" @click="setBulkCap">{{ text('applyBulk') }}</a-button>
+                </template>
+              </div>
+              <small v-if="modified || editing" class="pending-changes">{{ text('saveBeforeAssign') }}</small>
             </template>
-            <template v-if="limited && selectedLimited.length">
-              <label class="bar">{{ text('bulk') }}<a-input-number v-model:value="bulk" size="small" :min="0" :max="draft.total_mbps" addon-after="Mbps" :disabled="locked" /></label>
-              <a-button size="small" :disabled="locked || !validCap(bulk)" @click="setBulkCap">{{ text('applyBulk') }}</a-button>
+            <template v-if="batching" #select="{ member: m }">
+              <a-checkbox :checked="checked.has(m.host_id)" :disabled="locked" :aria-label="t('hostBandwidth.selectHost', { name: m.name })"
+                @change="selectRows([m], !checked.has(m.host_id))" />
             </template>
-          </div>
-          <div v-if="!legacy" class="rows" :class="{ dynamic, limited }">
-            <div class="line headings">
-              <a-checkbox :checked="!!page.length && selectedPage === page.length" :indeterminate="!!selectedPage && selectedPage < page.length"
-                :disabled="locked || !page.length" :aria-label="text('selectPage')" @change="togglePage"/>
-              <span>{{ text('host') }}</span>
-              <span v-if="dynamic">{{ text('priority') }}</span>
-              <span v-if="limited">{{ text('cap') }} (Mbps)</span>
-              <span v-if="limited">{{ text(dynamic ? 'activity' : 'applied') }}</span>
-              <span>{{ text('device') }}</span>
-            </div>
-            <a-empty v-if="!page.length" />
-            <section v-for="m in page" :key="m.host_id">
-              <div class="line">
-                <a-checkbox :checked="checked.has(m.host_id)" :disabled="locked" :aria-label="t('hostBandwidth.selectHost', { name: m.name })" @change="selectRows([m], !checked.has(m.host_id))" />
-                <div class="identity"><strong>{{ m.name }}</strong><small>{{ m.address || '—' }} <span class="edo-tag">{{ text('transport.' + m.transport) }}</span></small></div>
-                <a-checkbox v-if="dynamic" :checked="m.priority" :disabled="topologyLocked" :aria-label="m.name + ' ' + text('priority')" @change="setPriority([m], !m.priority)">
-                  <span class="compact">{{ text('priority') }}</span>
-                </a-checkbox>
-                <span v-if="dynamic && m.priority">{{ text('uncapped') }}</span>
-                <label v-else-if="limited" class="cap">
-                  <small class="compact">{{ text('cap') }} (Mbps)</small>
-                  <a-input-number v-model:value="m.max_mbps" :min="0" :max="draft.total_mbps" :disabled="locked" :aria-label="m.name + ' ' + text('cap')" />
-                </label>
-                <span v-if="limited" class="applied">
-                  <small class="compact">{{ text(dynamic ? 'activity' : 'applied') }} </small>
-                  {{ rate(live.get(m.host_id)) }}
-                </span>
+            <template #actions="{ member: m }">
+              <a-button v-if="!legacy && !batching" type="text" danger size="small" class="remove-host" :disabled="!canAssign"
+                :aria-label="t('hostBandwidth.removeHost', { name: m.name })" @click="removeHost(m.host_id)">
+                {{ text('remove') }}
+              </a-button>
+            </template>
+            <template #controls="{ member: m }">
+              <div class="bar node-info">
+                <span>{{ m.address || '—' }}</span>
                 <a-button type="text" size="small" :disabled="blocked || !!confirmation" :aria-expanded="expanded === m.host_id"
                   :aria-label="m.name + ' ' + text('device')" @click="toggleNetwork(m.host_id)">
-                  <Network :size="13" /> <span class="device">{{ m.interface || detected.get(m.host_id) || text('auto') }}</span> <ChevronDown :size="13" />
+                  <Network :size="14" aria-hidden="true" />{{ text('network') }}
+                  <span class="device">{{ m.interface || detected.get(m.host_id) || text('auto') }}</span>
+                  <ChevronDown :size="13" :class="{ flipped: expanded === m.host_id }" aria-hidden="true" />
                 </a-button>
+              </div>
+              <div v-if="limited" class="bar quota">
+                <a-checkbox v-if="dynamic && !active" :checked="m.priority" :disabled="locked" :aria-label="m.name + ' ' + text('priority')"
+                  @change="setPriority([m], !m.priority)">{{ text('priority') }}</a-checkbox>
+                <span v-if="dynamic && m.priority" class="edo-tag">{{ text('priorityHosts') }}</span>
+                <label v-else class="bar cap">{{ text('cap') }}
+                  <a-input-number v-model:value="m.max_mbps" size="small" :min="0" :max="draft.total_mbps" :disabled="locked"
+                    :aria-label="m.name + ' ' + text('cap')" /> Mbps
+                </label>
+                <span v-if="active" class="rate">
+                  {{ dynamic && m.priority ? '' : text('applied') }} <b>{{ rate(live.get(m.host_id)) }}</b>
+                </span>
               </div>
               <small v-if="live.get(m.host_id)?.message" class="issue">{{ live.get(m.host_id)?.message }}</small>
               <div v-if="expanded === m.host_id" class="network">
                 <div class="bar">
-                  <label class="bar">{{ text('device') }}<a-input v-model:value="m.interface" :maxlength="15" :placeholder="text('auto')" :disabled="topologyLocked" allow-clear /></label>
+                  <label v-if="!active" class="bar">{{ text('device') }}<a-input v-model:value="m.interface" :maxlength="15" :placeholder="text('auto')" :disabled="topologyLocked" allow-clear /></label>
                   <small v-if="!validDevice(m.interface)" class="issue">{{ text('invalidInterface') }}</small>
                   <small v-else-if="detecting">{{ text('detecting') }}</small>
                   <span v-else-if="network"><b>{{ network.interface }}</b> IPv4 {{ network.address || text('noAddress') }}</span>
                   <small v-else-if="networkError" class="issue">{{ networkError }}</small>
-                  <a-button size="small" :disabled="detecting || blocked || !validDevice(m.interface)" @click="retry++">{{ text('retry') }}</a-button>
+                  <a-button size="small" :disabled="detecting || blocked || !validDevice(m.interface)" @click="retry++">{{ text(networkError ? 'retry' : 'refresh') }}</a-button>
                 </div>
-                <small>{{ text('networkHelp') }}</small>
+                <small v-if="!active">{{ text('networkHelp') }}</small>
+                <small v-else-if="network?.bypass_cidrs?.length">{{ text('defaults') }} {{ network.bypass_cidrs.join(locale.startsWith('zh') ? '、' : ', ') }}</small>
                 <small v-if="network?.read_only && (!limited || !dynamic && !m.max_mbps)" class="issue">{{ t('hostBandwidth.readOnly', { name: m.name }) }}</small>
               </div>
-            </section>
-            <EdoPagination :current="pagination.current" :page-size="pagination.pageSize" :total="filtered.length" :disabled="!!confirmation" @change="(current,pageSize) => changePage({ current, pageSize })" />
-          </div>
+            </template>
+            <template #empty><a-empty :description="text('noMatch')" /></template>
+            <template v-if="draft.members.length > 10" #pagination>
+              <EdoPagination :current="pagination.current" :page-size="pagination.pageSize" :total="filtered.length" :disabled="!!confirmation" @change="(current,pageSize) => changePage({ current, pageSize })" />
+            </template>
+          </HostBandwidthTopology>
+          <small v-if="snapshot.sampled_at">{{ text('sampledAt') }} {{ formatDateTime(snapshot.sampled_at, locale) }}</small>
           <details v-if="!legacy">
             <summary>{{ text('bypass') }}</summary>
             <small>{{ text('cidrHelp') }}</small>
@@ -585,8 +646,8 @@ function rate(row?: BandwidthMember) {
           </div>
           <h3>{{ text('emptyTitle') }}</h3>
           <p>{{ text('empty') }}</p>
-          <a-button type="primary" :disabled="!canAssign" @click="assign">
-            {{ text('goAssign') }}<ArrowRight :size="15" aria-hidden="true" />
+          <a-button data-kit-id="host-bandwidth-add" type="primary" :disabled="!canAssign" @click="assign">
+            <Plus :size="15" aria-hidden="true" />{{ text('goAssign') }}
           </a-button>
         </div>
       </template>
@@ -594,12 +655,16 @@ function rate(row?: BandwidthMember) {
     <template v-if="creating || editing || modified || active || removing || legacy || confirmation || saveError || mustReload" #footer>
       <div class="footer">
         <small v-if="saveError || (validation && !confirmation)" class="issue" role="alert">{{ saveError || validation }}</small>
-        <div v-if="confirmation && snapshot" role="alert">{{ t('hostBandwidth.warning.' + confirmation, { name: snapshot.name, mode: text(draft?.mode || 'none'), count: checked.size }) }}</div>
+        <div v-if="confirmation === 'remove' && snapshot" role="alert">
+          {{ t('hostBandwidth.warning.remove', { name: snapshot.name, hosts: removal.length === 1 ? removal[0].name : t('hostBandwidth.hostsCount', { count: removal.length }) }) }}
+          <span v-if="removalEffect" :class="{ issue: removalEffect === 'lastPriority' }">{{ text(removalEffect) }}</span>
+        </div>
+        <div v-else-if="confirmation && snapshot" role="alert">{{ t('hostBandwidth.warning.' + confirmation, { name: snapshot.name, mode: text(draft?.mode || 'none') }) }}</div>
         <div class="bar end">
           <a-button v-if="mustReload" :disabled="busy" @click="load(true, true)">{{ text('reload') }}</a-button>
           <template v-else-if="confirmation">
             <a-button :disabled="saving" @click="confirmation = undefined">{{ text('cancel') }}</a-button>
-            <a-button type="primary" :danger="confirmation !== 'enable'" :loading="saving" :disabled="!allowed(confirmation)" @click="submit(confirmation)">{{ text('confirm') }}</a-button>
+            <a-button type="primary" :danger="confirmation !== 'enable'" :loading="saving" :disabled="!allowed(confirmation) || (confirmation === 'remove' && removalEffect === 'lastPriority')" @click="submit(confirmation)">{{ text('confirm') }}</a-button>
           </template>
           <template v-else-if="creating">
             <a-button :disabled="busy" @click="cancelCreate">{{ text('cancel') }}</a-button>
@@ -618,13 +683,16 @@ function rate(row?: BandwidthMember) {
         </div>
       </div>
     </template>
+    <HostBandwidthPicker v-if="adding && snapshot" :key="snapshot.id" :pool="snapshot" :groups="groups" :busy="saving"
+      :disabled="blocked || removing || legacy" :error="saveError || readError"
+      @add="addMembers" @cancel="adding = false; saveError = ''" />
   </a-drawer>
 </template>
 
 <style scoped>
 .bandwidth, .footer, .network, .fields > label, details > label { display: grid; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
 .bandwidth { gap: 16px; container-type: inline-size; color: var(--edo-text); }
-.bandwidth > *, .fields > *, .line > * { min-width: 0; }
+.bandwidth > *, .fields > * { min-width: 0; }
 .bar { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
 .end { justify-content: flex-end; }
 .grow { flex: 1 1 165px; min-width: 0; }
@@ -672,11 +740,9 @@ function rate(row?: BandwidthMember) {
 .delete-pool { margin-inline-end: auto; }
 .mode-section { display: grid; min-width: 0; gap: 8px; }
 .mode-section .bar { gap: 12px; }
-.members-bar { margin-top: 4px; gap: 12px; }
-.members-bar strong { display: flex; align-items: center; gap: 6px; }
-.members-bar .grow { margin-inline-start: auto; max-width: 280px; }
-.headings { background: var(--edo-surface-soft); border-radius: 6px 6px 0 0; }
-.rows .line { padding-inline: 10px; }
+.graph-actions { justify-content: flex-end; margin-bottom: 8px; }
+.graph-actions .grow { margin-inline-end: auto; max-width: 260px; }
+.pending-changes { margin-bottom: 8px; }
 .empty-members {
   display: flex;
   flex-direction: column;
@@ -736,31 +802,27 @@ function rate(row?: BandwidthMember) {
 .empty-members p { color: var(--edo-muted); max-width: 32em; line-height: 1.7; margin: 8px 0 20px; font-size: 13px; text-wrap: balance; }
 .empty-members .ant-btn { height: 36px; padding-inline: 18px; }
 .fields :deep(.ant-input-number-group-wrapper), .fields :deep(.ant-input-number) { width: 100%; max-width: none; }
-.line :deep(.ant-checkbox-wrapper) { display: inline-flex; align-items: center; justify-self: start; margin: 0; }
-.line :deep(.ant-checkbox) { top: auto; }
-.line :deep(.ant-btn) { max-width: 100%; }
+.remove-host { margin-inline-start: auto; }
+.node-info { color: var(--edo-muted); justify-content: space-between; gap: 3px 8px; }
+.node-info .ant-btn { max-width: 100%; color: var(--edo-nav-selected-color); font-size: 12px; padding-inline: 4px; }
+.node-info svg { flex: none; }
+.flipped { transform: rotate(180deg); }
 .device { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-small, .headings { color: var(--edo-muted); font-size: 12px; line-height: 1.55; }
-small { display: block; }
-.line { display: grid; align-items: center; grid-template-columns: 20px minmax(0,1fr) 155px; gap: 8px; padding: 8px 0; font-size: 13px; }
-.limited .line { grid-template-columns: 20px minmax(0,1fr) 108px 107px 155px; }
-.dynamic .line { grid-template-columns: 20px minmax(0,1fr) 62px 108px 107px 155px; }
-section { border-top: 1px solid var(--edo-border); }
-.headings > :last-child { text-align: center; }
-.tools, .network { padding: 10px; border-radius: 8px; background: var(--edo-surface-soft); }
-.network :deep(.ant-input-affix-wrapper) { width: 155px; }
+small { display: block; color: var(--edo-muted); font-size: 12px; line-height: 1.55; }
+.quota { border-top: 1px solid var(--edo-border); padding-top: 8px; gap: 6px 14px; }
+.cap { gap: 6px; }
+.cap :deep(.ant-input-number) { width: 80px; }
+.rate { color: var(--edo-muted); margin-inline-start: auto; }
+.rate b { color: var(--edo-text); font-weight: 600; }
+.tools { margin-bottom: 10px; padding: 8px; border-radius: 6px; background: var(--edo-surface); }
+.network { border-top: 1px solid var(--edo-border); padding-top: 10px; }
+.network :deep(.ant-input-affix-wrapper) { width: 145px; max-width: 100%; }
 .issue { color: var(--edo-button-danger-text); }
 summary { cursor: pointer; }
-details > * + *, .rows > nav { margin-top: 8px; }
-.compact { display: none; }
-@container (max-width: 630px) {
-  .members-bar .grow { order: 1; flex-basis: 100%; max-width: none; }
-  .members-bar { justify-content: space-between; }
-  .line, .limited .line, .dynamic .line { display: flex; flex-wrap: wrap; gap: 8px 12px; }
-  .identity { flex: 1 1 calc(100% - 40px); }
-  .compact { display: inline; }
-  label.cap { display: flex; align-items: center; flex-wrap: wrap; }
-  .headings > span:not(:nth-child(2)):not(:first-child) { display: none; }
+details > * + * { margin-top: 8px; }
+@container (max-width: 490px) {
+  .graph-actions .grow { flex-basis: 100%; max-width: none; }
+  .rate { margin-inline-start: 0; }
 }
 @container (max-width: 460px) {
   .fields { grid-template-columns: minmax(0,1fr); gap: 12px; }

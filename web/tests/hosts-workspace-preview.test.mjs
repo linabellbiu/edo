@@ -27,16 +27,47 @@ function hostView(scenario = 'ready', query = {}, references) {
   } : {}
   const list = loadFrontend('../src/utils/resourceList.ts', { vue, 'vue-i18n': { useI18n: () => ({ t: key => key }) } })
   const h = componentHarness('../src/views/HostView.vue', { codes: data.permissions, query, api: { get }, globals:{localStorage:{getItem:()=> 'host-preview'}}, modules: { ...access, '@/api/hostBandwidth': bandwidth, '@/api/infrastructure': infrastructure, '@/utils/hostGroups': loadFrontend('../src/utils/hostGroups.ts'), '@/utils/resourceList': list, '@/utils/infrastructureRelations': loadFrontend('../src/utils/infrastructureRelations.ts'), '@/utils/time': loadFrontend('../src/utils/time.ts') } })
-  return { ...h, auth: scenario.startsWith('bandwidth') ? auth : h.auth, data, calls }
+  return { ...h, bandwidth, list, auth: scenario.startsWith('bandwidth') ? auth : h.auth, data, calls }
 }
 
-test('只有带宽权限时直接展示关联清单，允许搜索、跨页选择和关联，不读取常规主机和集群', async t => {
+async function addFromGraph(t, h, id) {
+  const { state: s, bandwidth, list } = h
+  s.openBandwidthManager(id)
+  const modules = {
+    '@/api/hostBandwidth': bandwidth, '@/utils/resourceList': list,
+    '@/utils/deliveryEvents': { subscribeDeliveryEvents(sub) { sub.initial(); return () => {} } },
+  }
+  const drawer = componentHarness('../src/components/HostBandwidthDrawer.vue', { props: { poolId: id, disabled: false }, modules })
+  t.after(drawer.stop)
+  await new Promise(resolve => setImmediate(resolve))
+  const graph = drawer.state
+  assert.equal(graph.adding.value, false)
+  graph.assign()
+  assert.equal(graph.adding.value, true)
+  assert.equal(s.bandwidthOpen.value, true)
+  const picker = componentHarness('../src/components/HostBandwidthPicker.vue', {
+    props: { pool: graph.snapshot.value, groups: s.bandwidthGroups.value, busy: false, disabled: false }, modules,
+  })
+  t.after(picker.stop)
+  await new Promise(resolve => setImmediate(resolve))
+  return { graph, select: picker.state, async confirm() {
+    picker.state.add()
+    assert.equal(picker.events[0].name, 'add')
+    await graph.addMembers(picker.events[0].args[0])
+    assert.equal(graph.adding.value, false)
+    assert.deepEqual(drawer.events, [{ name: 'changed', args: [] }])
+    await s.refreshBandwidthPools()
+    assert.equal(s.bandwidthOpen.value, true)
+  } }
+}
+
+test('只有带宽权限时专用目录不取常规主机和集群，拓扑内添加后更新归属', async t => {
   const h = hostView('bandwidth-only', { view: 'clusters' })
   t.after(h.stop)
   const s = h.state
   s.connectHostEvents()
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(s.useAssignmentList.value, true)
+  assert.equal(s.bandwidthOnly.value, true)
   assert.equal(s.activeWorkspace.value, 'hosts')
   assert.equal(s.canReadHosts.value, false)
   assert.equal(s.canReadClusters.value, false)
@@ -44,28 +75,22 @@ test('只有带宽权限时直接展示关联清单，允许搜索、跨页选�
   assert.deepEqual(s.hosts.value, [])
   assert.deepEqual(s.assignmentColumns.value.map(c => c.key), ['host', 'address', 'pool'])
   assert.equal(s.assignmentHosts.value.length, 100)
-  assert.equal(s.eligibleHostIDs.value.size, 99)
   assert.deepEqual(Object.keys(s.assignmentHosts.value[0]).sort(), ['address', 'id', 'name', 'primary_id', 'transport'])
   assert.deepEqual(h.calls.map(c => c.path).sort(), ['/hosts/bandwidth', '/hosts/bandwidth/pools'])
-  const [pool] = s.idlePools.value
-  s.openBandwidthManager()
-  await s.startAssignment(pool.id)
-  s.checkHosts([s.pagedAssignmentHosts.value[0].id, 'preview-batch-4', '不存在'])
-  assert.deepEqual(s.checkedHostIDs.value, ['preview-local'])
-  s.changeAssignmentPage({ current: 2 })
-  const item = s.pagedAssignmentHosts.value[0]
-  s.checkHosts([...s.checkedHostIDs.value, item.id])
-  s.assignmentSearch.value = '192.0.2.140'
+  const [pool] = s.bandwidthPools.value
+  const { select, confirm } = await addFromGraph(t, h, pool.id)
+  assert.equal(select.available.value.size, 99)
+  select.select([select.page.value[0], select.page.value[3]], true)
+  assert.deepEqual([...select.selected.value], ['preview-local'])
+  select.changePage({ current: 2 })
+  const item = select.page.value[0]
+  select.select([item], true)
+  select.query.value = '192.0.2.140'
   await vue.nextTick()
-  assert.equal(s.assignmentPage.value.current, 1)
-  s.selectFilteredHosts()
-  assert.deepEqual(s.checkedHostIDs.value, ['preview-local', item.id, 'preview-batch-100'])
-  await s.assignBandwidth()
-  assert.equal(s.bandwidthOpen.value, true)
-  assert.equal(s.bandwidthPoolID.value, pool.id)
-  assert.equal(s.useAssignmentList.value, true)
-  assert.equal(s.eligibleHostIDs.value.size, 96)
-  await s.refresh()
+  assert.equal(select.pagination.value.current, 1)
+  select.select(select.matches.value, true)
+  assert.deepEqual([...select.selected.value], ['preview-local', item.id, 'preview-batch-100'])
+  await confirm()
   assert.equal(s.assignmentHosts.value.find(host => host.id === item.id).primary_id, pool.id)
   h.auth.user.department_id = 'another-department'
   h.auth.user.project_id = 'another-project'
@@ -75,25 +100,22 @@ test('只有带宽权限时直接展示关联清单，允许搜索、跨页选�
   assert.ok(h.calls.every(c => c.path.startsWith('/hosts/bandwidth')))
 })
 
-test('普通清单范围较小时，带宽关联目录不混入详情、资源、终端或常规订阅，退出后恢复原筛选', async t => {
+test('带宽目录不混入详情、资源、终端或常规订阅，操作期间保留主机页筛选', async t => {
   const h = hostView('bandwidth-partial')
   t.after(h.stop)
   const s = h.state
   await s.refresh()
   s.searchQuery.value = '生产应用'
-  assert.equal(s.useAssignmentList.value, false)
   assert.equal(s.hosts.value.length, 3)
   assert.equal(h.calls.some(c => c.path === '/hosts/bandwidth'), false)
   const scope = structuredClone(s.hostEventScope.value)
-  const [pool] = s.idlePools.value
-  s.openBandwidthManager()
-  await s.startAssignment(pool.id)
-  assert.ok(s.useAssignmentList.value)
-  assert.equal(s.assignmentHosts.value.length, 100)
+  const [pool] = s.bandwidthPools.value
+  const { select, confirm } = await addFromGraph(t, h, pool.id)
+  assert.equal(select.hosts.value.length, 100)
   assert.equal(s.hosts.value.length, 3)
   assert.deepEqual(s.hostEventScope.value, scope)
-  s.assignmentSearch.value = '业务主机-100'
-  const [host] = s.filteredAssignmentHosts.value
+  select.query.value = '业务主机-100'
+  const [host] = select.matches.value
   assert.equal(host.id, 'preview-batch-100')
   s.openDetails(host)
   s.openRuntime(host, 'docker')
@@ -101,48 +123,34 @@ test('普通清单范围较小时，带宽关联目录不混入详情、资源�
   assert.equal(s.detailOpen.value, false)
   assert.equal(s.drawerOpen.value, false)
   assert.deepEqual(h.replacements, [])
-  s.selectFilteredHosts()
-  assert.deepEqual(s.checkedHostIDs.value, [host.id])
-  s.clearAssignment()
-  assert.equal(s.useAssignmentList.value, false)
-  assert.deepEqual(s.assignmentHosts.value, [])
-  assert.deepEqual(s.checkedHostIDs.value, [])
-  assert.equal(s.searchQuery.value, '生产应用')
-  assert.deepEqual(s.filteredHosts.value.map(m => m.id), ['preview-edge'])
-  s.openBandwidthManager()
-  await s.startAssignment(pool.id)
-  s.checkHosts([host.id])
-  await s.assignBandwidth()
+  select.select([host], true)
+  await confirm()
   assert.equal(s.poolByHost.value.get(host.id).id, pool.id)
   assert.equal(s.hosts.value.some(m => m.id === host.id), false)
-  assert.equal(s.useAssignmentList.value, false)
-  assert.equal(s.bandwidthOpen.value, true)
+  assert.deepEqual(s.assignmentHosts.value, [])
+  assert.equal(s.searchQuery.value, '生产应用')
+  assert.deepEqual(s.filteredHosts.value.map(m => m.id), ['preview-edge'])
 })
 
-test('关联清单读取时权限失效会丢弃响应，重新授权后可恢复，只读主机不附带带宽权限', async t => {
+test('带宽权限失效时卸载抽屉并丢弃请求，重新授权后恢复，只读主机无带宽权限', async t => {
   const h = hostView('bandwidth-partial')
   t.after(h.stop)
   const s = h.state
   await s.refresh()
   s.openBandwidthManager()
-  const pending = s.startAssignment(s.idlePools.value[0].id)
+  const pending = s.refreshBandwidthPools()
   h.auth.authorizationState = 'checking'
   await pending
-  assert.deepEqual(s.assignmentHosts.value, [])
-  assert.equal(s.assignmentTarget.value, undefined)
-  assert.equal(s.useAssignmentList.value, false)
+  assert.equal(s.bandwidthOpen.value, false)
+  assert.deepEqual(s.bandwidthPools.value, [])
   h.auth.authorizationState = 'ready'
   await new Promise(resolve => setImmediate(resolve))
-  s.openBandwidthManager()
-  await s.startAssignment(s.idlePools.value[0].id)
-  s.selectFilteredHosts()
-  assert.equal(s.checkedHostIDs.value.length, 99)
+  const { select } = await addFromGraph(t, h, s.bandwidthPools.value[0].id)
+  assert.equal(select.available.value.size, 99)
   h.auth.user.permissions = ['cluster.read', 'cluster.update', 'cluster.execute']
   await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(s.assignmentHosts.value, [])
-  assert.deepEqual(s.checkedHostIDs.value, [])
+  assert.equal(s.bandwidthOpen.value, false)
   assert.equal(s.canManageBandwidth.value, false)
-  assert.equal(s.hostRowSelection.value, undefined)
   assert.equal(s.hosts.value.length, 3)
 })
 
@@ -165,110 +173,65 @@ test('内置主机始终展示识别地址，旧凭据不再影响地址和编�
   assert.equal(h.calls.filter(call => call.path === '/hosts/bandwidth/pools').length, 2)
 })
 
-test('从带宽管理回到主机列表，跨页勾选、按组或地址全选、批量关联 100 台并打开配额', async t => {
+test('添加入口只在带宽拓扑，跨页勾选 100 台提交到选定带宽，不依赖普通主机 SSH 字段', async t => {
   const h = hostView('bandwidth-100')
   t.after(h.stop)
   const s = h.state
   await s.refresh()
-  const [first, second] = s.idlePools.value
-  assert.equal(s.eligibleHostIDs.value.size, 100)
+  const [first, second] = s.bandwidthPools.value
   assert.equal(s.poolByHost.value.size, 0)
-  s.openBandwidthManager()
-  await s.startAssignment(first.id)
-  assert.equal(s.bandwidthOpen.value, false)
-  assert.equal(s.assignmentTarget.value, first.id)
-  assert.equal(s.useAssignmentList.value, false)
-  const initial = s.pagedHosts.value[0].id
-  assert.equal(s.hostRowSelection.value.preserveSelectedRowKeys, true)
-  s.hostRowSelection.value.onChange([initial])
-  s.changeHostPage({ current: 2 })
-  const next = s.pagedHosts.value[0].id
-  assert.notEqual(initial, next)
-  s.hostRowSelection.value.onChange([...s.hostRowSelection.value.selectedRowKeys, next])
-  assert.deepEqual(s.checkedHostIDs.value, [initial, next])
-  s.selectGroup('preview-production')
-  s.searchQuery.value = '业务主机'
-  assert.equal(s.filteredEligibleIDs.value.length, 49)
-  s.selectFilteredHosts()
-  assert.equal(s.checkedHostIDs.value.length, 51)
-  s.clearAssignment()
-  s.selectGroup('all')
-  s.searchQuery.value = '192.0.2.140'
-  s.selectFilteredHosts()
-  assert.deepEqual(s.checkedHostIDs.value, ['preview-batch-100'])
-  s.searchQuery.value = ''
-  s.selectFilteredHosts()
-  assert.equal(s.checkedHostIDs.value.length, 100)
-  s.assignmentTarget.value = second.id
-  await s.assignBandwidth()
-  assert.equal(s.bandwidthOpen.value, true)
-  assert.equal(s.bandwidthPoolID.value, second.id)
-  assert.equal(s.checkedHostIDs.value.length, 0)
+  assert.doesNotMatch(read('../src/views/HostView.vue'), /:row-selection|host-bandwidth-assign/)
+  const target = s.hosts.value[1]
+  delete target.ssh_host_key_fingerprint
+  const { graph, select, confirm } = await addFromGraph(t, h, second.id)
+  assert.ok(select.available.value.has(target.id))
+  assert.equal(target.ssh_host_key_fingerprint, undefined)
+  select.group.value = 'preview-production'
+  select.query.value = '业务主机'
+  assert.equal(select.matches.value.length, 49)
+  select.group.value = select.query.value = ''
+  select.select(select.matches.value, true)
+  assert.equal(select.selected.value.size, 100)
+  await confirm()
+  assert.equal(graph.snapshot.value.id, second.id)
+  assert.equal(graph.page.value.length, 10)
   assert.equal(s.poolByHost.value.size, 100)
-  assert.equal(s.poolByHost.value.get(initial).name, second.name)
-  assert.equal(s.hostRowSelection.value.getCheckboxProps(s.hosts.value[0]).disabled, true)
-  s.checkHosts([initial, next])
-  assert.deepEqual(s.checkedHostIDs.value, [])
-  await s.refresh()
-  assert.equal(s.poolByHost.value.size, 100)
+  assert.equal(s.poolByHost.value.get(target.id).name, second.name)
+  assert.equal(s.bandwidthPools.value.find(p => p.id === first.id).members.length, 0)
   assert.deepEqual(h.calls.filter(call => call.method !== 'get').map(call => call.path), ['/hosts/bandwidth/pools/' + second.id + '/members'])
 })
 
-test('复用普通清单时，关联资格取自带宽目录，普通主机不需要提供登录字段', async t => {
-  const h = hostView('bandwidth-100')
-  t.after(h.stop)
-  const s = h.state
-  await s.refresh()
-  const target = s.hosts.value[1]
-  delete target.ssh_host_key_fingerprint
-  assert.equal(s.eligibleHostIDs.value.has(target.id), false)
-  s.openBandwidthManager()
-  await s.startAssignment(s.idlePools.value[0].id)
-  assert.equal(s.useAssignmentList.value, false)
-  assert.equal(s.eligibleHostIDs.value.has(target.id), true)
-  assert.equal(target.ssh_host_key_fingerprint, undefined)
-  s.clearAssignment()
-  assert.equal(s.eligibleHostIDs.value.has(target.id), false)
-})
-
-test('已启用带宽和已被占用、停用的主机不可选，权限失效时清空勾选、归属与抽屉', async t => {
+test('可直接向生效带宽添加主机，仅允许未关联且启用的主机', async t => {
   const h = hostView('bandwidth')
   t.after(h.stop)
   const s = h.state
   await s.refresh()
   assert.equal(s.poolByHost.value.size, 4)
-  assert.equal(s.idlePools.value.length, 2)
-  assert.ok(s.idlePools.value.every(pool => pool.mode === 'none' && pool.state === 'disabled'))
-  s.checkHosts([...s.hosts.value.map(h => h.id), 'nonexistent'])
-  assert.deepEqual(s.checkedHostIDs.value, ['preview-member-2', 'preview-member-3'])
-  s.assignmentTarget.value = s.bandwidthPools.value[0].id
-  await s.assignBandwidth()
+  const { graph, select } = await addFromGraph(t, h, s.bandwidthPools.value[0].id)
+  assert.equal(graph.active.value, true)
+  select.select(select.hosts.value, true)
+  assert.deepEqual([...select.selected.value], ['preview-member-2', 'preview-member-3'])
   assert.ok(h.calls.every(call => call.method === 'get'))
-  s.openBandwidthManager()
   h.auth.authorizationState = 'checking'
   assert.equal(s.bandwidthOpen.value, false)
   assert.equal(s.poolByHost.value.size, 0)
-  assert.deepEqual(s.checkedHostIDs.value, [])
-  s.selectFilteredHosts()
-  assert.deepEqual(s.checkedHostIDs.value, [])
 })
 
-test('没有带宽时不能提交关联，全部已关联时不能重复选择，查看者不加载带宽', async t => {
+test('未创建带宽或主机全部占用时不可提交，只读用户不加载带宽', async t => {
   const empty = hostView('bandwidth-empty'), full = hostView('bandwidth-full'), readonly = hostView('readonly')
   for (const h of [empty, full, readonly]) {
     t.after(h.stop)
     await h.state.refresh()
-    h.state.selectFilteredHosts()
-    await h.state.assignBandwidth()
-    assert.ok(h.calls.every(call => call.method === 'get'))
   }
   assert.equal(empty.state.bandwidthReady.value, true)
-  assert.deepEqual(empty.state.idlePools.value, [])
-  assert.equal(empty.state.checkedHostIDs.value.length, 2)
+  assert.deepEqual(empty.state.bandwidthPools.value, [])
   assert.equal(full.state.poolByHost.value.size, 100)
-  assert.equal(full.state.checkedHostIDs.value.length, 0)
-  assert.equal(readonly.state.hostRowSelection.value, undefined)
+  const { select } = await addFromGraph(t, full, full.state.bandwidthPools.value[0].id)
+  select.select(select.hosts.value, true)
+  assert.equal(select.selected.value.size, 0)
+  assert.equal(select.canAdd.value, false)
   assert.equal(readonly.calls.some(call => call.path.includes('bandwidth')), false)
+  for (const h of [empty, full, readonly]) assert.ok(h.calls.every(call => call.method === 'get'))
 })
 
 test('带宽选择场景含两条空带宽，修改其中一条的名称和总带宽只影响当前记录，关联主机使用新版本', async () => {

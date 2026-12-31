@@ -33,8 +33,12 @@ function setup(t, { pools = [seed()], put, network, id, list } = {}) {
     },
     async post(url, body) {
       writes.push({ url, body })
-      const pool = url === path ? seed(0, body) : seed(0, { ...pools[0], members: pools[0].members.filter(m => !body.host_ids.includes(m.host_id)) })
-      return { data: { pool } }
+      if (url === path) return { data: { pool: seed(0, body) } }
+      const before = pools.find(pool => url === path + '/' + encodeURIComponent(pool.id) + '/members')
+      const members = body.action === 'add'
+        ? [...before.members, ...body.host_ids.map(host_id => ({ ...seed(1).members[0], host_id }))]
+        : before.members.filter(m => !body.host_ids.includes(m.host_id))
+      return { data: { pool: { ...before, members, version: 'v2' } } }
     },
     async put(url, body, options) {
       writes.push({ url, body, signal: options.signal })
@@ -71,6 +75,11 @@ async function renderDrawer({ state, props }) {
     app.component(tag, { inheritAttrs: false, setup(_, { attrs, slots }) {
       return () => {
         controls.push({ tag, ...attrs })
+        if (tag === 'HostBandwidthTopology') return vue.h('figure', [
+          slots.toolbar?.(), ...attrs.page.map(member => vue.h('article', [
+            slots.select?.({ member }), slots.actions?.({ member }), slots.controls?.({ member }),
+          ])), slots.pagination?.(),
+        ])
         return vue.h('div', [slots.title?.(), slots.extra?.(), slots.default?.(), slots.footer?.()])
       }
     } })
@@ -96,7 +105,7 @@ test('主机工具栏仅在具备带宽管理权限时展示独立入口，主�
   }
 })
 
-test('空目录只创建空带宽，不提交规则。创建后进入主机列表关联，删除空带宽需要版本和确认', async t => {
+test('空目录只创建空带宽，不提交规则。创建后在当前抽屉添加主机，删除空带宽需要版本和确认', async t => {
   const h = setup(t, { pools: [] })
   const { state: s, events, writes } = h
   await settle()
@@ -116,7 +125,10 @@ test('空目录只创建空带宽，不提交规则。创建后进入主机列�
   assert.deepEqual(writes, [{ url: path, body: { name: '北区', total_mbps: 1 } }])
   assert.equal(s.draft.value.mode, 'none')
   s.assign()
-  assert.deepEqual(events, [{ name: 'changed', args: [] }, { name: 'assign', args: ['pool/a'] }])
+  assert.equal(s.adding.value, true)
+  assert.equal(s.snapshot.value.id, 'pool/a')
+  assert.deepEqual(events, [{ name: 'changed', args: [] }])
+  s.adding.value = false
   s.startEdit()
   await s.submit('delete')
   assert.equal(writes.length, 1)
@@ -197,7 +209,9 @@ test('多条带宽可搜索切换，编辑只保存选中记录，成功后恢�
   assert.equal(after.inputs.length, 0)
   assert.match(after.text, /30\s*Mbps/)
   s.assign()
-  assert.deepEqual(h.events, [{ name: 'changed', args: [] }, { name: 'assign', args: ['b'] }])
+  assert.equal(s.adding.value, true)
+  assert.equal(s.snapshot.value.id, 'b')
+  assert.deepEqual(h.events, [{ name: 'changed', args: [] }])
 })
 
 test('有带宽时新建可取消，取消不会创建记录或修改原始配额', async t => {
@@ -286,6 +300,7 @@ test('100 台可跨页选择、搜索和批量调整，手动配额互相独立�
   assert.equal(s.allowed('delete'), false)
   s.changeMode('manual')
   assert.equal(s.validation.value, 'hostBandwidth.missingManual')
+  s.toggleBatch()
   s.togglePage()
   s.changePage({ current: 2 })
   s.togglePage()
@@ -317,6 +332,7 @@ test('动态可同时选择多台优先主机，优先节点不设置上限，�
   s.changeMode('dynamic')
   const draft = s.draft.value
   assert.equal(s.validation.value, 'hostBandwidth.missingDynamic')
+  s.toggleBatch()
   s.selectFiltered()
   s.setPriority(s.selected.value, true)
   assert.equal(s.validation.value, 'hostBandwidth.missingDynamic')
@@ -340,9 +356,82 @@ test('动态可同时选择多台优先主机，优先节点不设置上限，�
   assert.ok(s.draft.value.members[1].priority)
 })
 
-test('仅停用且没有未保存修改时可解除关联，提交选中主机 ID 和版本', async t => {
+test('已限速时从拓扑添加主机、保存上限并单独移除，不提交停用请求', async t => {
+  const row = seed(1, { mode: 'manual', state: 'active' })
+  Object.assign(row.members[0], { max_mbps: 5, applied_kbps: 5000, state: 'active' })
+  const h = setup(t, { pools: [row] })
+  const { state: s, writes } = h
+  await settle()
+  assert.ok(s.canAssign.value)
+  const view = await renderDrawer(h)
+  assert.ok(view.controls.some(c => c['data-kit-id'] === 'host-bandwidth-add' && !c.disabled))
+  assert.equal(view.controls.filter(c => c.tag === 'a-checkbox').length, 0)
+  assert.equal(view.controls.filter(c => c.tag === 'EdoPagination').length, 0)
+  assert.match(view.text, /hostBandwidth.remove/)
+  s.togglePage()
+  assert.equal(s.checked.value.size, 0)
+  s.assign()
+  await s.addMembers(['h-new'])
+  assert.equal(s.adding.value, false)
+  assert.deepEqual(writes[0].body, { version: 'v1', action: 'add', host_ids: ['h-new'] })
+  assert.deepEqual(s.draft.value.members.map(m => m.max_mbps), [5, 0])
+  h.pools[0] = structuredClone(vue.toRaw(s.snapshot.value))
+  s.draft.value.members[1].max_mbps = 3
+  s.removeHost('h-new')
+  assert.equal(s.confirmation.value, undefined)
+  assert.equal(s.canAssign.value, false)
+  await s.submit('save')
+  assert.equal(writes[1].body.mode, 'manual')
+  assert.deepEqual(writes[1].body.members.map(m => m.max_mbps), [5, 3])
+  s.removeHost('h-new')
+  assert.equal(s.confirmation.value, 'remove')
+  assert.equal(s.removalEffect.value, 'keepLimits')
+  await s.submit('remove')
+  assert.deepEqual(writes[2].body, { version: 'v2', host_ids: ['h-new'], action: 'remove' })
+  assert.equal(writes.length, 3)
+})
+
+test('追加到第二页后直接展示新主机', async t => {
+  const { state: s } = setup(t, { pools: [seed(10)] })
+  await settle()
+  s.assign()
+  await s.addMembers(['new'])
+  await settle()
+  assert.equal(s.pagination.value.current, 2)
+  assert.deepEqual(s.page.value.map(m => m.host_id), ['new'])
+})
+
+test('动态模式防止误移除唯一优先主机，移除最后一台普通主机提示自动恢复不限速', async t => {
+  const row = seed(2, { mode: 'dynamic', state: 'active' })
+  row.members[0].priority = true
+  const { state: s, writes } = setup(t, { pools: [row] })
+  await settle()
+  s.removeHost('h-0')
+  assert.equal(s.removalEffect.value, 'lastPriority')
+  await s.submit('remove')
+  assert.deepEqual(writes, [])
+  s.confirmation.value = undefined
+  s.removeHost('h-1')
+  assert.equal(s.removalEffect.value, 'lastLimit')
+})
+
+test('弹窗打开后目标带宽版本改变时不把旧选择提交到新配置', async t => {
+  const { state: s, writes, pools, update } = setup(t)
+  await settle()
+  s.assign()
+  pools[0].version = 'v2'
+  update()
+  await settle()
+  assert.equal(s.adding.value, false)
+  assert.equal(s.mustReload.value, true)
+  await s.addMembers(['h-new'])
+  assert.deepEqual(writes, [])
+})
+
+test('批量移除只提交已确认的主机 ID 和版本，保护未保存修改', async t => {
   const { state: s, writes } = setup(t)
   await settle()
+  s.toggleBatch()
   s.selectRows([s.page.value[2]], true)
   s.startEdit()
   s.draft.value.name = '新名称'
