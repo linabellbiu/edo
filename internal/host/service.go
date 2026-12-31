@@ -165,7 +165,7 @@ type testedInput struct {
 func (s *Service) ConfigureRealtime(bus *realtime.Bus) { s.realtime = bus }
 
 type Service struct {
-	bandwidthSSH func(context.Context, model.Host, bandwidthOperation) (bandwidthResult, error)
+	bandwidthRun func(context.Context, model.Host, bandwidthOperation) (bandwidthResult, error)
 	realtime     *realtime.Bus
 	db           *gorm.DB
 	secrets      *secret.Manager

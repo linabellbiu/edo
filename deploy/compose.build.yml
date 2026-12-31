@@ -16,6 +16,9 @@ x-edo-build: &edo-build
 services:
   api: *edo-build
   migrate: *edo-build
+  bandwidth-executor:
+    image: ${EDO_IMAGE:-edo:local}
+    pull_policy: never
   web:
     image: ${EDO_WEB_IMAGE:-edo-web:local}
     pull_policy: never

@@ -9,6 +9,17 @@ import (
 	hostmanager "edo/internal/host"
 )
 
+func (h hostHandler) bandwidthHosts(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	hosts, err := h.service.BandwidthHosts(c.Request.Context())
+	if err != nil {
+		h.logger.WarnContext(c.Request.Context(), "读取带宽管理目录失败", "operation", "host_bandwidth_list", "request_id", requestIDFrom(c), "err", err)
+		writeError(c, http.StatusServiceUnavailable, "host_bandwidth_failed", hostmanager.ErrBandwidthUnavailable.Error())
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"hosts": hosts})
+}
+
 func (h hostHandler) bandwidth(c *gin.Context) {
 	ctx, id := c.Request.Context(), c.Param("id")
 	var snapshot *hostmanager.BandwidthView
@@ -17,7 +28,7 @@ func (h hostHandler) bandwidth(c *gin.Context) {
 	if c.Request.Method == http.MethodPut {
 		actor, ok := currentUser(c)
 		if !ok || actor == nil {
-			h.logger.WarnContext(ctx, "动态限速操作者不存在", "operation", "host_bandwidth_actor", "request_id", requestIDFrom(c))
+			h.logger.WarnContext(ctx, "带宽管理操作者不存在", "operation", "host_bandwidth_actor", "request_id", requestIDFrom(c))
 			writeError(c, http.StatusUnauthorized, "unauthorized", "请重新登录")
 			return
 		}
@@ -28,7 +39,7 @@ func (h hostHandler) bandwidth(c *gin.Context) {
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16384)
 		if bindErr := c.ShouldBindJSON(&req); bindErr != nil || req.Enabled == nil {
-			h.logger.WarnContext(ctx, "动态限速请求格式错误", "operation", "host_bandwidth_bind", "host_id", id, "request_id", requestIDFrom(c), "err", bindErr)
+			h.logger.WarnContext(ctx, "带宽管理请求格式错误", "operation", "host_bandwidth_bind", "host_id", id, "request_id", requestIDFrom(c), "err", bindErr)
 			writeError(c, http.StatusBadRequest, "invalid_host_bandwidth", hostmanager.ErrBandwidthInput.Error())
 			return
 		}
@@ -38,7 +49,7 @@ func (h hostHandler) bandwidth(c *gin.Context) {
 		snapshot, err = h.service.Bandwidth(ctx, id)
 	}
 	if err != nil {
-		h.logger.WarnContext(ctx, "处理动态限速请求失败", "operation", "host_bandwidth", "host_id", id, "request_id", requestIDFrom(c), "err", err)
+		h.logger.WarnContext(ctx, "处理带宽管理请求失败", "operation", "host_bandwidth", "host_id", id, "request_id", requestIDFrom(c), "err", err)
 		status, code := http.StatusConflict, "host_bandwidth_failed"
 		switch {
 		case errors.Is(err, hostmanager.ErrBandwidthVersion):

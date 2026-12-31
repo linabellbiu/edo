@@ -11,17 +11,30 @@ if [ -z "$dev" ]; then
 fi
 case "$dev" in ''|lo|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_.-]*) exit 43;; esac
 [ "${#dev}" -le 15 ] && [ -d "/sys/class/net/$dev" ] || exit 43
+# 同一内核上的隔离容器可能共享启动标识，必须和网络命名空间一起判定。
+report() {
+    boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null) || boot=
+    ns=$(stat -Lc %i /proc/self/ns/net 2>/dev/null) || ns=
+    if [ -n "$boot" ] && [ -n "$ns" ]; then
+        printf '%s\t%s\t%s:%s\n' "$dev" "$1" "$boot" "$ns"
+    else
+        printf '%s\t%s\n' "$dev" "$1"
+    fi
+}
 if [ "$action" = sample ]; then
     bytes=$(cat "/sys/class/net/$dev/statistics/tx_bytes") || exit 43
-    printf '%s\t%s\n' "$dev" "$bytes"
+    report "$bytes"
     exit 0
 fi
 
-[ "$(id -u)" = 0 ] && [ -w /run ] && command -v flock >/dev/null && command -v tc >/dev/null || exit 43
+# SSH 连接沿用原来的临时路径。宿主执行器只写私有状态目录，容器重建后仍可撤销。
+base=/run
+if [ "${EDO_BANDWIDTH_LOCAL:-}" = 1 ]; then base=/run/edo-bandwidth/state; fi
+[ "$(id -u)" = 0 ] && [ -w "$base" ] && command -v flock >/dev/null && command -v tc >/dev/null || exit 43
 index=$(cat "/sys/class/net/$dev/ifindex") || exit 43
-marker="/run/edo-bandwidth-$dev.owner"
+marker="$base/edo-bandwidth-$dev.owner"
 if [ "$action" != probe ]; then
-    exec 9>"/run/edo-bandwidth-$dev.lock"
+    exec 9>"$base/edo-bandwidth-$dev.lock"
     flock -n 9 || exit 44
 fi
 # 只接受内核默认根队列和有同一策略、网卡索引双重证明的 EDO 队列。
@@ -36,10 +49,13 @@ root=$(printf '%s\n' "$queues" | awk '
 state=
 if [ -e "$marker" ]; then
     read -r saved_id saved_index state < "$marker" || exit 42
-    [ "$saved_id" = "$owner" ] && [ "$saved_index" = "$index" ] || exit 42
+    [ "$saved_id" = "$owner" ] || exit 42
 fi
 case "$root" in
-    "htb ed0:") [ "$state" = ready ] || [ "$state" = pending ] || exit 42;;
+    "htb ed0:")
+        [ "$state" = ready ] || [ "$state" = pending ] || exit 42
+        [ "$saved_index" = "$index" ] || exit 42;;
+    # 内核重启后队列和原索引可能已消失，只允许同一策略从默认队列恢复。
     *" 0:") state=;;
     *) exit 42;;
 esac
@@ -57,7 +73,7 @@ if [ "$state" = ready ]; then
     [ "$expected" = "$current" ] || exit 42
 fi
 if [ "$action" = probe ]; then
-    printf '%s\t0\n' "$dev"
+    report 0
     exit 0
 fi
 

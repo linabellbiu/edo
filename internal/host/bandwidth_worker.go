@@ -23,7 +23,7 @@ func protectBandwidthHost(tx *gorm.DB, id string) error {
 		return err
 	}
 	if count != 0 {
-		slog.WarnContext(tx.Statement.Context, "主机仍用于动态限速", "operation", "host_bandwidth_guard", "host_id", id, "err", ErrBandwidthOccupied)
+		slog.WarnContext(tx.Statement.Context, "主机仍参与带宽策略", "operation", "host_bandwidth_guard", "host_id", id, "err", ErrBandwidthOccupied)
 		return errors.Join(ErrBandwidthOccupied, ErrHostReferenced)
 	}
 	return nil
@@ -113,7 +113,7 @@ func (s *Service) reconcileBandwidth(ctx context.Context, primary string) error 
 			return err
 		}
 		ids := data.ids(primary)
-		if len(ids) < 2 || len(ids) > 17 || row.ID == "" {
+		if row.ID == "" || (data.Mode == bandwidthFixed && len(ids) != 1) || (data.Mode == bandwidthShared && (len(ids) < 2 || len(ids) > 17)) {
 			return ErrBandwidthInput
 		}
 		targets, err := s.authorizeBandwidth(tx, row, ids)
@@ -138,6 +138,10 @@ func (s *Service) reconcileBandwidth(ctx context.Context, primary string) error 
 				row.NextCheck = nil
 			} else {
 				due := start.Add(bandwidthInterval)
+				if data.Mode == bandwidthFixed && data.State == "active" {
+					// 固定速率不需要根据流量重新分配，只定期复核内核规则。
+					due = start.Add(30 * time.Second)
+				}
 				if time.Until(due) < time.Second {
 					due = time.Now().UTC().Add(time.Second)
 				}
@@ -180,14 +184,45 @@ func (s *Service) authorizeBandwidth(tx *gorm.DB, row model.HostBandwidthPolicy,
 	}
 	for _, b := range bindings {
 		h, ok := targets[b.HostID]
-		if !ok || h.DepartmentID != row.DepartmentID || h.SSHHostKeyFingerprint != b.Fingerprint {
+		if !ok || h.DepartmentID != row.DepartmentID || bandwidthPin(h) != b.Fingerprint {
 			return nil, ErrBandwidthTarget
 		}
 	}
 	return targets, nil
 }
 
+func bandwidthProblem(err error) string {
+	switch {
+	case errors.Is(err, errBandwidthConflict):
+		return ErrBandwidthExisting.Error()
+	case errors.Is(err, errBandwidthPrerequisite):
+		return ErrBandwidthTools.Error()
+	case errors.Is(err, ErrBandwidthExecutor):
+		return ErrBandwidthExecutor.Error()
+	default:
+		return "操作失败，将自动重试"
+	}
+}
+
 func (s *Service) adjustBandwidth(ctx context.Context, hosts map[string]model.Host, owner string, p *bandwidthRecord) {
+	if p.Mode == bandwidthFixed {
+		op := bandwidthOperation{Action: "apply", Interface: p.Interface, Owner: owner, Kbps: p.TotalMbps * 1000, ExcludeCIDRs: p.ExcludeCIDRs}
+		if !p.Enabled {
+			op.Action = "remove"
+		}
+		_, err := s.bandwidthRemote(ctx, hosts[p.PrimaryID], op)
+		switch {
+		case err != nil && !p.Enabled:
+			p.State, p.Message = "removing", "限速规则尚未撤销，将自动重试"
+		case err != nil:
+			p.State, p.Message = "degraded", bandwidthProblem(err)
+		case p.Enabled:
+			p.State, p.Message, p.AppliedKbps = "active", "", op.Kbps
+		default:
+			p.State, p.Message, p.AppliedKbps = "disabled", "", 0
+		}
+		return
+	}
 	p.State, p.Message = "active", ""
 	if p.Enabled {
 		sample, err := s.bandwidthRemote(ctx, hosts[p.PrimaryID], bandwidthOperation{Action: "sample", Interface: p.Interface})
@@ -236,13 +271,7 @@ func (s *Service) adjustBandwidth(ctx context.Context, hosts map[string]model.Ho
 				_, err := s.bandwidthRemote(ctx, hosts[m.HostID], op)
 				switch {
 				case err != nil:
-					m.State, m.Message = "degraded", "操作失败，将自动重试"
-					if errors.Is(err, errBandwidthConflict) {
-						m.Message = ErrBandwidthExisting.Error()
-					}
-					if errors.Is(err, errBandwidthPrerequisite) {
-						m.Message = ErrBandwidthTools.Error()
-					}
+					m.State, m.Message = "degraded", bandwidthProblem(err)
 				case !p.Enabled:
 					m.State, m.Message, m.AppliedKbps = "disabled", "", 0
 				default:

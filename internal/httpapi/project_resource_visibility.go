@@ -69,7 +69,7 @@ func projectResourceBusinessRequest(path, method string) bool {
 func projectResourceRouteFor(path string) (projectResourceRoute, string, bool) {
 	path = strings.TrimPrefix(path, "/api/v1")
 	for _, resource := range projectResourceRoutes {
-		if path == resource.path || resource.kind == "host" && path == resource.path+"/statuses" ||
+		if path == resource.path || resource.kind == "host" && (path == resource.path+"/statuses" || path == resource.path+"/bandwidth") ||
 			resource.kind == "cluster" && path == resource.path+"/connection-statuses" {
 			return resource, "", true
 		}

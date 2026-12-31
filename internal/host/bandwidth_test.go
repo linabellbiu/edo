@@ -117,7 +117,7 @@ func newBandwidthFixture(t *testing.T) *bandwidthFixture {
 			t.Fatal(err)
 		}
 	}
-	f.s.bandwidthSSH = func(ctx context.Context, h model.Host, op bandwidthOperation) (bandwidthResult, error) {
+	f.s.bandwidthRun = func(ctx context.Context, h model.Host, op bandwidthOperation) (bandwidthResult, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		call := op.Action + "/" + h.ID
@@ -151,10 +151,14 @@ func (f *bandwidthFixture) step(t *testing.T) *BandwidthView {
 	return view
 }
 
+func hasBandwidthCandidate(candidates []BandwidthCandidate, id, primary string) bool {
+	return slices.ContainsFunc(candidates, func(h BandwidthCandidate) bool { return h.ID == id && h.PrimaryID == primary })
+}
+
 func TestBandwidthLifecycle(t *testing.T) {
 	f := newBandwidthFixture(t)
 	initial, err := f.s.Bandwidth(f.ctx, "primary")
-	if err != nil || initial.State != "disabled" || len(initial.Candidates) != 4 || len(f.calls) > 0 {
+	if err != nil || initial.State != "disabled" || len(initial.Candidates) != 5 || !hasBandwidthCandidate(initial.Candidates, model.BuiltinLocalHostID, "") || len(f.calls) > 0 {
 		t.Fatalf("读取默认设置不能执行 SSH: %+v %v", initial, err)
 	}
 	input := bandwidthExample()
@@ -185,7 +189,7 @@ func TestBandwidthLifecycle(t *testing.T) {
 		t.Fatalf("第一次采样 %+v", v)
 	}
 	// 模拟控制面重启，且下一轮有足够的时间间隔来计算真实速率。
-	f.s = &Service{db: f.db, bandwidthSSH: f.s.bandwidthSSH}
+	f.s = &Service{db: f.db, bandwidthRun: f.s.bandwidthRun}
 	row, data, err := readBandwidth(f.db, "primary", false)
 	if err != nil {
 		t.Fatal(err)
@@ -253,7 +257,7 @@ func TestBandwidthPreflightIsolationAndRevocation(t *testing.T) {
 	}
 	scoped := database.WithProjectResourceVisibility(f.ctx, database.ProjectResourceVisibility{ProjectID: project, Kind: "host", Table: "hosts"})
 	view, err := f.s.Bandwidth(scoped, "primary")
-	if err != nil || len(view.Candidates) != 3 {
+	if err != nil || len(view.Candidates) != 4 || hasBandwidthCandidate(view.Candidates, "other-a", "") || !hasBandwidthCandidate(view.Candidates, model.BuiltinLocalHostID, "") {
 		t.Fatalf("越权候选 %v %v", view, err)
 	}
 	if _, err = f.s.SaveBandwidth(scoped, f.actor.ID, "primary", bandwidthExample()); !errors.Is(err, ErrBandwidthTarget) || len(f.calls) != 0 {

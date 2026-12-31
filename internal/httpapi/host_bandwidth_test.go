@@ -47,19 +47,23 @@ func TestHostBandwidthAuthorizationAndSafeOutput(t *testing.T) {
 		name := "bandwidth-" + tc.name
 		createUserForHTTPTest(t, router, admin, name, database.DefaultDepartmentID, []string{role})
 		cookie := loginForDepartmentTest(t, router, name)
+		list := performJSONRequest(t, router, http.MethodGet, "/api/v1/hosts/bandwidth", nil, cookie)
 		r := performJSONRequest(t, router, http.MethodGet, path, nil, cookie)
 		save := performJSONRequest(t, router, http.MethodPut, path, map[string]any{"version": ""}, cookie)
 		if !tc.allowed {
-			if r.Code != http.StatusForbidden || save.Code != http.StatusForbidden {
+			if list.Code != http.StatusForbidden || r.Code != http.StatusForbidden || save.Code != http.StatusForbidden {
 				t.Fatalf("权限边界 %s: %d %d", name, r.Code, save.Code)
 			}
 			continue
+		}
+		if list.Code != http.StatusOK || list.Header().Get("Cache-Control") != "no-store" || !strings.Contains(list.Body.String(), host.ID) || !strings.Contains(list.Body.String(), model.BuiltinLocalHostID) {
+			t.Fatalf("统一主机目录不完整 %d %s", list.Code, list.Body.String())
 		}
 		if r.Code != http.StatusOK || save.Code != http.StatusBadRequest || r.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("授权或启停参数错误 %d %d %s", r.Code, save.Code, r.Body)
 		}
 		for _, sensitive := range []string{host.SSHUsername, host.Address, host.SSHCredentialCiphertext, host.SSHHostKeyFingerprint, "VerifiedAt", "Bytes"} {
-			if strings.Contains(r.Body.String(), sensitive) {
+			if strings.Contains(list.Body.String(), sensitive) || strings.Contains(r.Body.String(), sensitive) {
 				t.Fatal("响应泄露内部信息")
 			}
 		}
@@ -75,6 +79,9 @@ func TestHostBandwidthAuthorizationAndSafeOutput(t *testing.T) {
 		}
 		if err := db.Model(&host).Update("department_id", uuid.NewString()).Error; err != nil {
 			t.Fatal(err)
+		}
+		if list = performJSONRequest(t, router, http.MethodGet, "/api/v1/hosts/bandwidth", nil, cookie); list.Code != http.StatusOK || strings.Contains(list.Body.String(), host.ID) {
+			t.Fatalf("跨部门目录泄露 %d %s", list.Code, list.Body.String())
 		}
 		if r = performJSONRequest(t, router, http.MethodGet, path, nil, cookie); r.Code != http.StatusNotFound || strings.Contains(r.Body.String(), host.ID) {
 			t.Fatalf("跨部门响应 %d %s", r.Code, r.Body)

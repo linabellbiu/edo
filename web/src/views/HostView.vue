@@ -10,6 +10,7 @@ import {
   Link2,
   Folder,
   FolderOpen,
+  Gauge,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -100,18 +101,8 @@ const relationError = ref('')
 const projectHostID = ref('')
 const projectHost = computed(() => hosts.value.find(host => host.id === projectHostID.value))
 const canAssignProjects = computed(() => ['cluster.update', 'project.resource.read', 'project.resource.assign'].every(code => auth.canAny([code])))
-const bandwidthHostID = ref('')
+const bandwidthOpen = ref(false)
 const canManageBandwidth = computed(() => ['cluster.read', 'cluster.update', 'cluster.execute'].every(code => auth.canAny([code])))
-function supportsBandwidth(host: InfrastructureHost) {
-  return canManageBandwidth.value && host.is_active && !host.is_builtin && host.mode === 'ssh' &&
-    !!host.ssh_host_key_fingerprint && host.credential_configured && host.capabilities.some(item => item.kind === 'ssh')
-}
-const bandwidthHost = computed(() => hosts.value.find(host => host.id === bandwidthHostID.value && supportsBandwidth(host)))
-function openBandwidth(id: string) {
-  const host = hosts.value.find(item => item.id === id)
-  if (hostLoadError.value || !host || !supportsBandwidth(host)) return message.warning(t('hostBandwidth.unavailable'))
-  bandwidthHostID.value = id
-}
 watch(relationClusterID, () => { relationError.value = '' })
 const selectedID = ref('')
 const selectedGroupKey = ref<HostGroupKey>('all')
@@ -173,6 +164,7 @@ const canUninstallK3s = computed(() => auth.canAny(['cluster.read']) && auth.can
 const canReadClusters = computed(() => auth.canAny(['cluster.read', 'kubernetes.node.read', 'kubernetes.workload.read', 'kubernetes.config.read', 'kubernetes.namespace_policy.read', 'kubernetes.service_account.read', 'kubernetes.storage.read', 'kubernetes.network.read', 'kubernetes.rbac.read', 'kubernetes.rbac.update']))
 const canManageKubernetes = computed(() => auth.canAny(['kubernetes.node.read', 'kubernetes.workload.read', 'kubernetes.config.read', 'kubernetes.namespace_policy.read', 'kubernetes.service_account.read', 'kubernetes.storage.read', 'kubernetes.network.read']))
 const activeWorkspace = computed(() => route.query.view === 'clusters' ? 'clusters' : 'hosts')
+watch(activeWorkspace, () => { bandwidthOpen.value = false })
 const selected = computed(() => hosts.value.find(host => host.id === selectedID.value))
 const selectedCluster = computed(() => selected.value ? clusterForHost(selected.value, clusters.value) : undefined)
 const hostGroups = computed(() => environments.value.filter(environment => environment.id !== legacyLocalEnvironmentID))
@@ -815,7 +807,7 @@ watch(() => route.query.create, value => {
 }, { immediate: true })
 watch(() => [route.query.host, route.query.view, route.query.node], syncRouteState)
 watch(hostReadContext, () => {
-  bandwidthHostID.value = ''
+  bandwidthOpen.value = false
   projectHostID.value = ''
   inventoryRead += 1
   statusRead += 1
@@ -844,7 +836,7 @@ watch(hostReadContext, () => {
 })
 
 onMounted(connectHostEvents)
-onDeactivated(() => { suspended = true; bandwidthHostID.value = ''; stopEvents?.(); stopEvents = undefined })
+onDeactivated(() => { suspended = true; bandwidthOpen.value = false; stopEvents?.(); stopEvents = undefined })
 onActivated(() => { if (suspended) { suspended = false; connectHostEvents() } })
 
 onBeforeUnmount(() => {
@@ -903,6 +895,9 @@ onBeforeUnmount(() => {
           </div>
           <div class="table-actions">
             <a-button :disabled="loading" :class="{ 'is-busy': refreshingInventory }" :aria-busy="refreshingInventory" @click="refreshFromToolbar"><RefreshCw :size="15" aria-hidden="true" />刷新</a-button>
+            <a-button v-if="canManageBandwidth" data-kit-id="host-bandwidth" :disabled="auth.authorizationState !== 'ready'" @click="bandwidthOpen = true">
+              <Gauge :size="15" aria-hidden="true" />{{ t('hostBandwidth.title') }}
+            </a-button>
             <a-button data-kit-id="host-create" v-if="auth.canAny(['cluster.create'])" type="primary" @click="create"><Plus :size="15" />添加主机</a-button>
           </div>
         </header>
@@ -982,7 +977,6 @@ onBeforeUnmount(() => {
                 <template #more>
                       <a-menu-item v-if="auth.canAny(['cluster.update'])" @click="handleHostAction(record, 'edit')">编辑主机</a-menu-item>
                       <a-menu-item v-if="canAssignProjects" :disabled="!record.is_active || Boolean(hostLoadError)" @click="projectHostID = record.id">{{ t('projectInfrastructureAuthorization.authorizeProjects') }}</a-menu-item>
-                      <a-menu-item v-if="supportsBandwidth(record)" data-kit-id="host-bandwidth" :disabled="Boolean(hostLoadError)" @click="openBandwidth(record.id)">{{ t('hostBandwidth.title') }}</a-menu-item>
                       <a-menu-item v-if="auth.canAny(['cluster.update']) && !record.is_builtin" :disabled="Boolean(clusterLoadError || hostLoadError)" @click="editHostCluster(record)">关联集群</a-menu-item>
                       <a-menu-item v-if="auth.canAny(['cluster.update']) && !record.is_builtin" @click="handleHostAction(record, 'toggle')">{{ record.is_active ? '停用主机' : '启用主机' }}</a-menu-item>
                       <a-menu-item v-if="showK3sUninstall(record)" :disabled="!record.is_active || Boolean(hostLoadError)" @click="openK3sUninstall(record)" danger>卸载 K3s</a-menu-item>
@@ -1091,8 +1085,7 @@ onBeforeUnmount(() => {
       </template>
     </a-drawer>
 
-    <HostBandwidthDrawer v-if="bandwidthHost" :key="bandwidthHost.id" :host="bandwidthHost"
-      :disabled="auth.authorizationState !== 'ready' || Boolean(hostLoadError)" @close="bandwidthHostID = ''" @primary="openBandwidth" />
+    <HostBandwidthDrawer v-if="bandwidthOpen && canManageBandwidth" :disabled="auth.authorizationState !== 'ready'" @close="bandwidthOpen = false" />
     <HostProjectsModal v-if="projectHost?.is_active && canAssignProjects" :key="projectHost.id" :host="projectHost"
       :disabled="auth.authorizationState !== 'ready' || Boolean(hostLoadError)" @close="projectHostID = ''" />
     <HostDrawer v-model:open="drawerOpen" :host="editingHost" :clusters="clusters" :can-test="auth.canAny(['cluster.execute'])" @saved="hostSaved" />

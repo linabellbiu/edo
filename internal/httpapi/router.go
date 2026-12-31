@@ -444,6 +444,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	readBandwidth := requirePermission(deps.Access, deps.Logger, access.PermissionClusterRead)
 	manageBandwidth := requirePermission(deps.Access, deps.Logger, access.PermissionClusterUpdate)
 	executeBandwidth := requirePermission(deps.Access, deps.Logger, access.PermissionClusterExecute)
+	protected.GET("/hosts/bandwidth", readBandwidth, manageBandwidth, executeBandwidth, hostAPI.bandwidthHosts)
 	protected.GET("/hosts/:id/bandwidth", readBandwidth, manageBandwidth, executeBandwidth, hostAPI.bandwidth)
 	protected.PUT("/hosts/:id/bandwidth", auditAction(deps.Audits, deps.Logger, "host.bandwidth.update", "host"), readBandwidth, manageBandwidth, executeBandwidth, hostAPI.bandwidth)
 	protected.GET("/hosts/:id/resources", requireAnyPermission(deps.Access, deps.Logger, access.PermissionClusterRead, access.PermissionDeploymentRead), hostAPI.resources)

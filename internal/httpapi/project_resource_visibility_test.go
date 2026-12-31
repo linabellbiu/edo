@@ -140,6 +140,9 @@ func TestProjectResourceAssociationProofRechecksRemovalAndCurrentIdentity(t *tes
 }
 
 func TestProjectResourceRoutesUseDeclaredRootParameters(t *testing.T) {
+	if resource, key, ok := projectResourceRouteFor("/api/v1/hosts/bandwidth"); !ok || resource.kind != "host" || key != "" {
+		t.Fatal("带宽管理目录应遵守主机列表的项目可见范围")
+	}
 	for _, resource := range projectResourceRoutes {
 		listed, parameter, matched := projectResourceRouteFor("/api/v1" + resource.path)
 		if !matched || listed.kind != resource.kind || projectResourceTable(listed.kind) == "" || parameter != "" {

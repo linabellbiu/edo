@@ -87,6 +87,22 @@ func TestBandwidthSSHChecksPinBeforeAuth(t *testing.T) {
 	}
 }
 
+func TestBandwidthNetworkIdentity(t *testing.T) {
+	const identity = bandwidthTestOwner + ":4026532020"
+	for _, action := range []string{"sample", "probe"} {
+		op := bandwidthOperation{Action: action, Interface: "eth0"}
+		got, err := parseBandwidthResult(op, "eth0\t0\t"+identity+"\n")
+		if err != nil || got.Identity != identity {
+			t.Fatalf("未能校验网络身份 %+v %v", got, err)
+		}
+		for _, malformed := range []string{"", bandwidthTestOwner, bandwidthTestOwner + ":0", bandwidthTestOwner + ":1:2", "invalid:123", identity + "\nextra"} {
+			if _, err := parseBandwidthResult(op, "eth0\t0\t"+malformed+"\n"); err == nil {
+				t.Fatalf("接受了无效网络身份 %q", malformed)
+			}
+		}
+	}
+}
+
 // 使用临时目录模拟 sysfs 和 /run。所有 tc 调用在子进程内替换，不触及测试宿主网络。
 func TestBandwidthSSHShapingLifecycle(t *testing.T) {
 	dir := t.TempDir()
@@ -122,11 +138,12 @@ tc() {
   esac
 }
 `
-	script := mock + strings.NewReplacer("/sys/class/net/", "./", "/run", "./run").Replace(bandwidthScript)
+	script := mock + strings.NewReplacer("/sys/class/net/", "./", "/run", "./run", "/proc/", "./proc/").Replace(bandwidthScript)
 	run := func(action, owner, rate string, want int) string {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", script, "edo", action, "", owner, rate, "203.0.113.0/24")
 		cmd.Dir = dir
+		cmd.Env = []string{"PATH=/usr/bin:/bin"}
 		data, err := cmd.CombinedOutput()
 		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != want {
 			t.Fatalf("操作 %s 期望退出码 %d, 实际 %v %s", action, want, err, data)

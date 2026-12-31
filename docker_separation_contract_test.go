@@ -33,6 +33,10 @@ type separationComposeService struct {
 	User        string                                `yaml:"user"`
 	SecurityOpt []string                              `yaml:"security_opt"`
 	CapDrop     []string                              `yaml:"cap_drop"`
+	CapAdd      []string                              `yaml:"cap_add"`
+	Profiles    []string                              `yaml:"profiles"`
+	NetworkMode string                                `yaml:"network_mode"`
+	Privileged  bool                                  `yaml:"privileged"`
 	Tmpfs       []string                              `yaml:"tmpfs"`
 	Healthcheck struct{ Test []string }               `yaml:"healthcheck"`
 }
@@ -154,6 +158,36 @@ func TestProductionComposeSeparatesWebAndAPI(t *testing.T) {
 	}
 }
 
+func TestBandwidthExecutorOnlySharesControlSocket(t *testing.T) {
+	services := separationComposeServices(t, "docker-compose.yml")
+	executor := services["bandwidth-executor"]
+	if !slices.Equal(executor.Profiles, []string{"bandwidth"}) || executor.Image != services["api"].Image ||
+		!slices.Equal(executor.Command, []string{"bandwidth-executor"}) || executor.User != "0:10001" || executor.NetworkMode != "host" ||
+		!slices.Equal(executor.CapDrop, []string{"ALL"}) || !slices.Equal(executor.CapAdd, []string{"NET_ADMIN"}) || executor.Privileged ||
+		!executor.ReadOnly || !slices.Contains(executor.SecurityOpt, "no-new-privileges:true") || len(executor.Ports) != 0 || len(executor.Environment) != 0 ||
+		!slices.Equal(executor.Volumes, []string{"edo-bandwidth:/run/edo-bandwidth"}) {
+		t.Fatal("带宽执行器必须显式启用，仅允许管理网卡，不能挂载应用配置或接收外部请求")
+	}
+	for name, s := range services {
+		if name == "bandwidth-executor" {
+			continue
+		}
+		if slices.Contains(s.CapAdd, "NET_ADMIN") || s.NetworkMode == "host" {
+			t.Fatalf("%s 不能获得宿主网络权限", name)
+		}
+		for _, v := range s.Volumes {
+			if strings.Contains(v, "edo-bandwidth") && (name != "api" || v != "edo-bandwidth:/run/edo-bandwidth:ro") {
+				t.Fatalf("%s 不得写入执行器控制目录", name)
+			}
+		}
+	}
+	for _, file := range []string{"docker-compose.yml", "docker-compose.control.yml"} {
+		if !strings.Contains(separationReadFile(t, file), "edo-bandwidth:/run/edo-bandwidth:ro") {
+			t.Fatalf("%s 未接入只读套接字", file)
+		}
+	}
+}
+
 func TestAPIHealthcheckUsesImageCapabilities(t *testing.T) {
 	probe := separationComposeServices(t, "docker-compose.yml")["api"].Healthcheck.Test
 	if len(probe) != 2 || probe[0] != "CMD-SHELL" || !strings.Contains(separationReadFile(t, "Dockerfile"), "ln -s /app/edo /usr/local/bin/edo") {
@@ -215,8 +249,12 @@ func TestSourceBuildComposeReusesProductionServices(t *testing.T) {
 		t.Fatal("源码编译入口不能重复定义服务")
 	}
 	services := separationComposeServices(t, "deploy/compose.build.yml")
-	if len(services) != 3 {
-		t.Fatal("源码构建只能覆盖 api、migrate 和 web")
+	if len(services) != 4 {
+		t.Fatal("源码构建只能覆盖 api、migrate、web 和复用 API 镜像的可选带宽执行器")
+	}
+	executor := services["bandwidth-executor"]
+	if executor.Image != services["api"].Image || executor.PullPolicy != "never" || executor.Build != nil {
+		t.Fatal("带宽执行器必须复用同一份本地 API 镜像，不能单独构建或拉取")
 	}
 	for _, name := range []string{"api", "migrate", "web"} {
 		service := services[name]

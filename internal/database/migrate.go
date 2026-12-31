@@ -482,6 +482,9 @@ var migrations = []migration{
 	{version: "202612310102", up: func(tx *gorm.DB) error {
 		return tx.AutoMigrate(&model.HostBandwidthPolicy{}, &model.HostBandwidthBinding{})
 	}},
+	{version: "202612310103", up: func(tx *gorm.DB) error {
+		return tx.AutoMigrate(&model.HostBandwidthBinding{})
+	}},
 }
 
 func migrateDomainCertificates(tx *gorm.DB) error {

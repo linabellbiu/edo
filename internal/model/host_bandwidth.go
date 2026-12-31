@@ -22,4 +22,6 @@ type HostBandwidthBinding struct {
 	HostID      string `gorm:"type:varchar(36);not null;uniqueIndex"`
 	PrimaryID   string `gorm:"type:varchar(36);not null;index"`
 	Fingerprint string `gorm:"type:varchar(128);not null;uniqueIndex"`
+	// 可选的 Linux 启动与网络命名空间标识，防止同一出口通过不同连接参与多份策略。
+	NetworkIdentity *string `gorm:"type:varchar(80);uniqueIndex"`
 }

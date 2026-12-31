@@ -34,44 +34,55 @@ type bandwidthOperation struct {
 type bandwidthResult struct {
 	Interface string
 	Bytes     uint64
+	Identity  string
 }
 
 func validBandwidthDevice(name string) bool {
 	return name != "lo" && bandwidthDevice.MatchString(name)
 }
 
-// 仅允许固定操作和经校验的结构化参数。脚本不从标准输入读取命令，避免免密或
-// sudo 凭据缓存命中时把未消费的密码当作脚本。采样永远以登录用户身份执行。
-func (op bandwidthOperation) command(username string, bundle sshclient.Bundle) (string, io.Reader, error) {
+// SSH、宿主执行器和调用端共用参数校验，执行器绝不接收脚本、路径或命令行。
+func (op bandwidthOperation) arguments() ([]string, error) {
 	switch op.Action {
 	case "probe", "sample":
 	case "apply", "remove":
-		if op.Interface == "" || (op.Action == "apply" && op.Kbps <= 0) {
-			return "", nil, errBandwidthPrerequisite
+		if op.Interface == "" || (op.Action == "apply" && op.Kbps < bandwidthMinKbps) {
+			return nil, errBandwidthPrerequisite
 		}
 	default:
-		return "", nil, errBandwidthPrerequisite
+		return nil, errBandwidthPrerequisite
 	}
-	if op.Interface != "" && !validBandwidthDevice(op.Interface) {
-		return "", nil, errBandwidthPrerequisite
+	if op.Kbps < 0 || op.Kbps > 100_000_000 || len(op.ExcludeCIDRs) > 16 || (op.Interface != "" && !validBandwidthDevice(op.Interface)) {
+		return nil, errBandwidthPrerequisite
+	}
+	if op.Action != "sample" || op.Owner != "" {
+		id, err := uuid.Parse(op.Owner)
+		if err != nil || id == uuid.Nil || id.String() != op.Owner {
+			return nil, errBandwidthPrerequisite
+		}
 	}
 	if op.Action == "sample" {
 		op.Owner = ""
-	} else {
-		id, err := uuid.Parse(op.Owner)
-		if err != nil || id == uuid.Nil || id.String() != op.Owner {
-			return "", nil, errBandwidthPrerequisite
-		}
 	}
-	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 	args := []string{op.Action, op.Interface, op.Owner, strconv.Itoa(op.Kbps)}
 	for _, cidr := range op.ExcludeCIDRs {
 		prefix, err := netip.ParsePrefix(cidr)
-		if err != nil || prefix.Bits() == 0 || prefix.Addr().Is4In6() {
-			return "", nil, errBandwidthPrerequisite
+		if err != nil || prefix.Bits() == 0 || prefix.Addr().Is4In6() || prefix != prefix.Masked() {
+			return nil, errBandwidthPrerequisite
 		}
-		args = append(args, prefix.Masked().String())
+		args = append(args, prefix.String())
 	}
+	return args, nil
+}
+
+// 脚本不从标准输入读取命令，避免免密或 sudo 凭据缓存命中时把未消费的密码
+// 当作脚本。采样永远以登录用户身份执行。
+func (op bandwidthOperation) command(username string, bundle sshclient.Bundle) (string, io.Reader, error) {
+	args, err := op.arguments()
+	if err != nil {
+		return "", nil, err
+	}
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 	for i := range args {
 		args[i] = quote(args[i])
 	}
@@ -93,13 +104,38 @@ func (op bandwidthOperation) command(username string, bundle sshclient.Bundle) (
 }
 
 func parseBandwidthResult(op bandwidthOperation, output string) (bandwidthResult, error) {
-	name, count, ok := strings.Cut(strings.TrimSuffix(output, "\n"), "\t")
+	name, rest, ok := strings.Cut(strings.TrimSuffix(output, "\n"), "\t")
+	count, identity, hasIdentity := strings.Cut(rest, "\t")
 	n, err := strconv.ParseUint(count, 10, 64)
-	if !ok || !strings.HasSuffix(output, "\n") || !validBandwidthDevice(name) ||
-		(op.Interface != "" && name != op.Interface) || err != nil || (op.Action != "sample" && n != 0) {
+	result := bandwidthResult{Interface: name, Bytes: n, Identity: identity}
+	if !ok || !strings.HasSuffix(output, "\n") || err != nil || (hasIdentity && identity == "") || !result.validFor(op) {
 		return bandwidthResult{}, errBandwidthPrerequisite
 	}
-	return bandwidthResult{Interface: name, Bytes: n}, nil
+	return result, nil
+}
+
+func (result bandwidthResult) validFor(op bandwidthOperation) bool {
+	if !validBandwidthDevice(result.Interface) || (op.Interface != "" && result.Interface != op.Interface) || (op.Action != "sample" && result.Bytes != 0) {
+		return false
+	}
+	if result.Identity == "" {
+		return true
+	}
+	boot, inode, ok := strings.Cut(result.Identity, ":")
+	id, parseErr := uuid.Parse(boot)
+	ns, err := strconv.ParseUint(inode, 10, 64)
+	return (op.Action == "sample" || op.Action == "probe") && ok && parseErr == nil && id != uuid.Nil && id.String() == boot && err == nil && ns > 0 && strconv.FormatUint(ns, 10) == inode
+}
+
+func bandwidthExitError(code int) error {
+	switch code {
+	case 42:
+		return fmt.Errorf("%w（退出码 %d）", errBandwidthConflict, code)
+	case 1, 43, 126, 127:
+		return fmt.Errorf("%w（退出码 %d）", errBandwidthPrerequisite, code)
+	default:
+		return fmt.Errorf("限速操作未完成（退出码 %d）", code)
+	}
 }
 
 // runBandwidthSSH 只接受业务层已复核过范围、启用状态和 SSH 能力的目标。
@@ -144,14 +180,7 @@ func (s *Service) runBandwidthSSH(ctx context.Context, h model.Host, op bandwidt
 	}
 	if err != nil {
 		if status, ok := errors.AsType[*ssh.ExitError](err); ok {
-			switch code := status.ExitStatus(); code {
-			case 42:
-				return bandwidthResult{}, fmt.Errorf("%w（退出码 %d）", errBandwidthConflict, code)
-			case 1, 43, 126, 127:
-				return bandwidthResult{}, fmt.Errorf("%w（退出码 %d）", errBandwidthPrerequisite, code)
-			default:
-				return bandwidthResult{}, fmt.Errorf("限速操作未完成（退出码 %d）", code)
-			}
+			return bandwidthResult{}, bandwidthExitError(status.ExitStatus())
 		}
 		return bandwidthResult{}, err
 	}
