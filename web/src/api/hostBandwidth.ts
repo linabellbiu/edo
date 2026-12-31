@@ -47,6 +47,7 @@ export interface BandwidthPool {
   state: string
   message: string
   legacy?: boolean
+  has_unassigned_share?: boolean
   sampled_at?: string | null
 }
 

@@ -93,8 +93,15 @@ type bandwidthRecord struct {
 	BandwidthView
 	PoolName   string            `json:"pool_name,omitempty"`
 	Counters   map[string]uint64 `json:"counters,omitempty"`
+	Unassigned bandwidthShare    `json:"unassigned,omitzero"`
 	Bytes      uint64
 	VerifiedAt *time.Time
+}
+
+// 移除时只记录不再分配的基础额度和权重，不保留已移除主机的身份或采样计数。
+type bandwidthShare struct {
+	FixedKbps  int   `json:"fixed_kbps"`
+	WeightKbps int64 `json:"weight_kbps"`
 }
 
 func (p *BandwidthInput) normalize(primary string) error {

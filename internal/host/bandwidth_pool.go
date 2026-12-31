@@ -42,17 +42,18 @@ func (p BandwidthInput) isPool() bool {
 }
 
 type BandwidthPool struct {
-	ID           string                `json:"id"`
-	Name         string                `json:"name"`
-	Version      string                `json:"version"`
-	Mode         string                `json:"mode"`
-	TotalMbps    int                   `json:"total_mbps"`
-	ExcludeCIDRs []string              `json:"exclude_cidrs"`
-	Members      []BandwidthPoolMember `json:"members"`
-	State        string                `json:"state"`
-	Message      string                `json:"message"`
-	Legacy       bool                  `json:"legacy,omitempty"`
-	SampledAt    *time.Time            `json:"sampled_at,omitempty"`
+	ID                 string                `json:"id"`
+	Name               string                `json:"name"`
+	Version            string                `json:"version"`
+	Mode               string                `json:"mode"`
+	TotalMbps          int                   `json:"total_mbps"`
+	ExcludeCIDRs       []string              `json:"exclude_cidrs"`
+	Members            []BandwidthPoolMember `json:"members"`
+	State              string                `json:"state"`
+	Message            string                `json:"message"`
+	Legacy             bool                  `json:"legacy,omitempty"`
+	HasUnassignedShare bool                  `json:"has_unassigned_share,omitempty"`
+	SampledAt          *time.Time            `json:"sampled_at,omitempty"`
 }
 
 type BandwidthPoolMember struct {
@@ -70,6 +71,7 @@ type BandwidthMembership struct {
 
 func (p *bandwidthRecord) poolView(hosts map[string]model.Host) *BandwidthPool {
 	v := &BandwidthPool{SampledAt: p.SampledAt, ID: p.PrimaryID, Name: p.PoolName, Version: p.Version, Mode: p.Mode, TotalMbps: p.TotalMbps, State: p.State, Message: p.Message, ExcludeCIDRs: p.ExcludeCIDRs, Members: []BandwidthPoolMember{}}
+	v.HasUnassignedShare = p.Unassigned != (bandwidthShare{})
 	if v.ExcludeCIDRs == nil {
 		v.ExcludeCIDRs = []string{}
 	}
@@ -284,7 +286,7 @@ func (s *Service) mutatePool(ctx context.Context, actor, id string, change poolM
 			return err
 		}
 		// 沿用原调度时间和优先主机计数，避免短时间重复采样导致整组临时降速。
-		if change.membership != nil && p.Mode == poolDynamic && p.State == "active" {
+		if change.membership != nil && change.membership.Action == "add" && p.Mode == poolDynamic && p.State == "active" {
 			p.State, p.Message = "pending", "将在下次采样时分配带宽"
 		}
 		p.Version = uuid.NewString()
@@ -347,9 +349,32 @@ func (s *Service) addPoolMembers(ctx context.Context, tx *gorm.DB, row model.Hos
 		return err
 	}
 	if p.Enabled {
+		p.Unassigned = bandwidthShare{}
 		return s.probePool(ctx, tx, row, hosts, &previous, &p.BandwidthInput)
 	}
 	return nil
+}
+
+func (p *bandwidthRecord) dynamicCap(m BandwidthMember) int {
+	if m.MaxMbps == 0 {
+		return p.TotalMbps
+	}
+	return m.MaxMbps
+}
+
+func (p *bandwidthRecord) retainShare(m BandwidthMember) {
+	if m.Priority {
+		if m.SampledKbps != nil {
+			p.Unassigned.FixedKbps = min(p.Unassigned.FixedKbps+min(*m.SampledKbps, p.TotalMbps*1000), p.TotalMbps*1000)
+		}
+		return
+	}
+	// 刚添加便移除、尚未参与分配的主机没有份额。
+	if m.State == "pending" && m.AppliedKbps == 0 {
+		return
+	}
+	p.Unassigned.FixedKbps += bandwidthMinKbps
+	p.Unassigned.WeightKbps += int64(p.dynamicCap(m)*1000 - bandwidthMinKbps)
 }
 
 func (p *bandwidthRecord) removePoolMembers(tx *gorm.DB, row *model.HostBandwidthPolicy, hosts map[string]model.Host, ids []string) ([]BandwidthMember, error) {
@@ -379,6 +404,9 @@ func (p *bandwidthRecord) removePoolMembers(tx *gorm.DB, row *model.HostBandwidt
 		}
 		if p.Enabled && !m.Priority && m.State != "disabled" {
 			revoke = append(revoke, m)
+		}
+		if p.Enabled && p.Mode == poolDynamic {
+			p.retainShare(m)
 		}
 		delete(p.Counters, m.HostID)
 		return true

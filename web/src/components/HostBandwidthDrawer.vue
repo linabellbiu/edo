@@ -117,7 +117,7 @@ const removalEffect = computed(() => {
   const rest = snapshot.value.members.filter(m => !ids.has(m.host_id))
   if (dynamic.value && rest.some(m => !m.priority) && !rest.some(m => m.priority)) return 'lastPriority'
   if (!rest.some(m => dynamic.value ? !m.priority : m.max_mbps > 0)) return 'lastLimit'
-  return dynamic.value ? 'redistribute' : 'keepLimits'
+  return dynamic.value ? 'keepShares' : 'keepLimits'
 })
 const expanded = ref('')
 function toggleBatch() {
@@ -560,7 +560,7 @@ function rate(row?: BandwidthMember) {
                 <strong>{{ text('mode') }}</strong>
                 <a-segmented data-kit-id="host-bandwidth-mode" :value="draft.mode" :options="modes" :disabled="topologyLocked" @change="changeMode" />
               </div>
-              <small>{{ text('hint.' + draft.mode) }}</small>
+              <small>{{ text(dynamic && snapshot.has_unassigned_share ? 'retainedShares' : 'hint.' + draft.mode) }}</small>
             </div>
             <small v-if="reducedDefaults">{{ text('reducedDefaults') }}</small>
           </template>

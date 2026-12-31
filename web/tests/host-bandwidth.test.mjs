@@ -475,6 +475,23 @@ test('追加到第二页后直接展示新主机', async t => {
   assert.deepEqual(s.page.value.map(m => m.host_id), ['new'])
 })
 
+test('动态移除只提交目标主机并提示保留原比例，后续显示服务端确认的未分配状态', async t => {
+  const row = seed(3, { mode: 'dynamic', state: 'active' })
+  row.members[0].priority = true
+  const h = setup(t, { pools: [row] })
+  const s = h.state
+  await settle()
+  s.removeHost('h-2')
+  assert.match((await renderDrawer(h)).text, /hostBandwidth.keepShares/)
+  await s.submit('remove')
+  assert.deepEqual(h.writes.map(w => w.body), [{ version: 'v1', action: 'remove', host_ids: ['h-2'] }])
+  h.pools[0] = { ...vue.toRaw(s.snapshot.value), has_unassigned_share: true }
+  h.update()
+  await settle()
+  assert.match((await renderDrawer(h)).text, /hostBandwidth.retainedShares/)
+  assert.equal(s.modified.value, false)
+})
+
 test('动态模式防止误移除唯一优先主机，移除最后一台普通主机提示自动恢复不限速', async t => {
   const row = seed(2, { mode: 'dynamic', state: 'active' })
   row.members[0].priority = true

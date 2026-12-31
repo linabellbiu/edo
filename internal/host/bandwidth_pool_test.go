@@ -252,18 +252,104 @@ func TestBandwidthPoolAddToActiveDynamic(t *testing.T) {
 	}
 	remove.HostIDs = []string{"other-b"}
 	p, err = f.s.ChangeBandwidthMembers(f.ctx, f.actor.ID, p.ID, remove)
-	if err != nil || !slices.Equal(f.calls, []string{"remove/other-b"}) || p.Mode != poolDynamic {
+	if err != nil || !slices.Equal(f.calls, []string{"remove/other-b"}) || p.Mode != poolDynamic || p.State != "active" || !p.HasUnassignedShare {
 		t.Fatal("不能影响其他成员的限速", p, err, f.calls)
 	}
+	f.calls = nil
 	advanceSample()
 	p = f.poolStep(t, p.ID)
-	if p.State != "active" || p.Members[1].AppliedKbps != 20000 {
-		t.Fatal("移除后重新分配余量", p)
+	if p.State != "active" || p.Members[1].AppliedKbps != 10000 || !slices.Equal(f.calls, []string{"sample/primary"}) {
+		t.Fatal("移除后仅采样，不能把空出的份额分给其余主机", p, f.calls)
 	}
 	remove.HostIDs, remove.Version = []string{"other-a"}, p.Version
 	p, err = f.s.ChangeBandwidthMembers(f.ctx, f.actor.ID, p.ID, remove)
-	if err != nil || p.Mode != poolNone || p.State != "disabled" || len(p.Members) != 1 || p.Members[0].Priority || p.SampledAt != nil {
+	if err != nil || p.Mode != poolNone || p.State != "disabled" || len(p.Members) != 1 || p.Members[0].Priority || p.SampledAt != nil || p.HasUnassignedShare {
 		t.Fatal("移除最后一台参与分配的主机后应恢复不限速", p, err)
+	}
+}
+
+func TestBandwidthPoolRemovalKeepsSharesAcrossSamples(t *testing.T) {
+	f := newBandwidthFixture(t)
+	p := f.pool(t, "primary", "other-a", "other-b", "spare")
+	p.Mode, p.Members[0].Priority = poolDynamic, true
+	p.Members[2].MaxMbps, p.Members[3].MaxMbps = 8, 4
+	if _, err := f.s.SaveBandwidthPool(f.ctx, f.actor.ID, p.ID, *p); err != nil {
+		t.Fatal(err)
+	}
+	f.poolStep(t, p.ID)
+	step := func() *BandwidthPool {
+		t.Helper()
+		if err := f.db.Exec("UPDATE host_bandwidth_policies SET data=jsonb_set(data,'{sampled_at}',to_jsonb(now()-interval '5 seconds')) WHERE uuid=?", p.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		return f.poolStep(t, p.ID)
+	}
+	p = step()
+	original := p.Members[1].AppliedKbps
+	if original <= 100 || original >= 20000 {
+		t.Fatal("初始带宽应按不同上限分配", p)
+	}
+	f.calls = nil
+	p, err := f.s.ChangeBandwidthMembers(f.ctx, f.actor.ID, p.ID, BandwidthMembership{
+		Action: "remove", Version: p.Version, HostIDs: []string{"other-b", "spare"},
+	})
+	if err != nil || len(p.Members) != 2 || !p.HasUnassignedShare || p.Members[1].AppliedKbps != original {
+		t.Fatal(p, err)
+	}
+	p.Name = "共享线路改名"
+	if _, err := f.s.SaveBandwidthPool(f.ctx, f.actor.ID, p.ID, *p); err != nil {
+		t.Fatal(err)
+	}
+	f.s = &Service{db: f.db, bandwidthRun: f.s.bandwidthRun}
+	for range 2 {
+		p = step()
+		if p.Name != "共享线路改名" || p.Members[1].MaxMbps != 0 || p.Members[1].AppliedKbps != original || slices.Contains(f.calls, "apply/other-a") {
+			t.Fatal("批量移除、改名及服务重启不能引起提速", p, f.calls)
+		}
+	}
+	p.Members[1].MaxMbps = 18
+	if _, err := f.s.SaveBandwidthPool(f.ctx, f.actor.ID, p.ID, *p); err != nil {
+		t.Fatal(err)
+	}
+	if p = step(); p.HasUnassignedShare || p.Members[1].AppliedKbps != 18000 {
+		t.Fatal("明确修改配额后按当前成员计算", p)
+	}
+}
+
+func TestBandwidthPoolRemovalKeepsDynamicRatio(t *testing.T) {
+	p := bandwidthRecord{}
+	p.TotalMbps, p.PrimaryKbps = 20, new(8000)
+	p.Members = []BandwidthMember{{MaxMbps: 20}}
+	p.retainShare(BandwidthMember{State: "active", AppliedKbps: 6000})
+	if got := p.limits()[0]; got != 6000 {
+		t.Fatalf("移除普通主机后应保持原来的 6 Mbps，实际 %d Kbps", got)
+	}
+	p.retainShare(BandwidthMember{Priority: true, SampledKbps: new(3000)})
+	p.PrimaryKbps = new(5000)
+	if got := p.limits()[0]; got != 6000 {
+		t.Fatalf("移除优先主机后不能释放其份额，实际 %d Kbps", got)
+	}
+	p.PrimaryKbps = new(7000)
+	if got := p.limits()[0]; got != 5000 {
+		t.Fatalf("在组优先主机流量变化时应按原比例调节，实际 %d Kbps", got)
+	}
+}
+
+func TestBandwidthPoolRemoveBeforeFirstAllocation(t *testing.T) {
+	f := newBandwidthFixture(t)
+	p := f.pool(t, "primary", "other-a")
+	p.Mode, p.Members[0].Priority = poolDynamic, true
+	p, err := f.s.SaveBandwidthPool(f.ctx, f.actor.ID, p.ID, *p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err = f.s.ChangeBandwidthMembers(f.ctx, f.actor.ID, p.ID, BandwidthMembership{Action: "add", Version: p.Version, HostIDs: []string{"other-b"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err = f.s.ChangeBandwidthMembers(f.ctx, f.actor.ID, p.ID, BandwidthMembership{Action: "remove", Version: p.Version, HostIDs: []string{"other-b"}})
+	if err != nil || p.HasUnassignedShare {
+		t.Fatal("没有参与过分配的主机不能占用带宽", p, err)
 	}
 }
 

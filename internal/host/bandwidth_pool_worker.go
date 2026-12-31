@@ -39,6 +39,16 @@ func (s *Service) editPool(ctx context.Context, tx *gorm.DB, row *model.HostBand
 		if err = s.probePool(ctx, tx, *row, hosts, p, &next); err != nil {
 			return err
 		}
+		if p.Enabled && p.Mode == poolDynamic && p.TotalMbps == next.TotalMbps &&
+			slices.EqualFunc(p.Members, next.Members, func(a, b BandwidthMember) bool { return a.MaxMbps == b.MaxMbps }) {
+			// 沿用原有成员顺序，网卡和优先角色已校验。改名或重试不重分移出的份额。
+			if p.State != "degraded" {
+				p.PoolName = name
+				return nil
+			}
+		} else {
+			p.Unassigned = bandwidthShare{}
+		}
 		row.NextCheck = new(time.Now().UTC())
 		p.State, p.Message = "pending", "正在应用限速"
 		if !p.Enabled || next.Mode != poolManual {
@@ -204,6 +214,7 @@ func (s *Service) probePool(ctx context.Context, tx *gorm.DB, row model.HostBand
 
 func (p *bandwidthRecord) finishPoolRemoval(tx *gorm.DB) error {
 	p.Mode, p.Enabled, p.State, p.Message = poolNone, false, "disabled", ""
+	p.Unassigned = bandwidthShare{}
 	p.Counters, p.PrimaryKbps, p.SampledAt, p.VerifiedAt, p.Bytes = nil, nil, nil, nil, 0
 	for i := range p.Members {
 		m := &p.Members[i]
@@ -219,16 +230,14 @@ func (s *Service) adjustPool(ctx context.Context, hosts map[string]model.Host, o
 	if p.Mode == poolDynamic && p.Enabled {
 		s.samplePriorities(ctx, hosts, p)
 		// 从同一份总量中扣除所有优先主机的实测用量，余量按上限分摊。
-		budget := bandwidthRecord{}
+		budget := bandwidthRecord{Unassigned: p.Unassigned}
 		budget.TotalMbps, budget.PrimaryKbps = p.TotalMbps, p.PrimaryKbps
 		var indices []int
 		for i, m := range p.Members {
 			if m.Priority {
 				continue
 			}
-			if m.MaxMbps == 0 {
-				m.MaxMbps = p.TotalMbps
-			}
+			m.MaxMbps = p.dynamicCap(m)
 			budget.Members = append(budget.Members, m)
 			indices = append(indices, i)
 		}
