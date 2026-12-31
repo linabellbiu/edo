@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -272,56 +273,48 @@ func (s *Service) adjustBandwidth(ctx context.Context, hosts map[string]model.Ho
 
 func (s *Service) applyBandwidthMembers(ctx context.Context, hosts map[string]model.Host, owner string, p *bandwidthRecord, rates []int) {
 	verify := p.VerifiedAt == nil || time.Since(*p.VerifiedAt) >= 30*time.Second
-	// 先完成降速和状态核对，有副机无法确认时不再放宽其他机器。
-	failed := false
-	for _, increase := range []bool{false, true} {
-		var wg sync.WaitGroup
-		slots := make(chan struct{}, 12)
-		for i := range p.Members {
+	// 手动上限互相独立。只有共享余量的策略需要先确认降速，再放宽其他主机。
+	var updates, increases []int
+	for i, m := range p.Members {
+		if m.Priority || (m.State == "disabled" && (!p.Enabled || p.Mode == poolManual && m.MaxMbps == 0)) {
+			continue
+		}
+		if p.Enabled && !verify && m.State == "active" && m.AppliedKbps == rates[i] {
+			continue
+		}
+		if p.Enabled && p.Mode != poolManual && m.AppliedKbps != 0 && rates[i] > m.AppliedKbps {
+			increases = append(increases, i)
+		} else {
+			updates = append(updates, i)
+		}
+	}
+	apply := func(indices []int) bool {
+		forPoolMembers(len(indices), func(j int) {
+			i := indices[j]
 			m := &p.Members[i]
-			if m.Priority || (p.Mode == poolManual && m.MaxMbps == 0 && m.State == "disabled") {
-				continue
+			op := bandwidthOperation{Action: "apply", Owner: owner, Interface: m.Interface, Kbps: rates[i], ExcludeCIDRs: p.ExcludeCIDRs}
+			if !p.Enabled || rates[i] == 0 {
+				op.Action = "remove"
 			}
-			if !p.Enabled {
-				if increase || m.State == "disabled" {
-					continue
-				}
-			} else {
-				if (m.AppliedKbps != 0 && rates[i] > m.AppliedKbps) != increase {
-					continue
-				}
-				if failed {
-					m.Message = "等待其他主机恢复后再提高上限"
-					continue
-				}
-				if !verify && m.State == "active" && m.AppliedKbps == rates[i] {
-					continue
-				}
+			_, err := s.bandwidthRemote(ctx, hosts[m.HostID], op)
+			switch {
+			case err != nil:
+				m.State, m.Message = "degraded", bandwidthProblem(err)
+			case op.Action == "remove":
+				m.State, m.Message, m.AppliedKbps = "disabled", "", 0
+			default:
+				m.State, m.Message, m.AppliedKbps = "active", "", rates[i]
 			}
-			slots <- struct{}{}
-			wg.Go(func() {
-				defer func() { <-slots }()
-				op := bandwidthOperation{Action: "apply", Owner: owner, Interface: m.Interface, Kbps: rates[i], ExcludeCIDRs: p.ExcludeCIDRs}
-				if !p.Enabled || rates[i] == 0 {
-					op.Action = "remove"
-				}
-				_, err := s.bandwidthRemote(ctx, hosts[m.HostID], op)
-				switch {
-				case err != nil:
-					m.State, m.Message = "degraded", bandwidthProblem(err)
-				case !p.Enabled || rates[i] == 0:
-					m.State, m.Message, m.AppliedKbps = "disabled", "", 0
-				default:
-					m.State, m.Message, m.AppliedKbps = "active", "", rates[i]
-				}
-			})
+		})
+		return slices.ContainsFunc(indices, func(i int) bool { return p.Members[i].State == "degraded" })
+	}
+	failed := apply(updates)
+	if failed {
+		for _, i := range increases {
+			p.Members[i].Message = "等待其他主机恢复后再提高上限"
 		}
-		wg.Wait()
-		for i, m := range p.Members {
-			if !m.Priority && m.State == "degraded" && (increase || !p.Enabled || m.AppliedKbps == 0 || rates[i] <= m.AppliedKbps) {
-				failed = true
-			}
-		}
+	} else if len(increases) > 0 {
+		failed = apply(increases)
 	}
 	if !p.Enabled {
 		if failed {
@@ -330,9 +323,13 @@ func (s *Service) applyBandwidthMembers(ctx context.Context, hosts map[string]mo
 		}
 		p.State, p.Message = "disabled", ""
 		p.PrimaryKbps, p.SampledAt, p.VerifiedAt, p.Bytes = nil, nil, nil, 0
-	} else if failed {
+		return
+	}
+	if failed {
 		p.State, p.Message = "degraded", "部分限速未确认，请检查对应主机状态"
-	} else if verify {
+	}
+	// 手动模式按主机状态重试，正常主机仍按原周期核验。
+	if verify && (!failed || p.Mode == poolManual) {
 		p.VerifiedAt = new(time.Now().UTC())
 	}
 }

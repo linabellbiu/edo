@@ -19,18 +19,21 @@ const counts = computed(() => {
     { key: dynamic ? 'others' : 'capped', count: members.length - first },
   ].filter(group => group.count)
 })
-const priorityUsage = computed(() => {
+const activeDynamic = computed(() => {
   const { pool, snapshot } = props
-  if (pool.id !== snapshot.id || pool.version !== snapshot.version || pool.mode !== 'dynamic' || snapshot.mode !== 'dynamic' || snapshot.state !== 'active') return
-  const priority = snapshot.members.filter(m => m.priority)
+  return pool.id === snapshot.id && pool.version === snapshot.version &&
+    pool.mode === 'dynamic' && snapshot.mode === 'dynamic' && snapshot.state === 'active'
+})
+const priorityUsage = computed(() => {
+  if (!activeDynamic.value) return
+  const priority = props.snapshot.members.filter(m => m.priority)
   if (priority.length && priority.every(m => m.sampled_kbps != null)) {
     return priority.reduce((sum, m) => sum + (m.sampled_kbps ?? 0), 0) / 1000
   }
 })
 const applied = computed(() => {
-  const { pool, snapshot } = props
-  if (pool.id !== snapshot.id || pool.version !== snapshot.version || pool.mode !== snapshot.mode || snapshot.mode === 'none' || snapshot.state !== 'active') return
-  const hosts = snapshot.members.filter(m => snapshot.mode === 'dynamic' ? !m.priority : m.max_mbps > 0)
+  if (!activeDynamic.value) return
+  const hosts = props.snapshot.members.filter(m => !m.priority)
   if (hosts.length && hosts.every(m => m.state === 'active' && m.applied_kbps > 0)) {
     return hosts.reduce((sum, m) => sum + m.applied_kbps, 0) / 1000
   }

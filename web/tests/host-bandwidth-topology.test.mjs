@@ -51,6 +51,15 @@ test('动态拓扑展示优先主机和共享剩余带宽的分组，实际下�
   assert.match(await render(props, 'en'), /Priority hosts 2 hosts/)
 })
 
+test('手动限速不把多台主机的独立上限相加显示为出口速率', async () => {
+  const { pool } = fixture()
+  pool.mode = 'manual'
+  pool.members = [20, 3, 5, 3].map((cap, i) => ({ name: '主机' + i, max_mbps: cap, applied_kbps: cap * 1000, state: 'active' }))
+  const graph = await render({ pool, snapshot: structuredClone(pool) })
+  assert.match(graph, /公网出口 20 Mbps 关联主机 4 台 限速主机 4 台/)
+  assert.doesNotMatch(graph, /已下发合计|31 Mbps/)
+})
+
 test('未确认下发、清理和版本冲突不误报合计', async () => {
   for (const changes of [{ state: 'degraded' }, { state: 'removing' }, { version: 'v2' }, { id: 'b' }]) {
     const props = fixture()

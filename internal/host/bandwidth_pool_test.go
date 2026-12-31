@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -163,6 +164,115 @@ func TestBandwidthPoolManualOnlySelectedHosts(t *testing.T) {
 	}
 	if err = protectBandwidthHost(f.db, "other-b"); !errors.Is(err, ErrBandwidthOccupied) {
 		t.Fatal("停用不应丢失关联")
+	}
+}
+
+func TestBandwidthPoolManualIndependentCaps(t *testing.T) {
+	f := newBandwidthFixture(t)
+	const a, b, c, d = "primary", "other-a", "other-b", "spare"
+	p := f.pool(t, a, b, c)
+	applied := map[string]string{}
+	f.s.bandwidthRun = func(_ context.Context, h model.Host, op bandwidthOperation) (bandwidthResult, error) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		args, err := op.arguments()
+		if err != nil {
+			return bandwidthResult{}, err
+		}
+		f.calls = append(f.calls, op.Action+"/"+h.ID)
+		switch op.Action {
+		case "probe":
+		case "apply":
+			applied[h.ID] = args[3]
+		default:
+			t.Errorf("手动限速不应执行 %s", op.Action)
+		}
+		return bandwidthResult{Interface: "eth0", Identity: h.ID}, nil
+	}
+	p.Mode = poolManual
+	p.Members[0].MaxMbps, p.Members[1].MaxMbps, p.Members[2].MaxMbps = 20, 3, 5
+	if _, err := f.s.SaveBandwidthPool(f.ctx, f.actor.ID, p.ID, *p); err != nil {
+		t.Fatal(err)
+	}
+	p = f.poolStep(t, p.ID)
+	want := map[string]string{a: "20000", b: "3000", c: "5000"}
+	if p.TotalMbps != 20 || p.State != "active" || !maps.Equal(applied, want) {
+		t.Fatal("不能按总带宽折算各台上限", p, applied)
+	}
+	f.calls = nil
+	p, err := f.s.ChangeBandwidthMembers(f.ctx, f.actor.ID, p.ID, BandwidthMembership{Action: "add", Version: p.Version, HostIDs: []string{d}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Members[3].MaxMbps = 3
+	if _, err = f.s.SaveBandwidthPool(f.ctx, f.actor.ID, p.ID, *p); err != nil {
+		t.Fatal(err)
+	}
+	p = f.poolStep(t, p.ID)
+	want[d] = "3000"
+	if p.State != "active" || !maps.Equal(applied, want) || !slices.Equal(f.calls, []string{"probe/" + d, "apply/" + d}) {
+		t.Fatal("只应新增 D 的限速", p, applied, f.calls)
+	}
+	for _, m := range p.Members {
+		if m.State != "active" || m.AppliedKbps != m.MaxMbps*1000 || fmt.Sprint(m.AppliedKbps) != want[m.HostID] {
+			t.Fatal("保存上限与实际下发不符", m)
+		}
+	}
+}
+
+func TestBandwidthManualFailureDoesNotBlockOtherHosts(t *testing.T) {
+	f := newBandwidthFixture(t)
+	p := f.pool(t, "other-a", "other-b")
+	p.Mode, p.Members[0].MaxMbps, p.Members[1].MaxMbps = poolManual, 20, 3
+	if _, err := f.s.SaveBandwidthPool(f.ctx, f.actor.ID, p.ID, *p); err != nil {
+		t.Fatal(err)
+	}
+	p = f.poolStep(t, p.ID)
+	p.Members[0].MaxMbps, p.Members[1].MaxMbps = 5, 20
+	if _, err := f.s.SaveBandwidthPool(f.ctx, f.actor.ID, p.ID, *p); err != nil {
+		t.Fatal(err)
+	}
+	f.fail = "apply/other-a"
+	p = f.poolStep(t, p.ID)
+	if p.State != "degraded" || p.Members[0].State != "degraded" || p.Members[0].AppliedKbps != 20000 ||
+		p.Members[1].State != "active" || p.Members[1].AppliedKbps != 20000 {
+		t.Fatal("A 降速失败时 B 仍应独立提高上限", p)
+	}
+	f.fail, f.calls = "", nil
+	p = f.poolStep(t, p.ID)
+	if p.State != "active" || p.Members[0].AppliedKbps != 5000 || !slices.Equal(f.calls, []string{"apply/other-a"}) {
+		t.Fatal("只应重试 A", p, f.calls)
+	}
+}
+
+func TestBandwidthManualRetryAfterVerification(t *testing.T) {
+	f := newBandwidthFixture(t)
+	hosts := map[string]model.Host{"other-a": {ID: "other-a"}, "other-b": {ID: "other-b"}}
+	p := bandwidthRecord{}
+	p.Mode, p.Enabled = poolManual, true
+	p.Members = []BandwidthMember{{HostID: "other-a", MaxMbps: 20}, {HostID: "other-b", MaxMbps: 3}}
+	f.fail = "apply/other-a"
+	f.s.adjustPool(f.ctx, hosts, bandwidthTestOwner, &p)
+	if p.State != "degraded" || p.Members[1].AppliedKbps != 3000 {
+		t.Fatal("首次下发须保留成功主机状态", p)
+	}
+	f.fail, f.calls = "", nil
+	f.s.adjustPool(f.ctx, hosts, bandwidthTestOwner, &p)
+	if p.State != "active" || !slices.Equal(f.calls, []string{"apply/other-a"}) {
+		t.Fatal("复核周期内不应重复下发成功主机", p, f.calls)
+	}
+}
+
+func TestBandwidthDynamicFailedDecreaseStillBlocksIncrease(t *testing.T) {
+	f := newBandwidthFixture(t)
+	hosts := map[string]model.Host{"other-a": {ID: "other-a"}, "other-b": {ID: "other-b"}}
+	p := bandwidthRecord{}
+	p.Mode, p.Enabled = poolDynamic, true
+	p.Members = []BandwidthMember{{HostID: "other-a", AppliedKbps: 15000}, {HostID: "other-b", AppliedKbps: 5000}}
+	f.fail = "apply/other-a"
+	f.s.applyBandwidthMembers(f.ctx, hosts, bandwidthTestOwner, &p, []int{5000, 15000})
+	if p.State != "degraded" || p.Members[1].AppliedKbps != 5000 || !slices.Equal(f.calls, []string{"apply/other-a"}) {
+		t.Fatal("共享余量时必须先确认降速再提速", p, f.calls)
 	}
 }
 

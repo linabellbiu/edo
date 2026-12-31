@@ -20,7 +20,7 @@ export const hostBandwidthZh = {
   mode: '限速方式', none: '不限速', manual: '手动限速', dynamic: '动态限速',
   hint: {
     none: '仅记录带宽和主机关联，不下发限速规则。',
-    manual: 'Linux tc 按每台主机的上限独立限制公网出口。填 0 表示不限速。',
+    manual: '每台主机独立限速，上限之和可以超过总带宽。云厂商限制共享出口的总速率。填 0 表示该主机不限速。',
     dynamic: '优先主机只采样，不限速，可选多台。其余主机自动共享剩余带宽，单机上限为 0 时跟随总带宽。',
   },
   legacy: '旧版策略', legacyHelp: '此策略沿用旧版配置。停用并等待撤销完成后，可创建带宽并重新关联主机。',
@@ -78,7 +78,7 @@ export const hostBandwidthEn: typeof hostBandwidthZh = {
   mode: 'Rate limits', none: 'No limits', manual: 'Manual', dynamic: 'Dynamic',
   hint: {
     none: 'Track membership and bandwidth without applying rate limits.',
-    manual: 'Linux tc caps public egress for each host independently. Enter 0 for no limit.',
+    manual: 'Host caps are independent and can add up to more than the link speed. The provider limits total egress. Enter 0 for no host cap.',
     dynamic: 'Priority hosts are measured without a cap. Other hosts share the remaining bandwidth. A cap of 0 follows the total bandwidth.',
   },
   legacy: 'Legacy policy', legacyHelp: 'Disable this previous policy and wait for removal before creating bandwidth and reassigning hosts.',

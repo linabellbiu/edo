@@ -428,6 +428,24 @@ test('已限速时编辑中添加主机，保留未保存的带宽与上限，�
   assert.deepEqual(writes.map(w => w.body), [{ version: 'v1', action: 'add', host_ids: ['h-new'] }])
 })
 
+test('20 Mbps 共享出口手动限速 20、3、5，再加一台设 3，保存时保留全部独立上限', async t => {
+  const row = seed(3, { mode: 'manual', state: 'active' })
+  for (const [i, cap] of [20, 3, 5].entries()) {
+    Object.assign(row.members[i], { max_mbps: cap, applied_kbps: cap * 1000, state: 'active' })
+  }
+  const { state: s, writes, pools } = setup(t, { pools: [row] })
+  await settle()
+  s.assign()
+  await s.addMembers(['h-3'])
+  pools[0] = structuredClone(vue.toRaw(s.snapshot.value))
+  s.draft.value.members[3].max_mbps = 3
+  assert.ok(s.canSave.value)
+  await s.submit('save')
+  assert.equal(writes[1].body.total_mbps, 20)
+  assert.equal(writes[1].body.mode, 'manual')
+  assert.deepEqual(writes[1].body.members.map(m => [m.host_id, m.max_mbps]), [['h-0', 20], ['h-1', 3], ['h-2', 5], ['h-3', 3]])
+})
+
 test('已限速时从拓扑添加主机、保存上限并单独移除，不提交停用请求', async t => {
   const row = seed(1, { mode: 'manual', state: 'active' })
   Object.assign(row.members[0], { max_mbps: 5, applied_kbps: 5000, state: 'active' })
