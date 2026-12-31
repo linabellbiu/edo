@@ -8,6 +8,7 @@ export const hostBandwidthZh = {
   selectionChanged: '主机或带宽已变化，请重新选择',
   goAssign: '添加主机',
   assignmentNote: {
+    draft: '添加后立即关联主机，保留已填设置。点击「启用限速」并确认后，限速才生效。',
     none: '添加后默认不限速。',
     manual: '新主机默认不限速。在拓扑中设置单机上限后，点击「保存配额」生效。',
     dynamic: '添加时会检查出口网卡。新主机将与其他普通主机共享剩余带宽。',
@@ -32,7 +33,7 @@ export const hostBandwidthZh = {
   lastPriority: '仍有主机参与分配，请至少保留一台优先主机。',
   lastLimit: '移除后没有需要限速的主机，带宽将自动切回不限速。',
   redistribute: '其余主机将重新分配剩余带宽。', keepLimits: '其他主机的限速保持不变。',
-  saveBeforeAssign: '请先保存或放弃修改，再调整主机关联。', removed: '已解除关联。',
+  saveBeforeRemove: '移除主机前，请先保存或放弃修改。', removed: '已解除关联。',
   topology: '带宽拓扑', egress: '公网出口', sampledAt: '采样时间', appliedTotal: '已下发合计', sending: '发送', activity: '下发 / 采样', priorityUsage: '优先主机发送',
   network: '网卡', device: '出口网卡', auto: '自动识别', transport: { local: '本机服务', ssh: 'SSH' }, noAddress: '未分配',
   detecting: '正在识别出口…', networkUnavailable: '暂时无法识别出口，请重试。', readOnly: '「{name}」仅预览，限速需要 Linux 主机。',
@@ -64,6 +65,7 @@ export const hostBandwidthEn: typeof hostBandwidthZh = {
   selectionChanged: 'The host or bandwidth changed. Select again.',
   goAssign: 'Add hosts',
   assignmentNote: {
+    draft: 'Hosts are added immediately. Your draft is kept until you enable and confirm rate limits.',
     none: 'New hosts have no rate limit.',
     manual: 'New hosts start without a limit. Set their caps on the diagram and save quotas to apply them.',
     dynamic: 'EDO checks the egress interface before new hosts share the remaining bandwidth.',
@@ -88,7 +90,7 @@ export const hostBandwidthEn: typeof hostBandwidthZh = {
   lastPriority: 'Keep at least one priority host while other hosts share bandwidth.',
   lastLimit: 'No capped hosts will remain. The link will return to unlimited mode.',
   redistribute: 'The remaining hosts will share the available bandwidth.', keepLimits: 'Other hosts keep their limits.',
-  saveBeforeAssign: 'Save or discard your changes before editing membership.', removed: 'Hosts unassigned.',
+  saveBeforeRemove: 'Save or discard changes before removing hosts.', removed: 'Hosts unassigned.',
   topology: 'Bandwidth topology', egress: 'Public egress', sampledAt: 'Sample time', appliedTotal: 'Total applied', sending: 'Sending', activity: 'Applied / measured', priorityUsage: 'Priority traffic',
   network: 'Interface', device: 'Egress interface', auto: 'Auto', transport: { local: 'Local service', ssh: 'SSH' }, noAddress: 'Unassigned',
   detecting: 'Detecting interface…', networkUnavailable: 'Could not detect the interface. Try again.', readOnly: '“{name}” is preview only. Rate limits require Linux.',

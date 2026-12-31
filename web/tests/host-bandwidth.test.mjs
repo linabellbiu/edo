@@ -163,6 +163,8 @@ test('单条空带宽先显示名称、总带宽和状态，编辑后取消恢�
   editing.inputs[1]['onUpdate:value'](40)
   assert.equal(s.modified.value, true)
   s.assign()
+  assert.equal(s.adding.value, true)
+  ;(await renderDrawer(h)).controls.find(c => c.tag === 'HostBandwidthPicker').onCancel()
   assert.deepEqual(h.events, [])
   s.cancelEdit()
   assert.equal(s.editing.value, false)
@@ -356,6 +358,76 @@ test('动态可同时选择多台优先主机，优先节点不设置上限，�
   assert.ok(s.draft.value.members[1].priority)
 })
 
+test('刚选手动限速未填上限也能添加，保留网卡和网段，确认启用才写入配额', async t => {
+  const h = setup(t, { pools: [seed(1)] })
+  const { state: s, writes } = h
+  await settle()
+  s.changeMode('manual')
+  s.draft.value.members[0].interface = 'ens3'
+  s.networks.value = '10.2.0.0/16'
+  assert.equal(s.canSave.value, false)
+  const add = (await renderDrawer(h)).controls.find(c => c['data-kit-id'] === 'host-bandwidth-add')
+  assert.equal(add.disabled, false)
+  add.onClick()
+  const picker = (await renderDrawer(h)).controls.find(c => c.tag === 'HostBandwidthPicker')
+  assert.equal(picker.enabling, true)
+  await picker.onAdd(['h-new'])
+  assert.equal(s.draft.value.mode, 'manual')
+  assert.equal(s.snapshot.value.mode, 'none')
+  assert.equal(s.snapshot.value.members[0].interface, '')
+  assert.equal(s.networks.value, '10.2.0.0/16')
+  s.draft.value.members[1].max_mbps = 4
+  await s.submit('enable')
+  assert.deepEqual(writes.map(w => w.body), [{ version: 'v1', action: 'add', host_ids: ['h-new'] }])
+  await s.submit('enable')
+  assert.equal(writes[1].body.version, 'v2')
+  assert.equal(writes[1].body.mode, 'manual')
+  assert.deepEqual(writes[1].body.exclude_cidrs, ['10.2.0.0/16'])
+  assert.equal(writes[1].body.members[0].interface, 'ens3')
+  assert.equal(writes[1].body.members[1].max_mbps, 4)
+})
+
+test('动态限速只有一台优先主机时可补齐普通主机，刷新保留草稿，重置保留新关联', async t => {
+  const h = setup(t, { pools: [seed(1)] })
+  const { state: s, writes } = h
+  await settle()
+  s.changeMode('dynamic')
+  s.setPriority([s.draft.value.members[0]], true)
+  assert.equal(s.validation.value, 'hostBandwidth.missingDynamic')
+  s.assign()
+  await s.addMembers(['h-new'])
+  h.pools[0] = structuredClone(vue.toRaw(s.snapshot.value))
+  h.update()
+  await settle()
+  assert.equal(s.draft.value.mode, 'dynamic')
+  assert.deepEqual(s.draft.value.members.map(m => m.priority), [true, false])
+  assert.equal(s.canSave.value, true)
+  s.resetDraft()
+  assert.equal(s.draft.value.mode, 'none')
+  assert.deepEqual(s.draft.value.members.map(m => m.host_id), ['h-0', 'h-new'])
+  assert.equal(writes.length, 1)
+})
+
+test('已限速时编辑中添加主机，保留未保存的带宽与上限，不改已下发状态', async t => {
+  const row = seed(1, { mode: 'manual', state: 'active' })
+  Object.assign(row.members[0], { max_mbps: 5, applied_kbps: 5000, state: 'active' })
+  const { state: s, writes } = setup(t, { pools: [row] })
+  await settle()
+  s.startEdit()
+  s.draft.value.name = '新出口'
+  s.draft.value.total_mbps = 25
+  s.draft.value.members[0].max_mbps = 7
+  s.assign()
+  await s.addMembers(['h-new'])
+  assert.equal(s.editing.value, true)
+  assert.equal(s.draft.value.name, '新出口')
+  assert.equal(s.draft.value.total_mbps, 25)
+  assert.deepEqual(s.draft.value.members.map(m => m.max_mbps), [7, 0])
+  assert.equal(s.snapshot.value.members[0].max_mbps, 5)
+  assert.equal(s.live.value.get('h-0').applied_kbps, 5000)
+  assert.deepEqual(writes.map(w => w.body), [{ version: 'v1', action: 'add', host_ids: ['h-new'] }])
+})
+
 test('已限速时从拓扑添加主机、保存上限并单独移除，不提交停用请求', async t => {
   const row = seed(1, { mode: 'manual', state: 'active' })
   Object.assign(row.members[0], { max_mbps: 5, applied_kbps: 5000, state: 'active' })
@@ -379,7 +451,8 @@ test('已限速时从拓扑添加主机、保存上限并单独移除，不提�
   s.draft.value.members[1].max_mbps = 3
   s.removeHost('h-new')
   assert.equal(s.confirmation.value, undefined)
-  assert.equal(s.canAssign.value, false)
+  assert.equal(s.allowed('remove'), false)
+  assert.equal(s.canAssign.value, true)
   await s.submit('save')
   assert.equal(writes[1].body.mode, 'manual')
   assert.deepEqual(writes[1].body.members.map(m => m.max_mbps), [5, 3])
@@ -394,6 +467,7 @@ test('已限速时从拓扑添加主机、保存上限并单独移除，不提�
 test('追加到第二页后直接展示新主机', async t => {
   const { state: s } = setup(t, { pools: [seed(10)] })
   await settle()
+  s.query.value = '主机 2'
   s.assign()
   await s.addMembers(['new'])
   await settle()
@@ -499,7 +573,7 @@ test('撤销不提交未保存的修改，旧版策略只可停用或重试撤�
     await settle()
     s.draft.value.members[0].max_mbps = 4
     assert.equal(s.allowed('save'), !legacy)
-    assert.equal(s.canAssign.value, false)
+    assert.equal(s.canAssign.value, !legacy)
     await s.submit('disable')
     await s.submit('disable')
     assert.equal(writes[0].body.mode, 'none')

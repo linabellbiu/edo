@@ -11,6 +11,7 @@ import { useResourceList } from '@/utils/resourceList'
 
 const props = defineProps<{
   pool: BandwidthPool
+  enabling?: boolean
   groups?: { id: string; name: string; hostIds: string[] }[]
   busy: boolean
   disabled: boolean
@@ -158,7 +159,7 @@ function cancel() {
         {{ readError || selectionError || limit || error }}
         <a-button v-if="readError" size="small" :disabled="pending" @click="refresh">{{ text('retry') }}</a-button>
       </div>
-      <div class="impact">{{ text('assignmentNote.' + pool.mode) }}</div>
+      <div class="impact">{{ text('assignmentNote.' + (enabling ? 'draft' : pool.mode)) }}</div>
     </section>
     <template #footer>
       <a-button :disabled="busy" @click="cancel">{{ text('cancel') }}</a-button>

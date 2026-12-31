@@ -61,7 +61,8 @@ const edited = computed(() => {
 })
 const modified = computed(() => !!snapshot.value && !!edited.value &&
   JSON.stringify(poolSettings(edited.value)) !== JSON.stringify(poolSettings(snapshot.value)))
-const canAssign = computed(() => !editing.value && !locked.value && !!draft.value && !modified.value)
+const canAssign = computed(() => !locked.value && !!draft.value)
+const pendingSettings = computed(() => editing.value || modified.value)
 const validName = (s: string) => !!s.trim() && [...s.trim()].length <= 64 && !/\p{Cc}/u.test(s)
 const validTotal = (n: number) => Number.isInteger(n) && n >= 1 && n <= 100000
 const validCap = (n: number) => Number.isInteger(n) && n >= 0 && n <= (draft.value?.total_mbps ?? 0)
@@ -129,7 +130,7 @@ function removeHost(id: string) {
   removeID.value = id
   void submit('remove')
 }
-watch(query, () => changePage({ current: 1 }))
+watch(query, () => changePage({ current: 1 }), { flush: 'sync' })
 watch(page, rows => { if (!rows.some(m => m.host_id === expanded.value)) expanded.value = '' })
 function selectRows(rows: BandwidthMember[], on: boolean) {
   if (!batching.value || locked.value) return
@@ -336,14 +337,34 @@ function allowed(action: Action) {
   if (action === 'disable') return active.value || removing.value || legacy.value
   if (legacy.value || removing.value) return false
   if (action === 'delete') return !active.value && !modified.value && !snapshot.value.members.length
-  if (action === 'add') return adding.value && !modified.value && !editing.value
-  if (action === 'remove') return !modified.value && !editing.value && removal.value.length > 0
+  if (action === 'add') return adding.value
+  if (action === 'remove') return !pendingSettings.value && removal.value.length > 0
   return canSave.value && (action === 'enable' ? !active.value && limited.value : active.value || !limited.value)
 }
 
 function addMembers(ids: string[]) {
   if (ids.length && (snapshot.value?.members.length ?? 0) + ids.length <= 500) return submit('add', ids)
 }
+
+// 添加只保存关联。沿用服务端的新版本、成员顺序和运行状态，按主机 ID 保留未提交的设置。
+function acceptAddition(pool: BandwidthPool, firstID: string) {
+  const current = draft.value!
+  const next = editable(pool)
+  const previous = new Map(current.members.map(m => [m.host_id, m]))
+  for (const m of next.members) {
+    const prior = previous.get(m.host_id)
+    if (!prior) continue
+    m.max_mbps = prior.max_mbps
+    m.priority = prior.priority
+    m.interface = prior.interface
+  }
+  draft.value = { ...next, name: current.name, total_mbps: current.total_mbps, mode: current.mode }
+  adding.value = false
+  query.value = ''
+  const first = next.members.findIndex(m => m.host_id === firstID)
+  if (first >= 0) changePage({ current: Math.floor(first / pagination.value.pageSize) + 1 })
+}
+
 async function submit(action: Action, ids: string[] = []) {
   if (!allowed(action)) return
   if (action === 'add' && !ids.length) return
@@ -390,14 +411,15 @@ async function submit(action: Action, ids: string[] = []) {
       if (action === 'delete') rows.splice(index, 1)
       else if (result) rows[index] = result
     }
-    if (action === 'save' || action === 'remove') {
-      batching.value = false
-      if (!result?.members.length) query.value = ''
-    } else resetList()
-    accept(rows, true)
     if (action === 'add' && result) {
-      const first = result.members.findIndex(member => member.host_id === ids[0])
-      if (first >= 0) changePage({ current: Math.floor(first / pagination.value.pageSize) + 1 })
+      pools.value = rows
+      acceptAddition(result, ids[0])
+    } else {
+      if (action === 'save' || action === 'remove') {
+        batching.value = false
+        if (!result?.members.length) query.value = ''
+      } else resetList()
+      accept(rows, true)
     }
     emit('changed')
     if (action === 'add') message.success(t('hostBandwidth.assignedCount', { count: ids.length }))
@@ -562,7 +584,7 @@ function rate(row?: BandwidthMember) {
                 <strong>{{ t('hostBandwidth.selectedCount', { count: checked.size }) }}</strong>
                 <a-button v-if="checked.size" size="small" :disabled="locked" @click="checked.clear()">{{ text('clearSelection') }}</a-button>
                 <a-button v-if="filtered.length > page.length" size="small" :disabled="locked" @click="selectFiltered">{{ t('hostBandwidth.selectFiltered', { count: filtered.length }) }}</a-button>
-                <a-button size="small" danger :disabled="!allowed('remove') || locked" @click="submit('remove')">{{ text('remove') }}</a-button>
+                <a-button size="small" danger :disabled="!allowed('remove') || locked" :title="pendingSettings ? text('saveBeforeRemove') : undefined" @click="submit('remove')">{{ text('remove') }}</a-button>
                 <template v-if="dynamic && !active">
                   <a-button size="small" :disabled="locked || !checked.size" @click="setPriority(selected, true)">{{ text('setPriority') }}</a-button>
                   <a-button size="small" :disabled="locked || !checked.size" @click="setPriority(selected, false)">{{ text('unsetPriority') }}</a-button>
@@ -572,14 +594,14 @@ function rate(row?: BandwidthMember) {
                   <a-button size="small" :disabled="locked || !selectedLimited.length || !validCap(bulk)" @click="setBulkCap">{{ text('applyBulk') }}</a-button>
                 </template>
               </div>
-              <small v-if="modified || editing" class="pending-changes">{{ text('saveBeforeAssign') }}</small>
             </template>
             <template v-if="batching" #select="{ member: m }">
               <a-checkbox :checked="checked.has(m.host_id)" :disabled="locked" :aria-label="t('hostBandwidth.selectHost', { name: m.name })"
                 @change="selectRows([m], !checked.has(m.host_id))" />
             </template>
             <template #actions="{ member: m }">
-              <a-button v-if="!legacy && !batching" type="text" danger size="small" class="remove-host" :disabled="!canAssign"
+              <a-button v-if="!legacy && !batching" type="text" danger size="small" class="remove-host" :disabled="locked || pendingSettings"
+                :title="pendingSettings ? text('saveBeforeRemove') : undefined"
                 :aria-label="t('hostBandwidth.removeHost', { name: m.name })" @click="removeHost(m.host_id)">
                 {{ text('remove') }}
               </a-button>
@@ -634,7 +656,7 @@ function rate(row?: BandwidthMember) {
             <label>{{ text('cidrs') }}<a-textarea v-model:value="networks" :rows="2" :disabled="topologyLocked || !limited" :placeholder="text('cidrPlaceholder')" /></label>
           </details>
         </template>
-        <div v-else-if="!legacy && !editing" class="empty-members">
+        <div v-else-if="!legacy" class="empty-members">
           <div class="empty-map">
             <div class="empty-gateway">
               <Globe :size="22" aria-hidden="true" />
@@ -683,7 +705,7 @@ function rate(row?: BandwidthMember) {
         </div>
       </div>
     </template>
-    <HostBandwidthPicker v-if="adding && snapshot" :key="snapshot.id" :pool="snapshot" :groups="groups" :busy="saving"
+    <HostBandwidthPicker v-if="adding && snapshot" :key="snapshot.id" :pool="snapshot" :groups="groups" :busy="saving" :enabling="limited && !active"
       :disabled="blocked || removing || legacy" :error="saveError || readError"
       @add="addMembers" @cancel="adding = false; saveError = ''" />
   </a-drawer>
@@ -742,7 +764,6 @@ function rate(row?: BandwidthMember) {
 .mode-section .bar { gap: 12px; }
 .graph-actions { justify-content: flex-end; margin-bottom: 8px; }
 .graph-actions .grow { margin-inline-end: auto; max-width: 260px; }
-.pending-changes { margin-bottom: 8px; }
 .empty-members {
   display: flex;
   flex-direction: column;
