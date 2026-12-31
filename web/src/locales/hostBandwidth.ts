@@ -1,4 +1,5 @@
 export const hostBandwidthZh = {
+  assignmentList: '选择关联主机', backToHosts: '返回主机列表', address: '地址', occupied: '已关联',
   title: '带宽管理', assignedPool: '所属带宽', unassigned: '未关联', assign: '关联带宽', assignTo: '选择带宽',
   selectFiltered: '选中筛选结果 {count} 台', clearSelection: '清空选择', selectedCount: '已选 {count} 台',
   assignSelected: '关联 {count} 台主机', assignedCount: '已关联 {count} 台主机',
@@ -45,6 +46,7 @@ export const hostBandwidthZh = {
   stale: '带宽配置已变化，请重新读取。', reload: '放弃修改并重新读取', unknown: '保存结果尚未确认，请重新读取，勿重复提交。',
 }
 export const hostBandwidthEn: typeof hostBandwidthZh = {
+  assignmentList: 'Select hosts to assign', backToHosts: 'Back to hosts', address: 'Address', occupied: 'Assigned',
   title: 'Bandwidth management', assignedPool: 'Bandwidth', unassigned: 'Unassigned', assign: 'Assign bandwidth', assignTo: 'Select bandwidth',
   selectFiltered: 'Select all {count} matches', clearSelection: 'Clear selection', selectedCount: '{count} selected',
   assignSelected: 'Assign {count} hosts', assignedCount: '{count} hosts assigned',

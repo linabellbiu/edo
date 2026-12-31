@@ -10,6 +10,18 @@ export interface BandwidthNetwork {
 
 export type BandwidthMode = 'none' | 'manual' | 'dynamic'
 
+export interface BandwidthHost {
+  id: string
+  name: string
+  address?: string
+  primary_id: string
+  transport: BandwidthNetwork['transport']
+}
+
+export async function listBandwidthHosts(signal: AbortSignal) {
+  return (await client.get<{ hosts: BandwidthHost[] }>('/hosts/bandwidth', { signal })).data.hosts
+}
+
 export interface BandwidthMember {
   host_id: string
   name: string

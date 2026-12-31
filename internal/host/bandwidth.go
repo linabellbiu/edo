@@ -24,7 +24,7 @@ import (
 
 var (
 	ErrBandwidthInput       = errors.New("请检查带宽名称、速率、主机和网卡设置")
-	ErrBandwidthTarget      = errors.New("请选择同部门内可管理且已启用的不同主机")
+	ErrBandwidthTarget      = errors.New("请选择已启用、连接可用且不重复的主机")
 	ErrBandwidthOccupied    = errors.New("主机已有带宽关联，请先在原带宽中停止限速并解除关联")
 	ErrBandwidthVersion     = errors.New("策略已变更，请刷新后再操作")
 	ErrBandwidthTopology    = errors.New("更换模式、主机、网卡或放行网段前，请先停用策略并等待清理完成")
@@ -73,6 +73,7 @@ type BandwidthInput struct {
 type BandwidthCandidate struct {
 	PrimaryID string `json:"primary_id"`
 	Transport string `json:"transport"`
+	Address   string `json:"address,omitempty"`
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 }
@@ -181,7 +182,7 @@ func bandwidthHosts(db *gorm.DB) *gorm.DB {
 	)`, model.BuiltinLocalHostID, model.HostModeLocal, model.HostModeSSH, model.HostCapabilitySSH)
 }
 
-const bandwidthListColumns = "uuid, name, mode, is_builtin, department_id"
+const bandwidthListColumns = "uuid, name, mode, is_builtin"
 
 func bandwidthTransport(h model.Host) string {
 	if isBuiltinLocalHost(h) {
@@ -199,14 +200,17 @@ func bandwidthPin(h model.Host) string {
 }
 
 func bandwidthChoice(h model.Host, primary string) BandwidthCandidate {
-	return BandwidthCandidate{ID: h.ID, Name: h.Name, PrimaryID: primary, Transport: bandwidthTransport(h)}
+	return BandwidthCandidate{ID: h.ID, Name: h.Name, PrimaryID: primary, Transport: bandwidthTransport(h), Address: h.Address}
 }
 
-// BandwidthHosts 与策略详情共用管理范围。未完整授权的组不能泄露受保护主机标识。
+// BandwidthHosts 仅提供关联需要的列，不返回登录凭据、指纹或普通主机操作能力。
 func (s *Service) BandwidthHosts(ctx context.Context) ([]BandwidthCandidate, error) {
-	db := s.db.WithContext(ctx)
+	db, err := authorizedBandwidthDB(ctx, s.db, "")
+	if err != nil {
+		return nil, bandwidthError(ctx, "", "host_bandwidth_directory", err)
+	}
 	var hosts []model.Host
-	if err := bandwidthHosts(db).Select(bandwidthListColumns).Order("name, uuid").Find(&hosts).Error; err != nil {
+	if err := bandwidthHosts(db).Select(bandwidthListColumns + ", address").Order("name, uuid").Find(&hosts).Error; err != nil {
 		return nil, bandwidthError(ctx, "", "host_bandwidth_list", err)
 	}
 	out := make([]BandwidthCandidate, 0, len(hosts))
@@ -214,31 +218,27 @@ func (s *Service) BandwidthHosts(ctx context.Context) ([]BandwidthCandidate, err
 		return out, nil
 	}
 	ids := make([]string, len(hosts))
-	departments := make(map[string]string, len(hosts))
 	for i, h := range hosts {
-		ids[i], departments[h.ID] = h.ID, h.DepartmentID
+		ids[i] = h.ID
 	}
 	var bindings []model.HostBandwidthBinding
-	if err := db.Select("host_id, primary_id").Where("primary_id IN ? OR host_id IN ?", ids, ids).Find(&bindings).Error; err != nil {
+	if err := db.Select("host_id, primary_id").Where("host_id IN ?", ids).Find(&bindings).Error; err != nil {
 		return nil, bandwidthError(ctx, "", "host_bandwidth_bindings", err)
 	}
 	parents := make(map[string]string, len(bindings))
-	hidden := make(map[string]bool)
 	for _, binding := range bindings {
 		parents[binding.HostID] = binding.PrimaryID
-		if departments[binding.HostID] == "" || departments[binding.HostID] != departments[binding.PrimaryID] {
-			hidden[binding.PrimaryID] = true
-		}
 	}
 	for _, h := range hosts {
-		if primary := parents[h.ID]; !hidden[primary] {
-			out = append(out, bandwidthChoice(h, primary))
+		if isBuiltinLocalHost(h) {
+			h.Address = detectedHostAddress()
 		}
+		out = append(out, bandwidthChoice(h, parents[h.ID]))
 	}
 	return out, nil
 }
 
-// 管理入口仅使用主机目录的管理范围，项目被授予使用权不能据此跨部门调速。
+// 目标逐台验证，同一台主机不能通过不同记录重复参与限速。
 func bandwidthTargets(db *gorm.DB, ids []string, lock bool) (map[string]model.Host, error) {
 	var hosts []model.Host
 	q := bandwidthHosts(db).Where("uuid IN ?", ids).Order("uuid")
@@ -255,7 +255,7 @@ func bandwidthTargets(db *gorm.DB, ids []string, lock bool) (map[string]model.Ho
 	pins := map[string]bool{}
 	for _, h := range hosts {
 		pin := bandwidthPin(h)
-		if h.DepartmentID != hosts[0].DepartmentID || pins[pin] {
+		if pins[pin] {
 			return nil, ErrBandwidthTarget
 		}
 		result[h.ID] = h
@@ -267,8 +267,8 @@ func bandwidthTargets(db *gorm.DB, ids []string, lock bool) (map[string]model.Ho
 func readBandwidth(db *gorm.DB, primary string, lock bool) (model.HostBandwidthPolicy, bandwidthRecord, error) {
 	var row model.HostBandwidthPolicy
 	var data bandwidthRecord
-	// 停用后的配置仍属于原部门，主机跨部门移动时不能把其他机器的配置带给新部门。
-	q := db.Where("primary_id = ? AND department_id = (SELECT department_id FROM hosts WHERE uuid = ?)", primary, primary)
+	// 对旧策略优先读取仍在调度的记录，避免主机转移后遗失待撤销的规则。
+	q := db.Where("primary_id = ?", primary).Order("next_check IS NULL, id DESC")
 	if lock {
 		q = q.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
@@ -305,8 +305,11 @@ func (s *Service) Bandwidth(ctx context.Context, id string) (*BandwidthView, err
 }
 
 func (s *Service) readBandwidthView(ctx context.Context, id string) (*BandwidthView, error) {
-	db := s.db.WithContext(ctx)
-	hosts, err := bandwidthTargets(db, []string{id}, false)
+	db, err := authorizedBandwidthDB(ctx, s.db, "")
+	if err != nil {
+		return nil, err
+	}
+	_, err = bandwidthTargets(db, []string{id}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -327,7 +330,7 @@ func (s *Service) readBandwidthView(ctx context.Context, id string) (*BandwidthV
 	}
 	view := data.BandwidthView
 	var candidates []model.Host
-	if err = bandwidthHosts(db).Where("department_id = ?", hosts[id].DepartmentID).
+	if err = bandwidthHosts(db).
 		Where("NOT EXISTS (SELECT 1 FROM host_bandwidth_bindings b WHERE b.primary_id <> ? AND (b.host_id = hosts.uuid OR (NOT hosts.is_builtin AND b.fingerprint = hosts.ssh_host_key_fingerprint)))", primary).
 		Select(bandwidthListColumns).Order("name,uuid").Find(&candidates).Error; err != nil {
 		return nil, err
@@ -337,10 +340,10 @@ func (s *Service) readBandwidthView(ctx context.Context, id string) (*BandwidthV
 		visible[h.ID] = true
 		view.Candidates = append(view.Candidates, bandwidthChoice(h, ""))
 	}
-	if !visible[primary] || !visible[id] || row.RowID != 0 && row.DepartmentID != hosts[id].DepartmentID {
+	if !visible[primary] || !visible[id] {
 		return nil, ErrBandwidthTarget
 	}
-	// 旧草稿不能泄漏已删除、转移或失去访问权限的成员。
+	// 旧草稿中可能包含已删除或不再具备可用连接的成员。
 	retained := make([]BandwidthMember, 0, len(view.Members))
 	for _, m := range view.Members {
 		if visible[m.HostID] {
@@ -383,20 +386,27 @@ func bandwidthError(ctx context.Context, id, operation string, err error) error 
 	return ErrBandwidthUnavailable
 }
 
-func bandwidthAuthorized(ctx context.Context, db *gorm.DB, actor, department string) error {
+// 带宽是独立的平台资源。只有实时复核专属授权后，才为本次带宽操作创建全局查询。
+// 不修改请求本身的范围，主机详情、终端、部署等操作仍使用各自的权限与资源范围。
+func authorizedBandwidthDB(ctx context.Context, db *gorm.DB, actor string) (*gorm.DB, error) {
+	scope, _ := database.DepartmentScopeFromContext(ctx)
+	if actor == "" {
+		actor = scope.UserID
+	}
+	if actor == "" || scope.UserID != "" && scope.UserID != actor {
+		return nil, ErrBandwidthPermission
+	}
 	fresh, err := access.FreshPlatformPermissions(db, ctx, actor)
 	if err != nil {
-		return errors.Join(ErrBandwidthPermission, err)
+		return nil, errors.Join(ErrBandwidthPermission, err)
 	}
-	if !fresh.User.IsSuperuser && fresh.User.DepartmentID != department {
-		return ErrBandwidthPermission
+	if !fresh.Permissions[access.PermissionHostBandwidthManage] {
+		return nil, ErrBandwidthPermission
 	}
-	for _, code := range []string{access.PermissionClusterRead, access.PermissionClusterUpdate, access.PermissionClusterExecute} {
-		if !fresh.Permissions[code] {
-			return ErrBandwidthPermission
-		}
-	}
-	return nil
+	global := database.WithDepartmentScope(database.WithoutProjectResourceVisibility(ctx), database.DepartmentScope{
+		UserID: actor, DepartmentID: database.DefaultDepartmentID, AllDepartments: true,
+	})
+	return db.WithContext(global), nil
 }
 
 func (s *Service) SaveBandwidth(ctx context.Context, actor, primary string, in BandwidthInput) (*BandwidthView, error) {
@@ -409,6 +419,10 @@ func (s *Service) SaveBandwidth(ctx context.Context, actor, primary string, in B
 	}
 	var changed []string
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		tx, err := authorizedBandwidthDB(ctx, tx, actor)
+		if err != nil {
+			return err
+		}
 		row, data, err := readBandwidth(tx, primary, true)
 		if err != nil {
 			return err
@@ -431,15 +445,8 @@ func (s *Service) SaveBandwidth(ctx context.Context, actor, primary string, in B
 		if err != nil {
 			return err
 		}
-		department := hosts[primary].DepartmentID
-		if err = bandwidthAuthorized(ctx, tx, actor, department); err != nil {
-			return err
-		}
 		if row.RowID == 0 {
-			row = model.HostBandwidthPolicy{ID: uuid.NewString(), PrimaryID: primary, DepartmentID: department}
-		}
-		if row.DepartmentID != department {
-			return ErrBandwidthTarget
+			row = model.HostBandwidthPolicy{ID: uuid.NewString(), PrimaryID: primary, DepartmentID: database.DefaultDepartmentID}
 		}
 		if data.Enabled || data.State == "removing" {
 			if !in.sameTargets(data.BandwidthInput) {
@@ -471,11 +478,7 @@ func (s *Service) SaveBandwidth(ctx context.Context, actor, primary string, in B
 				return err
 			}
 		}
-		scope, _ := database.DepartmentScopeFromContext(ctx)
 		row.ActorID, row.ContextProject = actor, ""
-		if !scope.AllDepartments {
-			row.ContextProject = scope.ProjectID
-		}
 		row.NextCheck = new(time.Now().UTC())
 		in.Version = uuid.NewString()
 		if data.Mode != in.Mode || data.State == "disabled" {

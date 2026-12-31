@@ -31,15 +31,15 @@ func (s *Service) readBandwidthNetwork(ctx context.Context, actor, id, device st
 	if device != "" && !validBandwidthDevice(device) {
 		return nil, ErrBandwidthInput
 	}
-	db := s.db.WithContext(ctx)
+	db, err := authorizedBandwidthDB(ctx, s.db, actor)
+	if err != nil {
+		return nil, err
+	}
 	hosts, err := bandwidthTargets(db, []string{id}, false)
 	if err != nil {
 		return nil, err
 	}
 	h := hosts[id]
-	if err = bandwidthAuthorized(ctx, db, actor, h.DepartmentID); err != nil {
-		return nil, err
-	}
 	result, readOnly, err := s.detectBandwidthNetwork(ctx, h, device)
 	if err != nil {
 		return nil, errors.Join(ErrBandwidthDetect, err)

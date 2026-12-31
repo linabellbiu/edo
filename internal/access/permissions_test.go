@@ -49,7 +49,7 @@ func TestPermissionCatalogContainsOnlyImplementedCapabilities(t *testing.T) {
 		PermissionDeploymentExecute, PermissionDeploymentReview,
 		PermissionContainerRestart, PermissionContainerStop, PermissionContainerRecreate,
 		PermissionClusterRead, PermissionClusterCreate, PermissionClusterUpdate, PermissionClusterDelete, PermissionClusterExecute,
-		PermissionK3sUninstall,
+		PermissionK3sUninstall, PermissionHostBandwidthManage,
 		PermissionTerminalOpen, PermissionHostTerminalOpen, PermissionTerminalFileRead, PermissionTerminalFileUpload, PermissionTerminalFileEdit,
 		PermissionTaskRead, PermissionTaskExecute,
 		PermissionConfigRead, PermissionConfigCreate, PermissionConfigUpdate, PermissionConfigExecute,

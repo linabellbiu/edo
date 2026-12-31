@@ -65,7 +65,7 @@ export const navigation: NavSection[] = [
       { key: 'infrastructure', label: 'nav.infrastructure', icon: Container, items: [
         { label: 'nav.domains', path: '/domains', permissions: ['dns.read'], icon: Tags },
         { label: 'nav.containers', path: '/kubernetes', permissions: [], icon: Boxes, children: [
-          { label: 'nav.hosts', path: '/hosts', permissions: ['cluster.read', 'deployment.read'], icon: Server },
+          { label: 'nav.hosts', path: '/hosts', permissions: ['cluster.read', 'deployment.read', 'host_bandwidth.manage'], icon: Server },
           { label: 'k8s.clusters', path: '/hosts?view=clusters', permissions: ['cluster.read','kubernetes.node.read','kubernetes.workload.read','kubernetes.config.read','kubernetes.namespace_policy.read','kubernetes.service_account.read','kubernetes.storage.read','kubernetes.network.read','kubernetes.rbac.read','kubernetes.rbac.update'], icon: Boxes },
           { label: 'k8s.overview', path: '/kubernetes?view=overview', permissions: ['kubernetes.node.read','kubernetes.workload.read','kubernetes.config.read','kubernetes.namespace_policy.read','kubernetes.service_account.read','kubernetes.storage.read','kubernetes.network.read'], icon: LayoutDashboard },
           { label: 'k8s.nodes', path: '/kubernetes?view=nodes', permissions: ['kubernetes.node.read'], icon: Server },

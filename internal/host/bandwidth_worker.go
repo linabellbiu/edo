@@ -114,7 +114,7 @@ func (s *Service) reconcileBandwidth(ctx context.Context, primary string) error 
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		start := time.Now().UTC()
 		var row model.HostBandwidthPolicy
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Where("primary_id = ? AND next_check IS NOT NULL AND (uuid = primary_id OR department_id = (SELECT department_id FROM hosts WHERE uuid = ?))", primary, primary).Limit(1).Find(&row).Error; err != nil || row.RowID == 0 {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Where("primary_id = ? AND next_check IS NOT NULL", primary).Limit(1).Find(&row).Error; err != nil || row.RowID == 0 {
 			return err
 		}
 		_, data, err := decodeBandwidth(row, primary)
@@ -185,14 +185,11 @@ func (s *Service) reconcileBandwidth(ctx context.Context, primary string) error 
 
 func (s *Service) authorizeBandwidth(tx *gorm.DB, row model.HostBandwidthPolicy, ids []string) (map[string]model.Host, error) {
 	ctx := tx.Statement.Context
-	if err := bandwidthAuthorized(ctx, tx, row.ActorID, row.DepartmentID); err != nil {
+	db, err := authorizedBandwidthDB(ctx, tx, row.ActorID)
+	if err != nil {
 		return nil, err
 	}
-	scoped := database.WithDepartmentScope(ctx, database.DepartmentScope{UserID: row.ActorID, DepartmentID: row.DepartmentID})
-	if row.ContextProject != "" {
-		scoped = database.WithProjectResourceVisibility(scoped, database.ProjectResourceVisibility{ProjectID: row.ContextProject, Kind: "host", Table: "hosts"})
-	}
-	targets, err := bandwidthTargets(tx.WithContext(scoped), ids, false)
+	targets, err := bandwidthTargets(db, ids, false)
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +205,7 @@ func (s *Service) authorizeBandwidth(tx *gorm.DB, row model.HostBandwidthPolicy,
 		if isBuiltinLocalHost(h) && b.Fingerprint != bandwidthPin(h) {
 			return nil, errBandwidthLegacy
 		}
-		if !ok || h.DepartmentID != row.DepartmentID || bandwidthPin(h) == "" || bandwidthPin(h) != b.Fingerprint {
+		if !ok || bandwidthPin(h) == "" || bandwidthPin(h) != b.Fingerprint {
 			return nil, ErrBandwidthTarget
 		}
 	}

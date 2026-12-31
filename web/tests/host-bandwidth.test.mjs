@@ -52,13 +52,13 @@ function setup(t, { pools = [seed()], put, network, id, list } = {}) {
   return { ...h, writes, reads, probes, props, pools, scope: () => handler?.scope(), update: () => handler?.event() }
 }
 
-test('主机工具栏仅在具备三项权限时展示独立入口，主机行不再有动态限速菜单', async t => {
+test('主机工具栏仅在具备带宽管理权限时展示独立入口，主机行不再有动态限速菜单', async t => {
   const source = readFileSync(new URL('../src/views/HostView.vue', import.meta.url), 'utf8')
   assert.match(source, /<div class="table-actions">[^]*?data-kit-id="host-bandwidth"[^]*?data-kit-id="host-create"/)
   assert.equal(source.match(/data-kit-id="host-bandwidth"/g)?.length, 1)
   assert.doesNotMatch(source, /supportsBandwidth|openBandwidth\(record/)
-  const codes = ['cluster.read', 'cluster.update', 'cluster.execute']
-  for (const grants of [codes, ...codes.map(code => codes.filter(c => c !== code))]) {
+  const codes = ['host_bandwidth.manage']
+  for (const grants of [codes, [], ['cluster.read', 'cluster.update', 'cluster.execute']]) {
     const view = componentHarness('../src/views/HostView.vue', { codes: grants, globals: { localStorage: { getItem: () => '' } }, modules: {
       '@/utils/resourceList': loadFrontend('../src/utils/resourceList.ts', { vue }),
       vue: { ...vue, onMounted() {}, onBeforeUnmount() {}, onActivated() {}, onDeactivated() {} },

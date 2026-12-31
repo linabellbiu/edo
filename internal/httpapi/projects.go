@@ -29,6 +29,12 @@ func projectScope(service *access.Service, logger *slog.Logger) gin.HandlerFunc 
 		if service == nil {
 			return
 		}
+		// 带宽按平台授权，切换当前项目不影响带宽及其成员。只匹配已注册的带宽路由。
+		switch strings.TrimPrefix(c.FullPath(), "/api/v1") {
+		case "/hosts/bandwidth", "/hosts/bandwidth/pools", "/hosts/bandwidth/pools/:id",
+			"/hosts/bandwidth/pools/:id/members", "/hosts/:id/bandwidth", "/hosts/:id/bandwidth/network":
+			return
+		}
 		path := strings.TrimPrefix(c.Request.URL.Path, "/api/v1")
 		id := c.GetHeader("X-EDO-Project-ID")
 		if id == "" {

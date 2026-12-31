@@ -248,7 +248,7 @@ func TestBandwidthRolesAndDuplicateTransport(t *testing.T) {
 	}
 }
 
-func TestBandwidthDirectoryDoesNotExposeHiddenGroup(t *testing.T) {
+func TestBandwidthDirectoryIncludesAllAuthorizedMembers(t *testing.T) {
 	f := newBandwidthFixture(t)
 	if _, err := f.s.SaveBandwidth(f.ctx, f.actor.ID, "primary", bandwidthExample()); err != nil {
 		t.Fatal(err)
@@ -259,7 +259,7 @@ func TestBandwidthDirectoryDoesNotExposeHiddenGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	hosts, err := f.s.BandwidthHosts(scope)
-	if err != nil || len(hosts) != 2 || !hasBandwidthCandidate(hosts, "spare", "") || !hasBandwidthCandidate(hosts, model.BuiltinLocalHostID, "") {
-		t.Fatalf("隐藏成员的策略不可见 %v %+v", err, hosts)
+	if err != nil || len(hosts) != 5 || !hasBandwidthCandidate(hosts, "other-a", "primary") || !hasBandwidthCandidate(hosts, "spare", "") || !hasBandwidthCandidate(hosts, model.BuiltinLocalHostID, "") {
+		t.Fatalf("带宽目录应保留全部成员的关联信息 %v %+v", err, hosts)
 	}
 }

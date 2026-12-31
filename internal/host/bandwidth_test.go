@@ -257,30 +257,27 @@ func TestBandwidthPreflightIsolationAndRevocation(t *testing.T) {
 	}
 	scoped := database.WithProjectResourceVisibility(f.ctx, database.ProjectResourceVisibility{ProjectID: project, Kind: "host", Table: "hosts"})
 	view, err := f.s.Bandwidth(scoped, "primary")
-	if err != nil || len(view.Candidates) != 4 || hasBandwidthCandidate(view.Candidates, "other-a", "") || !hasBandwidthCandidate(view.Candidates, model.BuiltinLocalHostID, "") {
-		t.Fatalf("越权候选 %v %v", view, err)
-	}
-	if _, err = f.s.SaveBandwidth(scoped, f.actor.ID, "primary", bandwidthExample()); !errors.Is(err, ErrBandwidthTarget) || len(f.calls) != 0 {
-		t.Fatalf("越权预检 %v", err)
+	if err != nil || len(view.Candidates) != 5 || !hasBandwidthCandidate(view.Candidates, "other-a", "") || !hasBandwidthCandidate(view.Candidates, model.BuiltinLocalHostID, "") {
+		t.Fatalf("带宽候选应包含所有可关联主机 %v %v", view, err)
 	}
 	if err = f.db.Model(&model.Host{}).Where("uuid = ?", "other-a").Update("department_id", uuid.NewString()).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.s.SaveBandwidth(f.ctx, f.actor.ID, "primary", bandwidthExample()); !errors.Is(err, ErrBandwidthTarget) || len(f.calls) != 0 {
-		t.Fatalf("跨部门预检 %v", err)
-	}
-	if err = f.db.Model(&model.Host{}).Where("uuid = ?", "other-a").Update("department_id", f.actor.DepartmentID).Error; err != nil {
-		t.Fatal(err)
-	}
-	if _, err = f.s.SaveBandwidth(f.ctx, f.actor.ID, "primary", bandwidthExample()); err != nil {
-		t.Fatal(err)
+	if _, err = f.s.SaveBandwidth(scoped, f.actor.ID, "primary", bandwidthExample()); err != nil {
+		t.Fatal("带宽不受当前项目和成员部门限制", err)
 	}
 	f.calls = nil
 	if err = f.db.Model(&f.actor).Update("is_active", false).Error; err != nil {
 		t.Fatal(err)
 	}
-	view = f.step(t)
-	if len(f.calls) != 0 || view.State != "degraded" {
-		t.Fatalf("撤权后仍执行 %v %+v", f.calls, view)
+	if _, err = f.s.Bandwidth(f.ctx, "primary"); !errors.Is(err, ErrBandwidthPermission) {
+		t.Fatal("停用账号仍能查看带宽", err)
+	}
+	if _, err = f.s.bandwidthStep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_, data, err := readBandwidth(f.db, "primary", false)
+	if err != nil || len(f.calls) != 0 || data.State != "degraded" {
+		t.Fatalf("停用账号后仍执行 %v %v %v", f.calls, data.State, err)
 	}
 }

@@ -88,6 +88,8 @@ const (
 	PermissionClusterExecute = "cluster.execute"
 	PermissionK3sUninstall   = "kubernetes.k3s.uninstall"
 
+	PermissionHostBandwidthManage = "host_bandwidth.manage"
+
 	PermissionTerminalOpen       = "terminal.open"
 	PermissionHostTerminalOpen   = "host.terminal.open"
 	PermissionTerminalFileRead   = "terminal.file.read"
@@ -206,6 +208,7 @@ var catalog = append([]Permission{
 	permission(PermissionClusterDelete, "基础设施", "cluster", "远程主机", "delete", "删除", "删除不再使用的远程主机", true),
 	permission(PermissionClusterExecute, "基础设施", "cluster", "主机与集群连接", "execute", "测试", "测试主机、Docker 或 Kubernetes 连接，或执行 K3s 安装操作", true),
 
+	permission(PermissionHostBandwidthManage, "基础设施", "host_bandwidth", "带宽管理", "configure", "使用", "管理全平台带宽和主机关联，查看出口网卡，设置或撤销限速。此权限不包含主机终端访问。", true),
 	permission(PermissionHostTerminalOpen, "基础设施", "host.terminal", "主机终端", "open", "打开", "打开主机的交互终端，不自动提权", true),
 	permission(PermissionTerminalOpen, "基础设施", "terminal", "容器与 Pod 终端", "open", "打开", "通过 Exec 打开容器或 Pod 交互终端，并允许按需准备受控终端工具；不由查看或日志权限获得", true),
 	permission(PermissionTerminalFileRead, "基础设施", "terminal.file", "终端文件", "read", "查看与下载", "浏览、预览和下载目标主机或容器内的普通文件", true),

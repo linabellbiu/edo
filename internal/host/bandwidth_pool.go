@@ -25,7 +25,7 @@ const (
 )
 
 var (
-	ErrBandwidthName        = errors.New("请填写 1 到 64 个字符的带宽名称，同一部门内不能重名")
+	ErrBandwidthName        = errors.New("请填写 1 到 64 个字符的带宽名称，名称不能重复")
 	ErrBandwidthQuota       = errors.New("请为至少一台主机设置上限，单台上限不能超过总带宽")
 	ErrBandwidthPriority    = errors.New("请选择至少一台优先主机和一台参与分配的主机，后者每台至少需要 100 Kbps")
 	ErrBandwidthNotEmpty    = errors.New("请先停止限速并解除全部主机关联")
@@ -94,28 +94,11 @@ func (p *bandwidthRecord) poolView(hosts map[string]model.Host) *BandwidthPool {
 	return v
 }
 
-func bandwidthScope(ctx context.Context, actor string) (database.DepartmentScope, error) {
-	scope, ok := database.DepartmentScopeFromContext(ctx)
-	if !ok || actor == "" || scope.UserID != actor || (scope.DepartmentID == "" && !scope.AllDepartments) {
-		return scope, ErrBandwidthPermission
-	}
-	if scope.AllDepartments {
-		scope.ProjectID = ""
-		if scope.DepartmentID == "" {
-			scope.DepartmentID = database.DefaultDepartmentID
-		}
-	}
-	return scope, nil
-}
-
-func poolScope(db *gorm.DB, scope database.DepartmentScope) *gorm.DB {
-	if !scope.AllDepartments {
-		db = db.Where("department_id = ? AND (context_project = '' OR context_project = ?)", scope.DepartmentID, scope.ProjectID)
-	}
+func poolScope(db *gorm.DB) *gorm.DB {
 	return db.Where("uuid = primary_id OR next_check IS NOT NULL")
 }
 
-// 目录只查可见主机，不连接 SSH，也不为每个成员单独发起查询。
+// 带宽目录批量查询成员，不连接 SSH。
 func (s *Service) BandwidthPools(ctx context.Context, actor string) ([]BandwidthPool, error) {
 	out, err := s.listBandwidthPools(ctx, actor)
 	if err != nil {
@@ -125,16 +108,12 @@ func (s *Service) BandwidthPools(ctx context.Context, actor string) ([]Bandwidth
 }
 
 func (s *Service) listBandwidthPools(ctx context.Context, actor string) ([]BandwidthPool, error) {
-	scope, err := bandwidthScope(ctx, actor)
+	db, err := authorizedBandwidthDB(ctx, s.db, actor)
 	if err != nil {
 		return nil, err
 	}
-	db := s.db.WithContext(ctx)
-	if err = bandwidthAuthorized(ctx, db, actor, scope.DepartmentID); err != nil {
-		return nil, err
-	}
 	var rows []model.HostBandwidthPolicy
-	if err = poolScope(db, scope).Order("id").Find(&rows).Error; err != nil {
+	if err = poolScope(db).Order("id").Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	data := make([]bandwidthRecord, len(rows))
@@ -161,8 +140,8 @@ func (s *Service) listBandwidthPools(ctx context.Context, actor string) ([]Bandw
 		hosts[h.ID] = h
 	}
 	out := make([]BandwidthPool, 0, len(rows))
-	for i, p := range data {
-		if slices.ContainsFunc(p.ids(p.PrimaryID), func(id string) bool { return hosts[id].DepartmentID != rows[i].DepartmentID }) {
+	for _, p := range data {
+		if slices.ContainsFunc(p.ids(p.PrimaryID), func(id string) bool { return hosts[id].ID == "" }) {
 			continue
 		}
 		out = append(out, *p.poolView(hosts))
@@ -177,12 +156,12 @@ func checkPoolName(tx *gorm.DB, row model.HostBandwidthPolicy, name string, tota
 	if total < 1 || total > 100000 {
 		return ErrBandwidthInput
 	}
-	// 按部门和名称串行化重名检查，不阻塞其他带宽的限速与采样。
-	if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", "edo.bandwidth/"+row.DepartmentID+"/"+name).Error; err != nil {
+	// 按全局名称串行化重名检查，不阻塞其他带宽的限速与采样。
+	if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", "edo.bandwidth/"+name).Error; err != nil {
 		return err
 	}
 	var count int64
-	if err := tx.Model(&model.HostBandwidthPolicy{}).Where("department_id = ? AND uuid = primary_id AND uuid <> ? AND data->>'pool_name' = ?", row.DepartmentID, row.ID, name).Count(&count).Error; err != nil {
+	if err := tx.Model(&model.HostBandwidthPolicy{}).Where("uuid = primary_id AND uuid <> ? AND data->>'pool_name' = ?", row.ID, name).Count(&count).Error; err != nil {
 		return err
 	}
 	if count != 0 {
@@ -192,16 +171,14 @@ func checkPoolName(tx *gorm.DB, row model.HostBandwidthPolicy, name string, tota
 }
 
 func (s *Service) CreateBandwidthPool(ctx context.Context, actor, name string, total int) (*BandwidthPool, error) {
-	scope, err := bandwidthScope(ctx, actor)
-	if err != nil {
-		return nil, bandwidthError(ctx, "", "host_bandwidth_create", err)
-	}
 	id := uuid.NewString()
-	row := model.HostBandwidthPolicy{ID: id, PrimaryID: id, DepartmentID: scope.DepartmentID, ActorID: actor, ContextProject: scope.ProjectID}
+	// 保留原表的非空列，带宽的访问范围仅由平台权限决定。
+	row := model.HostBandwidthPolicy{ID: id, PrimaryID: id, DepartmentID: database.DefaultDepartmentID, ActorID: actor}
 	p := bandwidthRecord{PoolName: strings.TrimSpace(name)}
 	p.PrimaryID, p.Version, p.Mode, p.State, p.TotalMbps = id, uuid.NewString(), poolNone, "disabled", total
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := bandwidthAuthorized(ctx, tx, actor, row.DepartmentID); err != nil {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		tx, err := authorizedBandwidthDB(ctx, tx, actor)
+		if err != nil {
 			return err
 		}
 		if err := checkPoolName(tx, row, p.PoolName, total); err != nil {
@@ -239,19 +216,16 @@ func (s *Service) DeleteBandwidthPool(ctx context.Context, actor, id, version st
 func (s *Service) mutatePool(ctx context.Context, actor, id string, change poolMutation) (*BandwidthPool, error) {
 	var out *BandwidthPool
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		scope, err := bandwidthScope(ctx, actor)
+		tx, err := authorizedBandwidthDB(ctx, tx, actor)
 		if err != nil {
 			return err
 		}
 		var row model.HostBandwidthPolicy
-		if err = poolScope(tx, scope).Clauses(clause.Locking{Strength: "UPDATE"}).Where("primary_id = ?", id).Limit(1).Find(&row).Error; err != nil {
+		if err = poolScope(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("primary_id = ?", id).Limit(1).Find(&row).Error; err != nil {
 			return err
 		}
 		if row.RowID == 0 {
 			return ErrBandwidthPoolMissing
-		}
-		if err = bandwidthAuthorized(ctx, tx, actor, row.DepartmentID); err != nil {
-			return err
 		}
 		_, p, err := decodeBandwidth(row, id)
 		if err != nil {
@@ -290,9 +264,6 @@ func (s *Service) mutatePool(ctx context.Context, actor, id string, change poolM
 			if err != nil {
 				return err
 			}
-			if hosts[ids[0]].DepartmentID != row.DepartmentID {
-				return ErrBandwidthTarget
-			}
 		}
 		if change.membership != nil {
 			if err = p.changeMembers(tx, hosts, *change.membership); err != nil {
@@ -304,10 +275,7 @@ func (s *Service) mutatePool(ctx context.Context, actor, id string, change poolM
 			}
 		}
 		p.Version = uuid.NewString()
-		row.ActorID = actor
-		if row.ContextProject == "" && row.NextCheck != nil {
-			row.ContextProject = scope.ProjectID
-		}
+		row.ActorID, row.ContextProject = actor, ""
 		if err = storeBandwidth(tx, &row, &p); err != nil {
 			return err
 		}

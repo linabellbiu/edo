@@ -1,6 +1,6 @@
 const MiB = 1024 ** 2
 const GiB = 1024 ** 3
-export const hostPreviewScenarios = ['ready', 'groups', 'bandwidth', 'bandwidth-empty', 'bandwidth-100', 'bandwidth-full', 'bandwidth-single', 'bandwidth-network-error', 'bandwidth-readonly', 'ungrouped', 'empty', 'error', 'readonly', 'no-resources', 'docker-empty', 'docker-error', 'metadata-error']
+export const hostPreviewScenarios = ['ready', 'groups', 'bandwidth', 'bandwidth-only', 'bandwidth-partial', 'bandwidth-empty', 'bandwidth-100', 'bandwidth-full', 'bandwidth-single', 'bandwidth-network-error', 'bandwidth-readonly', 'ungrouped', 'empty', 'error', 'readonly', 'no-resources', 'docker-empty', 'docker-error', 'metadata-error']
 export const normalizeHostPreviewScenario = value => hostPreviewScenarios.includes(value) ? value : 'ready'
 
 // 仅用于本地 UI 验收；地址使用文档保留网段，不包含真实主机、凭据或业务记录。
@@ -23,7 +23,8 @@ export function createHostsPreviewData(scenario = 'ready', now = Date.now()) {
       is_builtin: false, environment_ids: [], capabilities: [{ kind: 'ssh', runtime_id: '', status: 'ready' }],
     })))
   }
-  const batch = scenario === 'bandwidth-100' || scenario === 'bandwidth-full'
+  const directoryPreview = ['bandwidth-only', 'bandwidth-partial'].includes(scenario)
+  const batch = directoryPreview || scenario === 'bandwidth-100' || scenario === 'bandwidth-full'
   if (batch) {
     hosts[1].name = '生产应用节点'
     hosts[2].is_active = true
@@ -74,18 +75,21 @@ export function createHostsPreviewData(scenario = 'ready', now = Date.now()) {
   }
   for (const host of hosts) resources[host.id] ??= { ...resources['preview-edge'] }
   const topology = { cluster_id: clusters[0].id, nodes: [{ node: { apiVersion: 'v1', kind: 'Node', metadata: { uid: 'preview-node', name: 'edge-worker', labels: { 'node-role.kubernetes.io/control-plane': 'true' } }, status: { addresses: [{ type: 'InternalIP', address: hosts[1].address }], conditions: [{ type: 'Ready', status: 'True' }] } }, roles: ['control-plane', 'worker'], cpu: { capacity: 4, allocatable: 3.8, used: .2 }, memory: { capacity: 8 * GiB, allocatable: 7.5 * GiB, used: 768 * MiB }, pods: { count: 4, capacity: 110, state: 'ok' }, hosts: [hosts[1]], metrics_timestamp: at(0) }], hosts: [{ ...hosts[1], state: 'matched', node_uids: ['preview-node'], roles: ['control-plane', 'worker'] }], hosts_state: 'ok', metrics_state: 'ok', collected_at: at(0) }
-  const permissions = scenario === 'readonly' ? ['cluster.read', 'deployment.read', 'kubernetes.node.read'] : scenario === 'no-resources' ? ['deployment.read'] : ['workflow.read','cluster.read', 'cluster.create', 'cluster.update', 'cluster.delete', 'cluster.execute', 'deployment.read', 'deployment.create', 'deployment.update', 'deployment.delete', 'terminal.open', ...['node', 'workload', 'config', 'storage', 'network'].map(kind => `kubernetes.${kind}.read`)]
-  return { scenario, hosts: scenario === 'empty' ? [] : hosts, environments: scenario === 'empty' ? [] : environments, clusters: scenario === 'empty' ? [] : clusters, endpoints: scenario === 'empty' ? [] : endpoints, containers: scenario === 'docker-empty' || scenario === 'empty' ? [] : containers, resources, topology, permissions }
+  const permissions = scenario === 'bandwidth-only' ? ['host_bandwidth.manage']
+    : scenario === 'bandwidth-partial' ? ['host_bandwidth.manage', 'cluster.read']
+    : scenario === 'readonly' ? ['cluster.read', 'deployment.read', 'kubernetes.node.read'] : scenario === 'no-resources' ? ['deployment.read'] : ['host_bandwidth.manage', 'workflow.read', 'cluster.read', 'cluster.create', 'cluster.update', 'cluster.delete', 'cluster.execute', 'deployment.read', 'deployment.create', 'deployment.update', 'deployment.delete', 'terminal.open', ...['node', 'workload', 'config', 'storage', 'network'].map(kind => `kubernetes.${kind}.read`)]
+  const visibleHosts = scenario === 'empty' || scenario === 'bandwidth-only' ? [] : scenario === 'bandwidth-partial' ? hosts.slice(0, 3) : hosts
+  return { scenario, hosts: visibleHosts, bandwidthHosts: directoryPreview ? hosts : visibleHosts, environments: scenario === 'empty' ? [] : environments, clusters: scenario === 'empty' ? [] : clusters, endpoints: scenario === 'empty' ? [] : endpoints, containers: scenario === 'docker-empty' || scenario === 'empty' ? [] : containers, resources, topology, permissions }
 }
 
 function previewError(message, config, status = 503) {
   return Object.assign(new Error(message), { isAxiosError: true, config, response: { status, data: { message } } })
 }
 
-// 各次打开预览均重新构造带宽和版本。仅三个交互场景允许在内存中模拟带宽写入。
-export const editableBandwidthScenarios = ['bandwidth-empty', 'bandwidth-100', 'bandwidth-full']
+// 各次打开预览均重新构造带宽和版本。仅指定交互场景允许在内存中模拟带宽写入。
+export const editableBandwidthScenarios = ['bandwidth-empty', 'bandwidth-100', 'bandwidth-full', 'bandwidth-only', 'bandwidth-partial']
 function previewBandwidth(data) {
-  const directory = data.hosts.filter(host => host.is_active)
+  const directory = data.bandwidthHosts.filter(host => host.is_active)
   function member(host) {
     return {
       host_id: host.id, name: host.name, address: host.address, transport: host.mode,
@@ -113,6 +117,9 @@ function previewBandwidth(data) {
     create('测试带宽', 10)
   } else if (['bandwidth-single', 'bandwidth-network-error', 'bandwidth-readonly'].includes(data.scenario)) {
     create('本机带宽', 20, [directory[0]])
+  } else if (['bandwidth-only', 'bandwidth-partial'].includes(data.scenario)) {
+    create('生产共享带宽', 20)
+    create('备用带宽', 100, [directory[3]])
   } else if (data.scenario === 'bandwidth-100') {
     create('生产共享带宽', 20)
     create('测试带宽', 100)
@@ -121,6 +128,12 @@ function previewBandwidth(data) {
   }
 
   return function simulate(config, url, method, id, members) {
+    if (url.pathname === '/hosts/bandwidth' && method === 'get') {
+      const byHost = new Map(pools.flatMap(pool => pool.members.map(m => [m.host_id, pool.id])))
+      return { hosts: directory.map(({ id, name, address, mode }) => ({
+        id, name, address, transport: mode, primary_id: byHost.get(id) || '',
+      })) }
+    }
     if (!id && method === 'get') return { pools }
     if (!editableBandwidthScenarios.includes(data.scenario)) throw previewError('本地预览不提交主机或运行资源变更', config, 405)
     const input = typeof config.data === 'string' ? JSON.parse(config.data) : config.data || {}
@@ -168,7 +181,7 @@ function previewBandwidth(data) {
 export function createHostsPreviewAdapter(data = createHostsPreviewData(), requests = []) {
   let failNetwork = data.scenario === 'bandwidth-network-error'
   const bandwidth = previewBandwidth(data)
-  const directory = data.hosts.filter(h => h.is_active).map(({ id, mode }) => ({ id, transport: mode }))
+  const directory = data.bandwidthHosts.filter(h => h.is_active).map(({ id, mode }) => ({ id, transport: mode }))
   return async config => {
     config.signal?.throwIfAborted()
     const method = String(config.method || 'get').toLowerCase()
@@ -178,7 +191,8 @@ export function createHostsPreviewAdapter(data = createHostsPreviewData(), reque
     const path = url.pathname
     const poolPath = /^\/hosts\/bandwidth\/pools(?:\/([^/]+)(\/members)?)?$/.exec(path)
     let response
-    if (poolPath) response = bandwidth(config, url, method, poolPath[1], poolPath[2])
+    if (path === '/hosts/bandwidth' && method === 'get') response = bandwidth(config, url, method)
+    else if (poolPath) response = bandwidth(config, url, method, poolPath[1], poolPath[2])
     else if (method !== 'get') throw previewError('本地预览不提交主机或运行资源变更', config, 405)
     else if (path === '/hosts' || path === '/hosts/statuses') {
       if (data.scenario === 'error') throw previewError('预览场景：主机列表暂不可用，请重试', config)
@@ -202,7 +216,7 @@ export function createHostsPreviewAdapter(data = createHostsPreviewData(), reque
         throw previewError('暂时无法识别出口网卡，请重试', config)
       }
       const device = config.params?.interface || url.searchParams.get('interface') || (host.transport === 'local' ? 'eth0' : 'ens3')
-      const address = host.transport === 'local' ? '192.0.2.40' : data.hosts.find(h => h.id === id).address
+      const address = host.transport === 'local' ? '192.0.2.40' : data.bandwidthHosts.find(h => h.id === id).address
       response = { network: {
         interface: device, address: device === 'eth1' ? '' : address, transport: host.transport,
         read_only: data.scenario === 'bandwidth-readonly' && host.transport === 'local',

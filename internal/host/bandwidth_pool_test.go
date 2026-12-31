@@ -42,7 +42,7 @@ func (f *bandwidthFixture) poolStep(t *testing.T, id string) *BandwidthPool {
 	return &pools[0]
 }
 
-func TestBandwidthPoolBatchAndIsolation(t *testing.T) {
+func TestBandwidthPoolBatchAcrossProjects(t *testing.T) {
 	f := newBandwidthFixture(t)
 	var ids []string
 	var hosts []model.Host
@@ -91,13 +91,14 @@ func TestBandwidthPoolBatchAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	visible, err := f.s.BandwidthPools(scope, f.actor.ID)
-	if err != nil || len(visible) != 1 || visible[0].ID != other.ID {
-		t.Fatal("隐藏主机关联不可泄露", err, len(visible))
+	if err != nil || len(visible) != 2 || len(visible[0].Members)+len(visible[1].Members) != len(ids) {
+		t.Fatal("带宽不应按当前项目隐藏成员", err, len(visible))
 	}
-	if _, err = f.s.ChangeBandwidthMembers(scope, f.actor.ID, p.ID, BandwidthMembership{Action: "remove", Version: p.Version, HostIDs: []string{ids[0]}}); err != ErrBandwidthTarget {
-		t.Fatal(err)
+	var count int64
+	if err = f.db.WithContext(scope).Model(&model.Host{}).Where("uuid = ?", ids[12]).Count(&count).Error; err != nil || count != 0 {
+		t.Fatal("普通主机查询仍需保留原项目范围", err, count)
 	}
-	p, err = f.s.ChangeBandwidthMembers(f.ctx, f.actor.ID, p.ID, BandwidthMembership{Action: "remove", Version: p.Version, HostIDs: ids})
+	p, err = f.s.ChangeBandwidthMembers(scope, f.actor.ID, p.ID, BandwidthMembership{Action: "remove", Version: p.Version, HostIDs: ids})
 	if err != nil || len(p.Members) != 0 {
 		t.Fatal(err)
 	}
@@ -163,8 +164,40 @@ func TestBandwidthPoolManualOnlySelectedHosts(t *testing.T) {
 	}
 }
 
+func TestBandwidthPoolRevokedPermission(t *testing.T) {
+	f := newBandwidthFixture(t)
+	p := f.pool(t, "other-a")
+	p.Mode, p.Members[0].MaxMbps = poolManual, 6
+	if _, err := f.s.SaveBandwidthPool(f.ctx, f.actor.ID, p.ID, *p); err != nil {
+		t.Fatal(err)
+	}
+	f.calls = nil
+	if err := f.db.Model(&f.actor).Update("is_superuser", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.BandwidthPools(f.ctx, f.actor.ID); !errors.Is(err, ErrBandwidthPermission) {
+		t.Fatal("撤权后仍可查看带宽", err)
+	}
+	if _, err := f.s.SaveBandwidthPool(f.ctx, f.actor.ID, p.ID, *p); !errors.Is(err, ErrBandwidthPermission) {
+		t.Fatal("撤权后仍可配置带宽", err)
+	}
+	if _, err := f.s.BandwidthNetwork(f.ctx, f.actor.ID, "other-a", ""); !errors.Is(err, ErrBandwidthPermission) {
+		t.Fatal("撤权后仍可读取网卡", err)
+	}
+	if _, err := f.s.bandwidthStep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_, data, err := readBandwidth(f.db, p.ID, false)
+	if err != nil || len(f.calls) != 0 || data.State != "degraded" {
+		t.Fatal("撤权后必须暂停下发", err, f.calls, data.State)
+	}
+}
+
 func TestBandwidthPoolMultiplePriorities(t *testing.T) {
 	f := newBandwidthFixture(t)
+	if err := f.db.Model(&model.Host{}).Where("uuid IN ?", []string{"primary", "other-b"}).Update("department_id", "second").Error; err != nil {
+		t.Fatal(err)
+	}
 	p := f.pool(t, "primary", model.BuiltinLocalHostID, "other-a", "other-b")
 	p.Mode = poolDynamic
 	if _, err := f.s.SaveBandwidthPool(f.ctx, f.actor.ID, p.ID, *p); err != ErrBandwidthPriority {

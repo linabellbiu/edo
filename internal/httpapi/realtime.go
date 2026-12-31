@@ -47,7 +47,7 @@ var statePermissions = map[string][]string{
 	"pipeline_runs": {"pipeline_run.read"}, "pipeline_run_list": {"pipeline_run.read"}, "release_plans": {"release_plan.read"},
 	"deployments": {access.PermissionDeploymentRead}, "deployment_runtime": {access.PermissionDeploymentRead},
 	"deployment_plans": {"deployment_plan.read"}, "artifacts": {"artifact.read"},
-	"host_bandwidth": {access.PermissionClusterRead},
+	"host_bandwidth": {access.PermissionHostBandwidthManage},
 	"hosts":          {access.PermissionClusterRead, access.PermissionDeploymentRead}, "host_resources": {access.PermissionClusterRead, access.PermissionDeploymentRead},
 	"clusters": clusterListPermissions, "docker_containers": {access.PermissionClusterRead},
 	"health": {access.PermissionSystemRead}, "assistant_settings": {access.PermissionAssistantRead},
@@ -60,7 +60,7 @@ var statePermissions = map[string][]string{
 
 var stateStreamPermissions = append([]string{
 	"application.read", "workflow.read", "pipeline_run.read", "release_plan.read", "deployment_plan.read",
-	access.PermissionDeploymentRead, "artifact.read", access.PermissionDNSRead, access.PermissionSystemRead,
+	access.PermissionDeploymentRead, "artifact.read", access.PermissionDNSRead, access.PermissionSystemRead, access.PermissionHostBandwidthManage,
 	"kubernetes.helm.read", "kubernetes.rollout.read", access.PermissionAssistantRead, access.PermissionConfigRead, access.PermissionMonitorRead, access.PermissionClusterCreate, "kubernetes.node.create", access.PermissionK3sUninstall,
 }, clusterListPermissions...)
 
@@ -397,23 +397,6 @@ func streamState(deps Dependencies) gin.HandlerFunc {
 						}
 						if !allowed {
 							continue
-						}
-						if resource == "host_bandwidth" {
-							// 限速通知与抽屉同权，避免仅有目录查看权限时推断主机是否正被调速。
-							for _, code := range []string{access.PermissionClusterUpdate, access.PermissionClusterExecute} {
-								ok, err := currentStreamPermission(c.Request.Context(), deps.Access, user, code)
-								if err != nil {
-									logger.Warn("检查动态限速通知权限失败", "operation", "host_bandwidth_stream", "permission", code, "err", err)
-									return
-								}
-								if !ok {
-									allowed = false
-									break
-								}
-							}
-							if !allowed {
-								continue
-							}
 						}
 						if resource == "cluster_topology" {
 							if deps.Kubernetes == nil {

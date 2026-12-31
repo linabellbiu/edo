@@ -8,7 +8,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"edo/internal/database"
 	hostmanager "edo/internal/host"
 )
 
@@ -17,6 +16,10 @@ func (h hostHandler) bandwidthHosts(c *gin.Context) {
 	hosts, err := h.service.BandwidthHosts(c.Request.Context())
 	if err != nil {
 		h.logger.WarnContext(c.Request.Context(), "读取带宽管理目录失败", "operation", "host_bandwidth_list", "request_id", requestIDFrom(c), "err", err)
+		if errors.Is(err, hostmanager.ErrBandwidthPermission) {
+			writeError(c, http.StatusForbidden, "host_bandwidth_failed", hostmanager.ErrBandwidthPermission.Error())
+			return
+		}
 		writeError(c, http.StatusServiceUnavailable, "host_bandwidth_failed", hostmanager.ErrBandwidthUnavailable.Error())
 		return
 	}
@@ -58,15 +61,6 @@ func (h hostHandler) bandwidthPool(c *gin.Context) {
 	if !ok || actor == nil {
 		h.logger.WarnContext(ctx, "管理带宽缺少操作者", "operation", "host_bandwidth_pool_actor", "request_id", requestIDFrom(c))
 		writeError(c, http.StatusUnauthorized, "unauthorized", "请重新登录")
-		return
-	}
-	// 主机目录可在平台上下文访问。若请求显式指定项目，带宽池不能回退到无项目的部门范围。
-	requested := c.GetHeader("X-EDO-Project-ID")
-	if requested == "" {
-		requested = c.Query("project_id")
-	}
-	if scope, _ := database.DepartmentScopeFromContext(ctx); requested != "" && requested != scope.ProjectID {
-		h.bandwidthPoolError(c, hostmanager.ErrBandwidthPermission)
 		return
 	}
 	var pool *hostmanager.BandwidthPool
